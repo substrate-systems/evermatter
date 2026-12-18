@@ -129,19 +129,6 @@ def test_shared_session_authority_refuses_missing_storage_bearer(
         server_auth.build_session_authority(base_url="https://memory.example")
 
 
-def test_ha_runtime_refuses_replica_local_session_authority(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _set_oauth_env(monkeypatch)
-    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "https://coordinator.example")
-    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "main")
-    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "local")
-    monkeypatch.delenv("EVERMATTER_OAUTH_STORAGE_URL", raising=False)
-
-    with pytest.raises(RuntimeError, match="EVERMATTER_OAUTH_STORAGE_URL"):
-        server_auth.build_session_authority(base_url="https://memory.example")
-
-
 @pytest.mark.anyio
 async def test_existing_local_session_survives_single_host_coordination_and_auth_restart(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
@@ -204,7 +191,7 @@ def test_build_oauth_constructs_durable_proxy_and_cache_disabled_verifier(
         def __init__(self, **kwargs: Any) -> None:
             captured.update(kwargs)
 
-    monkeypatch.setattr(server_auth, "ExomemSessionOAuthProxy", RecordingProxy)
+    monkeypatch.setattr(server_auth, "EvermatterSessionOAuthProxy", RecordingProxy)
 
     result = server_auth.build_oauth(
         require_auth=True,
@@ -281,7 +268,7 @@ def test_build_oauth_logs_the_remote_owner_binding_state_without_identity(
     from fastmcp import settings
 
     monkeypatch.setattr(settings, "home", tmp_path)
-    monkeypatch.setattr(server_auth, "ExomemSessionOAuthProxy", lambda **_: object())
+    monkeypatch.setattr(server_auth, "EvermatterSessionOAuthProxy", lambda **_: object())
 
     with caplog.at_level("INFO", logger=server_auth.log.name):
         assert (

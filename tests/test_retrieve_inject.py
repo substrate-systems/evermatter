@@ -1,4 +1,4 @@
-"""`exomem_retrieve_nudge.py`'s opt-in retrieve-and-inject upgrade (EVERMATTER_RETRIEVE_INJECT).
+"""`evermatter_retrieve_nudge.py`'s opt-in retrieve-and-inject upgrade (EVERMATTER_RETRIEVE_INJECT).
 
 The hook is a standalone, stdlib-only script — not a package member — so it is
 loaded via `importlib.util.spec_from_file_location` (matching how
@@ -28,11 +28,11 @@ from hook_requests import answer_requests
 
 import evermatter
 
-RETRIEVE_SCRIPT = Path(evermatter.__file__).parent / "_hooks" / "exomem_retrieve_nudge.py"
+RETRIEVE_SCRIPT = Path(evermatter.__file__).parent / "_hooks" / "evermatter_retrieve_nudge.py"
 
 
 def _load_hook_module():
-    spec = importlib.util.spec_from_file_location("exomem_retrieve_nudge_under_test", RETRIEVE_SCRIPT)
+    spec = importlib.util.spec_from_file_location("evermatter_retrieve_nudge_under_test", RETRIEVE_SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -664,7 +664,7 @@ def test_service_env_path_defaults_to_xdg_config_on_posix(monkeypatch: pytest.Mo
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setattr(hook_mod.os, "name", "posix")
     monkeypatch.setattr(hook_mod.sys, "platform", "linux")
-    assert credentials.service_env_path() == tmp_path / "xdg" / "exomem" / "service.env"
+    assert credentials.service_env_path() == tmp_path / "xdg" / "evermatter" / "service.env"
 
 
 def test_service_env_path_on_macos_uses_application_support(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -673,7 +673,7 @@ def test_service_env_path_on_macos_uses_application_support(monkeypatch: pytest.
     monkeypatch.setattr(hook_mod.sys, "platform", "darwin")
     monkeypatch.setattr(hook_mod.Path, "home", classmethod(lambda cls: tmp_path / "mac-home"))
     assert credentials.service_env_path() == (
-        tmp_path / "mac-home" / "Library" / "Application Support" / "Exomem" / "service.env"
+        tmp_path / "mac-home" / "Library" / "Application Support" / "Evermatter" / "service.env"
     )
 
 
@@ -909,7 +909,7 @@ def test_log_records_lane_and_hit_count_without_the_key(
 
     _call_main(monkeypatch, capsys, {"prompt": PROMPT, "session_id": "e2e-log-lane"}, home)
 
-    log = (home / ".claude" / "exomem-retrieve-nudge.log").read_text(encoding="utf-8")
+    log = (home / ".claude" / "evermatter-retrieve-nudge.log").read_text(encoding="utf-8")
     assert log.endswith(" nudge fired | lane=rest hits=1\n")
     assert PROMPT not in log
     assert "kb hook design" not in log
@@ -932,7 +932,7 @@ def test_log_records_the_reminder_only_floor(
 
     _call_main(monkeypatch, capsys, {"prompt": PROMPT, "session_id": "e2e-log-floor"}, home)
 
-    log = (home / ".claude" / "exomem-retrieve-nudge.log").read_text(encoding="utf-8")
+    log = (home / ".claude" / "evermatter-retrieve-nudge.log").read_text(encoding="utf-8")
     assert log.endswith(" nudge fired | lane=none hits=0\n")
     assert PROMPT not in log
     assert "kb hook design" not in log
@@ -947,7 +947,7 @@ def test_log_records_inject_off(
 
     _call_main(monkeypatch, capsys, {"prompt": PROMPT, "session_id": "e2e-log-off"}, home)
 
-    log = (home / ".claude" / "exomem-retrieve-nudge.log").read_text(encoding="utf-8")
+    log = (home / ".claude" / "evermatter-retrieve-nudge.log").read_text(encoding="utf-8")
     assert log.endswith(" nudge fired | lane=off hits=0\n")
     assert PROMPT not in log
     assert "kb hook design" not in log

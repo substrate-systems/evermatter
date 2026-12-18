@@ -104,7 +104,7 @@ def test_index_walk_vault_includes_out_of_kb(vault, monkeypatch) -> None:
 
 
 def test_index_cli_dry_run_reports_scope(vault, monkeypatch, capsys) -> None:
-    """`exomem index --dry-run --scope vault` reports the out-of-KB probe as pending
+    """`evermatter index --dry-run --scope vault` reports the out-of-KB probe as pending
     without loading the model (dry-run stays light even with embeddings disabled)."""
     from evermatter.__main__ import main
 

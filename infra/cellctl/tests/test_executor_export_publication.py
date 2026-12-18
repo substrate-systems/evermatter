@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import uuid
 from base64 import b32encode
@@ -46,7 +47,7 @@ from evermatter.cloud_export_protocol import (
     WORKER_SERVICE_ACCOUNT,
     pod_name_prefix,
 )
-from evermatter.cloud_export_storage import UploadedPart
+from evermatter.cloud_export_storage import StorageUnavailable, UploadedPart
 from evermatter.cloud_export_sweeper import ExportSweeper
 from evermatter.cloud_storage_binding import StorageBindings
 from starlette.applications import Starlette
@@ -66,6 +67,8 @@ class Kubernetes:
 
     def __init__(self, cell: str, export_id: UUID) -> None:
         self.cell, self.export_id, self.namespace = cell, export_id, f"exo-cell-{cell}"
+        self.new_namespace = f"evm-cell-{cell}"
+        self.namespaces = (self.namespace, self.new_namespace)
         self.staging_claim = f"export-staging-{export_id.hex}"
         # A test gate that holds a TokenReview open, and the count of reviews that are answering right now.
         self.review_gate: asyncio.Event | None = None
@@ -78,6 +81,10 @@ class Kubernetes:
         # The journal binds a provider volume to one cell only, so each volume gets a handle of its own.
         self.add_volume(claim="cell-data", volume="volume-data")
         self.add_volume(claim=self.staging_claim, volume="volume-staging")
+
+    def add_twin_namespace(self) -> None:
+        """The cell's other name exists too; its labels do not matter to the stop."""
+        self.documents[f"/api/v1/namespaces/{self.new_namespace}"] = {"metadata": {"uid": str(uuid4()), "labels": {}}}
 
     def add_volume(self, *, claim: str, volume: str) -> None:
         claim_uid = uuid4()
@@ -282,7 +289,7 @@ async def _world(cell_db: CellDatabase, *, link_seconds: int = 24 * 3600, grant_
         await owner.close()
     async with asyncpg.create_pool(cell_db.dsn(role="exomem_executor"), min_size=1, max_size=6) as pool, \
             kube.client() as api:
-        binding = await StorageBindings(StorageBindingJournal(pool), api, lambda _cell: kube.namespace).bind(cell)
+        binding = await StorageBindings(StorageBindingJournal(pool), api, lambda _cell: kube.namespaces).bind(cell)
         storage, relayed = Bucket(), []
 
         def record(request: httpx.Request) -> httpx.Response:
@@ -301,7 +308,7 @@ async def _world(cell_db: CellDatabase, *, link_seconds: int = 24 * 3600, grant_
 
         attempts = ExportAttempts(pool)
         routes = ProtectedExports(
-            api=api, audience=EXECUTOR + EXPORT_PATH, cell_namespace=lambda _cell: kube.namespace,
+            api=api, audience=EXECUTOR + EXPORT_PATH, cell_namespaces=lambda _cell: kube.namespaces,
             grant_env={cloud_grant.GRANT_PUBLIC_KEY_ENV: _pem(signer), cloud_grant.GRANT_NEXT_PUBLIC_KEY_ENV: ""},
             store=attempts, storage=storage,  # type: ignore[arg-type]
             relay=httpx.AsyncClient(transport=httpx.MockTransport(record)), link_seconds=link_seconds,
@@ -311,11 +318,26 @@ async def _world(cell_db: CellDatabase, *, link_seconds: int = 24 * 3600, grant_
                     storage, relayed, attempts, Starlette(routes=routes))
 
 
-async def test_a_pause_on_another_volume_is_refused_and_opens_no_attempt(cell_db) -> None:
+async def test_a_pause_on_another_volume_is_refused_and_opens_no_attempt(cell_db, caplog) -> None:
     async with _world(cell_db) as world:
         world.kube.add_volume(claim="foreign-data", volume="volume-foreign")
         pause = uuid4()
         world.kube.run_pod(PAUSE_PHASE, pause, data_claim="foreign-data")
+
+        with caplog.at_level(logging.WARNING, logger="evermatter.cloud_export_executor"):
+            refused = await world.call(ADMIT, pause)
+
+        assert refused.status_code == 403 and refused.json() == {"code": "EXPORT_EXECUTOR_STORAGE_REFUSED"}
+        # The client learns no reason; the log names the check that refused.
+        assert "refused by storage: the volume under the pause's data mount is not the one its binding names" in caplog.text
+        assert await world.attempt() is None
+
+
+async def test_a_twin_namespace_refuses_export_admission(cell_db) -> None:
+    async with _world(cell_db) as world:
+        pause = uuid4()
+        world.kube.run_pod(PAUSE_PHASE, pause)
+        world.kube.add_twin_namespace()
 
         refused = await world.call(ADMIT, pause)
 
@@ -363,7 +385,7 @@ async def test_a_source_binding_replaced_after_capture_is_not_published(cell_db)
         current = await journal.current(world.cell)
         async with world.kube.client() as api:
             replacement = await StorageBindings(
-                journal, api, lambda _cell: world.kube.namespace, claim_name="replacement-data",
+                journal, api, lambda _cell: (world.kube.namespace,), claim_name="replacement-data",
             )._volume(world.cell)
         assert await journal.replace(current, uuid4(), replacement) is not None
 
@@ -373,6 +395,18 @@ async def test_a_source_binding_replaced_after_capture_is_not_published(cell_db)
         assert refused.status_code == 409 and refused.json() == {"code": "EXPORT_ATTEMPT_ENDED"}
         row = await world.attempt()
         assert row["verified_at"] is None and row["link_url"] is None and row["ended_at"] is not None
+
+
+async def test_a_twin_namespace_refuses_export_publication(cell_db) -> None:
+    async with _world(cell_db) as world:
+        pack = await world.sealed()
+        world.kube.add_twin_namespace()
+
+        refused = await world.call(VERIFIED, pack, {"version": "version-1"})
+
+        assert refused.status_code == 403 and refused.json() == {"code": "EXPORT_EXECUTOR_STORAGE_REFUSED"}
+        row = await world.attempt()
+        assert row["verified_at"] is None and row["link_url"] is None
 
 
 async def test_a_second_pack_pod_cannot_take_over_the_seal(cell_db) -> None:
@@ -594,3 +628,74 @@ async def test_one_addresss_forged_calls_past_its_per_client_cap_answer_busy(cel
         world.kube.review_gate.set()
         replies = await asyncio.gather(*held)
         assert [reply.status_code for reply in replies] == [401] * len(held)
+
+
+async def test_a_repeated_part_read_does_not_rewrite_the_attempt_row(cell_db) -> None:
+    async with _world(cell_db) as world:
+        pause, upload = uuid4(), uuid4()
+        world.kube.run_pod(PAUSE_PHASE, pause)
+        assert (await world.call(ADMIT, pause)).status_code == 200
+        assert (await world.call(CAPTURE, pause)).status_code == 200
+        assert (await world.call(PART, upload, {"part": 1})).status_code == 200
+        before = (await world.owner(
+            "SELECT xmin FROM exomem_cloud_export_attempts WHERE export_id = $1", world.export_id,
+        ))[0]["xmin"]
+
+        repeated = await world.call(PART, upload, {"part": 2})
+
+        after = (await world.owner(
+            "SELECT xmin FROM exomem_cloud_export_attempts WHERE export_id = $1", world.export_id,
+        ))[0]["xmin"]
+        assert repeated.status_code == 200
+        assert after == before, "a repeat must not leave a dead tuple behind"
+
+
+async def test_a_removal_that_keeps_failing_backs_off_instead_of_holding_back_newer_removals() -> None:
+    exports = [(uuid4(), "cell") for _ in range(21)]
+    newest = str(exports[-1][0])
+    failing = {export_id for export_id, _ in exports[:-1]}
+
+    class Attempts:
+        async def end_unpublished_due(self) -> int:
+            return 0
+
+        async def end_published_due(self) -> int:
+            return 0
+
+        async def unremoved(self, excluding=()):
+            excluded = set(excluding)
+            return [pair for pair in exports if pair[0] not in excluded][:20]
+
+        async def mark_removed(self, export_ids) -> None:
+            for export_id in export_ids:
+                exports.remove(next(pair for pair in exports if pair[0] == export_id))
+
+        async def unpurged_cells(self):
+            return []
+
+        async def mark_purged(self, cell_ids) -> None:
+            pass
+
+        async def overdue(self, grace_seconds):
+            return 0, 0
+
+    class Storage:
+        def __init__(self) -> None:
+            self.removed = []
+
+        async def remove_key(self, cell_id, export_id) -> None:
+            if uuid.UUID(export_id) in failing:
+                raise StorageUnavailable("fixture storage unavailable")
+            self.removed.append(export_id)
+
+        async def purge_prefix(self, cell_id) -> bool:
+            return True
+
+    storage = Storage()
+    sweeper = ExportSweeper(Attempts(), storage, period=1.0)  # type: ignore[arg-type]
+
+    first = await sweeper.run_once()
+    second = await sweeper.run_once()
+
+    assert first.removed == 0
+    assert second.removed == 1 and storage.removed == [newest]

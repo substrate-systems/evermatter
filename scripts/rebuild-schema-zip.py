@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Rebuild the maintainer's claude.ai `.skill` zip from the public scaffold.
 
-Thin wrapper over `exomem package-skills` (src/evermatter/package_skills.py) so there is
+Thin wrapper over `evermatter package-skills` (src/evermatter/package_skills.py) so there is
 exactly ONE implementation of the archive payload. This script used to carry its own
 copy, which is precisely the drift hazard the packaging module exists to remove.
 
@@ -10,7 +10,7 @@ SKILL.md and references ship verbatim; the maintainer's real `project-keys.yaml`
 overlaid when a vault is given, so the personal upload advertises real project scopes.
 SKILL.md lands at the archive root, mirroring the layout claude.ai expects.
 
-Prefer `exomem package-skills` directly: it builds ALL ten skills, not just the core
+Prefer `evermatter package-skills` directly: it builds ALL ten skills, not just the core
 one. This wrapper remains for the documented maintainer flow and single-file --out.
 
 Usage: python scripts/rebuild-schema-zip.py [--vault <root>] [--out <path>]

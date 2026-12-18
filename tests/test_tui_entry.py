@@ -1,4 +1,4 @@
-"""`exomem tui` dispatch: TTY gate, soft-fail install hint, lazy TUI import.
+"""`evermatter tui` dispatch: TTY gate, soft-fail install hint, lazy TUI import.
 
 These tests run in the lean matrix — none of them import textual. The launch
 path itself is exercised by `tests/tui/` (skipped when the extra is absent).

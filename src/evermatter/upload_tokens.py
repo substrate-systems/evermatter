@@ -29,8 +29,10 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import time
-from dataclasses import asdict
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
 
 PREFIX = "v1."
 DEFAULT_TTL = 900  # 15 minutes
@@ -312,24 +314,133 @@ ARTIFACT_HTTPS = "artifact-https"
 ARTIFACT_NATIVE = "artifact-native"
 
 
+#: The keys every artifact grant carries.
+_ARTIFACT_KEYS = frozenset({"principal", "artifact", "deployment"})  # nosemgrep: ep-word-set -- the grant wire format
+
+
+def _artifact_region(value: object) -> list[float] | None:
+    from .image_view import ImageViewError, resolve_region
+
+    # Only JSON numbers: `resolve_region` also parses text, which no minter writes.
+    if not isinstance(value, list) or any(isinstance(item, bool) or not isinstance(item, (int, float)) for item in value):
+        return None
+    try:
+        region = resolve_region(value)
+    except ImageViewError:
+        return None
+    return [region.x, region.y, region.width, region.height]
+
+
+def _artifact_rotation(value: object) -> int | None:
+    from .image_view import ROTATIONS
+
+    # Clockwise quarter turns after EXIF upright: the same values `media.image` takes as `rotate`.
+    return value if type(value) is int and value in ROTATIONS else None
+
+
+def _artifact_range(value: object) -> list[float] | None:
+    # A time range of the original as [start, end] in seconds. The cap is the ranged route's, so
+    # `artifact_range_claim` checks it; this checks only the shape.
+    if not isinstance(value, list) or len(value) != 2:
+        return None
+    # JSON parses NaN and Infinity, and `True` is an int in Python: each is refused, never read as a time.
+    if any(type(item) not in (int, float) or not math.isfinite(item) for item in value):
+        return None
+    start, end = float(value[0]), float(value[1])
+    return [start, end] if 0 <= start < end else None
+
+
+def _artifact_tile(value: object) -> dict | None:
+    if not isinstance(value, dict) or set(value) != {"side", "col", "row"}:
+        return None
+    if any(type(value[key]) is not int for key in value) or value["side"] < 1 or value["col"] < 0 or value["row"] < 0:
+        return None
+    return {"side": value["side"], "col": value["col"], "row": value["row"]}
+
+
+@dataclass(frozen=True, slots=True)
+class _DerivativeKey:
+    """One optional grant key: what its value must be, and what it may not combine with."""
+
+    #: What the key cuts: keys that cut different things (pixels, a time range) never combine.
+    cuts: str
+    #: The validated value, or None for a value the key refuses.
+    check: Callable[[object], object | None]
+    #: Keys of the same cut that this key refuses beside it.
+    excludes: frozenset[str] = frozenset()
+
+
+#: The optional keys a download grant may carry beside `_ARTIFACT_KEYS`; absence means the whole file. One table,
+#: keyed by name: `serve-media-moments` adds its time `range` here, whichever of the two changes lands first.
+#: Every other key is refused, so an older checker refuses a newer key without sending bytes.
+DERIVATIVE_KEYS: dict[str, _DerivativeKey] = {
+    "region": _DerivativeKey("pixels", _artifact_region),
+    "rotation": _DerivativeKey("pixels", _artifact_rotation),
+    # A tile is a cell of the whole upright image's grid, so a region beside it has no meaning.
+    "tile": _DerivativeKey("pixels", _artifact_tile, excludes=frozenset({"region"})),
+    # Only `artifact_range_claim` serves a time cut; every other route refuses a grant that carries one.
+    "range": _DerivativeKey("time", _artifact_range),
+}
+
+# A minted range is the read's effective range clamped to the cap; this absorbs only float rounding of start + cap.
+_RANGE_CAP_SLACK_SECONDS = 1e-6
+
+
+def _derivative(payload: dict, *, delivery: str) -> dict | None:
+    """The validated optional keys of a grant payload, `{}` for a whole file, or None to refuse the grant."""
+    optional = set(payload) - _ARTIFACT_KEYS
+    if not optional:
+        return {}
+    # The native route serves whole files only, and an unknown key is a newer grant than this checker reads.
+    if delivery == ARTIFACT_NATIVE or not optional <= set(DERIVATIVE_KEYS):
+        return None
+    keys = {name: DERIVATIVE_KEYS[name] for name in optional}
+    if len({key.cuts for key in keys.values()}) > 1 or any(key.excludes & optional for key in keys.values()):
+        return None
+    derivative = {}
+    for name, key in keys.items():
+        value = key.check(payload[name])
+        if value is None:
+            return None
+        derivative[name] = value
+    return derivative
+
+
+def _artifact_signature(signing_root: str, delivery: str, exp: int, claim: str) -> str:
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
+    message = f"exomem.artifact-recovery/v4\0{delivery}\0{exp}\0{claim}"
+    return hmac.new(signing_root.encode(), message.encode(), hashlib.sha256).hexdigest()
+
+
+def _signed_artifact(signing_root: str, payload: dict, *, delivery: str, exp: int) -> str:
+    claim = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode().hex()
+    return f"v4.{exp}.{claim}.{_artifact_signature(signing_root, delivery, exp, claim)}"
+
+
 def mint_artifact(signing_root: str, principal, descriptor: dict, *,
                   deployment: str, delivery: str, ttl: int = DEFAULT_TTL,
-                  now: int | None = None) -> tuple[str, int]:
-    """Delegate one stored version under the issuing principal, never a path wildcard."""
+                  now: int | None = None, time_range: tuple[float, float] | None = None) -> tuple[str, int]:
+    """Delegate one stored version under the issuing principal, never a path wildcard.
+
+    `time_range` (start, end) in seconds limits the grant to that range of the original; only the ranged fetch
+    serves such a grant, and every whole-file route refuses it.
+    """
     if delivery not in (ARTIFACT_HTTPS, ARTIFACT_NATIVE):
         raise ValueError("invalid artifact delivery audience")
     exp = int(time.time() if now is None else now) + ttl
     payload = {"principal": asdict(principal), "artifact": descriptor, "deployment": deployment}
-    claim = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode().hex()
-    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
-    message = f"exomem.artifact-recovery/v4\0{delivery}\0{exp}\0{claim}"
-    signature = hmac.new(signing_root.encode(), message.encode(), hashlib.sha256).hexdigest()
-    return f"v4.{exp}.{claim}.{signature}", exp
+    if time_range is not None:
+        payload["range"] = [float(time_range[0]), float(time_range[1])]
+    return _signed_artifact(signing_root, payload, delivery=delivery, exp=exp), exp
 
 
 def artifact_claim(presented: str, signing_root: str | None, *, deployment: str,
-                   delivery: str, now: int | None = None) -> tuple[dict, object, int] | None:
-    """Verify the fixed artifact audience before restoring its issuing authority."""
+                   delivery: str, now: int | None = None) -> tuple[dict, object, int, dict] | None:
+    """Verify the fixed artifact audience before restoring its issuing authority.
+
+    The fourth value holds the grant's validated `DERIVATIVE_KEYS`, empty for a whole file; a route
+    that serves whole files refuses a grant whose fourth value is not empty.
+    """
     if signing_root is None or not isinstance(presented, str) or len(presented) > 32768:
         return None
     parts = presented.split(".")
@@ -339,14 +450,15 @@ def artifact_claim(presented: str, signing_root: str | None, *, deployment: str,
     exp = _parse_exp(expires)
     if exp is None or int(time.time() if now is None else now) >= exp:
         return None
-    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
-    message = f"exomem.artifact-recovery/v4\0{delivery}\0{exp}\0{claim}"
-    expected = hmac.new(signing_root.encode(), message.encode(), hashlib.sha256).hexdigest()
+    expected = _artifact_signature(signing_root, delivery, exp, claim)
     if not hmac.compare_digest(signature.encode(), expected.encode()):
         return None
     try:
         payload = json.loads(bytes.fromhex(claim))
-        if set(payload) != {"principal", "artifact", "deployment"} or payload["deployment"] != deployment:
+        if not _ARTIFACT_KEYS <= set(payload) or payload["deployment"] != deployment:
+            return None
+        derivative = _derivative(payload, delivery=delivery)
+        if derivative is None:
             return None
         who = _principal_from_values(payload["principal"])
         descriptor = payload["artifact"]
@@ -359,6 +471,28 @@ def artifact_claim(presented: str, signing_root: str | None, *, deployment: str,
                 or bytes.fromhex(descriptor["sha256"]).hex() != descriptor["sha256"]
                 or not who.resolved):
             return None
-        return descriptor, who, exp
+        return descriptor, who, exp, derivative
     except (ValueError, TypeError, AttributeError, KeyError):
         return None
+
+
+def artifact_range_claim(presented: str, signing_root: str | None, *, deployment: str, delivery: str,
+                         range_cap: float, now: int | None = None,
+                         ) -> tuple[dict, object, int, tuple[float, float] | None] | None:
+    """Verify a grant that may name a time range: (descriptor, principal, expiry, range or None).
+
+    Only the route that decodes a range reads its grant here. It refuses any other derivative, and a range longer
+    than `range_cap` seconds.
+    """
+    found = artifact_claim(presented, signing_root, deployment=deployment, delivery=delivery, now=now)
+    if found is None:
+        return None
+    descriptor, who, exp, derivative = found
+    if not derivative:
+        return descriptor, who, exp, None
+    if set(derivative) != {"range"}:
+        return None
+    start, end = derivative["range"]
+    if end - start > range_cap + _RANGE_CAP_SLACK_SECONDS:
+        return None
+    return descriptor, who, exp, (start, end)

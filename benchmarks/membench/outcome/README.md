@@ -205,6 +205,9 @@ writes:
   unit's loopback server. `"remote_owner": true` makes the loopback sign-in act
   as the vault's owner, as the personal service is configured. Without it the sign-in is a separate
   principal, and the product withholds the task context (declared methods and leads) from it.
+- `"https_origin": true` (an http case) gives the loopback server an HTTPS public origin on its port, as the
+  personal service behind its TLS tunnel has. The product mints download and excerpt links only under such an
+  origin. The session still connects over loopback HTTP, and nothing in the unit fetches those links.
 - `"shell": false` (a case with files) withholds the Claude actor's shell, so it plays a client
   that holds its files only as handles, such as a chat app whose sandbox has no network. The OpenAI
   actor has no shell in any case.
@@ -315,7 +318,8 @@ A case file's `library` may hold a `{"kind": "remote", "url": ..., "sha256": ...
 work directory does not hold, which the prompt lists as a chat client does (`file_name`, `file_id`,
 `download_url`) for the server to fetch. The `sha256` is the digest of the bytes at that HTTPS URL, taken from
 the bytes and never from a system's output, so `source_saved`, `file_kept` and `evidence_kept` compare the stored
-original with it. `evidence_kept` is a list of file names; each must be stored by an Evidence page, and a Source
+original with it. A library may also build an `mp4` video whose frames print their own index and time, or an `m4a`
+recording of sine passages, with PyAV (`fixtures.py`); run such a case under `uv run --extra frame-codecs`. `evidence_kept` is a list of file names; each must be stored by an Evidence page, and a Source
 that holds the bytes does not count.
 
 `"save_fault"` (an http case) gives the session's first save an outcome that no product setting produces.
@@ -376,7 +380,7 @@ combines with `seed_collections`, never with `seed` notes, and every file of eve
 into the case's digest.
 
 `"embeddings": true` makes the unit serve semantic search: the runner does not pin
-`EXOMEM_DISABLE_EMBEDDINGS` for the server, arm side or hooks, and `build_embeddings` builds the
+`EVERMATTER_DISABLE_EMBEDDINGS` for the server, arm side or hooks, and `build_embeddings` builds the
 arm's embedding index after the other indexes. The unit records `embeddings` and the vector count;
 zero vectors is a seeding fault — unknown, never a pass or fail. The digest covers the declaration.
 
@@ -408,13 +412,13 @@ PYTHONPATH=benchmarks:src python -m membench.outcome.incidents --arm base=../exo
 ```
 
 `--arm-env NAME=KEY=VALUE` (repeatable) sets one Exomem setting for arm NAME only, so one checkout can
-play two arms. Every other `EXOMEM_*` setting is stripped from an arm. The setting reaches the arm's
+play two arms. Every other setting (`EVERMATTER_*`, and the earlier `EXOMEM_*` and `KB_*` names) is stripped from an arm. The setting reaches the arm's
 seeding helper, its server, its `exomem` command and its hooks, and the manifest records it under the arm.
-The flag refuses an unknown arm, a KEY outside `EXOMEM_*` and a KEY that the runner's isolation pins.
+The flag refuses an unknown arm, a KEY outside `EVERMATTER_*` and a KEY that the runner's isolation pins.
 For example, the changed checkout with the typed graph off:
 
 ```
---arm base=/path/main --arm changed=. --arm graph_off=. --arm-env graph_off=EXOMEM_DISABLE_GRAPH_INDEX=1
+--arm base=/path/main --arm changed=. --arm graph_off=. --arm-env graph_off=EVERMATTER_DISABLE_GRAPH_INDEX=1
 ```
 
 The run prints each case's passed, failed and unknown counts per arm. The run root holds
@@ -439,7 +443,7 @@ diagnostic: no arm decides a switch until a shipped-surface arm runs on held-out
 
 - Inputs. A private configuration file names a frozen vault and its digest, a frozen Records store,
   a frozen semantic index seed, the case files, the earlier reach captures and a `heldout` list of
-  sealed case files. `EXOMEM_OUTCOME_VAULT_CONFIG` points at it. None of these files enter the
+  sealed case files. `EVERMATTER_OUTCOME_VAULT_CONFIG` points at it. None of these files enter the
   repository. A case holds a question, the date it is asked, the key's facts with their source
   passages, its decisive references and an `ambiguous` flag. Every command refuses a case file on
   the `heldout` list unless the call passes `--decision-run`.
@@ -449,7 +453,7 @@ diagnostic: no arm decides a switch until a shipped-surface arm runs on held-out
   it. A run plays one arm: comparative runs wait for a released operational family.
 - Surface. The `shipped` surface is the plugin with its hooks, the documented instruction block and
   the learning instruction. Arm `S` runs the retrieve hook in MCP activation mode
-  (`EXOMEM_RETRIEVE_INJECT=mcp`), which is not the default install's mode. The agent may also use
+  (`EVERMATTER_RETRIEVE_INJECT=mcp`), which is not the default install's mode. The agent may also use
   `Read` and `Skill`, so the plugin's skills can read their own reference files.
 - Selection. `select` keeps a case when the earlier captures left at least one of its decisive
   references unserved. Cases whose references were all served form a reported group. A run plays
@@ -496,8 +500,8 @@ diagnostic: no arm decides a switch until a shipped-surface arm runs on held-out
 
 Run a round:
 
-1. Set `EXOMEM_OUTCOME_VAULT_CONFIG` to the configuration file.
-2. Set `EXOMEM_OUTCOME_ROOT` to a run root outside every directory that holds `CLAUDE.md`, `.claude` or `.git`.
+1. Set `EVERMATTER_OUTCOME_VAULT_CONFIG` to the configuration file.
+2. Set `EVERMATTER_OUTCOME_ROOT` to a run root outside every directory that holds `CLAUDE.md`, `.claude` or `.git`.
 3. Print the selection: `membench outcome vault select`.
 4. Play it: `membench outcome vault run --run-id r1 --arms S --budget-usd 1 --total-budget-usd 40`. Add `--case <id>` or `--limit 3` for a smaller round.
 5. Judge and report it: `membench outcome vault report --run-id r1`.
@@ -513,7 +517,13 @@ where the references first appear; the person reading it decides.
 
 ## Where data and evidence live
 
-Everything sits under the run root: `EXOMEM_OUTCOME_ROOT`, default `/var/tmp/exomem-outcome-evals`.
+Everything sits under the run root: `EVERMATTER_OUTCOME_ROOT`, default `/var/tmp/exomem-outcome-evals`.
+
+Before `fetch`, `run`, `vault run`, `vault seed`, the LAB `convert` step and the incidents runner write
+anything, they ask the host's admission: `harness resources admit --allowance 2 --disk <run root>=1`. The
+run declares 1 GiB of disk, an estimate, and the 2 GiB memory of a default bounded run. When the host
+refuses, because the disk would end below its critical band or memory is short, the command stops with the
+host's reasons. A host without `harness` starts the run unchecked.
 
 - `upstream/` holds the pinned CL-Bench and LAB checkouts. `LOCKFILE.json` in this directory names
   their repository, commit and licence.
@@ -635,18 +645,18 @@ A resume keeps the estimate unless you supply a replacement. The run's billing d
 
 A session is billed to a subscription login or to API credits. It is the same model either way,
 so the source is a run condition to record, not a defect. A run declares its source with
-`EXOMEM_OUTCOME_BILLING` (`subscription`, the default, or `credits`). The declaration decides the
+`EVERMATTER_OUTCOME_BILLING` (`subscription`, the default, or `credits`). The declaration decides the
 environment of every actor and judge session. Under `subscription`, sessions receive no
 `ANTHROPIC_API_KEY`, even when the shell holds one. Under `credits`, the default credential
 transport requires the shell's Console key before the first session.
 
-Set `EXOMEM_OUTCOME_CREDIT_AUTH=launcher` only when a managed launcher supplies the credit key
+Set `EVERMATTER_OUTCOME_CREDIT_AUTH=launcher` only when a managed launcher supplies the credit key
 inside its child process. The runner then drops any inherited key and permits a parent environment
 without one. The billing declaration stays `credits`, and each session must still report
 `apiKeySource=ANTHROPIC_API_KEY`. The launcher owns account selection, key retrieval and its spending
 ledger. An unset credential transport, or `environment`, keeps the existing environment-key path. The incidents runner
 plays a one-turn session through `harness claude-credits run --stream-json` under this transport. Set
-`EXOMEM_OUTCOME_CREDIT_BUDGET` to each session's cap in USD; `EXOMEM_OUTCOME_CREDIT_ACCOUNT` defaults to `auto`.
+`EVERMATTER_OUTCOME_CREDIT_BUDGET` to each session's cap in USD; `EVERMATTER_OUTCOME_CREDIT_ACCOUNT` defaults to `auto`.
 An unknown transport refuses before the first session.
 
 - Faults. A session whose `init` event reports another `apiKeySource` than the declared one (`none` for

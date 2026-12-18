@@ -537,7 +537,7 @@ def test_config_path_default_shared_and_machine_wide(monkeypatch: pytest.MonkeyP
     """Default resolves to a machine-wide file (NATIVE platform — patching os.name would
     break pathlib): ProgramData\\exomem on Windows so a LocalSystem service and the user
     CLI share it (the live-switch fix), ~/.evermatter on POSIX. A POSIX machine with no
-    product folder yet starts on the new name; the Windows machine-wide folder keeps its name."""
+    product folder yet starts on the new name; the Windows machine-wide folder follows its own installer decision."""
     monkeypatch.delenv("EVERMATTER_CONFIG_PATH", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
@@ -546,7 +546,7 @@ def test_config_path_default_shared_and_machine_wide(monkeypatch: pytest.MonkeyP
     p = mode.config_path()
     assert p.name == "config.json"
     if os.name == "nt":
-        assert "exomem" in p.parts       # %PROGRAMDATA%\exomem\config.json
+        assert "evermatter" in p.parts    # %PROGRAMDATA%\evermatter\config.json on a fresh machine
         assert ".exomem" not in p.parts  # NOT the per-user home dotdir
     else:
         assert ".evermatter" in p.parts      # ~/.evermatter/config.json
@@ -558,7 +558,7 @@ def test_config_path_windows_programdata_fallback(monkeypatch: pytest.MonkeyPatc
         pytest.skip("Windows-only path branch")
     monkeypatch.delenv("EVERMATTER_CONFIG_PATH", raising=False)
     monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "PD"))
-    assert mode.config_path() == tmp_path / "PD" / "exomem" / "config.json"
+    assert mode.config_path() == tmp_path / "PD" / "evermatter" / "config.json"
 
 
 @pytest.mark.parametrize(

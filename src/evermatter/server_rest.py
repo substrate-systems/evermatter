@@ -30,6 +30,7 @@ from . import (
     cf_access,
     cli_ops,
     edit_operations,
+    hook_cadence_carrier,
     local_ingress,
     request_budget,
     runtime_resources,
@@ -38,7 +39,8 @@ from . import (
     wire_headers,
 )
 from . import commands as commands_module
-from .command_surface import canonical_request_id, compact_input_schema
+from .access_log import ACCESS_REQUEST_ID_SCOPE_KEY
+from .command_surface import canonical_request_id, compact_input_schema, mcp_request_correlation
 from .governance import authorization_request, authorization_transport, projection_timing
 from .governance.egress import ReceiptUnavailableError
 from .server_transfer import TransferConfig
@@ -67,9 +69,9 @@ def _log_rest_failure(
             },
             content={"message": message[:300]},
         )
-        metrics.inc_counter("exomem_tool_calls_total", {"tool": tool, "outcome": "failure"})
-        metrics.inc_counter("exomem_tool_failures_total", {"tool": tool, "code": code})
-        metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
+        metrics.inc_counter("evermatter_tool_calls_total", {"tool": tool, "outcome": "failure"})
+        metrics.inc_counter("evermatter_tool_failures_total", {"tool": tool, "code": code})
+        metrics.observe_duration_ms("evermatter_tool_duration_ms", duration_ms, {"tool": tool})
     except Exception:  # noqa: BLE001 - observability must never break a REST call
         pass
 
@@ -78,8 +80,8 @@ def _log_rest_success(*, tool: str, duration_ms: float) -> None:
     try:
         from . import metrics
 
-        metrics.inc_counter("exomem_tool_calls_total", {"tool": tool, "outcome": "success"})
-        metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
+        metrics.inc_counter("evermatter_tool_calls_total", {"tool": tool, "outcome": "success"})
+        metrics.observe_duration_ms("evermatter_tool_duration_ms", duration_ms, {"tool": tool})
     except Exception:  # noqa: BLE001 - observability must never break a REST call
         pass
 
@@ -237,6 +239,15 @@ _OPENAPI_ERROR_SCHEMA = {
         "request_id": {"type": "string", "format": "uuid"},
         "receipt_id": {"type": ["string", "null"]},
         "idempotency_key": {"type": "string"},
+        # A refusal's sentence for the person, which `message` cannot be when it carries rules for an agent.
+        "user_summary": {"type": "string"},
+        # The vault that takes writes instead of a read-only one (`serving_vault.primary`).
+        "primary": {
+            "type": "object",
+            "properties": {"label": {"type": "string"}, "address": {"type": "string"}, "vault_id": {"type": "string"}},
+            "required": ["label", "address", "vault_id"],
+            "additionalProperties": False,
+        },
     },
     "required": ["code", "message", "remediation"],
     "additionalProperties": False,
@@ -543,12 +554,22 @@ def register_rest_facade(
                             )
 
                     def invoke_bound(bound, arguments) -> Any:
+                        # A caller can supply a request ID even when HTTP access logging is off.
+                        access_id = request.scope.get(ACCESS_REQUEST_ID_SCOPE_KEY) if _cmd.name == "activate_context" else None
                         # Canonical audience at the REST boundary (design D5): a
                         # `None` scope is the vault's own shared key (owner); a
                         # CF-Access scope folds into the shared OAuth id space.
                         with (
                             capabilities.active_surface(surface_descriptor),
                             principal_module.request_scope(bound),
+                            mcp_request_correlation(access_id) if access_id else nullcontext(),
+                            # A header, not a body field: the hook's own session fetch names itself here, and only on
+                            # this door, so an agent's `recall_context` is never owed the hook cadence block.
+                            hook_cadence_carrier.session_fetch(
+                                _cmd.name == "activate_context"
+                                and request.headers.get(hook_cadence_carrier.HEADER) == "1",
+                                cadence_only=request.headers.get(hook_cadence_carrier.ONLY_HEADER) == "1",
+                            ),
                             request_budget.checking(check) if check is not None else nullcontext(),
                             retained_report_admission(retained_identity) if retained_identity is not None else nullcontext(),
                         ):
@@ -589,8 +610,14 @@ def register_rest_facade(
                         recognized = time.monotonic()
                         from .command_surface import run_exact_receipt_work
 
+                        # The carrier gives its credential up once, and every round of the lookup verifies it again.
+                        credential = request_carrier.consume()
+
                         async def verify_reference():
-                            admission = await run_exact_receipt_work(verify_entry)
+                            admission = await run_exact_receipt_work(
+                                authorization_request.verify_authorization_context, vault_root,
+                                principal=principal, credential=credential, now=int(time.time()),
+                            )
                             rule = authorization_request.credential_rule(_cmd.name, body)
                             return authorization_request.enforce_credential_rule(admission, rule), coerce(body)
 
@@ -667,11 +694,23 @@ def register_rest_facade(
                         origin = authorization_request.WireOrigin(
                             asyncio.get_running_loop(), lambda: auth_sessions.origin_session_active(bound_principal),
                         )
+                        receipt_refusal = None
                         with (authorization_request.wire_origin_scope(origin),
                               authorization_request.records_release_scope(records_release)
                               if records_release else nullcontext()):
-                            result = await run_in_threadpool(invoke_bound, bound_principal, kwargs)
-                        if write_intake.drainer_for(vault_root) is not None:
+                            try:
+                                result = await run_in_threadpool(invoke_bound, bound_principal, kwargs)
+                            except cli_ops.OpError as exc:
+                                if not signed or not delivery.receipt:
+                                    raise
+                                # A stored receipt's refusal needs the same wire checks as its successful reply.
+                                receipt_refusal, result = exc, None
+                        # The hook consumes only the preference. Save notices belong on replies the agent sees.
+                        cadence_only = (
+                            _cmd.name == "activate_context" and isinstance(result, dict)
+                            and result.get(hook_cadence_carrier.ONLY_KEY) is True
+                        )
+                        if receipt_refusal is None and not cadence_only and write_intake.drainer_for(vault_root) is not None:
                             from . import write_intake_notice
 
                             notice = await run_in_threadpool(
@@ -702,14 +741,14 @@ def register_rest_facade(
                                           principal_module.request_scope(bound_principal)):
                                         return authorization_transport.release_receipt(
                                             delivery, bound_principal, result, check_boundary=check_boundary,
-                                            name_unsettled=lambda block: write_intake.render_unsettled_writes(block, result),
+                                            rewrite=lambda change: change(result),
                                         )
 
                                 result = await run_in_threadpool(finish_receipt)
                             else:
                                 await run_in_threadpool(check_boundary)
                         preview_response = None
-                        if check is not None:
+                        if check is not None and receipt_refusal is None:
                             with request_budget.checking(check):
                                 if await run_in_threadpool(managed_preview_stop, vault_root, bound_principal) is None:
                                     raise authorization_request.AuthorizationContextUnavailable
@@ -746,8 +785,10 @@ def register_rest_facade(
 
                     async def finalize():
                         def release(response):
-                            def name_unsettled(block):
-                                named = write_intake.render_unsettled_writes(block, result)
+                            def rewrite(change):
+                                if receipt_refusal is not None:
+                                    return response
+                                named = change(result)
                                 return response if named is result else RestJSONResponse(
                                     cli_ops.envelope(True, data=named),
                                 )
@@ -756,16 +797,18 @@ def register_rest_facade(
                                   principal_module.request_scope(bound_principal)):
                                 return authorization_transport.release_receipt(
                                     delivery, bound_principal, response, check_boundary=check_boundary,
-                                    name_unsettled=name_unsettled, check=check,
+                                    rewrite=rewrite, check=check,
                                 )
 
                         try:
                             response = preview_response
-                            if response is None:
+                            if response is None and receipt_refusal is None:
                                 response = await run_in_threadpool(RestJSONResponse, cli_ops.envelope(True, data=result))
                             await check_origin()
                             response = await run_in_threadpool(release, response)
                         except write_intake._ReceiptCountsUnavailable:
+                            if receipt_refusal is not None:
+                                return await refuse(authorization_request.AuthorizationContextUnavailable(), "OP_ERROR")
                             response = RestJSONResponse(cli_ops.envelope(
                                 True, data=write_intake.withhold_receipt_counts(result),
                             ))
@@ -779,6 +822,8 @@ def register_rest_facade(
                         except response_errors as exc:
                             return await refuse(exc, "OP_ERROR")
 
+                        if receipt_refusal is not None:
+                            return await refuse(receipt_refusal, "OP_ERROR")
                         return observe_after_send(response, log_success)
 
                     send_receipt = observation_deferred = True

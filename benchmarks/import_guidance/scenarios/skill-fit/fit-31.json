@@ -1,0 +1,10 @@
+{
+  "id": "fit-31",
+  "title": "Where to keep the emergency fund",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "Should I move the emergency fund out of the credit union into something that pays more interest?"
+  ]
+}

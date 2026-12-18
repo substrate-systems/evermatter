@@ -24,6 +24,7 @@ tests/fixtures/*
 !scripts/
 scripts/*
 !scripts/check-media-samples.py
+!scripts/check-speech-cache.py
 # The cellctl image copies the key custodian package from this context
 # (infra/cellctl/Dockerfile, named context `repository`).
 !infra/

@@ -3,11 +3,24 @@
 from __future__ import annotations
 
 import dataclasses
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
-from evermatter import call_spans, find, freshness, semantic_contract, vault
+from evermatter import (
+    call_spans,
+    find,
+    foreground_priority,
+    freshness,
+    page_names,
+    request_budget,
+    semantic_contract,
+    vault,
+)
 from evermatter.vault import WikilinkResolver
 
 
@@ -51,6 +64,73 @@ def warm_corpus(tmp_path: Path) -> Path:
     )
     semantic_contract.build_corpus_context(tmp_path)
     return tmp_path
+
+
+@pytest.mark.parametrize("watched", [True, False])
+def test_title_reads_leave_file_membership_checks_to_the_worker(
+    warm_corpus: Path, monkeypatch: pytest.MonkeyPatch, watched: bool,
+) -> None:
+    """A warm corpus used to make each title read walk every path and rebuild the maps."""
+    if not watched:
+        freshness.clear()
+    walks = []
+    walk = vault.walk_vault_md
+
+    def observe(*args, **kwargs):
+        walks.append(threading.current_thread())
+        return walk(*args, **kwargs)
+
+    monkeypatch.setattr(vault, "walk_vault_md", observe)
+    path = "Knowledge Base/Notes/Insights/alpha.md"
+    with request_budget.bound_to(None):
+        assert page_names.resolve_page(warm_corpus, "Alpha") == path
+    if not watched:
+        # A previous build alone cannot certify a later request when no watcher sees the edit.
+        (warm_corpus / path).write_text(_page("Revised"), encoding="utf-8")
+    with request_budget.bound_to(None):
+        assert page_names.resolve_page(warm_corpus, "Alpha" if watched else "Revised") == path
+    assert threading.current_thread() not in walks
+
+
+def test_title_reads_recover_when_the_watcher_starts_after_a_disk_build(warm_corpus: Path) -> None:
+    """The same digest without a watcher checkpoint used to leave every retry warming."""
+    freshness.clear()
+    find.shared_resolver(warm_corpus)
+    freshness.seed(
+        warm_corpus, "vault",
+        ((str(path), freshness.stat_signature(path)) for path in vault.walk_vault_md(warm_corpus)),
+    )
+    with request_budget.bound_to(None):
+        assert page_names.resolve_page(warm_corpus, "Alpha") == "Knowledge Base/Notes/Insights/alpha.md"
+
+
+def test_unwatched_readers_waiting_on_the_same_title_build_both_get_the_page(
+    warm_corpus: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker used to give the result only to the request that started it."""
+    freshness.clear()
+    waiting = threading.Barrier(3)
+    bulk = foreground_priority.bulk
+    awaiting = foreground_priority.awaiting_bulk
+
+    @contextmanager
+    def together(scope, **kwargs):
+        with scope(**kwargs):
+            waiting.wait(timeout=5)
+            yield
+
+    # Both reads have joined by the time the worker starts checking the vault.
+    monkeypatch.setattr(foreground_priority, "bulk", lambda **kw: together(bulk, **kw))
+    monkeypatch.setattr(foreground_priority, "awaiting_bulk", lambda: together(awaiting))
+
+    def read(title):
+        with request_budget.bound_to(None):
+            return page_names.resolve_page(warm_corpus, title)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(read, ["Alpha", "Beta"])) == [
+            "Knowledge Base/Notes/Insights/alpha.md", "Knowledge Base/Notes/Insights/beta.md",
+        ]
 
 
 def test_warm_corpus_supplies_cold_writer_snapshot_without_body_rebuild(
@@ -152,6 +232,63 @@ def test_a_moved_corpus_caption_remains_visible_in_writer_timing(warm_corpus: Pa
     finally:
         call_spans.pop_call_spans(token)
         call_spans.MCP_CALL_TOKEN.reset(handle)
+
+
+def test_a_budgeted_writer_takes_the_corpus_route_while_a_build_holds_the_resolver_lock(
+    warm_corpus: Path,
+) -> None:
+    """A budgeted write waited behind a whole-vault resolver build for as long as the build ran."""
+    token = "writer-lock-busy"
+    handle = call_spans.MCP_CALL_TOKEN.set(token)
+    budget = request_budget.set_current(request_budget.RequestBudget(seconds=50))
+    # A plain lock has no owner: holding it here stands for a build on another thread.
+    assert find._RESOLVER_LOCK.acquire(timeout=5)
+    try:
+        started = time.monotonic()
+        snapshot = find.writer_resolver_snapshot(warm_corpus)
+        waited = time.monotonic() - started
+        rows = call_spans.pop_call_spans(token)
+    finally:
+        find._RESOLVER_LOCK.release()
+        request_budget.reset_current(budget)
+        call_spans.pop_call_spans(token)
+        call_spans.MCP_CALL_TOKEN.reset(handle)
+
+    assert "Knowledge Base/Records/record" in snapshot.full_paths
+    fields = next(row["fields"] for row in rows if row["name"] == "writer.resolver_snapshot")
+    assert fields["lock_busy"] == 1 and fields["corpus_entries"] == 1
+    # The peek waits at most its bound before the corpus route; the bound here is loose for a loaded runner.
+    assert waited < 5.0
+
+
+def test_an_unbudgeted_writer_waits_for_the_resolver_lock(warm_corpus: Path) -> None:
+    """An unbudgeted file-mode write built a second whole-vault resolver beside the one holding the lock."""
+    token = "writer-lock-wait"
+    done: dict[str, object] = {}
+
+    def write() -> None:
+        handle = call_spans.MCP_CALL_TOKEN.set(token)
+        try:
+            done["snapshot"] = find.writer_resolver_snapshot(warm_corpus)
+            done["rows"] = call_spans.pop_call_spans(token)
+        finally:
+            call_spans.MCP_CALL_TOKEN.reset(handle)
+
+    assert find._RESOLVER_LOCK.acquire(timeout=5)
+    writer = threading.Thread(target=write, daemon=True)
+    try:
+        writer.start()
+        # Many times the budgeted peek's bound: a writer that only peeked has taken another route by now.
+        writer.join(timeout=1.0)
+        still_waiting = writer.is_alive()
+    finally:
+        find._RESOLVER_LOCK.release()
+    writer.join(timeout=30)
+
+    assert still_waiting and not writer.is_alive()
+    assert "Knowledge Base/Records/record" in done["snapshot"].full_paths
+    fields = next(row["fields"] for row in done["rows"] if row["name"] == "writer.resolver_snapshot")
+    assert "lock_busy" not in fields
 
 
 def test_resolver_entries_decline_when_broad_membership_exceeds_semantic_entries(

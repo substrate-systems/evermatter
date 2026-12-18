@@ -23,6 +23,16 @@
     k3s_agent_join_token: "{{ 'K10' ~ k3s_server_ca.stat.checksum ~ '::node:' ~ k3s_agent_token }}"
   no_log: true
 
+- name: Install the K3s agent join token file
+  ansible.builtin.copy:
+    content: "{{ k3s_agent_join_token }}\n"
+    dest: "{{ k3s_join_token_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart K3s
+
 - name: Install the K3s agent configuration
   ansible.builtin.template:
     src: agent-config.yaml.j2

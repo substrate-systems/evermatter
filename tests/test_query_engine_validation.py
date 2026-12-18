@@ -128,6 +128,8 @@ def test_normalization_binds_fields_and_keeps_injection_literal_in_immutable_ir(
         ({"page": {"offset": 5}}, "QUERY_KEY_UNKNOWN", "page.offset"),
         ({"mode": "author"}, "QUERY_VALUE_INVALID", "mode"),
         ({"execution_profile": "unlimited"}, "QUERY_VALUE_INVALID", "execution_profile"),
+        # The agenda census bound is served only by its own route; a query tool never takes it.
+        ({"execution_profile": "census"}, "QUERY_VALUE_INVALID", "execution_profile"),
     ],
 )
 def test_invalid_request_has_repairable_addressed_findings(declarations, query, code, at):

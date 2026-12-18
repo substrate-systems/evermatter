@@ -1001,6 +1001,7 @@ def test_built_in_vocabulary_is_pinned_so_additions_stay_reviewable() -> None:
     assert set(st.builtin_kinds()) == {
         "app-note",
         "article",
+        "audio",
         "book",
         "contract-legal-document",
         "correspondence",
@@ -1173,7 +1174,7 @@ def test_selecting_a_pack_creates_no_taxonomy_entry(vault: Path) -> None:
 # Capture surfaces
 # ---------------------------------------------------------------------------
 def _capture_alias_argv(argv: list[str]) -> list[str]:
-    """The core-op argv the `exomem capture` alias builds, without executing it."""
+    """The core-op argv the `evermatter capture` alias builds, without executing it."""
     from unittest import mock
 
     from evermatter import __main__ as cli

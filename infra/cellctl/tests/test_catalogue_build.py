@@ -17,10 +17,13 @@ from cellctl import main, reconcile
 from cellctl.catalogue_build import BuildConfig, BuildJob
 from cellctl.k8s_client import ClusterClient
 from cellctl.manifests import (
+    CATALOGUE_BACKUP_EXCLUDES,
     CATALOGUE_BUILD_NODE_ANNOTATION,
+    FACE_INDEX_BACKUP_EXCLUDES,
     HOLD_ANNOTATION,
     JOB_KIND_CATALOGUE_BUILD,
     JOB_KIND_LABEL,
+    ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES,
     STATE_BACKUP_EXCLUDES,
     CellManifestSpec,
     ResourceSettings,
@@ -162,6 +165,14 @@ def test_every_backup_excludes_only_state_catalogue_families_and_sidecars(read_o
     args = shlex.split(script)
     excludes = [args[i + 1] for i, arg in enumerate(args) if arg == "--exclude"]
     assert excludes == list(STATE_BACKUP_EXCLUDES)
+    # Each state-relative name composed onto both state homes keeps the set the earlier
+    # string-replacement build produced: the old-home mirrors first under the new home, then the old.
+    legacy_build = tuple(
+        pattern.replace("/data/host/.local/state/exomem/", home, 1)
+        for home in ("/data/host/.local/state/evermatter/", "/data/host/.local/state/exomem/")
+        for pattern in (*CATALOGUE_BACKUP_EXCLUDES, *FACE_INDEX_BACKUP_EXCLUDES, *ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES)
+    )
+    assert excludes == list(legacy_build)
     for name in (".lexical-staged-" + "a" * 16 + ".sqlite", ".lexical.sqlite.rebuild-" + "b" * 32 + ".tmp"):
         for suffix in ("", "-wal", "-shm", "-journal"):
             assert any(fnmatch.fnmatchcase("/data/host/.local/state/exomem/state/vault-key/" + name + suffix, p)

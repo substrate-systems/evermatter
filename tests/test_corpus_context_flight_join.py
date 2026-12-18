@@ -636,6 +636,11 @@ _DECLARED_UNBOUNDED_JOINS = {
         "process.wait",
     ): "offer Job reaping the restic dump it has just killed, outside request serving",
     (
+        "managed_stop.py",
+        "main",
+        "StopDrain(args.directory, worker, args.seconds, unit_descriptor=args.descriptor).wait",
+    ): "the upgrade's drain-unit command; StopDrain.poll raises BackgroundWorkBusy once --seconds pass, outside request serving",
+    (
         "cloud_export_client.py",
         "_run_age",
         "process.wait",
@@ -734,6 +739,11 @@ _DECLARED_UNBOUNDED_JOINS = {
     ): "enclosed by asyncio.wait_for with the remaining migration/handoff deadline",
     (
         "service_manager.py",
+        "WorkerRuntime.migrate_store_default",
+        "self.child.wait",
+    ): "enclosed by asyncio.wait_for with the remaining default-migration deadline",
+    (
+        "service_manager.py",
         "WorkerRuntime.cleanup_cancellations",
         "self.child.wait",
     ): "enclosed by asyncio.wait_for with the remaining downgrade-cleanup deadline",
@@ -804,6 +814,12 @@ _DECLARED_UNBOUNDED_JOINS = {
         "self.lock.wait",
     ): "the due-state drainer is a background thread per vault that idles until an append, a due "
     "replay or the stop notifies it; no request thread runs it",
+    (
+        "write_intake_notice.py",
+        "_Counter._refresh_loop",
+        "self.wake.wait",
+    ): "the save notice's refresh thread is one background daemon per vault root that idles until a caller "
+    "asks for counts; a caller waits on its own bounded ask, never on this loop",
 
 }
 

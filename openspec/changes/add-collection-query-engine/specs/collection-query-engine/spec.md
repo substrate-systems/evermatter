@@ -22,8 +22,12 @@ The system SHALL accept a closed version-1 structured query over Records, Planni
 - **THEN** it is bound as literal data and cannot change the prepared query or schema
 
 #### Scenario: Undeclared executable input is refused
-- **WHEN** a request supplies SQL, an unknown operator, an undeclared field or a cross-vault relation
+- **WHEN** a structured-grammar request supplies SQL in a grammar field, an unknown operator, an undeclared field or a cross-vault relation
 - **THEN** validation refuses before item values are read and identifies only authorized request field paths
+
+#### Scenario: Governed SQL is a separate mode
+- **WHEN** a request sends a statement as the query's `sql` key
+- **THEN** the structured grammar does not compile it, and `governed-sql-queries` governs it
 
 ### Requirement: Declared indexes have migration-owned lifecycle and budgets
 
@@ -112,7 +116,7 @@ Version 1 SHALL support up to 4 explicit sort keys with direction/null placement
 
 ### Requirement: Grouping supports multiple exact aggregates and HAVING
 
-Version 1 SHALL support up to 4 group keys, source-local day/ISO-week/month buckets, 8 named aggregates (`count`, `sum`, `avg`, `min`, `max`, `percentile`, `distinct_count`), each with an optional `where` over the same admitted rows, and HAVING over group keys/aggregate aliases. Percentile SHALL be exact continuous interpolation at `(n-1)*p`, with p in [0,1]. Null/missing SHALL be separate group keys and excluded from field reductions. Empty input SHALL produce zero count/distinct-count, null other aggregates, and no grouped rows. Pre-HAVING groups SHALL cap at 1,000; exceeding it SHALL fail rather than silently trim a reduction. Group pages SHALL default/cap at 50/200.
+Version 1 SHALL support up to 4 group keys, source-local day/ISO-week/month buckets, 8 named aggregates (`count`, `sum`, `avg`, `min`, `max`, `percentile`, `distinct_count`), each with an optional `where` over the same admitted rows, and HAVING over group keys/aggregate aliases. Percentile SHALL be exact continuous interpolation at `(n-1)*p`, with p in [0,1]. Null/missing SHALL be separate group keys and excluded from field reductions. Empty input SHALL produce zero count/distinct-count, null other aggregates, and no grouped rows. Pre-HAVING groups SHALL cap at 1,000; exceeding it SHALL fail rather than silently trim a reduction. Group pages SHALL default/cap at 50/200. `order_by` on a grouped query SHALL accept group keys and aggregate aliases; groups SHALL be ordered by the named keys with group identity as the final tie-breaker, and a continuation SHALL resume after the last returned group in that order, so pages neither repeat nor skip a group. An `order_by` entry the executor cannot honour SHALL be refused, never ignored. A group-limit failure SHALL name only repairs that apply to the query's keys: a bucket or window change only for a bucketed key, otherwise a narrower `where` or a coarser key.
 
 #### Scenario: One grouped query computes several reductions
 - **WHEN** a query groups invented executions by month/status and asks for count, sum, average, median and distinct recipe count with HAVING
@@ -125,6 +129,14 @@ Version 1 SHALL support up to 4 group keys, source-local day/ISO-week/month buck
 #### Scenario: Too many groups are not reported as a complete page
 - **WHEN** admitted input yields 1,001 groups before HAVING
 - **THEN** the result is a typed group-limit failure with no apparently complete aggregates
+
+#### Scenario: Groups are ordered by an aggregate
+- **WHEN** a query groups invented albums by artist, counts them and orders by the count descending with a page of 3
+- **THEN** the first page holds the three artists with the highest counts, ties ordered by artist, and the next page continues from the third without repeating or skipping a group
+
+#### Scenario: A group-limit repair fits the key
+- **WHEN** a query that groups by an unbucketed string field exceeds 1,000 groups
+- **THEN** the failure suggests a narrower `where` or a coarser key and names no day window or bucket
 
 ### Requirement: Joins follow only declared current-item relations
 
@@ -236,7 +248,7 @@ The engine SHALL remain default-off until parent P1a prerequisites and phase gat
 
 ### Requirement: Agent query lifecycle supports self-correction
 
-The system SHALL expose compose, explain, safe cost preview, dry-run and execution through one versioned query envelope on existing non-frozen MCP tool names, sharing the same IR and query leaf with CLI/REST. Explain SHALL identify authorized logical indexes/access stages, bounds and release strategy without raw SQL or hidden statistics. Compose SHALL normalize/validate without value reads; dry-run SHALL bind/admit/prepare without executing results or persistent changes. Saved views SHALL accept typed value parameters only and SHALL be revalidated after incremental query refinement. Errors SHALL carry a stable code, request field, expected/allowed released values, repair guidance and retryability suitable for an agent to correct its request.
+The system SHALL expose compose, explain, safe cost preview, dry-run and execution through one versioned query envelope on existing non-frozen MCP tool names, sharing the same IR and query leaf with CLI/REST. For the structured grammar, explain SHALL identify authorized logical indexes/access stages, bounds and release strategy without raw SQL or hidden statistics. Compose SHALL normalize/validate without value reads; dry-run SHALL bind/admit/prepare without executing results or persistent changes. Saved views SHALL accept typed value parameters only and SHALL be revalidated after incremental query refinement. Errors SHALL carry a stable code, request field, expected/allowed released values, repair guidance and retryability suitable for an agent to correct its request.
 
 #### Scenario: Agent refines an expensive query
 - **WHEN** an agent previews a wide time-range reduction beyond admitted cost
@@ -356,7 +368,7 @@ Declared daily/ISO-week rollups SHALL use each record's source-local day basis a
 
 ### Requirement: Unified query IR preserves governance across backends
 
-The system SHALL use a backend-neutral typed IR for documents, collection rows and graph references with stable semantic/ontology identities. Source scans, declared joins, reductions and sibling traversals SHALL carry one row-and-field admission plan; every backend SHALL compile its release predicates and reject withheld-field dependencies before evaluation/projection/reduction. SQLite SHALL be the only delivered backend in this change. Unknown or unavailable domain/operation capabilities SHALL refuse explicitly. Future backends SHALL pass the same semantic/rows-absent corpus and cancellation/snapshot contract without requiring changed agent queries or weakened release rules. Markdown documents SHALL remain file-canonical, with current read-only metadata/unit projections. Scale tiers SHALL distinguish measured embedded gates from future hosted/billions targets and use explicit migration/equivalence proof for promotion.
+The system SHALL use a backend-neutral typed IR for documents, collection rows and graph references with stable semantic/ontology identities. Source scans, declared joins, reductions and sibling traversals SHALL carry one row-and-field admission plan; every backend SHALL compile its release predicates and reject withheld-field dependencies before evaluation/projection/reduction. SQLite SHALL be the only delivered backend in this change. Unknown or unavailable domain/operation capabilities SHALL refuse explicitly. Future backends SHALL pass the same semantic/rows-absent corpus and cancellation/snapshot contract without requiring changed agent queries or weakened release rules. The governed SQL mode is outside this neutrality promise: its statements are SQLite SQL over a SQLite sandbox whatever engine holds the store. Markdown documents SHALL remain file-canonical, with current read-only metadata/unit projections. Scale tiers SHALL distinguish measured embedded gates from future hosted/billions targets and use explicit migration/equivalence proof for promotion.
 
 #### Scenario: Same request targets a backend lacking admitted traversal
 - **WHEN** the fake adapter used by contract tests does not support a required graph/release operation

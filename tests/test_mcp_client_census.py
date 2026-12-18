@@ -1,4 +1,4 @@
-"""The call ledger and `exomem doctor` say which protocol features each MCP client declares.
+"""The call ledger and `evermatter doctor` say which protocol features each MCP client declares.
 
 The cases about what a call records drive the real MCP HTTP app, so the revision and
 capabilities are read from the request the way a client sends them, not from a faked
@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -19,7 +20,7 @@ from typing import Any
 import httpx
 import pytest
 
-from evermatter import call_ledger, doctor, server
+from evermatter import call_ledger, doctor, privacy_log, server
 
 LEGACY_VERSION = "2025-11-25"
 MODERN_VERSION = "2026-07-28"
@@ -41,7 +42,7 @@ def ledger_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @asynccontextmanager
 async def _client(*, stateless: bool) -> AsyncIterator[httpx.AsyncClient]:
-    mcp = server.ExomemFastMCP("census")
+    mcp = server.EvermatterFastMCP("census")
     mcp.add_middleware(server.CallTraceMiddleware())
 
     @mcp.tool
@@ -312,7 +313,7 @@ def _write_rows(path: Path, rows: list[dict[str, Any]]) -> None:
 @pytest.mark.anyio
 async def test_a_server_side_call_that_no_client_session_carries_still_leaves_its_row(ledger_dir: Path) -> None:
     # `mcp.call_tool` has a request context but no session, and FastMCP raises RuntimeError on `session`.
-    mcp = server.ExomemFastMCP("census")
+    mcp = server.EvermatterFastMCP("census")
     mcp.add_middleware(server.CallTraceMiddleware())
 
     @mcp.tool
@@ -361,6 +362,26 @@ async def test_content_private_logging_keeps_only_the_official_extension_ids_and
     assert row["client_extensions_other"] == 1
     assert "com.example" not in (ledger_dir / "ledger.jsonl").read_text(encoding="utf-8")
     assert "+1 other" in doctor._check_mcp_clients().message
+
+
+def test_a_moved_sdk_extension_id_still_leaves_a_content_private_row(
+    ledger_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # With the SDK constant unavailable the row fails closed: every declared id is caller-chosen text.
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setitem(sys.modules, "fastmcp.utilities.tasks", None)
+    privacy_log._official_extension_ids.cache_clear()
+    try:
+        row = call_ledger.build_row(
+            sequence=1, prev_hash=call_ledger.GENESIS_HASH, request_id="r", tool="probe", outcome="ok",
+            duration_ms=1.0, client_extensions=[TASKS],
+        )
+    finally:
+        privacy_log._official_extension_ids.cache_clear()
+
+    assert row["client_extensions"] == []
+    assert row["client_extensions_other"] == 1
+    assert row["row_hash"] == call_ledger.row_hash(row)
 
 
 @pytest.mark.anyio

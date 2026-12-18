@@ -77,6 +77,22 @@ def recognise(rel_path: str, frontmatter: Mapping[str, Any] | None) -> Skill | N
     return Skill(name, description) if name and description else None
 
 
+#: The published Agent Skills limit on a skill's name, which a client that lists skills over MCP enforces.
+NAME_MAX_CHARS = 64
+
+
+def name_fits_format(name: str) -> bool:
+    """Whether `name` meets the Agent Skills name format a client enforces when it lists a skill.
+
+    The format is 1 to 64 characters of lowercase ASCII letters and digits, in parts that single hyphens join: no
+    leading, trailing or doubled hyphen. It is a published format, so this checks shape and never meaning. A name
+    outside it is still a skill for the catalogue and `read_page`; only a client that lists skills refuses it.
+    """
+    if not 0 < len(name) <= NAME_MAX_CHARS:
+        return False
+    return all(part and part.isascii() and part.isalnum() and part == part.lower() for part in name.split("-"))
+
+
 def names_skill_file(target: str) -> bool:
     """Whether a path or link target ends in the Agent Skills file name, with or without `.md`.
 

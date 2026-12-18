@@ -262,10 +262,10 @@ def test_legacy_negative_reference_is_indexed_without_repeat_scan(
     calls = 0
     original_scan = memory_refs._scan_pages
 
-    def counted_scan(root: Path):
+    def counted_scan(root: Path, **kwargs):
         nonlocal calls
         calls += 1
-        return original_scan(root)
+        return original_scan(root, **kwargs)
 
     monkeypatch.setattr(memory_refs, "_scan_pages", counted_scan)
     index = memory_refs.ReferenceIndex(vault)
@@ -291,10 +291,10 @@ def test_bulk_reference_lookup_does_not_scan_per_result(
     calls = 0
     original_scan = memory_refs._scan_pages
 
-    def counted_scan(root: Path):
+    def counted_scan(root: Path, **kwargs):
         nonlocal calls
         calls += 1
-        return original_scan(root)
+        return original_scan(root, **kwargs)
 
     monkeypatch.setattr(memory_refs, "_scan_pages", counted_scan)
     index = memory_refs.ReferenceIndex(vault)
@@ -316,10 +316,10 @@ def test_concurrent_reference_lookup_shares_initial_rebuild(
     calls = 0
     original_scan = memory_refs._scan_pages
 
-    def counted_scan(root: Path):
+    def counted_scan(root: Path, **kwargs):
         nonlocal calls
         calls += 1
-        return original_scan(root)
+        return original_scan(root, **kwargs)
 
     monkeypatch.setattr(memory_refs, "_scan_pages", counted_scan)
     with ThreadPoolExecutor(max_workers=8) as pool:

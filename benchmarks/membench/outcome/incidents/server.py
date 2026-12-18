@@ -54,6 +54,19 @@ def lay_exomem_command(root: Path, arm: Path, arm_env: Mapping[str, str] | None 
     return directory
 
 
+def cut_the_network(directory: Path) -> None:
+    """Make the sandbox reach nothing: ``curl`` and the arm's two CLI names cannot connect, as curl exits 7.
+
+    ``directory`` is the one ``lay_exomem_command`` filled, which sits first on the actor's PATH, so each
+    script replaces the command of its name. The CLI is cut too: it would otherwise keep the file over the
+    loopback server and answer a question the case means to put to a sandbox with no network.
+    """
+    for name in ("curl", "evermatter", "exomem"):
+        command = directory / name
+        command.write_text('#!/bin/sh\necho "Failed to connect to the server: connection refused" >&2\nexit 7\n')
+        command.chmod(0o755)
+
+
 def _await_ready(base_url: str, server: subprocess.Popen, log: Path) -> None:
     deadline = time.monotonic() + READY_SECONDS
     while time.monotonic() < deadline:
@@ -99,6 +112,8 @@ def loopback_mcp(
     surface: str | None = None,
     arm_env: Mapping[str, str] | None = None,
     fault: bool = False,
+    rest_api_key: str | None = None,
+    https_origin: bool = False,
 ) -> Iterator[dict]:
     """Serve the arm's product on 127.0.0.1 and yield the session's ``--mcp-config`` entry.
 
@@ -108,10 +123,16 @@ def loopback_mcp(
     principal, and the arm withholds the task context (declared methods and leads) from it. ``instructionless``
     starts the server through the skills-client launcher, which removes its initialize instructions;
     ``surface`` sets the ``EVERMATTER_SURFACE`` it serves. ``fault`` starts it with the hooks of ``save_fault.py``,
-    which stay idle until the runner arms them.
+    which stay idle until the runner arms them. ``rest_api_key`` turns on this server's ``/api/*`` facade under
+    that key, which the case hands to the unit's hooks (``hooks_reach_service``); it opens nothing beyond this
+    loopback port, and the runner mints a fresh one per unit. ``https_origin`` gives the server an HTTPS public
+    origin on the same port, as the personal service behind its TLS tunnel has, so it mints download and excerpt
+    links; the session still connects over loopback HTTP, and nothing in the unit can fetch those links.
     """
     port = free_port()
     base_url = f"http://127.0.0.1:{port}"
+    # The product mints a download link only under an HTTPS origin; the sign-in's issuer and audience follow it.
+    origin = f"https://127.0.0.1:{port}" if https_origin else base_url
     signing_root = secrets.token_hex(16)
     home = root / "auth-home"
     # Placeholders: the loopback server never signs a person in through GitHub, and only the arm's own
@@ -121,7 +142,7 @@ def loopback_mcp(
         **child_env(root, arm, arm_env),
         **({"EVERMATTER_SURFACE": surface} if surface else {}),
         "FASTMCP_HOME": str(home),
-        "EVERMATTER_BASE_URL": base_url,
+        "EVERMATTER_BASE_URL": origin,
         "GITHUB_CLIENT_ID": "incident-loopback",
         "GITHUB_CLIENT_SECRET": secrets.token_hex(16),
         "EVERMATTER_GITHUB_USERNAME": login,
@@ -131,10 +152,11 @@ def loopback_mcp(
         # must not answer UPLOAD_DISABLED. The value never enters the run record.
         "EVERMATTER_UPLOAD_TOKEN": secrets.token_urlsafe(32),
         **({"EVERMATTER_OWNER_OAUTH_SUBJECT": f"github:{user_id}"} if remote_owner else {}),
+        **({"EVERMATTER_REST_API_KEY": rest_api_key} if rest_api_key else {}),
     }
     token = mint(
         {
-            "base_url": base_url,
+            "base_url": origin,
             "home": str(home),
             "signing_root": signing_root,
             "user_id": user_id,

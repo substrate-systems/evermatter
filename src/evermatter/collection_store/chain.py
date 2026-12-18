@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from .. import call_spans
 from . import schema, tokens
 
 
@@ -32,6 +33,7 @@ def recorded_head(conn: sqlite3.Connection) -> tuple[int, str | None]:
     return int(rows.get(schema.META_COMMIT_SEQ, "0")), rows.get(schema.META_STORE_HEAD_HASH)
 
 
+@call_spans.timed("collection_store.chain_verify")
 def verify_store_chain(conn: sqlite3.Connection, *, check=None) -> tuple[int, str | None]:
     """Recompute every head from genesis and return the verified head.
 
@@ -39,10 +41,31 @@ def verify_store_chain(conn: sqlite3.Connection, *, check=None) -> tuple[int, st
     recorded head is not derived from its predecessor, or when the recorded
     ``store_meta`` head disagrees with the last transaction.
     """
-    previous: str | None = None
-    expected_seq = 0
+    return verify_store_chain_range(conn, 0, None, check=check)
+
+
+def verify_store_chain_range(
+    conn: sqlite3.Connection, base_seq: int, base_head: str | None, *, check=None
+) -> tuple[int, str | None]:
+    """Recompute every head after a head the caller already verified, and return the verified head.
+
+    ``(base_seq, base_head)`` is that head; ``(0, None)`` is genesis. The store must still record it
+    at ``base_seq``. Each later head must derive from its predecessor, and ``store_meta`` must name the
+    last one, as :func:`verify_store_chain` checks from genesis. The cost grows with the transactions
+    after the base, not with the store.
+    """
+    if base_seq:
+        row = conn.execute(
+            "SELECT store_head_hash FROM txns WHERE commit_seq = ?", (base_seq,)
+        ).fetchone()
+        if row is None or row[0] != base_head:
+            raise StoreChainError(base_seq, "the base head is not this store's")
+    previous = base_head
+    expected_seq = base_seq
     for commit_seq, event_hash, head in conn.execute(
-        "SELECT commit_seq, event_hash, store_head_hash FROM txns ORDER BY commit_seq"
+        "SELECT commit_seq, event_hash, store_head_hash FROM txns WHERE commit_seq > ? "
+        "ORDER BY commit_seq",
+        (base_seq,),
     ):
         if check is not None:
             check()

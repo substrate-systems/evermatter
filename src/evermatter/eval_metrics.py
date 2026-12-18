@@ -1,6 +1,6 @@
 """Pure ranking-quality metrics for the retrieval eval harness.
 
-No torch, no exomem imports — these operate on already-normalized path strings
+No torch, no Evermatter imports — these operate on already-normalized path strings
 so they're importable in the fast (embedding-free) test suite and reusable by
 `scripts/eval_retrieval.py`. The harness is responsible for canonicalizing
 both the golden-set paths and find()'s returned paths into the same form

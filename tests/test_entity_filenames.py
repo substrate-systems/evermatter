@@ -94,6 +94,21 @@ def test_entity_filename_clash_by_case_between_different_titles_is_entity_exists
     assert [name for name in siblings if name.casefold() == "orbit lab.md"] == ["Orbit Lab.md"]
 
 
+def test_entity_filename_clash_with_a_fullwidth_named_file_is_entity_exists(vault: Path) -> None:
+    """Every door opens `A（B）.md` as `A(B).md`, so the plain name written beside it makes both unreadable."""
+    folder = (vault / _create(vault, "Orbit Lab").path).parent
+    older = folder / "検索融合（RRF）.md"
+    older.write_text("---\ntype: entity\ntitle: Unrelated older page\n---\n\nbody\n", encoding="utf-8")
+    before = older.read_bytes()
+
+    with pytest.raises(link_module.LinkError) as refused:
+        _create(vault, "検索融合（RRF）")
+
+    assert refused.value.code == "ENTITY_EXISTS"
+    assert older.read_bytes() == before
+    assert sorted(entry.name for entry in folder.iterdir() if "RRF" in entry.name) == [older.name]
+
+
 def test_explicit_slug_still_names_the_file(vault: Path) -> None:
     result = _create(vault, "Brûlerie Ötzberg", slug="brulerie-otzberg")
 

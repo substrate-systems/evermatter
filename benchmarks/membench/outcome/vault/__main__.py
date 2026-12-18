@@ -15,6 +15,7 @@ from pathlib import Path
 from .. import billing
 from ..isolation import ACTOR_EFFORT, ACTOR_MODEL
 from ..judging import DEFAULT_MODELS, JudgeSpec
+from ..workspace import admit_disk
 from . import judge, report, run, seed, suite, trace
 
 
@@ -36,6 +37,7 @@ def cmd_select(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    admit_disk()
     run_dir = run.run(
         args.run_id,
         codes=args.arms,
@@ -114,6 +116,7 @@ def cmd_seed(args: argparse.Namespace) -> int:
     the_suite = suite.load()
     if args.inputs not in the_suite.inputs:
         raise SystemExit(f"the configuration has no inputs {args.inputs!r}")
+    admit_disk()
     arm_env = {"EVERMATTER_DISABLE_EMBEDDINGS": ""}
     if args.threads:
         arm_env["EVERMATTER_CPU_THREADS"] = str(args.threads)
@@ -152,7 +155,9 @@ def add(top: argparse.ArgumentParser) -> None:
         help="print the cases the impact selection keeps, and why it sets the others apart",
     )
     held_out(p_select)
-    p_run = sub.add_parser("run", help="play the selected cases on API credits")
+    p_run = sub.add_parser(
+        "run", help="play the selected cases on API credits, or on the subscription when declared"
+    )
     p_run.add_argument("--run-id", required=True)
     p_run.add_argument(
         "--arms",

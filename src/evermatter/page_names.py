@@ -5,7 +5,8 @@ a KB shorthand keep the meaning they had. Two more spellings now name a page:
 
 * a title, found through the writer resolver (`_default_resolver`): in store mode the resident
   corpus that every commit advances, else `find.shared_resolver`, so a page created a second ago
-  resolves;
+  resolves; a call under a request budget never builds one itself, and refuses with
+  `PageTitlesWarming` when the background build outlasts its short wait;
 * a short id, `<7 base32 of exomem_id>.<4 base32 of the content hash>`: the head names the page and
   survives edits and moves, the tail names the version the caller read.
 
@@ -17,18 +18,22 @@ pages hold resolves to nothing, exactly like an unknown title.
 from __future__ import annotations
 
 import base64
+import difflib
+import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from . import (
+    call_spans,
     capabilities,
     find,
     find_corpus,
     lifecycle_statuses,
     memory_refs,
     page_ids,
+    request_budget,
     reserved_paths,
     semantic_contract,
     vault,
@@ -42,6 +47,8 @@ from .kbdir import kb_page_target, managed_join, managed_root
 MAX_CANDIDATES = 5
 #: Newest-first ordering reads the frontmatter of the candidates, so the read is bounded.
 _MAX_CANDIDATES_READ = 100
+#: A refusal for a name that matches no page offers at most this many near titles.
+MAX_NEAR_TITLES = 3
 #: The retry names the id of the page the caller picks; the caller fills it in.
 ID_PLACEHOLDER = "<id>"
 #: Pages that share one id (a copied file) cannot be told apart by it, so the retry names a path.
@@ -93,6 +100,47 @@ class AmbiguousTitle(OpError):
     """Several pages the caller may see answer one name; the refusal lists up to `MAX_CANDIDATES`."""
 
 
+#: How long a caller waits before it names the page again: the refusal started the one background
+#: build of the title index, which reads every page, so an instant retry would meet the same miss.
+_TITLES_WARMING_RETRY_MS = 5000
+#: How long a call under a request budget waits for the background build of the title index before it
+#: refuses: a small vault's build ends within it, and a large one's never holds a request for its whole run.
+_TITLES_BUILD_WAIT_SECONDS = 3.0
+
+
+class PageTitlesWarming(find.RetrievalIndexWarming):
+    """A call under a request budget named a page by title or short id before the title index was ready.
+
+    The resolver that answers such a name is built from every page of the vault, which a request must
+    not wait for. A subclass, so it keeps the retryable `RETRIEVAL_INDEX_WARMING` code and retry fields
+    and only its message differs; a path or id still names the page at once. The message and details
+    are fixed text and the closed `site`, so the terminal filter has nothing in them to scan.
+    """
+
+    # Declared again: the terminal filter reads each class's own declaration, not an inherited one.
+    fixed_terminal = True
+    MESSAGE = "page titles are still being indexed; retry shortly, or name the page by its path or id"
+    REMEDIATION = (
+        "Retry the call shortly, or name the page by its path or id: those need no title index."
+    )
+
+    def __init__(self) -> None:
+        super().__init__(site="page_names", retry_after_ms=_TITLES_WARMING_RETRY_MS)
+
+
+class PageLookupDeadline(find.RetrievalIndexWarming):
+    """A read can exhaust its allowance on a path before it consults the title index."""
+
+    fixed_terminal = True
+    MESSAGE = "The page lookup ran out of time."
+    REMEDIATION = "Retry the same read shortly."
+
+    def __init__(self) -> None:
+        super().__init__(
+            site="page_names", status="temporarily_unavailable", retry_after_ms=_TITLES_WARMING_RETRY_MS
+        )
+
+
 def resolve_reference(root: Path, value: str, *, serve_stale: bool = False) -> str:
     """Resolve a path or memory ref to the page a caller may see, as every page parameter did.
 
@@ -100,6 +148,10 @@ def resolve_reference(root: Path, value: str, *, serve_stale: bool = False) -> s
     so the lookup answers from the identity projection even while the watcher publishes an outside
     edit, rather than scanning the vault.
     """
+    classification = reserved_paths.classify_logical(value)
+    if classification.invalid_code == "UNSAFE_NAME":
+        # A syntax refusal answers the caller's spelling without consulting whether a file exists.
+        raise ValueError(f"{classification.invalid_code}: {classification.reason}")
     try:
         resolved = egress.resolve_visible_identifier(root, value, serve_stale=serve_stale)
     except memory_refs.ReferenceError as exc:
@@ -109,25 +161,46 @@ def resolve_reference(root: Path, value: str, *, serve_stale: bool = False) -> s
     return resolved
 
 
-def _names_a_file(root: Path, raw: str, visible: Callable[[str], bool] | None) -> bool:
-    """Whether `raw` already names a file the caller may see, as a vault- or KB-relative path.
+def _spellings_by_root(raw: str) -> tuple[tuple[str, str], ...]:
+    """(root, vault-relative file) for each file that `raw` can name as a path, in the order `resolve_page` tries them."""
+    stem = raw.removesuffix(".md")
+    return tuple((base, candidate) for base in ("", managed_join("")) for candidate in (f"{base}{raw}", f"{base}{stem}.md"))
+
+
+def path_spellings(raw: str) -> tuple[str, ...]:
+    """The vault-relative files that `raw` can name as a path, in the order `resolve_page` tries them."""
+    return tuple(candidate for _, candidate in _spellings_by_root(raw))
+
+
+def _named_file(root: Path, raw: str, visible: Callable[[str], bool] | None) -> str | None:
+    """The vault-relative path of the file the caller may see that `raw` names as a vault- or KB-relative
+    path, else None.
 
     Such a call keeps its meaning and needs no resolver: a path that exists is never a title. A file
     the caller may not see counts as no file, so that a title shaped like its path is judged as it
-    would be in a vault without the file.
+    would be in a vault without the file. The answer is `raw` under the root at which a spelling
+    matched: a caller that resolves the path against the vault root, as original recovery does,
+    cannot supply the managed-root prefix that `raw` may leave out.
     """
     from .vault_store import read
 
-    stem = raw.removesuffix(".md")
     with egress.decide_without_receipt(root):
-        for base in ("", managed_join("")):
-            for candidate in (f"{base}{raw}", f"{base}{stem}.md"):
-                try:
-                    if read.holds_file(root, candidate) and (visible is None or visible(candidate)):
-                        return True
-                except (OSError, ValueError):
-                    return False
-    return False
+        for base, candidate in _spellings_by_root(raw):
+            try:
+                if read.holds_file(root, candidate) and (visible is None or visible(candidate)):
+                    # Never the matched `.md` spelling itself: a pooled or evicted original has no file at its
+                    # own path, so its companion page matches, and answering that would read the page instead.
+                    return f"{base}{raw}"
+            except (OSError, ValueError):
+                return None
+    return None
+
+
+def names_file(root: Path, value: str) -> bool:
+    """Whether `value` names a file the caller may see by its path, which `resolve_page` answers before any id or
+    title lookup, so a save that adds a page cannot make `value` name another page."""
+    raw = str(value or "").strip()
+    return bool(raw) and _named_file(root, raw, egress.visible_page_filter(root)) is not None
 
 
 def _identity_owners(root: Path, serve_stale: bool) -> Iterable[str]:
@@ -148,13 +221,81 @@ def _default_resolver(root: Path):
     without reading the vault again; `find.shared_resolver` is keyed on the store revision, which
     each commit, derivation slice and registry batch moves, so it rebuilt from every page on
     nearly every save. A corpus that is absent, behind or unproven answers None (no disk build is
-    allowed here), and the shared resolver then answers exactly as it did.
+    allowed here).
+    Under a request budget the call borrows a current index or waits a few seconds for the one
+    background build, and when that has not ended it raises `PageTitlesWarming`: a build reads every page
+    under the resolver lock, so a build inside a request can outlast its budget and hold up every request
+    queued on that lock. Without a budget (the CLI, operations) the shared resolver answers, building when it must.
     """
-    if find_corpus.store_serves(root):
-        resident = find.writer_resolver_snapshot(root, allow_disk=False)
-        if resident is not None:
-            return resident
-    return find.shared_resolver(root)
+    budget = request_budget.current()
+    # A fixed phase label; its one field names the route taken, a count.
+    with call_spans.span("page_names.resolver", {}) as route:
+        stored = find_corpus.store_serves(root)
+        if stored:
+            resident = (
+                find.writer_resolver_snapshot(root, allow_disk=False)
+                if budget is None else semantic_contract.current_store_writer_resolver(root)
+            )
+            if resident is not None:
+                route["resident"] = 1
+                return resident
+        if budget is None:
+            route["shared"] = 1
+            return find.shared_resolver(root)
+        # A file-mode writer snapshot walks every path to prove corpus membership even with disk builds off.
+        borrow = find.borrow_query_resolver if stored else find.borrow_preview_resolver
+        borrowed = borrow(root, schedule_rebuild=False)
+        if borrowed is not None:
+            route["borrowed"] = 1
+            return borrowed
+        built = find.await_query_resolver_build(root, min(_TITLES_BUILD_WAIT_SECONDS, budget.remaining()))
+        if built is not None:
+            route["awaited"] = 1
+            return built
+        route["warming"] = 1
+        # Never None here: `resolve_page` would answer NOT_FOUND for a page that exists.
+        raise PageTitlesWarming()
+
+
+def _owners_for_head(root: Path, head: str, *, serve_stale: bool) -> dict[str, str]:
+    """The stored ids whose head is `head`, each with the path of the page this caller may see.
+
+    The ids come from the store or the identity projection, never from a page's file, so a page the
+    store holds before its file is written still answers.
+    """
+    # The head holds the first 35 bits of an id, and its first 8 hex digits are all inside them, so
+    # they narrow the owners before each survivor is checked in full.
+    leading = base64.b32decode((head + "a").upper()).hex()[:8]
+    found: dict[str, str] = {}
+    stored = memory_refs.store_owners_by_prefix(root, leading)
+    with egress.decide_without_receipt(root):
+        for owner in _identity_owners(root, serve_stale) if stored is None else stored:
+            if not owner.startswith(leading) or page_ids.id_head(owner, "") != head:
+                continue
+            try:
+                found[owner] = egress.resolve_visible_identifier(
+                    root, memory_refs.memory_ref(owner), serve_stale=serve_stale
+                )
+            except memory_refs.ReferenceError as exc:
+                if exc.code == "AMBIGUOUS_REFERENCE":
+                    raise ValueError(f"{exc.code}: {exc.reason}") from exc
+                # Held only by pages this caller may not see, or by none that exists now.
+                continue
+    return found
+
+
+def memory_ref_of_id(root: Path, value: str) -> str | None:
+    """The memory ref of the one page this caller may see whose short id `value` names, else None.
+
+    None covers an id that names no such page, or several (a shared 35-bit head), and a page with no
+    stored id, which has no memory ref to give. While pending identity cannot be proven the lookup
+    raises `RetrievalIndexWarming`, so the caller can say that it could not tell.
+    """
+    raw = str(value or "").strip()
+    if not page_ids.is_page_id(raw):
+        return None
+    owners = _owners_for_head(Path(root), raw.split(".", 1)[0], serve_stale=False)
+    return memory_refs.memory_ref(next(iter(owners))) if len(owners) == 1 else None
 
 
 def _paths_for_head(
@@ -165,26 +306,8 @@ def _paths_for_head(
     A page that holds no id is found through the broad resolver, which `resolver_for` supplies as for a
     title (see `resolve_page`); when it gives none, such a page stays unresolved.
     """
-    # The head holds the first 35 bits of an id, and its first 8 hex digits are all inside them, so
-    # they narrow the owners before each survivor is checked in full.
-    leading = base64.b32decode((head + "a").upper()).hex()[:8]
-    paths: set[str] = set()
-    stored = memory_refs.store_owners_by_prefix(root, leading)
+    paths = set(_owners_for_head(root, head, serve_stale=serve_stale).values())
     with egress.decide_without_receipt(root):
-        for owner in _identity_owners(root, serve_stale) if stored is None else stored:
-            if not owner.startswith(leading) or page_ids.id_head(owner, "") != head:
-                continue
-            try:
-                paths.add(
-                    egress.resolve_visible_identifier(
-                        root, memory_refs.memory_ref(owner), serve_stale=serve_stale
-                    )
-                )
-            except memory_refs.ReferenceError as exc:
-                if exc.code == "AMBIGUOUS_REFERENCE":
-                    raise ValueError(f"{exc.code}: {exc.reason}") from exc
-                # Held only by pages this caller may not see, or by none that exists now.
-                continue
         if paths:
             return sorted(paths)
         # A page with no id of its own is named by a hash of its path.
@@ -274,22 +397,26 @@ def resolve_page(
 ) -> str:
     """The path of the page `value` names, as a title or a short id when it is neither a ref nor a path.
 
-    Order: a memory ref; an existing file path; a short id; in a read, a path or a bare stem that a
-    moved page left, as a link to it resolves; a title. A write keeps its value literal, so it never
-    lands on the page that left it. A value that names nothing is returned as the path it always
-    was, so today's NOT_FOUND and create-missing paths still apply.
+    Order: a memory ref; an existing file path, answered as the caller's path under the root where it matched,
+    never as the `.md` companion that matched; a short id; in a read, a path or a bare stem that a moved page left, as a link to it resolves; a
+    title. A write keeps its value literal, so it never lands on the page that left it. A value that
+    names nothing is returned as the path it always was, so today's NOT_FOUND and create-missing
+    paths still apply.
     `prefer` narrows several title matches to the pages it accepts (an edit prefers a page it can
     edit) before the call refuses. `field` is the command argument that held `value`, which the
     refusal's retry replaces with the id of the page the caller picks.
     `resolver_for` gives the broad resolver that the title and the no-id short-id steps read. Left out it is
-    `_default_resolver`, which a cold process builds in full, as a write may. A read on a request path passes
-    a lookup that never builds; when it returns None the title stays unresolved, as one that names nothing.
+    `_default_resolver`, which a cold process without a request budget builds in full, as a write may, and
+    which under a budget waits briefly for a background build, then refuses with `PageTitlesWarming`.
+    A caller that passes a lookup which returns None leaves the title unresolved, as one that names nothing.
     """
     root = Path(root)
     raw = str(value or "").strip()
     visible = egress.visible_page_filter(root)
-    if not raw or memory_refs.names_reference(raw) or _names_a_file(root, raw, visible):
+    if not raw or memory_refs.names_reference(raw):
         return resolve_reference(root, value, serve_stale=serve_stale)
+    if (named := _named_file(root, raw, visible)) is not None:
+        return resolve_reference(root, named, serve_stale=serve_stale)
     if page_ids.is_page_id(raw):
         paths = _paths_for_head(
             root, raw.split(".", 1)[0], serve_stale=serve_stale, resolver_for=resolver_for
@@ -347,6 +474,76 @@ def resolve_page(
     return resolve_reference(root, paths[0] if paths else raw)
 
 
+#: Titles that a value contains, or resembles, are looked for by one scan of the held titles. A resemblance costs a
+#: string ratio per title, so its scan stops after this many seconds to stay within the 0.5 s that a call-time refusal
+#: has, and ranks the titles it reached; a containment is one substring test per title and is always run. A time budget,
+#: not a title count, because a count either drops every resemblance on a large vault or overruns on a slow machine.
+RESEMBLANCE_BUDGET_S = 0.25
+#: The titles scanned between two reads of the clock.
+_RESEMBLANCE_CLOCK_STRIDE = 256
+#: A value shorter than this contains in too many titles to name any of them.
+MIN_CONTAINED_KEY = 3
+
+
+def _titles_nearest(
+    key: str, held: Iterable[str], *, budget_s: float = RESEMBLANCE_BUDGET_S,
+) -> tuple[list[str], bool]:
+    """The held titles that `key` is contained in, shortest first, then those it resembles, best first.
+
+    The resemblances are ranked over the titles that the scan reached within `budget_s`; the second value says
+    whether it reached them all.
+    """
+    titles = list(held)
+    containing = sorted(
+        (title for title in titles if len(key) >= MIN_CONTAINED_KEY and key in title), key=lambda t: (len(t), t),
+    )
+    matcher = difflib.SequenceMatcher()
+    matcher.set_seq2(key)
+    scored: list[tuple[float, str]] = []
+    deadline = time.monotonic() + budget_s
+    complete = True
+    for place, title in enumerate(titles):
+        if place % _RESEMBLANCE_CLOCK_STRIDE == 0 and time.monotonic() >= deadline:
+            complete = False
+            break
+        matcher.set_seq1(title)
+        # The cheap upper bounds first, as `difflib.get_close_matches` does, so the full ratio runs rarely.
+        if matcher.real_quick_ratio() >= 0.6 and matcher.quick_ratio() >= 0.6 and (score := matcher.ratio()) >= 0.6:
+            scored.append((score, title))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return list(dict.fromkeys([*containing, *(title for _score, title in scored)])), complete
+
+
+def near_titles(
+    root: Path, resolver: Any, raw: str, *, budget_s: float = RESEMBLANCE_BUDGET_S,
+) -> tuple[list[tuple[str, str]], bool]:
+    """The titles of visible, editable pages that `raw` nearly spells, each with its path, closest first.
+
+    A title that contains the value comes before a title that only resembles it. The pages are the ones
+    `resolve_page` could have named: a withheld page is dropped as the list is walked, so it never takes a slot
+    from a page the caller may see. The resemblance scan stops after `budget_s`; the second value says whether it
+    reached every title, so a caller never reports a partial scan as the whole vault.
+    """
+    visible = egress.visible_page_filter(root)
+    near: list[tuple[str, str]] = []
+    with egress.decide_without_receipt(root):
+        # The value is ranked against titles that the vault holds, so a spelling the vault lacks never decides anything.
+        ranked, complete = _titles_nearest(vault.title_key(raw), resolver.titles, budget_s=budget_s)
+        for title in ranked:
+            for candidate in vault.wikilink_candidates(
+                resolver.candidates_by_key, resolver.titles[title], title_key=title, visible=visible,
+            ):
+                if (
+                    candidate.display_title
+                    and prefer_editable(candidate.path)
+                    and not reserved_paths.classify_logical(candidate.path).blocked
+                ):
+                    near.append((candidate.display_title, candidate.path))
+            if len(near) >= MAX_NEAR_TITLES:
+                break
+    return near[:MAX_NEAR_TITLES], complete
+
+
 def resolve_ref(root: Path, value: str, *, field: str = "ref") -> str:
     """The stable memory ref of the page `value` names, for a parameter that takes only a ref.
 
@@ -372,7 +569,7 @@ def resolve_hint(root: Path, value: str) -> str:
         return value
     try:
         return resolve_page(Path(root), raw)
-    except (AmbiguousTitle, ValueError):
+    except (AmbiguousTitle, PageTitlesWarming, ValueError):
         return value
 
 

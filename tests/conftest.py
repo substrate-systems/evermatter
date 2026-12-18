@@ -14,6 +14,7 @@ import zlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+import ci_reruns
 import pytest
 from benchmark_capabilities import (
     declares_absent_directory_fd,
@@ -47,6 +48,7 @@ _CHANGED_TESTS = pytest.StashKey[frozenset[Path]]()
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
+    ci_reruns.add_option(parser)
     # An option, not an environment variable: xdist workers receive it, and a nested pytest
     # run inside a test, such as a full-suite collection check, does not inherit it.
     parser.addoption(
@@ -57,6 +59,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    ci_reruns.register(config)
     config.pluginmanager.register(RepositoryDocsReads(), "repository-docs-reads")
     config.stash[_CHANGED_TESTS] = frozenset(REPO_ROOT / module for module in config.getoption("changed_tests", "").split())
 
@@ -484,6 +487,17 @@ def pytest_runtest_makereport(item, call):  # noqa: ANN001, ANN201
     report.longrepr = (str(item.path), item.location[1] or 0, f"Skipped: {reason}")
 
 
+@pytest.fixture
+def restic_binary() -> str:
+    """The real restic. It fails where `EVERMATTER_REQUIRE_RESTIC` is set (the CI job that installs it) and skips elsewhere."""
+    found = shutil.which("restic")
+    if found is None:
+        if os.environ.get("EVERMATTER_REQUIRE_RESTIC"):
+            pytest.fail("restic is not on PATH: the core-tests job installs the pinned release with scripts/ci-install-restic.sh")
+        pytest.skip("restic is not on PATH; run scripts/ci-install-restic.sh or install restic >= 0.17.1")
+    return found
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _query_deadline_off_the_runner_clock():
     """A functional query test's answer must not depend on how loaded the runner is.
@@ -509,10 +523,11 @@ def _query_deadline_off_the_runner_clock():
 def _intake_bounds_off_the_runner_clock():
     """A functional intake test must not depend on how loaded the runner is.
 
-    The kept write, the save notice's count read, a receipt's snapshot and a declared refusal's check
-    each stop at a wall-clock bound of a few tens to a few hundred milliseconds, and each miss is a
-    designed fail-open answer (`kept: unavailable`, an unknown notice, an unavailable receipt, a save
-    queued instead of refused at once). A loaded test runner
+    The kept write, the save notice's count read, its wait for another reply's count read and its
+    refresh bound, a receipt's snapshot, a reply's read of earlier saves and a declared refusal's
+    check each stop at a wall-clock bound of a few tens to a few hundred milliseconds, and each miss
+    is a designed fail-open answer (`kept: unavailable`, an unknown notice, an unavailable receipt,
+    earlier saves unknown, a save queued instead of refused at once). A loaded test runner
     misses them while the test asserts the success path. The session widens them; a test of a miss
     forces it (a store fault, a held lock, a bound of 0) or sets the shipped bound from the yielded
     values, so a miss is never left to the clock.
@@ -522,13 +537,19 @@ def _intake_bounds_off_the_runner_clock():
     shipped = {
         "kept_write": write_intake_kept.WRITE_BOUND_SECONDS,
         "notice_read": write_intake_notice._READ_SECONDS,
+        "notice_lock": write_intake_notice._LOCK_SECONDS,
+        "notice_refresh": write_intake_notice._REFRESH_SECONDS,
         "receipt_snapshot": write_intake._RECEIPT_SNAPSHOT_SECONDS,
+        "unsettled_read": write_intake._UNSETTLED_READ_SECONDS,
         "declared_refusal": commands._DECLARED_REFUSAL_SECONDS,
     }
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(write_intake_kept, "WRITE_BOUND_SECONDS", 5.0)
         patch.setattr(write_intake_notice, "_READ_SECONDS", 2.0)
+        patch.setattr(write_intake_notice, "_LOCK_SECONDS", 2.0)
+        patch.setattr(write_intake_notice, "_REFRESH_SECONDS", 5.0)
         patch.setattr(write_intake, "_RECEIPT_SNAPSHOT_SECONDS", 5.0)
+        patch.setattr(write_intake, "_UNSETTLED_READ_SECONDS", 5.0)
         patch.setattr(commands, "_DECLARED_REFUSAL_SECONDS", 5.0)
         yield shipped
 
@@ -594,6 +615,21 @@ def _unbind_managed_root():
     kbdir.unbind()
     yield
     kbdir.unbind()
+
+
+@pytest.fixture(autouse=True)
+def _no_listing_cache_guard():
+    """No test leaves a listing cache guard or its entries for the next test.
+
+    A test that starts a server process's activation makes this process a server process of
+    the listing cache for its vault (`listing_cache.serve`), which is module state.
+    """
+    from evermatter import listing_cache
+
+    listing_cache.clear()
+    yield
+    listing_cache.settle()
+    listing_cache.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -1135,6 +1171,8 @@ _VAULT_WALKING_THREAD_NAMES = frozenset(
         "exomem-graph-proof",
         # A Records query's link index warm (`find.schedule_link_index_warm`).
         "exomem-link-index-warm",
+        # The title resolver build that a budgeted page lookup waits for (`find.await_query_resolver_build`).
+        "exomem-query-resolver-warm",
         # Not a vault walk by design, but its readiness probe can reach one
         # (`available()` -> `_disk_vault_freshness`), and it stops only when
         # its runtime stops it: one still alive here leaked from its test.
@@ -1280,6 +1318,7 @@ def _disable_embeddings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
         # Model residency policy derives from these; an ambient value would otherwise
         # move `mode.resolved()`, `status.models`, and the reaper's decision.
         "EVERMATTER_PRELOAD_MODELS",
+        "EVERMATTER_PRELOAD_RERANKER",
         "EVERMATTER_RELEASE_GPU_WHEN_IDLE",
         "EVERMATTER_MODEL_OFFLINE",
         # An ambient owner binding would turn remote-principal fixtures into
@@ -1627,6 +1666,10 @@ def warm_managed_cell(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setitem(readiness._events, "retrieval_catalog", threading.Event())
 
         file_watcher.FileWatcher(vault)._reconcile_once(seed=True)
+        # A graph rebuild that the setup's writes started reads the live catalogue, and an open reader
+        # makes the swap below decline with wal_busy; join it rather than retry a whole build. Joined
+        # before the reseed instead, a warm request found the graph behind and walked the vault.
+        graph_sync_module.await_active_rebuild(vault)
         assert lexstore.get_store(vault).rebuild_atomic() is True
         proof_generation = readiness.retrieval_proof_generation()
         assert lexstore.runtime_retrieval_catalog_proof(vault, schedule_repair=False) is not None

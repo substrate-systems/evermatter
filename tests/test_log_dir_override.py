@@ -203,7 +203,7 @@ def test_query_log_uses_module_default_when_env_unset(
 # everywhere: `exomem.log`/`exomem-cli.log`/`exomem-media.log`/
 # `mutations.jsonl` moved to the corrected location while
 # `queries.jsonl`/`writes.jsonl`/`reads.jsonl` stayed behind — so
-# `exomem trace <id>` silently lost those three files' records, and three of
+# `evermatter trace <id>` silently lost those three files' records, and three of
 # `doctor`'s four JSONL health checks became permanently unfindable. These
 # tests assert agreement directly rather than relying on both sides
 # independently reimplementing the same formula and hoping they match.
@@ -253,7 +253,7 @@ def test_call_ledger_dir_agrees_with_resolve_log_dir_when_unset(
 
     It resolves per call rather than freezing a constant at import, so it needs
     no reload — but it needs the same agreement assertion, because a ledger that
-    drifted somewhere else would be invisible to `exomem trace` and to doctor
+    drifted somewhere else would be invisible to `evermatter trace` and to doctor
     exactly like `queries.jsonl` was.
     """
     from evermatter import call_ledger

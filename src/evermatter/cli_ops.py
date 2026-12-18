@@ -86,6 +86,7 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
         "accepted params."
     ),
     "MISSING_ARGUMENT": "Provide the required argument; run the subcommand with --help.",
+    "WRITE_REFUSED": "Read the page again and resend; if it still refuses, this connection cannot edit it.",
     "BAD_INT": "Pass an integer.",
     "BAD_BOOL": "Pass a boolean (true/false).",
     "BAD_JSON": "Pass valid JSON for this field.",
@@ -128,10 +129,6 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
     "WRITER_FENCED": (
         "Retry the mutation; the retry runs under whichever lease is current now, "
         "which may be this process's own renewed lease."
-    ),
-    "INGRESS_BYPASSED": (
-        "Public traffic must enter via the HA edge hostname; check DNS, tunnel ingress, "
-        "and worker route coverage, or set EVERMATTER_EDGE_STAMP_ENFORCE=0 to break glass."
     ),
     "MUTATION_BUSY": "Retry after the active vault mutation finishes.",
     "MUTATION_WARMING": "Retry after semantic corpus warm-up completes.",
@@ -292,6 +289,24 @@ _CONFLICT_CODES = frozenset(
         "AMBIGUOUS_RECORD",
     }
 )
+
+
+#: Public codes that writers raise only while admitting a write, before any byte lands, so the reply says
+#: nothing was saved. A closed set of this protocol's own codes; it lives at the reply boundary so every
+#: raiser of one code answers alike and a refusal never tells a withheld target from an absent one.
+_BEFORE_ANY_WRITE = frozenset({"WRITE_REFUSED"})
+
+
+def target_unavailable() -> ValueError:
+    """The refusal of a target that this caller cannot use."""
+    # One message whether the target is withheld, absent or read-only, so a refusal never tells which.
+    return ValueError("WRITE_REFUSED: target is unavailable")
+
+
+def _with_commit_state(payload: dict[str, Any]) -> dict[str, Any]:
+    if payload.get("code") in _BEFORE_ANY_WRITE and "committed" not in payload:
+        return {**payload, "committed": False}
+    return payload
 
 
 def remediation_for(code: str) -> str | None:
@@ -460,7 +475,7 @@ def error_dict(exc: Exception) -> dict:
     `OpError` carries its fields directly; a leaf-contract `ValueError`
     ("CODE: reason") is parsed into {code, message}; anything else is `INTERNAL`.
     """
-    return _with_kept(_error_dict(exc), exc)
+    return _with_kept(_with_commit_state(_error_dict(exc)), exc)
 
 
 def _error_dict(exc: Exception) -> dict:
@@ -588,7 +603,7 @@ def public_refusal(exc: Exception) -> dict[str, Any] | None:
     An exception without a code is a fault and returns `None`.
     """
     if isinstance(exc, OpError):
-        return _with_kept(exc.as_public_dict(), exc)
+        return _with_kept(_with_commit_state(exc.as_public_dict()), exc)
     if semantic_validation_error_dict(exc) is None and leaf_contract_code(exc) is None:
         return None
     return error_dict(exc)
@@ -614,8 +629,6 @@ def http_status_for(code: str) -> int:
         return 409
     if code in _SERVICE_UNAVAILABLE_CODES:
         return 503
-    if code == "INGRESS_BYPASSED":
-        return 403
     return 400
 
 

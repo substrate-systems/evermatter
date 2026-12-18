@@ -33,6 +33,7 @@ from epistemic.journeys.f27_replay import (
 from membench.trackc.witness_join import parse_stream_json_transcript
 
 from evermatter import prominence
+from evermatter.env_compat import SETTING_PREFIXES
 
 from . import checks, judge, recording, session_close
 from .recording import Arm
@@ -207,7 +208,7 @@ def child_env(parent: Mapping[str, str], bin_dir: Path, shell_log: Path) -> dict
     f27's `arm_environment` drops `EVERMATTER_*` for the same reason: the agent's shell must not reach a real vault.
     """
     floor, _removed = environment_floor(parent)
-    floor = {key: value for key, value in floor.items() if not key.startswith("EVERMATTER_")}
+    floor = {key: value for key, value in floor.items() if not key.startswith(SETTING_PREFIXES)}
     floor["PATH"] = f"{bin_dir}{os.pathsep}{floor.get('PATH', '')}"
     floor["IG_SHELL_LOG"] = str(shell_log)
     return floor

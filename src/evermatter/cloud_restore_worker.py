@@ -10,6 +10,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from uuid import UUID
 
+import httpx
+
+from .cloud_kubernetes import cell_namespace
 from .cloud_restore_executor import Fence, WorkerNames
 
 WORKER_SERVICE_ACCOUNT = "exomem-restore-worker"
@@ -24,5 +27,9 @@ def worker_pod_name(writer_id: UUID) -> str:
     return f"exomem-restore-{writer_id}"
 
 
-def worker_names(fence: Fence, namespace_of: Callable[[str], str]) -> WorkerNames:
-    return WorkerNames(namespace_of(fence.cell_id), WORKER_SERVICE_ACCOUNT, worker_pod_name(fence.writer_id))
+async def worker_names(
+    api: httpx.AsyncClient, fence: Fence, namespaces_of: Callable[[str], tuple[str, ...]],
+) -> WorkerNames:
+    """The worker's names, in the cell's namespace under whichever of its names exists."""
+    namespace, _ = await cell_namespace(api, namespaces_of(fence.cell_id))
+    return WorkerNames(namespace, WORKER_SERVICE_ACCOUNT, worker_pod_name(fence.writer_id))

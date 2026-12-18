@@ -8,9 +8,14 @@ never the enforcement authority, never consulted by the live `policy.load`/
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
+import shutil
 import sqlite3
-from contextlib import contextmanager
+import threading
+import time
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -167,6 +172,185 @@ def test_reader_closes_connection_when_owner_scope_exit_refuses(
             connection.execute("SELECT 1")
     assert not reserved_paths.owner_authorized("governance-store")
     assert not reserved_paths._identity_coordination_active(vault)
+
+
+def _hold_governance_domain(vault: Path) -> tuple[threading.Thread, threading.Event]:
+    """Hold the governance-store identity domain on a thread, as every write to the store does while it opens."""
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with writer_lease.active_manager().reserved_identity_guard(
+            vault, domains=("governance-store",), exclusive=False, advance_generation=False,
+        ):
+            held.set()
+            release.wait(30)
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    assert held.wait(5)
+    return holder, release
+
+
+def test_search_memory_answers_while_another_task_holds_the_governance_domain(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastmcp import Client
+
+    from evermatter import call_ledger
+    from evermatter import server as server_module
+
+    monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    call_ledger.reset_chain_cache()
+    store.open_connection(vault).close()  # the store exists, as on a vault that has kept a receipt
+    mcp = server_module.build_server(require_auth=False)
+
+    holder: list[tuple[threading.Thread, threading.Event]] = []
+
+    async def search():
+        query = {"query": "retry fixed interval"}
+        async with Client(mcp) as client:
+            # The first read of a process walks every reserved domain once, to build the identity catalogue.
+            await client.call_tool("search_memory", query, raise_on_error=False)
+            holder.append(_hold_governance_domain(vault))
+            return await client.call_tool("search_memory", query, raise_on_error=False)
+
+    try:
+        result = asyncio.run(search())
+        held_throughout = holder[0][0].is_alive() and not holder[0][1].is_set()
+    finally:
+        for thread, release in holder:
+            release.set()
+            thread.join(5)
+        writer_lease.reset_managers_for_tests()
+
+    text = " ".join(getattr(block, "text", "") for block in result.content)
+    assert held_throughout
+    assert not result.is_error and "MUTATION_BUSY" not in text, text
+
+
+def test_a_sidecar_replaced_during_a_read_open_is_read_again_never_read_from(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sidecar = store.sidecar_path(vault)
+    with closing(store.open_connection(vault)) as connection:
+        connection.execute("PRAGMA journal_mode=DELETE")  # no -wal or -shm beside the file that is replaced
+        connection.execute("INSERT INTO compiled_policy VALUES ('marker', 'original file', 0)")
+        connection.commit()
+    replacement = sidecar.with_name("replacement.sqlite")
+    shutil.copyfile(sidecar, replacement)
+    with closing(sqlite3.connect(replacement)) as connection:
+        connection.execute("UPDATE compiled_policy SET snapshot='replacement file' WHERE fingerprint='marker'")
+        connection.commit()
+    connected: list[sqlite3.Connection] = []
+    connect_read = store._connect_read
+
+    def replace_the_file_once_connected(uri: str) -> sqlite3.Connection:
+        connection = connect_read(uri)
+        connected.append(connection)
+        if len(connected) == 1:
+            os.replace(replacement, sidecar)
+        return connection
+
+    monkeypatch.setattr(store, "_connect_read", replace_the_file_once_connected)
+
+    reader = store.open_readonly_connection(vault)
+
+    assert reader is not None and len(connected) == 2
+    with closing(reader):
+        assert reader.execute("SELECT snapshot FROM compiled_policy WHERE fingerprint='marker'").fetchone() == (
+            "replacement file",
+        )
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        connected[0].execute("SELECT 1")
+
+
+def test_a_write_open_that_waits_for_sqlite_does_not_hold_the_governance_domain(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.open_connection(vault).close()
+    sidecar = store.sidecar_path(vault)
+    locker = sqlite3.connect(sidecar, check_same_thread=False, isolation_level=None)
+    locker.execute("PRAGMA locking_mode=EXCLUSIVE")
+    locker.execute("BEGIN EXCLUSIVE")
+    attempting = threading.Event()
+    open_retained = store._open_connection_retained
+
+    def announce_attempt(*args, **kwargs):
+        attempting.set()
+        return open_retained(*args, **kwargs)
+
+    monkeypatch.setattr(store, "_open_connection_retained", announce_attempt)
+    opened: list[sqlite3.Connection] = []
+    writer = threading.Thread(
+        target=lambda: opened.append(store.open_connection(vault, check_same_thread=False)), daemon=True,
+    )
+    writer.start()
+    try:
+        assert attempting.wait(5)
+        time.sleep(0.3)  # the write's open is now blocked behind the other connection's lock
+        with writer_lease.active_manager().reserved_identity_guard(
+            vault, domains=("governance-store",), exclusive=False, advance_generation=False,
+            deadline=time.monotonic() + 1,
+        ):
+            assert writer.is_alive()
+    finally:
+        locker.close()
+        writer.join(10)
+    assert len(opened) == 1
+    opened[0].close()
+
+
+def test_a_write_open_after_a_cache_miss_does_not_wait_for_a_writer_it_does_not_need(vault: Path) -> None:
+    store.open_connection(vault).close()
+    locker = sqlite3.connect(store.sidecar_path(vault), isolation_level=None)
+    locker.execute("BEGIN IMMEDIATE")
+    store._INITIALIZED_SIDECARS.clear()  # a new process, which migrates the store before it trusts it
+    try:
+        started = time.monotonic()
+        store.open_connection(vault).close()
+        assert time.monotonic() - started < 2  # it used to wait out SQLite's 5 s for a version it did not change
+    finally:
+        locker.close()
+
+
+def test_a_store_left_in_rollback_mode_returns_to_wal_once_its_reader_leaves(vault: Path) -> None:
+    # A forward-migration restore leaves DELETE mode. A reopen that a reader's shared lock keeps from switching to WAL
+    # must not make DELETE stick for the process, where reads and writes block each other again.
+    store.open_connection(vault).close()
+    with closing(sqlite3.connect(store.sidecar_path(vault), isolation_level=None)) as restore:
+        assert restore.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+    store._INITIALIZED_SIDECARS.clear()
+    reader = sqlite3.connect(store.sidecar_path(vault), isolation_level=None)
+    try:
+        reader.execute("BEGIN")
+        reader.execute("SELECT count(*) FROM sqlite_master").fetchone()  # holds a shared lock
+        store.open_connection(vault).close()
+    finally:
+        reader.close()
+    with closing(store.open_connection(vault)) as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+def test_a_store_its_creator_has_not_migrated_yet_reads_as_absent(vault: Path) -> None:
+    # `open_connection` creates the file before it migrates it, and a read holds no lock against it: in that window
+    # the store must read as not there yet, never as unreadable, which the store-mode start would refuse.
+    path = store.sidecar_path(vault)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sqlite3.connect(path).close()
+    assert store.authorization_session_schema_version(vault) is None
+
+
+def test_a_read_only_open_that_may_create_the_store_still_needs_coordination(vault: Path) -> None:
+    # The coordination relaxation is for reads that never create the file; a creating open keeps the domain.
+    with reserved_paths._subsystem_authority_scope("governance.store"):
+        with pytest.raises(RuntimeError, match="lacks coordination"):
+            with reserved_paths._sqlite_owner_target_scope(
+                vault, store.sidecar_path(vault), "governance-store", create=True, read_only=True,
+            ):
+                pytest.fail("a creating open reached the leaf without coordination")
 
 
 def test_v3_session_grant_rows_are_non_authoritative(vault: Path) -> None:
@@ -515,3 +699,43 @@ def test_write_snapshot_refuses_blocked_policy(vault: Path) -> None:
     with pytest.raises(ValueError):
         governance_compile.write_snapshot(vault, pol)
     assert not store.sidecar_path(vault).exists()
+
+
+def _legacy_guard_store(*tables: str) -> sqlite3.Connection:
+    """A v3 store's tables, as the guard reads them: the journal with its phase index, and each table in `tables`."""
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE governance_operation_journals(event_id TEXT, operation TEXT, prior_digest TEXT, "
+        "prepared_digest TEXT, final_digest TEXT, affected_ids TEXT, required_child_intents TEXT, "
+        "required_child_terminals TEXT, marker_required INTEGER, updated_at TEXT, phase TEXT)"
+    )
+    conn.execute("CREATE INDEX governance_journals_phase ON governance_operation_journals(phase)")
+    for table in tables:
+        quoted = table.replace('"', '""')
+        conn.execute(f'CREATE TABLE "{quoted}"(x)')
+    return conn
+
+
+def test_the_guard_reads_each_table_name_whole_and_bounds_a_clear_read_to_64_tables() -> None:
+    """Defect: a one-step read of the store's tables that splits a name at a separator, or that drops the bound of
+    64 tables on a read that requires clear."""
+    missing, *present = sorted(store._V3_GUARD_TABLES - {"governance_operation_journals"})
+    # Each name holds a separator, a quote or a backslash; the first one ends in the missing table's name.
+    odd = [f"x,{missing}", 'café "quoted" \\ name']
+
+    def observe(conn: sqlite3.Connection, require_clear: bool) -> dict[str, object]:
+        return store._guard_generation_observation(conn, store.SCHEMA_USER_VERSION, require_clear=require_clear)
+
+    with closing(_legacy_guard_store(*present, *odd)) as conn:
+        for require_clear in (False, True):
+            assert observe(conn, require_clear)["generation"] == "structurally-unknown"
+        conn.execute(f'CREATE TABLE "{missing}"(x)')
+        for require_clear in (False, True):
+            assert observe(conn, require_clear)["state"] == "clear"
+        (count,) = conn.execute("SELECT count(*) FROM sqlite_master WHERE type = 'table'").fetchone()
+        for index in range(64 - count):
+            conn.execute(f'CREATE TABLE "filler {index}"(x)')
+        assert observe(conn, True)["state"] == "clear"
+        conn.execute('CREATE TABLE "the sixty-fifth"(x)')
+        assert observe(conn, True)["generation"] == "structurally-unknown"
+        assert observe(conn, False)["state"] == "clear"

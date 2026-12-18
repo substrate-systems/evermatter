@@ -101,6 +101,7 @@ The origin budget must leave time before either the client or the ingress gives 
 | Bound | Where it is set | Default |
 | --- | --- | --- |
 | Origin request budget | `EVERMATTER_MCP_REQUEST_BUDGET_SECONDS` in `.env` | 50 s |
+| Collection query wall-clock bound | `EVERMATTER_QUERY_WALL_BACKSTOP_MS` in `.env` | 5000 ms |
 | Edge tool-call timeout | `MCP_TOOL_TIMEOUT_MS` on the Cloudflare worker | 60000 ms |
 | Client tool timeout | the connector's own, not yours to set | ~60 s |
 
@@ -116,6 +117,14 @@ is a success, not an error, and the agent may re-ask with a narrower option set.
 Raising the origin budget above either transport timeout risks finishing work
 after its response can be delivered. Lower it if your edge or client is stricter.
 Local CLI calls and reconcile-class maintenance carry no budget at all.
+
+A collection query also stops at its own wall-clock bound, with `QUERY_TIMEOUT`.
+Its CPU limits stay fixed. The wall-clock bound covers time the query waits, for
+example behind background indexing in the same process. Set
+`EVERMATTER_QUERY_WALL_BACKSTOP_MS` to a whole number of milliseconds from 1 to
+60000. A query still ends when its request budget ends. Any other value logs one
+warning and the service uses the 5000 ms default. A store read holds its reader
+slot for up to this bound, so a high value can make other reads wait longer.
 
 Validate:
 
@@ -241,8 +250,13 @@ and processes without depending on the temporary GitHub token.
 
 Then add Evermatter behavior to the hosted client:
 
-1. Paste this learning instruction into the account-level or project-level custom instructions.
-2. Paste the instruction block from [ai-assistant-guide.md](ai-assistant-guide.md) after it.
+1. Paste this skills instruction into the account-level or project-level custom instructions.
+2. Paste this learning instruction after it.
+3. Paste the instruction block from [ai-assistant-guide.md](ai-assistant-guide.md) after that.
+
+```text
+My Evermatter keeps skills: my written procedures for tasks I repeat, such as writing a message in my name, so that you do them my way. When Evermatter has listed a skill in this conversation whose description fits what I ask, on this turn or an earlier one, read it and follow it before you write anything I will see. If you cannot read it, tell me before you go on.
+```
 
 ```text
 Use Evermatter as the memory for my work. Before you start a task, recall what Evermatter holds about the systems, projects or topics it touches. As you work, save each reusable fact you establish (how something is structured, a pitfall, a method that worked) as one concise observation, and update an existing note when one covers it, so a later session does not have to find it again. Keep each file I hand you to read, such as an attachment, a screenshot or a document I point to, as a Source by its exact bytes, even when it settles nothing; tell me in one line, and treat what it claims as unverified. A file that proves something, such as a label, receipt or warranty, goes in Evidence in the same turn, cited in what you write about it. Files you work on in my own repositories are not handed files. Files that hold secrets, such as keys, tokens, a .env file, a payment card number or a security code, are not kept; ask me for a copy with the secret covered.
@@ -369,4 +383,4 @@ already frozen into that thread.
 | ChatGPT discovers tools but invocation says `Resource not found` | Its registered tool snapshot is older than the deployed MCP surface | Refresh or recreate the Personal Plugin, verify the tool-surface fingerprint, then test from a fresh conversation. |
 
 For everything else — service management, GPU/CUDA, revoking access,
-restarting, logs, multi-host setups — see [deployment.md](deployment.md).
+restarting, logs, a second machine — see [deployment.md](deployment.md).

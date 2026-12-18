@@ -22,7 +22,7 @@ from evermatter import vault as vault_module
 from evermatter.collection_store import connection
 from evermatter.governance import trusted_views
 from evermatter.governance.principal import request_scope
-from evermatter.vault_store import derivation, read, store_guard
+from evermatter.vault_store import derivation, governed_views, read, store_guard
 
 
 @pytest.fixture(scope="module")
@@ -198,3 +198,14 @@ def test_no_trusted_view_exists_for_a_table_that_no_reader_needs_whole(empty_sto
     """Defect: a name that is handed out for a view that the connection never created."""
     with closing(connection.open_reader(empty_store)) as reader, pytest.raises(trusted_views.TrustedViewMissing):
         trusted_views.name(reader, "store_meta")
+
+
+def test_a_governed_reader_creates_every_view_each_under_its_own_random_name(empty_store):
+    """Defect: an install that leaves a view out, or that names two views from one random draw."""
+    with closing(connection._connect(f"{empty_store.as_uri()}?mode=ro", uri=True)) as conn:
+        governed_views.install(conn)
+        slot = conn.governed_slot
+        created = {name for (name,) in conn.execute("SELECT name FROM sqlite_temp_master WHERE type = 'view'")}
+        random_names = [slot.inner, *slot.trusted.values(), *slot.derived.values()]
+        assert created == {*random_names, *governed_views.PUBLIC_VIEWS}
+        assert len({name.split("_")[1] for name in random_names}) == len(random_names)

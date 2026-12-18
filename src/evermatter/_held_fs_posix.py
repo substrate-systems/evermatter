@@ -9,7 +9,6 @@ import posix as _native
 import secrets
 import stat
 import sys
-import time
 from collections.abc import Callable, Iterable, Iterator
 from ctypes import Structure, byref, c_char_p, c_int, c_long, c_size_t, c_uint, c_uint64
 from pathlib import Path
@@ -20,6 +19,7 @@ from .held_fs import (
     PROBE_ENTRY_PREFIX,
     Capabilities,
     Chunks,
+    CopyStopped,
     FileRetirementState,
     FileVersion,
     HeldDirectory,
@@ -33,7 +33,9 @@ from .held_fs import (
     StableIdentity,
     _name_retirement_receipt,
     _retirement_before,
+    copy_stopped_error,
     name_variants,
+    require_copy_time,
     write_parts,
 )
 
@@ -52,6 +54,7 @@ _lseek = _native.lseek
 _mkdir = _native.mkdir
 _open = _native.open
 _read = _native.read
+_readlink = _native.readlink
 _rename = _native.rename
 _replace = _native.replace
 _rmdir = _native.rmdir
@@ -93,7 +96,10 @@ _IDENTITY_FLAGS = (
 
 
 def _names(descriptor: int, keep_file: Callable[[str], bool] | None = None) -> Iterator[str]:
-    scan_descriptor = _dup(descriptor)
+    # A fresh open, not a dup: a dup shares the held descriptor's read position, and btrfs then lists only the
+    # entries present when that position was last rewound. Same reason as `directory_listing.scan`, kept here on the
+    # module's native seam; no held folder here is opened with O_NOATIME, so there is no flag to carry.
+    scan_descriptor = _open(".", _DIRECTORY_FLAGS, dir_fd=descriptor)
     try:
         with _scandir(scan_descriptor) as children:
             for child in children:
@@ -174,6 +180,8 @@ def _same_object(left: StableIdentity, right: StableIdentity) -> bool:
 
 
 def _error(error: OSError) -> HeldFsError:
+    if isinstance(error, CopyStopped):
+        return copy_stopped_error(error)
     if isinstance(error, _NoReplaceUnavailable):
         return _no_replace_refusal(error)
     if isinstance(error, _NameVariantError):
@@ -393,6 +401,18 @@ class PosixHeldFilesystem(HeldFilesystem):
             raise OSError(errno.ESTALE, "held file is unavailable")
         file.check()
         return file
+
+    def relative_spelling(self, entry: HeldFile | HeldDirectory) -> HeldResult[str]:
+        try:
+            checked = self._check_directory(entry) if isinstance(entry, HeldDirectory) else self._check_file(entry)
+            root = Path(_readlink(f"/proc/self/fd/{self.descriptor}"))
+            path = Path(_readlink(f"/proc/self/fd/{checked.descriptor}"))
+            checked.check_name()
+            return HeldResult(value=path.relative_to(root).as_posix())
+        except ValueError:
+            return HeldResult(error=HeldFsError("UNSAFE_PATH", "held file is outside the root"))
+        except OSError as error:
+            return HeldResult(error=_error(error))
 
     def parent(
         self,
@@ -753,6 +773,7 @@ class PosixHeldFilesystem(HeldFilesystem):
     def copy(
         self, source: HeldFile, destination_parent: HeldDirectory, destination_leaf: str,
         *, max_bytes: int | None = None, deadline: float | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> HeldResult[None]:
         temporary = f".exomem-held-{secrets.token_hex(16)}"
         temporary_descriptor: int | None = None
@@ -791,8 +812,7 @@ class PosixHeldFilesystem(HeldFilesystem):
             copied_size = 0
             while True:
                 # Bounds apply between syscalls; an in-progress filesystem syscall cannot be interrupted here.
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise OSError(errno.ETIMEDOUT, "copy deadline expired")
+                require_copy_time(deadline, cancelled)
                 chunk = _read(checked.descriptor, 65536)
                 if not chunk:
                     break
@@ -853,8 +873,8 @@ class PosixHeldFilesystem(HeldFilesystem):
                 observed = _identity(info)
                 if observed.kind not in {"file", "directory"}:
                     continue
-                flags = _DIRECTORY_FLAGS if observed.kind == "directory" else _IDENTITY_FLAGS
-                child = _open_relative(checked.descriptor, name, flags)
+                # Taking a child's identity does not require opening its directory for reading.
+                child = _open_relative(checked.descriptor, name, _IDENTITY_FLAGS)
                 try:
                     retained = _identity(_fstat(child))
                     if retained != observed:

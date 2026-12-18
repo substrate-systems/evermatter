@@ -29,7 +29,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, BinaryIO, TypedDict, cast
 
-from . import foreground_priority
+from . import directory_listing, foreground_priority
 from .cli_ops import OpError
 
 if os.name == "nt":
@@ -427,7 +427,7 @@ def record_client_visible_busy() -> None:
     refusal to a request, and that seam claims the refusal first
     (`mutation_journal.claim_refusal`) so it counts once.
     """
-    _bump_boundary_metric("exomem_mutation_busy_total", {"code": "MUTATION_BUSY"})
+    _bump_boundary_metric("evermatter_mutation_busy_total", {"code": "MUTATION_BUSY"})
 
 
 def _bump_boundary_metric(name: str, labels: dict[str, str] | None = None) -> None:
@@ -1987,7 +1987,7 @@ def retained_regular_child_names(directory: _SecureDirectory, names: tuple[str, 
     present: list[str] = []
     if os.name != "nt":
         assert directory.fd is not None
-        entries = set(os.listdir(directory.fd))
+        entries = set(directory_listing.names(directory.fd))
         for name in names:
             if name not in entries:
                 continue
@@ -2106,7 +2106,7 @@ class _LocalLockState:
     # acquire path reads them, so no fairness or timeout behaviour depends on
     # them. They share ``metadata_guard`` with the holder fields so a published
     # view has a coherent snapshot and a bounded deque cannot mutate mid-view.
-    # They are also strictly PROCESS-LOCAL: a second exomem process holding the
+    # They are also strictly PROCESS-LOCAL: a second Evermatter process holding the
     # same OS boundary contributes nothing here, which is why the published
     # block carries `scope: "process_local"`.
     acquire_attempts: int = 0
@@ -2546,6 +2546,14 @@ class VaultMutationCoordinator:
                 return None
             return state.long_holder_seconds - (time.monotonic() - state.acquired_at)
 
+    def held_seconds(self) -> float | None:
+        """Seconds since this thread took this boundary at its outermost hold; None when it holds none."""
+        state = _state_for(self.lock_path)
+        with state.metadata_guard:
+            if state.owner_thread != threading.get_ident() or state.acquired_at is None:
+                return None
+            return time.monotonic() - state.acquired_at
+
     def held_by_another_thread(self) -> bool:
         """Whether another thread of this process holds this boundary now, observed without waiting.
 
@@ -2805,7 +2813,7 @@ class VaultMutationCoordinator:
             borrowed = _enter_or_borrow(state, deadline)
             if borrowed:
                 lent_at = time.monotonic()
-                _bump_boundary_metric("exomem_boundary_borrowed_total")
+                _bump_boundary_metric("evermatter_boundary_borrowed_total")
                 try:
                     yield
                 finally:
@@ -2814,7 +2822,7 @@ class VaultMutationCoordinator:
                         state.owner_thread = state.borrower = None
                         state.turn.notify_all()
                     _observe_boundary_ms(
-                        "exomem_boundary_borrowed_hold_ms",
+                        "evermatter_boundary_borrowed_hold_ms",
                         round((time.monotonic() - lent_at) * 1000, 2),
                     )
                 return
@@ -2874,7 +2882,7 @@ class VaultMutationCoordinator:
                 holder_kind=holder_kind,
                 wait_ms=wait_ms,
             )
-            _observe_boundary_ms("exomem_boundary_wait_ms", wait_ms)
+            _observe_boundary_ms("evermatter_boundary_wait_ms", wait_ms)
             try:
                 yield
             finally:
@@ -2953,7 +2961,7 @@ class VaultMutationCoordinator:
                         lent_ms=lent_ms,
                     )
                 if overdue:
-                    _bump_boundary_metric("exomem_boundary_overdue_total")
+                    _bump_boundary_metric("evermatter_boundary_overdue_total")
                 # An overdue hold is interesting by construction, whatever
                 # its measurements say about the routine case.
                 released_level = (
@@ -2982,7 +2990,7 @@ class VaultMutationCoordinator:
                     _note_quiet_hold(
                         operation, holder_kind, wait_ms=wait_ms, hold_ms=hold_ms
                     )
-                _observe_boundary_ms("exomem_boundary_hold_ms", hold_ms)
+                _observe_boundary_ms("evermatter_boundary_hold_ms", hold_ms)
                 released_hold = (operation, holder_kind, hold_ms)
         finally:
             state.guard.release()
@@ -3125,7 +3133,7 @@ class VaultMutationCoordinator:
             return _open_lock_handle(path)
         except OSError as exc:
             _bump_boundary_metric(
-                "exomem_mutation_busy_total", {"code": "MUTATION_LOCK_UNAVAILABLE"}
+                "evermatter_mutation_busy_total", {"code": "MUTATION_LOCK_UNAVAILABLE"}
             )
             raise OpError(
                 "MUTATION_LOCK_UNAVAILABLE",
@@ -3254,7 +3262,7 @@ class VaultMutationCoordinator:
     @staticmethod
     def _lock_unavailable(exc: OSError) -> OpError:
         _bump_boundary_metric(
-            "exomem_mutation_busy_total", {"code": "MUTATION_LOCK_UNAVAILABLE"}
+            "evermatter_mutation_busy_total", {"code": "MUTATION_LOCK_UNAVAILABLE"}
         )
         return OpError(
             "MUTATION_LOCK_UNAVAILABLE",

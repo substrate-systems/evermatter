@@ -312,7 +312,17 @@ def test_default_attention_union_is_pinned() -> None:
     `attention-queue` delta: a held view correction is the owner's own edit waiting
     on the owner, which neither expires nor is inferred.
 
-    `original_fixity` joins after it by the verify-stored-originals contract: a
+    `outside_name_advice` follows it by the canonical vault store contract: a person's outside
+    edit keeps its own bytes, and this is the one place that names the registered spelling a
+    governed write would have used.
+
+    `collection_import_gaps` follows that: held files that a store-mode vault's import of a
+    file collection did not take stay on disk until the owner acknowledges them.
+
+    `pack_part_held` follows it by the add-domain-packs contract: a pack part that an install or
+    upgrade holds keeps the pack's skills off until the owner resolves it.
+
+    `original_fixity` joins after that by the verify-stored-originals contract: a
     missing or damaged original is what every note citing it rests on.
 
     `source_identity_conflict` joins after `original_fixity` by the verify-research-source-identity
@@ -346,6 +356,9 @@ def test_default_attention_union_is_pinned() -> None:
         "artifact_role_promotion",
         "transient_state_review",
         "collection_view_corrections",
+        "outside_name_advice",
+        "collection_import_gaps",
+        "pack_part_held",
         "original_fixity",
         "source_identity_conflict",
         "ownership_review",

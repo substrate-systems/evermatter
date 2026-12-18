@@ -17,6 +17,9 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+#: The MCP client name the canary declares; activation logs record it as the turn's client.
+CANARY_CLIENT_NAME = "evermatter-recall-canary"
+
 
 def _digest(value: str | bytes) -> str:
     return hashlib.sha256(value.encode() if isinstance(value, str) else value).hexdigest()
@@ -133,7 +136,11 @@ def load_cases(raw: bytes):
 
         @model_validator(mode="after")
         def compile_schema(self):
-            self._response_validator = _compile_response_schema(self.response_schema)
+            from .context_refs import emitted_values
+
+            # A case written before the scheme flip pins the old scheme; the response is compared in the
+            # scheme the service emits, so both spellings hold and every other keyword sees what was served.
+            self._response_validator = _compile_response_schema(emitted_values(self.response_schema))
             return self
 
     class Case(BaseModel):
@@ -221,8 +228,10 @@ def _canary_result(result, expected, *, diagnostics=None) -> tuple[str, str | No
     if outcome != expected.outcome:
         return outcome, "unexpected-outcome"
     if (validator := getattr(expected, "_response_validator", None)) is not None:
+        from .context_refs import emitted_values
+
         try:
-            error = next(validator.iter_errors(data), None)
+            error = next(validator.iter_errors(emitted_values(data)), None)
         except Exception:  # noqa: BLE001 - schema failures can contain private case and response data
             return outcome, "invalid-expectation"
         if error is None:
@@ -690,6 +699,9 @@ def run_cli(args) -> int:
         else:
             from fastmcp import Client
             from fastmcp.client.transports import StreamableHttpTransport
+            from mcp.types import Implementation
+
+            from . import __version__
 
             # This standalone observer emits only its content-free warning. SDK
             # logs can contain remote errors, endpoint URLs or server material.
@@ -709,7 +721,11 @@ def run_cli(args) -> int:
                 )
                 report = asyncio.run(
                     run_mcp_canary(
-                        client=Client(transport, timeout=args.timeout, init_timeout=args.timeout),
+                        client=Client(
+                            transport, timeout=args.timeout, init_timeout=args.timeout,
+                            # The canary names itself, so a usage or latency count can leave its probe turns out.
+                            client_info=Implementation(name=CANARY_CLIENT_NAME, version=__version__),
+                        ),
                         cases_file=args.cases,
                         samples=args.samples,
                         warm_up=args.warm_up,

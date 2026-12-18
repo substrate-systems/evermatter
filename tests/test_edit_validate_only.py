@@ -81,6 +81,27 @@ def test_validate_only_zero_match_reports_count_without_raising(vault: Path) -> 
     assert result.matches == []
 
 
+@pytest.mark.parametrize(("body", "old_string", "code"), [
+    ("# Scratch\n\nbody.\n", "absent", "STRING_NOT_FOUND"),
+    ("# Scratch\n\nrepeat\nrepeat\n", "repeat", "AMBIGUOUS_MATCH"),
+], ids=["absent", "twice"])
+def test_a_preview_carries_the_refusal_its_commit_gives_beside_the_count(
+    vault: Path, body: str, old_string: str, code: str,
+) -> None:
+    """A caller that previews an edit acts on the preview: a count alone would let it send an edit that the
+    commit refuses, and a refusal that drifted from the commit's would name another fix."""
+    rel = _make_page(vault, body)
+    arguments = {"path": rel, "why": "edit", "old_string": old_string, "new_string": "z", "today": TODAY}
+
+    preview = edit_module.edit(vault, validate_only=True, **arguments)
+    with pytest.raises(edit_module.EditError) as committed:
+        edit_module.edit(vault, **arguments)
+
+    assert preview.as_dict()["match_count"] == body.count(old_string)
+    assert preview.as_dict()["refusal"] == committed.value.as_dict()
+    assert committed.value.code == code
+
+
 def test_validate_only_replace_all_lists_each_match(vault: Path) -> None:
     rel = _make_page(vault, "# Scratch\n\nrepeat\nrepeat\n")
     result = edit_module.edit(

@@ -14,9 +14,11 @@ It builds the server under the SAME env the test captures the fixture with
 live schemas are deterministic, and writes them in the shape the test reads. It mirrors
 `tests/test_mcp_schema_fidelity.py::_build_server` / `_live_schemas` — keep them in sync.
 
-The ChatGPT Personal Plugin attestation is intentionally separate and is never updated
-here. A changed fingerprint leaves that external consumer's acceptance pending until
-refreshed and verified; it does not block independently verified product surfaces.
+The ChatGPT Personal Plugin attestation records a verified refresh, which only a person
+running that refresh can attest, so this script never writes its registered digest. While the
+attestation already awaits a refresh, this script keeps its pending digest equal to the new
+fingerprint. When the attestation says registered, it stays untouched, so the first surface
+change after a verified refresh still needs a deliberate rollout acknowledgement.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "mcp_tool_schemas.json"
 CLOUD_ONLY_FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "mcp_cloud_only_tool_schemas.json"
 TOOL_SURFACE_CONTRACT_PATH = REPO_ROOT / "src" / "evermatter" / "tool_surface_contract.json"
+CHATGPT_PLUGIN_CONTRACT_PATH = REPO_ROOT / "deploy" / "chatgpt" / "personal-plugin-contract.json"
 FIXTURE_VAULT = REPO_ROOT / "tests" / "fixtures"
 SRC_PATH = REPO_ROOT / "src"
 if str(SRC_PATH) not in sys.path:
@@ -109,6 +112,22 @@ def _discovery_contract(mcp) -> dict[str, object]:
     return tool_surface.discovery_contract(wires)
 
 
+def _track_pending_digest(sha256: str) -> bool:
+    """Point an attestation that already awaits a refresh at SHA256; report whether it does."""
+    plugin = json.loads(CHATGPT_PLUGIN_CONTRACT_PATH.read_text(encoding="utf-8"))
+    # A fingerprint back at the registered digest ends the refresh; only a person records that.
+    if plugin.get("refresh_required") is not True or plugin.get("registered_tool_surface_sha256") == sha256:
+        return False
+    plugin["pending_tool_surface_sha256"] = sha256
+    records = plugin.get("records_pending_acceptance")
+    if isinstance(records, dict):
+        records["pending_tool_surface_sha256"] = sha256
+    text = json.dumps(plugin, ensure_ascii=False, indent=2) + "\n"
+    if text != CHATGPT_PLUGIN_CONTRACT_PATH.read_text(encoding="utf-8"):
+        CHATGPT_PLUGIN_CONTRACT_PATH.write_text(text, encoding="utf-8", newline="\n")
+    return True
+
+
 def main() -> None:
     # Windows can retain a short-lived SQLite/file handle after lifecycle
     # shutdown, and the fixture capture is already complete at that point, so a
@@ -166,12 +185,16 @@ def main() -> None:
         f"{discovery_contract['sha256']} to "
         f"{TOOL_SURFACE_CONTRACT_PATH.relative_to(REPO_ROOT)}"
     )
-    print(
-        "connector rollout metadata is not updated here. Before release, record this "
-        "digest as pending in deploy/chatgpt/personal-plugin-contract.json. After "
-        "deployment and a verified connector refresh/recreation, promote only that "
-        "verified digest to registered acceptance."
-    )
+    if _track_pending_digest(str(discovery_contract["sha256"])):
+        print(f"kept the pending digest in {CHATGPT_PLUGIN_CONTRACT_PATH.relative_to(REPO_ROOT)} current")
+    else:
+        print(
+            f"{CHATGPT_PLUGIN_CONTRACT_PATH.relative_to(REPO_ROOT)} awaits no refresh to this digest, so it is unchanged. "
+            "If the digest above differs from its registered digest, record it as pending before "
+            "release. If it equals the registered digest while a refresh is still marked as due, "
+            "record the registered state instead. After deployment and a verified connector refresh, "
+            "promote only that verified digest to registered acceptance."
+        )
 
 
 if __name__ == "__main__":

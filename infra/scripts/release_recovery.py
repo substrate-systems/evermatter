@@ -9,6 +9,7 @@ Registry outages remain retryable errors and never block a dry run.
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 import hashlib
 import json
@@ -21,6 +22,7 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
+import zipfile
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -99,6 +101,8 @@ def run(*args: str) -> str:
 
 
 RELEASE_WORKFLOW = ".github/workflows/release-please.yml"
+# Published releases never change and recovery runs from main against older tags, so both prefixes stay readable (new first).
+IMAGE_RECEIPT_PREFIXES = ("evermatter-image-", "exomem-image-")
 # Release tags use the fixed SemVer spelling that the release workflow declares.
 RELEASE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?")
 
@@ -214,18 +218,94 @@ def compat_pyproject(original: str, name: str) -> str:
     return rewritten
 
 
-def _compat_build(name: str, kind: str, tag: str, directory: Path) -> None:
-    # The compatibility distribution is the same source tree with only its
-    # distribution name rewritten, so both wheels carry identical module files.
-    with tempfile.TemporaryDirectory(prefix=f"{name}-build-") as temporary:
+#: Where a wheel carries its release's locked dependency set: one PEP 751 file per
+#: install profile, which `service_upgrade` stages from (`pylock.<profile>.toml`).
+RELEASE_LOCK_DIR = "src/evermatter/_release_lock"
+
+
+def release_profiles(source: Path) -> dict[str, str]:
+    """The install profiles (name -> comma-separated extras) that `source` declares.
+
+    Read from the `PROFILES` literal in `service_upgrade.py` with the parser, so the
+    profile set lives in one place and the release tools need not import the package.
+    """
+    operator = source / "src" / "evermatter" / "service_upgrade.py"
+    if not operator.is_file():
+        return {}  # Earlier tags shipped no managed operator under this name.
+    tree = ast.parse(operator.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "PROFILES" for target in node.targets
+        ):
+            profiles = ast.literal_eval(node.value)
+            if isinstance(profiles, dict) and profiles and all(
+                isinstance(key, str) and isinstance(value, str) for key, value in profiles.items()
+            ):
+                return profiles
+    raise ValueError("service_upgrade.py declares no install profiles")
+
+
+def write_release_locks(source: Path) -> list[str]:
+    """Export `source`'s uv.lock as one pylock file per install profile, before its wheel is built.
+
+    A managed release installs exactly these pins, so the served service runs the
+    dependency set CI tested. A pylock file keeps each package's index, which the
+    pinned CUDA torch needs and a requirements file cannot carry.
+    """
+    project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))
+    artifacts = project.get("tool", {}).get("hatch", {}).get("build", {}).get("artifacts", [])
+    # Read the tag's own packaging contract. Recovery also builds tags from before lock support.
+    formats = {"toml": "pylock.toml", "txt": "requirements.txt"}
+    target = source / RELEASE_LOCK_DIR
+    names = []
+    for extension, fmt in formats.items():
+        if f"/{RELEASE_LOCK_DIR}/pylock.*.{extension}" not in artifacts:
+            continue
+        target.mkdir(parents=True, exist_ok=True)
+        for profile, extras in release_profiles(source).items():
+            name = f"pylock.{profile}.{extension}"
+            command = [
+                "uv", "export", "--frozen", "--format", fmt, "--no-header",
+                "--no-default-groups", "--no-emit-project", "--project", str(source),
+                "--output-file", str(target / name),
+            ]
+            for extra in filter(None, extras.split(",")):
+                command += ["--extra", extra]
+            run(*command)
+            names.append(name)
+    return names
+
+
+def require_release_locks(wheel: Path, names: list[str]) -> None:
+    """Refuse a freshly built wheel that lacks one of its release's lock files."""
+    with zipfile.ZipFile(wheel) as archive:
+        members = set(archive.namelist())
+    package_dir = RELEASE_LOCK_DIR.removeprefix("src/")
+    missing = [name for name in names if f"{package_dir}/{name}" not in members]
+    if missing:
+        raise ValueError(f"{wheel.name} does not carry its release lock files: {', '.join(missing)}")
+
+
+def _build_distributions(tag: str, directory: Path, primary: str, missing: dict[str, list[str]]) -> None:
+    # Build every format from one clean tag. A previous export in the checkout may
+    # still contain profiles the tag removed, and Hatch includes ignored artefacts.
+    with tempfile.TemporaryDirectory(prefix="release-build-") as temporary:
         archive = Path(temporary) / "source.tar"
         run("git", "archive", "--output", str(archive), tag)
         source = Path(temporary) / "source"
         source.mkdir()
         shutil.unpack_archive(archive, source)
+        names = write_release_locks(source)
         pyproject = source / "pyproject.toml"
-        pyproject.write_text(compat_pyproject(pyproject.read_text(), name))
-        run("uv", "build", f"--{kind}", "--out-dir", str(directory), str(source))
+        original = pyproject.read_text()
+        for name, kinds in missing.items():
+            # Export before the rename: uv.lock names the primary distribution.
+            pyproject.write_text(original if name == primary else compat_pyproject(original, name))
+            for kind in kinds:
+                before = set(directory.glob("*.whl"))
+                run("uv", "build", f"--{kind}", "--out-dir", str(directory.resolve()), str(source))
+                for wheel in set(directory.glob("*.whl")) - before:
+                    require_release_locks(wheel, names)
 
 
 def cloud_files(tag: str) -> dict[str, tuple[str, str]]:
@@ -612,16 +692,13 @@ def prepare_distributions(tag: str, directory: Path, *, dry_run: bool) -> None:
                 "original publication distributions are incomplete; recover the producer artifact"
             )
     # uv owns the actual wheel/sdist filenames; never infer Python build tags.
+    missing = {}
     for name in packages:
-        kinds = {
-            distribution_kind(p.name, name, version) for p in directory.iterdir()
-        }
-        for kind in ("wheel", "sdist"):
-            if kind not in kinds:
-                if name == package["name"]:
-                    run("uv", "build", f"--{kind}", "--out-dir", str(directory))
-                else:
-                    _compat_build(name, kind, tag, directory)
+        kinds = {distribution_kind(p.name, name, version) for p in directory.iterdir()}
+        if needed := [kind for kind in ("wheel", "sdist") if kind not in kinds]:
+            missing[name] = needed
+    if missing:
+        _build_distributions(tag, directory, package["name"], missing)
     files = [
         p
         for p in directory.iterdir()
@@ -894,8 +971,11 @@ def verify_image_bundle(bundle: Path, tag: str, commit: str, repository: str, na
             raise ValueError("signed producer invocation has no exact attempt")
         run_id = _run_number(parts[0], label="signed producer run")
         attempt = _run_number(parts[2], label="signed producer attempt")
-        expected = f"exomem-image-{name}-{commit}-{digest.removeprefix('sha256:')}-{run_id}-{attempt}.sigstore.json"
-        if bundle.name != expected:
+        expected = {
+            f"{receipt_prefix}{name}-{commit}-{digest.removeprefix('sha256:')}-{run_id}-{attempt}.sigstore.json"
+            for receipt_prefix in IMAGE_RECEIPT_PREFIXES
+        }
+        if bundle.name not in expected:
             raise ValueError("receipt locator differs from the signed producer invocation")
     verify_build_target(target, name)
     return digest
@@ -938,7 +1018,7 @@ def image_evidence(tag: str, commit: str, directory: Path) -> None:
     names = [
         a["name"]
         for a in release_assets(tag)
-        if a["name"].startswith("exomem-image-")
+        if a["name"].startswith(IMAGE_RECEIPT_PREFIXES)
     ]
     download_release(tag, names, directory)
     producer_artifacts(tag, commit, ("release-image-evidence-",), directory)
@@ -948,7 +1028,12 @@ def recovered_image(
     name: str, repository: str, tag: str, commit: str, directory: Path
 ) -> tuple[str | None, list[Path]]:
     found: dict[str, list[Path]] = {}
-    for path in directory.glob(f"exomem-image-{name}-{commit}-*.sigstore.json"):
+    paths = sorted(
+        path
+        for prefix in IMAGE_RECEIPT_PREFIXES
+        for path in directory.glob(f"{prefix}{name}-{commit}-*.sigstore.json")
+    )
+    for path in paths:
         digest = verify_image_bundle(path, tag, commit, repository, name)
         found[digest] = [path]
     if len(found) > 1:

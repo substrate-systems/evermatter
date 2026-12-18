@@ -219,6 +219,29 @@ def comparable_graph(root, value):
     return compare(value)
 
 
+class _ReadListing:
+    """A folder listing that the recorder read whole to count it: it iterates, and closes as a
+    context manager, as the iterator of `os.scandir` does."""
+
+    def __init__(self, entries):
+        self._entries = iter(entries)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._entries)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def close(self):
+        pass
+
+
 @contextlib.contextmanager
 def record_store_reads(root, monkeypatch, *, page_paths=None):
     """Record page filesystem reads, sidecar connections, repair and store snapshots.
@@ -230,10 +253,16 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
     `children` and `enumerate` calls of the class that the vault uses. On Linux the backend's own
     native calls are watched as well, which also sees a stat by name. Windows has no such seam, so
     a by-name check that its backend makes inside a single call is not measured there.
+
+    Walk work is recorded inside the vault whatever the path's owner. `listings` holds one
+    `(folder, entry count)` for each `os.scandir` or `os.listdir` call and each held `children` or
+    `enumerate` call, `entries` one vault-relative path for each entry that those calls returned,
+    and `stats` one `(call, path)` for each `os.stat` or `os.lstat` call. A directory entry's own
+    `stat()` makes no `os` call, so `stats` does not see it.
     """
     events = {name: [] for name in (
         "page_io", "sidecars", "snapshots", "snapshot_threads", "request_threads", "machinery",
-        "checkpoints", "protected_reads",
+        "checkpoints", "protected_reads", "listings", "entries", "stats",
     )}
 
     bases = (Path(root), Path(root).resolve())
@@ -270,9 +299,40 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
             rel = relative(path, keywords.get("dir_fd"))
             if page_owned(rel):
                 events["page_io"].append((operation, rel))
+            if rel is not None and operation in ("stat", "lstat"):
+                events["stats"].append((operation, rel))
             return real(path, *arguments, **keywords)
 
         return watched
+
+    def listed(folder, names):
+        events["listings"].append((folder, len(names)))
+        events["entries"].extend(PurePosixPath(folder, name).as_posix() for name in names)
+
+    def counting_scandir(real):
+        """`os.scandir`, read whole so that its entries can be counted; it iterates and closes as the
+        real iterator does."""
+        def scandir(path=".", *arguments, **keywords):
+            rel = relative(path)
+            if page_owned(rel):
+                events["page_io"].append(("scandir", rel))
+            with real(path, *arguments, **keywords) as scanned:
+                entries = list(scanned)
+            if rel is not None:
+                listed(rel, [entry.name for entry in entries])
+            return _ReadListing(entries)
+
+        return scandir
+
+    def counting_listdir(real):
+        def listdir(path=".", *arguments, **keywords):
+            names = real(path, *arguments, **keywords)
+            rel = relative(path)
+            if rel is not None:
+                listed(rel, [os.fsdecode(name) for name in names])
+            return names
+
+        return listdir
 
     def held_parent(real):
         def parent(self, relative, *arguments, **keywords):
@@ -295,10 +355,13 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
     def held_listing(operation, real):
         def listing(self, parent, *arguments, **keywords):
             held = real(self, parent, *arguments, **keywords)
-            for record in held.value if held.ok else ():
+            records = held.value if held.ok else ()
+            for record in records:
                 rel = PurePosixPath(folders.get(id(parent), ""), record.relative_path).as_posix()
                 if page_owned(rel):
                     events["page_io"].append((operation, rel))
+            if held.ok:
+                listed(folders.get(id(parent), "."), [record.relative_path for record in records])
             return held
 
         return listing
@@ -352,9 +415,10 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
                 lambda *a, _name=name, **k: events["machinery"].append(_name),
             )
         watched_calls = [
-            (os, "stat"), (os, "lstat"), (os, "open"), (os, "scandir"),
-            (builtins, "open"), (io, "open"),
+            (os, "stat"), (os, "lstat"), (os, "open"), (builtins, "open"), (io, "open"),
         ]
+        patch.setattr(os, "scandir", counting_scandir(os.scandir))
+        patch.setattr(os, "listdir", counting_listdir(os.listdir))
         if os.name != "nt":
             # The POSIX backend imports `posix`, so a module-level import would stop collection on
             # Windows.
@@ -878,11 +942,40 @@ def linked_page(index, *, pages=None):
     )
 
 
-def commit_linked(writer, pages, *, hub_links=None, sweep_degrees=(), link_cycle_pages=None):  # noqa: F811
+#: The class layouts of the store-load drill, by caller: each caller's scope selects its class alone, so lineage
+#: decides everything that it withholds. "class hub" withholds the pages that cite one labelled hub; "class dense"
+#: withholds a labelled quarter of the pages and the quarter that cites them.
+CLASS_CALLERS = {"class hub": "health", "class dense": "financial"}
+CLASS_HUB = "Knowledge Base/Notes/Keeper Health Log.md"
+CLASS_HUB_PAGE = b"---\ntitle: Keeper Health Log\ntype: note\nsensitivity: [health]\n---\n# Keeper Health Log\n"
+
+
+def with_class_layouts(index, body, *, pages, hub_links):
+    """Generated page `index` with the class layouts' labels and three inheriting `sources` claims.
+
+    By index modulo 4: 0 holds `financial` and cites pages of residue 3, 1 cites pages of residue 0 and so
+    inherits it, 2 cites residue 3 and 3 cites residue 2. Half the pages stay released for the dense caller,
+    so its answers are not empty. A page past the hub's links also cites the class hub.
+    """
+    cited = {0: 3, 1: 0, 2: 3, 3: 2}[index % 4]
+    quarter = max(pages // 4, 1)
+    targets = [f"[[Page-{((index // 4 + step * 97) % quarter) * 4 + cited:04d}]]" for step in (1, 2, 3)]
+    if hub_links is not None and index >= hub_links:
+        targets.append("[[Keeper Health Log]]")
+    body = body.replace(b"sources: []", f"sources: {json.dumps(targets)}".encode())
+    if index % 4 == 0:
+        body = body.replace(b"status: active\n", b"status: active\nsensitivity: [financial]\n")
+    return body
+
+
+def commit_linked(writer, pages, *, hub_links=None, sweep_degrees=(), link_cycle_pages=None,  # noqa: F811
+                  class_layouts=False):
     for start in range(0, pages, 200):
         puts = []
         for index in range(start, min(pages, start + 200)):
             rel, body = linked_page(index, pages=link_cycle_pages)
+            if class_layouts:
+                body = with_class_layouts(index, body, pages=pages, hub_links=hub_links)
             if hub_links is not None and index >= hub_links:
                 body = body.replace(b"[[Lantern Claim]]", b"the keeper")
             body += b"".join(f"\nAlso [[Sweep {degree}]].\n".encode() for degree in sweep_degrees if index < degree)
@@ -1978,6 +2071,7 @@ def test_a_retired_collection_alias_cannot_supply_an_ordinary_family_endpoint(se
     """A legacy alias still resolves to its row but cannot qualify a unit through a removed item file."""
     from test_collection_store_migration import WORK
 
+    from evermatter import semantic_contract
     from evermatter.collection_store import aliases, conversion
 
     (retired,) = writer.connection.execute(
@@ -1987,12 +2081,19 @@ def test_a_retired_collection_alias_cannot_supply_an_ordinary_family_endpoint(se
     assert conversion.convert(served, WORK, why="Retire item files for a boundary check")["phase"] == "complete"
     assert not (served / retired).exists()
     assert aliases.retired(writer.connection, retired) is not None
+    title = retired.removesuffix(".md")
+    write.commit(writer, put("Knowledge Base/Notes/Retired title.md", (
+        f"---\ntitle: {title}\n---\n\n# Former item\n"
+    ).encode()))
     with read.request_snapshot(served):
         canonical, warning = vaults.normalize_wikilink(
-            retired.removesuffix(".md"), served,
-            resolver=vaults.WikilinkResolver.from_entries(served, ()),
+            title, served,
+            resolver=vaults.WikilinkResolver.from_entries(served, (("Knowledge Base/Notes/Retired title.md", title),)),
         )
-    assert (canonical, warning) == (retired.removesuffix(".md"), None)
+        corpus = semantic_contract.build_corpus_context(served)
+        resolved = semantic_contract.resolve_corpus_wikilinks(corpus, (title,))[title]
+    assert (canonical, warning) == (title, None)
+    assert (resolved.status, resolved.path) == ("retired", None)
     source = "Knowledge Base/Notes/Retired origin.md"
     write.commit(writer, put(source, (
         "# Retired origin\n\n## Claim\n- relations: derived_from: [[" + retired + "]]\n\n"
@@ -2158,6 +2259,38 @@ def test_relation_matching_keeps_units_symmetry_unavailable_instances_and_withhe
     assert answers() == before["owner"]
     with request_scope(EXTERNAL):
         assert answers() == before["external"]
+
+
+@pytest.mark.parametrize("twin_withheld", [True, False])
+@pytest.mark.parametrize("title", ["Garden greenhouse plan", "Garden / greenhouse plan"])
+def test_a_link_to_a_title_keeps_its_edge_for_a_reader_whether_or_not_a_withheld_page_shares_it(
+    vault, title, twin_withheld,  # noqa: F811
+):
+    """A restricted reader's graph answers as the vault without the withheld pages would.
+
+    The link resolves to the visible page for this reader either way, so the page that links it
+    stays a participant. A title that holds "/" must be read like any other title.
+    """
+    visible = "Knowledge Base/Notes/Greenhouse.md"
+    source = "Knowledge Base/Notes/Planner.md"
+    pages = {
+        visible: f'---\ntitle: "{title}"\ntype: note\n---\n# Plan\n\nThe visible plan.\n',
+        source: f"---\ntitle: Planner\ntype: note\n---\n# Planner\n\nSee [[{title}]].\n",
+    }
+    if twin_withheld:
+        pages["Knowledge Base/Notes/Hidden/Greenhouse.md"] = (
+            f'---\ntitle: "{title}"\ntype: note\ntags: [secret]\n---\n# Plan\n\nA withheld plan.\n'
+        )
+    write_pages(vault, pages)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    index = epistemic_graph.EpistemicGraphIndex(vault)
+    with request_scope(EXTERNAL):
+        answer = index.relation_participants(
+            [], anchor=visible, keep=egress.edge_view(vault, None),
+            resolver=lambda: find.recall_resolver_snapshot(vault),
+        )
+    assert answer.paths == frozenset({source})
 
 
 @pytest.mark.parametrize("change", ["store commit", "policy", "caller"])
@@ -2582,6 +2715,24 @@ def admission_sample(root, caller, operation, anchor=CLAIM):
             "cpu_pressure_avg10": cpu_pressure()}
 
 
+def assert_class_cell(root, sample, cell):
+    """A class cell speaks for lineage only when the store proves it and the answer holds a released page."""
+    # Imported here: the workflow runs this module on main's code too, where no class caller is declared.
+    from evermatter.vault_store import sensitivity_lineage
+
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
+        reason = sensitivity_lineage.unsettled(reader, None)
+    assert reason is None, f"{cell}: {reason}"
+    assert sample["result_count"] > 0, f"{cell}: an empty answer measures no lineage read"
+
+
+def settle_class_lineage(root, writer):  # noqa: F811
+    from evermatter.vault_store import rederive, sensitivity_lineage
+
+    while sensitivity_lineage.settle(root, writer) == rederive.ADVANCED:
+        pass
+
+
 def declared_store_load_cells(contract):
     """Every caller, operation and state a store-load bar declares, as the report's `caller/operation/state` names.
 
@@ -2685,8 +2836,10 @@ def judge_against_base(budgets, base_budgets):
     its row and gains an `acceptance`:
     - "regression": slower than main beyond both tolerances, inside its bar, over it or with no bar, and with even its
       fastest sample slower than main's median, so one fast or slow sample of three does not decide the cell;
-    - "debt": over its bar and no worse than main;
-    - "over-bar": over its bar with no main cell, so judged on its bar alone;
+    - "unmeasured": has a bar but its verdict is neither within nor measured over it — insufficient, partial,
+      unavailable or pending — so nothing was judged;
+    - "debt": measured over its bar on both this run and main, and no worse than main;
+    - "over-bar": measured over its bar while main has no cell or was not measured over it, so judged on its bar alone;
     - "within-bar": inside its bar and no regression;
     - "unbudgeted": no bar and no regression; `base_p50_ms` is None when main has nothing to compare it with.
     """
@@ -2698,14 +2851,16 @@ def judge_against_base(budgets, base_budgets):
             bool(base) and row["p50_ms"] > base["p50_ms"] * REGRESSION_RATIO and slower_by > REGRESSION_FLOOR_MS
             and row.get("min_ms", row["p50_ms"]) > base["p50_ms"]
         )
-        if regressed:
+        if row["bar"] and row["verdict"] not in ("observed-within-bar", "failed"):
+            acceptance = "unmeasured"
+        elif regressed:
             acceptance = "regression"
         elif not row["bar"]:
             acceptance = "unbudgeted"
         elif row["verdict"] == "observed-within-bar":
             acceptance = "within-bar"
         else:
-            acceptance = "debt" if base else "over-bar"
+            acceptance = "debt" if base and base["verdict"] == "failed" else "over-bar"
         judged[name] = {**row, "acceptance": acceptance, "base_p50_ms": base["p50_ms"] if base else None}
     return judged
 
@@ -2713,13 +2868,16 @@ def judge_against_base(budgets, base_budgets):
 def assert_no_regression(budgets, base_budgets):
     """Fail on a regression against main, a declared cell that was not judged, or a run below the load target.
 
-    A cell over its bar that is no worse than main is latency debt: it is printed so the log records it, and it passes.
+    A cell measured over its bar on both sides that is no worse than main is latency debt: it is printed so the log
+    records it, and it passes.
     """
     from evermatter.request_latency_contract import load_contract
 
     judged = judge_against_base(budgets, base_budgets)
     unjudged = [name for name in declared_store_load_cells(load_contract()) if not judged.get(name, {}).get("bar")]
     assert not unjudged, f"cells that a bar declares were not judged: {unjudged}"
+    unmeasured = {name: row["verdict"] for name, row in judged.items() if row["acceptance"] == "unmeasured"}
+    assert not unmeasured, f"cells that could not be judged against their bar: {unmeasured}"
     for name, row in judged.items():
         if row["acceptance"] == "debt":
             print(f"latency debt: {name} p50 {row['p50_ms']:.0f} ms, base {row['base_p50_ms']:.0f} ms, ceiling {row['ceiling_ms']} ms")
@@ -2728,7 +2886,7 @@ def assert_no_regression(budgets, base_budgets):
     regressed = {name: row for name, row in judged.items() if row["acceptance"] == "regression"}
     assert not regressed, f"cells slower than main: {regressed}"
     over = {name: row for name, row in judged.items() if row["acceptance"] == "over-bar"}
-    assert not over, f"cells with no main baseline outside their budget: {over}"
+    assert not over, f"cells outside their budget that main was not also measured outside: {over}"
     assert budgets["target_reached"], "the vault is below the load target, so these verdicts do not speak for it"
 
 
@@ -2902,8 +3060,40 @@ def test_a_cell_that_main_lacks_fails_when_it_is_over_its_bar():
     base = {"target_reached": True, "cells": {}}
 
     assert judge_against_base(budgets, base)["owner/find/cold service"]["acceptance"] == "over-bar"
-    with pytest.raises(AssertionError, match="no main baseline outside their budget"):
+    with pytest.raises(AssertionError, match="main was not also measured outside"):
         assert_no_regression(budgets, base)
+
+
+def test_a_branch_cell_with_too_few_samples_fails_the_comparison():
+    """Defect: a cell below its bar's min_samples became debt against any base, so a run that measured
+    nothing passed."""
+    budgets = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(1.0, count=2)})
+    base = drill_budgets(declared_within_bar())
+
+    row = judge_against_base(budgets, base)["owner/find/cold service"]
+    assert (row["verdict"], row["acceptance"]) == ("insufficient", "unmeasured")
+    with pytest.raises(AssertionError, match="'owner/find/cold service': 'insufficient'"):
+        assert_no_regression(budgets, base)
+
+
+def test_a_cell_over_its_bar_is_debt_only_when_main_was_measured_over_it_too():
+    """Defect: a cell over its bar became debt whenever main had any cell, even one that measured nothing."""
+    from evermatter.request_latency_contract import load_contract
+
+    owner_first = load_contract().bar("store-load-owner-first-read").threshold_ms
+    slow = {"owner/find/cold service": drill_series(owner_first * 2)}
+    budgets = drill_budgets(declared_within_bar() | slow)
+
+    base = drill_budgets(declared_within_bar() | slow)
+    assert judge_against_base(budgets, base)["owner/find/cold service"]["acceptance"] == "debt"
+    assert_no_regression(budgets, base)
+
+    thin_base = drill_budgets(
+        declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 2, count=2)}
+    )
+    assert judge_against_base(budgets, thin_base)["owner/find/cold service"]["acceptance"] == "over-bar"
+    with pytest.raises(AssertionError, match="main was not also measured outside"):
+        assert_no_regression(budgets, thin_base)
 
 
 def test_a_cell_with_no_bar_that_is_slower_than_main_is_a_regression():
@@ -3022,6 +3212,11 @@ def test_a_store_commit_advances_the_resident_resolver_to_what_a_rebuild_holds(s
         "title shared with another page": put(beacon, b"---\ntitle: Rival Theory\n---\n# Beacon\n"),
         "stem shared with another page": put(twin, b"---\ntitle: Beacon twin\n---\n# Beacon\n"),
         "stem no longer shared": change(deletes=(write.PageDelete(twin),)),
+        # A title with "/" is a link name too: this one reads as the path of another page.
+        "title reads as another page's path": put(
+            beacon, b"---\ntitle: Knowledge Base/Notes/Tide\n---\n# Beacon\n"
+        ),
+        "title no longer reads as that path": put(beacon, b"---\ntitle: Beacon\n---\n# Beacon\n"),
         "move": change(moves=(write.PageMove(beacon, f"{INSIGHTS}/Beacon Moved.md"),)),
         "Unicode name": put(
             "Knowledge Base/Notes/Café Fähre.md",
@@ -3614,9 +3809,13 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
     for degree, anchor in anchors.items():
         if anchor != CLAIM:
             write.commit(writer, put(anchor, f"---\ntitle: Sweep {degree}\ntype: insight\n---\n# Sweep\n".encode()))
-    commit_linked(writer, GENERATED, hub_links=links,
+    write.commit(writer, put(CLASS_HUB, CLASS_HUB_PAGE))
+    # Every caller reads the corpus with the class layouts, so a class caller's cells compare with the others'.
+    commit_linked(writer, GENERATED, hub_links=links, class_layouts=True,
                   sweep_degrees=tuple(degree for degree, anchor in anchors.items() if anchor != CLAIM))
     restrict_external(stored, 'tags: ["cohort-0"]')
+    scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
+    head = scope.read_text().split("tags:")[0]
     report = {"pages": GENERATED, "hub_links": links, "host": host_identity(),
               "units_per_page": int(os.environ.get("EVERMATTER_ADMISSION_DRILL_UNITS", "0")), "samples": {}}
     report_path = Path(os.environ["EVERMATTER_ADMISSION_DRILL_REPORT"])
@@ -3626,12 +3825,22 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
     callers = os.environ.get("EVERMATTER_ADMISSION_DRILL_CALLERS", ",".join(dict.fromkeys(caller for caller, _, _ in declared))).split(",")
     operations = os.environ.get("EVERMATTER_ADMISSION_DRILL_OPERATIONS", "participants,find").split(",")
     states = os.environ.get("EVERMATTER_ADMISSION_DRILL_STATES", ",".join(dict.fromkeys(state for _, _, state in declared))).split(",")
+    # A class change labels a page that released pages cite, so the change withholds them; a removal releases them.
+    changed = []
+    for index in range(repeats):
+        rel, body = linked_page(index * 4 + 3)
+        changed.append((rel, with_class_layouts(index * 4 + 3, body, pages=GENERATED, hub_links=links)))
+    tag_scope = head + 'tags: ["cohort-0"]\n'
     for caller in callers:
-        scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
         selector = '["cohort-0"]' if caller != "most withheld" else (
             '[' + ', '.join(f'"cohort-{i}"' for i in range(9)) + ']'
         )
-        scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {selector}\n")
+        selected = f"tags: {selector}\n"
+        if caller in CLASS_CALLERS:
+            selected = f'sensitivity: ["{CLASS_CALLERS[caller]}"]\n'
+        else:
+            tag_scope = head + selected
+        scope.write_text(head + selected)
         if caller == "homonym":
             write.commit(writer, put("Knowledge Base/Notes/Hidden/Page-0001.md", (
                 b"---\ntitle: Page 1\ntype: note\ntags: [cohort-0]\n---\n# Hidden twin\n"
@@ -3657,12 +3866,25 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                             str(stored), caller, operation, state.split()[1],
                         ], check=True, capture_output=True, text=True, timeout=1800, env=drill_subprocess_env())
                         samples.append(json.loads(result.stdout.splitlines()[-1]))
+                        if caller in CLASS_CALLERS:
+                            assert_class_cell(stored, samples[-1], f"{caller}/{operation}/{state}")
                         continue
                     if state == "first after commit":
                         write.commit(writer, put(EVIDENCE, PAGES[EVIDENCE].encode() + f"\n{repeat}\n".encode()))
+                    elif state == "first after policy change" and caller in CLASS_CALLERS:
+                        # A class scope stands alone, so the edit renames it: the policy fingerprint reads the
+                        # document's bytes, so this is a new caller view that names the same pages.
+                        scope.write_text(head.replace("name: Secret", f"name: Secret {repeat}") + selected)
                     elif state == "first after policy change":
                         # An edit that names the same pages: a new caller view, so no scope set is memoised for it.
-                        scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {selector[:-1]}, \"edit-{repeat}\"]\n")
+                        scope.write_text(head + f"tags: {selector[:-1]}, \"edit-{repeat}\"]\n")
+                    elif state in ("first after a class change", "first after a class removal"):
+                        rel, body = changed[repeat]
+                        label = f"sensitivity: [{CLASS_CALLERS.get(caller, 'health')}]\n".encode()
+                        write.commit(writer, put(rel, body.replace(b"status: active\n", b"status: active\n" + label)))
+                        if state == "first after a class removal":
+                            admission_sample(stored, caller, operation)
+                            write.commit(writer, put(rel, body))
                     elif state == "registry pass":
                         if repeat == 0:
                             with writer.handle.transaction() as tx:
@@ -3672,13 +3894,23 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                         admission_sample(stored, caller, operation)
                     membership.clear_memo()
                     samples.append(admission_sample(stored, caller, operation))
+                    if caller in CLASS_CALLERS:
+                        assert_class_cell(stored, samples[-1], f"{caller}/{operation}/{state}")
                     if state == "first after policy change":
-                        scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {selector}\n")
+                        scope.write_text(head + selected)
+                    elif state in ("first after a class change", "first after a class removal"):
+                        if state == "first after a class change":
+                            write.commit(writer, put(rel, body))
+                        # The store thread's recheck releases the citers, so the next repeat starts from the same lineage.
+                        settle_class_lineage(stored, writer)
                 report["samples"][f"{caller}/{operation}/{state}"] = samples
                 report_path.write_text(json.dumps(report, indent=2))
+    # The passes and the selector census below measure the last tag caller's policy, as they did before the class
+    # callers: the census evaluates stored subjects, which carry no lineage classes.
+    scope.write_text(tag_scope)
     report["sweep"] = {}
     for caller in callers if degrees else ():
-        scope.write_text(scope.read_text().split("tags:")[0] + "tags: " + (
+        scope.write_text(head + "tags: " + (
             '["cohort-0"]' if caller != "most withheld" else
             '[' + ', '.join(f'"cohort-{i}"' for i in range(9)) + ']'
         ) + "\n")

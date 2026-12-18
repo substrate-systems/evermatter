@@ -13,12 +13,12 @@ from contextlib import closing
 from pathlib import Path
 
 from .. import state_migration
+from ..cli_ops import OpError
 from ..collection_store import capability, connection, schema
 from . import mode
 
 log = logging.getLogger(__name__)
 
-MULTI_HOST = "VAULT_STORE_MULTI_HOST"
 NOT_SERVED = "VAULT_STORE_NOT_SERVED"
 OFF_THREAD = "VAULT_STORE_OFF_THREAD"
 SERVICE_REQUIRED = "VAULT_STORE_SERVICE_REQUIRED"
@@ -31,6 +31,7 @@ FOLDER_UNSETTLED = "VAULT_STORE_FOLDER_UNSETTLED"
 PATH_UNOWNED = "VAULT_STORE_PATH_UNOWNED"
 KIND_CHANGE = "VAULT_STORE_KIND_CHANGE"
 GOVERNANCE_CATALOG = "VAULT_STORE_GOVERNANCE_CATALOG"
+GOVERNANCE_BUSY = "VAULT_STORE_GOVERNANCE_BUSY"
 
 ROLLBACK = "`evermatter store-mode rollback`"
 ROLLBACK_HELD = (
@@ -77,24 +78,23 @@ def elsewhere_error(order) -> connection.CollectionStoreError:
     )
 
 
-def require_supported_lease(config) -> None:
-    """Refuse a lease setup under which a store-mode vault could lose or fork its pages.
+def require_supported_lease() -> None:
+    """Refuse a lease setup under which a store-mode vault could lose its pages.
 
     The capability fence, the head exchange and takeover all live in the coordinator, so store mode
-    needs one. The store is one SQLite file that no replication copies between hosts, so authority
-    must stay on this host. A false refusal costs the owner a restart with the lease environment
-    set; the check lives here so activation and serving read one answer.
+    needs one, and its authority must stay on this host, which ``LeaseConfig.from_env`` enforces. A
+    false refusal costs the owner a restart with the lease environment set; the check lives here so
+    activation and serving read one answer.
     """
+    from .. import writer_lease
     from ..collection_store import admission
 
+    try:
+        config = writer_lease.LeaseConfig.from_env()
+    except writer_lease.LeaseSettingsRefused as refused:
+        raise connection.CollectionStoreError(refused.code, refused.reason) from None
     if not config.enabled:
         raise admission.coordination_required("store mode")
-    if config.coordinated_across_hosts:
-        raise connection.CollectionStoreError(
-            MULTI_HOST,
-            "this vault's pages live in the collection store, which nothing copies between hosts, so writer "
-            "authority must stay on this host: set EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host with a loopback "
-            f"EVERMATTER_WRITER_LEASE_URL, or run {ROLLBACK} to return the pages to files")
 
 
 def require_no_governance_catalog(vault_root: Path) -> None:
@@ -104,18 +104,40 @@ def require_no_governance_catalog(vault_root: Path) -> None:
     repairs a publication that fails or is killed there, so the catalog would stay behind the store:
     a restricted caller could still find a trashed or newly restricted page. The migration refuses a
     file-mode vault whose owner enrolled a catalog. The start also refuses a store-mode vault that a
-    build without this check migrated at v4; rollback returns it to files. Only a readable v4 store
-    refuses: an absent or unreadable one reads as None, and the governed reads fail closed on it.
+    build without this check migrated at v4; rollback returns it to files.
+
+    A store at a schema newer than this build reads refuses with the same code: the check fails closed
+    on a schema it cannot validate. A store that a lock keeps unreadable past the read's wait refuses
+    with its own retryable code, because a lock is the one unreadable state that ends while the
+    service runs, and nothing reads the store again after the start. No release writes above v4, and
+    governance writes never hold a lock that keeps readers out (the store is in WAL mode), so both
+    refusals are rare and cost a retry. An absent store passes, and so does one unreadable for another
+    reason: the governed reads fail closed on it.
     """
     from ..governance import schema_v4
     from ..governance import store as governance_store
 
-    version = governance_store.authorization_session_schema_version_if_readable(vault_root)
+    try:
+        version = governance_store.authorization_session_schema_version(vault_root)
+    except governance_store.GovernanceStoreNewerSchema:
+        raise connection.CollectionStoreError(
+            GOVERNANCE_CATALOG,
+            "this vault's governance store has a schema newer than this build reads, so it may hold an "
+            f"enrolled governance catalog that store mode cannot admit: start the build that wrote it, or "
+            f"keep the pages in files ({ROLLBACK} on a store-mode vault)") from None
+    except governance_store.GovernanceStoreContended:
+        raise connection.CollectionStoreError(
+            GOVERNANCE_BUSY,
+            "this vault's governance store stayed locked while Evermatter read its schema, so it cannot tell "
+            "whether store mode may serve this vault: run the same command again once the governance "
+            "command or migration that holds the store ends") from None
+    except governance_store.GovernanceStoreUnreadable:
+        version = None
     if version is not None and version >= schema_v4.SCHEMA_USER_VERSION:
         raise connection.CollectionStoreError(
             GOVERNANCE_CATALOG,
             "this vault's governance store is at schema v4, and store mode admits no enrolled governance "
-            f"catalog until the catalog repair ships: keep the pages in files ({ROLLBACK} on a store-mode "
+            f"catalog: keep the pages in files ({ROLLBACK} on a store-mode "
             "vault), or, as a destructive rollback with the service offline, run "
             "`evermatter governance-schema status`, then `evermatter governance-schema downmigrate` with "
             "the activation state digest it shows")
@@ -134,9 +156,7 @@ def require_servable(vault_root: Path) -> None:
             log.warning("%s", inconsistency)
         require_no_store_elsewhere(vault_root)
         return
-    from .. import writer_lease
-
-    require_supported_lease(writer_lease.LeaseConfig.from_env())
+    require_supported_lease()
     if not capability.vault_store_enabled():
         raise connection.CollectionStoreError(
             NOT_SERVED,
@@ -224,7 +244,6 @@ def _write_state(vault_root: Path):
     """Whether the vault is in store mode, and the refusal that a write to it gets."""
     if not mode.store_mode_active(vault_root):
         return False, None
-    from ..cli_ops import OpError
     from ..collection_store import runtime
     from ..collection_store.preview import bound_writer
 
@@ -289,7 +308,6 @@ def unrouted(operation: str, why: str):
     refusal costs the owner one rollback to run that single operation on files, and the message
     names the operation and the reason so the owner can tell a gap from a mistake.
     """
-    from ..cli_ops import OpError
 
     return OpError(
         WRITER_UNROUTED,

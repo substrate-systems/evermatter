@@ -108,3 +108,10 @@ def test_the_scaffold_line_names_conversation_and_attachments_generically() -> N
     assert "focus" in line and "attachment" in line and "current request" in line
     assert "call `recall_context` with the request." in text
     assert "Follow `next_action`" in text
+
+
+def test_the_skill_rule_sits_where_a_chat_client_reads_it() -> None:
+    """A chat client that loads no skills of its own reads the server instructions, and OpenAI's guidance keeps the
+    key text in the first 512 characters. A later turn holds the catalogue and gets no pointer to it, so a skill
+    sentence pushed past that point leaves those turns with no cue to open a fitting skill."""
+    assert "listed skill" in server.SERVER_INSTRUCTIONS[:512]

@@ -13,9 +13,9 @@ import pytest
 from benchmark_capabilities import require_posix_file_modes
 
 from evermatter import install_hook as installer
-from evermatter._hooks import exomem_capture_nudge as capture
-from evermatter._hooks import exomem_continuation_checkpoint as continuation
-from evermatter._hooks import exomem_retrieve_nudge as retrieve
+from evermatter._hooks import evermatter_capture_nudge as capture
+from evermatter._hooks import evermatter_continuation_checkpoint as continuation
+from evermatter._hooks import evermatter_retrieve_nudge as retrieve
 
 
 @pytest.fixture(autouse=True)
@@ -198,14 +198,14 @@ def test_installed_mcp_commands_bind_shared_scripts_to_each_profile(tmp_path, cl
         context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
         assert "Evermatter" in context
         assert continuation.MEMORY_CITATION_GUIDANCE in context
-        assert (home / "exomem-retrieve-nudge.log").is_file()
+        assert (home / "evermatter-retrieve-nudge.log").is_file()
         health = installer.check_hooks(
             clients=(client,), hook_dir=shared, settings_path=settings, activation_mode="mcp"
         )
         assert health["success"]
         row = health["clients"][0]
         assert row["activation_mode"] == "mcp" and row["runtime_activation"] == "unverified"
-        assert row["logs"]["retrieve"]["path"] == str(home / "exomem-retrieve-nudge.log")
+        assert row["logs"]["retrieve"]["path"] == str(home / "evermatter-retrieve-nudge.log")
     assert not (tmp_path / "wrong").exists()
 
 
@@ -261,7 +261,7 @@ def test_mode_cli_names_the_bound_profile_log_path(tmp_path, capsys):
         )
         == 0
     )
-    assert f"{home}/exomem-retrieve-nudge.log" in capsys.readouterr().out
+    assert f"{home}/evermatter-retrieve-nudge.log" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("client", ["claude", "codex"])
@@ -471,29 +471,17 @@ def test_mcp_respects_explicit_silence(monkeypatch, capsys, name, value):
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.skipif(os.name != "nt", reason="only a Windows host writes a Windows command")
 def test_windows_command_quotes_shell_metacharacters_without_spaces(tmp_path):
     command = installer._command_windows_for(
-        "exomem_retrieve_nudge.py",
+        "evermatter_retrieve_nudge.py",
         tmp_path / "scripts&more",
         client="codex",
         hook_home=tmp_path / "profile&more",
         activation_mode="mcp",
     )
-    assert f'"{tmp_path / "scripts&more" / "exomem_retrieve_nudge.py"}"' in command
+    assert f'"{tmp_path / "scripts&more" / "evermatter_retrieve_nudge.py"}"' in command
     assert f'--hook-home "{tmp_path / "profile&more"}"' in command
-
-
-@pytest.mark.parametrize("unsafe", ['quote"', "%EXPAND%", "!EXPAND!", "newline\n"])
-@pytest.mark.skipif(os.name == "nt", reason="native Windows refuses instead of omitting")
-def test_unrepresentable_windows_override_is_omitted_on_unix(tmp_path, unsafe):
-    command = installer._command_windows_for(
-        "exomem_retrieve_nudge.py",
-        tmp_path / unsafe,
-        client="codex",
-        hook_home=tmp_path,
-        activation_mode="mcp",
-    )
-    assert command is None
 
 
 @pytest.mark.parametrize("mode", ["mcp", "working-set"])
@@ -592,6 +580,41 @@ def test_managed_refresh_refuses_binding_to_another_profile(tmp_path):
     assert not (tmp_path / "other-profile").exists()
 
 
+def test_a_mode_switch_prunes_refresh_entries_wired_under_the_previous_names(tmp_path):
+    # A profile installed before the rename holds the refresh argv under the old
+    # script names; `_is_refresh_entry` matches the whole argv, so the prune list
+    # must be rendered under each name the entries were wired with.
+    profile = tmp_path / "profile"
+    settings = profile / "settings.json"
+    installer.install_hook(
+        hook_dir=profile / "hooks",
+        settings_path=settings,
+        activation_mode="mcp",
+        refresh_bindings=("evermatter",),
+    )
+    settings.write_text(
+        settings.read_text()
+        .replace("evermatter_retrieve_nudge", "exomem_retrieve_nudge")
+        .replace("evermatter-retrieve-nudge", "exomem-retrieve-nudge")
+        .replace("evermatter_continuation_checkpoint", "exomem_continuation_checkpoint")
+        .replace("evermatter-continuation-checkpoint", "exomem-continuation-checkpoint")
+    )
+    installer.install_hook(
+        hook_dir=profile / "hooks",
+        settings_path=settings,
+        activation_mode="working-set",
+    )
+    config = json.loads(settings.read_text())
+    commands = [
+        hook.get("command", "")
+        for groups in config["hooks"].values()
+        for group in groups
+        for hook in group["hooks"]
+    ]
+    assert not any("--refresh-event" in command for command in commands)
+    assert not (profile / "hooks" / retrieve.REFRESH_METADATA_NAME).exists()
+
+
 def test_repeated_installs_keep_two_named_codex_homes_bound(tmp_path):
     hooks = tmp_path / "shared"
     homes = [tmp_path / "codex-one", tmp_path / "codex-two"]
@@ -668,7 +691,7 @@ def test_hook_logs_do_not_persist_turn_content(monkeypatch, tmp_path, module, ki
         module._log(private)
     finally:
         os.umask(old)
-    log = home / f"exomem-{kind}-nudge.log"
+    log = home / f"evermatter-{kind}-nudge.log"
     assert private not in log.read_text()
     assert "synthetic-hook-secret" not in log.read_text()
     if os.name != "nt":
@@ -727,8 +750,8 @@ def test_nudge_writers_refuse_redirected_state(monkeypatch, tmp_path, writer, li
     target = tmp_path / "target"
     target.write_text("synthetic-target-unchanged")
     paths = {
-        "retrieve-log": home / "exomem-retrieve-nudge.log",
-        "capture-log": home / "exomem-capture-nudge.log",
+        "retrieve-log": home / "evermatter-retrieve-nudge.log",
+        "capture-log": home / "evermatter-capture-nudge.log",
         "retrieve-stamp": state / "retrieve_s",
         "capture-stamp": state / "s",
         "episode": state / "episode_s",
@@ -898,7 +921,7 @@ def test_runtime_writers_refuse_unsafe_state_chain(monkeypatch, tmp_path, module
 def test_log_metadata_does_not_accept_arbitrary_lane_content(monkeypatch, tmp_path):
     monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path))
     retrieve._log("private turn", "synthetic-secret-lane\n", 2)
-    row = (tmp_path / "exomem-retrieve-nudge.log").read_text()
+    row = (tmp_path / "evermatter-retrieve-nudge.log").read_text()
     assert "synthetic-secret" not in row and "private turn" not in row
     assert "lane=unknown hits=2" in row
 
@@ -1013,3 +1036,46 @@ def test_repository_task_sentence_follows_the_level(monkeypatch, capsys, level, 
     out = capsys.readouterr().out
     assert "Advice on the user's own case needs that recall" in out
     assert ("A task in the user's own repository or project" in out) is has_repo_task
+
+
+def _session_start_entries(settings: Path) -> list[dict]:
+    groups = json.loads(settings.read_text(encoding="utf-8"))["hooks"].get("SessionStart", [])
+    return [
+        (group, hook)
+        for group in groups
+        for hook in group["hooks"]
+        if installer.SESSION_START_FLAG in hook["command"].split()
+    ]
+
+
+def test_claude_gets_one_session_start_fetch_beside_its_other_session_start_entries(tmp_path):
+    """Two retrieve entries on one event replaced each other by script name; reinstalling must keep one of each."""
+    settings, hooks = tmp_path / "profile" / "settings.json", tmp_path / "hooks"
+    for _ in range(2):
+        installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp")
+
+    entries = _session_start_entries(settings)
+    assert len(entries) == 1
+    group, hook = entries[0]
+    assert "matcher" not in group and hook["timeout"] == 10
+    assert "compact|resume" in [g.get("matcher") for g in json.loads(settings.read_text())["hooks"]["SessionStart"]]
+    assert installer.check_hooks(
+        clients=("claude",), hook_dir=hooks, settings_path=settings, activation_mode="mcp"
+    )["success"]
+
+
+def test_another_mode_removes_the_session_start_fetch(tmp_path):
+    """Its command names native activation, so a leftover entry would keep fetching after a switch."""
+    settings, hooks = tmp_path / "profile" / "settings.json", tmp_path / "hooks"
+    installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp")
+
+    installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="working-set")
+
+    assert _session_start_entries(settings) == []
+
+
+def test_codex_gets_no_session_start_fetch_yet(tmp_path):
+    settings = tmp_path / "codex" / "hooks.json"
+    installer.install_hook(hook_dir=tmp_path / "hooks", settings_path=settings, client="codex", activation_mode="mcp")
+
+    assert _session_start_entries(settings) == []

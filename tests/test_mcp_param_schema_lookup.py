@@ -43,8 +43,8 @@ class _ListingCounter(Middleware):
         return await call_next(context)
 
 
-def _probe_server() -> tuple[server_module.ExomemFastMCP, _ListingCounter]:
-    mcp = server_module.ExomemFastMCP("schema-lookup-probe")
+def _probe_server() -> tuple[server_module.EvermatterFastMCP, _ListingCounter]:
+    mcp = server_module.EvermatterFastMCP("schema-lookup-probe")
     listings = _ListingCounter()
     mcp.add_middleware(listings)
 
@@ -60,7 +60,7 @@ async def _unavailable() -> None:
 
 
 @asynccontextmanager
-async def _serving(mcp: server_module.ExomemFastMCP) -> AsyncIterator[httpx.AsyncClient]:
+async def _serving(mcp: server_module.EvermatterFastMCP) -> AsyncIterator[httpx.AsyncClient]:
     app = mcp.http_app(stateless_http=True, json_response=True)
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(

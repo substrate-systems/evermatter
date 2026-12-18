@@ -77,7 +77,9 @@ def _graph_rows(vault_root: Path, sql: str, *, semantic: bool = False) -> list[t
         if semantic:
             from ..vault_store import read as store_read
 
-            store_read.require_current_parser(connection)
+            # Decision read: the count removes a category on zero, so it never serves a page the pass has not
+            # reached; the failure below is the report that the count is unknown.
+            store_read.require_current_parser(connection, exact=True)
         sources = {name: trusted_source(connection, name) for name in _GRAPH_FIELDS}
         return [tuple(row) for row in connection.execute(sql.format(**sources)).fetchall()]
     except Exception:  # noqa: BLE001

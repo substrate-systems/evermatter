@@ -678,9 +678,9 @@ def test_the_resolution_work_is_equal_whether_or_not_the_hidden_page_exists(
             # An edit made behind the server is pending: the projection is stale.
             freshness.mark_external_pending(root)
 
-    def _counted(root: Path) -> list[Any]:
+    def _counted(root: Path, **kwargs: Any) -> list[Any]:
         scans.append(str(root))
-        return real(root)
+        return real(root, **kwargs)
 
     real = memory_refs._scan_pages
     scans: list[str] = []

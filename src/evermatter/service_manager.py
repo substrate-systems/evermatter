@@ -28,6 +28,23 @@ from . import managed_runtime, managed_stop
 
 log = logging.getLogger(__name__)
 _LEGACY_WORKER_BOOTSTRAP = Path(__file__).with_name("_legacy_worker_bootstrap.py")
+# A target probe imports a freshly installed release from a cold page cache, often while staging
+# loads the machine, so a limit sized for an idle machine fails a sound upgrade. Admission runs two
+# probes under the supervisor lock, so a hung release holds it for twice this; keep it bounded.
+COLD_RELEASE_PROBE_SECONDS = 60.0
+#: glibc's heap-arena cap for every child this manager owns (`_owned_child_environment`).
+MALLOC_ARENA_ENV = "MALLOC_ARENA_MAX"
+MALLOC_ARENA_DEFAULT = "2"
+
+
+class TargetProbeTimeout(TimeoutError):
+    """A probe of a release's interpreter did not answer within its limit."""
+
+    def __init__(self, timeout: float) -> None:
+        super().__init__(
+            f"the new release did not answer a check within {timeout:.0f} s; "
+            "the machine may be busy or the release may hang"
+        )
 
 
 class StopRepairTargetError(ValueError):
@@ -58,6 +75,9 @@ def private_directory(path: Path) -> Path:
 class ReleaseRecords:
     """Atomic, content-free deployment records outside the vault."""
 
+    ACTIVE = "active.json"
+    PENDING = "transition.json"
+
     def __init__(self, directory: Path):
         self.directory = directory
 
@@ -68,19 +88,20 @@ class ReleaseRecords:
         managed_stop.write_record(self.directory / name, value)
 
     def active(self) -> dict[str, Any] | None:
-        return self._read("active.json")
+        return self._read(self.ACTIVE)
 
     def pending(self) -> dict[str, Any] | None:
-        return self._read("transition.json")
+        return self._read(self.PENDING)
 
     def begin(
         self, target: dict[str, Any], *, worker_pid: int, identity: dict[str, Any] | None = None,
         stop_attempt: str | None = None, worker_placement: str | None = None,
+        decline_store_migration: bool = False,
     ) -> None:
         if self.pending() is not None:
             raise RuntimeError("an unfinished transition already exists; resume it")
         self._write(
-            "transition.json",
+            self.PENDING,
             {
                 "target": target,
                 "worker_pid": worker_pid,
@@ -88,6 +109,7 @@ class ReleaseRecords:
                 "identity": identity or {},
                 **({"stop_attempt": stop_attempt} if stop_attempt is not None else {}),
                 **({"worker_placement": worker_placement} if worker_placement is not None else {}),
+                **({"decline_store_migration": True} if decline_store_migration else {}),
             },
         )
 
@@ -95,7 +117,7 @@ class ReleaseRecords:
         pending = self.pending()
         if pending is None:
             raise RuntimeError("no transition to update")
-        self._write("transition.json", {**pending, **fields, "phase": phase})
+        self._write(self.PENDING, {**pending, **fields, "phase": phase})
 
     def accept(self, target: dict[str, Any], *, worker_placement: str | None = None) -> None:
         # Active is published first. A crash before receipt removal requires
@@ -103,11 +125,11 @@ class ReleaseRecords:
         if worker_placement is not None:
             target = {**target, "worker_placement": worker_placement}
             _recorded_worker_placement(target)
-        self._write("active.json", target)
+        self._write(self.ACTIVE, target)
         self.clear_pending()
 
     def clear_pending(self) -> None:
-        (self.directory / "transition.json").unlink(missing_ok=True)
+        (self.directory / self.PENDING).unlink(missing_ok=True)
         managed_stop.sync_directory(self.directory)
 
 
@@ -422,6 +444,7 @@ class Supervisor:
         clock: Callable[[], float] = time.monotonic,
         drain_timeout: float = DRAIN_SECONDS,
         drain_start_age: float = DRAIN_START_AGE_SECONDS,
+        stop_drain_timeout: float = managed_stop.STOP_DRAIN_SECONDS,
     ):
         self.records = ReleaseRecords(directory)
         self.initial_target = initial_target
@@ -440,6 +463,7 @@ class Supervisor:
         )
         self.drain_timeout = drain_timeout
         self.drain_start_age = drain_start_age
+        self.stop_drain_timeout = stop_drain_timeout
         self.lock = asyncio.Lock()
         self.phase = "unavailable"
         self.transition_task: asyncio.Task | None = None
@@ -774,15 +798,18 @@ class Supervisor:
         return self._environment_notes({"standby": f"cold:{reason}"}), None
 
     async def _drain(
-        self, handoff: dict[str, Any], standby: Any
-    ) -> tuple[Deadline, float] | str:
+        self, handoff: dict[str, Any], standby: Any, expected: str | None,
+    ) -> tuple[Deadline, float, int | None] | str:
         """Pause ingress and drain it, retrying a held drain with the standby kept warm.
 
         Returns the transition deadline and pause time of the attempt that drained,
-        with ingress paused. Once the attempts or the patience window run out, or
+        with ingress paused, and the exclusive stop lock that `_drain_background_work`
+        took before that pause. Once the attempts or the patience window run out, or
         the standby stops on its own, it returns the error to report instead, with
         admission open again. `handoff["drain"]` records the attempts and the
-        requests that held the last failed one, labelled only then.
+        requests that held the last failed one, labelled only then. Raises
+        `managed_stop.BackgroundWorkBusy` with admission open when background work
+        outlasts its one budget, which all attempts share.
         """
         held = "active requests exceeded the drain budget; current worker is still serving"
         gone = "the standby exited before the drain finished; current worker is still serving"
@@ -798,6 +825,8 @@ class Supervisor:
         # The patience window equals the warm budget, and `_transition_budget()`
         # in `service_upgrade` grows by the same amount for the polling operator.
         patience = time.monotonic() + self.standby_warm_timeout
+        # Only time spent waiting for background work counts against its budget; ingress waits do not.
+        background_waited = 0.0
         while record["attempts"] < DRAIN_ATTEMPTS:
             while (age := self.ingress.oldest_age()) is not None and age >= self.drain_start_age:
                 remaining = patience - time.monotonic()
@@ -813,6 +842,23 @@ class Supervisor:
             # pause and again after its drain, which is the last point before the stop.
             if standby_exited():
                 return gone
+            # Taken here, after the wait for quiet ingress, so background work is held out only from
+            # just before the pause to the stop, not for the whole patience window.
+            waiting_since = time.monotonic()
+            try:
+                stop_lock = await self._drain_background_work(
+                    expected,
+                    max(self.stop_drain_timeout - background_waited, managed_stop.STOP_DRAIN_POLL_SECONDS),
+                )
+            except managed_stop.BackgroundWorkBusy as error:
+                error.waited_s = background_waited + time.monotonic() - waiting_since
+                raise
+            background_waited += time.monotonic() - waiting_since
+            # A long request that started during that wait would hold this attempt's drain: wait for it first.
+            if (age := self.ingress.oldest_age()) is not None and age >= self.drain_start_age:
+                if stop_lock is not None:
+                    os.close(stop_lock)
+                continue
             deadline = Deadline(self.transition_timeout)
             paused_at = time.monotonic()
             self.ingress.pause()
@@ -821,11 +867,17 @@ class Supervisor:
                 drained = await self.ingress.drain(deadline.remaining(self.drain_timeout))
             except TimeoutError:
                 drained = False
-            if drained and standby_exited():
+            except BaseException:
+                if stop_lock is not None:
+                    os.close(stop_lock)
+                raise
+            if drained and not standby_exited():
+                return deadline, paused_at, stop_lock
+            if stop_lock is not None:
+                os.close(stop_lock)
+            if drained:
                 self.ingress.resume()
                 return gone
-            if drained:
-                return deadline, paused_at
             # Labelled before the resume, while the requests that held it still run.
             record["holders"] = self.ingress.holders(DRAIN_HOLDERS)
             self.ingress.resume()
@@ -920,45 +972,94 @@ class Supervisor:
         if candidate.placement != expected:
             raise StopRepairTargetError("standby uses a different vault or state directory")
 
-    def _reserve_serving_stop(
-        self, target: dict[str, Any], *, standby: bool, expected: str | None,
-    ) -> managed_stop.StopReservation | None:
-        directory = self.records.directory
-        intent = managed_stop.read_intent(directory)
+    def _serving_stop_worker(self, expected: str | None) -> managed_stop.WorkerIdentity | None:
+        """The serving worker a stop reservation would name, or None for a legacy launcher."""
         protocol = (self.records.active() or {}).get("stop_reservation_protocol")
         if protocol is None:
-            if intent is not None:
-                raise ValueError("a managed stop reservation already needs recovery")
-            if standby and expected is not None:
-                self._require_standby_placement(target, expected)
             return None
         if protocol != managed_stop.PROTOCOL:
             raise ValueError("the launcher does not support the serving worker's stop reservation")
-        worker = managed_stop.serving_worker(directory, self.runtime.pid)
+        worker = managed_stop.serving_worker(self.records.directory, self.runtime.pid)
         if worker is None:
             raise ValueError("could not verify stop reservation for the serving worker")
         if worker.placement != expected:
             raise ValueError("the serving worker's placement changed before stop reservation")
-        if standby and worker.placement is not None:
-            self._require_standby_placement(target, worker.placement)
-        if intent is not None:
-            if (
-                intent.phase is not managed_stop.StopPhase.PREPARED or intent.unit is not None
-                or intent.worker != worker or intent.boot != managed_stop.boot_identity()
-                or self.records.pending() is not None
-            ):
-                raise ValueError("a managed stop reservation already needs recovery")
-            abandoned = managed_stop.resume_stop(directory, intent)
-            if abandoned is None:
-                raise BlockingIOError("the serving worker has background work in progress")
+        return worker
+
+    async def _drain_background_work(self, expected: str | None, seconds: float) -> int | None:
+        """Hold new background work back and wait up to `seconds` for the running units to end.
+
+        Runs before the ingress pause, whose transition deadline is shorter than this bound. Returns
+        the exclusive stop lock, which keeps background work out until the reservation takes it over.
+        Raises `managed_stop.BackgroundWorkBusy` when the bound passes; work then resumes at once.
+        """
+        try:
+            worker = self._serving_stop_worker(expected)
+        except (OSError, ValueError):
+            return None  # The reservation repeats these checks and reports the failure.
+        if worker is None:
+            return None
+        drain = managed_stop.StopDrain(self.records.directory, worker, seconds)
+        try:
+            drain.begin()
+            while (descriptor := drain.poll()) is None:
+                await asyncio.sleep(managed_stop.STOP_DRAIN_POLL_SECONDS)
+        except managed_stop.BackgroundWorkBusy:
+            raise
+        except (OSError, ValueError):
+            log.warning("could not hold background work back for the stop", exc_info=True)
+            return None
+        finally:
             try:
-                abandoned.clear()
-            finally:
-                abandoned.close()
-        reservation = managed_stop.reserve_stop(directory, worker)
-        if reservation is None:
-            raise BlockingIOError("the serving worker has background work in progress")
-        return reservation
+                drain.withdraw()
+            except OSError:
+                log.warning("could not withdraw the stop marker; it expires on its own", exc_info=True)
+        return descriptor
+
+    def _reserve_serving_stop(
+        self, target: dict[str, Any], *, standby: bool, expected: str | None, held: int | None = None,
+    ) -> managed_stop.StopReservation | None:
+        """Reserve the stop. `held` is the exclusive lock from `_drain_background_work`; this call owns it."""
+        try:
+            self._require_stop_repair_target(target, expected)
+            directory = self.records.directory
+            intent = managed_stop.read_intent(directory)
+            worker = self._serving_stop_worker(expected)
+            if worker is None:
+                if intent is not None:
+                    raise ValueError("a managed stop reservation already needs recovery")
+                if standby and expected is not None:
+                    self._require_standby_placement(target, expected)
+                return None
+            if standby and worker.placement is not None:
+                self._require_standby_placement(target, worker.placement)
+            if intent is not None:
+                if (
+                    intent.phase is not managed_stop.StopPhase.PREPARED or intent.unit is not None
+                    or intent.worker != worker or intent.boot != managed_stop.boot_identity()
+                    or self.records.pending() is not None
+                ):
+                    raise ValueError("a managed stop reservation already needs recovery")
+                # The callee owns the lock from here and closes it when it fails; a second close could
+                # hit a descriptor another thread has opened since.
+                adopted, held = held, None
+                abandoned = managed_stop.resume_stop(directory, intent, descriptor=adopted)
+                if abandoned is None:
+                    raise BlockingIOError("the serving worker has background work in progress")
+                try:
+                    abandoned.clear()
+                    # The new reservation keeps the lock, so background work cannot slip in between.
+                    held, abandoned.descriptor = abandoned.descriptor, None
+                finally:
+                    abandoned.close()
+            adopted, held = held, None
+            reservation = managed_stop.reserve_stop(directory, worker, descriptor=adopted)
+            if reservation is None:
+                raise BlockingIOError("the serving worker has background work in progress")
+            return reservation
+        finally:
+            if held is not None:
+                os.close(held)
 
     def _resume_reserved_stop(self, pending: dict[str, Any], *, expected: str | None) -> managed_stop.StopReservation | None:
         directory = self.records.directory
@@ -1013,7 +1114,7 @@ class Supervisor:
 
     async def upgrade(
         self, target: dict[str, Any] | None, *, resume: bool = False,
-        lifecycle_state_compatibility: Any = None,
+        lifecycle_state_compatibility: Any = None, decline_store_migration: bool = False,
     ) -> dict[str, Any]:
         if self.lock.locked():
             return {"ok": False, "error": "an upgrade is already in progress"}
@@ -1038,6 +1139,7 @@ class Supervisor:
             # Same reason: the collections step is decided again for this attempt.
             if getattr(self.runtime, "collections_migration", None) is not None:
                 self.runtime.collections_migration = None
+            self.decline_store_migration = decline_store_migration
             pending = self.records.pending()
             if pending is not None and pending.get("stop_attempt") is not None:
                 try:
@@ -1058,6 +1160,8 @@ class Supervisor:
                 }
             if resume:
                 target = pending["target"]
+                decline_store_migration = bool(pending.get("decline_store_migration"))
+                self.decline_store_migration = decline_store_migration
             try:
                 expected_placement = self._expected_worker_placement(pending)
                 supervisor_placement = None
@@ -1086,6 +1190,16 @@ class Supervisor:
                 return {"ok": False, "error": "use a compatible managed upgrade operator for the active artifact formats"}
             try:
                 target = await self.runtime.inspect(target)
+                if decline_store_migration and self.runtime.vault_store_first_start_declared(target):
+                    from .server_runtime import LAST_FILE_MODE_RELEASE
+
+                    return {
+                        "ok": False,
+                        "error": "this release no longer serves file mode, so the migration cannot be declined; "
+                        f"the last release that serves file mode is {LAST_FILE_MODE_RELEASE}",
+                    }
+                store_default_declared = self.runtime.vault_store_default_declared(target)
+                self.runtime.store_migration_owner = store_default_declared
                 self._require_stop_repair_target(target, expected_placement)
                 environment = None if expected_placement is None else await self.runtime.prove_transition_environment(
                     target, expected_placement,
@@ -1096,6 +1210,8 @@ class Supervisor:
                     self._migration_declared(target)
             except StopRepairTargetError as error:
                 return {"ok": False, "error": str(error)}
+            except TargetProbeTimeout as error:
+                return {"ok": False, "error": f"{error}; current admission unchanged"}
             except Exception as error:  # noqa: BLE001 - reject candidate failures before changing admission
                 log.warning("refusing managed upgrade target: %s", error)
                 return {
@@ -1166,7 +1282,17 @@ class Supervisor:
                 paused_at = time.monotonic()
                 self.ingress.pause()
             else:
-                drained = await self._drain(handoff, standby)
+                try:
+                    drained = await self._drain(handoff, standby, expected_placement)
+                except managed_stop.BackgroundWorkBusy as error:
+                    # Admission is open again; the marker is withdrawn, so the work goes on.
+                    handoff["background_work"] = {
+                        "waited_s": round(error.waited_s, 1) if error.waited_s is not None else None,
+                        "holders": list(error.holders),
+                    }
+                    self.phase = "ready"
+                    await self._discard_standby(standby)
+                    return {"ok": False, "error": f"{error}; wait for it to finish and retry", "handoff": handoff}
                 if isinstance(drained, str):
                     # Admission is already open again; the standby has no use left.
                     if standby is not None:
@@ -1177,11 +1303,10 @@ class Supervisor:
                     return {"ok": False, "error": drained, "handoff": handoff}
                 # The window operators care about runs from the pause that drained:
                 # nobody is served between it and the resume below.
-                deadline, paused_at = drained
+                deadline, paused_at, held = drained
                 try:
-                    self._require_stop_repair_target(target, expected_placement)
                     reservation = self._reserve_serving_stop(
-                        target, standby=standby is not None, expected=expected_placement,
+                        target, standby=standby is not None, expected=expected_placement, held=held,
                     )
                 except (OSError, ValueError) as error:
                     self.ingress.resume()
@@ -1203,6 +1328,7 @@ class Supervisor:
                         target, worker_pid=self.runtime.pid, identity=self.identity,
                         stop_attempt=reservation.intent.attempt if reservation is not None else None,
                         worker_placement=expected_placement,
+                        decline_store_migration=decline_store_migration,
                     )
                 except OSError:
                     withdrawn = True
@@ -1343,6 +1469,52 @@ class Supervisor:
                     self.records.phase("starting", worker_pid=0)
                     client = await self.runtime.start(target, timeout=replacement_budget)
                 handoff["ready_after_ms"] = round((time.monotonic() - stopped_at) * 1000.0, 1)
+                self.runtime.store_migration_owner = False
+                if store_default_declared:
+                    if getattr(self, "decline_store_migration", False):
+                        handoff["vault_store"] = {"state": "declined"}
+                    else:
+                        try:
+                            plan = await self.runtime.store_default_plan(target)
+                        except Exception as error:  # noqa: BLE001 - the verified worker is still running
+                            handoff["vault_store"] = {"state": "refused", "reason": str(error)}
+                        else:
+                            if plan.get("store_mode") is True:
+                                handoff["vault_store"] = {"state": "already-store"}
+                            else:
+                                expected = plan["downtime"]["expected_seconds"]
+                                handoff["vault_store"] = {
+                                    "state": "requested",
+                                    "expected_downtime_seconds": expected,
+                                    "expected_downtime_basis": plan["downtime"].get("basis"),
+                                }
+                                self.records.phase(
+                                    "migrating",
+                                    worker_pid=0,
+                                    store_migration={
+                                        "expected_seconds": expected,
+                                        "bound_seconds": STORE_DEFAULT_MIGRATION_SECONDS,
+                                        "basis": plan["downtime"].get("basis"),
+                                        "started_at": time.time(),
+                                    },
+                                )
+                                # A stop failure is transition failure, not a migration refusal: nothing may
+                                # start beside the verified worker while its exit is unproven.
+                                await self.runtime.stop(timeout=replacement_budget)
+                                try:
+                                    migration = await self.runtime.migrate_store_default(
+                                        target, timeout=STORE_DEFAULT_MIGRATION_SECONDS
+                                    )
+                                except Exception as error:  # noqa: BLE001 - file mode remains the upgrade outcome
+                                    handoff["vault_store"] = {
+                                        **handoff["vault_store"], "state": "refused", "reason": str(error),
+                                    }
+                                else:
+                                    handoff["vault_store"] = {
+                                        **handoff["vault_store"], "state": "migrated", "migration": migration,
+                                    }
+                                self.records.phase("starting", worker_pid=0)
+                                client = await self.runtime.start(target, timeout=replacement_budget)
                 self.records.phase("ready", worker_pid=self.runtime.pid)
                 self.records.accept(target, worker_placement=expected_placement)
                 self.ingress.resume(client)
@@ -1458,6 +1630,7 @@ class Supervisor:
                     "handoff": handoff,
                 }
             finally:
+                self.runtime.store_migration_owner = False
                 child_environment.close()
                 if reservation is not None:
                     reservation.close()
@@ -1611,6 +1784,9 @@ LOCAL_PORT_ENV = "EVERMATTER_LOCAL_PORT"
 #: How long the supervisor waits for the migrator child once the old worker has stopped
 #: (`move-structured-collections-to-sqlite` D3). Nothing serves meanwhile.
 MIGRATION_SECONDS = 15.0
+#: The default store migration is deliberately outside the handoff migrator window. Its own bound is
+#: generous because the verified migration scales with vault size; the child still names its estimate first.
+STORE_DEFAULT_MIGRATION_SECONDS = 3600.0
 #: What the migrator child leaves of that wait after its own deadline, which is absolute,
 #: so its interpreter's start counts against its budget instead: the steps of a collections
 #: cutover from its seal on, which finish once begun, its exit and this supervisor's proof
@@ -1684,9 +1860,10 @@ def remove_stale_socket(path: Path) -> None:
 def _collections_migration_pending(vault: Path) -> bool:
     """Whether the live store carries a published migration that a handoff's collections step finishes.
 
-    A store that cannot be read requests nothing: the replacement meets it as any release would.
+    A store that cannot be read requests nothing: the replacement meets it as any release would. A served
+    import's migration is the store thread's to finish, so it requests no rerun either.
     """
-    from .collection_store import authority, connection
+    from .collection_store import authority, connection, served_import
 
     store = connection.store_path(vault)
     if not store.exists():
@@ -1696,7 +1873,7 @@ def _collections_migration_pending(vault: Path) -> bool:
             intent = authority.pending_create(reader)
     except Exception:  # noqa: BLE001 - see the docstring
         return False
-    return intent is not None and intent["kind"] == authority.MIGRATE
+    return intent is not None and intent["kind"] == authority.MIGRATE and not served_import.is_served(intent)
 
 
 def vault_state_verdict(vault: Path | str) -> dict[str, str]:
@@ -1893,6 +2070,8 @@ class WorkerRuntime:
         self.environment_files = tuple(Path(entry) for entry in declared)
         self.environment_warnings: list[str] = []
         self._transition_environment: dict[str, str] | None = None
+        #: Whether this transition's verified target must leave first-start store migration to the supervisor.
+        self.store_migration_owner = False
         self._legacy_standby_placement: tuple[asyncio.subprocess.Process, str, str, str] | None = None
 
     @property
@@ -2047,12 +2226,22 @@ class WorkerRuntime:
         from . import cuda_containment
 
         if self._transition_environment is not None:
-            return {**self._transition_environment, **(overlay or {})}
-        inherited = self._spawn_environment()
-        if overlay:
-            inherited = {**(os.environ if inherited is None else inherited), **overlay}
-        environment = cuda_containment.hide_from_worker(os.environ if inherited is None else inherited)
-        environment.pop(managed_stop.EXPECTED_PLACEMENT_ENV, None)
+            environment = {**self._transition_environment, **(overlay or {})}
+        else:
+            inherited = self._spawn_environment()
+            if overlay:
+                inherited = {**(os.environ if inherited is None else inherited), **overlay}
+            environment = cuda_containment.hide_from_worker(os.environ if inherited is None else inherited)
+            environment.pop(managed_stop.EXPECTED_PLACEMENT_ENV, None)
+        # Set the cap before exec, when glibc reads it. Busy threads can otherwise retain
+        # separate heaps long after a burst. Preserve the deployment's own tuning.
+        environment.setdefault(MALLOC_ARENA_ENV, MALLOC_ARENA_DEFAULT)
+        from .server_runtime import STORE_MIGRATION_OWNER_ENV
+
+        if self.store_migration_owner:
+            environment[STORE_MIGRATION_OWNER_ENV] = "supervisor"
+        else:
+            environment.pop(STORE_MIGRATION_OWNER_ENV, None)
         return environment
 
     @contextmanager
@@ -2121,7 +2310,9 @@ class WorkerRuntime:
                 isinstance(path, str) and Path(path).is_absolute() for path in paths
             ):
                 raise ValueError("invalid placement proof")
-        except (OSError, ValueError, TimeoutError) as error:
+        except TargetProbeTimeout as error:
+            raise StopRepairTargetError(f"could not prove the replacement's vault and state directory: {error}") from error
+        except (OSError, ValueError) as error:
             if target.get("stop_reservation_protocol") is None:
                 raise StopRepairTargetError(
                     "could not prove the legacy replacement's vault and state directory; "
@@ -2161,7 +2352,7 @@ class WorkerRuntime:
 
     @staticmethod
     async def _interpreter_probe(
-        interpreter: str, code: str, *, env: dict[str, str] | None = None,
+        interpreter: str, code: str, *, env: dict[str, str] | None = None, timeout: float = COLD_RELEASE_PROBE_SECONDS,
     ) -> bytes | None:
         probe = await asyncio.create_subprocess_exec(
             interpreter, "-I", "-c", code,
@@ -2171,11 +2362,13 @@ class WorkerRuntime:
             **({"env": env} if env is not None else {}),
         )
         try:
-            output, _ = await asyncio.wait_for(probe.communicate(), 10)
-        except BaseException:
+            output, _ = await asyncio.wait_for(probe.communicate(), timeout)
+        except BaseException as error:
             if probe.returncode is None:
                 probe.kill()
                 await probe.wait()
+            if isinstance(error, TimeoutError):
+                raise TargetProbeTimeout(timeout) from error
             raise
         return output if probe.returncode == 0 else None
 
@@ -2467,6 +2660,70 @@ class WorkerRuntime:
         # A completed migrator is not proof its children have stopped.
         await self.stop(timeout=deadline.remaining(timeout))
 
+    async def store_default_plan(self, target: dict[str, Any]) -> dict[str, Any]:
+        """Read the target release's upfront downtime estimate without changing the vault."""
+        code = (
+            "import json\n"
+            # Release boundary: the estimate comes from the target release under the managed placement.
+            "from exomem.server_runtime import resolve_managed_placement\n"
+            "from exomem.vault_store.default_migration import downtime_estimate\n"
+            "print(json.dumps(downtime_estimate(resolve_managed_placement()[0])))"
+        )
+        output = await self._interpreter_probe(
+            target["python"], code, env=self._transition_environment, timeout=60
+        )
+        if output is None:
+            raise RuntimeError("the target could not estimate the store migration downtime")
+        try:
+            plan = json.loads(output)
+            seconds = plan["downtime"]["expected_seconds"]
+        except (TypeError, ValueError, KeyError) as error:
+            raise RuntimeError("the target reported no store migration downtime estimate") from error
+        if not isinstance(seconds, (int, float)) or seconds < 0:
+            raise RuntimeError("the target reported an invalid store migration downtime estimate")
+        return plan
+
+    async def migrate_store_default(self, target: dict[str, Any], timeout: float) -> dict[str, Any]:
+        """Run the backup-first store migration under the verified target, outside the handoff migrator."""
+        deadline = Deadline(timeout)
+        token, problem = self._operator_credential()
+        if problem is not None:
+            raise RuntimeError(problem)
+        command = self._migration_command(
+            target, "--migrate-state", "--offline", "--migrate-store-default", "--json"
+        )
+        output = tempfile.TemporaryFile()
+        try:
+            await self._spawn(command, environment={OPERATOR_TOKEN_ENV: token}, stdout=output)
+            try:
+                await asyncio.wait_for(self.child.wait(), deadline.remaining(timeout))
+            except TimeoutError as error:
+                # Never restart the verified worker beside a migrator that may still own the lease.
+                await self.stop(timeout=5)
+                raise RuntimeError("default vault-store migration timed out") from error
+            except BaseException:
+                await self.stop(timeout=5)
+                raise
+            output.seek(0)
+            payload = output.read().decode("utf-8", errors="replace")
+        finally:
+            output.close()
+        try:
+            envelope = json.loads(payload)
+        except (TypeError, ValueError):
+            envelope = {}
+        reason = ((envelope.get("error") or {}).get("message") if isinstance(envelope, dict) else None)
+        data = envelope.get("data", {}) if isinstance(envelope, dict) else {}
+        returncode = self.child.returncode if self.child is not None else None
+        # A completed migrator is not proof its children have stopped, whichever way it exited.
+        await self.stop(timeout=deadline.remaining(timeout))
+        if returncode != 0:
+            raise RuntimeError(reason or "default vault-store migration failed")
+        result = data.get("vault_store")
+        if not isinstance(result, dict) or not result.get("status"):
+            raise RuntimeError("default vault-store migration reported no result")
+        return result
+
     async def _settle_stopped_migrator(self, vault: Path, before: Any) -> None:
         """Classify a collections migrator this wait stopped by what it left, as it classifies itself.
 
@@ -2662,6 +2919,24 @@ class WorkerRuntime:
                 {"state": "requested"} if problem is None else {"state": "skipped", "reason": problem}
             )
         return migrate, reason
+
+    def vault_store_default_declared(self, target: dict[str, Any]) -> bool:
+        """Whether the verified target declares the default store-mode migration."""
+        verified = self._verified_for(target)
+        if verified is None or verified[3] is None:
+            return False
+        from .collection_store import capability
+
+        return capability.VAULT_STORE_DEFAULT_V1 in verified[3]
+
+    def vault_store_first_start_declared(self, target: dict[str, Any]) -> bool:
+        """Whether the verified target migrates a file-mode vault before its first serve."""
+        verified = self._verified_for(target)
+        if verified is None or verified[3] is None:
+            return False
+        from .collection_store import capability
+
+        return capability.VAULT_STORE_FIRST_START_V1 in verified[3]
 
     def uses_store_catalogue(self) -> bool:
         """Whether the bound vault takes its retrieval input from the canonical store."""
@@ -2996,6 +3271,7 @@ async def control_server(path: Path, supervisor: Supervisor) -> asyncio.Server:
                             request.get("target"),
                             resume=command == "resume",
                             lifecycle_state_compatibility=request.get("lifecycle_state_compatibility"),
+                            decline_store_migration=bool(request.get("decline_store_migration")),
                         )
                     )
 
@@ -3290,7 +3566,8 @@ def main(argv: list[str] | None = None) -> int:
                     )
             # One proof per manager process; it never leaves this process
             # except in the environment of the workers it spawns.
-            ingress_key = secrets.token_urlsafe(32) if local_socket is not None else None
+            # A loopback readiness probe on the public port also needs proof when proxied over Unix.
+            ingress_key = secrets.token_urlsafe(32)
             runtime = WorkerRuntime(
                 directory / managed_stop.WORKER_SOCKET_NAME,
                 host=host,

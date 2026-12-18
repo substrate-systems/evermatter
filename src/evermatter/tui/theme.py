@@ -219,7 +219,7 @@ def dark_theme(*, truecolor: bool = True) -> Theme:
     the Skin turned most text neutral and left those pink.
     """
     return Theme(
-        name="exomem-dark",
+        name="evermatter-dark",
         primary=ACCENT,
         secondary=SECONDARY,
         accent=ACCENT,
@@ -241,10 +241,10 @@ def dark_theme(*, truecolor: bool = True) -> Theme:
     )
 
 
-EXOMEM_DARK = dark_theme()
+EVERMATTER_DARK = dark_theme()
 
-EXOMEM_LIGHT = Theme(
-    name="exomem-light",
+EVERMATTER_LIGHT = Theme(
+    name="evermatter-light",
     primary="#8a5a12",
     secondary="#5f5a51",
     accent="#8a5a12",
@@ -396,7 +396,7 @@ Screen.-standard .split-right.has-content,
 Screen.-wide .split-right.has-content { display: block; }
 
 /* -- modals: centered, bordered, with the "not yet saved" hint inside --- */
-ExomemModal { align: center middle; background: $background 75%; }
+EvermatterModal { align: center middle; background: $background 75%; }
 #modal-box {
     background: $surface;
     border: round $secondary;

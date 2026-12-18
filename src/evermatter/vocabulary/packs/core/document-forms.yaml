@@ -3,23 +3,32 @@ registry: document-forms
 # What a captured document IS as a record of a work, so a reader can tell the full text
 # from a record of the work. The set is a useful default, never the permitted set: a
 # vault adds forms in `_Schema/document-forms.yaml` and a new key registers on first use.
+#
+# `holds_work_text` is pack-only: a form that a vault adds never sets it, so such a form holds no
+# work text. It is true where a Source of that form holds the work's text itself, which is what
+# `sources.by_url` reports as `holds_content` (change `acquire-sources-from-links`).
 entries:
   full-text:
     label: Full text
     description: the complete text of the work
+    attributes: {holds_work_text: true}
   abstract:
     label: Abstract
     description: the abstract or summary page of a work, not its full text
     aliases: [abstract-only]
+    attributes: {holds_work_text: false}
   citation-record:
     label: Citation record
     description: a bibliographic record of a work, with no text of the work itself
     aliases: [citation, bibliographic-record]
+    attributes: {holds_work_text: false}
   excerpt:
     label: Excerpt
     description: selected passages of a work
     aliases: [excerpts, extract]
+    attributes: {holds_work_text: false}
   secondary-work:
     label: Secondary work
     description: a work that discusses another work, such as a review, summary or thesis chapter
     aliases: [secondary-source]
+    attributes: {holds_work_text: false}

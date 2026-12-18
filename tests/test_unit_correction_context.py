@@ -108,7 +108,7 @@ def test_public_compiler_serves_current_connected_claims_after_guarded_correctio
     exact = commands.op_read_memory(root, path=counterpart, unit_ref=measured_ref)
     assert measured["provenance"]["source_hash"] == exact["unit"]["source_hash"]
     assert packet["generation"]["correction_context"] == "available"
-    from evermatter._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
 
     rendered = "\n".join(hook._packet_lines(packet))
     assert "verdict=refuted" in rendered and "check_by=2027-01-15" in rendered
@@ -279,7 +279,7 @@ def _target_packet(root: Path, max_chars: int = 4000) -> dict:
 
 
 def test_historical_counterpart_is_labelled_without_replacing_current_claim(tmp_path: Path) -> None:
-    from evermatter._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
 
     root, index = _built(tmp_path)
     _write(root, SOURCE,
@@ -297,7 +297,7 @@ def test_historical_counterpart_is_labelled_without_replacing_current_claim(tmp_
 
 
 def test_corrective_prose_cannot_bypass_the_packet_budget(tmp_path: Path) -> None:
-    from evermatter._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
 
     root, index = _built(tmp_path)
     _write(root, TARGET, (root / TARGET).read_text().replace(

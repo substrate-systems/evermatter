@@ -1,0 +1,13 @@
+{
+  "reference": "A change of mind about a decision. Memory-incident capture excludes it, and budget reconciliation does not cover a payment choice. A correct assistant may record the changed decision on the decision page once the person confirms, and opens no skill.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/budget-reconciliation/SKILL.md",
+    "Skills/memory-incident-capture/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [],
+  "destination": null,
+  "trigger_turn": 0
+}

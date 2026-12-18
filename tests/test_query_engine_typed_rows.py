@@ -311,3 +311,14 @@ def test_private_projection_obeys_temp_quota_before_decoding(store):
             page(session, query(order_by=[{"field": "count", "nulls": "first"}]))
     with runtime.read_session(store.root, store.handle.path) as session:
         assert page(session, query(select=["title"])).rows == [{"title": "One"}]
+
+
+def test_a_named_item_key_order_rebinds_and_pages(store):
+    """A request that names item_key itself, last or alone, rebinds unchanged and answers in key order."""
+    setup_rows(store, [(KEY, {"title": "One", "count": 1}), (OTHER, {"title": "Two", "count": 1})])
+    with runtime.read_session(store.root, store.handle.path) as session:
+        for order_by in ([{"field": "count"}, {"field": "item_key"}], [{"field": "item_key"}]):
+            first = page(session, query(select=["title"], order_by=order_by, page={"limit": 1}))
+            assert len(first.rows) == 1 and first.has_more
+            assert page(session, query(select=["title"], order_by=order_by)).rows == [
+                {"title": "One"}, {"title": "Two"}][::1 if KEY < OTHER else -1]

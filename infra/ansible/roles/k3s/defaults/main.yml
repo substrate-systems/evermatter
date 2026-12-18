@@ -14,6 +14,16 @@ k3s_binaries:
 k3s_memory_qos_enabled: false
 k3s_private_interface: ""
 k3s_server_token: ""
+# Root-only files hold the credentials; the rendered configuration names them,
+# so neither token nor snapshot key appears in config.yaml.
+k3s_server_token_file: /etc/rancher/k3s/server-token
+k3s_agent_token_file: /etc/rancher/k3s/agent-token
+k3s_etcd_s3_env_file: /etc/rancher/k3s/etcd-s3.env
+# The password file K3s itself writes; the rotation guard hashes the same value.
+k3s_server_token_state_file: /var/lib/rancher/k3s/server/token
+# One-shot operator input for the converge immediately after a cluster-reset restore.
+k3s_etcd_restore: false
+k3s_etcd_reset_flag_file: /var/lib/rancher/k3s/server/db/reset-flag
 k3s_etcd_s3_endpoint: ""
 k3s_etcd_s3_region: ""
 k3s_etcd_s3_bucket: ""
@@ -112,6 +122,9 @@ k3s_service_name: "{{ 'k3s-agent' if k3s_node_role == 'agent' else 'k3s' }}"
 # the passphrase for the cluster's bootstrap data. Mandatory once any agent
 # is inventoried; see tasks/validate.yml.
 k3s_agent_token: ""
+# The agent side's CA-pinned K10 token, which differs from the server's bare
+# agent-token value.
+k3s_join_token_file: /etc/rancher/k3s/join-token
 k3s_agent_node_label: exomem.io/node-pool=agent
 k3s_agent_dedicated_cell: ""
 k3s_agent_shared_profile: ""
@@ -218,7 +231,9 @@ k3s_vswitch_parent_interface: ""
 
 # Removal (remove-agent.yml). The headroom mirrors the platform chart's
 # capacity.headroom, so the preflight counts slots exactly as cellctl does.
-k3s_cell_namespace_prefix: exo-cell-
+# A cell namespace is exactly one of the chart's two prefixes and a 16-character
+# cell ID; a bare prefix would count a lookalike as a cell in this safety check.
+k3s_cell_namespace_pattern: "^(exo|evm)-cell-[a-z2-7]{16}$"
 # TopoLVM's own driver and topology key: a cell's local volume is pinned to
 # one node by its PV's node affinity on this key.
 k3s_local_storage_driver: topolvm.io

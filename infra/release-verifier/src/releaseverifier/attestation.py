@@ -31,6 +31,10 @@ class ShareSpent(Exception):
     """The candidate's share of the run's deadline is gone; the next run tries again."""
 
 
+class GhUnknown(Exception):
+    """gh gave no verdict on the proof: the call itself timed out or could not start. The next run tries again."""
+
+
 def _process_home() -> Path:
     global _PROCESS_HOME
     if _PROCESS_HOME is None:
@@ -94,9 +98,9 @@ def verify_bundle(gh: str, claim: Claim, bundle: bytes, deadline: float | None =
                 timeout=timeout, check=False, stdin=subprocess.DEVNULL,
             )  # fmt: skip
         except subprocess.TimeoutExpired as error:
-            raise BundleRefused(f"gh did not finish within {timeout:.0f} s") from error
+            raise GhUnknown(f"gh did not finish within {timeout:.0f} s") from error
         except OSError as error:
-            raise BundleRefused(f"gh could not run: {error}") from error
+            raise GhUnknown(f"gh could not run: {error}") from error
     if result.returncode != 0:
         # Every non-zero exit is a refusal: telling an outage from a forgery would mean matching gh's error text.
         raise BundleRefused(f"gh refused the bundle: {result.stderr.strip()[-_REASON_TAIL:]}")

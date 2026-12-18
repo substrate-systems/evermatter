@@ -15,6 +15,9 @@ from __future__ import annotations
 import io
 import json
 import os
+import socket
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -24,9 +27,10 @@ import pytest
 from hook_requests import answer_requests
 
 from evermatter import context_refs, server
-from evermatter._hooks import exomem_retrieve_nudge as hook
+from evermatter._hooks import evermatter_retrieve_nudge as hook
 
 SESSION = "native-session"
+_ISOLATION_ENV = frozenset({"EVERMATTER_STATE_ROOT", "EVERMATTER_WRITER_LEASE_STATE_DIR"})
 SUBJECT = "Check the adapter decisions we made about the depot schedule"
 MAP = {
     "ref": "exomem://map",
@@ -50,7 +54,9 @@ SKILLS = {
 @pytest.fixture(autouse=True)
 def _native_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for name in tuple(os.environ):
-        if name.startswith(("EVERMATTER_", "KB_", "CODEX_", "CLAUDE_")):
+        # The conftest isolation (`_isolate_state_root`) injected these two; stripping them sent
+        # `served_vault` and the checkpoint subprocess to the real platform state root.
+        if name.startswith(("EVERMATTER_", "KB_", "CODEX_", "CLAUDE_")) and name not in _ISOLATION_ENV:
             monkeypatch.delenv(name)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
@@ -104,7 +110,8 @@ def _serve(monkeypatch: pytest.MonkeyPatch, packet: dict) -> list[dict]:
 
 
 def _prompt(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], text: str = SUBJECT) -> str:
-    event = {"hook_event_name": "UserPromptSubmit", "prompt": text, "session_id": SESSION}
+    # Attribute the prompt to the isolated workspace, so discovery never walks the developer's checkout.
+    event = {"hook_event_name": "UserPromptSubmit", "prompt": text, "session_id": SESSION, "cwd": str(Path.home())}
     monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(event)))
     assert hook.main() == 0
     output = capsys.readouterr().out
@@ -112,7 +119,7 @@ def _prompt(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 
 
 def _log_text(tmp_path: Path) -> str:
-    return (tmp_path / "hook-home" / "exomem-retrieve-nudge.log").read_text(encoding="utf-8")
+    return (tmp_path / "hook-home" / "evermatter-retrieve-nudge.log").read_text(encoding="utf-8")
 
 
 def test_the_first_prompt_gets_the_session_blocks_before_the_activation_text(
@@ -132,8 +139,8 @@ def test_the_first_prompt_gets_the_session_blocks_before_the_activation_text(
         context.index(marker)
         for marker in (
             "Keep the source for each claim.",
-            "exomem-review",
             "Depot Ledger",
+            "exomem-review",
             hook._MCP_ACTIVATION_HEAD[:30],
         )
     ]
@@ -228,7 +235,181 @@ def test_a_slow_service_costs_the_prompt_no_more_than_the_session_budget(
     assert context == hook._mcp_activation_context()
     assert elapsed < 2.0
     assert "session=timeout" in _log_text(tmp_path)
-    assert _state_files(tmp_path) == []
+    # Only the run of timeouts is kept: no token, map or stance generation from the late answer.
+    assert [name.rsplit(".", 1)[-1] for name in _state_files(tmp_path)] == ["session-timeouts"]
+
+
+@pytest.fixture
+def scripted_service(monkeypatch: pytest.MonkeyPatch, clock: _ShiftedClock):
+    """Advance the request clock at the transport so scheduling cannot turn an "ok" into a timeout."""
+    monkeypatch.setattr(hook, "SESSION_CONTEXT_BUDGET_SECONDS", 10.0)
+
+    def serve(script: list[str]) -> list[dict]:
+        bodies: list[dict] = []
+        served = json.dumps({"success": True, "data": _packet()}).encode("utf-8")
+
+        def answer(request, timeout=None):
+            bodies.append(json.loads(request.data.decode("utf-8")))
+            if script[len(bodies) - 1] == "slow":
+                clock.elapsed += hook.SESSION_CONTEXT_BUDGET_SECONDS + 0.01
+            return _Response(served)
+
+        answer_requests(monkeypatch, answer)
+        return bodies
+
+    return serve
+
+
+class _ShiftedClock:
+    """Keep the request deadline independent of wall-clock changes between prompts."""
+
+    offset = 0.0
+    elapsed = 0.0
+
+    def monotonic(self) -> float:
+        return self.elapsed
+
+    def __getattr__(self, name: str):
+        return getattr(time, name)
+
+    def time(self) -> float:
+        return time.time() + self.offset
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> _ShiftedClock:
+    shifted = _ShiftedClock()
+    monkeypatch.setattr(hook, "time", shifted)
+    return shifted
+
+
+def test_a_reply_that_beats_the_join_but_misses_the_deadline_acknowledges_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, scripted_service
+) -> None:
+    """The prompt thread may resume after both the deadline and the service reply."""
+    scripted_service(["slow"])
+    assert _prompt(monkeypatch, capsys) == hook._mcp_activation_context()
+    assert "session=timeout" in _log_text(tmp_path)
+    assert [name.rsplit(".", 1)[-1] for name in _state_files(tmp_path)] == ["session-timeouts"]
+
+
+def test_two_timeouts_in_a_row_stop_the_fetch_and_the_prompt_gets_the_text_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, scripted_service
+) -> None:
+    """Without the pause a service that never answers in time costs every prompt the whole budget."""
+    bodies = scripted_service(["slow", "slow", "ok"])
+    _prompt(monkeypatch, capsys)
+    _prompt(monkeypatch, capsys, "And what about the winter schedule for the depot")
+
+    third = _prompt(monkeypatch, capsys, "And the spring schedule")
+
+    assert len(bodies) == 2, "the third prompt sent no request"
+    assert third == hook._mcp_activation_context()
+    assert _log_text(tmp_path).splitlines()[-1].endswith("session=skipped")
+
+
+def test_a_service_that_accepts_and_never_answers_pauses_the_fetch_after_two_prompts(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The request's socket timeout ends with the budget, so the worker can return empty before the join gives up.
+
+    A fake connection that ignores its timeout cannot show that race; a real listener that never answers can.
+    """
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    monkeypatch.setenv("EVERMATTER_REST_PORT", str(listener.getsockname()[1]))
+    try:
+        for turn in ("one", "two", "three"):
+            _prompt(monkeypatch, capsys, f"And what about the {turn} schedule for the depot")
+    finally:
+        listener.close()
+
+    outcomes = [line.rsplit("session=", 1)[-1] for line in _log_text(tmp_path).splitlines() if "session=" in line]
+    assert outcomes == ["timeout", "timeout", "skipped"]
+
+
+def test_one_try_follows_a_minute_of_silence_and_an_answer_ends_the_pause(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], scripted_service, clock: _ShiftedClock
+) -> None:
+    bodies = scripted_service(["slow", "slow", "ok", "ok"])
+    for turn in ("one", "two", "three"):
+        _prompt(monkeypatch, capsys, f"And what about the {turn} schedule for the depot")
+    clock.offset = 50
+    _prompt(monkeypatch, capsys, "And the autumn schedule")
+    assert len(bodies) == 2, "fifty seconds in, the first pause still holds"
+
+    clock.offset = 70
+    after_the_pause = _prompt(monkeypatch, capsys, "And the winter schedule")
+    _prompt(monkeypatch, capsys, "And the spring schedule")
+
+    assert "Depot Ledger" in after_the_pause
+    assert len(bodies) == 4, "one try after the pause, then a request on every prompt again"
+
+
+def test_each_further_timeout_doubles_the_pause(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], scripted_service, clock: _ShiftedClock
+) -> None:
+    """A service that stays slow must not cost a wait every minute for the whole session."""
+    bodies = scripted_service(["slow", "slow", "slow", "ok"])
+    for turn in ("one", "two", "three"):
+        _prompt(monkeypatch, capsys, f"And what about the {turn} schedule for the depot")
+    clock.offset = 70
+    _prompt(monkeypatch, capsys, "And the winter schedule")
+    assert len(bodies) == 3, "the try after the first pause timed out"
+
+    clock.offset = 70 + 100
+    _prompt(monkeypatch, capsys, "And the spring schedule")
+    assert len(bodies) == 3, "the second pause lasts two minutes, not one"
+
+    clock.offset = 70 + 130
+    _prompt(monkeypatch, capsys, "And the summer schedule")
+    assert len(bodies) == 4
+
+
+def test_a_compaction_ends_the_pause(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, scripted_service
+) -> None:
+    """A compaction drops the session's activation state, so a pause must not outlive the context it served."""
+    bodies = scripted_service(["slow", "slow", "ok"])
+    _prompt(monkeypatch, capsys, "And what about the one schedule for the depot")
+    _prompt(monkeypatch, capsys, "And what about the two schedule for the depot")
+    event = {"hook_event_name": "PreCompact", "session_id": SESSION, "trigger": "auto", "cwd": str(tmp_path),
+             "transcript_path": str(tmp_path / "transcript.jsonl")}
+    checkpoint = Path(hook.__file__).with_name("evermatter_continuation_checkpoint.py")
+    assert checkpoint.is_file(), checkpoint  # check=False below would otherwise hide a renamed hook
+    subprocess.run([sys.executable, str(checkpoint), "--client", "claude"], input=json.dumps(event), text=True,
+                   capture_output=True, timeout=60, check=False)
+
+    _prompt(monkeypatch, capsys, "And the spring schedule")
+
+    assert len(bodies) == 3, "the first prompt after the compaction sent its request"
+
+
+def test_a_last_timeout_dated_in_the_future_holds_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], scripted_service, clock: _ShiftedClock
+) -> None:
+    """A clock set back must not freeze the fetch until it catches up."""
+    bodies = scripted_service(["slow", "slow", "ok"])
+    clock.offset = 3600
+    _prompt(monkeypatch, capsys, "And what about the one schedule for the depot")
+    _prompt(monkeypatch, capsys, "And what about the two schedule for the depot")
+    clock.offset = 0
+
+    _prompt(monkeypatch, capsys, "And the spring schedule")
+
+    assert len(bodies) == 3
+
+
+def test_an_answer_between_two_timeouts_keeps_the_fetch_going(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], scripted_service
+) -> None:
+    """The pause follows timeouts in a row, not timeouts in a session."""
+    bodies = scripted_service(["slow", "ok", "slow", "ok"])
+    for turn in ("one", "two", "three", "four"):
+        _prompt(monkeypatch, capsys, f"And what about the {turn} schedule for the depot")
+
+    assert len(bodies) == 4
 
 
 def _release_pipe_readers(pipe: Path, start: threading.Event, stop: threading.Event) -> None:
@@ -496,3 +677,150 @@ def test_the_native_text_asks_for_recall_per_new_subject() -> None:
     assert "Before you answer" in instructions and "once per new subject" in instructions
     assert "`conversation`" in instructions
     assert len(instructions) <= 900
+
+
+# --- the session-start fetch (`--session-start`) ---------------------------------------------------------
+
+
+def _session_start(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], source: str = "startup") -> str:
+    event = {"hook_event_name": "SessionStart", "source": source, "session_id": SESSION, "cwd": "/tmp"}
+    monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(event)))
+    assert hook.main(["--session-start"]) == 0
+    output = capsys.readouterr().out
+    if not output.strip():
+        return ""
+    specific = json.loads(output)["hookSpecificOutput"]
+    assert specific["hookEventName"] == "SessionStart"
+    return specific["additionalContext"]
+
+
+def test_a_session_starts_with_its_session_context_and_the_first_prompt_repeats_none(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The prompt fetch rarely answers inside its budget, so without this most sessions start without the goals."""
+    packet = _packet(capture_policy={"say": "Save durable material without asking."})
+    bodies = _serve(monkeypatch, packet)
+
+    started = _session_start(monkeypatch, capsys, source="compact")
+
+    assert "continuity" not in bodies[0], "a session start begins a new run of turns"
+    assert "Keep the source for each claim." in started and "Depot Ledger" in started
+    assert started.index("Save durable material without asking.") < started.index(hook._SESSION_CONTEXT_HEADER), (
+        "the capture policy the token is stamped with reaches the agent, first"
+    )
+    assert hook._MCP_ACTIVATION_HEAD[:30] not in started, "the prompt adds the activation text"
+    assert "session start | lane=mcp hits=0 session=ready" in _log_text(tmp_path)
+    packet["map"] = {**MAP, "items": [], "unchanged": True}
+    packet["skills"] = {"state": "unchanged"}
+    packet["stance"] = {**STANCE, "items": [], "state": "unchanged"}
+    packet.pop("capture_policy")
+
+    first_prompt = _prompt(monkeypatch, capsys)
+
+    assert bodies[1]["continuity"] == "token-1"
+    assert first_prompt == hook._mcp_activation_context()
+
+
+def test_a_slow_service_holds_a_session_start_no_longer_than_its_budget_and_leaves_the_prompt_back_off_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The first prompt waits for this hook; a late answer must not count as delivered or pause prompt fetches."""
+    monkeypatch.setattr(hook, "SESSION_START_BUDGET_SECONDS", 1.2)
+    release = threading.Event()
+    late = json.dumps({"success": True, "data": _packet()}).encode("utf-8")
+    answer_requests(monkeypatch, lambda request, timeout=None: release.wait(10) and _Response(late))
+    before = set(threading.enumerate())
+    try:
+        started = time.monotonic()
+        context = _session_start(monkeypatch, capsys)
+        waited = time.monotonic() - started
+    finally:
+        release.set()
+        for thread in set(threading.enumerate()) - before:
+            thread.join(5)
+
+    assert context == ""
+    assert 1.2 <= waited < 2.5
+    assert _state_files(tmp_path) == [], "no block state and no prompt back-off from a late answer"
+    assert "session start | lane=mcp hits=0 session=timeout" in _log_text(tmp_path)
+
+
+@pytest.mark.parametrize("setting", ["off", "disabled"])
+def test_a_person_who_turned_the_hook_off_gets_nothing_at_session_start(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], setting: str
+) -> None:
+    """A session start must honour the level a person chose, as every prompt does."""
+    if setting == "off":
+        monkeypatch.setenv("EVERMATTER_PROMINENCE", "off")
+    else:
+        monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_DISABLE", "1")
+    bodies = _serve(monkeypatch, _packet())
+
+    assert _session_start(monkeypatch, capsys) == ""
+    assert bodies == []
+
+
+def test_a_session_start_without_a_service_returns_at_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """A machine without the service must not pay the session-start budget on every session."""
+    monkeypatch.setattr(hook, "_credentialed_lanes", lambda: iter(()))
+
+    started = time.monotonic()
+    context = _session_start(monkeypatch, capsys)
+
+    assert context == ""
+    assert time.monotonic() - started < 1.0
+
+
+def test_a_long_skills_list_keeps_the_goals_in_view_within_the_client_cap(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Claude Code shows a longer context only as a 2,000-character preview, which held no goals in a real session."""
+    skills = {
+        "state": "ready",
+        "items": [
+            {"name": f"skill-{at:03d}", "summary": "Does one long described thing. " * 6, "ref": f"exomem://skill/{at}"}
+            for at in range(120)
+        ],
+    }
+    profiles = {
+        "state": "ready",
+        "about": "The person's standing goals.",
+        "profiles": [{"domain": "depot", "label": "Depot", "state": "ready",
+                      "lines": [{"ref": "p.md#one", "text": "Every schedule works offline."}]}],
+    }
+    _serve(monkeypatch, _packet(skills=skills, domain_profiles=profiles))
+    # A lower cap stands in for a vault whose real listing is longer than the hook's own skills bound; the agenda
+    # stays shown while the skills give way, so the skills must not refill the room it takes.
+    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 3000)
+    monkeypatch.setattr(hook, "_format_agenda_block", lambda block, room: "- agenda: " + "x" * 890)
+
+    started = _session_start(monkeypatch, capsys)
+    prompt_context = _prompt(monkeypatch, capsys)
+
+    for context in (started, prompt_context):
+        assert len(context) <= hook.HOOK_CONTEXT_MAX_CHARS
+    assert started.index("Every schedule works offline.") < started.index("Keep the source for each claim.")
+    assert started.index("Depot Ledger") < started.index("skill-000")
+    assert started.rstrip().endswith(hook._CONTEXT_CUT_LINE)
+    assert "- agenda: " in started
+
+
+def test_blocks_that_alone_pass_the_cap_give_way_before_the_goals(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A long stance and map pushed the whole context over the cap, and the client then showed no goals at all."""
+    stance = {"state": "ready", "generation": "stance-9",
+              "items": [{"ref": f"stance.md#r{at}", "text": "A long standing rule about the depot. " * 4} for at in range(40)]}
+    profiles = {"state": "ready", "about": "Goals.", "profiles": [
+        {"domain": "depot", "label": "Depot", "state": "ready", "lines": [{"ref": "p.md#one", "text": "Every schedule works offline."}]}]}
+    _serve(monkeypatch, _packet(stance=stance, domain_profiles=profiles))
+    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 4500)
+
+    context = _prompt(monkeypatch, capsys)
+
+    assert len(context) <= 4500
+    assert "Every schedule works offline." in context
+    assert hook._CONTEXT_CUT_LINE in context
+    assert context.endswith(hook._mcp_activation_context())

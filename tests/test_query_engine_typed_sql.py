@@ -224,5 +224,5 @@ def test_unsupported_operators_and_unindexed_filters_never_fall_back(db):
         with pytest.raises(QueryError) as failure:
             compile_rows(replace(logical, **changes), plan, as_of=AS_OF)
         assert failure.value.code == "QUERY_UNSUPPORTED"
-    with pytest.raises(QueryError, match="scalar projection"):
+    with pytest.raises(QueryError, match="no declared index"):
         compile_rows(query(fields, where={"field": "other", "op": "eq", "value": 1}), plan, as_of=AS_OF)

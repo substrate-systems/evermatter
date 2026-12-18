@@ -101,6 +101,28 @@ def test_a_whole_vault_publication_retires_the_marker_it_covers(vault: Path) -> 
     )
 
 
+def test_a_whole_vault_publication_clears_the_queued_notes_it_derived(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A large import queues every note; the rebuild that derives them all must leave none to repeat.
+
+    A note queued again while the pass runs, and a page the pass derived nothing from, stay queued.
+    """
+    underived = "Knowledge Base/Notes/Insights/coalesce-absent.md"
+    deferred_index.add_graph(vault, [PAGE_A, PAGE_B, underived])
+    original = EpistemicGraphIndex._rebuild_all_pass
+
+    def requeue_during_the_pass(self: EpistemicGraphIndex, *args: Any, **kwargs: Any) -> Any:
+        deferred_index.add_graph(vault, [PAGE_B])
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(EpistemicGraphIndex, "_rebuild_all_pass", requeue_during_the_pass)
+    EpistemicGraphIndex(vault).rebuild_all()
+
+    assert EpistemicGraphIndex(vault).available()
+    assert set(deferred_index.list_graph_paths(vault)) == {PAGE_B, underived}
+
+
 def test_a_coordinator_publication_leaves_the_drain_nothing_to_rebuild(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

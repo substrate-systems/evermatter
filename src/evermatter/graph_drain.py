@@ -50,6 +50,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from . import foreground_priority, state_paths
+from .governance.principal import owner_local_thread
 
 log = logging.getLogger(__name__)
 
@@ -58,7 +59,7 @@ log = logging.getLogger(__name__)
 DEBOUNCE_SECONDS = 1.0
 
 #: Fallback poll with no local signal, so debt enqueued by another process (a
-#: CLI `exomem index`, a second server) is still picked up here.
+#: CLI `evermatter index`, a second server) is still picked up here.
 IDLE_POLL_SECONDS = 30.0
 
 #: First retry after a drain that made no progress.
@@ -975,7 +976,7 @@ def start(vault_root: Path) -> threading.Thread | None:
         _last_debt = 0.0
         _DEBT.set()  # Drain once at startup: debt can outlive the process that queued it.
         thread = threading.Thread(
-            target=_run,
+            target=owner_local_thread(_run),
             args=(Path(vault_root),),
             name="exomem-graph-drain",
             daemon=True,

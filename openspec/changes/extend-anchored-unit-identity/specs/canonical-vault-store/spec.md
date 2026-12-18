@@ -107,6 +107,18 @@ Writers SHALL update, insert, retire, move and embed by unit reference. Each wri
 - **WHEN** an agent moves a unit whose referring pages in its scope exceed the move bound
 - **THEN** the move refuses with `UNIT_MOVE_TOO_WIDE`, names the count and suggests embedding the unit from the destination instead
 
+### Requirement: Profile relocation requires proof of a server preview
+A move or embed that requires a profile review SHALL accept only a server-issued preview token for its exact write plan, operation, vault and authenticated caller. Any supplied move or embed token SHALL pass the same check. A preview SHALL change no page or relationship and SHALL identify when its displayed edits are incomplete.
+
+#### Scenario: Another owner client cannot use a profile relocation token
+- **WHEN** an authenticated client previews an embed into a profile and a different authenticated client of the same owner supplies its token
+- **THEN** the commit refuses before any page or relationship changes
+
+#### Scenario: A referrer's type is withheld
+- **WHEN** a move between ordinary pages changes a referrer whose contents the caller cannot see
+- **THEN** the preview omits the referrer's change and its type
+- **AND** the type does not determine whether the move requires a preview token
+
 ### Requirement: A page embeds a unit of another page
 A unit SHALL live in one home page; another page SHALL show it with a block embed, not a copy. `#^x` SHALL resolve to the rich unit whose body holds a block that Obsidian names `^x`, outside code. A first embed SHALL reuse a block id or write a new one at the end of the body's first paragraph; a body with no paragraph SHALL refuse with `UNIT_EMBED_NO_PARAGRAPH`. A promotion SHALL keep a compact unit's block id. A page read SHALL expand embeds one level deep, up to 64 embeds and 256 KiB.
 

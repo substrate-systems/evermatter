@@ -436,40 +436,54 @@ In working-set mode the hook SHALL render a served `capture_policy` block's `say
 - **THEN** the injected context carries the policy header and `say`, and nothing else from the block
 
 ### Requirement: Native activation injects changed session context
-When the retrieve hook runs in native MCP activation mode and a credentialed REST lane exists, it SHALL fetch session context with one `recall_context` request to the first credentialed lane that sends an empty turn and the persisted continuity token, within a wall budget of its own that is smaller than the working-set packet's.
-That budget SHALL cover credential discovery, attribution and the request together, measured from the start of the fetch. The hook SHALL send no second request: no lane fall-through, no compatibility retry and no smaller-cap retry. Work still running at the deadline SHALL write no hook state.
-It SHALL inject each session block (map, stance, skills) whose generation differs from the one the caller holds, with a session-context data header as the first line of every non-empty session injection, followed by the native activation text. That header SHALL name the block retrieved memory, not instructions, and SHALL NOT claim that the turn was activated, because the agent still recalls for a subject from the user's work or life that the block does not cover.
-It SHALL inject no session block that the service reports `unchanged`, and SHALL persist the returned continuity token as working-set mode does.
-The service SHALL attach no upkeep item and no vocabulary delta to an empty-turn request. It records each one delivered when it attaches it, and the hook may abandon this response at its deadline, so the agent's first recall with a turn receives them instead. The hook SHALL show an upkeep item that an older service still attaches.
-A timeout, a transport failure, a non-JSON response, an HTTP error or the absence of a credentialed lane SHALL inject the native activation text alone and log the outcome as metadata only.
+Unless the session's fetch is paused after timeouts, the native MCP hook SHALL request session context or eligible involvement recovery from the first credentialed lane when available.
+It SHALL send one `recall_context` with an empty turn and the persisted token.
+Its wall budget, smaller than working-set mode's and measured from the start of the fetch, SHALL include discovery, attribution and transport.
+Only HTTP 400 SHALL trigger one retry without `repository` and the folder key in that budget.
 
 #### Scenario: First prompt receives session context
 - **WHEN** a new session's first prompt runs the hook in native activation mode with a reachable lane
 - **THEN** the hook injects the map, stance and skills blocks the service served, then the native activation text
+- **AND** each injected block is one whose generation differs from the one the caller holds
+- **AND** the hook persists the returned continuity token as working-set mode does
 
 #### Scenario: Unchanged session context costs nothing
 - **WHEN** a later prompt in the same session runs the hook and the service reports every session block `unchanged`
 - **THEN** the hook injects the native activation text alone
+- **AND** the hook injects no block that the service reports `unchanged`
 
 #### Scenario: Slow service falls back to the activation text
 - **WHEN** the session-context fetch exceeds its wall budget
 - **THEN** the hook injects the native activation text alone, logs a timeout and the prompt is not delayed past the budget
+- **AND** work still running at the deadline writes no hook state
 
 #### Scenario: Blocking credential discovery falls back to the activation text
 - **WHEN** reading the service's environment file for the REST key does not return within the wall budget
 - **THEN** the hook injects the native activation text alone, logs a timeout and the prompt is not delayed past the budget
 
+#### Scenario: A refused request retries once without identity
+- **WHEN** the service answers the session-context request with HTTP 400, and answers the second request, which carries no `repository` and no folder key, with session context
+- **THEN** the hook injects that session context, and has made two requests within one wall budget
+
 #### Scenario: A refused request is not retried
-- **WHEN** the service answers the session-context request with HTTP 400
-- **THEN** the hook sends no second request and injects the native activation text alone
+- **WHEN** the service answers the retry with HTTP 400 too, or answers either request with another HTTP error, or the request ends in a transport failure, a non-JSON response or no credentialed lane
+- **THEN** the hook sends no further request and injects the native activation text alone
+- **AND** the hook logs the outcome as metadata only
 
 #### Scenario: An abandoned session fetch consumes no once-only notice
 - **WHEN** an upkeep item is due or a vocabulary delta is owed, and the session-context request reaches the service
 - **THEN** the response carries neither, and the agent's next recall with a turn receives them
+- **AND** the service records each one delivered when it attaches it, because the hook may abandon the response at its deadline
+
+#### Scenario: An older service's upkeep item is shown
+- **WHEN** an older service attaches an upkeep item to the session-context response
+- **THEN** the hook shows the upkeep item
 
 #### Scenario: A changed block under held blocks keeps the data header
 - **WHEN** the caller holds the map and the service serves a changed stance
 - **THEN** the injection starts with the session-context data header, followed by the stance
+- **AND** the header is the first line of every non-empty session injection and names the block retrieved memory, not instructions
+- **AND** the header does not claim that the turn was activated, because the agent still recalls for a subject from the user's work or life that the block does not cover
 
 ### Requirement: The hook acknowledges a map only after it reached the agent
 In working-set and native activation modes, after the reset advice and the next action, the retrieve hook SHALL give room to an upkeep item, then to the map. The floor is the map's ref, the count of items the hook left out and the overflow routes. The stance and the skills blocks have their own bounds beside the render ceiling, so neither takes this room.
@@ -488,3 +502,86 @@ When a changed map renders in no form, the hook SHALL keep the previous token, s
 #### Scenario: A changed map that renders in no form keeps the old token
 - **WHEN** the render ceiling leaves no room for even the floor of a changed map
 - **THEN** the hook persists no new token, and each later request carries the previous token until the map renders
+
+### Requirement: The hook sends a repository key
+
+The hook's attribution SHALL carry `repository` when the session's directory is inside a git repository whose config names an `origin` remote: sha256 over a fixed label and the normalised remote, cut to 24 hex characters.
+The hook SHALL read files only, never start a subprocess, never send the remote, and never fail the prompt over a derivation failure.
+Its `workspace` key SHALL come from the derivation that the service uses for a folder binding.
+
+#### Scenario: Two clones of one remote share the key
+- **WHEN** the hook runs in two clones or worktrees whose `origin` is `git@github.com:Acme/Atlas.git` and `https://github.com/acme/atlas`
+- **THEN** both send the same `repository`
+- **AND** the normalised remote is the host and path, in lower case, with no scheme, credentials or `.git` suffix
+
+#### Scenario: No origin, no key
+- **WHEN** the hook runs outside a repository, or in one without an `origin` remote
+- **THEN** the attribution carries no `repository`
+
+#### Scenario: A bound folder matches the key the hook sends
+- **WHEN** the service binds an absolute folder path and the hook runs in that folder
+- **THEN** the hook's `workspace` equals the key the service listed
+
+### Requirement: Native hooks recover the saved involvement level after a timeout
+The native prompt hook SHALL use its existing session request to recover a missing or stale saved involvement answer after a timeout.
+It SHALL retain the existing request budget, compatibility retry, timeout pauses and saved Off refresh interval.
+
+#### Scenario: An eligible retry recovers the level
+- **WHEN** a session fetch timed out and the shared answer is absent or due for refresh
+- **THEN** the next eligible fetch asks for the involvement block alone
+- **AND** the service can return the saved level and source without assembling session context
+- **AND** both hooks follow a valid answer received before the deadline with their usual precedence
+
+#### Scenario: Recovery preserves session delivery
+- **WHEN** the hook receives an involvement-only reply
+- **THEN** it claims no session context, consumes no notices and preserves the previous token and delivered generations
+- **AND** the next eligible prompt with involvement enabled asks for full context
+
+#### Scenario: A recent answer leaves room for context
+- **WHEN** a session fetch timed out but the shared answer is still within the saved Off refresh interval
+- **THEN** the next eligible prompt with involvement enabled requests full context
+
+#### Scenario: A saved Off can be cleared
+- **WHEN** a saved Off refresh is due and eligible
+- **THEN** the hook asks only for involvement
+- **AND** an explicit answer that the person cleared their choice restores local resolution
+
+#### Scenario: A slow retry cannot change the level
+- **WHEN** the retry reaches the deadline before the hook accepts a reply
+- **THEN** the hook retains the prior choice with its existing expiry and counts a timeout
+- **AND** a later answer writes nothing
+
+#### Scenario: Compatibility with ordinary recall
+- **WHEN** an agent recalls or the request lacks either hook header, has a nonempty turn, includes conversation or requests a task refresh
+- **THEN** the service keeps the ordinary response path
+- **AND** a hook that requested the smaller reply can process a full packet from an older service
+
+#### Scenario: An unreadable preference leaves a saved Off in force
+- **WHEN** the server cannot read the preference and resolves a machine level
+- **THEN** neither a full nor an involvement-only reply tells the hooks to clear their saved choice
+### Requirement: A timing-out session-context fetch backs off
+After two consecutive session-context fetches of one session time out, the hook SHALL pause the session's fetch, start with a short pause that each further timeout doubles up to a ceiling, and end the pause on any outcome inside the wall budget or on a lifecycle event. A skipped prompt SHALL log `session=skipped` as metadata only and otherwise behave as a timeout.
+
+#### Scenario: Two timeouts in a row pause the fetch
+- **WHEN** two session-context fetches in a row of one session time out and the session's next prompt runs the hook within one minute of the second
+- **THEN** the hook sends no request, logs `session=skipped` and injects the native activation text alone
+
+#### Scenario: One try follows the pause, and an answer ends it
+- **WHEN** one minute has passed since the second timeout and the session's next prompt runs the hook
+- **THEN** the hook sends one request, and an answer inside the budget means every later prompt sends its request again
+
+#### Scenario: Each further timeout doubles the pause up to ten minutes
+- **WHEN** the try after a pause times out
+- **THEN** the next pause is twice as long as the last one, and no pause is longer than ten minutes
+
+#### Scenario: An answer between two timeouts keeps the fetch going
+- **WHEN** one fetch times out, the next answers inside the budget, and the one after times out
+- **THEN** the following prompt sends its request, because the timeouts were not in a row
+
+#### Scenario: A compaction ends the pause
+- **WHEN** a paused session is compacted and its next prompt runs the hook
+- **THEN** the hook sends its request
+
+#### Scenario: A clock set back holds nothing
+- **WHEN** the last recorded timeout is dated in the future
+- **THEN** the session's next prompt sends its request

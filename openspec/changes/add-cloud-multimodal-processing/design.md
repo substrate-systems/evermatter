@@ -28,7 +28,7 @@ The task checklist preserves remaining engine and acceptance work. No image-sear
 - a shared inference service across cells;
 - GPUs;
 - third-party media APIs;
-- video scene-frame JPEGs, which would raise backup cost.
+- video scene-frame JPEGs, which would raise backup cost. A later change that brings scene frames (`keep-every-slide-change` D4 to D6) to a Cloud cell needs Cloud image-search acceptance first, because the scene step runs only with image search on. That acceptance does not lift this backup-cost non-goal or the `cloud-video-frame-reads` contract on its own.
 
 ## Decisions
 

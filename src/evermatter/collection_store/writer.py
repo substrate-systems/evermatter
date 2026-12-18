@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .. import (
     automatic_collection,
@@ -31,6 +31,7 @@ from .. import (
     planning,
     record_formats,
     records,
+    request_budget,
     sensitivity_classes,
     state_paths,
     sync_providers,
@@ -49,6 +50,7 @@ from . import (
     chain,
     connection,
     conversion,
+    date_index,
     derived_rows,
     edit_back,
     filenames,
@@ -93,6 +95,43 @@ def _json(value: Any) -> str:
     return json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
     )
+
+
+def request_digest(action: str, selector: str, args: Mapping[str, Any]) -> str:
+    """The request hash a transaction records for ``action`` on ``selector`` with ``args``."""
+    # Refused candidates can contain non-JSON floats; the existing held codec
+    # preserves them without making request identity lossy.
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
+    return hashlib.sha256(
+        b"exomem-collection-request:v1\0"
+        + _json(
+            records._encode_held_value(
+                {"action": action, "collection": selector, "arguments": dict(args)}
+            )
+        ).encode()
+    ).hexdigest()
+
+
+def request_receipt(conn: sqlite3.Connection, operation, request_id: str) -> dict[str, Any] | None:
+    """The transaction a request id committed on ``conn``: its request hash, collection, receipt and commit time.
+
+    None when no transaction carries the id. ``operation`` (an ``OperationAuthorization``) must allow its collection:
+    one this caller may not see reads as absent, so the refusal is the one a missing collection gives. Every receipt
+    read goes through here, so who may see a receipt is decided in one place.
+    """
+    found = conn.execute(
+        "SELECT request_hash, collection_id, receipt_json, committed_at FROM txns WHERE request_id = ?",
+        (request_id,),
+    ).fetchone()
+    if found is None:
+        return None
+    operation.require_collection(found[1])
+    return {
+        "request_hash": found[0],
+        "collection_id": found[1],
+        "receipt": json.loads(found[2]),
+        "committed_at": found[3],
+    }
 
 
 def _row(cursor: sqlite3.Cursor) -> dict[str, Any] | None:
@@ -148,6 +187,17 @@ INSERT_COLLECTION = (
 )
 
 
+class _Appended(NamedTuple):
+    """What an append's transaction leaves for its reply: a replay, or its result and what the reply reads."""
+
+    result: Any = None
+    manifest: Any = None
+    key: Any = None
+    values: Any = None
+    candidate: Any = None
+    replay: Any = None
+
+
 class CollectionWriter:
     """Generic store writer parameterized by the persisted built-in declaration."""
 
@@ -164,6 +214,8 @@ class CollectionWriter:
         self._bulk_inputs = None
         self._record_inputs = None
         self._record_authorization = None
+        # Each collection's owed row proofs at this mutation's start check, before its own writes owe more.
+        self._lineage_backlog: dict[str, int] = {}
 
     def _require_operation_context(self) -> None:
         self.handle.require_owner_thread()
@@ -187,14 +239,48 @@ class CollectionWriter:
             self._operation = None
 
     def _precommit(self, manifest):
+        # Bind before the release check: the row proof reads each row's Sources from the bindings, and a later
+        # binding owes the row again, so a check after it (an import batch's settlement) would find it unproven.
+        self._bind_sources(manifest.collection_id)
         if self._publication is not None:
             self._publication.precommits[manifest.collection_id] = manifest
-        self._operation.require_collection(manifest.collection_id, refresh=True)
+        self._recheck_publication(manifest.collection_id)
+
+    def _bind_sources(self, cid):
+        """Persist the Source bindings that this publication's transactions on ``cid`` planned, each once."""
+        pending = getattr(self._publication, "source_bindings", {})
+        for txn_id, (collection_id, bindings) in tuple(pending.items()):
+            if collection_id != cid:
+                continue
+            del pending[txn_id]
+            keys = tuple(dict.fromkeys(binding.item_key for binding in bindings))
+            row_ids = dict(self.connection.execute(
+                "SELECT item_key,row_id FROM item_rows WHERE collection_id=? "
+                "AND item_key IN (SELECT value FROM json_each(?))", (cid, _json(keys))))
+            version_sources.persist(self, bindings, txn_id=txn_id, row_ids=row_ids)
+
+    def _recheck_publication(self, cid):
+        from ..vault_store import sensitivity_lineage
+
+        if not self._operation.withholds_unproven_classes:
+            self._operation.require_collection(cid, refresh=True)
+            return
+        sensitivity_lineage.prove_owed_rows(self.connection, self.root, cid, BULK_UPSERT_MAX_ROWS)
+        try:
+            self._operation.require_collection(cid, refresh=True)
+        except governance.RowsUnproven:
+            before = self._lineage_backlog.get(cid)
+            if before is not None and before <= BULK_UPSERT_MAX_ROWS:
+                owed = len(sensitivity_lineage.collection_debt(self.connection, cid, before + BULK_UPSERT_MAX_ROWS + 1))
+                if owed - before > BULK_UPSERT_MAX_ROWS:
+                    # The write's own debt rolls back with it, so no tick proves it and a retry would wait forever.
+                    raise governance.RowsExceedProof() from None
+            raise
 
     def _publication_refused(self, cid):
         """Whether the write authorization refuses this collection: the check ``_precommit`` ends a publication on."""
         try:
-            self._operation.require_collection(cid, refresh=True)
+            self._recheck_publication(cid)
         except collections.CollectionError as error:
             if error.code != "COLLECTION_NOT_FOUND":
                 raise
@@ -232,6 +318,7 @@ class CollectionWriter:
                     )
                 batch = self._publication = views.PublicationBatch(self, stop=stop, defer_physical=defer_physical)
                 self._row_counts = {}
+                self._lineage_backlog = {}
                 if self._view_edit is not None and not self._view_edit.get("partial_log"):
                     # The edited bytes become canonical here, so displacing them loses nothing.
                     batch.accept(self._view_edit["path"], self._view_edit["digest"])
@@ -284,9 +371,11 @@ class CollectionWriter:
                 raise connection.CollectionStoreError(
                     "COLLECTION_STORE_DIVERGED", "foreign view input was preserved; business mutation was refused"
                 )
-        except BaseException:
+        except BaseException as error:
             if batch is not None and not batch.committed:
                 batch.rollback()
+            if isinstance(error, governance.RowRefusal):
+                raise error.outcome() from None
             raise
         finally:
             self._publication = None
@@ -358,8 +447,15 @@ class CollectionWriter:
     ):
         """The collection row, manifest and declared type; `action` is the writer action that asked, for a refusal's advice."""
         row = self._collection_row(selector, facade_profile=facade_profile)
-        with self._authorization() as operation:
+        with self._authorization() as operation, governance.row_refusal_outcomes():
             operation.require_collection(row["collection_id"], complete=operation.mutation)
+            cid = row["collection_id"]
+            if (operation.mutation and self._publication is not None and cid not in self._lineage_backlog
+                    and operation.withholds_unproven_classes):
+                from ..vault_store import sensitivity_lineage
+
+                self._lineage_backlog[cid] = len(sensitivity_lineage.collection_debt(
+                    self.connection, cid, BULK_UPSERT_MAX_ROWS + 1))
         manifest, declared = self._collection_manifest(row)
         profile = facade_profile or (self._facade_profile if operation.mutation else None)
         if profile is not None and not (profile == "records" and not operation.mutation) and manifest.semantic_profile != profile:
@@ -378,22 +474,23 @@ class CollectionWriter:
         if manifest.derived:
             raise timeline.unavailable() if timeline_given else derived_rows.refused(action)
 
-    def _collection_manifest(self, row):
+    def _collection_manifest(self, row, *, text: str | None = None, managed=None):
         self._require_operation_context()
         cache = self.handle.release_cache
         cache.check()
         epoch = cache.epoch(row["collection_id"])
-        key = (str(self.root), row["collection_id"], row["manifest_version"], epoch)
+        key = (str(self.root), row["collection_id"], row["manifest_version"], epoch, managed)
         if key in cache.contracts:
             manifest, declared = cache.contracts[key]
             return replace(manifest, audit_head=row["audit_head"], item_key_scheme=row["item_key_scheme"]), declared
-        text = self.connection.execute(
-            "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
-            (row["collection_id"], row["manifest_version"]),
-        ).fetchone()[0]
+        if text is None:
+            text = self.connection.execute(
+                "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
+                (row["collection_id"], row["manifest_version"]),
+            ).fetchone()[0]
         # Canonical reconstruction cannot re-enter the release check that needs this manifest.
         manifest = collections.parse_manifest_bytes(
-            self.root, row["manifest_path"], text.encode(),
+            self.root, row["manifest_path"], text.encode(), managed=managed,
             planning_values=PlanningValues(self.root, server_side=True),
         )
         if manifest.collection_id != row["collection_id"] or manifest.manifest_version.hash != epoch[6]:
@@ -429,8 +526,7 @@ class CollectionWriter:
         Only a reader of the whole row gets the body, as only such a reader got the item file. Call
         it inside ``read_collection``, after the row itself was released.
         """
-        subject = next(iter(governance.iter_subjects(
-            self.connection, cid, self._operation.logical_vault_id, row_key=key)), None)
+        subject = next(self._operation.iter_subjects(cid, row_key=key), None)
         row = self.connection.execute(
             "SELECT body FROM items WHERE collection_id = ? AND item_key = ?", (cid, key)).fetchone()
         if row is None or not self._operation.reads_whole_row(cid, subject):
@@ -476,32 +572,84 @@ class CollectionWriter:
         A collection of another profile costs nothing here; ``released_identities`` answers for the
         one case where the sweep still needs to know it exists.
         """
+        with self.read_snapshot():
+            entries = self._admitted_entries(semantic_profile, self._ownership_proof())
+            return self._released_manifests(entries, authorize_path, min(max_candidates, max_raw_candidates)), ()
+
+    def discover_titled(self, title, *, authorize_path=None, max_candidates=512, max_raw_candidates=512,
+                        semantic_profile=None):
+        """`discover_collections` narrowed to the collections that the store's title index files under ``title``.
+
+        It returns those releasable manifests and the number of admitted collections that the full sweep
+        would read, which bounds how many it could release. It decides visibility and loads a manifest only
+        for a collection that carries the title. It returns None where the index cannot answer, so the
+        caller reads every collection: the index lists Records collections only, and an index whose stamp
+        no longer matches this reader's declarations is stale.
+        """
+        if semantic_profile != collection_profiles.RECORDS_PROFILE.name:
+            return None
+        with self.read_snapshot():
+            proof = self._ownership_proof()
+            if proof.titles_at(self.connection, check=request_budget.checkpoint) is None:
+                return None
+            entries = self._admitted_entries(semantic_profile, proof)
+            titled = {cid for cid, _path, _title in proof.titled_records(title)}
+            manifests = self._released_manifests([entry for entry in entries if entry[0] in titled], authorize_path,
+                                                 min(max_candidates, max_raw_candidates))
+            return manifests, len(entries)
+
+    def released_manifest(self, selector):
+        """The manifest that `discover_collections` releases for the one admitted collection ``selector`` names, or None.
+
+        It decides only that collection's visibility, so a caller that needs one collection does not pay for
+        every collection in the store.
+        """
+        with self.read_snapshot():
+            proof = self._ownership_proof()
+            entry = proof.selected(self.root, selector)
+            if entry is None or entry["collection_id"] not in proof.admitted:
+                return None
+            manifests = self._released_manifests([(entry["collection_id"], entry["manifest_path"])], None, 1)
+            return manifests[0] if manifests else None
+
+    def _released_manifests(self, entries, authorize_path, limit) -> tuple:
+        """The field-planned manifests of those of ``entries`` that the caller may see, at most ``limit`` of them."""
+        manifests = []
+        for cid, path in entries:
+            with call_spans.span("records.inventory_store_visibility"):
+                shown = self._shown(cid, path, authorize_path)
+            if not shown:
+                continue
+            if len(manifests) >= limit:
+                raise collections.CollectionError(
+                    "COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect"
+                )
+            # Read discovery already admitted the manifest; row admission belongs to the census.
+            with call_spans.span("records.inventory_store_manifest"):
+                manifest = (self._collection(cid)[1] if self._operation.mutation
+                            else self._collection_manifest(self._collection_row(cid))[0])
+            with call_spans.span("records.inventory_store_fields"):
+                manifests.append(self._operation.field_plan(manifest).manifest)
+        return tuple(manifests)
+
+    def collection_proof(self):
+        """The store's ownership proof and title index, before it decides what one caller may read."""
+        with self.read_snapshot():
+            return self._ownership_proof()
+
+    def _admitted_entries(self, semantic_profile, proof) -> list[tuple[str, str]]:
+        """The admitted collections of the store's ownership proof, by manifest path, of one profile when named."""
+        return sorted(((entry["collection_id"], entry["manifest_path"]) for entry in proof.entries
+                       if entry["collection_id"] in proof.admitted
+                       # A marker entry without a recorded profile may still be of the asked one.
+                       and (semantic_profile is None or entry.get("semantic_profile") in (None, semantic_profile))),
+                      key=lambda entry: entry[1])
+
+    def _ownership_proof(self):
         from . import ownership
         from .preview import production_bound
 
-        with self.read_snapshot():
-            proof = ownership.current(self.root, conn=self.connection, private=not production_bound(self.root))
-            entries = [(entry["collection_id"], entry["manifest_path"]) for entry in proof.entries
-                       if entry["collection_id"] in proof.admitted
-                       # A marker entry without a recorded profile may still be of the asked one.
-                       and (semantic_profile is None or entry.get("semantic_profile") in (None, semantic_profile))]
-            manifests = []
-            for cid, path in sorted(entries, key=lambda entry: entry[1]):
-                with call_spans.span("records.inventory_store_visibility"):
-                    shown = self._shown(cid, path, authorize_path)
-                if not shown:
-                    continue
-                if len(manifests) >= min(max_candidates, max_raw_candidates):
-                    raise collections.CollectionError(
-                        "COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect"
-                    )
-                # Read discovery already admitted the manifest; row admission belongs to the census.
-                with call_spans.span("records.inventory_store_manifest"):
-                    manifest = (self._collection(cid)[1] if self._operation.mutation
-                                else self._collection_manifest(self._collection_row(cid))[0])
-                with call_spans.span("records.inventory_store_fields"):
-                    manifests.append(self._operation.field_plan(manifest).manifest)
-            return tuple(manifests), ()
+        return ownership.current(self.root, conn=self.connection, private=not production_bound(self.root))
 
     def released_identities(self, identities, *, authorize_path=None):
         """Which of these collection identities name an admitted collection whose manifest is releasable.
@@ -518,17 +666,18 @@ class CollectionWriter:
             return tuple(cid for cid in identities
                          if cid in paths and self._shown(cid, paths[cid], authorize_path))
 
-    def released_item_keys(self, collection_id, item_keys):
-        """The item keys of ``item_keys`` that name a Planning row of ``collection_id`` that this caller may read.
+    def released_item_keys(self, collection_id, item_keys, *, facade_profile="planning"):
+        """The item keys of ``item_keys`` that name a row of ``collection_id`` that this caller may read.
 
-        The collection is admitted as a Planning query admits it, so a collection the caller may not read, an
-        unknown one and one of another profile release nothing. The rows are then decided together
-        (`OperationAuthorization.released_rows`): one decision for each set of rows that the policy treats alike.
+        The collection is admitted as a query of ``facade_profile`` admits it, so a collection the caller may not
+        read and an unknown one release nothing; a Planning caller also gets nothing from another profile. The
+        rows are then decided together (`OperationAuthorization.released_rows`): one decision for each set of
+        rows that the policy treats alike, where `_allowed_item_keys` decides each row.
         """
         wanted = json.dumps(sorted(set(item_keys)))
         with self.read_snapshot():
             try:
-                self._collection(collection_id, facade_profile="planning")
+                self._collection(collection_id, facade_profile=facade_profile)
             except collections.CollectionError:
                 return frozenset()
             rows = dict(self.connection.execute(
@@ -582,8 +731,7 @@ class CollectionWriter:
             if manifest.view_mode == summary.SUMMARY:
                 return frozenset(
                     subject.basis.identity.removeprefix(prefix)
-                    for subject in governance.iter_subjects(self.connection, manifest.collection_id,
-                                                            self._operation.logical_vault_id, item_keys=keys)
+                    for subject in self._operation.iter_subjects(manifest.collection_id, item_keys=keys)
                     if self._operation.decision(subject).level >= 6
                 )
             wanted = {prefix + key for key in keys}
@@ -612,11 +760,8 @@ class CollectionWriter:
             own_ref = collections._profile_item_ref(manifest.semantic_profile, cid, key)  # noqa: SLF001
             if row[0] != path and context_refs.stored(own_ref) != context_refs.stored(path):
                 return None
-            manifest = next(governance.iter_subjects(
-                self.connection, cid, self._operation.logical_vault_id,
-                identity=manifest_path, include_held=False), None)
-            item = next(governance.iter_subjects(
-                self.connection, cid, self._operation.logical_vault_id, row_key=key, include_held=False), None)
+            manifest = next(self._operation.iter_subjects(cid, identity=manifest_path, include_held=False), None)
+            item = next(self._operation.iter_subjects(cid, row_key=key, include_held=False), None)
             if manifest is None or item is None or any(
                     self._operation.decision(subject).level < 6 for subject in (manifest, item)):
                 return None
@@ -963,17 +1108,7 @@ class CollectionWriter:
             if isinstance(selector, collections.CollectionManifest)
             else str(selector)
         )
-        # Refused candidates can contain non-JSON floats; the existing held codec
-        # preserves them without making request identity lossy.
-        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
-        digest = hashlib.sha256(
-            b"exomem-collection-request:v1\0"
-            + _json(
-                records._encode_held_value(
-                    {"action": action, "collection": selector, "arguments": dict(args)}
-                )
-            ).encode()
-        ).hexdigest()
+        digest = request_digest(action, selector, args)
         if identity is not None:
             if not isinstance(identity, str) or not identity:
                 raise collections.CollectionError(
@@ -990,24 +1125,8 @@ class CollectionWriter:
         return identity, digest, None
 
     def request_receipt(self, request_id: str) -> dict[str, Any] | None:
-        """The transaction a request id committed: its request hash, collection, receipt and commit time.
-
-        None when no transaction carries the id. A collection this caller may not see reads as absent,
-        so the refusal is the one a missing collection gives. Call it inside a snapshot or a mutation.
-        """
-        found = self.connection.execute(
-            "SELECT request_hash, collection_id, receipt_json, committed_at FROM txns WHERE request_id = ?",
-            (request_id,),
-        ).fetchone()
-        if found is None:
-            return None
-        self._operation.require_collection(found[1])
-        return {
-            "request_hash": found[0],
-            "collection_id": found[1],
-            "receipt": json.loads(found[2]),
-            "committed_at": found[3],
-        }
+        """``request_receipt`` on this writer's connection and authorization. Call it inside a snapshot or a mutation."""
+        return request_receipt(self.connection, self._operation, request_id)
 
     def published_views(self, collection_id: str) -> list[tuple[str, str, str | None, str]]:
         """The store's view of each generated file of a collection: path, kind, published digest, state.
@@ -1059,9 +1178,7 @@ class CollectionWriter:
         """
         self._publication.business_started = True
         seq, previous = chain.recorded_head(self.connection)
-        txn_id = self.connection.execute(
-            "SELECT COALESCE(MAX(txn_id), 0) + 1 FROM txns"
-        ).fetchone()[0]
+        txn_id = self.connection.execute(schema.NEXT_TXN_ID_SQL).fetchone()[0]
         generation = 0 if row is None else row["generation"]
         before_manifest = None if row is None else row["manifest_version"]
         after_manifest = 1 if row is None else before_manifest + (operation == "revise")
@@ -1105,7 +1222,7 @@ class CollectionWriter:
                 ordinal: (current, prior) for ordinal, current, prior in _source_completeness or ()}
             if not hasattr(self._publication, "source_bindings"):
                 self._publication.source_bindings = {}
-            self._publication.source_bindings[txn_id] = _source_bindings
+            self._publication.source_bindings[txn_id] = (manifest.collection_id, _source_bindings)
         if _timeline is not None:
             # The stated facts join the event material, so the hash chain covers them; the marker says so.
             event["timeline"] = timeline.event_member(_timeline)
@@ -1137,7 +1254,7 @@ class CollectionWriter:
             **({"timeline_version": timeline.EVENT_VERSION} if _timeline is not None else {}),
         }
 
-    def _insert_txn(self, txn: dict[str, Any], receipt: dict[str, Any]) -> None:
+    def _insert_txn(self, txn: dict[str, Any], receipt: dict[str, Any], *, managed=None) -> None:
         valid = mutation_terminal.valid_collection_receipt(receipt)
         warnable = mutation_terminal.valid_collection_receipt({
             **receipt, "warnings": [*receipt.get("warnings", []), "projection_pending"],
@@ -1174,20 +1291,18 @@ class CollectionWriter:
         if not valid:
             raise RuntimeError("writer constructed an invalid collection receipt")
         data = {**txn, "receipt_json": _json(receipt)}
-        bindings = getattr(self._publication, "source_bindings", {}).get(txn["txn_id"], ())
-        if bindings:
-            keys = tuple(dict.fromkeys(binding.item_key for binding in bindings))
-            row_ids = dict(self.connection.execute(
-                "SELECT item_key,row_id FROM item_rows WHERE collection_id=? "
-                "AND item_key IN (SELECT value FROM json_each(?))", (txn["collection_id"], _json(keys))))
-            version_sources.persist(self, bindings, txn_id=txn["txn_id"], row_ids=row_ids)
+        self._bind_sources(txn["collection_id"])
+        if txn["manifest_version_before"] != txn["manifest_version_after"]:
+            from ..vault_store import sensitivity_lineage
+
+            sensitivity_lineage.owe_changed_manifest(self.connection, self.root, txn["collection_id"])
         from . import history
 
         through = history.verify(self.connection, txn["collection_id"],
                                  proofs=self.handle.release_cache.history, pending=data)
         self._execute("UPDATE collections SET verified_through_txn=? WHERE collection_id=?",
                       (through, txn["collection_id"]))
-        manifest = self._collection_manifest(self._collection_row(txn["collection_id"]))[0]
+        manifest = self._collection_manifest(self._collection_row(txn["collection_id"]), managed=managed)[0]
         self._pending_basis(history.main_path(manifest), txn["collection_id"], "history", 0)
         self._execute(tables.INSERT_TXN, data)
         # After the transaction row: the versions it wrote join `txns`, so the spans read them.
@@ -1493,7 +1608,7 @@ class CollectionWriter:
 
     def _require_detached_path(self, manifest, path, item=None):
         """Check the proposed path against canonical metadata, never detached frontmatter."""
-        subjects = governance.iter_subjects(self.connection, manifest.collection_id, "unbound",
+        subjects = self._operation.iter_subjects(manifest.collection_id,
             **({"identity": manifest.path} if item is None else {"row_key": item["item_key"]}))
         try:
             subject = next(subjects)
@@ -2258,8 +2373,8 @@ class CollectionWriter:
         return result
 
     def backfill_derived(self, collection, *, limit=128, projection=True, rollup=True,
-                         references=True, timeline=True) -> tuple[bool, bool]:
-        """Advance this collection's query projection, building rollups, reference index and one timeline index by one batch each, in one transaction.
+                         references=True, timeline=True, dates=True) -> tuple[bool, bool]:
+        """Advance this collection's query projection, building rollups, reference index, one timeline index and date index by one batch each, in one transaction.
 
         Internal maintenance under the writer lease and current authority, not a
         public route; the serving store thread drives it. A collection with no
@@ -2284,6 +2399,10 @@ class CollectionWriter:
                 reference_index.backfill(accounted, manifest, limit=limit)
             if timeline:
                 timeline_index.backfill(accounted, manifest, limit=limit)
+            if dates:
+                date_index.backfill(accounted, manifest, limit=limit)
+            # The batches write this collection's index rows alone: name it, or the commit drops every kept decision.
+            self.handle.release_cache.wrote_views(manifest.collection_id)
             self._precommit(manifest)
         return published, ready
 
@@ -2315,6 +2434,11 @@ class CollectionWriter:
         with self._mutation():
             reference_index.seed_missing(
                 index_migrations.AccountedWriter(self.connection, self._execute))
+
+    def seed_dates(self) -> None:
+        """Seed warming state rows of the date index for collections a store gained outside the create path."""
+        with self._mutation():
+            date_index.seed_missing(index_migrations.AccountedWriter(self.connection, self._execute))
 
     def rebuild_references(self, collection) -> None:
         """Reset the collection's reference index to warming for test and repair rebuilds."""
@@ -2417,7 +2541,8 @@ class CollectionWriter:
     def _create_collection(self, manifest_path, manifest_text, *, why, scaffold,
                            request_id, admission=None, automatic=False):
         records._validate_why(why)
-        with self._mutation():
+        appended = None
+        with self._mutation() as preparation:
             identity, digest, replay = self._identity(
                 "create", manifest_path, self.create_arguments(manifest_text, why, scaffold, automatic), request_id,
             )
@@ -2472,6 +2597,8 @@ class CollectionWriter:
             self._manifest(manifest, manifest_text, 1, txn["txn_id"])
             reference_index.revise(
                 index_migrations.AccountedWriter(self.connection, self._execute), None, manifest)
+            date_index.revise(
+                index_migrations.AccountedWriter(self.connection, self._execute), None, manifest)
             if manifest.view_mode == summary.SUMMARY:
                 # An empty summary collection publishes its native payload/query pair here.
                 if typed_storage.migrate_batch(index_migrations.AccountedWriter(self.connection, self._execute),
@@ -2513,8 +2640,20 @@ class CollectionWriter:
                 for warning in (*records.ignored_recipe_warnings(manifest), *planning.core_fields_warnings(supplied))])
             self._precommit(manifest)
             self._insert_txn(txn, receipt)
-        writer_lease.mark_active_mutation_committed()
+            first = automatic_collection.carried_row(manifest.path)
+            if first is not None and admission is not None and not admission.carries_row():
+                # Refused before the commit: only a routine create confirms its head before it answers (design D11).
+                # A store with no marker (no admission) reports no head, so its create carries the row.
+                raise connection.busy("this store cannot take a new collection with its first row until it finishes "
+                                      "admitting this service; send the same call again shortly")
+            if first is not None:
+                # A second chained transaction in this commit, so the row shares the collection's fate (design D11).
+                appended = self._append(preparation, manifest.path, first.arguments, first.request_id, first=True)
+        # The first row is the call's own write, though its create runs as an earlier step of the call.
+        writer_lease.mark_active_mutation_committed(requested=appended is not None and appended.replay is None)
         records._refresh_manifest_due_state(self.root, manifest)
+        if appended is not None:
+            first.reply = self._append_reply(appended)
         return receipt
 
     def _prepare_create(self, manifest_path, manifest_text, scaffold, action):
@@ -2540,6 +2679,8 @@ class CollectionWriter:
             planning.require_planning_profile(manifest, action)
         records._refuse_excluded_manifest_fields(manifest)
         collections.require_valid_subject(manifest)
+        collections.require_valid_dated(manifest)
+        collections.require_valid_follow_up(manifest)
         record_formats.validate_storage_contract(manifest)
         if manifest.storage.strategy == "dataset":
             raise collections.CollectionError("READ_ONLY_COLLECTION", "datasets remain file-canonical")
@@ -2882,6 +3023,7 @@ class CollectionWriter:
         if plan is not None and plan.sources_prepared:
             if tuple(sources) != plan.source_arguments:
                 raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "explicit Source arguments changed after preparation")
+            self._operation.require_identified_sources(plan.explicit)
             return ([value.path for value in plan.explicit], [value.guard for value in plan.explicit], list(plan.explicit))
         validated, guards, resolved_sources = [], [], []
         cache = {}
@@ -2895,6 +3037,7 @@ class CollectionWriter:
             validated.append(relative)
             guards.append(guard)
             resolved_sources.append(resolved)
+        self._operation.require_identified_sources(resolved_sources)
         return validated, guards, resolved_sources
 
     def _require_items_capacity(self, cid):
@@ -3067,6 +3210,8 @@ class CollectionWriter:
                                        previous=None if before is None or revived else json.loads(before["values_json"]))
         reference_index.maintain(index_migrations.AccountedWriter(self.connection, self._execute),
                                  manifest, row_id, values)
+        date_index.maintain(index_migrations.AccountedWriter(self.connection, self._execute),
+                            manifest, row_id, values)
         for source_ordinal, source in enumerate(sources):
             self._execute(tables.INSERT_SOURCE, {"row_id": row_id, "row_version": version,
                           "ordinal": source_ordinal, "source_ref": source})
@@ -3138,6 +3283,8 @@ class CollectionWriter:
         index_migrations.maintain_new_items(index_migrations.AccountedWriter(self.connection, self._execute),
             manifest.collection_id, [(row_ids[key], key, 1, values) for key, values, _, _, _, _ in plans])
         reference_index.maintain_many(index_migrations.AccountedWriter(self.connection, self._execute),
+            manifest, [(row_ids[key], values) for key, values, _, _, _, _ in plans])
+        date_index.maintain_many(index_migrations.AccountedWriter(self.connection, self._execute),
             manifest, [(row_ids[key], values) for key, values, _, _, _, _ in plans])
         # Immediate source FKs require every payload identity to exist before sources attach.
         self._insert_rows("item_sources", [{"row_id": row_ids[key], "row_version": 1,
@@ -3293,149 +3440,177 @@ class CollectionWriter:
         _validate_inputs=None,
     ):
         records._validate_why(why)
-        hold = records._validate_hold(hold)
-        arguments = dict(
+        arguments = self.append_arguments(
+            item=item, item_key=item_key, expected_container_hash=expected_container_hash, why=why, body=body,
+            delivery=delivery, hold=hold, held=held, sources=sources, effective_at=effective_at,
+        )
+        with self._mutation(_prepare=_prepare) as preparation:
+            if _validate_inputs is not None:
+                preparation["_input_checks"] = [_validate_inputs]
+            appended = self._append(preparation, collection, arguments, request_id, _prepare=_prepare)
+        return self._append_reply(appended)
+
+    @staticmethod
+    def append_arguments(*, item, why, body=None, hold=True, item_key=None, expected_container_hash=None,
+                         delivery=None, held=None, sources=(), effective_at=None):
+        """The arguments an append's request identity covers, one shape for a plain append and a new collection's
+        first row, so a resend of either replays the other (design D11)."""
+        return dict(
             item=item,
             item_key=item_key,
             expected_container_hash=expected_container_hash,
             why=why,
             body=body,
             delivery=delivery,
-            hold=hold,
+            hold=records._validate_hold(hold),
             held=held,
             sources=list(sources),
             **record_inputs.when_given(effective_at=effective_at),
         )
-        with self._mutation(_prepare=_prepare) as preparation:
-            if _validate_inputs is not None:
-                preparation["_input_checks"] = [_validate_inputs]
-            identity, digest, replay, row, manifest, declared = self._identified_collection(
-                "append", collection, arguments, request_id)
-            if replay is not None:
-                return replay
-            if self._record_inputs is not None and digest != self._record_inputs.request_hash:
-                raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record request identity changed")
-            if self._record_inputs is not None and self._record_inputs.recheck_in_leaf:
-                record_inputs.recheck_selected(self, self._record_inputs, row, manifest, declared)
-            self._rows_writable(manifest, "append", timeline_given=effective_at is not None)
-            candidate = self._record_inputs or record_inputs.append(self, row, manifest, declared, arguments)
-            values, body, resumed, key = candidate.values, candidate.body, candidate.resumed, candidate.key
-            try:
-                if candidate.error is not None:
-                    raise candidate.error
-                origin_inputs = (candidate.origin if self._record_inputs is not None
-                                 else record_inputs.legacy_origin(self.root, candidate))
-                if origin_inputs is not None:
-                    preparation.setdefault("_origin_inputs", []).append(origin_inputs)
-                detached_path = (self._apply_detached_resume(manifest, resumed, candidate.adoption)
-                                 if self._record_inputs is not None else self._detached_resume_path(manifest, resumed))
-            except collections.CollectionError as error:
-                # A stale adoption commits its additional quarantine before returning the refusal.
-                result = error if error.code == "VIEW_INPUT_CHANGED" else self._hold(
-                    manifest, error, candidate.hold_candidate, why, hold, resumed)
-            else:
-                before_container = self._container(row)
-                if expected_container_hash is not None:
-                    records._expect_hash(expected_container_hash, before_container, "container")
-                self._twins(manifest.collection_id, key, _natural_key(manifest, values))
-                existing = self._item(manifest.collection_id, key)
-                revived = None if existing is not None else self._retracted(manifest.collection_id, key)
-                write = candidate.timeline
-                if existing is None:
-                    write.place(self._appended_placements(values, revived, write.effective, write.stated))
-                payload = tokens.payload_hash(manifest.schema.version, key, values, body)
-                delivery_guard = (
-                    records._validate_artifact_delivery(self.root, manifest, values, delivery)
-                    if delivery is not None
-                    else None
+
+    def _append(self, preparation, collection, arguments, request_id, *, _prepare=None, first=False):
+        """An append's work inside a transaction that the caller holds: its own, or the create of a new collection
+        whose ``first`` row it is. Returns what ``_append_reply`` answers once that transaction ends."""
+        expected_container_hash, why, delivery = (
+            arguments["expected_container_hash"], arguments["why"], arguments["delivery"])
+        hold, sources, effective_at = arguments["hold"], arguments["sources"], arguments.get("effective_at")
+        identity, digest, replay, row, manifest, declared = self._identified_collection(
+            "append", collection, arguments, request_id)
+        if replay is not None:
+            return _Appended(replay=replay)
+        if self._record_inputs is not None and digest != self._record_inputs.request_hash:
+            raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record request identity changed")
+        if self._record_inputs is not None and self._record_inputs.recheck_in_leaf:
+            record_inputs.recheck_selected(self, self._record_inputs, row, manifest, declared)
+        self._rows_writable(manifest, "append", timeline_given=effective_at is not None)
+        candidate = self._record_inputs or record_inputs.append(self, row, manifest, declared, arguments)
+        values, body, resumed, key = candidate.values, candidate.body, candidate.resumed, candidate.key
+        try:
+            if candidate.error is not None:
+                raise candidate.error
+            origin_inputs = (candidate.origin if self._record_inputs is not None
+                             else record_inputs.legacy_origin(self.root, candidate))
+            if origin_inputs is not None:
+                preparation.setdefault("_origin_inputs", []).append(origin_inputs)
+            detached_path = (self._apply_detached_resume(manifest, resumed, candidate.adoption)
+                             if self._record_inputs is not None else self._detached_resume_path(manifest, resumed))
+        except collections.CollectionError as error:
+            if first:
+                raise  # A new collection's first row that fails takes its create back with it (design D11).
+            # A stale adoption commits its additional quarantine before returning the refusal.
+            result = error if error.code == "VIEW_INPUT_CHANGED" else self._hold(
+                manifest, error, candidate.hold_candidate, why, hold, resumed)
+        else:
+            before_container = self._container(row)
+            if expected_container_hash is not None:
+                records._expect_hash(expected_container_hash, before_container, "container")
+            self._twins(manifest.collection_id, key, _natural_key(manifest, values))
+            existing = self._item(manifest.collection_id, key)
+            revived = None if existing is not None else self._retracted(manifest.collection_id, key)
+            write = candidate.timeline
+            if existing is None:
+                write.place(self._appended_placements(values, revived, write.effective, write.stated))
+            payload = tokens.payload_hash(manifest.schema.version, key, values, body)
+            delivery_guard = (
+                records._validate_artifact_delivery(self.root, manifest, values, delivery)
+                if delivery is not None
+                else None
+            )
+            if _prepare is not None and existing is not None:
+                # A prepared append always creates, as the file-mode preparation does.
+                raise collections.CollectionError("RECORD_ID_CONFLICT", "record key already exists")
+            if existing is not None:
+                insert = self.connection.execute(
+                    "SELECT t.transition_id FROM audit_effects e JOIN txns t ON t.txn_id = e.txn_id WHERE e.row_id = ? AND (e.effect = 'insert' OR (e.effect = 'resume' AND e.version_before IS NULL)) ORDER BY e.txn_id DESC LIMIT 1",
+                    (existing["row_id"],),
+                ).fetchone()
+                if existing["payload_hash"] != payload or insert is None:
+                    raise collections.CollectionError(
+                        "RECORD_ID_CONFLICT", "record ID already has different data"
+                    )
+                result = records._result(
+                    operation="append",
+                    manifest=manifest,
+                    key=key,
+                    before_item_hash=self._version(existing),
+                    after_item_hash=self._version(existing),
+                    before_container_hash=before_container,
+                    after_container_hash=before_container,
+                    affected_paths=_affected(manifest, existing["view_path"]),
+                    payload_hash=payload,
+                    outcome="replayed",
+                    audit_correlation=insert[0],
                 )
-                if _prepare is not None and existing is not None:
-                    # A prepared append always creates, as the file-mode preparation does.
-                    raise collections.CollectionError("RECORD_ID_CONFLICT", "record key already exists")
-                if existing is not None:
-                    insert = self.connection.execute(
-                        "SELECT t.transition_id FROM audit_effects e JOIN txns t ON t.txn_id = e.txn_id WHERE e.row_id = ? AND (e.effect = 'insert' OR (e.effect = 'resume' AND e.version_before IS NULL)) ORDER BY e.txn_id DESC LIMIT 1",
-                        (existing["row_id"],),
-                    ).fetchone()
-                    if existing["payload_hash"] != payload or insert is None:
-                        raise collections.CollectionError(
-                            "RECORD_ID_CONFLICT", "record ID already has different data"
-                        )
-                    result = records._result(
-                        operation="append",
-                        manifest=manifest,
-                        key=key,
-                        before_item_hash=self._version(existing),
-                        after_item_hash=self._version(existing),
-                        before_container_hash=before_container,
-                        after_container_hash=before_container,
-                        affected_paths=_affected(manifest, existing["view_path"]),
-                        payload_hash=payload,
-                        outcome="replayed",
-                        audit_correlation=insert[0],
+                self._precommit(manifest)
+                if delivery_guard:
+                    self._recheck_guard(delivery_guard)
+                self._release(resumed)
+                self._publication.bind(result)
+            else:
+                if detached_path is not None:
+                    path = detached_path
+                elif manifest.storage.strategy == "markdown-log":
+                    path = f"{manifest.storage.source}#{key}"
+                elif manifest.view_mode == summary.SUMMARY:
+                    path = None
+                elif manifest.item_filename:
+                    path = collections.render_item_path(
+                        manifest, values, key,
+                        occupied_path_keys=self.handle.release_cache.state(manifest.collection_id).occupied_path_keys,
                     )
-                    self._precommit(manifest)
-                    if delivery_guard:
-                        self._recheck_guard(delivery_guard)
-                    self._release(resumed)
-                    self._publication.bind(result)
                 else:
-                    if detached_path is not None:
-                        path = detached_path
-                    elif manifest.storage.strategy == "markdown-log":
-                        path = f"{manifest.storage.source}#{key}"
-                    elif manifest.view_mode == summary.SUMMARY:
-                        path = None
-                    elif manifest.item_filename:
-                        path = collections.render_item_path(
-                            manifest, values, key,
-                            occupied_path_keys=self.handle.release_cache.state(manifest.collection_id).occupied_path_keys,
-                        )
-                    else:
-                        path = f"{manifest.storage.source}/{key}.md"
-                    if _prepare is not None:
-                        preparation.update({"manifest": manifest, "item_key": key, "path": path, "payload_hash": payload,
-                                            "body": body, "container_hash": before_container, "values": dict(values)})
-                    verified, source_guards, resolved_sources = self._sources(sources)
-                    self._preflight_views(([path] if _renders_rows(manifest) else [])
-                                          + ([resumed["view_path"]] if resumed else []))
-                    txn = self._txn(
-                        row,
-                        manifest,
-                        "append",
-                        why,
-                        identity,
-                        digest,
-                        effects={"key": key, "payload_hash": payload, "sources": verified},
-                        _source_inputs=[version_sources.effect_input(key, payload, body, revived,
-                            explicit=resolved_sources, prepared=origin_inputs)],
-                        _timeline=[write.member(key)] if write.records_facts else None,
-                    )
-                    item_hash = self._write_item(
-                        manifest, key, values, body, path, txn, revived, resumed, verified
-                    )
-                    self._record_timeline(txn, {key: write})
-                    after_container = self._advance(txn)
-                    result = records._result(
-                        operation="append",
-                        manifest=manifest,
-                        key=key,
-                        before_item_hash=None,
-                        after_item_hash=item_hash,
-                        before_container_hash=before_container,
-                        after_container_hash=after_container,
-                        affected_paths=_affected(manifest, path),
-                        payload_hash=payload,
-                        outcome="committed",
-                        audit_correlation=txn["transition_id"],
-                        timeline=write.receipt(txn),
-                    )
-                    self._precommit(manifest)
-                    if delivery_guard:
-                        self._recheck_guard(delivery_guard)
-                    for guard in source_guards:
-                        self._recheck_guard(guard)
-                    self._insert_txn(txn, result)
+                    path = f"{manifest.storage.source}/{key}.md"
+                if _prepare is not None:
+                    preparation.update({"manifest": manifest, "item_key": key, "path": path, "payload_hash": payload,
+                                        "body": body, "container_hash": before_container, "values": dict(values)})
+                verified, source_guards, resolved_sources = self._sources(sources)
+                self._preflight_views(([path] if _renders_rows(manifest) else [])
+                                      + ([resumed["view_path"]] if resumed else []))
+                txn = self._txn(
+                    row,
+                    manifest,
+                    "append",
+                    why,
+                    identity,
+                    digest,
+                    effects={"key": key, "payload_hash": payload, "sources": verified},
+                    _source_inputs=[version_sources.effect_input(key, payload, body, revived,
+                        explicit=resolved_sources, prepared=origin_inputs)],
+                    _timeline=[write.member(key)] if write.records_facts else None,
+                )
+                item_hash = self._write_item(
+                    manifest, key, values, body, path, txn, revived, resumed, verified
+                )
+                self._record_timeline(txn, {key: write})
+                after_container = self._advance(txn)
+                result = records._result(
+                    operation="append",
+                    manifest=manifest,
+                    key=key,
+                    before_item_hash=None,
+                    after_item_hash=item_hash,
+                    before_container_hash=before_container,
+                    after_container_hash=after_container,
+                    affected_paths=_affected(manifest, path),
+                    payload_hash=payload,
+                    outcome="committed",
+                    audit_correlation=txn["transition_id"],
+                    timeline=write.receipt(txn),
+                )
+                self._precommit(manifest)
+                if delivery_guard:
+                    self._recheck_guard(delivery_guard)
+                for guard in source_guards:
+                    self._recheck_guard(guard)
+                self._insert_txn(txn, result)
+        return _Appended(result=result, manifest=manifest, key=key, values=values, candidate=candidate)
+
+    def _append_reply(self, appended):
+        """The reply of an append whose transaction has ended: its replay, its refusal or its receipt."""
+        if appended.replay is not None:
+            return appended.replay
+        result, manifest, key, values, candidate = (
+            appended.result, appended.manifest, appended.key, appended.values, appended.candidate)
         if isinstance(result, collections.CollectionError):
             raise result
         return records.with_coerced(self._with_sensitivity(
@@ -3628,6 +3803,7 @@ class CollectionWriter:
                 typed_storage.forget_current(maintained, layout, row_id)
             index_migrations.forget_item(maintained, cid, row_id, key, json.loads(before["values_json"]))
             reference_index.forget(maintained, row_id)
+            date_index.forget(maintained, row_id)
             self._execute(tables.INSERT_EFFECT, {
                 "txn_id": txn["txn_id"], "ordinal": 0, "row_id": row_id, "item_key": key, "effect": "retract",
                 "version_before": version, "hash_before": payload})
@@ -3696,12 +3872,47 @@ class CollectionWriter:
             self._insert_txn(txn, receipt)
         return receipt
 
+    def _revise_layout_manifest(self, before, after, text, *, why, managed):
+        """Append a layout-only revision to the same collection's immutable history."""
+        row = self._collection_row(before.collection_id)
+        cid = row["collection_id"]
+        active = self.connection.execute(
+            "SELECT manifest_hash FROM collection_manifests WHERE collection_id = ? AND manifest_version = ?",
+            (cid, row["manifest_version"]),
+        ).fetchone()
+        if row["manifest_path"] != before.path or active != (before.manifest_version.hash,):
+            raise connection.CollectionStoreError("RELAYOUT_MANIFEST_CHANGED", "Run relayout --plan again")
+        prior = self._container(row)
+        digest = records.lifecycle_request_hash(
+            action="revise", collection_id=cid, before_manifest_hash=before.manifest_version.hash,
+            before_container_hash=prior, proposed_manifest_hash=after.manifest_version.hash,
+            acknowledged_gap_codes=(), rationale=why,
+        )
+        txn = self._txn(row, after, "revise", why, None, digest)
+        self._manifest(after, text, txn["manifest_version_after"], txn["txn_id"])
+        self._execute(
+            "UPDATE collections SET manifest_path = ?, source_path = ?, manifest_version = ?, "
+            "audit_reader_version = 2 WHERE collection_id = ?",
+            (after.path, after.storage.source, txn["manifest_version_after"], cid),
+        )
+        self._pending_summary(after, txn["generation_after"])
+        receipt = records._lifecycle_result(
+            operation="revise", manifest=after, before_manifest_hash=before.manifest_version.hash,
+            after_manifest_hash=after.manifest_version.hash, before_container_hash=prior,
+            after_container_hash=self._advance(txn), payload_hash=digest, audit_correlation=txn["transition_id"],
+            continuity=True, acknowledged_gap_codes=(), gap_fingerprint=None, checkpoint_snapshot_hash=None,
+            affected_paths=(after.path,),
+        )
+        self._insert_txn(txn, receipt, managed=managed)
+
     def _prepare_revision(self, current, declared, manifest_text):
         """Validate the canonical proposal for both preflight and a guarded revision."""
         proposed = collections.parse_manifest_bytes(
             self.root, current.path, manifest_text.encode()
         )
         collections.require_valid_subject(proposed)
+        collections.require_valid_dated(proposed)
+        collections.require_valid_follow_up(proposed)
         if (
             proposed.collection_id,
             proposed.semantic_profile,
@@ -3788,6 +3999,11 @@ class CollectionWriter:
             ).fetchone()
             return current, text
 
+    def manifests_for_export(self, collection_ids, *, store_id, limit: int):
+        """Read the selected declarations under one release snapshot, without inspecting row subjects."""
+        with self.read_snapshot():
+            return self._operation.released_manifests(collection_ids, store_id=store_id, limit=limit)
+
     def validate_revision(self, collection, *, manifest_text):
         """Return current guards for a valid proposal without writer admission or side effects."""
         with self.read_snapshot(mutation=True):
@@ -3846,6 +4062,8 @@ class CollectionWriter:
             txn = self._txn(row, proposed, "revise", why, identity, digest)
             self._manifest(proposed, manifest_text, txn["manifest_version_after"], txn["txn_id"])
             reference_index.revise(
+                index_migrations.AccountedWriter(self.connection, self._execute), current, proposed)
+            date_index.revise(
                 index_migrations.AccountedWriter(self.connection, self._execute), current, proposed)
             if mode_change:
                 self._execute("UPDATE collections SET view_mode=? WHERE collection_id=?",
@@ -3986,6 +4204,8 @@ class CollectionWriter:
             txn = self._txn(row, proposed, "revise", why, identity, digest)
             self._manifest(proposed, manifest_text, txn["manifest_version_after"], txn["txn_id"])
             reference_index.revise(
+                index_migrations.AccountedWriter(self.connection, self._execute), current, proposed)
+            date_index.revise(
                 index_migrations.AccountedWriter(self.connection, self._execute), current, proposed)
             self._execute("UPDATE collections SET view_mode=?, manifest_version=?, audit_reader_version=2 "
                           "WHERE collection_id=?", (summary.SUMMARY, txn["manifest_version_after"], cid))

@@ -99,9 +99,14 @@ def _official_extension_ids() -> frozenset[str]:
 
     Imported, never retyped. A closed set that the specification and its SDK fix, so a
     row may carry these in content-private mode. Any other id is text the client chose.
+    When an SDK moves either constant, the empty set fails closed: every declared id is
+    counted as other in content-private mode instead of the call losing its row.
     """
-    from fastmcp.utilities.tasks import TASKS_EXTENSION_ID
-    from mcp.server.apps import EXTENSION_ID as APPS_EXTENSION_ID
+    try:
+        from fastmcp.utilities.tasks import TASKS_EXTENSION_ID
+        from mcp.server.apps import EXTENSION_ID as APPS_EXTENSION_ID
+    except ImportError:
+        return frozenset()
 
     return frozenset({TASKS_EXTENSION_ID, APPS_EXTENSION_ID})
 

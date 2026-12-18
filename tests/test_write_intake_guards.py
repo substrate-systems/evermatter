@@ -28,6 +28,7 @@ from evermatter import (
     source_corrections,
     write_intake,
     write_intake_guard,
+    write_intake_kept,
     write_intake_target,
 )
 from evermatter.cli_ops import OpError
@@ -175,3 +176,76 @@ def test_a_direct_source_correction_supersedes_the_retained_correction(vault, so
 
     assert "The valve opens at six." in source_corrections.resolve_current(vault, original.path).source
     assert _kept_rows(vault) == [("kept", 1, 1)]
+
+
+def _as_an_earlier_release_recorded_it(vault) -> None:
+    """Drop the unit id from the kept row's recorded guards, as a release before the `unit` guard recorded them."""
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        (guard,) = conn.execute("SELECT resolved_guard FROM intake").fetchone()
+        recorded = json.loads(guard)
+        assert "unit" in recorded
+        del recorded["unit"]
+        conn.execute("UPDATE intake SET resolved_guard = ?", (json.dumps(recorded),))
+
+
+@pytest.mark.parametrize("changed_parent", [False, True])
+def test_a_kept_unit_id_edit_that_an_earlier_release_recorded_redeems_once_and_refuses_a_changed_note(
+    vault, monkeypatch, changed_parent,
+):
+    """Defect: once the custody declared the unit id, a kept edit that an earlier release recorded without it read
+    as stating another version, so its redeem could never land (OpenSpec settle-unknown-save-outcomes, task 2.2)."""
+    mcp = _mcp(monkeypatch)
+    page = _write_page(vault, source=_page_source("# Observe\n\n## Observations\n\n- [rule] Use a tray ^first\n"))
+    unit = next(unit for unit in semantic_index.current_parent_index_state(vault, PAGE).document.units
+                if unit.anchor == "first")
+    with pytest.raises((ValueError, OpError)) as refused:
+        _send(_command("observe_memory"), vault, {
+            "path": PAGE, "operation": "update", "unit": observe_memory.unit_id(unit),
+            "content": "Use a tray under the filters", "category": "Decision", "verdict": "confirmed",
+        })
+    ref = refused.value.kept["ref"]
+    _as_an_earlier_release_recorded_it(vault)
+    before = _retained(vault)
+    current_source = page.read_text(encoding="utf-8")
+    if changed_parent:
+        current_source = current_source.replace("type: insight", "type: 'insight'")
+        page.write_text(current_source, encoding="utf-8")
+
+    reply = _mcp_call(mcp, "manage_memory", _redeem(ref, {"verdict": None}))
+
+    if changed_parent:
+        assert reply.get("error", {}).get("code") == "KEPT_SAVE_TARGET_CHANGED", reply
+        assert page.read_text(encoding="utf-8") == current_source
+        assert _retained(vault) == before
+    else:
+        assert reply["redeemed"] == {"ref": ref, "state": "applied"}, reply
+        assert page.read_text(encoding="utf-8").count("Use a tray under the filters") == 1
+
+
+def test_a_kept_collection_edit_with_sent_guards_refuses_a_redeem_that_states_another_row_id(vault, monkeypatch):
+    """The skip of a missing unit id stays on the observation path: a collection edit kept under its sent versions
+    still refuses a redeem that names a newer version of its row (task 2.2)."""
+    from test_write_intake import _ledger_declaring_a_status, _record_a_draft_entry, _status_call
+
+    mcp = _mcp(monkeypatch)
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    record = _command("record_memory")
+    refusal = OpError("ITEM_NOT_ALLOWED", "refused for this test", details={"committed": False})
+    with request_scope(local_owner_principal(surface="mcp")):
+        ref = write_intake_kept.keep_exit(vault, record, _status_call(collection, "update", "draft", **guards),
+                                          refusal).kept["ref"]
+    recorded = json.loads(_retained(vault)[2])
+    assert "item_id" not in recorded and recorded["expected_item_version"] == guards["expected_item_version"]
+    newer = _send(record, vault, _status_call(collection, "update", "published", **guards))
+    (row,) = _send(record, vault, {"action": "query", "collection": collection})["rows"]
+    assert row["status"] == "published" and newer
+
+    # A row id replaces the key and both explicit version guards in a valid Records update.
+    reply = _mcp_call(mcp, "manage_memory", _redeem(ref, {
+        "item_id": row["id"], "item_key": None, "expected_container_hash": None, "expected_item_version": None,
+    }))
+
+    assert reply.get("error", {}).get("code") == "KEPT_SAVE_TARGET_CHANGED", reply
+    (after,) = _send(record, vault, {"action": "query", "collection": collection})["rows"]
+    assert after["status"] == "published"

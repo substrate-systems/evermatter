@@ -96,6 +96,22 @@ def test_a_record_with_a_leftover_second_schema_folder_reports_both_and_keeps_th
     assert check.details["record"]["layout"] == "root"
 
 
+def test_doctor_names_the_replica_path_from_the_prior_layout(vault: Path) -> None:
+    from evermatter.collection_store import replica
+
+    _lay_out_schema_at_the_vault_root(vault)
+    _write(vault, RECORD, "layout: root\n")
+    previous = replica.replica_path(vault, layout=layout.Layout.NESTED)
+    relative = previous.relative_to(vault).as_posix()
+    _write(vault, relative, "retained fixture")
+
+    report = doctor_module.doctor(vault=str(vault))
+    check = next(check for check in report.checks if check.id == "vault.layout_replica")
+    assert check.status == "pass"
+    assert check.details == {"path": relative, "state": "present"}
+    assert previous.read_text(encoding="utf-8") == "retained fixture"
+
+
 def test_an_unmanaged_entry_that_holds_a_product_name_is_reported_with_its_fix(vault: Path, capsys) -> None:
     """Resolution accepts such a record, so trash and collection writes into the entry fail with no word unless status says why."""
     _lay_out_schema_at_the_vault_root(vault)

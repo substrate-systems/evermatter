@@ -20,11 +20,12 @@ be relaxed is refusal on real unreadability, or on filesystem aliases.
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 
 import pytest
 
-from evermatter import activation_manifest, create_file, semantic_contract
+from evermatter import activation_manifest, audit, create_file, edit, semantic_contract
 
 KB = "Knowledge Base"
 PAGE_REL = f"{KB}/Notes/Insights/page.md"
@@ -56,70 +57,35 @@ def _seed(root: Path, *extra_pages: str) -> Path:
     return path
 
 
-class _RacingEntry:
-    """A directory entry whose target changes between listing and stat.
+def _substitute(monkeypatch, name: str, answer) -> list[str]:
+    """Make the walk's `lstat` of the entry called `name` return `answer(path)`, and record each such call.
 
-    Stands in for the real race: `os.scandir` already returned the name, and
-    by the time anyone asks the filesystem about it the answer has changed.
-    Records every `stat()` it receives so a test can assert the walk did not
-    ask at all.
+    The walk lists a folder, then `lstat`s each entry that its name rule admits: this stands in for an
+    entry that changed between the two.
     """
-
-    def __init__(self, entry: os.DirEntry, stat_calls: list[str], error: OSError) -> None:
-        self.name = entry.name
-        self.path = entry.path
-        self._stat_calls = stat_calls
-        self._error = error
-
-    def is_symlink(self) -> bool:
-        return False
-
-    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
-        return False
-
-    def is_file(self, *, follow_symlinks: bool = True) -> bool:
-        return False
-
-    def stat(self, *, follow_symlinks: bool = True):
-        self._stat_calls.append(self.name)
-        raise self._error
-
-
-class _AliasEntry:
-    """An entry that reports itself as a filesystem alias."""
-
-    def __init__(self, entry: os.DirEntry, stat_calls: list[str]) -> None:
-        self.name = entry.name
-        self.path = entry.path
-        self._stat_calls = stat_calls
-
-    def is_symlink(self) -> bool:
-        return True
-
-    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
-        return False
-
-    def is_file(self, *, follow_symlinks: bool = True) -> bool:
-        return False
-
-    def stat(self, *, follow_symlinks: bool = True):
-        self._stat_calls.append(self.name)
-        return os.stat(self.path)
-
-
-def _substitute(monkeypatch, name: str, factory) -> list[str]:
-    """Swap the scandir entry called `name` for one built by `factory`."""
     stat_calls: list[str] = []
-    real_scandir = os.scandir
+    real_lstat = os.lstat
 
-    def fake_scandir(directory):
-        entries = list(real_scandir(directory))
-        return [
-            factory(entry, stat_calls) if entry.name == name else entry for entry in entries
-        ]
+    def lstat(path, *args, **kwargs):  # noqa: ANN001, ANN202
+        if os.path.basename(os.fsdecode(path)) == name:
+            stat_calls.append(name)
+            return answer(path)
+        return real_lstat(path, *args, **kwargs)
 
-    monkeypatch.setattr(semantic_contract.os, "scandir", fake_scandir)
+    monkeypatch.setattr(os, "lstat", lstat)
     return stat_calls
+
+
+def _raising(error: OSError):
+    def answer(path):  # noqa: ANN001, ANN202
+        raise error
+
+    return answer
+
+
+def _alias(path):  # noqa: ANN001, ANN202
+    """What an `lstat` reports of a link: the entry itself, not its target."""
+    return os.stat_result((stat.S_IFLNK | 0o777, *tuple(os.stat(path))[1:]))
 
 
 def test_a_transient_sidecar_is_never_stat_ed(tmp_path: Path, monkeypatch) -> None:
@@ -129,11 +95,7 @@ def test_a_transient_sidecar_is_never_stat_ed(tmp_path: Path, monkeypatch) -> No
     _seed(tmp_path)
     (tmp_path / KB / SIDECAR).write_bytes(b"")
     stat_calls = _substitute(
-        monkeypatch,
-        SIDECAR,
-        lambda entry, calls: _RacingEntry(
-            entry, calls, FileNotFoundError(2, "No such file or directory", entry.path)
-        ),
+        monkeypatch, SIDECAR, _raising(FileNotFoundError(2, "No such file or directory", SIDECAR))
     )
 
     census = semantic_contract.build_stable_identity_census(tmp_path)
@@ -148,11 +110,7 @@ def test_a_markdown_page_deleted_mid_walk_is_skipped(tmp_path: Path, monkeypatch
     it."""
     _seed(tmp_path, GHOST_REL)
     stat_calls = _substitute(
-        monkeypatch,
-        "ghost.md",
-        lambda entry, calls: _RacingEntry(
-            entry, calls, FileNotFoundError(2, "No such file or directory", entry.path)
-        ),
+        monkeypatch, "ghost.md", _raising(FileNotFoundError(2, "No such file or directory", "ghost.md"))
     )
 
     census = semantic_contract.build_stable_identity_census(tmp_path)
@@ -168,13 +126,7 @@ def test_an_unreadable_markdown_page_still_fails_closed(tmp_path: Path, monkeypa
     """Only deletion is tolerated. Real unreadability must still refuse to
     vouch for the tree."""
     _seed(tmp_path, GHOST_REL)
-    _substitute(
-        monkeypatch,
-        "ghost.md",
-        lambda entry, calls: _RacingEntry(
-            entry, calls, PermissionError(13, "Permission denied", entry.path)
-        ),
-    )
+    _substitute(monkeypatch, "ghost.md", _raising(PermissionError(13, "Permission denied", "ghost.md")))
 
     with pytest.raises(activation_manifest.ActivationManifestError) as raised:
         semantic_contract.build_stable_identity_census(tmp_path)
@@ -259,7 +211,7 @@ def test_a_non_markdown_alias_still_refuses_the_census(tmp_path: Path, monkeypat
     """
     _seed(tmp_path)
     (tmp_path / KB / "aliased-subtree").mkdir()
-    _substitute(monkeypatch, "aliased-subtree", _AliasEntry)
+    _substitute(monkeypatch, "aliased-subtree", _alias)
 
     with pytest.raises(activation_manifest.ActivationManifestError) as raised:
         semantic_contract.build_stable_identity_census(tmp_path)
@@ -304,9 +256,9 @@ def test_a_capability_probe_in_a_knowledge_base_directory_does_not_refuse_the_ce
 # non-canonical content per the semantic-authoring contract (mirrors
 # `_SEMANTIC_UNIT_EXEMPT_PARTS`'s "_trash"/"trash" pair): a deleted page's
 # frontmatter must never be able to block a live write. Fixed by pruning
-# `_trash`/`trash` at the KB root — deliberately NOT a general
-# tolerate-unparseable-pages path, which would also mask a real defect in a
-# canonical directory.
+# `_trash`/`trash` at the KB root. A canonical page whose frontmatter does
+# not parse now holds no identity unless its lenient read still finds one,
+# and the audit names it, so it no longer blocks writes either.
 # ---------------------------------------------------------------------------
 
 TRASH_BAD_REL = f"{KB}/_trash/2026-08-15/bad.md"
@@ -348,17 +300,90 @@ def test_a_malformed_trash_page_no_longer_blocks_the_identity_census(tmp_path: P
     assert TRASH_BAD_REL not in paths
 
 
-def test_a_malformed_canonical_page_still_fails_closed(tmp_path: Path) -> None:
-    """Companion guard: the fix is a KB-root prune of trash, not a general
-    tolerate-unparseable-pages path. A malformed page in a CANONICAL
-    directory must still refuse to vouch for the tree."""
+def test_a_malformed_canonical_page_without_an_identity_holds_none(tmp_path: Path) -> None:
+    """A canonical page whose frontmatter does not parse, and whose lenient read finds no identity key,
+    is in the census with no identity, as reads see it, so it cannot block the census."""
     _seed(tmp_path)
     _write(tmp_path, CANONICAL_BAD_REL, _MALFORMED_FRONTMATTER)
 
+    census = semantic_contract.build_stable_identity_census(tmp_path)
+
+    held = {entry.path: entry.page_identity for entry in census.entries}
+    assert held[CANONICAL_BAD_REL] is None
+
+
+_HELD_ID = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+# The strict parse refuses a repeated key; the lenient parse that reads use keeps the last value, so
+# this page still holds an identity. Leaving it out of the census would let a twin take that id unseen.
+_DUPLICATED_KEY_WITH_ID = (
+    "---\n"
+    "title: twin\n"
+    "title: twin again\n"
+    f"exomem_id: {_HELD_ID}\n"
+    "---\n\n"
+    "Prose.\n"
+)
+
+
+def test_a_malformed_page_that_still_holds_an_identity_refuses_every_write(vault: Path) -> None:
+    """The duplicate-id guard: a refused parse that still reads an identity keeps the census closed."""
+    _write(vault, CANONICAL_BAD_REL, _DUPLICATED_KEY_WITH_ID)
+
     with pytest.raises(activation_manifest.ActivationManifestError) as raised:
-        semantic_contract.build_stable_identity_census(tmp_path)
+        create_file.create_file(vault, path=f"{KB}/Notes/new.md", content="# New\n\nHello.\n")
+
+    assert raised.value.code == "DUPLICATE_FRONTMATTER_KEY"
+    assert CANONICAL_BAD_REL in str(raised.value)
+    assert "line 3" in str(raised.value)
+
+
+# The reported case: an unquoted summary that holds a second ": ", on line 5 of the file.
+_UNQUOTED_COLON = (
+    "---\n"
+    "title: Dog\n"
+    "type: insight\n"
+    "status: active\n"
+    "summary: My own dog: a collie\n"
+    "---\n\n"
+    "Prose.\n"
+)
+
+
+def test_one_unparseable_page_no_longer_blocks_writes_to_other_pages(vault: Path) -> None:
+    _write(vault, CANONICAL_BAD_REL, _UNQUOTED_COLON)
+    other = f"{KB}/Notes/Insights/autovacuum-thresholds-prevent-table-bloat.md"
+
+    created = create_file.create_file(vault, path=f"{KB}/Notes/new.md", content="# New\n\nHello.\n")
+    edited = edit.edit(vault, path=other, why="tag it", tags=["database"])
+
+    assert created.path == f"{KB}/Notes/new.md"
+    assert isinstance(edited, edit.EditResult)
+
+
+def test_a_write_to_the_unparseable_page_names_the_line_to_fix(vault: Path) -> None:
+    _write(vault, CANONICAL_BAD_REL, _UNQUOTED_COLON)
+
+    with pytest.raises(edit.EditError) as raised:
+        edit.edit(vault, path=CANONICAL_BAD_REL, why="tag it", tags=["dog"])
 
     assert raised.value.code == "INVALID_FRONTMATTER"
+    assert CANONICAL_BAD_REL in raised.value.reason
+    assert "line 5" in raised.value.reason
+
+
+@pytest.mark.parametrize(("text", "line"), [
+    (_UNQUOTED_COLON, "line 5"),
+    # The lenient read keeps the last copy of a repeated key, so only the strict parse that writes use finds it.
+    ("---\ntitle: twin\ntitle: twin again\n---\n\nProse.\n", "line 3"),
+], ids=["unquoted-colon", "repeated-key-without-an-id"])
+def test_the_audit_names_the_page_that_writes_go_on_without(vault: Path, text: str, line: str) -> None:
+    _write(vault, CANONICAL_BAD_REL, text)
+
+    findings = audit.audit(vault, categories=["frontmatter_compliance"]).findings
+
+    named = [finding for finding in findings if finding.path == CANONICAL_BAD_REL and finding.severity == "error"]
+    assert len(named) == 1
+    assert line in named[0].detail
 
 
 def test_a_note_opening_with_a_thematic_break_does_not_block_governed_writes(vault: Path) -> None:

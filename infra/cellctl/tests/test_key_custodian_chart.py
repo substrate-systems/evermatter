@@ -7,7 +7,7 @@ import re
 from typing import Any
 
 import pytest
-from keycustodian.cells import NAMESPACE_PREFIX, OBJECT_STORE_KEY_SECRET
+from keycustodian.cells import LEGACY_NAMESPACE_PREFIX, OBJECT_STORE_KEY_SECRET
 
 from .test_platform_chart_headers import HELM, _find, _helm_template, _helm_template_result
 
@@ -42,7 +42,8 @@ def test_the_custodian_namespace_is_outside_every_pattern_that_confines_cellctl_
 
     assert not re.fullmatch(writable, CUSTODIAN_NAMESPACE)
     assert writable == _namespace_pattern(custodian_scope)
-    assert re.fullmatch(writable, f"{NAMESPACE_PREFIX}aaaaaaaaaaaaaaaa")
+    assert re.fullmatch(writable, f"{LEGACY_NAMESPACE_PREFIX}aaaaaaaaaaaaaaaa")
+    assert re.fullmatch(writable, "evm-cell-aaaaaaaaaaaaaaaa")
 
 
 def test_only_the_custodian_can_write_or_read_the_object_store_key_secret() -> None:

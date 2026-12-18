@@ -607,17 +607,18 @@ def unready_state(conn: sqlite3.Connection, collection_id: str) -> str | None:
     return None if row is None else row[0]
 
 
-def backfill_due(conn) -> tuple[tuple[str, bool, bool, bool, bool], ...]:
-    """Each collection whose projection, rollups, reference index or timeline indexes await backfill.
+def backfill_due(conn) -> tuple[tuple[str, bool, bool, bool, bool, bool], ...]:
+    """Each collection whose projection, rollups, reference index, timeline indexes or date index await backfill.
 
     One read over the collections, for the serving store thread: (id, projection,
-    rollups, references, timelines). A collection with no projection mapping in any state is due:
+    rollups, references, timelines, dates). A collection with no projection mapping in any state is due:
     ``begin_missing`` starts it. A derived collection's rollups build in its rebuild
     (``derived_rows``) instead. A ``ready=0`` row of ``item_reference_state`` warms the
-    reference index the same loop owns, and one of ``field_span_state`` a field's timeline index.
+    reference index the same loop owns, one of ``field_span_state`` a field's timeline index, and one of
+    ``item_date_state`` the date index the recall agenda reads.
     """
-    return tuple((cid, bool(projection), bool(rollup), bool(reference_index), bool(timeline))
-                 for cid, projection, rollup, reference_index, timeline in conn.execute(
+    return tuple((cid, bool(projection), bool(rollup), bool(reference_index), bool(timeline), bool(dates))
+                 for cid, projection, rollup, reference_index, timeline, dates in conn.execute(
         "SELECT * FROM (SELECT c.collection_id,"
         " EXISTS(SELECT 1 FROM query_projection_mappings m WHERE m.collection_id=c.collection_id"
         "  AND m.state='building') OR NOT EXISTS(SELECT 1 FROM query_projection_mappings m"
@@ -627,8 +628,11 @@ def backfill_due(conn) -> tuple[tuple[str, bool, bool, bool, bool], ...]:
         " EXISTS(SELECT 1 FROM item_reference_state s WHERE s.collection_id=c.collection_id"
         "  AND s.ready=0) AS reference_index,"
         " EXISTS(SELECT 1 FROM field_span_state f WHERE f.collection_id=c.collection_id"
-        "  AND f.ready=0) AS timeline"
-        " FROM collections c) WHERE projection OR rollup OR reference_index OR timeline ORDER BY collection_id"))
+        "  AND f.ready=0) AS timeline,"
+        " EXISTS(SELECT 1 FROM item_date_state d WHERE d.collection_id=c.collection_id"
+        "  AND d.ready=0) AS dates"
+        " FROM collections c) WHERE projection OR rollup OR reference_index OR timeline OR dates"
+        " ORDER BY collection_id"))
 
 
 def prepare_manifest(conn, manifest, data, declared) -> None:

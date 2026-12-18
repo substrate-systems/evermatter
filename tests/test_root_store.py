@@ -18,7 +18,7 @@ from evermatter import schema as schema_module
 from evermatter import vault as vault_module
 from evermatter.collection_store import connection, preview
 from evermatter.collection_store.writer import CollectionWriter
-from evermatter.governance.principal import library_scope
+from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 from evermatter.vault_store import migrate, ownership, rederive, write
 from evermatter.vault_store import read as store_read
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
@@ -218,23 +218,22 @@ def _create(root: Path, title: str) -> str:
         return commands.op_remember(root, content=UNIT, status="draft", title=title, note_type="insight")["path"]
 
 
-def test_a_second_create_in_store_mode_reads_no_page_list(stored_root: Path, listings: list[str]) -> None:
-    """The name check read every stored page path on each create, so a create cost more as the vault grew."""
+def test_root_creates_use_the_name_index_with_no_page_list_read(stored_root: Path, listings: list[str]) -> None:
+    """Even the first create can check a name without loading every page path."""
     first = _create(stored_root, "Churn cause")
     reads_for_first = _page_list_reads(listings)
     listings.clear()
     second = _create(stored_root, "churn cause")
 
     assert (first, second) == ("Insights/Churn cause.md", "Insights/churn cause (2).md")
-    assert reads_for_first == 1
+    assert reads_for_first == 0
     assert _page_list_reads(listings) == 0
 
 
 def test_a_page_committed_outside_the_create_path_holds_its_name_with_no_page_list_read(
     stored_root: Path, listings: list[str]
 ) -> None:
-    """The kept names follow the store's audit log, so a page that any writer committed counts, with no new page list."""
-    _create(stored_root, "Warm up")
+    """A page added outside create holds its name as soon as the store commits it."""
     writer = preview._BOUND.get()[1]
     write.commit(
         writer,
@@ -274,3 +273,45 @@ def test_the_machinery_folders_pages_are_listed_once_and_then_follow_the_store_s
     assert restored == page
     assert vault_module._machinery_stored(stored_root) == []
     assert _folder_listings(listings) == 0
+
+
+def test_restricted_generated_listings_omit_withheld_pages_and_count_only_visible_pages(
+    stored_root: Path,
+) -> None:
+    """A root-layout store-mode index is content too: its rows and folder counts cannot name a withheld page."""
+    schema = schema_module.load_source_schema(stored_root)
+    with library_scope():
+        visible = commands.op_capture_source(
+            stored_root, schema, title="Visible capture", content="Visible capture body.",
+            source_kind="article", url="https://example.com/visible-capture",
+        )["source"]["path"]
+        hidden = commands.op_capture_source(
+            stored_root, schema, title="Hidden capture", content="Hidden capture body.",
+            source_kind="article", url="https://example.com/hidden-capture",
+        )["source"]["path"]
+        unrestricted = commands.op_get(stored_root, "Sources/index.md")["body"]
+
+    governance = stored_root / "_Governance"
+    (governance / "scopes").mkdir(parents=True, exist_ok=True)
+    (governance / "rules").mkdir(exist_ok=True)
+    (governance / "scopes" / "hidden.yaml").write_text(
+        f'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Hidden\npaths: ["{hidden}"]\n',
+        encoding="utf-8",
+    )
+    (governance / "rules" / "hidden-external.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\n"
+        'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\naudience: external\nceiling: 0\n',
+        encoding="utf-8",
+    )
+    external = RequestPrincipal(audience_id="external", surface="mcp")
+
+    with request_scope(external):
+        restricted = commands.op_get(stored_root, "Sources/index.md")["body"]
+
+    visible_stem = Path(visible).stem
+    hidden_stem = Path(hidden).stem
+    assert visible_stem in unrestricted and hidden_stem in unrestricted
+    assert visible_stem in restricted
+    assert hidden_stem not in restricted and hidden not in restricted
+    assert "(4)" in unrestricted
+    assert "(3)" in restricted and "(4)" not in restricted

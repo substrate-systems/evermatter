@@ -388,7 +388,6 @@ def _client_for_root(
     runtime = ServerRuntime(
         vault_root=root,
         source_schema=SimpleNamespace(source_types={}),
-        project_keys_hint="",
         base_url="",
     )
     monkeypatch.setattr(

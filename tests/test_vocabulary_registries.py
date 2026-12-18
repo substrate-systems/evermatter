@@ -410,7 +410,7 @@ def test_cached_planning_values_do_not_read_unrelated_notes(store, monkeypatch) 
     overlay = registry_path(store.root)
     overlay.parent.mkdir(parents=True, exist_ok=True)
     overlay.write_text(
-        "schema_version: 1\nentries:\n  status.waiting: {attributes: {class: open}}\n",
+        "schema_version: 1\nentries:\n  status.on-hold: {attributes: {class: open}}\n",
         encoding="utf-8",
     )
     unrelated = store.root / "Knowledge Base/Notes/Unrelated.md"
@@ -427,10 +427,84 @@ def test_cached_planning_values_do_not_read_unrelated_notes(store, monkeypatch) 
 
     with preview_store(store.root, store.handle):
         values = PlanningValues(store.root)
-        assert values.planning_class("waiting") == "open"
+        assert values.planning_class("on-hold") == "open"
         dependency = values.dependency
         monkeypatch.setattr(backend, "read", admit_selected_bytes)
         assert values.matches(dependency)
+
+
+def _planning_overlay(vault: Path, entries: dict) -> None:
+    from evermatter.planning_values import registry_path
+
+    overlay = registry_path(vault)
+    overlay.parent.mkdir(parents=True, exist_ok=True)
+    overlay.write_text(yaml.safe_dump({"schema_version": 1, "entries": entries}), encoding="utf-8")
+
+
+def test_a_vault_key_the_pack_later_ships_keeps_its_meaning_and_its_other_values(vault: Path) -> None:
+    """A pack that grows must not lock a vault out of the values it saved before the growth."""
+    from evermatter import planning_values
+    from evermatter.vocabulary import registry
+
+    _planning_overlay(vault, {
+        "status.waiting": {"attributes": {"class": "dropped"}},
+        "status.on-hold": {"attributes": {"class": "open", "awaits": True}},
+    })
+
+    values = planning_values.PlanningValues(vault, server_side=True)
+    assert values.planning_class("waiting") == "dropped"  # the vault's own meaning: stored items keep their class
+    assert values.planning_class("on-hold") == "open"
+    assert values.status_values(awaits=True) == ("on-hold",)
+    codes = {item["code"]: item["severity"] for item in registry.load(planning_values.SPEC, vault).findings}
+    assert codes == {"shadowed_planning_value": "warning"}
+
+
+def test_a_saved_waiting_status_with_the_shipped_class_gains_the_shipped_awaits(vault: Path) -> None:
+    """A vault that saved `waiting` as an open status before the pack shipped it would keep its items off the waiting list."""
+    from evermatter import planning_values
+    from evermatter.vocabulary import registry
+
+    _planning_overlay(vault, {
+        "status.waiting": {"attributes": {"class": "open"}},
+        "status.on-hold": {"attributes": {"class": "open"}},
+    })
+
+    values = planning_values.PlanningValues(vault, server_side=True)
+    assert values.status_values(awaits=True) == ("waiting",)
+    assert values.planning_class("on-hold") == "open"
+    codes = {item["code"]: item["severity"] for item in registry.load(planning_values.SPEC, vault).findings}
+    assert codes == {"redundant_planning_value": "warning"}
+
+
+@pytest.mark.usefixtures("owner_scope")
+def test_agreed_marks_commitment_values_only_and_takes_a_boolean(vault: Path) -> None:
+    """A census reads `agreed` to tell agreed work from a candidate; a mistyped or misplaced one would mislead it."""
+    from evermatter import planning_values
+    from evermatter.vocabulary import registry
+
+    values = planning_values.PlanningValues(vault, server_side=True)
+    assert values.find("commitment", "committed").attributes == {"agreed": True}
+    assert values.find("commitment", "considering").attributes == {"agreed": False}
+    assert values.find("commitment", "uncommitted").attributes == {"agreed": False}
+
+    def save(upsert: dict) -> None:
+        before = commands.op_schema_memory(vault, subject="planning-values", operation="inspect")
+        commands.op_schema_memory(
+            vault, subject="planning-values", operation="save", proposal={"upsert": upsert},
+            expected_hash=before["content_hash"], why="mark agreed work",
+        )
+
+    for refused in (
+        {"horizon.someday": {"attributes": {"agreed": True}}},
+        {"commitment.promised": {"attributes": {"agreed": "yes"}}},
+    ):
+        with pytest.raises(registry.RegistryError, match="INVALID_PLANNING_AGREED"):
+            save(refused)
+    save({"commitment.promised": {"attributes": {"agreed": True}}})
+    # A saved value stays editable: `agreed` decides no stored rule.
+    save({"commitment.promised": {"attributes": {"agreed": False}}})
+    values = planning_values.PlanningValues(vault, server_side=True)
+    assert values.find("commitment", "promised").attributes == {"agreed": False}
 
 
 @pytest.mark.parametrize("alias", ["hardlink", "parent-symlink"])

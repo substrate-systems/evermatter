@@ -14,17 +14,28 @@ import json
 import logging
 import os
 import re
+import stat
+import sys
 import threading
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Final, NoReturn
 
-from . import capabilities, context_refs, held_fs, note_types, trash_metadata, vault
+from . import (
+    capabilities,
+    context_refs,
+    held_fs,
+    note_types,
+    private_state,
+    state_paths,
+    trash_metadata,
+    vault,
+)
 from .collection_profiles import PLANNING_PROFILE, RECORDS_PROFILE
 from .kbdir import managed_root, managed_split
 from .vault import (
@@ -60,6 +71,9 @@ CURATION_ACTIONS: Final[tuple[str, ...]] = (
     "relocate",
 )
 READ_ONLY_ACTIONS: Final[frozenset[str]] = frozenset({"work-item", "preview", "status"})
+#: The read-only actions that only preview a write: a read-only vault refuses them as it refuses the write.
+# nosemgrep: ep-word-set -- member of the closed curation action enum above, decided per action's code.
+PREVIEW_ACTIONS: Final[frozenset[str]] = frozenset({"preview"})
 #: The actions whose caller repeats the identical call until the answer stops asking for it. A
 #: repeat of one runs the next steps, so the writer lease must not replay the last reply for it.
 # nosemgrep: ep-word-set -- members of the closed curation action enum above, decided per action's code.
@@ -443,6 +457,29 @@ def _error(code: str, reason: str) -> CurationError:
     return CurationError(code, reason)
 
 
+@dataclass
+class CurationMoveRefused(CurationError):
+    """A move step that the move leaf refused with a support code behind its reason.
+
+    The reason leads and names what to change; the support code (`diagnostics`) travels as a field of
+    the error a client reads, in the shape `OpError` gives its details, never in the message.
+    """
+
+    diagnostics: str = ""
+
+    def as_public_dict(self) -> dict[str, Any]:
+        from .cli_ops import OpError
+
+        return OpError(self.code, self.reason, details={"diagnostics": self.diagnostics}).as_public_dict()
+
+
+def _move_refusal(code: str, reason: str, diagnostics: str) -> CurationError:
+    """A move leaf's refusal as the curation error that keeps its diagnostics."""
+    if diagnostics:
+        return CurationMoveRefused(code, reason, diagnostics=diagnostics)
+    return _error(code, reason)
+
+
 def _write_refusal(error: Exception, what: str) -> CurationError:
     """The refusal for an artifact write that did not land: a collision only where a create-only
     target already exists, else the write's own code and the cause. The cause is the batch writer's
@@ -461,8 +498,9 @@ def _write_refusal(error: Exception, what: str) -> CurationError:
     return _error("CURATION_STORE_WRITE_FAILED", f"{what} was not written: {cause}")
 
 
-#: How long a caller refused by `_run_claim` waits before it retries: one step's short work.
-_RUN_BUSY_RETRY_AFTER_MS: Final[int] = 1000
+#: How long a caller refused by `_run_claim`, or told that another call of its arguments still prepares
+#: (`relocate`), waits before it retries: one step's short work.
+RUN_BUSY_RETRY_AFTER_MS: Final[int] = 1000
 
 
 @dataclass
@@ -487,7 +525,7 @@ class CurationRunBusy(CurationError):
             "error_code": self.code,
             "status": "retryable",
             "committed": self.leaf_committed,
-            "retry_after_ms": _RUN_BUSY_RETRY_AFTER_MS,
+            "retry_after_ms": RUN_BUSY_RETRY_AFTER_MS,
         }
 
 
@@ -583,6 +621,23 @@ def is_still_proposed(vault_root: Path, run_id: str, plan_fingerprint: str) -> b
     except (CurationError, OSError):
         return False
     return state.get("phase") == "proposed" and state.get("plan_fingerprint") == plan_fingerprint
+
+
+#: The actions that prepare a whole plan before they write anything, so a request worker runs them and only the
+#: seal visits the store thread (`prepares_beside_store`). `propose` is absent: a caller-given plan is small and
+#: seals on the store thread as it always has.
+# nosemgrep: ep-word-set -- members of the closed curation action enum above, decided per action's code.
+_PREPARES_BESIDE_STORE: Final[frozenset[str]] = frozenset({"relocate"})
+
+
+def prepares_beside_store(kwargs: Mapping[str, Any]) -> bool:
+    """Whether these `maintain_memory` arguments run a curation action whose preparation runs on the request worker.
+
+    A store-mode vault's write runs on the store thread, and relocate's derivation and preparation read work that
+    grows with the vault, while every save queued behind them could be refused as busy. Only its seal needs the
+    store thread (`relocate._seal`); apply and resume, which commit pages, stay there.
+    """
+    return kwargs.get("mode") == "curation" and kwargs.get("curation_action") in _PREPARES_BESIDE_STORE
 
 
 def guards_own_boundary(kwargs: Mapping[str, Any]) -> bool:
@@ -2571,6 +2626,12 @@ def _prepare_step(
             if kind == "move":
                 # The undo lands the pre-step bytes from the sealed `restore` delta, so no preimage.
                 source, before_hash = _read_target(vault_root, path)
+                # The validation (a store-mode one holds no boundary) and this read are two reads of one
+                # page: seal the pair only when both saw the same bytes, or the delta below is cut from
+                # bytes the move never judged.
+                judged = next((row["content_hash"] for row in validation.before if row.get("path") == path), None)
+                if judged != before_hash:
+                    raise _error("CURATION_BINDING_STALE", f"{path!r} changed while its move was validated")
                 after_text = validation.after_text
                 if after_text is None or after_text == source:
                     # Recovery tells a rename that ran from one that did not by the destination's
@@ -2734,6 +2795,31 @@ _UNKEPT_STEP_KINDS: Final[frozenset[str]] = _DUPLICATE_FOLD_KINDS | _RELOCATION_
 
 def _step_digest(step: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical_json_bytes(step)).hexdigest()
+
+
+def _phase_seconds(phase: str, started: float, **counts: int) -> float:
+    """Keep individual timings after the caller stops waiting. Call spans combine repeated steps."""
+    import time
+
+    from . import writer_lease
+
+    elapsed = time.monotonic() - started
+    # A trace failure must not turn a completed step into an apparent refusal.
+    with suppress(Exception):
+        writer_lease.log_active_mutation_phase(phase, elapsed_ms=round(elapsed * 1000, 3), **counts)
+    return elapsed
+
+
+@contextmanager
+def timed_phase(phase: str) -> Iterator[None]:
+    """Time one attempt, including a refusal that makes the proposal derive again."""
+    import time
+
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        _phase_seconds(phase, started)
 
 
 @dataclass
@@ -2906,6 +2992,8 @@ def _prepare_manifest(
                 )
         except CurationError as error:
             # A derived plan drops the page whose step its leaf refused and prepares again.
+            if preparation is not None:
+                _phase_seconds("relocate_step", started, ordinal=ordinal, refused=1)
             error.step_id = error.step_id or str(step["step_id"])
             raise
         exact: dict[str, str] = item.pop("exact")
@@ -2933,7 +3021,8 @@ def _prepare_manifest(
         if preparation is not None:
             preparation.steps.append({"digest": _step_digest(step), "item": item, "exact": exact})
             preparation.this_call += 1
-            preparation.slowest = max(preparation.slowest, time.monotonic() - started)
+            elapsed = _phase_seconds("relocate_step", started, ordinal=ordinal)
+            preparation.slowest = max(preparation.slowest, elapsed)
     duplicate_fold.seal_chains(manifest, projection)
     if duplicate_fold.sealed_size(manifest) > duplicate_fold.MANIFEST_BUDGET:
         raise _error(
@@ -4411,7 +4500,7 @@ def _dispatch_step(
         try:
             result = move_module.move_file(vault_root, **call, _stage=stage)
         except move_module.MoveFileError as error:
-            raise _error(error.code, error.reason) from error
+            raise _move_refusal(error.code, error.reason, error.diagnostics) from error
         return result.as_dict()
     if kind == REPOINT_STEP_KIND:
         from . import repoint_links
@@ -4657,7 +4746,7 @@ def _adopt_rename(
                 exact_content=kind != "move",
             )
         except move_module.MoveFileError as error:
-            raise _error(error.code, error.reason) from error
+            raise _move_refusal(error.code, error.reason, error.diagnostics) from error
         if not pending.consumed:
             raise _error("CURATION_OUTCOME_UNCERTAIN", "the adopted move did not commit its witness")
     validated = _validate_witness(
@@ -5177,8 +5266,33 @@ def _no_effect_receipt(
     }
 
 
+def _publication_runtime(vault_root: Path, state_root: Path) -> Path | None:
+    """Only a private, independently mounted runtime can witness a restore of either data tree."""
+    from . import cloud_cell
+
+    if sys.platform != "linux":
+        return None
+    # The cell mounts /tmp as a pod emptyDir. Its TMPDIR shares the cloned data volume.
+    cloud = cloud_cell.cloud_mode_enabled()
+    root = Path("/tmp") if cloud else Path("/run/user") / str(os.getuid())
+    if not root.is_dir() or root.resolve() != root:
+        return None
+    device = root.stat().st_dev
+    for data in (vault_root, state_root):
+        ancestor = next((path for path in (data, *data.parents) if path.exists()), None)
+        if ancestor is None or ancestor.stat().st_dev == device:
+            return None
+    if not cloud:
+        # A separate disk can still travel with the backup. Require a kernel-backed runtime mount.
+        number = f"{os.major(device)}:{os.minor(device)}".encode()
+        with Path("/proc/self/mountinfo").open("rb") as mounts:
+            if not any(row.split()[2] == number and b" - tmpfs " in row for row in mounts):
+                return None
+    return root
+
+
 def _publication_record(
-    run: str, plan_identity: str, operation: str, invocation: Mapping, binding: Mapping, *, started: bool
+    run: str, plan_identity: str, operation: str, invocation: Mapping, binding: Mapping, *, marker: str
 ) -> dict[str, Any]:
     """One native preservation attempt's publication record, in its intent or its started form.
 
@@ -5186,7 +5300,7 @@ def _publication_record(
     intent before dispatch, and the vault marks it started just before the attempt's first install.
     """
     return {
-        "version": 1, "state": "started" if started else "intent", "run_id": run, "plan_id": plan_identity,
+        "version": 3, "marker": marker, "state": "intent", "run_id": run, "plan_id": plan_identity,
         "operation_id": operation, "invocation_id": invocation["invocation_id"],
         "episode_attempt": invocation["episode_attempt"], "prepared_effect_digest": _digest(binding),
     }
@@ -5220,10 +5334,9 @@ def _record_recovery_proof(vault_root: Path, state: Mapping[str, Any], candidate
     with an invocation identity, and only when every receipt of its operation is an earlier
     attempt's no-effect terminal and no commitment is found. A Records or Planning step sealed to
     the store that this thread serves proves that the store holds no transaction for its request
-    id. A native preservation step proves that its publication record still holds the exact intent
-    bytes, so the attempt never reached its first install; it never reads its output paths, and a
-    vault whose writer lease is coordinated across hosts gets no such proof. Anything else changes
-    nothing, so the leaf stays uncertain. Episode reconciliation then reads the terminal like any
+    id. Native preservation requires the exact intent and its unconsumed local marker. The check
+    never reads the output paths. Anything
+    else changes nothing, so the leaf stays uncertain. Episode reconciliation then reads the terminal like any
     other receipt.
     """
     from . import episode_model, writer_lease
@@ -5268,9 +5381,7 @@ def _record_recovery_proof(vault_root: Path, state: Mapping[str, Any], candidate
         if writer is None:
             return
         reason = RECOVERY_STORE_TRANSACTION_ABSENT
-    elif step["kind"] in PRESERVATION_STEP_KINDS and not writer_lease.active_manager().config.coordinated_across_hosts:
-        # Under writer-lease coordination across hosts, another host can take the lease over before this
-        # host's `started` reaches it.
+    elif step["kind"] in PRESERVATION_STEP_KINDS:
         writer, reason = None, RECOVERY_PUBLICATION_NOT_STARTED
     else:
         return
@@ -5300,12 +5411,19 @@ def _record_recovery_proof(vault_root: Path, state: Mapping[str, Any], candidate
         return
     invocation = {"invocation_id": leaf["invocation_id"], "episode_attempt": attempts}
     if reason == RECOVERY_PUBLICATION_NOT_STARTED:
-        intent = _publication_record(run, identity, operation, invocation, sealed, started=False)
         try:
             recorded = store._read_bytes(store.publication_record_path(run, leaf["invocation_id"]))
-        except CurationError:
-            return
-        if recorded != canonical_json_bytes(intent):
+            record = json.loads(recorded)
+            if not isinstance(record, dict) or not isinstance(marker := record.get("marker"), str) or not marker:
+                return
+            intent = _publication_record(run, identity, operation, invocation, sealed, marker=marker)
+            if recorded != canonical_json_bytes(intent):
+                return
+            # A restore can put an old intent back after an install. Its local marker cannot travel with it.
+            pending = store.pending_publication(intent)
+            if pending is None or not stat.S_ISDIR(pending.lstat().st_mode):
+                return
+        except (CurationError, OSError, ValueError):
             return
     receipt = _no_effect_receipt(
         store, run, ordinal=ordinal, step=step, operation=operation, invocation=invocation,
@@ -5313,6 +5431,12 @@ def _record_recovery_proof(vault_root: Path, state: Mapping[str, Any], candidate
         evidence=_no_effect_evidence(reason, run=run, step=step, binding=sealed, operation=operation),
     )
     writer_lease.validate_active_write_fence()
+    if reason == RECOVERY_PUBLICATION_NOT_STARTED:
+        try:
+            pending.rmdir()
+            private_state.sync_directory(pending.parent)
+        except OSError:
+            return
     store.create_receipt(run, ordinal, str(step["step_id"]), receipt)
     store.write_state(run, store.reconstruct(run))
 
@@ -5529,10 +5653,12 @@ def _execute_step(
     before_publication = None
     if invocation is not None and step["kind"] in PRESERVATION_STEP_KINDS:
         # A stopped attempt may retry only while this record still reads intent (see `_record_recovery_proof`).
-        intent = _publication_record(run_identity, plan_identity, operation_identity, invocation, binding, started=False)
-        started = _publication_record(run_identity, plan_identity, operation_identity, invocation, binding, started=True)
-        record_path = store.create_publication_record(run_identity, intent)
-        before_publication = functools.partial(store.mark_publication_started, record_path, intent, started)
+        # A restored run can repeat an invocation ID. Its old marker must never prove this attempt.
+        intent = _publication_record(
+            run_identity, plan_identity, operation_identity, invocation, binding, marker=os.urandom(16).hex(),
+        )
+        record_path, unstarted_marker = store.create_publication_record(run_identity, intent)
+        before_publication = functools.partial(store.mark_publication_started, record_path, intent, unstarted_marker)
     prepared_state = {
         "version": 1,
         "run_id": run_identity,
@@ -5669,6 +5795,9 @@ def _execute_step(
         ):
             raise _error("CURATION_OUTCOME_UNCERTAIN", "native no-effect terminal is invalid") from error
         store.create_receipt(run_identity, ordinal, step["step_id"], receipt)
+        if unstarted_marker is not None:
+            with suppress(OSError):
+                unstarted_marker.rmdir()
         final = store.reconstruct(run_identity)
         store.write_state(run_identity, final)
         return {**final, "mutated": True, "step": receipt}
@@ -5861,12 +5990,15 @@ def _stopped(
         committed: bool | None = error.leaf_committed
     else:
         committed = False if step_id is not None and refusals(after) > refusals(before) else None
-    return {
+    stopped = {
         "code": getattr(error, "code", None),
         "reason": getattr(error, "reason", None) or getattr(error, "message", None) or str(error),
         "step": step_id,
         "committed": committed,
     }
+    if isinstance(error, CurationMoveRefused) and error.diagnostics:
+        stopped["diagnostics"] = error.diagnostics
+    return stopped
 
 
 #: The refusals that say only that another writer held the run or the vault for a moment.
@@ -5936,13 +6068,15 @@ def _advance(
                 )
         except (CurationError, OpError) as error:
             # A refusal, or a busy vault at a self-guarded leaf's own guard or a step's settle hold.
+            _phase_seconds("curation_step_stopped", started)
             if ran == 0:
                 raise
             stop = error
             break
-        slowest = max(slowest, time.monotonic() - started)
         if not result.get("mutated"):
+            # Resuming a completed run only reads its result.
             break
+        slowest = max(slowest, _phase_seconds("curation_step", started))
         ran += 1
         if result.get("phase") not in _OPEN_RUN_PHASES:
             break
@@ -6654,16 +6788,46 @@ class CurationStore:
             raise _error("CURATION_OUTCOME_UNCERTAIN", "the move's intent record is invalid")
         return intent
 
-    def create_publication_record(self, run_identity: str, intent: Mapping[str, Any]) -> Path:
-        """Create one native attempt's publication record in its intent form; it lives as long as the run."""
+    def pending_publication(self, intent: Mapping[str, Any]) -> Path | None:
+        """The runtime witness is optional. Its absence costs a retry only after an interruption."""
+        vault_root = self.vault_root.resolve()
+        state_root = state_paths.state_store_root().resolve()
+        runtime = _publication_runtime(vault_root, state_root)
+        if runtime is None:
+            return None
+        directory = vault._private_lock_directory(parent=runtime)
+        if directory.stat().st_dev != runtime.stat().st_dev or any(
+            directory.is_relative_to(data) for data in (vault_root, state_root)
+        ):
+            return None
+        key = _digest([str(vault_root), str(state_root), intent])
+        return directory / f"{key}.unstarted"
+
+    def create_publication_record(self, run_identity: str, intent: dict[str, Any]) -> tuple[Path, Path | None]:
+        """Keep the original witness path through publication, even if runtime configuration changes."""
         path = self.publication_record_path(run_identity, str(intent["invocation_id"]))
-        self._write_json(path, dict(intent), create_only=True)
-        return path
+        try:
+            pending = self.pending_publication(intent)
+            if pending is not None:
+                pending.mkdir(mode=0o700)
+        except (OSError, ValueError):
+            pending = None
+        if pending is None:
+            intent["marker"] = ""
+        try:
+            self._write_json(path, intent, create_only=True)
+        except BaseException:
+            if pending is not None:
+                with suppress(OSError):
+                    pending.rmdir()
+            raise
+        return path, pending
 
     def mark_publication_started(
-        self, path: Path, intent: Mapping[str, Any], started: Mapping[str, Any]
+        self, path: Path, intent: Mapping[str, Any], pending: Path | None,
     ) -> None:
-        """Replace the exact intent record with its started form, without a commit point or fan-out."""
+        """Consume this attempt's witness before dispatch may install any destination."""
+        started = {**intent, "state": "started"}
         self._assert_safe(path)
         try:
             batch_atomic_write(
@@ -6678,6 +6842,14 @@ class CurationStore:
                 post_commit_fanout=False,
                 commit_point=False,
             )
+            # Consume the marker durably before any core path can land, even if the vault record later rolls back.
+            if pending is not None:
+                try:
+                    pending.rmdir()
+                except FileNotFoundError:
+                    # Runtime cleanup already removed the only evidence that could permit a retry.
+                    return
+                private_state.sync_directory(pending.parent)
         except (BatchWriteError, ContentHashMismatchError, OSError, ValueError) as error:
             raise _error(
                 "CURATION_STORE_WRITE_FAILED", "the publication record could not be marked started"

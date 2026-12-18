@@ -9,7 +9,7 @@ terraform_bin="${TERRAFORM_BIN:-terraform}"
 python_bin="${PYTHON_BIN:-python3}"
 
 usage() {
-  echo "usage: $0 <foundation|durability|cell-data> <saved-plan-path> [terraform plan args...]" >&2
+  echo "usage: $0 <foundation|durability|cell-data> <saved-plan-path> [--allow-destructive ADDRESS ...] [terraform plan args...]" >&2
   exit 2
 }
 
@@ -22,6 +22,13 @@ case "${root_name}" in
   foundation|durability|cell-data) ;;
   *) usage ;;
 esac
+
+inspector_args=()
+while [[ "${1:-}" == "--allow-destructive" ]]; do
+  [[ $# -ge 2 ]] || usage
+  inspector_args+=("$1" "$2")
+  shift 2
+done
 
 root="${infra_dir}/terraform/${root_name}"
 if [[ -z "${TF_CLOUD_ORGANIZATION:-}" ]]; then
@@ -51,7 +58,10 @@ trap cleanup EXIT
 chmod 0600 -- "${plan_path}"
 "${terraform_bin}" -chdir="${root}" show -json "${plan_path}" >"${json_path}"
 chmod 0600 -- "${json_path}"
+# Guarded for the same reason as `ansible_with_sops.sh`: bash 3.2 treats a bare
+# expansion of an empty array under `set -u` as an unbound variable.
 "${python_bin}" "${script_dir}/inspect_terraform_plan.py" "${json_path}" \
+  ${inspector_args[@]+"${inspector_args[@]}"} \
   --review-output "${plan_path}.review.json"
 
 echo "value-free resource action summary: ${plan_path}.review.json"

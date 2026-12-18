@@ -38,7 +38,7 @@ from evermatter.governance.principal import (
     resolve_mcp_principal,
 )
 from evermatter.governance.tool import GovernanceError, _require_owner
-from evermatter.session_oauth import ExomemSessionAccessToken
+from evermatter.session_oauth import EvermatterSessionAccessToken
 
 BASE_URL = "https://memory.example.test"
 BOUND_ID = 4242
@@ -47,8 +47,8 @@ REMOTE_AUDIENCE = normalize_audience(subject=str(BOUND_ID), issuer=BASE_URL)
 REMOTE_SCOPE = "principal:" + hashlib.sha256(f"{BASE_URL}\0{BOUND_ID}".encode()).hexdigest()
 
 
-def _session_token(user_id: int) -> ExomemSessionAccessToken:
-    return ExomemSessionAccessToken(
+def _session_token(user_id: int) -> EvermatterSessionAccessToken:
+    return EvermatterSessionAccessToken(
         token="synthetic-session-token",
         client_id="synthetic-client",
         scopes=["exomem:read"],

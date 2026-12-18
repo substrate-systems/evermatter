@@ -37,7 +37,8 @@ ACTIVATION_TOOL = READ_TOOLS[0]
 #: "Decision and arms": P lacks this tool through a client-side tool filter.
 P_FILTERED_TOOL = ACTIVATION_TOOL
 
-#: "Decision": the setting whose default the evaluation decides.
+#: "Decision": the setting whose default the evaluation decides. The product reads this name as
+#: `EVERMATTER_ACTIVATION_PACKET` too, but the frozen protocol digest covers the spelling: a rename is a protocol revision.
 PACKET_SETTING = "EXOMEM_ACTIVATION_PACKET"
 
 #: "Cases and key": the corpus split rule's two splits, as the run's key

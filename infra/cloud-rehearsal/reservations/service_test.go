@@ -24,7 +24,7 @@ import (
 // This boundary uses the actual provider, gRPC transport, metadata and host LVM.
 // The sizes are invented fixture data aligned to the fixture's 4 MiB extents.
 func TestReservationPhysicalRestart(t *testing.T) {
-	if os.Geteuid() != 0 || os.Getenv("EXOMEM_RESERVATION_RUNNER") != "disposable-github-runner" {
+	if os.Geteuid() != 0 || os.Getenv("EVERMATTER_RESERVATION_RUNNER") != "disposable-github-runner" {
 		t.Fatal("this proof requires its disposable GitHub runner fixture")
 	}
 	const mib = int64(1 << 20)

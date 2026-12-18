@@ -18,6 +18,7 @@ BUILDER = "example/app"
 WORKFLOW = ".github/workflows/release.yml"
 FAMILY = "cloud"
 PREDICATE = "https://example.test/family/v1"
+NEXT_PREDICATE = "https://example.test/family/v2"  # the type the signer moves to; the verifier accepts both
 DIGEST = "sha256:" + "a" * 64
 COMMIT = "c" * 40
 
@@ -112,15 +113,19 @@ class FakeWorld:
         self.advertisement: bytes | int = advertisement({})
         self.tags: dict[tuple[str, str], str] = {}  # (repository path, image tag) -> digest
         self.bundles: dict[str, list[bytes]] = {}  # image digest -> bundles beside it
+        self.predicate_types: dict[str, str] = {}  # image digest -> the predicate type its bundles carry
         self.requests: list[httpx.Request] = []
 
     def client(self) -> httpx.Client:
         return httpx.Client(transport=httpx.MockTransport(self._handle), follow_redirects=True)
 
-    def publish(self, tag: str, digest: str, *bundles: bytes, repository: str = REPOSITORY) -> None:
+    def publish(
+        self, tag: str, digest: str, *bundles: bytes, repository: str = REPOSITORY, predicate: str = PREDICATE
+    ) -> None:
         self.tags[(repository.removeprefix("ghcr.io/"), tag)] = digest
         if bundles:
             self.bundles[digest] = list(bundles)
+            self.predicate_types[digest] = predicate
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -155,7 +160,7 @@ class FakeWorld:
         entries = [
             {
                 "digest": sha("manifest:" + bundle.decode()),
-                "annotations": {"dev.sigstore.bundle.predicateType": PREDICATE},
+                "annotations": {"dev.sigstore.bundle.predicateType": self.predicate_types[digest]},
             }
             for bundle in self.bundles[digest]
         ]

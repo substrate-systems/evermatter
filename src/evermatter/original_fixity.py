@@ -49,6 +49,7 @@ from . import (
     trash_metadata,
 )
 from .cli_ops import OpError
+from .governance.principal import owner_local_thread
 from .import_stage import Identity
 
 log = logging.getLogger(__name__)
@@ -698,9 +699,21 @@ def _absent(vault: Path, row: Row, result: PassResult, pace: _Pace, reads: _Read
         row = replace(row, state=MISSING, route=route)
     offered = _offer(row, reads)
     if offered is None:
+        if reads.offers().get(row.sha256) is None:
+            _forget_gone_copy(vault, row)
         _count(result, MISSING)
     else:
         _restore_missing(vault, row, offered, pace, result)
+
+
+def _forget_gone_copy(vault: Path, row: Row) -> None:
+    """Drop a pending kept-copy entry whose copy someone deleted: it says the next check tries a copy that is gone.
+
+    A refusal stays: it names the copy's identity, so it still tells the operator that copy will not be used.
+    """
+    route = [step for step in row.route if step.get("source") != KEPT_COPY or "refused" in step]
+    if len(route) != len(row.route):
+        _record(vault, row, state=row.state, identity=row.identity, cause=row.cause, route=route)
 
 
 def _restore_missing(vault: Path, row: Row, offered: Identity, pace: _Pace, result: PassResult) -> None:
@@ -1692,7 +1705,7 @@ def readiness(vault: Path | None) -> dict[str, object]:
 
 
 def status(vault: Path | None) -> dict[str, object]:
-    """The `originals` block of `exomem status`: counts by state, or `unknown` before the first pass.
+    """The `originals` block of `evermatter status`: counts by state, or `unknown` before the first pass.
 
     A pass that started and has not finished marks the counts partial; a stale last pass reads `unknown`
     with its time. The last pass's unreadable and rescheduled originals are shown beside the counts,
@@ -1734,13 +1747,14 @@ def _fix(state: str) -> str:
                 "in Trash. This item clears when the check verifies the original again, which takes up to one "
                 f"verification cycle ({cycle_seconds() / 86400:g} days).")
     if state == MISSING:
-        return ("Each route entry is a candidate copy that Evermatter has not read. Check a candidate's SHA-256 and "
-                "copy it back to the path, or restore the file from a backup. On Evermatter Cloud, ask support to "
-                "restore it from a backup. Evermatter restores a missing original only from a kept copy, because the "
-                "deletion may be deliberate. A kept copy, from support's offer or a failed repair, restores it on "
-                "the next check. An entry marked refused names a kept copy that the check will not use again until "
-                "a new offer; an entry marked failed names one that the check could not read into place, and the "
-                "next check tries it again.")
+        return ("Each route entry other than kept_copy is a candidate copy that Evermatter has not read. Check a "
+                "candidate's SHA-256 and copy it back to the path, or restore the file from a backup. On Evermatter "
+                "Cloud, ask support to restore it from a backup. Evermatter restores a missing original only from a "
+                "kept copy, because the deletion may be deliberate. A kept copy, from support's offer or a failed "
+                "repair, restores it on the next check. A kept_copy entry marked refused names a copy that the check "
+                "will not use again until a new offer. One marked failed names a copy that the check could not read "
+                "into place, for example for want of space; one with a code names a copy that verified but could not "
+                "be written into place, for example while the vault was busy. The next check tries either again.")
     return ("Restore the file from a backup, or copy a candidate from the route after checking its SHA-256. "
             "On Evermatter Cloud, ask support to restore it from a backup. "
             "A replica entry names an encrypted object in a store: decrypt it with the identity of its key version. "
@@ -1823,7 +1837,8 @@ def start(vault_root: Path) -> threading.Thread | None:
                 raise RuntimeError("original fixity is stopping")
             return _thread
         _stop.clear()
-        thread = threading.Thread(target=_run, args=(Path(vault_root).resolve(),), name="exomem-original-fixity",
+        thread = threading.Thread(target=owner_local_thread(_run), args=(Path(vault_root).resolve(),),
+                                  name="exomem-original-fixity",
                                   daemon=True)
         _thread = thread
         thread.start()
@@ -1850,8 +1865,15 @@ def _run(vault: Path) -> None:
         clear_staging(vault)
     except Exception:  # noqa: BLE001 - a leftover temporary costs disk space, never a verification
         log.warning("original fixity: leftover staged copies stayed", exc_info=True)
+    from . import serving_vault
+
     walked_at: float | None = None
     while not _stop.is_set():
+        if serving_vault.read_only(vault):
+            # A pass may restore an original into the vault, so a read-only vault defers every pass until a
+            # process without the mode runs it (name-the-serving-vault D12).
+            _stop.wait(pass_seconds())
+            continue
         try:
             with foreground_priority.bulk(stop=_stop):
                 if walked_at is None or time.time() - walked_at >= walk_seconds():

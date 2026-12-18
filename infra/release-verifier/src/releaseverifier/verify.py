@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .attestation import BundleRefused, Claim, ShareSpent, verify_bundle
+from .attestation import BundleRefused, Claim, GhUnknown, ShareSpent, verify_bundle
 from .registry import Registry, RegistryError
 
 
@@ -30,7 +30,7 @@ class Settings:
 
     workflow: str
     family: str
-    predicate_type: str
+    predicate_types: tuple[str, ...]  # the family attestation's accepted predicate types; never empty
     gh: str
 
 
@@ -59,27 +59,29 @@ def verify_digest(
 ) -> Outcome:
     """Check that the signed proof of pair.repository@digest says the image is release `version`."""
     try:
-        bundles = registry.family_bundles(pair.repository, digest, settings.predicate_type, deadline)
+        bundles = registry.family_bundles(pair.repository, digest, settings.predicate_types, deadline)
     except RegistryError as error:
         return Pending(str(error))
     if not bundles:
         return Pending(f"{pair.repository}@{digest} has no family bundle yet")
-    claim = Claim(
-        repository=pair.repository,
-        digest=digest,
-        version=version,
-        commit=commit,
-        builder=pair.builder,
-        workflow=settings.workflow,
-        family=settings.family,
-        predicate_type=settings.predicate_type,
-    )
     reasons = []
-    for bundle in bundles:
+    for predicate_type, bundle in bundles:
+        claim = Claim(
+            repository=pair.repository,
+            digest=digest,
+            version=version,
+            commit=commit,
+            builder=pair.builder,
+            workflow=settings.workflow,
+            family=settings.family,
+            predicate_type=predicate_type,
+        )
         try:
+            # gh checks the signed statement's own type against the one passed here, so the registry
+            # annotation that picked the type is not trusted: a bundle signed as another type is refused.
             verify_bundle(settings.gh, claim, bundle, deadline)
-        except ShareSpent as error:
-            # A share that ran out is timing, not a verdict on the proof, so it stays pending.
+        except (ShareSpent, GhUnknown) as error:
+            # Timing and a gh that never answered are unknown, not a verdict on the proof.
             return Pending(str(error))
         except BundleRefused as error:
             reasons.append(str(error))

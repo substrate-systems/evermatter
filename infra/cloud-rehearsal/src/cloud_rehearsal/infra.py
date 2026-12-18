@@ -39,7 +39,7 @@ S3_PORT = 443  # The double serves HTTP or HTTPS on this port, selected by serve
 BACKUP_BUCKET = "exomem-cloud-backups"
 # The chart refuses one bucket for both roles, so the double holds a second one for exports and imports.
 STAGING_BUCKET = "exomem-cloud-staging"
-PG_ROLES = ("substrate_owner", "substrate_app", "exomem_gateway", "exomem_cellctl")
+PG_ROLES = ("substrate_owner", "substrate_app", "exomem_gateway", "exomem_cellctl", "exomem_executor")
 PG_DATABASE = "substrate"
 
 

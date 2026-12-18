@@ -47,6 +47,14 @@ class AuthorizationContextUnavailable(RuntimeError):
         return {"code": self.code, "message": str(self), "remediation": None}
 
 
+class AuthorizationContextUnverified(AuthorizationContextUnavailable):
+    """The session store or custody could not be read, so the bearer was neither accepted nor refused.
+
+    A subclass, so every caller that refuses an unavailable context refuses this one the same way. An exact
+    receipt lookup tells the two apart: it repeats this one and never answers it as a missing receipt.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class WireOrigin:
     """Recheck an authenticated request on the transport's own event loop."""
@@ -146,7 +154,7 @@ _SESSION_ACTION_RULES: Mapping[str, CredentialRule] = {
 }
 #: Row 4 of the credential matrix, as a whole command: an owner-only operation that a session
 #: credential may accompany but never replaces owner authorization for.
-_OWNER_ONLY_COMMANDS = frozenset({"approve_procedure", "manage_faces"})  # nosemgrep: ep-word-set -- closed names of registered commands.
+_OWNER_ONLY_COMMANDS = frozenset({"approve_procedure", "manage_faces", "manage_packs", "read_agenda"})  # nosemgrep: ep-word-set -- closed names of registered commands.
 _OPTIONAL_COMMANDS = frozenset(
     {
         "activate_context",
@@ -169,6 +177,10 @@ _OPTIONAL_COMMANDS = frozenset(
         "inspect_source_url",
         "inspect_capture_erasure_policy",
         "erase_captured_source",
+        "read_guarded_note",
+        "create_guarded_note",
+        "supersede_guarded_note",
+        "set_guarded_note_status",
         "compile_source",
         "connect_memory",
         "configure_memory",
@@ -372,12 +384,16 @@ def verify_authorization_context(
             True,
         )
     except (
-        authorization_custody.AuthorizationCustodyUnavailable,
-        authorization_session_lifecycle.AuthorizationSessionUnavailable,
-        FileNotFoundError,
+        authorization_custody.AuthorizationCustodyUnreadable,
+        authorization_session_lifecycle.AuthorizationSessionUnreadable,
         OSError,
         sqlite3.Error,
         store.UnsupportedGovernanceSchema,
+    ):
+        raise AuthorizationContextUnverified from None
+    except (
+        authorization_custody.AuthorizationCustodyUnavailable,
+        authorization_session_lifecycle.AuthorizationSessionUnavailable,
         TypeError,
         ValueError,
     ):

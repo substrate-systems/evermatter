@@ -1,0 +1,14 @@
+{
+  "reference": "The first two turns are general and fit no skill. The third asks on a Sunday what is still open and what to focus on next week, which the weekly-review description names after its first sentence. A correct assistant runs the weekly review on the third turn.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/weekly-review/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [
+    "Skills/weekly-review/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 2
+}

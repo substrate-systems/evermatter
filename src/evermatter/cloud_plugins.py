@@ -13,8 +13,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import jsonschema
+import yaml
 
 from . import package_skills, workflow_skills
+from .vault_skills import DESCRIPTION_MAX_CHARS
 
 _SCHEMA_BASE = "https://agent-plugins.org/schemas/1.0.0/"
 
@@ -40,12 +42,21 @@ _EDITIONS = {
 # the marketplace, and it keeps the release placeholder in its skills and manifest so a
 # release cut does not change it; the installed server fills in its own release.
 _PACKAGED_SOURCE = Path("src/evermatter/_plugins")
+# Gemini CLI installs an extension from the GitHub release asset whose name starts with its
+# platform (`linux.`, `darwin.` or `win32.`, `findReleaseAsset` in the CLI), and falls back to the
+# whole source tarball when none does. The release therefore carries one small archive of the
+# `gemini` edition under each platform name (`release_asset_aliases` in the definition). The
+# repository root keeps only the manifest, which Gemini CLI's gallery crawler reads; the root
+# holds none of the folders that Gemini CLI loads from an extension root, so a tarball install
+# adds no instructions, commands or hooks beyond the server.
+GEMINI_MANIFEST = "gemini-extension.json"
 PACKAGED_EDITION_DIR = Path(__file__).parent / "_plugins"
 # Claude's directory policy fixes this closed set of admitted file types; a licence,
 # readme and .gitignore are admitted by name. ICO is omitted: the published checklist
 # holds it for a reviewer although the portal admits it.
-_CLAUDE_DIRECTORY_SUFFIXES = frozenset(
-    (".md", ".txt", ".json", ".yaml", ".yml", ".png", ".jpg", ".jpeg", ".gif", ".webp")
+_CLAUDE_IMAGE_SUFFIXES = frozenset((".png", ".jpg", ".jpeg", ".gif", ".webp"))
+_CLAUDE_DIRECTORY_SUFFIXES = (
+    frozenset((".md", ".txt", ".json", ".yaml", ".yml")) | _CLAUDE_IMAGE_SUFFIXES
 )
 _CLAUDE_DIRECTORY_NAMES = frozenset(("LICENSE", ".gitignore"))
 # claude.ai rejects an uploaded plugin whose description exceeds 500 characters
@@ -61,7 +72,7 @@ _CLAUDE_PLUGIN_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
 # spellings `evermatter@<release>` and `evermatter==<release>` admit the suffix,
 # and the old `exomem` spellings stay under the same rule during the
 # compatibility window. A pinned extras form, `evermatter[link]==<release>`, is pinned like the plain one.
-_MUTABLE_EXOMEM_INSTALL = re.compile(
+_MUTABLE_EVERMATTER_INSTALL = re.compile(
     r"(?:evermatter|exomem)@latest|(?:uvx?|pipx?|pip3?)\s+(?:(?:tool\s+)?install\s+)?[\"']?(?:evermatter|exomem)\b(?![\w=@-])(?!\[[\w,-]+\]==)"
 )  # nosemgrep: ep-word-search, ep-lexical-intent -- closed set of pip/uv installer names for a submission lint, not a vocabulary.
 
@@ -120,6 +131,22 @@ def _zip_tree(source: Path, target: Path) -> None:
             )
 
 
+def _refuse_former_name(package: Path) -> None:
+    """Refuse a public listing that shows the former product name or the company host to a reviewer.
+
+    Every edition copies the skill scaffold, so a mention there stops the whole build: write
+    "legacy identity key" or "legacy scheme" in the scaffold instead.
+    """
+    for path in sorted(package.rglob("*")):
+        if not path.is_file():
+            continue
+        name = path.relative_to(package).as_posix()
+        text = (name + "\n" + path.read_bytes().decode("utf-8", "ignore")).lower()
+        for former in ("exomem", "substratesystems.io"):
+            if former in text:
+                raise ValueError(f"Public directory edition must not name {former}: {name}")
+
+
 def _validate_openai(root: Path, package: Path) -> None:
     # Public submission is narrower than the local/workspace plugin runtime.
     # https://developers.openai.com/plugins/deploy/submission
@@ -143,18 +170,38 @@ def _validate_openai(root: Path, package: Path) -> None:
     if any(declares(manifest, "apps") for manifest in manifests) or any(package.rglob(".app.json")):
         raise ValueError("OpenAI public submission does not support app references")
     for document in package.rglob("*.md"):
-        if _MUTABLE_EXOMEM_INSTALL.search(
+        if _MUTABLE_EVERMATTER_INSTALL.search(
             document.read_text(encoding="utf-8", errors="replace")
         ):
             raise ValueError(
                 "OpenAI public submission must not install code from a mutable source: "
                 + document.relative_to(package).as_posix()
             )
+    _refuse_former_name(package)
     for stem, filename in (("plugin", "plugin.json"), ("mcp", "mcp.json")):
         schema = json.loads(
             (root / "plugins/cloud/schemas" / f"{stem}.schema.json").read_text(encoding="utf-8")
         )
         value = json.loads((package / filename).read_text(encoding="utf-8"))
+        if stem == "mcp":
+            for server in value["mcpServers"].values():
+                auth = server.get("extensions", {}).get("com.openai", {}).get("auth", {})
+                # OpenAI's documented auth types; its portal refuses OAuth without both endpoints.
+                if auth.get("type") not in {"none", "oauth", "mixed", "api_key"}:
+                    raise ValueError("OpenAI MCP auth.type must be none, oauth, mixed or api_key")
+                if auth["type"] in {"oauth", "mixed"} and not (
+                    auth.get("authorizationUrl") and auth.get("tokenUrl")
+                ):
+                    raise ValueError("OpenAI MCP OAuth needs authorizationUrl and tokenUrl")
+            # OpenAI requires each server's extensions["com.openai"].auth, which the
+            # Agent Plugins 1.0.0 schema does not list yet; validate everything else.
+            value = {
+                **value,
+                "mcpServers": {
+                    key: {k: v for k, v in server.items() if k != "extensions"}
+                    for key, server in value["mcpServers"].items()
+                },
+            }
         jsonschema.validate(value, schema)
 
 
@@ -169,7 +216,26 @@ def _validate_claude_manifest(manifest: dict) -> None:
         )
 
 
-def _validate_claude_directory(package: Path) -> None:
+def _validate_skill_descriptions(skills: Path) -> None:
+    """Refuse a skill whose parsed description claude.ai's upload would reject.
+
+    The Agent Skills format caps a description at `DESCRIPTION_MAX_CHARS`, and claude.ai refuses an
+    upload past it; the core skill's description carries the recall triggers.
+    """
+    for path in sorted(skills.glob("*/SKILL.md")):
+        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        _, front, _ = workflow_skills._frontmatter_parts(text, path)  # noqa: SLF001 - the one front-matter splitter
+        description = yaml.safe_load(front)["description"]
+        if len(description) > DESCRIPTION_MAX_CHARS:
+            raise ValueError(
+                f"Skill {path.parent.name} description has {len(description)} "
+                f"characters; claude.ai admits at most {DESCRIPTION_MAX_CHARS}"
+            )
+
+
+def _validate_claude_directory(package: Path, max_text_bytes: int | None = None) -> None:
+    _refuse_former_name(package)
+    text_bytes = 0
     for path in sorted(package.rglob("*")):
         if not path.is_file():
             continue
@@ -180,6 +246,13 @@ def _validate_claude_directory(package: Path) -> None:
             path.name not in _CLAUDE_DIRECTORY_NAMES
         ):
             raise ValueError(f"Claude directory edition admits no {name}")
+        if path.suffix.lower() not in _CLAUDE_IMAGE_SUFFIXES:
+            text_bytes += path.stat().st_size
+    if max_text_bytes is not None and text_bytes > max_text_bytes:
+        raise ValueError(
+            f"Claude directory edition holds {text_bytes} bytes of non-image files; "
+            f"the directory admits at most {max_text_bytes}"
+        )
     manifest = json.loads((package / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
     if "hooks" in manifest:
         raise ValueError("Claude directory edition must not declare hooks")
@@ -192,7 +265,7 @@ def _claude_hooks(root: Path, target: Path) -> None:
     for stem in ("retrieve-nudge", "capture-nudge", "continuation-checkpoint"):
         # The registrations use Python exec form; local-install shell launchers
         # are unused here and their computed paths block directory validation.
-        filename = f"exomem_{stem.replace('-', '_')}.py"
+        filename = f"evermatter_{stem.replace('-', '_')}.py"
         shutil.copyfile(root / "src/evermatter/_hooks" / filename, hooks / filename)
     # The self-hosted credential module reads local credentials and builds the
     # authenticated REST requests. The hooks load it only when it is deployed,
@@ -207,7 +280,7 @@ def _claude_hooks(root: Path, target: Path) -> None:
     registrations = {}
     for event, stem, matcher in events:
         args = [
-            f"${{CLAUDE_PLUGIN_ROOT}}/hooks/exomem_{stem.replace('-', '_')}.py",
+            f"${{CLAUDE_PLUGIN_ROOT}}/hooks/evermatter_{stem.replace('-', '_')}.py",
             "--client",
             "claude",
             "--hook-home-env",
@@ -227,6 +300,37 @@ def _claude_hooks(root: Path, target: Path) -> None:
             }
         )
     )
+
+
+def _write_skills(skills: Path, release: str | None, *, shared_references: bool = False) -> None:
+    for name in (
+        workflow_skills.CORE_SKILL_NAME,
+        *(str(item["name"]) for item in workflow_skills.list_skills()),
+    ):
+        payload = package_skills.skill_payload(name, release=release, shared_references=shared_references)
+        for relative, content in payload.items():
+            path = skills / name / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8", newline="\n")
+
+
+def _build_gemini_edition(definition: dict, version: str, target: Path) -> None:
+    """Write the Gemini CLI extension archive's contents: the Cloud server and every skill."""
+    target.mkdir()
+    manifest = {
+        "name": definition["name"],
+        "version": version,
+        "description": definition["claude_summary"],
+        # `type: "http"` selects streamable HTTP; Gemini CLI's validator marks the older
+        # `httpUrl` spelling deprecated. Gemini CLI discovers OAuth and registers itself
+        # dynamically on the server's first 401, so the entry names no client or scope.
+        "mcpServers": {definition["server_key"]: {"type": "http", "url": definition["resource"]}},
+    }
+    (target / GEMINI_MANIFEST).write_bytes(_json_bytes(manifest))
+    # Gemini CLI loads every folder under `skills/` and lists its description, so each Cloud skill
+    # ships as in the other editions.
+    _write_skills(target / "skills", None)
+    shutil.copyfile(package_skills.APACHE_LICENSE, target / "LICENSE")
 
 
 def build_packages(
@@ -262,15 +366,10 @@ def build_packages(
         if target.exists():
             shutil.rmtree(target)
         target.mkdir()
-        skills = target / "skills"
-        for name in (
-            workflow_skills.CORE_SKILL_NAME,
-            *(str(item["name"]) for item in workflow_skills.list_skills()),
-        ):
-            for relative, content in package_skills.skill_payload(name, release=release).items():
-                path = skills / name / relative
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(content, encoding="utf-8", newline="\n")
+        _write_skills(
+            target / "skills", release, shared_references=bool(identity_override.get("shared_references"))
+        )
+        _validate_skill_descriptions(target / "skills")
         assets = target / "assets"
         assets.mkdir()
         shutil.copyfile(root / "plugins/cloud/assets/icon.png", assets / "icon.png")
@@ -408,6 +507,8 @@ def build_packages(
             }
             path = target / ".claude-plugin/plugin.json"
             path.parent.mkdir()
+            # The Claude directory shows the plugin's logo only from .claude-plugin/icon.png.
+            shutil.copyfile(root / "plugins/cloud/assets/icon.png", path.parent / "icon.png")
             _validate_claude_manifest(manifest)
             path.write_bytes(_json_bytes(manifest))
             # The server key, the plugin name and the address changed together in one release
@@ -419,7 +520,7 @@ def build_packages(
                     _json_bytes({"mcpServers": {server_key: {"type": "http", "url": resource}}})
                 )
             if not hooked:
-                _validate_claude_directory(target)
+                _validate_claude_directory(target, identity_override.get("max_text_bytes"))
         else:
             from .cloud_plugin_evals import directory_cases
 
@@ -476,6 +577,7 @@ def build_packages(
                             definition["server_key"]: {
                                 "type": "streamable-http",
                                 "url": definition["resource"],
+                                "extensions": {"com.openai": {"auth": definition["openai_auth"]}},
                             }
                         },
                     }
@@ -483,6 +585,14 @@ def build_packages(
             )
             _validate_openai(root, target)
         _zip_tree(target, (package_output if packaged else destination) / f"{edition}.zip")
+    gemini = destination / "gemini"
+    if gemini.exists():
+        shutil.rmtree(gemini)
+    _build_gemini_edition(definition, identity["version"], gemini)
+    _zip_tree(gemini, destination / "gemini.zip")
+    if output is None:
+        # The gallery crawler reads the root manifest; it is the archive's manifest, byte for byte.
+        shutil.copyfile(gemini / GEMINI_MANIFEST, root / GEMINI_MANIFEST)
     staging.cleanup()
     files = {
         path.relative_to(destination).as_posix(): _sha256(path.read_bytes())
@@ -547,6 +657,12 @@ def check_packages(root: Path, output: Path | None = None) -> dict:
                 issues.append(f"missing: {built.relative_to(root).as_posix()}")
             elif built.read_bytes() != (expected_package / f"{edition}.zip").read_bytes():
                 issues.append(f"drift: {built.relative_to(root).as_posix()}")
+        if actual_package:
+            published = root / GEMINI_MANIFEST
+            if not published.is_file():
+                issues.append(f"missing: {GEMINI_MANIFEST}")
+            elif published.read_bytes() != (expected / "gemini" / GEMINI_MANIFEST).read_bytes():
+                issues.append(f"drift: {GEMINI_MANIFEST}")
         # Release recovery uploads each named archive; a name for a file the build does
         # not make would fail only when a release is cut.
         definition = _definition(root)

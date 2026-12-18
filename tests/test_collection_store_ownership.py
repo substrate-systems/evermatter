@@ -4,7 +4,7 @@ import contextvars
 import hashlib
 import sqlite3
 import threading
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from types import SimpleNamespace
 
 import pytest
@@ -664,6 +664,33 @@ def test_replica_verification_checks_containment_of_collections_omitted_by_the_h
     assert source.read_bytes() == before
 
 
+def test_a_resume_checks_containment_of_a_collection_that_an_older_hint_omits(service):
+    """Defect: a resume checks projections only against the collections that the hint names, so a collection
+    that an older hint omits keeps a projection outside its canonical namespace."""
+    root = service.root
+    older = authority.read_marker(root)
+    call(root, "record_memory", action="create", manifest_path=DAILY_PATH,
+         manifest_text=DAILY_TEXT, why="second collection")
+    call(root, "record_memory", action="append", collection=DAILY,
+         item={"title": "Second canonical"}, item_key=KEY, why="capture")
+    service.stop()
+    authority.marker_path(root).write_bytes(older)
+    with closing(sqlite3.connect(connection.store_path(root))) as writer:
+        writer.execute("UPDATE item_rows SET view_path=? WHERE collection_id=?",
+                       ("Knowledge Base/Notes/Outside.md", DAILY))
+        writer.commit()
+
+    restarted = Service(root, writer_lease.start_server_lifecycle())
+    try:
+        with pytest.raises((OpError, ValueError, connection.CollectionStoreError)) as refused:
+            call(root, "record_memory", action="append", collection=CID, item={"title": "Refused"},
+                 why="a write that admits the store")
+        assert "outside canonical ownership" in str(refused.value)
+    finally:
+        with suppress(OpError):
+            restarted.stop()
+
+
 @pytest.mark.parametrize("hint", ["older", "absent"])
 def test_owner_preview_binds_original_replica_bytes_despite_incomplete_hints(service, hint):
     root = service.root
@@ -817,3 +844,26 @@ def test_a_read_routed_before_a_namespace_change_is_withheld_after_its_queue_wai
                    for event in _receipt_records(root) if event["event_type"] == "disclosure"
                    for outcome in event["outcomes"])
     assert titles(root, CID) == ["Canonical"]  # the retry the refusal asks for reads the new namespace
+
+
+def test_projection_ownership_decides_each_path_when_two_collections_share_a_folder():
+    """Defect: the check groups projections by folder, so one collection's projection in a folder that another
+    collection's log also uses passes, or a valid one is refused, on the answer for its neighbour."""
+    first, second = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+    shared = "Knowledge Base/Records/Logs"
+    marker = {"version": 2, "collections": [
+        authority.marker_entry(first, "Knowledge Base/Records/First/_collection.md", "s", None,
+                               f"{shared}/first.md", "markdown-log"),
+        authority.marker_entry(second, "Knowledge Base/Records/Second/_collection.md", "s", None,
+                               f"{shared}/second.md", "markdown-log")]}
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute("CREATE TABLE projection_state(collection_id, path)")
+        conn.execute("CREATE TABLE items(collection_id, view_path)")
+        conn.execute("CREATE TABLE held_candidates(collection_id, view_path)")
+        conn.executemany("INSERT INTO items VALUES (?,?)", [
+            (first, f"{shared}/first.md#33333333-3333-4333-8333-333333333333"),
+            (second, f"{shared}/second.md#44444444-4444-4444-8444-444444444444")])
+        authority.require_projection_ownership(conn, marker, root="/vault")
+        conn.execute("INSERT INTO items VALUES (?,?)", (first, f"{shared}/second.md#55555555-5555-4555-8555-555555555555"))
+        with pytest.raises(connection.CollectionStoreError, match="outside canonical ownership"):
+            authority.require_projection_ownership(conn, marker, root="/vault")

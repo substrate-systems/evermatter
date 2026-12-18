@@ -912,6 +912,12 @@ class Rebuilding(Exception):
         self.recorded = state.action == "rebuilding"
 
 
+def _belongs_to(main, reader, schema):
+    owner = reader.execute(f"SELECT value FROM {schema}.derived_meta WHERE key='store_id'").fetchone()
+    return (reader.execute(f"PRAGMA {schema}.user_version").fetchone()[0] == LAYOUT
+            and owner is not None and owner == main.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone())
+
+
 def attach(conn: sqlite3.Connection, store_path: Path) -> bool:
     """Attach the derived file read-only as ``derived`` when it exists; only query readers call this."""
     found = path(store_path)
@@ -920,9 +926,7 @@ def attach(conn: sqlite3.Connection, store_path: Path) -> bool:
     try:
         conn.execute("ATTACH DATABASE ? AS derived", (f"{found.resolve().as_uri()}?mode=ro",))
         conn.execute("SELECT 1 FROM derived.derived_collections LIMIT 1")
-        owner = conn.execute("SELECT value FROM derived.derived_meta WHERE key='store_id'").fetchone()
-        if conn.execute("PRAGMA derived.user_version").fetchone()[0] != LAYOUT or owner is None or owner != \
-                conn.execute("SELECT value FROM main.store_meta WHERE key='store_id'").fetchone():
+        if not _belongs_to(conn, conn, "derived"):
             raise sqlite3.DatabaseError("the derived file has another layout or belongs to another store")
     except sqlite3.DatabaseError:
         # An unreadable projection, or another layout's or store's, reads as absent; the writer's
@@ -934,9 +938,7 @@ def attach(conn: sqlite3.Connection, store_path: Path) -> bool:
 
 
 def row_source(conn: sqlite3.Connection, collection_id: str, *, attached: bool) -> RowSource:
-    """A query's row source for one collection; raises ``Rebuilding`` when a derived basis lags the log."""
-    if not is_derived(conn, collection_id):
-        return STORE
+    """Read one derived collection, raising ``Rebuilding`` when its basis lags the log."""
     goal = target(conn, collection_id)
     state = assess(conn, conn if attached else None, "derived", collection_id,
                    None if goal is None else goal.contract)
@@ -945,11 +947,80 @@ def row_source(conn: sqlite3.Connection, collection_id: str, *, attached: bool) 
         return STORE
     if not state.serves or goal is None:
         raise Rebuilding(state)
+    layout = goal.reads("derived")
     applied, progress = conn.execute(
         "SELECT c.applied_seq,p.record_json FROM derived.derived_collections c LEFT JOIN derived.derived_progress p "
         "ON p.collection_id=c.collection_id WHERE c.collection_id=?", (collection_id,)).fetchone()
-    layout = goal.reads("derived")
     return RowSource(layout.items, "derived", layout, _json([applied, progress]))
+
+
+@dataclass(frozen=True, slots=True)
+class ReleasePosition:
+    """A missing projection and a projection with an unfinished first member are distinct."""
+
+    projection: tuple | None
+    store: tuple
+
+
+def release_positions(main, reader, schema, ids) -> dict[str, ReleasePosition]:
+    """Compare the inputs to target and assess in batches, without rebuilding each collection's plan.
+
+    These columns restate what ``target`` and ``assess`` read; a test records both functions' reads and fails
+    when one of them reads a column this position does not compare.
+    """
+    from .. import request_budget
+
+    if not ids:
+        return {}
+    projections, jobs = {}, dict.fromkeys(ids)
+    if reader is not None:
+        for cid, job, *row in reader.execute(
+            f"SELECT c.collection_id,p.job_id,c.contract,c.state,c.applied_seq,c.cursor_json,c.stop_json,"
+            f"p.record_json FROM {schema}.derived_collections c LEFT JOIN {schema}.derived_progress p "
+            "ON p.collection_id=c.collection_id WHERE c.collection_id IN (SELECT value FROM json_each(?))",
+            (_json(list(ids)),),
+        ):
+            request_budget.checkpoint()
+            projections[cid] = tuple(row)
+            jobs[cid] = job
+
+    # A job can lose its open member without committing rows. Compare the job and published mappings
+    # on the same main snapshot as the row-commit check. A missing projection is itself a position.
+    result = {}
+    for cid, *row in main.execute(
+        "SELECT i.key,c.derived,q.generation,q.plan_hash,t.generation,t.layout_hash,"
+        "i.value,j.state,j.reason,j.checkpoint_json,"
+        "(SELECT max(seq) FROM import_members WHERE collection_id=i.key),"
+        "(SELECT json_group_array(json_array(rollup_id,name,state,definition_json)) FROM "
+        "(SELECT rollup_id,name,state,definition_json FROM rollup_definitions WHERE collection_id=i.key ORDER BY name)) "
+        "FROM json_each(?) i LEFT JOIN collections c ON c.collection_id=i.key "
+        "LEFT JOIN query_projection_mappings q ON q.collection_id=i.key AND q.state='ready' "
+        "LEFT JOIN typed_encoding_mappings t ON t.collection_id=i.key AND t.state='ready' "
+        "LEFT JOIN import_jobs j ON j.job_id=i.value", (_json(jobs),),
+    ):
+        request_budget.checkpoint()
+        result[cid] = ReleasePosition(projections.get(cid), tuple(row))
+    return result
+
+
+def positions_current(main, store_path: Path, positions: dict[str, ReleasePosition]) -> bool:
+    """Recheck open import members without attaching another database to the guarded release reader."""
+    if not positions:
+        return True
+    found = path(store_path)
+    try:
+        if found.is_file():
+            with closing(sqlite3.connect(f"{found.resolve().as_uri()}?mode=ro", uri=True, timeout=0)) as reader:
+                reader.execute("BEGIN")
+                reader.execute("SELECT 1 FROM main.derived_collections LIMIT 1")
+                if _belongs_to(main, reader, "main"):
+                    return positions == release_positions(main, reader, "main", positions)
+    except sqlite3.DatabaseError:
+        pass  # As attach() reads it: an unreadable projection, or another layout's or store's, is absent.
+    try:
+        return positions == release_positions(main, None, "main", positions)
+    except sqlite3.Error:
+        return False
 
 
 def rebuilds_pending(store_path: Path) -> bool:

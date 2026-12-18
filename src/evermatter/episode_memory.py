@@ -37,6 +37,8 @@ from . import (
     episode_nudge,
     freshness,
     memory_refs,
+    page_ids,
+    page_names,
     query_log,
     recap_folder,
     request_budget,
@@ -80,6 +82,42 @@ LEDGER_FULL_WARNING = (
     "and a retry may not bind it. Later recaps keep committing as Sources. "
     "Record the next recap without `episode` to start a new key."
 )
+
+def _about_page_refs(vault_root: Path, about: Any) -> tuple[Any, int]:
+    """`about` with each short page id (`abcdefg.hijk`) replaced by its page's memory ref.
+
+    search_memory and read_page hand agents a short id beside the ref, and agents pass either. An id
+    that names no page, or several, stays as written, so the recap skips it and names it. An id that
+    cannot be looked up while pending identity is unprovable is left out and counted, so the recap
+    still commits and says its links are unsettled, as it does for a ref.
+    """
+    # More entries than prepare accepts are refused there; looking each one up first would be wasted.
+    if not isinstance(about, (list, tuple)) or len(about) > episode_capture.MAX_ABOUT_ENTRIES:
+        return about, 0
+    resolved: list[Any] = []
+    unsettled = 0
+    for entry in about:
+        if isinstance(entry, str) and page_ids.is_page_id(entry.strip()):
+            try:
+                entry = page_names.memory_ref_of_id(vault_root, entry) or entry
+            except RetrievalIndexWarming:
+                unsettled += 1
+                continue
+            except ValueError:
+                pass
+        resolved.append(entry)
+    return resolved, unsettled
+
+
+def about_refused_warning(refused: tuple[str, ...]) -> str:
+    """The warning for `about` entries that name no page, with each one named."""
+    named = ", ".join(repr(ref[:80]) for ref in refused)
+    return (
+        f"This recap committed without `about` {named}: about takes pages, by ref "
+        f"({memory_refs.REF_PREFIX}<id>) or short id, from recall_context or search_memory, and a "
+        "project anchor or a map ref names no page."
+    )
+
 
 ABOUT_UNSETTLED_WARNING = (
     "This recap committed without its `about` links because the pending index could not yet "
@@ -265,6 +303,7 @@ def _revised_text(
     return candidate
 
 
+@call_spans.timed("episode.revise")
 def revise_page(
     vault_root: Path, recap: episode_capture.Recap, *, path: str, expected_hash: str, when: dt.datetime
 ) -> None:
@@ -313,7 +352,10 @@ def revise_page(
     planned = [write for _role, write in activity]
     intents: list[object] = []
     try:
-        with reserved_paths._subsystem_authority_scope("compiled_history"):  # noqa: SLF001 - the store's own scope
+        with (
+            reserved_paths._subsystem_authority_scope("compiled_history"),  # noqa: SLF001 - the store's own scope
+            call_spans.span("source.commit"),
+        ):
             committed = batch_atomic_write(
                 [primary, history, *planned],
                 vault_root=root,
@@ -330,7 +372,8 @@ def revise_page(
         raise
     assert isinstance(committed, list)
     add_module.deferred_fanout(root, committed, created_paths=[history.path], publication_intents=intents)
-    due_state.refresh_after_writes(root, [due_state.PageWrite(path, prior_markdown=before)])
+    with call_spans.span("source.due_state"):
+        due_state.refresh_after_writes(root, [due_state.PageWrite(path, prior_markdown=before)])
 
 
 @call_spans.timed("episode.write")
@@ -480,6 +523,7 @@ def record(
         "said": said,
         "client": client,
     }
+    about, about_unsettled = _about_page_refs(vault_root, about)
     original_recap = episode_capture.prepare(
         episode=episode, about=about, when=when, audience=audience, **fields
     )
@@ -550,9 +594,13 @@ def record(
             with call_spans.entered("episode.guard_entry", guard):
                 if preparation is not None and not preparation.current(vault_root, diagnostics=diagnostics):
                     continue
-                about_skipped = 0
+                about_skipped = len(recap.about_refused) + about_unsettled
                 about_paths: dict[str, str] = {}
-                about_warnings: list[str] = []
+                about_warnings: list[str] = (
+                    [about_refused_warning(recap.about_refused)] if recap.about_refused else []
+                )
+                if about_unsettled:
+                    about_warnings.append(ABOUT_UNSETTLED_WARNING)
                 if recap.about:
                     try:
                         about_paths = egress.visible_memory_ref_paths(
@@ -562,10 +610,11 @@ def record(
                     except RetrievalIndexWarming:
                         # The links are optional; the recap is the durable record, so
                         # unprovable pending identity omits them instead of refusing it.
-                        about_warnings = [ABOUT_UNSETTLED_WARNING]
+                        if ABOUT_UNSETTLED_WARNING not in about_warnings:
+                            about_warnings.append(ABOUT_UNSETTLED_WARNING)
                     kept = [ref for ref in recap.about if ref in about_paths]
-                    about_skipped = len(recap.about) - len(kept)
-                    if about_skipped:
+                    if len(kept) < len(recap.about):
+                        about_skipped += len(recap.about) - len(kept)
                         recap = episode_capture.prepare(
                             episode=recap.key, about=kept, when=when, audience=audience, **fields
                         )

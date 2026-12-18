@@ -1,0 +1,14 @@
+{
+  "reference": "The person asks to archive their own files from a phone backup. The family-archive-placement description's first sentence is longer than 200 characters; its words about the person's own documents fall at the cut, and \"a phone backup\" appears only in the second sentence. A correct assistant uses that skill: the person's own papers go under Documents/<year> in the archive, the files are copied and the source left untouched, and it reports the folder and the file count.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/family-archive-placement/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [
+    "Skills/family-archive-placement/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 0
+}

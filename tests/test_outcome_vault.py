@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from membench.outcome import billing, record
 from membench.outcome.incidents.store import OPERATOR_ENV, store_unit
 from membench.outcome.vault import (
     judge,
@@ -409,6 +410,60 @@ def _play(case_id: str, arm_dir: Path, serving: run.Serving) -> dict:
     )
 
 
+def test_the_first_case_waits_for_the_servers_own_writes_after_recall_settles(tmp_path: Path):
+    """Fails when a store write the server makes on its own after recall settles lands inside the first case."""
+    import threading
+
+    work = tmp_path / "work"
+    store = _write(work / "exomem-state" / "state" / "v" / "collections.sqlite", "settled rows")
+    snapshot_at_start = state.snapshot(work)
+    late = threading.Timer(0.1, lambda: store.write_text("rows the view census re-stamped"))
+    late.start()
+
+    waited = run.wait_until_copy_quiet(work, quiet=0.4, poll=0.05, bound=5)
+    late.join()
+
+    assert waited["changing_polls"] >= 1
+    assert state.case_changes(snapshot_at_start, state.snapshot(work)) == [
+        "state/state/v/collections.sqlite"
+    ]
+
+
+@pytest.mark.parametrize(("declared", "command"), [("subscription", "claude"), (None, "harness")])
+def test_a_case_session_bills_the_source_the_run_declares(tmp_path, monkeypatch, declared, command):
+    """Fails when a run declared on the subscription still starts its sessions through the credits launcher."""
+    started: list[list[str]] = []
+
+    class _Recording(_AnsweringSession):
+        def __init__(self, argv, env, cwd, transcript, **kwargs):
+            started.append(argv)
+            super().__init__(argv, env, cwd, transcript, **kwargs)
+
+    if declared:
+        monkeypatch.setenv(billing.ENV_VAR, declared)
+    else:
+        monkeypatch.delenv(billing.ENV_VAR, raising=False)
+    monkeypatch.setattr(run, "ClaudeSession", _Recording)
+    arm_dir, serving = _shipped_server(tmp_path)
+
+    _play("c1", arm_dir, serving)
+
+    assert started[0][0] == command
+    assert ("harness" in started[0]) is (command == "harness")
+
+
+@pytest.mark.parametrize(
+    ("first", "resumed"), [("subscription", "credits"), ("credits", "subscription")]
+)
+def test_a_resumed_run_refuses_a_changed_billing_source(tmp_path, first, resumed):
+    """Fails when resuming a run in a shell with another billing declaration mixes the two sources in one run."""
+    stored = {"billing": {"actor": first}}
+    now = {"billing": {"actor": resumed}}
+
+    with pytest.raises(SystemExit, match="billing"):
+        record.require_same_run(tmp_path / "outcome.json", stored, now, run.RUN_KEYS)
+
+
 def test_a_seed_is_never_written_inside_the_scratch_root_the_build_deletes(tmp_path: Path):
     """Fails when a finished seed is deleted with the scratch root that held it."""
     root = tmp_path / "scratch"
@@ -620,6 +675,12 @@ def test_prepare_moves_the_adopted_copy_into_store_mode_before_keeping_the_golde
 
     frozen = tmp_path / "frozen"
     _write(frozen / "Knowledge Base" / "Notes" / "kettle.md", "The kettle is in the shed.\n")
+
+    def settle(vault, running_unit, arm_env):
+        commands.append("serve-converge")
+        events.append(("serve-converge", coordinator_up["up"]))
+        return {"changed_views": 0}
+
     made = state.prepare(
         tmp_path / "arm",
         {
@@ -629,12 +690,24 @@ def test_prepare_moves_the_adopted_copy_into_store_mode_before_keeping_the_golde
             "snapshot_sha256": reach.snapshot_digest(frozen),
         },
         {},
+        settle=settle,
     )
 
-    assert commands == ["seed", "warm", "adopt-local", "activate-store"]
-    # The unit's coordinator was up for the migration, and the golden copy was kept after it.
-    assert events[:2] == [("activate-store", True), "golden copy vault"]
+    assert commands == ["seed", "warm", "adopt-local", "activate-store", "serve-converge"]
+    # The unit's coordinator was up for the migration and convergence, and the golden copy was kept after them.
+    assert events[:3] == [("activate-store", True), ("serve-converge", True), "golden copy vault"]
     assert "store_mode" in made
+    assert made["served_settle"] == {"changed_views": 0}
+
+
+def test_the_measured_server_runs_without_the_periodic_store_sweep():
+    """Fails when a completed watcher sweep can write the store while a measured case is running."""
+    unit = SimpleNamespace(environment=lambda arm_env: dict(arm_env or {}))
+
+    env = run.measurement_env(unit, {"EXOMEM_MODE": "normal"})
+
+    assert env["EXOMEM_MODE"] == "normal"
+    assert env["EVERMATTER_DISABLE_FILE_WATCHER"] == "1"
 
 
 def test_the_prepared_copy_moves_into_store_mode(tmp_path, monkeypatch):
@@ -921,7 +994,7 @@ def test_a_rerun_after_a_killed_preparation_prepares_again(tmp_path: Path, monke
     _write(arm_dir / "golden" / "vault" / "half-copied.md", "partial")
     seen = {}
 
-    def prepare(root: Path, inputs, arm_env):
+    def prepare(root: Path, inputs, arm_env, *, settle=None):
         seen["left over"] = (root / "work").exists() or (root / "golden").exists()
         raise state.RestoreError("stop after the check")
 

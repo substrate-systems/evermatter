@@ -1,12 +1,12 @@
 #!/bin/sh
 # Smoke test for scripts/install.sh.
 #
-# Puts mock `curl`/`uv`/`exomem` on PATH and asserts install.sh's control
+# Puts mock `curl`/`uv`/`evermatter` on PATH and asserts install.sh's control
 # flow end to end WITHOUT ever touching the network or doing a real install:
 #
 #   1. uv missing  -> install.sh must run the (mock) uv installer, then still
 #                     run `uv tool install evermatter`, then either invoke
-#                     `exomem setup` or print it as the next command.
+#                     `evermatter setup` or print it as the next command.
 #   2. uv present  -> a re-run (idempotent case) must skip the installer and
 #                     go straight to `uv tool install evermatter`.
 #
@@ -30,13 +30,13 @@ fail() {
 
 export MOCK_LOG="$WORKDIR/calls.log"
 
-# A bin dir with only a mock `curl` on it — real uv/exomem must NOT be
+# A bin dir with only a mock `curl` on it — real uv/evermatter must NOT be
 # reachable through it, so install.sh's own "is uv missing" detection is
 # exercised for real.
 MOCK_BIN="$WORKDIR/mock-bin"
 mkdir -p "$MOCK_BIN"
 
-# This dev machine may already have real uv/exomem installed (commonly at
+# This dev machine may already have real uv/evermatter installed (commonly at
 # the very same ~/.local/bin the mocks below also use) — strip that
 # directory out of PATH so the mocks are what install.sh actually finds.
 CLEAN_PATH="$PATH"
@@ -76,12 +76,12 @@ cat > "$HOME/.local/bin/uv" <<'UVEOF'
 echo "UV $*" >> "$MOCK_LOG"
 if [ "$1" = "tool" ] && [ "$2" = "install" ] && [ "$3" = "evermatter" ]; then
     mkdir -p "$HOME/.local/bin"
-    cat > "$HOME/.local/bin/exomem" <<'EXEOF'
+    cat > "$HOME/.local/bin/evermatter" <<'EXEOF'
 #!/bin/sh
-echo "EXOMEM $*" >> "$MOCK_LOG"
+echo "EVERMATTER $*" >> "$MOCK_LOG"
 exit 0
 EXEOF
-    chmod +x "$HOME/.local/bin/exomem"
+    chmod +x "$HOME/.local/bin/evermatter"
     exit 0
 fi
 if [ "$1" = "--version" ]; then
@@ -114,12 +114,12 @@ grep -q '^UV tool install evermatter\( \|$\)' "$MOCK_LOG" \
     || fail "expected install.sh to run 'uv tool install evermatter'. Log:
 $(cat "$MOCK_LOG")"
 
-if ! grep -q '^EXOMEM setup$' "$MOCK_LOG" && ! printf '%s' "$output1" | grep -q 'exomem setup'; then
-    fail "expected install.sh to either invoke 'exomem setup' or print it as the next command. Output:
+if ! grep -q '^EVERMATTER setup$' "$MOCK_LOG" && ! printf '%s' "$output1" | grep -q 'evermatter setup'; then
+    fail "expected install.sh to either invoke 'evermatter setup' or print it as the next command. Output:
 $output1"
 fi
 
-echo "PASS: scenario 1 - uv missing -> installs uv, then installs + sets up exomem"
+echo "PASS: scenario 1 - uv missing -> installs uv, then installs + sets up evermatter"
 
 # ---------------------------------------------------------------------------
 # Scenario 2: uv already installed (idempotent re-run) -> no installer call.
@@ -133,12 +133,12 @@ cat > "$HOME2/.local/bin/uv" <<'UVEOF'
 echo "UV $*" >> "$MOCK_LOG"
 if [ "$1" = "tool" ] && [ "$2" = "install" ] && [ "$3" = "evermatter" ]; then
     mkdir -p "$HOME/.local/bin"
-    cat > "$HOME/.local/bin/exomem" <<'EXEOF'
+    cat > "$HOME/.local/bin/evermatter" <<'EXEOF'
 #!/bin/sh
-echo "EXOMEM $*" >> "$MOCK_LOG"
+echo "EVERMATTER $*" >> "$MOCK_LOG"
 exit 0
 EXEOF
-    chmod +x "$HOME/.local/bin/exomem"
+    chmod +x "$HOME/.local/bin/evermatter"
     exit 0
 fi
 if [ "$1" = "--version" ]; then
@@ -161,11 +161,11 @@ grep -q '^UV tool install evermatter\( \|$\)' "$MOCK_LOG" \
     || fail "expected install.sh to still run 'uv tool install evermatter' on a re-run. Log:
 $(cat "$MOCK_LOG")"
 
-if ! grep -q '^EXOMEM setup$' "$MOCK_LOG" && ! printf '%s' "$output2" | grep -q 'exomem setup'; then
-    fail "expected install.sh to either invoke 'exomem setup' or print it as the next command on a re-run. Output:
+if ! grep -q '^EVERMATTER setup$' "$MOCK_LOG" && ! printf '%s' "$output2" | grep -q 'evermatter setup'; then
+    fail "expected install.sh to either invoke 'evermatter setup' or print it as the next command on a re-run. Output:
 $output2"
 fi
 
-echo "PASS: scenario 2 - uv already installed -> skips the installer, still installs + sets up exomem"
+echo "PASS: scenario 2 - uv already installed -> skips the installer, still installs + sets up evermatter"
 
 echo "PASS: all install.sh smoke tests"

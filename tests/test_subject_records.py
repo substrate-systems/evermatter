@@ -256,8 +256,8 @@ def test_a_long_measure_description_is_cut_so_the_sums_still_fit(store, monkeypa
 
 def _hook():
     """The hook as Claude Code runs it: a standalone script, loaded from the file the plugin ships."""
-    spec = importlib.util.spec_from_file_location("exomem_retrieve_nudge_subject_records_under_test",
-                                                  Path(subject_records.__file__).parent / "_hooks/exomem_retrieve_nudge.py")
+    spec = importlib.util.spec_from_file_location("evermatter_retrieve_nudge_subject_records_under_test",
+                                                  Path(subject_records.__file__).parent / "_hooks/evermatter_retrieve_nudge.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

@@ -47,6 +47,7 @@ from .vault import (
     in_append_only_tree,
     in_curated_tree,
     kb_root,
+    kept_name_refusal,
     normalize_body_wikilinks,
     plan_log_writes,
     read_guarded_text,
@@ -102,6 +103,7 @@ def create_file(
     relation_disposition: str | None = None,
     relation_review_hash: str | None = None,
     relation_review_reason: str | None = None,
+    _assign_identity: str | None = None,
 ) -> (
     CreateFileResult
     | semantic_writes.CreationPreflight
@@ -129,12 +131,16 @@ def create_file(
     except ValueError as error:
         raise CreateFileError(code="WRITE_REFUSED", reason="target is unavailable") from error
 
+    kept: str | None = None
     try:
         inspect_generic_path(vault_root, rel_path)
     except ReservedPathLeafError as error:
         if error.code != "MISSING":
             code = "RESERVED_PATH" if error.code == "RESERVED_PATH" else "UNSAFE_PATH"
-            raise CreateFileError(code=code, reason="generic destination is unavailable") from error
+            # Whether a page already holds the name is not probed: one text serves a new file and an existing page.
+            kept = kept_name_refusal(rel_path, action=None) if code == "UNSAFE_PATH" else None
+            if kept is None:
+                raise CreateFileError(code=code, reason="generic destination is unavailable") from error
 
     append_only = in_append_only_tree(rel_path)
     if append_only:
@@ -152,6 +158,9 @@ def create_file(
     access_reason = access.writable_reason(vault_root, rel_path)
     if access_reason is not None:
         raise CreateFileError(code="READONLY_PROTECTED", reason=access_reason)
+    # After the refusals no caller can override, so the rename it names never meets one; before curated's override.
+    if kept is not None:
+        raise CreateFileError(code="UNSAFE_PATH", reason=kept)
 
     curated = in_curated_tree(rel_path)
     if curated and not allow_curated:
@@ -315,10 +324,11 @@ def create_file(
             .resolve(semantic_contract.normalized_compiled_type(fm.get("type")))
             .require()
         )
-        if definition is not None and note_types.compiled(definition):
+        # A pack tracks a created skill through moves even when the skill has no compiled note type.
+        if _assign_identity or (definition is not None and note_types.compiled(definition)):
             try:
                 full_text, identity = memory_refs.add_id_to_markdown(
-                    full_text, identity or memory_refs.new_id()
+                    full_text, identity or _assign_identity or memory_refs.new_id()
                 )
             except memory_refs.ReferenceError as error:
                 raise CreateFileError(error.code, error.reason) from error
@@ -334,7 +344,7 @@ def create_file(
             f"{date_iso}\0{rel_path}\0{full_text}".encode()
         ).hexdigest()
     )
-    log_body_parts = [f"Created via exomem Tier 2. {len(full_text):,} chars."]
+    log_body_parts = [f"Created via evermatter Tier 2. {len(full_text):,} chars."]
     if frontmatter is not None:
         log_body_parts.append(f"Frontmatter keys: {list(frontmatter.keys())}.")
     if curated and allow_curated:
@@ -364,7 +374,7 @@ def create_file(
         token = creation_token
         try:
             if not validate_only:
-                semantic_writes.require_profile_preview(vault_root, fm.get("type"), previewed=draft_hash is not None)
+                semantic_writes.require_profile_preview(vault_root, fm.get("type"), previewed=draft_hash is not None, step="create")
             preflight = semantic_writes.preflight_creation(
                 vault_root,
                 path=rel_path,

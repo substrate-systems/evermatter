@@ -6,6 +6,7 @@ protected preservation and the private receipt; only content-free results leave 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gzip
 import hashlib
 import json
@@ -311,8 +312,11 @@ def run_import(
                 from . import cloud_import_envelope
 
                 envelope = cloud_import_envelope.read(staging)
+                from . import cell_lease
                 from .writer_lease import LeaseConfig, LeaseManager
 
+                # A store-mode vault commits the members through its store, under the import's own lease.
+                cell_lease.embed_in_store_mode("import", vault_root, operator=True)
                 manager = LeaseManager(LeaseConfig.from_env())
                 with (staging / cloud_import_envelope.ARCHIVE_NAME).open("rb") as archive:
                     saved, _created = archive_members.preserve_members(
@@ -395,6 +399,11 @@ def _restore(vault_root: Path, staging: Path, request: CloudImportRequest) -> No
     if not _is_vault(staging):
         raise ArchiveRefused("ARCHIVE_MEMBER_REFUSED", "vault")
     _prove_restore_collections(staging)
+    from .collection_store import replica
+    from .vault_store import import_release
+
+    # Before any destination rename: an unproven store claim leaves the destination as it was.
+    admitted = import_release.admit(staging)
     prior = vault_root.parent / f".restore-prior-{request.import_id}"
     _ensure_private_directory(prior)
     marker = prior / "request.json"
@@ -420,10 +429,13 @@ def _restore(vault_root: Path, staging: Path, request: CloudImportRequest) -> No
         for directory in (staging, vault_root):
             if any(path.is_symlink() for path in directory.rglob("*")):
                 raise ArchiveRefused("IMPORT_STAGING_UNAVAILABLE", "restore_symlink")
+        # The release publishes the replica after the swap, so a replay compares the rest of the tree.
+        published = replica.replica_path(Path())
+
         def hashes(directory):
             result = {}
             for path in directory.rglob("*"):
-                if path.is_file():
+                if path.is_file() and path.relative_to(directory) != published:
                     with path.open("rb") as stream:
                         result[path.relative_to(directory)] = hashlib.file_digest(stream, "sha256").hexdigest()
             return result
@@ -434,6 +446,17 @@ def _restore(vault_root: Path, staging: Path, request: CloudImportRequest) -> No
     fsync_directory(prior)
     fsync_directory(state.parent)
     fsync_directory(vault_root.parent)
+    if admitted is not None:
+        # A replay made the receipt directory before the swap, and it stays empty until the receipt is written:
+        # beside the swapped vault, it would read as foreign state with no manifest and refuse the state's setup.
+        with contextlib.suppress(OSError):
+            (state / import_stage.CLOUD_RECEIPTS).rmdir()
+        intent = prior / import_release.INTENT_NAME
+        if intent.exists():
+            admitted = import_release.from_intent(json.loads(intent.read_text(encoding="utf-8")))
+        else:
+            _private_json(intent, admitted.intent())
+        import_release.release_after_swap(vault_root, admitted)
 
 
 def _prove_restore_collections(staging: Path) -> None:

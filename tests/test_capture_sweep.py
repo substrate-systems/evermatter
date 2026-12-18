@@ -281,6 +281,7 @@ def _corpus(
         resolver_candidates_by_key=resolver.candidates_by_key,
         resolver_link_index=resolver.link_index,
         obsidian_rule=[],
+        link_resolver=lambda: resolver,
     )
 
 
@@ -308,6 +309,20 @@ def test_a_resolved_wikilink_is_not_an_unpaged_mention(tmp_path: Path) -> None:
     found = capture_sweep.hints(page, corpus)
 
     assert found["unpaged_mentions"] == ["Venue booking system"]
+
+
+def test_a_slashed_title_that_resolves_is_not_an_unpaged_mention(tmp_path: Path) -> None:
+    """`normalize_wikilink` resolves a slashed name by title; the corpus-context copy must too."""
+    page = _page(
+        "Knowledge Base/Notes/Insights/a.md",
+        (("Garden / greenhouse plan", 4), ("Venue booking system", 9)),
+    )
+    corpus = _corpus(
+        tmp_path,
+        entries=(("Knowledge Base/Notes/Ideas/garden-greenhouse-plan.md", "Garden / greenhouse plan"),),
+    )
+
+    assert capture_sweep.hints(page, corpus) == {"unpaged_mentions": ["Venue booking system"]}
 
 
 def test_a_withheld_uppercase_extension_page_cannot_suppress_an_unpaged_mention(
@@ -601,7 +616,7 @@ def test_the_copyable_instruction_blocks_have_no_room_for_the_clause() -> None:
 
     `test_personal_baseline_contract.py` caps every copyable instruction block at
     1,500 bytes, because that is the custom-instruction field they are pasted
-    into. The prominent blocks sit at 1,480 and 1,465 — 20 and 35 bytes of
+    into. The prominent blocks sit at 1,488 and 1,473 — 12 and 27 bytes of
     headroom — so no wording of this clause (about 190 bytes) fits, and the only way to make one
     fit is to shorten a capture class that is already there. That is precisely
     the move a KB failure note records as having silently dropped the
@@ -635,7 +650,9 @@ def test_the_copyable_instruction_blocks_have_no_room_for_the_clause() -> None:
     # 2026-11-24: the product rename (Exomem to Evermatter, +4 bytes twice per block), giving 1489/1474.
     # 2026-11-26: the blocks name the public tool, read_instructions(), whose default profile is
     # compact, instead of bootstrap(profile="compact") (-9 bytes), giving 1480/1465.
-    assert sizes == {"maximal": 1480, "balanced": 1465}, sizes
+    # 2026-12-18, name-the-serving-vault: the narration line relays a write's user_summary with
+    # the vault name instead of "Saved -> <title>" (+8 bytes), giving 1488/1473.
+    assert sizes == {"maximal": 1488, "balanced": 1473}, sizes
     # The maximal block keeps real headroom under the cap: the additive
     # entity-creation wording (ruling R1) was folded in, not appended.
     assert 1500 - sizes["maximal"] >= 11, sizes

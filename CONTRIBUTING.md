@@ -84,7 +84,7 @@ which is exactly how it gets dropped when the chain is reproduced by hand.
 `scripts/install-service.sh --profile hybrid` pulls `torch`, which is pinned to
 the CUDA index on Linux and Windows — multi-GB, and unusable without a GPU. Use
 `--profile onnx` instead: the same bi-encoder served through ONNX Runtime, with
-`EXOMEM_EMBED_BACKEND=onnx` written into the service environment. It is the
+`EVERMATTER_EMBED_BACKEND=onnx` written into the service environment. It is the
 right default for any host without a GPU.
 
 ## Upgrade barriers: a one-way or operator-step change adds its entry
@@ -101,9 +101,14 @@ add its entry in the same pull request:
 
 Each entry names the first release on the far side (`version`), its `scope`
 (`platform` or `cell`), its `kind` (`one-way` or `operator-step`), the runbook
-section that states the step, and a one-line summary. Copy the file to
-`infra/helm/platform/files/upgrade-barriers-v1.json`; the chart test keeps the two
-equal. `tests/test_upgrade_barriers.py` checks the schema and that each runbook
+section that states the step, and a one-line summary. Copy the file to two places:
+
+- `infra/helm/platform/files/upgrade-barriers-v1.json`, which `cellctl` reads; the
+  chart test in `infra/cellctl/tests/test_platform_chart_headers.py` keeps it equal;
+- `src/evermatter/_contracts/upgrade-barriers-v1.json`, which cell discovery reports
+  as `upgrade_barrier`; `tests/test_upgrade_barriers.py` keeps it equal.
+
+`tests/test_upgrade_barriers.py` also checks the schema and that each runbook
 section exists. No tool detects a one-way change, so the author decides.
 
 Review checklist: for a change to cell state, keys, secrets or the control

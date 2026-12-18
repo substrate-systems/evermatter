@@ -16,7 +16,7 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -86,7 +86,7 @@ from .transaction import (
 from .transaction import durable_json as _durable_json
 from .transaction import fsync_directory as _fsync_directory
 
-PENDING_MARKER = ".policy-mutation.pending.json"
+PENDING_MARKER = policy_module.PENDING_MARKER
 DEFAULT_PROPOSAL_TTL_SECONDS = 900
 _SESSION_ACTIONS = frozenset({"open", "status", "rotate", "close"})
 _SESSION_ARGUMENTS = frozenset(
@@ -4968,7 +4968,81 @@ def _v4_commit_terminal(
     return result
 
 
+#: A serving process waits this long for the migration lock before a read-view floor change refuses.
+_READ_VIEW_FLOOR_WAIT_SECONDS = 2.0
+
+
+def _read_views_authority() -> bool:
+    """The authority check of a read-view floor change: this release supports the ID, outside service standby."""
+    from .. import service_standby, state_migration
+
+    return (state_migration.READ_VIEWS_COMPATIBILITY_ID in state_migration.supported_state_compatibility_ids()
+            and not service_standby.in_standby())
+
+
+def _read_view_floor_recorded(vault_root: Path) -> bool:
+    from .. import state_migration
+
+    return state_migration.READ_VIEWS_COMPATIBILITY_ID in (state_migration.recorded_descriptor_ids(vault_root) or ())
+
+
+def _record_read_view_floor(vault_root: Path, target: Callable[[], policy_module.Policy]) -> None:
+    """Record `read-views-v1` before a policy that keeps a `serves_view` scope commits.
+
+    `target` compiles the policy that the commit publishes; a cell that already records the ID never runs it.
+    """
+    from .. import state_migration
+    from . import read_view
+
+    if _read_view_floor_recorded(vault_root) or not read_view.declares_any(target()):
+        return
+    try:
+        state_migration.record_read_views_compatibility(
+            vault_root, authority_check=_read_views_authority, active=True,
+            lock_timeout=_READ_VIEW_FLOOR_WAIT_SECONDS,
+        )
+    except state_migration.StateMigrationOfflineRequired:
+        raise GovernanceError(
+            state_migration.StateMigrationOfflineRequired.code,
+            "a read view needs settled machine-local state; declare it again after the pending "
+            "governance rollback or adoption settles",
+        ) from None
+    except TimeoutError:
+        raise GovernanceError("GOVERNANCE_BLOCKED", "machine-local state is busy; retry the commit") from None
+
+
+def _drop_read_view_floor(vault_root: Path) -> None:
+    """Drop `read-views-v1` after a commit that leaves no `serves_view` scope.
+
+    A refused drop keeps the ID, which keeps the floor only, and the next policy commit with no
+    serving scope drops it.
+    """
+    from .. import state_migration
+    from . import read_view
+
+    if not _read_view_floor_recorded(vault_root):
+        return
+    committed = policy_module.load(vault_root)
+    # A blocked load cannot tell whether a scope still serves a view, so the floor stays.
+    if committed.blocked or read_view.declares_any(committed):
+        return
+    try:
+        state_migration.record_read_views_compatibility(
+            vault_root, authority_check=_read_views_authority, active=False,
+            lock_timeout=_READ_VIEW_FLOOR_WAIT_SECONDS,
+        )
+    except (state_migration.StateMigrationOfflineRequired, TimeoutError):
+        pass
+
+
 def _commit(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
+    """Publish a reviewed policy proposal. Every policy publication, a governance restore included, runs here."""
+    terminal = _commit_publication(vault_root, **kwargs)
+    _drop_read_view_floor(vault_root)
+    return terminal
+
+
+def _commit_publication(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
     who = _require_owner(kwargs.get("principal"), vault_root=vault_root,
                          offline_authority=kwargs.get("_offline_authority"))
     proposal_id = str(kwargs.get("proposal_id") or "")
@@ -5088,6 +5162,8 @@ def _commit(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
             created_at=created_at,
             now=int(now),
         )
+        _record_read_view_floor(vault_root, lambda: policy_module.compile_documents(
+            dict(validated.decoded.policy.source_documents)))
         _reserve_v4_policy_proposal(
             vault_root,
             proposal_id=proposal_id,
@@ -5226,6 +5302,9 @@ def _commit(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
         raise GovernanceError("PROPOSAL_UNKNOWN", "no such proposal")
     proposal_payload = json.loads(str(row[0]))
     proposed_documents = proposal_payload["documents"]
+    # A restore's continuity proposal carries protective selectors only, which never serve a view.
+    if proposal_payload.get("proposal_evidence") != CONTINUITY_EVIDENCE:
+        _record_read_view_floor(vault_root, lambda: _prospective_policy(vault_root, proposed_documents))
     direction = ("widening" if proposal_payload.get("proposal_evidence") == CONTINUITY_EVIDENCE
                  else _effective_transition_direction(vault_root, proposed_documents))
     event_id, payload, digests, affected = _prepare_commit_attempt(

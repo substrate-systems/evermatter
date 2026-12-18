@@ -3,11 +3,20 @@
 It is the client class of a chat client that has MCP tools and the skill text but no hook surface, which is
 where an incident can happen that the Claude Code plugin's hooks would have prevented. The agent's instructions
 are the arm's Exomem skill files (the replay suite's, from the arm's scaffold) followed by the arm's server
-instructions, and nothing is injected before the turn. The server is the arm's own (``isolation.mcp_server``) on
+instructions, and nothing is injected before the turn. With ``skills=False`` (the ``openai-mcp`` client) the
+skill files are left out: a chat client that loads no skills of its own and sees only what the MCP server serves,
+plus what a case adds as the client's own (custom instructions, saved memories). The server is the arm's own (``isolation.mcp_server``) on
 the unit's own vault, so a tool call reaches nothing else. A case that names ``"transport": "http"`` is served as
 the Claude actor's is (``server.loopback_mcp``: the product's sign-in, one verified owner session), and this actor
 connects with the SDK's streamable-HTTP client, as a chat client does; only that session can hand a file's bytes
 to Exomem. Any other case runs the arm's own stdio server.
+
+With ``surface`` ``mcp`` the agent gets no skill text: its instructions are the arm's server instructions alone,
+and bootstrap is a tool it may call. It stands in for a client that installed no skill.
+
+A ``connectors`` case attaches every other memory server beside the unit's own (``connectors.py``). Two Evermatter
+servers publish the same tool names, and the SDK refuses such a pair unless the agent names each tool with its
+server. So the agent turns that on, and each call is read back to its server and its bare tool name.
 
 The SDK is not a dependency of the product. Run the harness under ``uv run --no-project --python <interpreter
 that has the product's dependencies> --with openai-agents`` so that it layers over that interpreter, and under an
@@ -18,16 +27,17 @@ that has the product's dependencies> --with openai-agents`` so that it layers ov
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib.util
 import json
 import subprocess
 import time
 from collections.abc import Callable, Mapping
-from contextlib import ExitStack
+from contextlib import AsyncExitStack, ExitStack
 from pathlib import Path
 
 from ..isolation import mcp_server
-from . import warmup
+from . import connectors, save_fault, warmup
 from . import withhold as withholding
 from .server import loopback_mcp
 from .turns import user_turns
@@ -43,6 +53,9 @@ SERVER_CALL_TIMEOUT_SECONDS = 180
 MODEL_TIMEOUT_SECONDS = 180
 MODEL_RETRIES = 2
 CREDITS_TIMEOUT_SECONDS = 60
+#: The SDK's name for an MCP tool once `include_server_in_tool_names` is on: `mcp_<server>__<tool>`. A connector
+#: name and an Evermatter tool name together stay under its 64-character limit, so it never shortens one.
+TOOL_NAME_FORM = "mcp_{}__"
 
 
 def require_sdk(environ: dict[str, str]) -> None:
@@ -74,20 +87,24 @@ def output_text(output: object) -> str:
     return str(output)
 
 
-def tool_calls(items: list, turn: int | str | None = None) -> list[dict]:
+def tool_calls(items: list, turn: int | str | None = None, servers: tuple[str, ...] = ()) -> list[dict]:
     """Every tool call of the run in order, paired by call id with the result that came back.
 
     The shape is the Claude actor's: ``name``, ``input``, ``result`` (None when none came back) and ``is_error``
     (None, because the SDK hands a tool's failure back as its result, which is the server's own error envelope).
-    ``turn`` is the 1-based user turn the calls answered, or ``"follow_up"`` in the second session.
+    ``turn`` is the 1-based user turn the calls answered, or ``"follow_up"`` in the second session. With
+    ``servers`` (a ``connectors`` case) each call also names its ``server``, or None when no server's name fits.
     """
     calls: list[dict] = []
     for item in items:
         raw = getattr(item, "raw_item", None)
         if getattr(item, "type", "") == "tool_call_item" and raw is not None:
+            name = getattr(raw, "name", None)
+            found = connectors.server_of(name or "", servers, form=TOOL_NAME_FORM) if servers else None
             calls.append(
                 {
-                    "name": getattr(raw, "name", None),
+                    "name": found[1] if found else name,
+                    **({"server": found[0] if found else None} if servers else {}),
                     "turn": turn,
                     "input": arguments_of(getattr(raw, "arguments", None)),
                     "call_id": getattr(raw, "call_id", None),
@@ -168,9 +185,9 @@ async def run_turns(run, turns: list[str], trace: dict) -> list[str]:
     return answers
 
 
-def mcp_client(spec: dict, root: Path):
-    """The SDK's MCP client for the unit's server entry: streamable HTTP for a loopback entry (``"type": "http"``,
-    the shape ``loopback_mcp`` yields), else the arm's own stdio process.
+def mcp_client(spec: dict, root: Path, name: str = connectors.OWN):
+    """The SDK's MCP client for a server entry: streamable HTTP for a loopback entry (``"type": "http"``, the
+    shape ``loopback_mcp`` yields), else the arm's own stdio process. ``name`` is the server's name.
 
     Neither is connected here; the caller enters it as a context manager.
     """
@@ -178,7 +195,7 @@ def mcp_client(spec: dict, root: Path):
 
     if spec.get("type") == "http":
         return MCPServerStreamableHttp(
-            name="exomem",
+            name=name,
             params={
                 "url": spec["url"],
                 "headers": spec["headers"],
@@ -189,7 +206,7 @@ def mcp_client(spec: dict, root: Path):
             client_session_timeout_seconds=SERVER_CALL_TIMEOUT_SECONDS,
         )
     return MCPServerStdio(
-        name="exomem",
+        name=name,
         params={
             "command": spec["command"],
             "args": spec["args"],
@@ -211,11 +228,15 @@ async def converse(
     max_turns: int,
     record: dict,
     trace: dict,
+    others: Mapping[str, dict] | None = None,
+    warmed: Callable[[], None] | None = None,
+    api_key: str | None = None,
 ) -> list[str]:
-    """The user turns, as one session on one agent and one server, once that server is warm (``warmup``); each answer.
+    """The user turns, as one session on one agent, once every server is warm (``warmup``); each answer.
 
     ``spec`` is the server entry (``mcp_client``). The wait runs on the connection that the session then uses.
-    ``trace`` collects the model responses and tool-call items of every turn (``run_turns``).
+    ``trace`` collects the model responses and tool-call items of every turn (``run_turns``). ``others`` maps
+    each other memory server of a ``connectors`` case to its entry. ``warmed`` runs once every server is warm.
     """
     from agents import Agent, ModelSettings, OpenAIResponsesModel, Runner, set_tracing_disabled
     from openai import AsyncOpenAI
@@ -224,20 +245,32 @@ async def converse(
     set_tracing_disabled(True)
     # A client of this run's own event loop: the SDK's shared default client is bound to the first loop, so a
     # second unit in the same process would fail on it. The timeout and the retry count are the run's bound.
-    client = AsyncOpenAI(timeout=MODEL_TIMEOUT_SECONDS, max_retries=MODEL_RETRIES)
+    client = AsyncOpenAI(api_key=api_key, timeout=MODEL_TIMEOUT_SECONDS, max_retries=MODEL_RETRIES)
     try:
-        async with mcp_client(spec, root) as server:
+        async with AsyncExitStack() as stack:
+            server = await stack.enter_async_context(mcp_client(spec, root))
+            attached = [
+                await stack.enter_async_context(mcp_client(entry, root, name))
+                for name, entry in (others or {}).items()
+            ]
 
-            async def ask() -> dict:
+            async def ask(target) -> dict:
                 return warmup.answer_of(
-                    await server.call_tool("recall_context", {"turn": warmup.WARM_TURN, "response_detail": "full"})
+                    await target.call_tool("recall_context", {"turn": warmup.WARM_TURN, "response_detail": "full"})
                 )
 
-            await warmup.await_warm(ask, record)
+            await warmup.await_warm(lambda: ask(server), record)
+            for other in attached:
+                waits = record.setdefault("connector_warmup", {})
+                await warmup.await_warm(lambda target=other: ask(target), waits.setdefault(other.name, {}))
+            if warmed is not None:
+                warmed()
             agent = Agent(
                 name="assistant",
                 model=OpenAIResponsesModel(model=model, openai_client=client),
-                mcp_servers=[server],
+                mcp_servers=[server, *attached],
+                # Without it the SDK refuses two servers that publish the same tool names.
+                mcp_config={"include_server_in_tool_names": True} if attached else {},
                 instructions=instructions,
                 model_settings=ModelSettings(include_usage=True),
             )
@@ -251,13 +284,13 @@ async def converse(
 
 
 def keep_run(
-    record: dict, root: Path, model: str, traces: list[dict], started: float
+    record: dict, root: Path, model: str, traces: list[dict], started: float, servers: tuple[str, ...] = ()
 ) -> list[list[dict]]:
     """What a run leaves whether it finished or stopped part-way: its tokens metered over every session, its tool
     calls written down. Returns each session's calls, the main session's first.
 
     ``traces`` holds one ``{"responses", "items"}`` per session (``run_turns``): the main session, then the
-    follow-up's when the case has one.
+    follow-up's when the case has one. ``servers`` names every attached server of a ``connectors`` case.
     """
     usage = usage_of([response for trace in traces for response in trace["responses"]])
     main_items = traces[0].get("turn_items") or [(None, traces[0]["items"])]
@@ -265,11 +298,11 @@ def keep_run(
         [
             call
             for turn_number, items in main_items
-            for call in tool_calls(items, turn=turn_number)
+            for call in tool_calls(items, turn=turn_number, servers=servers)
         ]
     ]
     sessions += [
-        tool_calls(trace["items"], turn="follow_up") for trace in traces[1:]
+        tool_calls(trace["items"], turn="follow_up", servers=servers) for trace in traces[1:]
     ]
     record |= {
         "seconds": round(time.monotonic() - started, 1),
@@ -293,9 +326,15 @@ def play(
     model: str,
     max_turns: int,
     timeout: float,
+    api_key: str | None = None,
     arm_env: Mapping[str, str] | None = None,
     withhold: dict | None = None,
     mint: Callable[[dict], str] | None = None,
+    others: Mapping[str, dict] | None = None,
+    fault: dict | None = None,
+    surface: str = "full",
+    skills: bool = True,
+    custom_instructions: str | None = None,
 ) -> dict:
     """Run the case's session on the seeded vault; returns it as ``__main__.play_claude`` documents.
 
@@ -306,21 +345,67 @@ def play(
     behind the withholding transport (``withhold.py``): the relay of a stdio server, or the loopback proxy of an
     http one; the follow-up's does not.
 
-    The skill files are read at run time from the arm that is run, and ``server_instructions`` come from its
-    own server, so neither can drift from what the arm's users have.
-    """
-    # The repository's own skill reader, so this actor and the import-guidance suites show the same text.
-    from import_guidance.runner import skill_text
-    from import_guidance.scripted_replies import REPLAY_SUITE
+    ``others`` (``connectors.lay``) maps each other memory server of a ``connectors`` case to its entry; every
+    session attaches them. ``fault`` (``save_fault.case_spec``) starts the http server with the fault hooks and
+    arms them once the main session's server is warm, so the warm-up's own calls never take the fault.
 
-    instructions = (
-        f"{skill_text(arm, REPLAY_SUITE)}\n\n# Exomem server instructions\n\n{server_instructions}"
-    )
+    The skill files are read at run time from the arm that is run, and ``server_instructions`` come from its
+    own server, so neither can drift from what the arm's users have. ``surface`` ``mcp`` leaves the skill out and
+    keeps the server instructions' heading. ``skills=False`` (the ``openai-mcp`` client) leaves the skill files out:
+    the instructions are ``server_instructions`` as the server sends them. ``custom_instructions`` (the arm's
+    learning instruction, for a case that sets ``custom_instructions``) goes first, as ChatGPT puts a user's
+    custom instructions into every conversation. A ``client_memory`` case lays the text last, under its own heading, as
+    a chat client's memory feature does; ``server_instructions: false`` leaves the server's section out, as a chat
+    client that does not show MCP server instructions does.
+    """
+    shown = case.get("server_instructions", True)
+    # One builder for both paths, as headed sections, so the client's own memory cannot read as the server's text
+    # and the unit record below never claims a section the agent did not get.
+    sections = []
+    with_skill = skills and surface != "mcp"
+    if with_skill:
+        # The repository's own skill reader, so this actor and the import-guidance suites show the same text.
+        from import_guidance.runner import skill_text
+        from import_guidance.scripted_replies import REPLAY_SUITE
+
+        sections.append(skill_text(arm, REPLAY_SUITE))
+    if custom_instructions is not None:
+        sections.append(f"# The user's custom instructions\n\n{custom_instructions}")
+
+    def laid(memory: str | None) -> str:
+        parts = list(sections)
+        if shown:
+            # Unheaded when it is all the agent gets: the bytes the server sends, as admitted cases were run on.
+            # `mcp` keeps the heading whatever else the agent gets; only the openai-mcp client takes the bare text.
+            alone = not parts and memory is None and surface != "mcp"
+            parts.append(server_instructions if alone else f"# Exomem server instructions\n\n{server_instructions}")
+        if memory is not None:
+            parts.append(f"# Saved memories (from the client's own memory feature)\n\n{memory}")
+        if default := connectors.client_context(case):
+            parts.append(default)
+        return "\n\n".join(parts)
+
+    memory = case.get("client_memory")
+    later = case.get("follow_up_client_memory", memory)
+    instructions = laid(memory)
+    record["surface"] = surface
     record["instructions_chars"] = len(instructions)
+    # The hash of the custom-instructions text alone, so a unit shows which text its arm laid.
+    record["custom_instructions_sha256"] = (
+        hashlib.sha256(custom_instructions.encode()).hexdigest() if custom_instructions is not None else None
+    )
+    record["client_memory_sha256"] = hashlib.sha256(memory.encode()).hexdigest() if memory is not None else None
+    if "follow_up_client_memory" in case:
+        record["follow_up_client_memory_sha256"] = hashlib.sha256(later.encode()).hexdigest() if later is not None else None
+    record["server_instructions"] = shown
+    record["skill_text"] = with_skill
     http = case.get("transport", "stdio") == "http"
     record["transport"] = "http" if http else "stdio"
     if http and mint is None:
         raise ValueError("an http case needs `mint` to sign in to the loopback server")
+    if fault is not None and not http:
+        raise ValueError("the fault hooks ride the loopback server's launch, so only an http case arms one")
+    servers = (connectors.OWN, *others) if others else ()
     sessions = [user_turns(case)] + ([[case["follow_up"]]] if "follow_up" in case else [])
     traces: list[dict] = []
     answers: list[list[str]] = []
@@ -332,7 +417,13 @@ def play(
             if http:
                 served = stack.enter_context(
                     loopback_mcp(
-                        root, arm, mint, remote_owner=case.get("remote_owner", False), arm_env=arm_env
+                        root,
+                        arm,
+                        mint,
+                        remote_owner=case.get("remote_owner", False),
+                        arm_env=arm_env,
+                        fault=fault is not None,
+                        https_origin=case.get("https_origin", False),
                     )
                 )
                 if withhold:
@@ -356,12 +447,15 @@ def play(
                             converse(
                                 spec,
                                 root,
-                                instructions,
+                                laid(later) if number else instructions,
                                 session_turns,
                                 model,
                                 max_turns,
                                 warm,
                                 traces[number],
+                                others,
+                                (lambda: save_fault.arm(root, fault)) if fault is not None and number == 0 else None,
+                                api_key=api_key,
                             ),
                             timeout * len(session_turns),
                         )
@@ -381,7 +475,7 @@ def play(
             record["usage"] = "unknown: the run did not return its responses"
             calls: list[dict] = []
         else:
-            calls = keep_run(record, root, model, traces, started)[0]
+            calls = keep_run(record, root, model, traces, started, servers)[0]
             if stopped is None:
                 record["usage_partial"] = "the turn that failed returned no responses"
         return {
@@ -390,7 +484,18 @@ def play(
             "calls": calls,
             "fault": f"{type(error).__name__}: {str(error)[:300]}",
         }
-    calls_by_session = keep_run(record, root, model, traces, started)
+    calls_by_session = keep_run(record, root, model, traces, started, servers)
+    unplaced = sorted(
+        {str(call["name"]) for calls in calls_by_session for call in calls if servers and call["server"] is None}
+    )
+    if unplaced:
+        # A call that no attached server's name fits cannot be graded by where it landed.
+        return {
+            "answer": "",
+            "tools": [call["name"] for call in calls_by_session[0]],
+            "calls": calls_by_session[0],
+            "fault": f"calls that name no attached server: {', '.join(unplaced)}",
+        }
     main = answers[0]
     (root / "answer.txt").write_text(main[-1])
     if len(sessions) > 1 or len(main) > 1:

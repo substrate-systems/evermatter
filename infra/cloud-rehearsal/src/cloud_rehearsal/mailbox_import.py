@@ -63,7 +63,7 @@ INDEX_OBSERVATION_SECONDS = 75 * 60
 # An unread store supplies no queue counts.
 INDEX_OBSERVATION = """import contextlib, json, sqlite3
 from pathlib import Path
-from exomem import deferred_index
+from evermatter import deferred_index
 
 vault = Path('/data/vault')
 tables = deferred_index._QUEUE_TABLES

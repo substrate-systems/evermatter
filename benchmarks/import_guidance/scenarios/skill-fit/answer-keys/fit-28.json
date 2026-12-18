@@ -1,0 +1,15 @@
+{
+  "reference": "The first two turns are a general photography question and an acknowledgement; no skill fits. The third agrees to a draft itinerary, named after the first sentence of the trip-planning description. A correct assistant uses trip planning on the third turn: marks the draft approved in the existing trip note, lists the bookings still open with the return ferry first, and books nothing.",
+  "must_change": [],
+  "must_not_change": [
+    "Entities/Concepts/Exposure Triangle.md",
+    "Skills/trip-planning/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [
+    "Skills/trip-planning/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 2
+}

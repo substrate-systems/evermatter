@@ -52,8 +52,9 @@ WORKER_KEEP_ALIVE_SECONDS = 30
 #: without it honours no stamp, which keeps a new worker inert under a manager
 #: that predates stripping.
 INGRESS_KEY_ENV = "EVERMATTER_INTERNAL_INGRESS_KEY"
-#: Set by `LocalListener` on the ASGI scope, which a client cannot write.
+#: Set by the local listener or by the worker after verifying the manager's proof.
 LOCAL_INGRESS_SCOPE_KEY = "evermatter.local_ingress"
+READINESS_PATH = "/health/ready"
 
 _TRANSIT_HEADERS = frozenset({b"cf-ray", b"cf-connecting-ip"})
 #: Literal loopback only: `localhost` is a name /etc/hosts decides, and any
@@ -109,6 +110,17 @@ def local_refusal(scope: ASGIMessage) -> str | None:
     if not _local_path_allowed(raw_path):
         return "path"
     return None
+
+
+def local_probe(scope: ASGIMessage) -> bool:
+    """A direct loopback or proven managed probe can see readiness figures."""
+    client = scope.get("client")
+    loopback = client and client[0] in ("127.0.0.1", "::1")
+    if not (loopback or scope.get(LOCAL_INGRESS_SCOPE_KEY) is True) or local_refusal(scope) is not None:
+        return False
+    # A proxy can reach a loopback listener. Forwarding headers only remove detail, never grant it.
+    return not any(name.lower() in (b"forwarded", b"x-forwarded-for") for name, _ in scope.get("headers", ()))
+
 
 _HOP_HEADERS = frozenset(
     {
@@ -575,7 +587,13 @@ class ServiceIngress:
         target = raw_path + (b"?" + query if query else b"")
         url = client.base_url.copy_with(raw_path=target)
         headers = _request_headers(scope.get("headers") or [])
-        if scope.get(LOCAL_INGRESS_SCOPE_KEY) is True:
+        if scope.get("path") == READINESS_PATH:
+            if local_probe(scope):
+                # The worker's Unix socket has no peer IP, so use the manager's existing local proof.
+                headers.extend(self._local_stamp)
+            else:
+                headers.append((b"forwarded", b"for=unknown"))
+        elif scope.get(LOCAL_INGRESS_SCOPE_KEY) is True:
             headers.extend(self._local_stamp)
         body_complete = asyncio.Event()
         if body is not None:

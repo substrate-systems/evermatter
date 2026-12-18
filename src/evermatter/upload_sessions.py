@@ -74,8 +74,27 @@ _SWEEP_BATCH_SIZE = 128
 _SWEEP_BATCH_PAUSE_SECONDS = 1.0
 #: Bytes one request may carry: under the proxy edge's 100 MB body cap.
 MAX_PATCH_BYTES = 64 * 1024 * 1024
-DEFAULT_MAX_BYTES = 2 * 1024**3
+#: The part a client sends: half of what one request may carry, the size `evermatter attach` sends.
+PART_BYTES = MAX_PATCH_BYTES // 2
+#: The largest file that one upload may hold, on every upload route of a standalone server.
+#: `max_bytes_from_env` reads the setting; a Cloud cell keeps the gateway's own cap. A session
+#: carries any size in parts and the disk checks bound what it stores, so the default only stops
+#: a mistaken declaration; 10 GiB keeps a long recording.
+DEFAULT_MAX_BYTES = 10 * 1024**3
 MAX_BYTES_ENV = "EVERMATTER_UPLOAD_SESSION_MAX_BYTES"
+#: The most that one request through the proxy edge carries: its 100 MB body cap. A ticket sends a
+#: larger file in parts, so a raised single-request setting never routes it into the edge's refusal.
+#: A deployment reached without that proxy may raise it.
+DEFAULT_EDGE_REQUEST_BYTES = 100 * 1024 * 1024
+EDGE_REQUEST_ENV = "EVERMATTER_UPLOAD_EDGE_MAX_BYTES"
+#: The most that one plain `/upload` request carries. A larger file goes in parts through a session.
+DEFAULT_SINGLE_REQUEST_BYTES = DEFAULT_EDGE_REQUEST_BYTES
+SINGLE_REQUEST_ENV = "EVERMATTER_UPLOAD_MAX_BYTES"
+#: The creation fields of a session that an upload ticket opens; the ticket fixes the rest.
+TICKET_METADATA = ("filename", "sha256")
+#: A save-bound ticket also fixes the file's name at issue, so its session names only the digest.
+# nosemgrep: ep-word-set -- the creation route fixes this metadata key.
+BOUND_TICKET_METADATA = ("sha256",)
 #: Sessions one credential binding may keep open at once.
 MAX_LIVE_PER_BINDING = 4
 #: The route a session is created at; a session lives at `<SESSIONS_PATH>/<id>`.
@@ -84,6 +103,22 @@ SESSIONS_PATH = "/upload/sessions"
 TUS_VERSION = "1.0.0"
 #: The session secret travels only in this header, never in a URL.
 SECRET_HEADER = "Exomem-Upload-Secret"
+#: The response header that carries a session's state, so a reader needs no body (HEAD has none).
+STATE_HEADER = "Exomem-Upload-State"
+#: A Cloud cell's mark on a 404 or 410 that it answers because it knows the session is gone. A header, not a
+#: body field, because the rerun check is a HEAD. The gateway reads it, answers its own refusal with the same
+#: code, and never relays it (add-cloud-upload-sessions D9).
+CELL_REFUSAL_HEADER = "Exomem-Upload-Cell-Refusal"
+SESSION_GONE = "UPLOAD_SESSION_GONE"
+#: STATE_HEADER's verdicts for a save bound to the upload, the states its upload's status reads once the
+#: arrival save answered: `saved` when the save kept the file, `held` when it refused and the bytes are still
+#: held, `kept` when the save's input was kept to save later, `unknown` when its outcome is not known. None of
+#: them is `failed`, which the session's own failure keeps. An unbound session reports its record's states.
+STATE_SAVED = "saved"
+STATE_ALREADY_SAVED = "already_stored"
+STATE_HELD = "held"
+STATE_KEPT = "kept"
+STATE_UNKNOWN = "unknown"
 #: The default lane of sessions created before lane selection was recorded.
 LANE = "evidence"
 #: `Upload-Metadata` keys that creation requires; `description`, `raw_protection` and
@@ -121,20 +156,30 @@ REATTEMPT_MAX_SECONDS = 60.0
 # These parks can resolve without another request. Other codes wait for the client, or for expiry.
 # nosemgrep: ep-word-set -- these are the vault's documented transient error codes.
 _REATTEMPT_CODES = frozenset({
-    "MUTATION_BUSY", "COLLECTION_STORE_BUSY", "MUTATION_WARMING", "UPLOAD_ORIGIN_BUSY", media_capacity.UPLOAD_SPACE_BUSY,
+    "EVIDENCE_OUTCOME_UNKNOWN", "MUTATION_BUSY", "COLLECTION_STORE_BUSY", "MUTATION_WARMING",
+    "UPLOAD_ORIGIN_BUSY", media_capacity.UPLOAD_SPACE_BUSY,
 })
 _now = time.time
+
+
+def retries_itself(code: str) -> bool:
+    """Whether the server retries a commit parked with `code` with no read of its session."""
+    return code in _REATTEMPT_CODES
 
 
 class SessionError(Exception):
     """A content-free refusal with the HTTP status the route answers, and the headers that it carries."""
 
-    def __init__(self, code: str, reason: str, status: int, headers: dict[str, str] | None = None) -> None:
+    def __init__(
+        self, code: str, reason: str, status: int, headers: dict[str, str] | None = None, *, gone: bool = False,
+    ) -> None:
         super().__init__(reason)
         self.code = code
         self.reason = reason
         self.status = status
         self.headers = headers or {}
+        #: Only `open_session` sets it, for a session it knows is gone; a Cloud cell marks that answer.
+        self.gone = gone
 
 
 class CommitFailed(Exception):
@@ -151,8 +196,8 @@ class CommitFailed(Exception):
         self.retryable = retryable
 
 
-def _not_found() -> SessionError:
-    return SessionError("UPLOAD_SESSION_NOT_FOUND", "no upload session answers this request", 404)
+def _not_found(*, gone: bool = False) -> SessionError:
+    return SessionError("UPLOAD_SESSION_NOT_FOUND", "no upload session answers this request", 404, gone=gone)
 
 
 def header_count(value: str) -> int | None:
@@ -163,15 +208,42 @@ def header_count(value: str) -> int | None:
     return None
 
 
-def max_bytes_from_env() -> int:
-    """The longest session; a malformed setting falls back to the default."""
-    raw = os.environ.get(MAX_BYTES_ENV, "").strip()
+def _positive_setting(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
     if not raw:
-        return DEFAULT_MAX_BYTES
+        return default
     if raw.isascii() and raw.isdigit() and int(raw) > 0:
         return int(raw)
-    log.warning("%s is not a positive integer; using %d", MAX_BYTES_ENV, DEFAULT_MAX_BYTES)
-    return DEFAULT_MAX_BYTES
+    log.warning("%s is not a positive integer; using %d", name, default)
+    return default
+
+
+def max_bytes_from_env() -> int:
+    """The largest file one upload may hold, and so the longest session; a malformed setting falls back to the default."""
+    return _positive_setting(MAX_BYTES_ENV, DEFAULT_MAX_BYTES)
+
+
+def single_request_max_bytes() -> int:
+    """The most one plain `/upload` request carries, never more than one file may hold."""
+    return min(_positive_setting(SINGLE_REQUEST_ENV, DEFAULT_SINGLE_REQUEST_BYTES), max_bytes_from_env())
+
+
+def ticket_request_max_bytes() -> int:
+    """The most that a ticket sends in one request: what the listener takes, within the proxy edge's limit."""
+    return min(single_request_max_bytes(), _positive_setting(EDGE_REQUEST_ENV, DEFAULT_EDGE_REQUEST_BYTES))
+
+
+def too_large(size: int, name: str = "this file") -> str:
+    """The refusal for a file above the per-file cap: the cap, and on an owner's server the setting that raises it."""
+    from .cloud_cell import cloud_mode_enabled
+    from .env_compat import emitted_name
+
+    cap = max_bytes_from_env()
+    if cloud_mode_enabled():
+        # A Cloud owner sets no server setting: the cap is the service's.
+        return f"TOO_LARGE: {name} is {size:,} bytes and this Cloud vault keeps one file of at most {cap:,} bytes"
+    return (f"TOO_LARGE: {name} is {size:,} bytes and this server keeps one file of at most {cap:,} bytes. "
+            f"The server's {emitted_name(MAX_BYTES_ENV)} setting raises that limit")
 
 
 def required_metadata(lane: str) -> tuple[str, ...]:
@@ -183,19 +255,21 @@ def required_metadata(lane: str) -> tuple[str, ...]:
     raise ValueError("unsupported upload session lane")
 
 
-def handoff(base_url: str, *, lane: str = LANE) -> dict[str, Any]:
+def handoff(base_url: str, *, lane: str = LANE, ticket: bool = False) -> dict[str, Any]:
     """What an upload handoff tells a client about sessions under `base_url`.
 
     Only what a client needs to open and fill a session; the recipe stays in
-    the docs, because every field here costs every caller's result.
+    the docs, because every field here costs every caller's result. A session
+    that an upload ticket opens takes only `TICKET_METADATA`.
     """
     return {
         "create_url": f"{base_url}{SESSIONS_PATH}",
         "protocol": f"tus {TUS_VERSION}",
         "resend_header": SECRET_HEADER,
         "max_part_bytes": MAX_PATCH_BYTES,
+        "part_bytes": PART_BYTES,
         "max_bytes": max_bytes_from_env(),
-        "metadata": list(required_metadata(lane)),
+        "metadata": list(TICKET_METADATA if ticket else required_metadata(lane)),
         "recipe": RECIPE_URL,
     }
 
@@ -274,8 +348,21 @@ def pending_file_commit_witness(path: Path) -> Path:
     return path.with_suffix(_PENDING_COMMIT_WITNESS_SUFFIX)
 
 
+def _capsule_hex(value: str) -> bool:
+    """The capsule half of a gateway's composite secret: lowercase hex that re-encodes to itself (D2)."""
+    try:
+        return bool(value) and len(value) % 2 == 0 and bytes.fromhex(value).hex() == value
+    except ValueError:
+        return False
+
+
 def valid_session_secret(secret: str) -> bool:
-    return _SECRET.fullmatch(secret) is not None
+    """A secret a client stores and resends unchanged: the cell secret, or a gateway's composite one."""
+    if _SECRET.fullmatch(secret):
+        return True
+    # The contract splits the composite at the first colon; the cell secret itself never holds one.
+    capsule, _, cell_secret = secret.partition(":")
+    return _capsule_hex(capsule) and _SECRET.fullmatch(cell_secret) is not None
 
 
 def _secret_hash(secret: str) -> str:
@@ -324,10 +411,16 @@ def _session_lock(store: Path, session_id: str, *, timeout: float = 0) -> FileLo
     return FileLock(store / f"{session_id}{_SESSION_LOCK_SUFFIX}", timeout=timeout, thread_local=False)
 
 
-def _read_record_at(store: Path, session_id: str) -> dict | None:
+def _read_record_at(store: Path, session_id: str, *, strict: bool = False) -> dict | None:
+    """The session's record, or None. `strict` keeps None for a record file that does not exist: any other
+    failure to read it, such as `EIO` or `EMFILE` on a busy cell, raises a retryable refusal instead."""
     try:
         record = json.loads((store / f"{session_id}.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise SessionError("UPLOAD_SESSION_UNREADABLE", "the upload session cannot be read right now", 503) from exc
         return None
     if not isinstance(record, dict) or record.get("id") != session_id:
         return None
@@ -336,10 +429,10 @@ def _read_record_at(store: Path, session_id: str) -> dict | None:
     return record
 
 
-def _read_record(store: Path, session_id: str) -> dict | None:
-    record = _read_record_at(store, session_id)
+def _read_record(store: Path, session_id: str, *, strict: bool = False) -> dict | None:
+    record = _read_record_at(store, session_id, strict=strict)
     if record is None and delegated_source(session_id):
-        return _read_record_at(store / _RECEIPTS_DIRNAME, session_id)
+        return _read_record_at(store / _RECEIPTS_DIRNAME, session_id, strict=strict)
     return record
 
 
@@ -377,17 +470,36 @@ def _expired(record: dict, now: float) -> bool:
     return expiry is None or expiry <= now
 
 
-def _expire(store: Path, session_id: str, vault_root: Path | None, now: float) -> dict | None:
+def _expire(store: Path, session_id: str, vault_root: Path | None, now: float, *, strict: bool = False) -> dict | None:
     """Clean up only when the part and commit are idle, after re-reading expiry."""
     with _session_lock(store, session_id):
-        record = _read_record(store, session_id)
+        record = _read_record(store, session_id, strict=strict)
         expiry = _expiry_timestamp(record)
         if expiry is None:
             return None
         if expiry > now:
             return record
         _drop(store, session_id, vault_root)
+    if record.get("state") in _LIVE:
+        _end_ticket_arrival(record, vault_root, **_expiry_outcome(record))
     return None
+
+
+def _expiry_outcome(record: dict) -> dict[str, str]:
+    """The state, code and reason a ticket's status keeps when its session expires."""
+    if record.get("state") == RECEIVING:
+        return {"state": "failed", "code": "UPLOAD_SESSION_EXPIRED",
+                "reason": "the upload expired before every part arrived, so nothing was kept"}
+    if record.get("state") == COMMITTING:
+        reason = ("the upload expired while its save was finishing; the save may have finished. "
+                  "Check whether the file is already kept before sending it again")
+        if record.get("code"):
+            return {"state": "unknown", "code": record["code"], "reason": f"{reason}: {record.get('reason')}"}
+        return {"state": "unknown", "code": "UPLOAD_SESSION_EXPIRED", "reason": reason}
+    reason = "the upload expired before its save finished, so nothing was kept"
+    if record.get("code"):
+        return {"state": "failed", "code": record["code"], "reason": f"{reason}: {record.get('reason')}"}
+    return {"state": "failed", "code": "UPLOAD_SESSION_EXPIRED", "reason": reason}
 
 
 def sweep(vault_root: Path) -> None:
@@ -398,6 +510,9 @@ def sweep(vault_root: Path) -> None:
 
 
 def _sweep_entries(vault_root: Path) -> Generator[tuple[Path, Path], None, None]:
+    from . import upload_handoff
+    from .state_paths import vault_state_dir
+
     for store in _existing_stores(vault_root):
         for directory in (store, store / _RECEIPTS_DIRNAME):
             try:
@@ -406,6 +521,16 @@ def _sweep_entries(vault_root: Path) -> Generator[tuple[Path, Path], None, None]
                         yield store, Path(entry.path)
             except FileNotFoundError:
                 continue
+    # Status expiry shares this bounded serving-runtime pass. Issuing a ticket reads none of these records.
+    status = vault_state_dir(vault_root) / upload_handoff.STATUS_STORE_DIRNAME
+    if status.exists():
+        try:
+            status = private_state.store(vault_root, upload_handoff.STATUS_STORE_DIRNAME)
+            with os.scandir(status) as entries:
+                for entry in entries:
+                    yield status, Path(entry.path)
+        except FileNotFoundError:
+            pass
 
 
 def _absent(*paths: Path | str, dir_fd: int | None = None) -> bool:
@@ -466,14 +591,22 @@ def _reap_orphan_lock(store: Path, path: Path) -> None:
 
 
 def _sweep_entry(vault_root: Path, store: Path, path: Path, now: float) -> None:
+    from . import upload_handoff
     from .cli_ops import OpError
 
+    if store.name == upload_handoff.STATUS_STORE_DIRNAME:
+        upload_handoff.sweep_status_entry(path, now)
+        return
     if path.suffix == _SESSION_LOCK_SUFFIX:
         _reap_orphan_lock(store, path)
         return
     if path.suffix == ".json":
         if valid_session_id(path.stem):
             record = _read_record_at(path.parent, path.stem)
+            if record is None and path.parent == store:
+                # A receipt outlives its session, so only a live record ends this way.
+                _remove_unparseable(store, path, now)
+                return
             expiry = _expiry_timestamp(record)
             if expiry is not None and expiry <= now:
                 try:
@@ -501,6 +634,35 @@ def _sweep_entry(vault_root: Path, store: Path, path: Path, now: float) -> None:
                 leaf = f"{session_id}.json"
                 if _absent(store / leaf, store / _RECEIPTS_DIRNAME / leaf):
                     _remove(path)
+    except (OSError, Timeout):
+        pass
+
+
+def _unparseable_since(path: Path, before: float) -> bool:
+    """Whether the record file reads but does not parse, and was last written before `before`."""
+    try:
+        if path.stat().st_mtime >= before:
+            return False
+        json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return True
+    except OSError:
+        # A read that fails, such as `EIO` on a busy cell, is no proof that the record is broken.
+        return False
+    return False
+
+
+def _remove_unparseable(store: Path, path: Path, now: float) -> None:
+    """Remove a record that has not parsed for a whole session lifetime, so the session answers as gone.
+
+    Every part and state change rewrites the record whole, so no write has reached it for that long, and the
+    session would have expired by now. Until then `open_session` answers a retryable 503 for it. The part file
+    goes on a later pass, as for any part whose record is gone.
+    """
+    try:
+        with _session_lock(store, path.stem):
+            if _unparseable_since(path, now - TTL_SECONDS):
+                _remove(path)
     except (OSError, Timeout):
         pass
 
@@ -555,29 +717,42 @@ class Session:
 
     def view(self) -> dict[str, Any]:
         """What `GET` answers: the state, and the receipt once committed."""
-        out: dict[str, Any] = {
+        out: dict[str, Any] = {}
+        receipt = self.record.get("receipt")
+        if isinstance(receipt, dict) and isinstance(receipt.get("outcome"), str):
+            # A receipt that leads with the plain sentence keeps that lead in the read.
+            out["outcome"] = receipt["outcome"]
+        out.update({
             "state": self.record["state"],
             "offset": self.offset(),
             "length": self.length,
-        }
+        })
         if self.record.get("code"):
             out["code"] = self.record["code"]
             out["reason"] = self.record.get("reason")
-        if self.record.get("receipt") is not None:
-            out["receipt"] = self.record["receipt"]
+        if receipt is not None:
+            out["receipt"] = receipt
         return out
+
+
+def _open_commits(vault_root: Path) -> Iterator[tuple[Path, dict]]:
+    """Each session whose bytes all arrived and whose commit has not ended: what a start resumes."""
+    for store in _existing_stores(vault_root):
+        for meta in store.glob("*.json"):
+            record = _read_record_at(store, meta.stem)
+            if record and _can_start(store, record):
+                yield store, record
 
 
 def startup_sweep(vault_root: Path) -> list[Session]:
     """At the serving runtime's start: sweep an existing store; return the commits to resume."""
     sweep(vault_root)
-    pending = []
-    for store in _existing_stores(vault_root):
-        for meta in store.glob("*.json"):
-            record = _read_record_at(store, meta.stem)
-            if record and _can_start(store, record):
-                pending.append(Session(store, record, vault_root))
-    return pending
+    return [Session(store, record, vault_root) for store, record in _open_commits(vault_root)]
+
+
+def open_commit_count(vault_root: Path) -> int:
+    """The commits that a start resumes and that have not ended yet; read-only `store.pending` counts them."""
+    return sum(1 for _ in _open_commits(vault_root))
 
 
 def create(
@@ -589,11 +764,16 @@ def create(
     target: dict[str, Any],
     max_bytes: int,
     source_handoff: dict[str, Any] | None = None,
+    recover_open: bool = False,
+    supersede: bool = False,
 ) -> tuple[Session, str]:
-    """Open a session for `length` bytes; return it with the secret only the client keeps.
+    """Open a session for `length` bytes and return it with its secret.
 
     `target` is what the commit needs (destination, filename, flags); the route
-    has validated it.
+    has validated it. With `supersede`, the open first retires every older session
+    that `supersedes` matches, so its slot and room come back before they are counted.
+    The Cloud route that supersedes fenced the commit's room before it spent the ticket,
+    counting those sessions as free; when one of them stays, the open fences it again.
     """
     if length < 0:
         raise SessionError("INVALID_UPLOAD", "`Upload-Length` must be a non-negative integer", 400)
@@ -609,18 +789,89 @@ def create(
             if source_handoff is not None:
                 store = _store(vault_root, delegated=True)
                 private_state.sync_directory(store.parent)
-            return _create_locked(vault_root, store, binding, length, sha256, target, source_handoff)
+            # Inside the create lock, so no other open counts the slots and room in between.
+            if supersede and not _retire_superseded(vault_root, supersedes(binding, sha256, target)):
+                # An older session stayed with the room that the precheck counted as free. This refusal comes
+                # before any record, so the route gives the ticket back.
+                require_commit_room(vault_root, length, target)
+            return _create_locked(vault_root, store, binding, length, sha256, target, source_handoff, recover_open)
     except Timeout as exc:
         raise SessionError("UPLOAD_SESSION_BUSY", "another upload session is being opened", 409) from exc
 
 
-def _create_locked(
-    vault_root: Path, store: Path, binding: str, length: int, sha256: str, target: dict[str, Any],
-    source_handoff: dict[str, Any] | None,
-) -> tuple[Session, str]:
-    now = _now()
+def supersedes(binding: str, sha256: str, target: dict[str, Any], *, forecast: bool = False) -> Callable[[dict], bool]:
+    """Match the older sessions that a new session for this binding, digest and target retires.
+
+    The same login sending the same file to the same place again has given up its older send, which a sandbox
+    reset or a lost session file leaves holding its declared length and a slot until it expires. Only a session
+    still receiving parts is retired: one with every byte is verifying or saving them. A `forecast` runs at ticket
+    issue, before the open names its whole target: there the target's own fields decide, and the open checks again.
+    """
+    # The record keeps its target as JSON, so compare it with the same form of the new one.
+    wanted = json.loads(json.dumps(target))
+
+    def matches(record: dict) -> bool:
+        held = record.get("target")
+        if (record.get("state") != RECEIVING or record.get("binding") != binding
+                or record.get("sha256") != sha256 or not isinstance(held, dict)):
+            return False
+        if forecast:
+            return all(held.get(key) == value for key, value in wanted.items())
+        return held == wanted
+
+    return matches
+
+
+def _retire_superseded(vault_root: Path, replaces: Callable[[dict], bool]) -> bool:
+    """Retire every live session that `replaces` matches, with its bytes, slot and commit credit.
+
+    Whether every match was retired. One that a part holds, that a part completed since the scan, or whose
+    cleanup fails, stays.
+    """
+    from .cli_ops import OpError
+
+    retired = []
+    stayed = False
+    for existing_store in _existing_stores(vault_root):
+        for meta in existing_store.glob("*.json"):
+            record = _read_record_at(existing_store, meta.stem)
+            if not record or _expired(record, _now()) or not replaces(record):
+                continue
+            try:
+                with _session_lock(existing_store, record["id"]):
+                    # Re-read under the lock: a part may have completed it since the scan.
+                    current = _read_record_at(existing_store, record["id"])
+                    if current is not None and not _expired(current, _now()) and replaces(current):
+                        _drop(existing_store, current["id"], vault_root)
+                        retired.append(current)
+                        continue
+            except Timeout:
+                # A part is being written to it now, so its sender is still there: that session stays.
+                pass
+            except (OpError, OSError, sqlite3.Error):
+                # The new open goes on and counts what remains; expiry retires the older session as before.
+                log.warning("a superseded upload session could not be retired", exc_info=True)
+            # Matched when the open's precheck counted its room as free, and not retired now.
+            stayed = True
+    for record in retired:
+        _end_ticket_arrival(record, vault_root, state="failed", code="UPLOAD_SESSION_SUPERSEDED",
+                            reason="a newer upload of the same file to the same place replaced this one, "
+                                   "so nothing was kept from it")
+    return not stayed
+
+
+def _open_sessions(
+    vault_root: Path, now: float, *, binding: str | None = None, replaces: Callable[[dict], bool] | None = None,
+) -> tuple[int, int, int]:
+    """Count `binding`'s live sessions, sum the bytes every receiving session has still to send, and the reclaimable.
+
+    Those unsent bytes are already promised to the vault's volume, so every room check subtracts them. A session
+    that `replaces` matches is one the new open will retire: it takes no slot and promises no bytes, and the bytes
+    it has received come back as free bytes, which the last figure sums.
+    """
     live = 0
-    reserved = 0
+    unsent = 0
+    reclaimed = 0
     # The legacy flat directory stays readable by previous workers. Delegated
     # receipts live outside this scan, and cleanup stays outside the create lock.
     for existing_store in _existing_stores(vault_root):
@@ -628,15 +879,33 @@ def _create_locked(
             record = _read_record_at(existing_store, meta.stem)
             if not record or record.get("state") not in _LIVE or _expired(record, now):
                 continue
-            if record.get("binding") == binding:
+            existing = Session(existing_store, record)
+            if replaces is not None and replaces(record):
+                reclaimed += _part_size(existing.part)
+                continue
+            if binding is not None and record.get("binding") == binding:
                 live += 1
             if record.get("state") == RECEIVING:
-                existing = Session(existing_store, record)
-                reserved += max(int(record.get("length") or 0) - existing.offset(), 0)
+                unsent += max(int(record.get("length") or 0) - existing.offset(), 0)
+    return live, unsent, reclaimed
+
+
+def _bound_session_id(ticket_sha256: str) -> str:
+    return SOURCE_ID_PREFIX + ticket_sha256[:32]
+
+
+def _create_locked(
+    vault_root: Path, store: Path, binding: str, length: int, sha256: str, target: dict[str, Any],
+    source_handoff: dict[str, Any] | None, recover_open: bool,
+) -> tuple[Session, str]:
+    now = _now()
+    live, reserved, _ = _open_sessions(vault_root, now, binding=binding)
     if live >= MAX_LIVE_PER_BINDING:
         raise SessionError(
             "UPLOAD_SESSION_QUOTA",
-            f"at most {MAX_LIVE_PER_BINDING} upload sessions may be open at once; finish or cancel one",
+            f"at most {MAX_LIVE_PER_BINDING} upload sessions may be open at once. An open upload of this vault "
+            f"expires {TTL_SECONDS // 3600} hours after its last part, or after it opened if no part arrived; "
+            "finish an open one with its send line, or wait for it to expire",
             429,
         )
     with _vault_upload_room(vault_root) as room:
@@ -645,9 +914,10 @@ def _create_locked(
             room.require(length + (reserved if same_volume else 0), upload_size=length)
     if reserved + length > shutil.disk_usage(store).free:
         raise SessionError("UPLOAD_SESSION_NO_SPACE", "not enough free disk space for this upload", 507)
-    secret = secrets.token_urlsafe(32)
     prefix = SOURCE_ID_PREFIX if source_handoff is not None else ""
-    session_id = prefix + secrets.token_hex(16)
+    ticket_sha256 = source_handoff["ticket_sha256"] if recover_open and source_handoff is not None else None
+    session_id = _bound_session_id(ticket_sha256) if ticket_sha256 is not None else prefix + secrets.token_hex(16)
+    secret = secrets.token_urlsafe(32)
     record = {
         "id": session_id,
         "binding": binding,
@@ -661,12 +931,17 @@ def _create_locked(
         "expires": now + TTL_SECONDS,
         **({"source_handoff": source_handoff, "durable_offset": 0} if source_handoff is not None else {}),
     }
+    if ticket_sha256 is not None:
+        # A spent ticket can locate the record but must go through the checked open route to read its secret.
+        record["open_secret"] = secret
     part = store / f"{session_id}.part"
     # A startup sweep uses the same lock when it finds a part before its record.
     with _session_lock(store, session_id, timeout=_LOCK_WAIT_SECONDS):
         descriptor = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0), 0o600)
         os.close(descriptor)
         try:
+            # A session can wait for its first part past the original ticket's expiry.
+            keep_status(vault_root, record)
             _write_record(store, record)
         except BaseException:
             _remove(part)
@@ -676,28 +951,48 @@ def _create_locked(
     return Session(store, record, vault_root), secret
 
 
+def find_bound_session(
+    vault_root: Path, *, ticket_sha256: str, length: int, sha256: str,
+) -> tuple[Session, str] | None:
+    """Read an existing matching opening record. The caller must recheck the issuing login before returning it."""
+    store = _store(vault_root, delegated=True)
+    record = _read_record(store, _bound_session_id(ticket_sha256))
+    if (record is None or _expired(record, _now()) or record["source_handoff"].get("ticket_sha256") != ticket_sha256
+            or record.get("length") != length or record.get("sha256") != sha256):
+        return None
+    secret = record.get("open_secret")
+    if not isinstance(secret, str) or not valid_session_secret(secret):
+        return None
+    return Session(store, record, vault_root), secret
+
+
 def open_session(vault_root: Path, session_id: str, secret: str | None) -> Session:
-    """The session this id and secret name; anything else is one `NOT_FOUND`."""
+    """The session this id and secret name; anything else is one `NOT_FOUND`.
+
+    Each refusal here knows the session is gone (`SessionError.gone`): no record, a secret that does not match,
+    or an expired session. A record that cannot be read is no such proof, so it answers a retryable 503.
+    """
     delegated = delegated_source(session_id)
     if not valid_session_id(session_id) or not valid_session_secret(secret or ""):
-        raise _not_found()
+        raise _not_found(gone=True)
     store = _store(vault_root, delegated=delegated)
-    record = _read_record(store, session_id)
+    record = _read_record(store, session_id, strict=True)
     if record is None or not hmac.compare_digest(
         str(record.get("secret_sha256")).encode(), _secret_hash(str(secret)).encode()
     ):
-        raise _not_found()
+        raise _not_found(gone=True)
     now = _now()
     expiry = _expiry_timestamp(record)
     if expiry is None:
-        raise _not_found()
+        raise _not_found(gone=True)
     if expiry <= now:
         try:
-            record = _expire(store, session_id, vault_root, now)
+            record = _expire(store, session_id, vault_root, now, strict=True)
         except Timeout:
-            record = None
+            # A part or the commit holds the session, so its expiry may still move: no proof that it is gone.
+            raise SessionError("UPLOAD_SESSION_EXPIRED", "this upload session has expired", 410) from None
         if record is None:
-            raise SessionError("UPLOAD_SESSION_EXPIRED", "this upload session has expired", 410)
+            raise SessionError("UPLOAD_SESSION_EXPIRED", "this upload session has expired", 410, gone=True)
     return Session(store, record, vault_root)
 
 
@@ -719,6 +1014,14 @@ def _reconcile_source_part(session: Session) -> None:
     except OSError as exc:
         raise SessionError("UPLOAD_SESSION_BUSY", "the held upload could not be synced", 503) from exc
     session.record = record
+
+
+def awaits_bytes(session: Session) -> bool:
+    """Whether the session still waits for bytes from its sender: the only session that a read-only vault refuses.
+
+    A session whose bytes all arrived, or that has ended, is admitted work (OpenSpec name-the-serving-vault D12).
+    """
+    return session.record["state"] == RECEIVING and session.offset() < session.length
 
 
 def held_offset(session: Session) -> int:
@@ -749,6 +1052,8 @@ def delete(session: Session) -> None:
             _drop(session.store, session.id, session.vault_root)
     except Timeout as exc:
         raise committing from exc
+    _end_ticket_arrival(current or session.record, session.vault_root, state="failed", code="UPLOAD_CANCELLED",
+                        reason="the upload was cancelled before it finished, so nothing was kept")
 
 
 @contextmanager
@@ -766,14 +1071,78 @@ def _vault_upload_room(vault_root: Path, *, reserve: bool = False):
         raise SessionError(error.code, error.message, 503, retry_headers(error)) from error
 
 
+def require_commit_room(
+    vault_root: Path, length: int, target: dict[str, Any], *, replaces: Callable[[dict], bool] | None = None,
+) -> None:
+    """Before a Cloud session ticket is spent, fence the peak its commit reserves (add-cloud-upload-sessions D6).
+
+    `reserve_commit` charges `allocated(length) * copies` at commit; the same peak is required
+    here through `require`, with no credit row, because the session that names a credit does not
+    exist yet. A container's member sizes join only at commit, which re-checks them. The refusal
+    names the room and leaves the ticket usable.
+
+    A served cell without an upload floor keeps no room ledger, so there the parts and the commit's
+    copies meet the volume's free bytes directly, less the bytes other open sessions have still to send.
+    A held session's file reaches the vault through a save that copies it at least twice and checks no
+    room on a Cloud cell: the save that redeems the hold, or the save on arrival of a destination. A
+    session without a hold, such as a Source that commits itself, copies only its commit's stages.
+    `replaces` matches the older sessions that this one's open retires, whose room counts as free.
+    """
+    if not media_capacity.managed_allocations(vault_root):
+        copies = commit_copy_count(vault_root, target)
+        if target.get("hold"):
+            # A hold's save spools the file to TMPDIR (the vault's volume on a cell), then copies that into a stage.
+            copies = max(2, copies)
+        _, unsent, reclaimed = _open_sessions(vault_root, _now(), replaces=replaces)
+        room = shutil.disk_usage(vault_root).free + reclaimed - unsent
+        if length * (copies + 1) > room:
+            largest = max(room, 0) // (copies + 1)
+            raise SessionError(
+                "UPLOAD_SESSION_NO_SPACE",
+                f"the vault can take a file of at most {largest:,} bytes now, so nothing was kept. "
+                f"Tell the person that {largest:,} bytes is the largest file the vault can take now",
+                507,
+            )
+        return
+    copies = commit_copy_count(vault_root, target)
+    if not copies:
+        return
+    with _vault_upload_room(vault_root) as room:
+        if room is None:
+            return
+        peak = room.allocated(length) * copies
+        if peak > 0 and room.free - room.reserved - peak < room.floor_for(length):
+            held = f" Other uploads have reserved {room.reserved:,} bytes." if room.reserved else ""
+            raise SessionError(
+                "UPLOAD_SESSION_NO_SPACE",
+                f"the vault has {room.free:,} free bytes and a {room.floor_for(length):,}-byte floor.{held} "
+                f"This upload needs {peak:,} bytes at commit, so nothing was kept",
+                507,
+            )
+
+
+def _redeemed_later(target: dict) -> bool:
+    """A hold without a destination: its commit only holds the file, and a later save copies it into the vault."""
+    return bool(target.get("hold")) and "destination" not in target
+
+
 def commit_copy_count(vault_root: Path, target: dict) -> int:
-    """Count the stages that coexist on the vault volume before a normal session installs."""
-    from . import add, preserve, vault
+    """Count the stages that coexist on the vault volume before a session's commit installs."""
+    from . import add, original_pool, preserve, vault
 
     if target.get("archive") is not None:
         # A member upload meters the actual compressed output and can reuse existing blobs.
         return 0
-    if target.get("lane") == "source":
+    if _redeemed_later(target):
+        # The commit links the part into the hold store and copies nothing; a hold that must copy instead,
+        # across volumes, checks its own room first. Where the vault keeps an upload floor, the later save checks
+        # the room for the vault's copy; on a Cloud cell `require_commit_room` fences its copies instead.
+        return 0
+    if target.get("lane") == "source" and not target.get("filename"):
+        # A ticket that names no file cannot say whether its name will pool, and the suffix of no name is refused:
+        # count it as pooled wherever the vault pools named originals.
+        pooled = original_pool.enabled(vault_root)
+    elif target.get("lane") == "source":
         pooled = add.pools_named_original(vault_root, f"artifact{add.source_artifact_suffix(target['filename'])}")
     else:
         pooled = preserve.pools_evidence_original(vault_root, target["filename"])
@@ -883,7 +1252,43 @@ Committer = Callable[[Path, dict], dict]
 
 
 def _fail(store: Path, record: dict, code: str, reason: str, vault_root: Path | None) -> None:
+    # The status goes first: a reader who sees the session failed then finds it settled, and a stop between
+    # the two writes leaves a live session that the sweep expires, not a status stuck at `arriving`.
+    _end_ticket_arrival(record, vault_root, state="refused", code=code, reason=reason)
     _finish(store, {**record, "state": FAILED, "code": code, "reason": reason}, vault_root)
+
+
+def _ticket_key(record: dict) -> str | None:
+    """The digest of the ticket that opened a session, which names its status record."""
+    key = (record.get("source_handoff") or {}).get("ticket_sha256")
+    return key if isinstance(key, str) else None
+
+
+def _ticket_status_name(record: dict) -> str | None:
+    """The status record's name, derived from the digest of the ticket that opened the session."""
+    from . import upload_handoff
+
+    return upload_handoff.status_name_of(_ticket_key(record))
+
+
+def keep_status(vault_root: Path, record: dict) -> None:
+    """Keep a bound ticket's status through an open session and the hold its commit makes."""
+    from . import held_uploads, upload_handoff
+
+    if record.get("state") in _LIVE and upload_handoff.bound_to_save(record["target"]):
+        if (name := _ticket_status_name(record)) is not None:
+            upload_handoff.extend_status(vault_root, name, float(record["expires"]) + held_uploads.HOLD_TTL_SECONDS)
+
+
+def _end_ticket_arrival(record: dict, vault_root: Path | None, **outcome: str) -> None:
+    """Settle the status of the ticket that opened a session which ends with nothing kept."""
+    name = _ticket_status_name(record)
+    if vault_root is None or name is None:
+        return
+    # The ticket's status store belongs to the handoff module, which builds on this one.
+    from . import upload_handoff
+
+    upload_handoff.end_arrival(vault_root, name, **outcome)
 
 
 def _release_credit(vault_root: Path | None, session_id: str) -> None:
@@ -891,7 +1296,7 @@ def _release_credit(vault_root: Path | None, session_id: str) -> None:
         return
     try:
         media_capacity.release_commit_credit(vault_root, session_id)
-    except Exception:  # The terminal receipt survives and expiry can retire its credit again.
+    except Exception:  # noqa: BLE001 - the terminal receipt survives and expiry can retire its credit again.
         log.warning("upload session credit cleanup will retry at expiry", exc_info=True)
 
 
@@ -1021,6 +1426,10 @@ def _commit_locked(store: Path, session_id: str, committer: Committer, running: 
         record_caller_refusal(refusal, tool="upload_session", code=code)
         running.parked = code
     _write_record(store, {**record, "state": RETRYABLE, "code": code, "reason": reason})
+    if vault_root is not None and (name := _ticket_status_name(record)) is not None:
+        from . import upload_handoff
+
+        upload_handoff.wait_for_save(vault_root, name, code=code, reason=reason)
 
 
 def _can_start(store: Path, record: dict) -> bool:

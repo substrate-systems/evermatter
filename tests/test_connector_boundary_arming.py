@@ -5,8 +5,9 @@ import json
 import pytest
 from test_connector_boundary import configured_boundary as configured_boundary
 
-from evermatter import reserved_paths, state_migration
+from evermatter import layout, reserved_paths, state_migration
 from evermatter.governance import connector_boundary, principal
+from evermatter.relayout import disk_entries
 
 
 def test_arming_requires_offline_authority_and_missing_configuration_cannot_disarm(configured_boundary, vault, monkeypatch):
@@ -91,3 +92,20 @@ def test_maintenance_command_arms_the_configured_boundary(configured_boundary, v
     assert json.loads(capsys.readouterr().out)["success"]
     assert connector_boundary.read_requirement(vault) is not None
     state_migration.require_vault_state_ready(vault)
+
+
+def test_offline_layout_move_keeps_the_connector_armed(configured_boundary, vault):
+    authority = state_migration.assert_offline_migration_authority(source="isolated layout rehearsal")
+    state_migration.arm_connector_boundary_offline(vault, authority=authority)
+    requirement = vault / connector_boundary.requirement_relative_path()
+    before = requirement.read_bytes()
+    moved = disk_entries.capture(vault, layout.Layout.NESTED, layout.Layout.ROOT)
+    with principal.request_scope(principal.owner_principal(surface="library")):
+        layout.write_record(vault, layout.Layout.ROOT, unmanaged=("records",))
+    disk_entries.move(vault, layout.Layout.NESTED, layout.Layout.ROOT, moved, lambda: None)
+    layout.bind(vault)
+
+    assert not requirement.exists()
+    assert (vault / connector_boundary.requirement_relative_path()).read_bytes() == before
+    state_migration.require_vault_state_ready(vault)
+    assert connector_boundary.capture_folders(vault) == ("Capture",)

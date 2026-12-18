@@ -1650,6 +1650,32 @@ def frontmatter_entry_spans(yaml_text: str) -> dict[str, tuple[int, int]]:
     return spans
 
 
+def frontmatter_string_spans(yaml_text: str) -> dict[tuple[str | int, ...], tuple[str, int, int]]:
+    """The locators, values and exact spans of the block's string scalars."""
+    document = vault.yaml.compose(yaml_text, Loader=vault.yaml.SafeLoader)
+    spans: dict[tuple[str | int, ...], tuple[str, int, int]] = {}
+    seen: set[int] = set()
+
+    def scan(node: vault.yaml.nodes.Node, locator: tuple[str | int, ...]) -> None:
+        # An alias has its target's marks. A single-location edit must never patch the target instead.
+        if id(node) in seen:
+            raise FrontmatterSpliceError("INVALID_FRONTMATTER", "frontmatter pointer uses a YAML alias")
+        seen.add(id(node))
+        if isinstance(node, vault.yaml.nodes.MappingNode):
+            for key, value in node.value:
+                if isinstance(key, vault.yaml.nodes.ScalarNode):
+                    scan(value, (*locator, key.value))
+        elif isinstance(node, vault.yaml.nodes.SequenceNode):
+            for index, value in enumerate(node.value):
+                scan(value, (*locator, index))
+        elif isinstance(node, vault.yaml.nodes.ScalarNode) and node.tag == "tag:yaml.org,2002:str":
+            spans[locator] = (node.value, node.start_mark.index, node.end_mark.index)
+
+    if document is not None:
+        scan(document, ())
+    return spans
+
+
 def splice_frontmatter_fields(
     yaml_text: str,
     changes: Mapping[str, Any],

@@ -40,6 +40,7 @@ from evermatter import (
     query_data,
     registry_history,
     server,
+    serving_vault,
     temporal,
     working_set,
 )
@@ -325,6 +326,34 @@ def test_record_writes_one_recap_and_binds_revision_one(vault: Path) -> None:
     assert frontmatter["client"] == "claude-code"
     identity = memory_refs.read_identity(frontmatter).id
     assert memory_refs.memory_ref(identity) == result["source"]["ref"]
+
+
+def test_a_recap_whose_about_names_no_page_commits_and_names_what_it_skipped(vault: Path) -> None:
+    with request_scope(owner_principal(surface="mcp")):
+        result = _record(vault, about=["project:harbor", "evermatter://map/topic/harbor"])
+
+    assert result["revision"] == 1
+    assert result["about_skipped"] == 2
+    assert result["warnings"] == [
+        episode_memory.about_refused_warning(("project:harbor", "evermatter://map/topic/harbor"))
+    ]
+    assert "'project:harbor'" in result["warnings"][0]
+
+
+def test_a_recap_links_a_page_named_by_its_short_id(vault: Path) -> None:
+    """search_memory hands out short ids beside refs; an agent that passes one keeps the link."""
+    from evermatter import page_names
+
+    reference = _write_note(vault, "lamp-research", "22222222-2222-4222-8222-222222222222")
+    short_id = page_names.read_identity(vault, "Knowledge Base/Notes/Insights/lamp-research.md").id
+    with request_scope(owner_principal(surface="mcp")):
+        result = _record(vault, about=[short_id, "zzzzzzz.zzzz"])
+        stored = episode_recovery.EpisodeInputOwner(vault)._store().read(episode_model.episode_id(KEY))
+
+    assert result["revision"] == 1
+    assert result["about_skipped"] == 1
+    assert result["warnings"] == [episode_memory.about_refused_warning(("zzzzzzz.zzzz",))]
+    assert stored["state"]["input_revisions"][0]["evidence"]["about"] == [reference]
 
 
 def test_record_mints_a_key_when_the_client_holds_none(vault: Path) -> None:
@@ -974,7 +1003,7 @@ def test_unproved_episode_references_return_a_bounded_retryable_failure_without_
     assert error["code"] == "REFERENCE_PREPARATION_UNAVAILABLE"
     assert error["retry"]["tool"] == "episode_memory"
     assert error["message"].startswith("Not saved:")
-    assert error["message"].endswith(f"Your input is kept as {error['kept']['ref']}.")
+    assert error["message"].endswith(f"Your input is kept as {error['kept']['ref']}. {serving_vault.FAILED_WRITE_RULE}")
     detail = result["diagnostics"]["error"]
     assert result["diagnostics"]["success"] is False
     assert detail["status"] == "retryable" and detail["committed"] is False
@@ -1018,7 +1047,7 @@ def test_reference_preparation_respects_existing_waiter_capacity_without_a_busy_
         writer_lease._release_capture_waiter_slot()
     assert failure.value.code == "REFERENCE_PREPARATION_UNAVAILABLE"
     assert failure.value.details["committed"] is False
-    assert "exomem_mutation_busy_total" not in metrics
+    assert "evermatter_mutation_busy_total" not in metrics
     assert _episodes(vault) == []
     monkeypatch.setattr(memory_refs, "_reference_owners_read_only", real_owners)
     assert _reference_record(manager, vault, reference)["revision"] == 1
@@ -1387,6 +1416,21 @@ def test_direct_heat_failure_does_not_turn_committed_episode_into_retryable_erro
     assert (vault / result["source"]["path"]).exists()
 
 
+def test_a_recap_that_the_earlier_caps_accepted_records_again_without_a_write(vault: Path) -> None:
+    """Within the earlier per-line and per-list caps a recap renders the digest that the release
+    before them wrote (pinned here), so recording it again after an upgrade writes nothing."""
+    with request_scope(owner_principal(surface="mcp")):
+        first = _record(vault)
+        page = vault / first["source"]["path"]
+        assert _frontmatter(page)["episode_digest"] == "199e671d9c09ddd7566df1692d3c1ed250f3689a9fb7f15a78fba4f907132a05"
+        before = {file: file.read_bytes() for file in _episodes(vault)}
+
+        again = _record(vault)
+
+    assert again["idempotent"] is True
+    assert {file: file.read_bytes() for file in _episodes(vault)} == before
+
+
 def test_a_ledger_failure_after_the_write_is_idempotent_on_retry(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1426,7 +1470,7 @@ def test_a_ledger_failure_after_the_write_is_idempotent_on_retry(
     # A Source retry must not count another plan or another heat event.
     for name in (
         "source.counts", "source.index_planning",
-        "indexes.source_census",
+        "indexes.listing_counts",
         "episode.heat_attribution", "episode.heat_record",
     ):
         assert phases[name]["count"] == 1
@@ -1521,12 +1565,14 @@ def test_a_refused_recap_writes_nothing(vault: Path) -> None:
     assert _episodes(vault) == []
 
 
-def test_record_commits_without_about_when_pending_identity_is_unprovable(vault: Path) -> None:
+@pytest.mark.parametrize("named_by", ["ref", "short_id"])
+def test_record_commits_without_about_when_pending_identity_is_unprovable(vault: Path, named_by: str) -> None:
     import test_pending_recall_delta as delta
 
-    from evermatter import pending_recall
+    from evermatter import page_names, pending_recall
 
     reference = _write_note(vault, "reference-target", "11111111-1111-4111-8111-111111111111")
+    short_id = page_names.read_identity(vault, "Knowledge Base/Notes/Insights/reference-target.md").id
     blocked = "Knowledge Base/Notes/Insights/blocked.md"
     delta._publish_change(
         vault,
@@ -1540,7 +1586,7 @@ def test_record_commits_without_about_when_pending_identity_is_unprovable(vault:
     pending_recall.reset()
 
     with request_scope(owner_principal(surface="mcp")):
-        result = _record(vault, about=[reference])
+        result = _record(vault, about=[reference if named_by == "ref" else short_id])
 
     assert result["revision"] == 1 and result["about_skipped"] == 1
     assert result["warnings"] == [episode_memory.ABOUT_UNSETTLED_WARNING]
@@ -1698,7 +1744,8 @@ def test_material_binding_and_keyed_read_cross_the_three_public_doors(vault, mon
     }},
         headers={"Authorization": "Bearer sekret"})
     assert rest.status_code == 200, rest.text
-    assert cli == rest.json()["data"] == native
+    # Only the MCP door adds the `store` block that names the serving vault.
+    assert cli == rest.json()["data"] == {key: value for key, value in native.items() if key != "store"}
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "episode_memory")
     assert commands.invocation_is_read_only(command, {"action": "material"})
     assert not commands.invocation_is_read_only(command, {"action": "input"})

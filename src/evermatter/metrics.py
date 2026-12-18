@@ -46,6 +46,11 @@ SNAPSHOT_FILENAME = "metrics-snapshot.json"
 _Key = tuple[str, tuple[tuple[str, str], ...]]
 
 
+def _restored_name(name: str) -> str:
+    # A snapshot written by the release before the rename names its series `exomem_*`; it keeps its counts.
+    return f"evermatter_{name.removeprefix('exomem_')}" if name.startswith("exomem_") else name
+
+
 def _label_key(labels: Mapping[str, Any] | None) -> tuple[tuple[str, str], ...]:
     if not isinstance(labels, Mapping):
         return ()
@@ -135,19 +140,21 @@ class MetricsRegistry:
                 for entry in data.get("counters") or []:
                     if not isinstance(entry, Mapping):
                         continue
-                    key = (str(entry.get("name")), _label_key(entry.get("labels")))
-                    self._counters[key] = int(entry.get("value", 0))
+                    key = (_restored_name(str(entry.get("name"))), _label_key(entry.get("labels")))
+                    # Add, never assign: after a rollback one snapshot holds a series under both names.
+                    self._counters[key] = self._counters.get(key, 0) + int(entry.get("value", 0))
                 bounds = data.get("bucket_bounds_ms")
                 if isinstance(bounds, list) and tuple(bounds) == self._buckets:
                     for entry in data.get("histograms") or []:
                         if not isinstance(entry, Mapping):
                             continue
-                        key = (str(entry.get("name")), _label_key(entry.get("labels")))
+                        key = (_restored_name(str(entry.get("name"))), _label_key(entry.get("labels")))
                         buckets = entry.get("buckets")
                         if isinstance(buckets, list) and len(buckets) == len(self._buckets) + 1:
-                            self._hist_buckets[key] = [int(x) for x in buckets]
-                            self._hist_sum[key] = float(entry.get("sum", 0.0))
-                            self._hist_count[key] = int(entry.get("count", 0))
+                            held = self._hist_buckets.get(key) or [0] * len(buckets)
+                            self._hist_buckets[key] = [a + int(b) for a, b in zip(held, buckets)]
+                            self._hist_sum[key] = self._hist_sum.get(key, 0.0) + float(entry.get("sum", 0.0))
+                            self._hist_count[key] = self._hist_count.get(key, 0) + int(entry.get("count", 0))
         except Exception:  # noqa: BLE001 - metrics must never break the caller
             log.debug("metrics restore failed", exc_info=True)
 

@@ -56,7 +56,11 @@ def test_site_playbook_is_idempotent_by_construction_and_never_fetches_admin_sta
     assert "substrate.infrastructure.base" in site
     assert "- k3s" in site
     assert "become: true" in site
-    assert "ansible.builtin.shell" not in combined
+    # The one shell task is the server-token guard's digest read; it never
+    # fetches or prints the token, only compares hashes. Everything else stays
+    # declarative so a converge is idempotent by construction.
+    assert combined.count("ansible.builtin.shell") == 1
+    assert "read the digest of the server token k3s runs on" in combined
     assert "ansible.builtin.fetch" not in combined
     assert "ansible.builtin.slurp" not in combined
     assert "notify:" in k3s
@@ -103,7 +107,9 @@ def test_k3s_role_pins_binary_and_hardens_single_server_configuration() -> None:
     assert "admission-control-config-file=/etc/rancher/k3s/admission-config.yaml" in config
     assert 'etcd-snapshot-schedule-cron: "*/30 * * * *"' in config
     assert "etcd-s3: true" in config
-    assert "etcd-s3-secret-key:" in config
+    assert "etcd-s3-secret-key:" not in config
+    assert "etcd-s3-access-key:" not in config
+    assert "EnvironmentFile={{ k3s_etcd_s3_env_file }}" in service
     assert "ExecStart=/usr/local/bin/k3s server" in service
     assert "omitStages:" in audit
     assert "kind: PodSecurityConfiguration" in admission

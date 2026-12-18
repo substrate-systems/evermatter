@@ -26,7 +26,7 @@ from . import write_intake_pins
 from .cli_ops import OpError
 
 if TYPE_CHECKING:
-    from .writer_lease import WriteEffect
+    from .writer_lease import ReplayOrigin, WriteEffect
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +57,10 @@ class _PendingSettlement:
     #: that landed and the ones that did not, so a retry writes it as the redeem would have. `_take`
     #: checks access again before a retry returns it.
     incomplete: Mapping[str, Any] | None = None
+    #: The identity of the caller's fresh call of the merged save, which an applied row answers.
+    origin: ReplayOrigin | None = None
+    # Retain only the refusal code. A validator can echo a discarded override in its message.
+    override_refusal: str | None = None
 
 
 # A redeem that finished its work but could not update the receipt leaves a retry of that update,
@@ -162,6 +166,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     kept = None
     try:
         command, injected, leaf = _merged_call(vault_root, taken, overrides or {})
+        # The guard adds its own values to the leaf; a fresh call of the same save carries only these.
+        resend_leaf = dict(leaf)
         if writer_lease._invocation_reads_only(command, leaf):  # noqa: SLF001 - share the dispatcher's classification
             raise OpError(
                 "INVALID_ARGUMENT",
@@ -196,8 +202,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         raise
     except Exception as error:  # noqa: BLE001 - re-raised; nothing was dispatched
         # The row is kept as it was, with this refusal.
-        _finish(vault_root, intake_id, claim, _returned(error), restore=taken.state, committed=False)
-        raise _kept(error, intake_id, taken) from None
+        _finish(vault_root, intake_id, claim, _returned(error, overrides), restore=taken.state, committed=False)
+        raise _kept(error, intake_id, taken, overrides) from None
     same_row = held is None or held.same_row
     running = Running(Path(vault_root).resolve(), intake_id, claim, get_ident(), claim)
     if not same_row:
@@ -238,12 +244,21 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                 if changed is not None:
                     _finish(vault_root, intake_id, claim, restore=taken.state, committed=False)
                     raise changed from None
-            _finish(vault_root, intake_id, claim, _returned(error), restore=taken.state, committed=False)
-            raise _kept(error, intake_id, taken) from None
-        # A committed or unknown outcome, or a fault past the dispatch: only the owner settles it
-        # (decision 12).
-        _finish(vault_root, intake_id, claim, _unknown(error))
-        raise
+            _finish(vault_root, intake_id, claim, _returned(error, overrides), restore=taken.state, committed=False)
+            raise _kept(error, intake_id, taken, overrides) from None
+        if write_intake_kept.commit_answer(error) is True:
+            # The save committed and only its reply was lost: it is applied, and a resend of this redeem reads it.
+            reply = {**write_intake.saved_without_reply(), "redeemed": {"ref": ref, "state": write_intake.APPLIED},
+                     **({"saved_before": taken.saved} if taken.saved else {})}
+            _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, reply), committed=True,
+                    origin=_resend_origin(command, injected, resend_leaf))
+            return reply
+        # An unknown outcome, or a fault past the dispatch: only the owner settles it (decision 12).
+        _finish(vault_root, intake_id, claim, _unknown(error, overrides))
+        reply = _unknown_reply(error, taken)
+        if reply is error:
+            raise
+        raise reply from error
     finally:
         write_intake._REDEEM.reset(token)  # noqa: SLF001
         if not same_row and not running.detached:
@@ -254,7 +269,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         # The source already had its copy, so the save is done and its input has nothing left to send.
         result = {**result, "redeemed": {"ref": ref, "state": write_intake.APPLIED}}
         outcome = write_intake._bounded_outcome(result)  # noqa: SLF001
-        _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome), committed=False)
+        _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome), committed=False,
+                origin=_resend_origin(command, injected, resend_leaf))
         return result
     if not same_row or wrote_nothing:
         if same_row:
@@ -287,8 +303,34 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         }
     # The drainer's own bound on a stored outcome.
     outcome = write_intake._bounded_outcome(result)  # noqa: SLF001
-    _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome), committed=True)
+    _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome), committed=True,
+            origin=_resend_origin(command, injected, resend_leaf))
     return result
+
+
+def _resend_origin(command: Any, injected: tuple[Any, ...], leaf: Mapping[str, Any]) -> ReplayOrigin | None:
+    """The identity that the caller's fresh MCP call of the merged save carries, as the intake derives it on admission.
+
+    An applied row filed under it answers that call within its retry window instead of saving it a second time.
+    None when the caller's call carries no MCP retry scope, or when the identity cannot be derived. A miss only
+    leaves a later identical call to run as before; it never answers a different call.
+    """
+    from pydantic_core import to_jsonable_python
+
+    from . import command_surface, writer_lease
+
+    try:
+        # The redeem's own call takes no implicit claim, so its leaf reads the scope that the MCP binding derives.
+        scope = command_surface.mcp_retry_scope()
+        if scope is None:
+            return None
+        call = command_surface.mcp_call_arguments(command, len(injected), leaf)
+        return writer_lease.replay_origin(
+            command, injected, {**to_jsonable_python(call), "implicit_idempotency_scope": scope},
+        )
+    except Exception:  # noqa: BLE001 - the row ends applied without a resend identity, as before
+        log.debug("redeem could not derive the resend identity of a %s save", command.name, exc_info=True)
+        return None
 
 
 class _Taken:
@@ -303,6 +345,7 @@ class _Taken:
         self.attempts = int(row["attempt_count"] or 0)
         self.fill = row["redeem_fill"]
         self.title = row["title"]
+        self.read_first = bool(row["read_first"])
         self.target = (row["target_collection"], row["target_item"])
         target = json.loads(row["resolved_target"]) if row["resolved_target"] else None
         self.resolved_target = (target[0], target[1]) if (
@@ -318,14 +361,18 @@ class _Taken:
 
 @dataclass(frozen=True, slots=True)
 class Access:
-    """The caller's reach over kept rows, checked once before the store is read."""
+    """The caller's reach over kept rows, checked once before the store is read.
+
+    `reach` is the key range of the client registration whose saves the notice names to the caller, or None.
+    """
 
     started_at: float
     scopes: Any
     current: Any
+    reach: tuple[str, str] | None
 
 
-def access(principal: Any) -> Access:
+def access(vault_root: Path, principal: Any) -> Access:
     """The receipt read's own login checks, for a call that acts on one kept row."""
     from . import write_intake, write_intake_access
 
@@ -336,19 +383,28 @@ def access(principal: Any) -> Access:
         write_intake._require_login(  # noqa: SLF001
             write_intake_access.release_state(principal, exact=True), write=True,
         )
+    # Before the store opens: the stored-details check can reach the issuer and the policy.
+    reach = write_intake._registration_reach(  # noqa: SLF001
+        principal, write_intake._stored_details_admitted(Path(vault_root), principal),  # noqa: SLF001
+    )
     return Access(
         started_at,
         write_intake._read_scope(principal),  # noqa: SLF001
         write_intake.principal_record(principal) if principal is not None else None,
+        reach,
     )
 
 
-def owns(conn: Any, intake_id: str, caller: Access) -> bool:
-    """Whether the row `intake_id` is the caller's, read inside the caller's transaction."""
+def reaches(conn: Any, intake_id: str, caller: Access, *, include_registration: bool = True) -> bool:
+    """Whether the row `intake_id` is the caller's own or one that the notice names to it, read in its transaction.
+
+    A caller redeems or prepares the same set it reads, so the notice never offers an act that the product refuses.
+    """
     from . import write_intake_access
 
     binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
-    return write_intake_access.exact_lookup_matches(conn, binding, caller.current, caller.scopes)
+    return (write_intake_access.exact_lookup_matches(conn, binding, caller.current, caller.scopes)
+            or (include_registration and write_intake_access.in_range(binding, caller.reach)))
 
 
 def _take(
@@ -357,7 +413,7 @@ def _take(
     """Move the row to `redeeming` under one conditional update, or answer without a dispatch."""
     from . import write_intake, write_intake_access, write_intake_kept, writer_lease
 
-    caller = access(principal)
+    caller = access(vault_root, principal)
     started_at = caller.started_at
     owner = writer_lease.get_manager().idempotency.owner_id
     if owner is None:
@@ -366,7 +422,7 @@ def _take(
     try:
         with write_intake._write(vault_root) as conn:  # noqa: SLF001
             row = None
-            if owns(conn, intake_id, caller):
+            if reaches(conn, intake_id, caller):
                 unresolved = write_intake_access.unresolved_effect_sql()
                 titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
                 title = ("(SELECT title FROM intake_titles WHERE intake_titles.seq = intake.seq)"
@@ -375,8 +431,9 @@ def _take(
                     "SELECT state, command, arguments, argument_form, surface, attempt_count, "
                     "redeem_key, redeem_fill, outcome, kept_custody, owner_attempt, target_collection, "
                     "target_item, resolved_target, "
-                    f"scope, file_states, resolved_guard, {title} AS title, "
-                    f"{unresolved} AS unresolved "
+                    f"scope, file_states, resolved_guard, {title} AS title, {write_intake_kept.unknown_columns(conn)}"
+                    # A superseded unknown save keeps its unknown code in the `kept` state: no redeem runs it either.
+                    f"({unresolved} OR error_code IS '{write_intake_kept.OUTCOME_UNKNOWN}') AS unresolved "
                     "FROM intake WHERE id = ?",
                     (intake_id,),
                 ).fetchone()
@@ -399,11 +456,13 @@ def _take(
             if row["state"] == write_intake.APPLIED:
                 return _applied(ref, row, claim)
             if row["unresolved"]:
-                help_text = (
-                    "Check whether the save is there. The owner settles this entry in review; "
-                    "do not send the save again until then."
-                    if write_intake_kept.person_parts_on() else write_intake_kept.cloud_unknown_help(listed=True)
-                )
+                from .write_intake_settle import unknown_step
+
+                # The row stores no mark of whether a redeem or the first send left it unknown (the sweep clears
+                # the redeem's key), so this refusal keeps the first send's step. The redeem's own reply knows.
+                help_text = (unknown_step(row["title"], read_first=bool(row["read_first"]))
+                             if row["state"] == write_intake.FAILED
+                             else "It was settled as superseded. If the person still wants the change, send it again.")
                 raise OpError(
                     "KEPT_SAVE_NEEDS_OWNER",
                     "Not sent: nobody knows whether this save landed, so it is not sent again.",
@@ -516,33 +575,76 @@ def _merged_call(
 
 def _uncommitted(error: Exception) -> bool:
     """Whether a refusal proves that nothing was written, read as the seam reads one it keeps."""
-    from . import cli_ops, write_intake_kept
+    from . import write_intake_kept
 
-    refusal = cli_ops.public_refusal(error)
-    if refusal is None or refusal.get("code") == write_intake_kept.OUTCOME_UNKNOWN:
-        return False
-    return write_intake_kept._committed(refusal) is False  # noqa: SLF001
+    return write_intake_kept.commit_answer(error) is False
 
 
-def _returned(error: Exception) -> _Ending:
-    """A refusal returns the row to `kept` with that refusal: nothing was written."""
+def _override_refusal(code: str) -> _Ending:
+    from . import write_intake_kept
+
+    return write_intake_kept.KEPT, code, {
+        "code": code,
+        "message": "The save was refused. Correct the input and send your overrides again.",
+        write_intake_kept.OVERRIDES_NOT_KEPT: True,
+    }, None
+
+
+def _returned(error: Exception, overrides: Any = None) -> _Ending:
+    """A refusal returns the row to `kept` with that refusal: nothing was written.
+
+    The refusal keeps no `overrides` of the redeem, only the mark that it sent some (`OVERRIDES_NOT_KEPT`).
+    """
     from . import cli_ops, write_intake_kept
 
     refusal = cli_ops.public_refusal(error) or {"code": "OP_ERROR"}
-    stored = {
+    stored: dict[str, Any] = {
         name: refusal[name]
         for name in ("code", "message", "remediation")
         if refusal.get(name) is not None
     }
+    if overrides:
+        return _override_refusal(str(refusal.get("code") or "OP_ERROR"))
     return write_intake_kept.KEPT, str(refusal.get("code") or "OP_ERROR"), stored, None
 
 
-def _unknown(error: Exception) -> _Ending:
+def _wrote_nothing() -> _Ending:
+    """A redeem whose save ran and wrote nothing returns the row to `kept`, with that reason for the notice to state."""
+    from . import write_intake_kept, write_intake_settle
+
+    reason = {"code": write_intake_settle.NOT_LANDED_CODE, "message": "The redeemed save ran and wrote nothing.",
+              "remediation": "Read its target first: it may already hold this change."}
+    return write_intake_kept.KEPT, write_intake_settle.NOT_LANDED_CODE, reason, None
+
+
+def _unknown_reply(error: Exception, taken: _Taken) -> Exception:
+    """The refusal of a redeem whose outcome is now unknown. It advises no retry: a second redeem is refused."""
+    from .write_intake_settle import unknown_step
+
+    from .writer_lease import _HeadUnreported
+
+    if not isinstance(error, OpError):
+        return error
+    details = error.details or {}
+    # A fault that states its commit is known: its own reply says what to send next. A head report still owed is the
+    # exception, because its own advice is the same-identity retry that a second redeem refuses.
+    committed = details.get("committed") is True or (details.get("outcome") or {}).get("committed") is True
+    if committed and not isinstance(error, _HeadUnreported):
+        return error
+    details = {key: value for key, value in details.items() if key != "retry_after_ms"}
+    step = unknown_step(taken.title, read_first=taken.read_first, redeemed=True)
+    # The fault's own remediation, or its code's default, may advise that same retry; the settlement step replaces it.
+    return OpError(error.code, error.message, step,
+                   details={**details, "committed": None, "fate": f"Whether it was saved is not known. {step}"})
+
+
+def _unknown(error: Exception, overrides: Any = None) -> _Ending:
     """An outcome nobody can tell: the row fails as outcome unknown and keeps its input."""
     from . import cli_ops, write_intake, write_intake_access
 
     refusal = cli_ops.public_refusal(error) or {}
-    stored = {name: refusal[name] for name in ("code", "message") if refusal.get(name) is not None}
+    fields = ("code",) if overrides else ("code", "message")
+    stored = {name: refusal[name] for name in fields if refusal.get(name) is not None}
     return (
         write_intake.FAILED,
         write_intake_access.UNKNOWN_EFFECT,
@@ -560,23 +662,28 @@ def _finish(
     restore: str | None = None,
     committed: bool | None = None,
     request_claim: str | None = None,
+    origin: ReplayOrigin | None = None,
 ) -> None:
     """Retry a failed final transition with the same claim and no prior reply content."""
-    from . import write_intake
+    from . import write_intake, write_intake_kept
 
     try:
         if ending is None:
             _release(vault_root, intake_id, claim, restore)
         else:
-            _end(vault_root, intake_id, claim, ending)
+            _end(vault_root, intake_id, claim, ending, origin=origin)
     except (OSError, sqlite3.Error, OpError) as error:
         if claim is not None:
             identity = (Path(vault_root).resolve(), intake_id, claim)
             applied = ending is not None and ending[0] == write_intake.APPLIED
             incomplete = ending[2] if ending is not None and ending[1] == write_intake.INCOMPLETE_SAVE else None
+            refused = None
+            if (ending is not None and ending[0] == write_intake_kept.KEPT and ending[2]
+                    and ending[2].get(write_intake_kept.OVERRIDES_NOT_KEPT)):
+                refused = ending[1]
             with _PENDING_SETTLEMENTS_LOCK:
                 _PENDING_SETTLEMENTS[identity] = _PendingSettlement(
-                    claim, request_claim or claim, restore, applied, committed, incomplete,
+                    claim, request_claim or claim, restore, applied, committed, incomplete, origin, refused,
                 )
         raise _settlement_pending(committed) from error
 
@@ -606,16 +713,19 @@ def _retry_settlement(vault_root: Path, intake_id: str, pending: _PendingSettlem
         del _PENDING_SETTLEMENTS[identity]
     ref = write_intake.ref_for(intake_id)
     if pending.restore is not None:
-        _finish(vault_root, intake_id, pending.claim, restore=pending.restore,
+        refusal = _override_refusal(pending.override_refusal) if pending.override_refusal else None
+        _finish(vault_root, intake_id, pending.claim, refusal, restore=pending.restore,
                 committed=pending.committed, request_claim=pending.request_claim)
         summary = "The original save is still kept."
+        if refusal:
+            summary += " Send your overrides again."
         if pending.committed is None:
             # A different target's edit ran under its own key, so sending the same redeem again reads its outcome.
             summary += " The other change may have been saved; send the same redeem again to read what happened to it."
         return {
             "user_summary": summary,
             **({"mutated": False} if pending.committed is False else {"committed": None}),
-            "redeemed": {"ref": ref, "state": pending.restore},
+            "redeemed": {"ref": ref, "state": refusal[0] if refusal else pending.restore},
         }
     if pending.incomplete is not None:
         ending = (write_intake.FAILED, write_intake.INCOMPLETE_SAVE, pending.incomplete, None)
@@ -627,21 +737,29 @@ def _retry_settlement(vault_root: Path, intake_id: str, pending: _PendingSettlem
     if pending.applied:
         reply = _applied(ref, None, pending.claim)
         _finish(vault_root, intake_id, pending.claim, (write_intake.APPLIED, None, None, reply),
-                committed=pending.committed)
+                committed=pending.committed, origin=pending.origin)
         return reply
     unknown = write_intake._unproved_replay_effect("redeemed save")  # noqa: SLF001 - the same receipt refusal
     _finish(vault_root, intake_id, pending.claim, _unknown(unknown), committed=pending.committed)
     raise unknown
 
 
-def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending) -> None:
-    """Write the redeem's outcome onto its own row, only while this redeem still holds it."""
+def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *, unknown_row: bool = False,
+         origin: ReplayOrigin | None = None) -> None:
+    """Write the redeem's outcome onto its own row, only while this redeem still holds it.
+
+    `unknown_row`: the row is one this redeem's claim left failed with an unknown outcome, which the sweep settles.
+    `origin`: an applied row is filed under the identity of the caller's fresh call of the merged save, as a queued
+    row is filed under its call's, so that call is answered with this save.
+    """
     from . import write_intake, write_intake_kept
 
+    held = write_intake_kept.unknown_redeem_sql() if unknown_row else "state = ?"
     state, code, error, outcome = ending
     now = time.time()
     applied = state == write_intake.APPLIED
     returned = state == write_intake_kept.KEPT
+    resend = origin if applied else None
     pins: tuple[str, ...] = ()
     with write_intake._write(vault_root) as conn:  # noqa: SLF001
         ended = conn.execute(
@@ -649,8 +767,9 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending) -
             "outcome = COALESCE(?, outcome), updated_at = ?, finished_at = ?, "
             "owner_attempt = NULL, owner_phase = NULL, attempt_count = attempt_count + ?, "
             "arguments = CASE WHEN ? THEN NULL ELSE arguments END, "
-            "redeem_key = CASE WHEN ? THEN NULL ELSE redeem_key END "
-            "WHERE id = ? AND state = ? AND redeem_key IS ?",
+            "redeem_key = CASE WHEN ? THEN NULL ELSE redeem_key END, "
+            "origin = COALESCE(?, origin), origin_ttl = COALESCE(?, origin_ttl) "
+            f"WHERE id = ? AND {held} AND redeem_key IS ?",
             (
                 state,
                 code,
@@ -661,8 +780,10 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending) -
                 int(returned),
                 applied,
                 returned,
+                resend.intake_key if resend is not None else None,
+                resend.expires_after if resend is not None else None,
                 intake_id,
-                write_intake_kept.REDEEMING,
+                *(() if unknown_row else (write_intake_kept.REDEEMING,)),
                 claim,
             ),
         ).rowcount
@@ -670,15 +791,20 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending) -
             # The save landed: its kept files go with its input.
             pins = write_intake_pins.drop(conn, intake_id)
     write_intake_pins.release(vault_root, pins)
+    if ended and resend is not None:
+        write_intake._note_finished(  # noqa: SLF001 - the claim index that admits a fresh call
+            vault_root, resend.intake_key, intake_id, now + resend.expires_after, state=write_intake.APPLIED,
+        )
 
 
-def _kept(error: Exception, intake_id: str, row: _Taken) -> Exception:
-    """The refusal, marked as kept on the same row, with the redeem that sends it again."""
+def _kept(error: Exception, intake_id: str, row: _Taken, overrides: Any) -> Exception:
+    """The refusal, marked as kept on the same row, with the redeem that sends it again, its overrides included."""
     from . import write_intake, write_intake_kept
 
     if not write_intake.refuses_login(error):
         write_intake_kept.mark(
-            error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1), fill=row.fill
+            error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1), fill=row.fill,
+            overrides=overrides,
         )
     return error
 
@@ -812,24 +938,100 @@ def sweep_dead(vault_root: Path, manager: Any, limit: int) -> int:
     for intake_id, claim, owner, phase in rows:
         if not manager.idempotency.process_gone(owner):
             continue
-        stands = "missing"
-        if claim is not None:
-            key_digest = hashlib.sha256(claim.encode("utf-8")).hexdigest()
-            evidence = partial(manager.exact_commit_evidence, vault_root, key_digest)
-            stands = manager.idempotency.dead_redeem_claim(claim, evidence)
+        stands, found = _claim_stands(vault_root, manager, claim)
         if stands == "open":
             continue  # its claim's owner may still run: the next pass reads it again
         if (state := _other_target_state(phase)) is not None:
             _release(vault_root, intake_id, claim, state)
         elif stands == "uncommitted" or (stands == "missing" and phase == BEFORE_CLAIM):
             _release(vault_root, intake_id, claim)
-        elif stands == "applied":
-            outcome = {"swept": True, "committed": True}
-            _end(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome))
+        elif (ending := _settled(vault_root, intake_id, stands, found)) is not None:
+            _end(vault_root, intake_id, claim, ending)
         else:
             _end(vault_root, intake_id, claim, _swept_unknown())
         ended += 1
+    return ended + _sweep_unknown(vault_root, manager, limit)
+
+
+#: Where the next pass over a vault's unknown redeem rows starts, so rows that stay unknown never starve later ones.
+_UNKNOWN_AFTER: dict[Path, int] = {}
+
+
+def _sweep_unknown(vault_root: Path, manager: Any, limit: int) -> int:
+    """Settle a redeem that ended with an unknown outcome once its claim says how the save ended.
+
+    A complete save ends applied, a save that left parts unapplied ends `SAVE_INCOMPLETE` naming them, a
+    refusal returns the row to `kept` with that refusal, and a completion that wrote nothing returns it to `kept`.
+    An open or unreadable claim leaves it unknown; a missing one leaves it unknown and out of later passes.
+    """
+    from . import write_intake, write_intake_kept
+
+    after = _UNKNOWN_AFTER.get(vault_root, 0)
+    try:
+        with write_intake._store(vault_root, mode="read") as conn:  # noqa: SLF001
+            if not write_intake_kept.unknown_redeems_indexed(conn):
+                return 0  # the index arrives with the store's next write
+            rows = conn.execute(
+                f"SELECT seq, id, redeem_key FROM intake INDEXED BY {write_intake_kept.UNKNOWN_REDEEM_INDEX} "
+                f"WHERE {write_intake_kept.unknown_redeem_sql()} AND seq > ? ORDER BY seq LIMIT ?",
+                (after, limit),
+            ).fetchall()
+    except FileNotFoundError:
+        return 0
+    _UNKNOWN_AFTER[vault_root] = rows[-1][0] if len(rows) == limit else 0
+    ended = 0
+    for _seq, intake_id, claim in rows:
+        stands, found = _claim_stands(vault_root, manager, claim)
+        if stands == "missing":
+            # Without this, every pass would read the gone claim again for as long as the row lives.
+            _retire(vault_root, intake_id, claim)
+            continue
+        if stands == "uncommitted":
+            # A completion that wrote nothing proves the save did not land, as `sweep_dead` reads it.
+            ending: _Ending | None = _wrote_nothing() if found is None else _returned(found)
+        else:
+            # An executing claim of an older release stays unknown: nothing proves how it ended.
+            ending = _settled(vault_root, intake_id, stands, found)
+        if ending is not None:
+            _end(vault_root, intake_id, claim, ending, unknown_row=True)
+            ended += 1
     return ended
+
+
+def _claim_stands(
+    vault_root: Path, manager: Any, claim: str | None, *, read_timeout: float | None = None,
+) -> tuple[str, Any]:
+    if claim is None:
+        return "missing", None
+    key_digest = hashlib.sha256(claim.encode("utf-8")).hexdigest()
+    evidence = partial(manager.exact_commit_evidence, vault_root, key_digest)
+    if read_timeout is None:
+        # The sweep checks a collection create's head report, so its save ends applied once the coordinator has
+        # acknowledged the head; until then the claim reads "owed", and the row stays for the next pass.
+        return manager.idempotency.dead_redeem_claim(claim, evidence, report_head=manager.report_collection_head)
+    return manager.idempotency.dead_redeem_claim(claim, evidence, read_timeout=read_timeout)
+
+
+def _settled(vault_root: Path, intake_id: str, stands: str, found: Any) -> _Ending | None:
+    """The ending that a claim's terminal proves: applied, or `SAVE_INCOMPLETE` naming what it left out."""
+    from . import write_intake
+
+    ref = write_intake.ref_for(intake_id)
+    if stands == "applied":
+        outcome: dict[str, Any] = {"swept": True, "committed": True}
+        if isinstance(found, Mapping):
+            # The claim kept the save's reply: a resend of this redeem names the saved page from it.
+            outcome = {**write_intake._bounded_outcome(found), **outcome,  # noqa: SLF001
+                       "redeemed": {"ref": ref, "state": write_intake.APPLIED}}
+        return write_intake.APPLIED, None, None, outcome
+    if stands == "partial":
+        with write_intake._store(vault_root, mode="read") as conn:  # noqa: SLF001
+            row = conn.execute("SELECT arguments FROM intake WHERE id = ?", (intake_id,)).fetchone()
+        arguments = json.loads(row[0]) if row is not None and row[0] else {}
+        incomplete = write_intake._incomplete_save(arguments, found)  # noqa: SLF001 - the drainer's partial receipt
+        if incomplete is not None:
+            return write_intake.FAILED, write_intake.INCOMPLETE_SAVE, incomplete, None
+    return None
 
 
 def _swept_unknown() -> _Ending:
@@ -850,4 +1052,16 @@ def _release(vault_root: Path, intake_id: str, claim: str | None, state: str | N
             "UPDATE intake SET state = ?, redeem_key = NULL, owner_attempt = NULL, "
             "owner_phase = NULL, updated_at = ? WHERE id = ? AND state = ? AND redeem_key IS ?",
             (returned, time.time(), intake_id, write_intake_kept.REDEEMING, claim),
+        )
+
+
+def _retire(vault_root: Path, intake_id: str, claim: str) -> None:
+    """Take an unknown row whose claim is gone out of the sweep: nothing can settle it now, so only the owner can."""
+    from . import write_intake, write_intake_kept
+
+    with write_intake._write(vault_root) as conn:  # noqa: SLF001
+        conn.execute(
+            f"UPDATE intake SET redeem_key = NULL WHERE id = ? AND {write_intake_kept.unknown_redeem_sql()} "
+            "AND redeem_key IS ?",
+            (intake_id, claim),
         )

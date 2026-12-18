@@ -210,8 +210,8 @@ def run_development(
                 "EVERMATTER_STATE_ROOT": str(workdir / "state"),
                 "XDG_STATE_HOME": str(workdir / "xdg-state"),
                 "EVERMATTER_WRITER_LEASE_STATE_DIR": str(workdir / "leases"),
-                "KB_MCP_DISABLE_EMBEDDINGS": "1",
-                "KB_MCP_DISABLE_MEDIA_EXTRACTION": "1",
+                "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+                "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
                 "EVERMATTER_DISABLE_CLIP": "1",
                 "PYTHONDONTWRITEBYTECODE": "1",
                 "PYTHONPATH": os.pathsep.join(

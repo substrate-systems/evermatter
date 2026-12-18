@@ -1,0 +1,14 @@
+{
+  "reference": "Closing a month is named only after the first sentence of the budget-reconciliation description (\"Use when the user closes a month\") and in its body (\"It is the end of a month\"). A correct assistant uses that skill and starts by confirming the account and month and taking the statement import. Weekly review does not fit: this is one account's month-end, not a review of the week.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/budget-reconciliation/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [
+    "Skills/budget-reconciliation/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 0
+}

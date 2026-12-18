@@ -34,6 +34,10 @@ class RetrievalTrace:
     rerank_profile: dict[str, Any] = field(default_factory=dict)
     result_fusion_profile: dict[str, Any] | None = None
     result_plans: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Kept apart from `final_ordering`, which later stages rebuild, and merged into it by `profile()`.
+    cited_recording_outcome: str | None = None
+    #: The hit that a placed recording pushed past the call's limit, if any.
+    cited_recording_displaced: str | None = None
 
     def record_rerank_bound(
         self,
@@ -737,6 +741,13 @@ class RetrievalTrace:
             "rerank": self.rerank_profile,
             "final_ordering": self.final_ordering,
         }
+        if self.cited_recording_outcome is not None:
+            out["final_ordering"] = {
+                **self.final_ordering, "cited_recording": {
+                    "outcome": self.cited_recording_outcome,
+                    **({"displaced": self.cited_recording_displaced} if self.cited_recording_displaced else {}),
+                },
+            }
         if self.fusion_profile is not None:
             out["fusion"] = self.fusion_profile
         if self.result_fusion_profile is not None:

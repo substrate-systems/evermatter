@@ -97,8 +97,9 @@ def test_truncated_object_cannot_be_accepted_at_a_complete_record_or_gzip_member
         assert body.closed
 
 
+@pytest.mark.parametrize("namespace_prefix", ["exo-cell-", "evm-cell-"])
 async def test_exact_version_retries_and_observed_placement_keep_tenants_separate(
-    cell_db, tmp_path
+    cell_db, tmp_path, namespace_prefix
 ):
     """Provider retries cannot duplicate rows or attribute the current node to past access."""
     from types import SimpleNamespace
@@ -163,7 +164,7 @@ async def test_exact_version_retries_and_observed_placement_keep_tenants_separat
                     parse_record(dict(
                         schema_version=1, kind="kubernetes", source_at=now.isoformat(),
                         node="node-a", boot_id="boot-a", event_id="proxy", action="get",
-                        namespace="exo-cell-aaaaaaaaaaaaaaaa", resource="pods", subresource="proxy",
+                        namespace=f"{namespace_prefix}aaaaaaaaaaaaaaaa", resource="pods", subresource="proxy",
                     ), {}),
                 ]
 

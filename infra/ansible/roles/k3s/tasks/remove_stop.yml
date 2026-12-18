@@ -11,11 +11,14 @@
     group: root
     mode: "0600"
 
-# The agent configuration carries the (CA-pinned) agent token.
+# The agent configuration names the file that carries the (CA-pinned) agent token.
 - name: Remove the agent configuration and its token from the host
   ansible.builtin.file:
-    path: /etc/rancher/k3s/config.yaml
+    path: "{{ item }}"
     state: absent
+  loop:
+    - /etc/rancher/k3s/config.yaml
+    - "{{ k3s_join_token_file }}"
 
 - name: Stop and disable the K3s agent
   ansible.builtin.systemd_service:

@@ -1011,6 +1011,45 @@ def test_reconcile_reports_embeddings_disabled_in_test_env(vault: Path) -> None:
     assert rep.dry_run is False
 
 
+def test_encode_unheld_preserves_service_semantic_retry_state(vault: Path, monkeypatch) -> None:
+    """A reconcile re-embed is not a fresh edit: it must not reset bounded retry state."""
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    from evermatter import deferred_index
+
+    rel = "Knowledge Base/Notes/reconcile-retry-state.md"
+    path = vault / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("# reconcile retry state\n", encoding="utf-8", newline="\n")
+    index_sync.clear_deferred_work(vault)
+    receipt = deferred_index.ensure_receipts(vault, [rel])[0]
+    for _ in range(4):
+        assert deferred_index.retry_semantic(
+            vault,
+            receipt,
+            failure_code="resource_budget_exceeded",
+            input_signature="prepared-input",
+            policy="prepared-policy",
+            now=1000.0,
+        )
+    before = deferred_index.snapshot(vault, paths={rel})[0]
+    assert (before.revision, before.attempt_count, before.failure_code) == (1, 4, "resource_budget_exceeded")
+    assert before.next_attempt_at > 1000.0
+    assert (before.refused_input, before.refused_policy) == ("prepared-input", "prepared-policy")
+
+    reconcile_module._encode_unheld(vault, rel)
+
+    after = deferred_index.snapshot(vault, paths={rel})[0]
+    assert (after.revision, after.attempt_count, after.failure_code) == (
+        before.revision,
+        before.attempt_count,
+        before.failure_code,
+    )
+    assert after.next_attempt_at == before.next_attempt_at
+    assert (after.refused_input, after.refused_policy) == (before.refused_input, before.refused_policy)
+
+
 def test_successful_write_reconcile_installs_exact_live_freshness_baselines(
     vault: Path,
 ) -> None:
@@ -1086,7 +1125,7 @@ def test_reconcile_via_maintain_memory_heals_out_of_band_count_drift(vault: Path
 def test_an_ordinary_write_commits_between_two_holds_of_a_cli_reconcile(
     vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`exomem maintain --reconcile` holds the boundary per phase, not for its whole run.
+    """`evermatter maintain --reconcile` holds the boundary per phase, not for its whole run.
 
     The run pauses in its lexical refresh, which holds no boundary: the indexes phase before it
     has committed and the orphans phase after it has not run. A foreground write through the
@@ -1333,12 +1372,18 @@ def test_reconcile_only_clears_semantic_work_after_completed_embedding_refresh(
     target.write_text("# reconcile deferred\n", encoding="utf-8", newline="\n")
     index_sync.upsert_after_write(vault, [target])
     assert index_sync.deferred_work_status(vault)["semantic_upserts"]["count"] == 1
+    if not service:
+        monkeypatch.setenv("EVERMATTER_MODE", "normal")
+
+    from evermatter import embeddings
 
     calls: list[list[Path]] = []
-    monkeypatch.setattr(
-        "evermatter.embeddings.upsert_after_write",
-        lambda root, paths: calls.append(list(paths)),
-    )
+
+    def completed(root, paths):
+        calls.append(list(paths))
+        return embeddings.EmbeddingSyncStatus("completed", "embedding_upsert_completed", len(paths))
+
+    monkeypatch.setattr("evermatter.embeddings.upsert_after_write_status", completed)
     monkeypatch.setattr(
         audit_module,
         "_check_embedding_drift",
@@ -1358,7 +1403,7 @@ def test_reconcile_only_clears_semantic_work_after_completed_embedding_refresh(
         "compute_subindex_writes",
         lambda root, top_index_text: ([], top_index_text),
     )
-    monkeypatch.setattr("evermatter.lexstore.ensure_fresh", lambda root: None)
+    monkeypatch.setattr("evermatter.lexstore.refresh", lambda root: "current")
 
     rep = reconcile_module.reconcile(vault)
 
@@ -1382,8 +1427,14 @@ def test_reconcile_preserves_deferred_work_after_embedding_failure(
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("# reconcile retry\n", encoding="utf-8", newline="\n")
     index_sync.upsert_after_write(vault, [target])
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
 
-    monkeypatch.setattr("evermatter.embeddings.upsert_after_write", lambda root, paths: False)
+    from evermatter import embeddings
+
+    monkeypatch.setattr(
+        "evermatter.embeddings.upsert_after_write_status",
+        lambda root, paths: embeddings.EmbeddingSyncStatus("degraded", "embedding_encode_failed", len(paths)),
+    )
     monkeypatch.setattr(
         audit_module,
         "_check_embedding_drift",
@@ -1399,7 +1450,7 @@ def test_reconcile_preserves_deferred_work_after_embedding_failure(
         "compute_subindex_writes",
         lambda root, top_index_text: ([], top_index_text),
     )
-    monkeypatch.setattr("evermatter.lexstore.ensure_fresh", lambda root: None)
+    monkeypatch.setattr("evermatter.lexstore.refresh", lambda root: "current")
 
     rep = reconcile_module.reconcile(vault)
 
@@ -1408,9 +1459,29 @@ def test_reconcile_preserves_deferred_work_after_embedding_failure(
     assert index_sync.deferred_work_status(vault)["semantic_upserts"]["count"] == 1
 
 
-def test_reconcile_counts_the_pages_a_partial_embedding_refresh_reached(vault: Path, monkeypatch) -> None:
-    """A batch that fails ends the phase, and the report still counts the batches that were refreshed."""
-    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
+def test_a_reconcile_preview_counts_drifted_embeddings_without_encoding(vault: Path, monkeypatch) -> None:
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    rels = []
+    for number in range(3):
+        rel = f"Knowledge Base/Notes/reconcile-preview-{number}.md"
+        (vault / rel).write_text(f"# reconcile preview {number}\n", encoding="utf-8", newline="\n")
+        rels.append(rel)
+    encoded: list[list[Path]] = []
+    monkeypatch.setattr("evermatter.embeddings.upsert_after_write_status", lambda root, paths: encoded.append(paths))
+    monkeypatch.setattr(
+        audit_module, "_check_embedding_drift", lambda root: [SimpleNamespace(path=rel) for rel in rels]
+    )
+    monkeypatch.setattr(audit_module, "audit", lambda root, categories: SimpleNamespace(findings=[]))
+
+    rep = reconcile_module.reconcile(vault, dry_run=True)
+
+    assert (rep.embeddings_status, rep.embeddings_refreshed) == ("refreshed", len(rels))
+    assert encoded == []
+
+
+def test_reconcile_counts_published_pages_when_one_embedding_refresh_fails(vault: Path, monkeypatch) -> None:
+    """A page that fails does not end the phase, and the report counts only published pages."""
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     from evermatter import find, lexstore, maintenance_jobs, writer_lease
 
@@ -1426,10 +1497,14 @@ def test_reconcile_counts_the_pages_a_partial_embedding_refresh_reached(vault: P
     refreshes: list[list[Path]] = []
 
     def refresh(root, paths):
-        refreshes.append(list(paths))
-        return None if len(refreshes) == 1 else False  # the second batch fails
+        from evermatter import embeddings
 
-    monkeypatch.setattr("evermatter.embeddings.upsert_after_write", refresh)
+        refreshes.append(list(paths))
+        if len(refreshes) == 2:
+            return embeddings.EmbeddingSyncStatus("degraded", "embedding_encode_failed", len(paths))
+        return embeddings.EmbeddingSyncStatus("completed", "embedding_upsert_completed", len(paths))
+
+    monkeypatch.setattr("evermatter.embeddings.upsert_after_write_status", refresh)
     monkeypatch.setattr(
         audit_module, "_check_embedding_drift", lambda root: [SimpleNamespace(path=rel) for rel in rels]
     )
@@ -1437,10 +1512,78 @@ def test_reconcile_counts_the_pages_a_partial_embedding_refresh_reached(vault: P
     monkeypatch.setattr(
         reconcile_module.indexes, "compute_subindex_writes", lambda root, top_index_text: ([], top_index_text)
     )
-    monkeypatch.setattr("evermatter.lexstore.ensure_fresh", lambda root: None)
+    monkeypatch.setattr("evermatter.lexstore.refresh", lambda root: "current")
 
     rep = reconcile_module.reconcile(vault)
 
-    assert len(refreshes) == 2
+    assert len(refreshes) == len(rels)
     assert rep.embeddings_status == "deferred"
-    assert rep.embeddings_refreshed == maintenance_jobs.BATCH_PAGES
+    assert rep.embeddings_refreshed == len(rels) - 1
+
+
+def test_a_reconcile_that_the_service_cannot_let_rebuild_the_search_index_says_it_deferred(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the service stops, a reconcile only queues the search-index repair, and it once reported plain
+    success, so an owner ran a store migration again into the same refusal."""
+    from evermatter import lexstore, managed_stop, mutation_terminal
+
+    page = tmp_path / "Knowledge Base/Notes/Insights/deferred-index.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("# Deferred index\n\nThe tide table.\n", encoding="utf-8", newline="\n")
+    queued: list[Path] = []
+    monkeypatch.setattr(managed_stop, "claim_work", lambda: None)
+    monkeypatch.setattr(lexstore, "_schedule_repair", lambda root, *a, **kw: queued.append(root))
+
+    payload = reconcile_module.reconcile(tmp_path).as_dict()
+
+    assert queued, "the service's own repair must be asked for"
+    assert payload["lexical_status"] == "deferred"
+    assert "evermatter maintain --reconcile" in payload["lexical_next_step"]
+    compact = mutation_terminal.project_terminal(
+        mutation_terminal.committed_terminal(
+            payload, request_id="11111111-1111-4111-8111-111111111111", receipt_id=None, idempotency_key=None,
+        ),
+        "compact",
+    )
+    assert (compact["lexical_status"], compact["lexical_next_step"]) == (
+        "deferred", payload["lexical_next_step"],
+    )
+
+
+def test_a_reconcile_that_cannot_read_the_vault_mode_says_the_search_index_state_is_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the service cannot rebuild now and the vault's mode cannot be read, the search index may be behind or
+    may not apply. The reconcile once reported that as not applicable, which hid the unknown state."""
+    from evermatter import find_corpus, lexstore, managed_stop
+
+    page = tmp_path / "Knowledge Base/Notes/Insights/unknown-index.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("# Unknown index\n\nThe tide table.\n", encoding="utf-8", newline="\n")
+    queued: list[Path] = []
+    in_lexical_step: list[bool] = []
+    real_refresh, real_store_serves = lexstore.refresh, find_corpus.store_serves
+
+    def lexical_step(root: Path, **options) -> str:
+        in_lexical_step.append(True)
+        try:
+            return real_refresh(root, **options)
+        finally:
+            in_lexical_step.clear()
+
+    def unreadable_mode_in_the_lexical_step(root: Path) -> bool:
+        if in_lexical_step:
+            raise OSError("the mode file could not be read")
+        return real_store_serves(root)
+
+    monkeypatch.setattr(managed_stop, "claim_work", lambda: None)
+    monkeypatch.setattr(lexstore, "_schedule_repair", lambda root, *a, **kw: queued.append(root))
+    monkeypatch.setattr(lexstore, "refresh", lexical_step)
+    monkeypatch.setattr(find_corpus, "store_serves", unreadable_mode_in_the_lexical_step)
+
+    payload = reconcile_module.reconcile(tmp_path).as_dict()
+
+    assert payload["lexical_status"] == "unknown"
+    assert "evermatter maintain --reconcile" in payload["lexical_next_step"]
+    assert not queued, "no repair is scheduled on a guess"

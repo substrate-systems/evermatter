@@ -88,7 +88,7 @@ def test_served_preview_after_move_waits_for_one_quiet_watcher_build(
     (vault / note).write_text(f"# Measurements\n\n[[{captured.path}]]\n", encoding="utf-8")
     copy_dataset_fixture(vault)
     mcp = server.build_server(require_auth=False)
-    mcp._exomem_local_runtime_activation.fallback_seconds = 60
+    mcp._evermatter_local_runtime_activation.fallback_seconds = 60
     watcher = file_watcher.FileWatcher(vault, debounce_seconds=0.02)
     assert watcher.start()
     started, release = threading.Event(), threading.Event()
@@ -252,7 +252,7 @@ def test_served_large_preview_pages_complete_report_and_rejects_stale_approval(
     mcp = server.build_server(require_auth=False)
     # This fixture supplies its own observer and catalogue. Runtime activation
     # would withdraw them because the test suite disables the real watcher.
-    monkeypatch.setattr(mcp._exomem_local_runtime_activation, "start", lambda: None)
+    monkeypatch.setattr(mcp._evermatter_local_runtime_activation, "start", lambda: None)
     started, resume = threading.Event(), threading.Event()
     build = reclassification_preview._build
 
@@ -571,7 +571,7 @@ def _served_preview(vault, source_schema, monkeypatch, *, pause_at_referrer):
 
     monkeypatch.setattr(rc, "_witnessed_read", pausing_read)
     mcp = server.build_server(require_auth=False)
-    monkeypatch.setattr(mcp._exomem_local_runtime_activation, "start", lambda: None)
+    monkeypatch.setattr(mcp._evermatter_local_runtime_activation, "start", lambda: None)
     return mcp, source
 
 
@@ -726,6 +726,8 @@ def test_governed_paging_survives_long_receipt_history_and_concurrent_appends(
         "observing_inbound_recovery_stop", lambda _: stop,
     )
     mcp = server.build_server(require_auth=False)
+    # The registry above is hand-seeded; a background activation would re-baseline it mid-paging.
+    monkeypatch.setattr(mcp._evermatter_local_runtime_activation, "start", lambda: None)
 
     # A long rotated history: at least 8 closed numbered parts of disclosure receipts.
     fat = {"outcomes": [{"ref": f"Notes/pad-{index}", "size": index} for index in range(16)]}
@@ -1186,7 +1188,7 @@ def test_served_preview_retries_when_its_planning_or_release_proof_fails(
             holder.join(2)
 
 
-@pytest.mark.parametrize("gap", ["external-pending", "new-seed", "handover"])
+@pytest.mark.parametrize("gap", ["external-pending", "new-seed", "busy-registry", "handover"])
 def test_a_live_watcher_recovers_preview_without_a_foreground_walk(
     vault, source_schema, monkeypatch, gap
 ):
@@ -1212,6 +1214,10 @@ def test_a_live_watcher_recovers_preview_without_a_foreground_walk(
         freshness.mark_external_pending(vault)
     elif gap == "new-seed":
         freshness.seed(vault, "vault", entries)
+    elif gap == "busy-registry":
+        # A cold index whose preview finds the registry lock busy, which proves nothing either way.
+        freshness.seed(vault, "vault", entries)
+        monkeypatch.setattr(freshness, "preview_reference_generation", lambda *args, **kwargs: None)
     else:
         lookup = vault_module.cached_inbound_wikilinks
 
@@ -1234,7 +1240,7 @@ def test_a_live_watcher_recovers_preview_without_a_foreground_walk(
         rc.propose(vault, source, source_kind="dataset-export")
     assert retry.value.code == "RECLASSIFICATION_PREVIEW_WARMING"
     assert find.await_recall_resolver_warm()
-    assert builds == (["exomem-inbound-index-warm"] if gap == "new-seed" else [])
+    assert builds == (["exomem-inbound-index-warm"] if gap in ("new-seed", "busy-registry") else [])
 
 
 # ---------------------------------------------------------------------------
@@ -2133,6 +2139,40 @@ def test_a_reclassified_artifact_page_follows_its_bytes_and_keeps_its_other_fiel
             assert line in moved_lines, line
 
 
+def test_a_correction_refused_by_a_capture_half_keeps_the_diagnostics_in_a_field(
+    vault: Path,
+) -> None:
+    """Defect: the correction rebuilt the move's refusal from its code and reason alone, so the
+    support code behind it never reached the caller."""
+    import hashlib
+
+    from evermatter import cli_ops, commands
+    from evermatter.governance import raw_protection
+
+    original = f"{KB}/Sources/Other/{raw_protection.PREFIX}rain.md"
+    data = b"# Field log\n"
+    (vault / original).parent.mkdir(parents=True, exist_ok=True)
+    (vault / original).write_bytes(data)
+    note = f"{original}.md"
+    _write(vault, note, raw_protection.protect(
+        f"---\n{memory_refs.ID_FIELD}: {memory_refs.new_id()}\n"
+        "type: source\nsource_type: other\n---\n# Rain\n",
+        artifact_path=original, digest=hashlib.sha256(data).hexdigest(),
+    ))
+    kept = _write(vault, f"{KB}/Evidence/kept.md", "# Field log\n")
+    (vault / original).unlink()
+    (vault / original).symlink_to(kept)
+
+    with pytest.raises(cli_ops.OpError) as refused:
+        commands.op_reclassify_source(
+            vault, path=note, source_kind="photograph", reason="it is a photograph of the rain"
+        )
+
+    assert refused.value.code == "MOVE_FAILED"
+    assert refused.value.details == {"diagnostics": "UNSAFE_PATH"}
+    assert "UNSAFE_PATH" not in refused.value.message
+
+
 def test_a_legacy_reason_is_retained_without_attributing_it_to_an_undo_entry(vault: Path) -> None:
     from evermatter.record_formats import splice_markdown_frontmatter
 
@@ -2489,6 +2529,10 @@ def test_completed_paged_report_stores_held_evidence_only_privately(
         except OpError as error:
             assert error.code == "RECLASSIFICATION_PREVIEW_WARMING", error.code
             summary = {"state": "running"}
+        except request_budget.ReadBudgetExhausted:
+            # A poll that meets the job's own commit: MCP and REST answer it as warming,
+            # with retry_after.
+            summary = {"state": "running"}
         if summary.get("state") != "running":
             break
         assert time.monotonic() < deadline
@@ -2523,3 +2567,29 @@ def test_completed_paged_report_stores_held_evidence_only_privately(
         assert record.witness == rc._stat_witness(os.stat(vault / rel))
         assert record.sha256 not in wire
     assert evidence[held_rel].scopes == (frozenset({"01ARZ3NDEKTSV4RRFFQ69G5FAV"}),)
+
+
+@pytest.mark.parametrize("resident", ["cold", "uncertified"])
+def test_a_cold_preview_resolver_on_a_busy_registry_is_built_in_the_background(
+    vault, monkeypatch, resident,
+):
+    """Defect: a preview that found the freshness registry busy borrowed no resolver and scheduled
+    no build, so it answered warming while nothing restored a missing or uncertified resolver."""
+    from evermatter import find, freshness
+    from evermatter import vault as vault_module
+
+    monkeypatch.delenv("EVERMATTER_DISABLE_RESOLVER_WARM")
+    freshness.seed(vault, "vault", [
+        (str(path), freshness.stat_signature(path)) for path in vault_module.walk_vault_md(vault)
+    ])
+    if resident == "uncertified":
+        # A resolver built outside a checkpointed build, as a writer's shared build leaves one.
+        find.shared_resolver(vault)
+        find._RESOLVER_CHECKPOINTS.pop(vault, None)
+    with monkeypatch.context() as busy:
+        # A busy registry lock, which says nothing about whether anything changed.
+        busy.setattr(freshness, "preview_reference_generation", lambda *args, **kwargs: None)
+        assert find.borrow_preview_resolver(vault) is None
+    assert find.await_recall_resolver_warm()
+    # The background build certified a resolver that the next preview can borrow.
+    assert find.borrow_preview_resolver(vault) is not None

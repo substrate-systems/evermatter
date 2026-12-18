@@ -10,10 +10,12 @@ import os
 import sqlite3
 import tempfile
 import time
-from contextlib import ExitStack
+from collections.abc import Iterator, MutableMapping
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 from . import cell_init, held_fs, reserved_paths, state_migration, state_paths, vault_portability
+from .cli_ops import OpError
 from .collection_store import (
     authority,
     chain,
@@ -119,15 +121,6 @@ def prepare_export(
             return {"ok": True, "store": "absent"}
         else:
             raise source.error
-        vault_fs = stack.enter_context(held_fs.acquire(vault).require())
-        target_parent = stack.enter_context(vault_fs.parent(
-            target.parent.relative_to(vault).as_posix(), access="mutate").require())
-        current = vault_fs.file(target_parent, target.name)
-        if current.error is not None and current.error.code != "MISSING":
-            raise current.error
-        previous = stack.enter_context(current.require()) if current.ok else None
-        previous_identity = None if previous is None else previous.identity
-        previous_digest = None if previous is None else snapshot._file_sha256(previous.descriptor, check)
         work = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".exomem-operator-store-", dir=vault.parent)))
         journal = source_fs.file(source_parent, connection.STORE_FILENAME + "-journal")
         if journal.ok:
@@ -175,6 +168,20 @@ def prepare_export(
                         raise ValueError("source family changed")
 
         unchanged()
+        if _store_mode_source(manifest, work):
+            # Before scratch's replica is held: the drain's hand-back publishes that replica itself.
+            prepared = _prepare_drained(vault, source_fs, source_parent, work, manifest, check)
+            unchanged()
+            return prepared
+        vault_fs = stack.enter_context(held_fs.acquire(vault).require())
+        target_parent = stack.enter_context(vault_fs.parent(
+            target.parent.relative_to(vault).as_posix(), access="mutate").require())
+        current = vault_fs.file(target_parent, target.name)
+        if current.error is not None and current.error.code != "MISSING":
+            raise current.error
+        previous = stack.enter_context(current.require()) if current.ok else None
+        previous_identity = None if previous is None else previous.identity
+        previous_digest = None if previous is None else snapshot._file_sha256(previous.descriptor, check)
         with snapshot.staged_store_snapshot(
             work / connection.STORE_FILENAME, directory=work, deadline=deadline,
             preserve_schema=True,
@@ -230,6 +237,99 @@ def prepare_export(
                     "head_hash": artifact.head_hash, "bytes": artifact.size_bytes}
 
 
+def _store_mode_source(manifest: dict, work: Path) -> bool:
+    """Whether the restored source keeps its pages in the store: its manifest and its store's mode row agree."""
+    if state_migration.VAULT_STORE_COMPATIBILITY_ID not in manifest.get("descriptors", ()):
+        return False
+    with closing(sqlite3.connect(f"{(work / connection.STORE_FILENAME).as_uri()}?mode=ro", uri=True)) as reader:
+        try:
+            row = reader.execute("SELECT mode FROM store_mode WHERE id = 1").fetchone()
+        except sqlite3.OperationalError:
+            return False  # a store before schema 15 holds no pages
+    return row is not None and row[0] == "store"
+
+
+@contextmanager
+def _process_environment(updates: dict[str, str]) -> Iterator[MutableMapping[str, str]]:
+    """Apply ``updates`` to this process's environment and restore every variable afterwards."""
+    before = dict(os.environ)
+    os.environ.update(updates)
+    try:
+        yield os.environ
+    finally:
+        os.environ.clear()
+        os.environ.update(before)
+
+
+def _copy_family(source_fs, source_parent, name: str, target_dir: Path, check) -> None:  # noqa: ANN001
+    """Copy one stopped SQLite file and its ``-wal`` from the source into ``target_dir``; an absent file is none."""
+    for suffix in ("", "-wal"):
+        found = source_fs.file(source_parent, name + suffix)
+        if found.error is not None and found.error.code == "MISSING":
+            continue
+        with found.require() as member, (target_dir / (name + suffix)).open("xb") as output:
+            os.lseek(member.descriptor, 0, os.SEEK_SET)
+            while chunk := os.read(member.descriptor, 1024 * 1024):
+                check()
+                output.write(chunk)
+
+
+def _fenced_vault(database: Path) -> str:
+    """The vault id whose store fence a restored coordinator database holds; a new database holds none."""
+    if not database.exists():
+        return "operator-export"
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as reader:
+        try:
+            rows = reader.execute("SELECT vault_id FROM lease_collection_store_fences").fetchall()
+        except sqlite3.OperationalError:
+            return "operator-export"
+    return rows[0][0] if len(rows) == 1 else "operator-export"
+
+
+def _prepare_drained(vault: Path, source_fs, source_parent, work: Path, manifest: dict, check) -> dict:  # noqa: ANN001
+    """Project a store-mode source's queued pages from a private store copy into scratch's vault tree.
+
+    The private copy is the store family already in ``work``, a copy of the restored coordinator database and
+    the manifest bound to scratch's vault, under a private state root. An embedded coordinator over that copy
+    grants the drain its lease. The restored database, its WAL, the marker, the instance and the fence stay as
+    they were. Scratch's tree then carries the store's versions, each held item beside its path, and a
+    replica with the drained-export proof.
+    """
+    from . import cell_lease
+    from .governance.principal import library_scope
+    from .vault_store import drained_export
+
+    with _process_environment({"EVERMATTER_STATE_ROOT": str(work / "state")}) as environment:
+        state_dir = state_paths.vault_state_dir(vault)
+        state_dir.mkdir(parents=True)
+        for suffix in ("", "-wal"):
+            copied = work / (connection.STORE_FILENAME + suffix)
+            if copied.exists():
+                os.replace(copied, state_dir / copied.name)
+        bound = {**manifest, "vault_identity": state_paths.vault_state_key(vault)}
+        (state_dir / state_migration.MANIFEST_NAME).write_text(json.dumps(bound))
+        _copy_family(source_fs, source_parent, cell_lease.DATABASE_NAME, state_dir, check)
+        database = state_dir / cell_lease.DATABASE_NAME
+        coordinator = cell_lease.embed_over(database, role="operator-export", vault_id=_fenced_vault(database),
+                                            operator=True, env=environment)
+        try:
+            check()
+            with library_scope():
+                drained = drained_export.prepare(vault, work / "drained", operator=True)
+        finally:
+            coordinator.close()
+    if drained is None:
+        raise ValueError("the private store copy is not in store mode")
+    for path, source in drained.replaced.items():
+        target = vault / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(source, target)
+    for path in drained.dropped:
+        (vault / path).unlink(missing_ok=True)
+    return {"ok": True, "store": "drained", "revision": drained.proof["revision"],
+            "held": len(drained.proof["held"])}
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         # argparse's default diagnostics echo argument values, which can contain private paths.
@@ -250,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
                                 timeout_seconds=args.timeout_seconds)
     except (OSError, ValueError, sqlite3.Error, connection.CollectionStoreError, cell_init.CellInitError,
             chain.StoreChainError, held_fs.HeldFsError, state_migration.StateMigrationManifestError,
-            vault_portability.PortabilityError):
+            vault_portability.PortabilityError, OpError):
         # Paths and database diagnostics can contain private backup content.
         result = {"ok": False, "error": "OPERATOR_EXPORT_REFUSED"}
     print(json.dumps(result, sort_keys=True))

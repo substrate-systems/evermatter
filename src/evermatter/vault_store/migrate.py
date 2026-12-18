@@ -32,7 +32,6 @@ from .. import (
     state_migration,
     state_paths,
     vault,
-    writer_lease,
 )
 from ..cli_ops import OpError
 from ..collection_store import admission, authority, capability, connection
@@ -41,6 +40,7 @@ from . import (
     alias_portability,
     availability,
     block_names,
+    canonicity,
     dependency_pass,
     derivation,
     derive,
@@ -54,6 +54,7 @@ from . import (
     rederive,
     referrer_review,
     relationship_files,
+    sensitivity_lineage,
     unit_anchors,
     verify,
 )
@@ -155,7 +156,12 @@ def schema_objects(conn: sqlite3.Connection) -> dict[str, str]:
 def create_owner_schema(
     conn: sqlite3.Connection,
 ) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, str]]:
-    """Create the lexical, graph, references, then inbound-link tables with their owners' DDL; return what each created."""
+    """Create the lexical, graph, references, then inbound-link tables with their owners' DDL; return what each created.
+
+    The lineage tables outside the owner object come first and are no part of what it returns: they survive a
+    rollback, so a later migration finds them and must neither refuse nor drop them.
+    """
+    sensitivity_lineage.create_outside_tables(conn)
     before = schema_objects(conn)
     lexstore.create_catalogue_schema(conn)
     lexstore.create_browse_index(conn)  # store-only: a sidecar shares the catalogue DDL above
@@ -173,6 +179,8 @@ def create_owner_schema(
     block_names.create_schema(conn)
     referrer_review.create_schema(conn)
     scope_sets.create_schema(conn)
+    canonicity.create_schema(conn)
+    sensitivity_lineage.create_schema(conn)
     after = schema_objects(conn)
     return (
         {n: t for n, t in middle.items() if n not in before},
@@ -305,6 +313,7 @@ def _load_files(vault_root: Path, conn: sqlite3.Connection, staged: Staged, revi
                     (owned.rel, fact.sha256, fact.size, revision),
                 )
                 staged.binaries += 1
+        canonicity.converge(conn, origin="unknown")
         relationship_files.validate_restored_types(vault_root, conn)
         if staged.relation_files:
             paths = conn.execute(
@@ -334,6 +343,8 @@ def _graph_sidecar_differences(
 ) -> tuple[verify.Difference, ...]:
     """How the graph sidecar's rows differ from the derivation in ``expected``, taken instead."""
     path = epistemic_graph.sidecar_path(vault_root)
+    if not path.is_file():
+        return ()
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as sidecar:
         tables = _graph_row_tables(staged)
         # An older file-mode sidecar has no unit-link projection. Stage that table
@@ -377,14 +388,21 @@ def _copy_sidecars(
     and admission rows come from the same derivation, so staging reads the files for rows once and
     needs no reference sidecar.
     """
-    sources = (
-        (lexstore.lexical_path(vault_root), staged.lexical_tables),
-        (expected, [*_graph_row_tables(staged), *staged.refs_tables, *staged.derived_link_tables]),
+    lexical_sidecar = lexstore.lexical_path(vault_root)
+    graph_sidecar = epistemic_graph.sidecar_path(vault_root)
+    sources = [
         (
-            epistemic_graph.sidecar_path(vault_root),
-            [name for name in staged.graph_tables if name in epistemic_graph.BUILD_STAMP_TABLES],
+            lexical_sidecar if lexical_sidecar.is_file() else expected,
+            staged.lexical_tables,
         ),
-    )
+        (expected, [*_graph_row_tables(staged), *staged.refs_tables, *staged.derived_link_tables]),
+    ]
+    if graph_sidecar.is_file():
+        sources.append((
+            graph_sidecar,
+            [name for name in staged.graph_tables if name in epistemic_graph.BUILD_STAMP_TABLES],
+        ))
+    sources = tuple(sources)
 
     def copy() -> None:
         conn.execute("BEGIN IMMEDIATE")
@@ -395,8 +413,16 @@ def _copy_sidecars(
                 with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as source:
                     for table in tables:
                         _copy_table(conn, source, table)
-            # The stamp table stays the sidecar's: the schema stamp and instance that readers key on
-            # are no derivation's. Only the registry stamps move to the derivation of the rows.
+            if not lexical_sidecar.is_file():
+                lexstore.stamp_catalogue_schema(conn)
+            if not graph_sidecar.is_file():
+                conn.execute(
+                    "INSERT OR REPLACE INTO main.graph_meta(key, value) VALUES ('schema_version', ?)",
+                    (str(epistemic_graph.SCHEMA_VERSION),),
+                )
+            # The stamp table stays the sidecar's when one exists: the schema stamp and instance that
+            # readers key on are no derivation's. Only the registry stamps move to the derivation of
+            # the rows. A cold build seeds them from the files' own derivation context.
             for key, value in epistemic_graph.graph_registry_stamps(vault_root):
                 conn.execute(
                     "INSERT OR REPLACE INTO main.graph_meta(key, value) VALUES (?, ?)", (key, value)
@@ -451,7 +477,7 @@ def verify_staged(
     return comparison, verify.projection_differences(conn, work / "projection")
 
 
-def preflight(vault_root: Path) -> dict:
+def preflight(vault_root: Path, *, cell_admitted: bool = False) -> dict:
     """Refuse a vault that cannot enter store mode; otherwise count what a migration would take. It takes no lease.
 
     Check platform support, the release capability, the lease, the store, the current
@@ -470,11 +496,12 @@ def preflight(vault_root: Path) -> dict:
             f"this release has not enabled {capability.VAULT_STORE_V1}, so no vault enters store mode",
             "Use a release that enables store mode.",
         )
-    if cloud_cell.cloud_mode_enabled():
+    # A cell migrates only in cell-init, on its upgrade hold's key, and only where this build ships the Cloud step.
+    if cloud_cell.cloud_mode_enabled() and not (cell_admitted and capability.vault_store_cloud_enabled()):
         raise OpError(
             "VAULT_STORE_CLOUD_CELL", "a Cloud cell does not enter store mode with this command"
         )
-    availability.require_supported_lease(writer_lease.LeaseConfig.from_env())
+    availability.require_supported_lease()
     if not connection.store_path(vault_root).is_file():
         raise OpError(
             "VAULT_STORE_NEEDS_COLLECTION_STORE",
@@ -486,7 +513,7 @@ def preflight(vault_root: Path) -> dict:
     # Its replica says another state root holds the store: a second migration would fork the pages.
     availability.require_no_store_elsewhere(vault_root)
     availability.require_no_governance_catalog(vault_root)
-    _require_sidecars(vault_root)
+    cold_sidecars = _require_sidecars(vault_root)
     skipped: list[ownership.Skipped] = []
     listed = list(ownership.iter_owned(vault_root, on_skip=skipped.append))
     owned = Counter(file.ownership for file in listed)
@@ -499,6 +526,13 @@ def preflight(vault_root: Path) -> dict:
         "binaries": owned[ownership.Ownership.BINARY],
         "skipped": _skipped_report(skipped),
     }
+    if cold_sidecars:
+        report["cold_build"] = {
+            "sidecars": sorted(cold_sidecars),
+            "apply": "derives the missing index rows from the files; unit revisions start fresh",
+        }
+    if waiting := file_collections_notice(vault_root):
+        report["file_collections"] = waiting
     # The dry run derives nothing, so it cannot say how far the graph or reference sidecar trails the files.
     report["graph_sidecar"] = {
         "checked": False,
@@ -629,8 +663,39 @@ def _skipped_report(skipped: list[ownership.Skipped]) -> dict[str, int]:
     return dict(Counter(item.reason.value for item in skipped))
 
 
-def _require_sidecars(vault_root: Path) -> None:
-    """Refuse when a sidecar that staging copies is not at its schema version; the reference sidecar is not copied."""
+def file_collections_notice(vault_root: Path) -> dict | None:
+    """The file collections that stay in files through the switch, and the operation that moves them after it.
+
+    A notice, not a refusal: `collections migrate` moves every collection or none, so one blocked collection
+    would keep the vault in file mode, and the service's import moves each one after the switch.
+    """
+    from ..collection_store import cutover
+    from ..collection_store import preflight as collection_preflight
+
+    after = f"After the switch, {cutover.FILE_COLLECTION_REMEDY}."
+    try:
+        _, pending, _ = collection_preflight.candidates(vault_root)
+    except OpError as error:
+        # Another state root's fence hides the ownership proof; the service's first start here takes it over.
+        return {"outcome": "the file collections waiting in files are unknown", "checked": False,
+                "reason": str(error), "next": after}
+    if not pending:
+        return None
+    return {
+        "outcome": f"{len(pending)} file collection(s) stay in files through the switch",
+        "waiting": [manifest.path for manifest in pending],
+        "next": after,
+    }
+
+
+def _require_sidecars(vault_root: Path) -> frozenset[str]:
+    """Refuse an unusable present sidecar; return the absent ones that staging builds cold.
+
+    A fresh vault or an export moved to a fresh machine can have no prior index. The migration
+    then derives those rows from the files, and lexical unit revisions start fresh. A sidecar
+    that exists but cannot be read or is at another schema still refuses, because silently
+    discarding its unit revisions would rewrite references the owner cannot see.
+    """
     sidecars = (
         ("lexical", lexstore.lexical_path(vault_root), "meta", lexstore.SCHEMA_VERSION),
         (
@@ -640,13 +705,18 @@ def _require_sidecars(vault_root: Path) -> None:
             epistemic_graph.SCHEMA_VERSION,
         ),
     )
+    cold = set()
     for label, path, table, wanted in sidecars:
         if (state := _sidecar_state(path, table, wanted)) is not None:
+            if state == "missing":
+                cold.add(label)
+                continue
             raise OpError(
                 "VAULT_STORE_SIDECAR_NOT_READY",
                 f"the {label} index is {state}, not at version {wanted}",
                 "Start the service once so that it builds the indexes, stop it, then run this command again.",
             )
+    return frozenset(cold)
 
 
 def _sidecar_state(path: Path, table: str, wanted: int) -> str | None:
@@ -691,12 +761,17 @@ def _reference_sidecar_report(drift: SidecarDrift) -> dict:
     return _sidecar_report(drift.differences)
 
 
-def apply_route(vault_root: Path, *, why: str, aliases_from: Path | None = None) -> dict:
-    """Move the vault into store mode as the offline owner, or refuse and leave file mode as it was."""
+def apply_route(
+    vault_root: Path, *, why: str, aliases_from: Path | None = None, cell_admitted: bool = False,
+) -> dict:
+    """Move the vault into store mode as the offline owner, or refuse and leave file mode as it was.
+
+    ``cell_admitted`` is cell-init's admission: the cell's upgrade hold carries a migrate key.
+    """
     if not isinstance(why, str) or not why.strip():
         raise ValueError("a store-mode migration needs a reason")
     root = Path(vault_root).resolve()
-    preflight(root)
+    notice = preflight(root, cell_admitted=cell_admitted).get("file_collections")
     result = admission.store_mode_route(
         root,
         "store-mode migrate",
@@ -705,7 +780,8 @@ def apply_route(vault_root: Path, *, why: str, aliases_from: Path | None = None)
     refresh_review_advice(root, result)
     # What the replica says once the hand-back ran: "store" means that a file-mode start on another
     # state root now refuses.
-    return {**result, "vault_marker": marker.read_replica(root).state}
+    return {**result, "vault_marker": marker.read_replica(root).state,
+            **({"file_collections": notice} if notice else {})}
 
 
 def refresh_review_advice(root: Path, result: dict) -> None:
@@ -781,8 +857,9 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
                 ),
                 (
                     "The search index is behind the files, as a service that "
-                    "stopped early leaves it. Run `evermatter maintain --reconcile` to bring it up "
-                    "to date, then run this command again."
+                    "stopped early leaves it. Run `evermatter maintain --reconcile`, which rebuilds "
+                    "the search index from the files, and run this command again once its result "
+                    "shows lexical_status current."
                     if comparison.differences
                     else "The store cannot reproduce the named pages' bytes, so keep this vault "
                     "in file mode and report those pages."
@@ -1049,6 +1126,8 @@ def _install_rows(
         (revision, Origin.MIGRATION.value, why, now),
     )
     rederive.record_derived_from_files(conn, revision)
+    # Lineage is derived from the installed rows, so migration leaves it settled.
+    sensitivity_lineage.rebuild(conn, root)
 
 
 def _recheck_files(root: Path, source: sqlite3.Connection, staged: Staged) -> list[tuple[str, FileFact]]:

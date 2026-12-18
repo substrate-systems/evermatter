@@ -138,7 +138,7 @@ def test_authorization_clock_excludes_tool_work_and_joins_http_request(
     )
     caplog.set_level(logging.INFO, logger="exomem.calls")
     caplog.set_level(logging.INFO, logger="exomem.access")
-    mcp = server.ExomemFastMCP("authorization-clock")
+    mcp = server.EvermatterFastMCP("authorization-clock")
     mcp.add_middleware(authorization_transport.AuthorizationSessionMiddleware(vault))
     if downstream_failure:
         class Unavailable(Middleware):

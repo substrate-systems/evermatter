@@ -1,6 +1,6 @@
-# Cloudflare Tunnel — exomem ingress setup & cutover runbook
+# Cloudflare Tunnel — Evermatter ingress setup & cutover runbook
 
-Per-machine playbook for putting exomem behind **Cloudflare Tunnel** — either a fresh
+Per-machine playbook for putting Evermatter behind **Cloudflare Tunnel** — either a fresh
 setup or **migrating an existing host off Tailscale Funnel**. The server code is
 unchanged (the public URL is env-driven via `EVERMATTER_BASE_URL`); this is purely
 ingress + `.env` + GitHub OAuth App + the claude.ai connector.
@@ -15,12 +15,12 @@ ingress + `.env` + GitHub OAuth App + the claude.ai connector.
 
 Substitute throughout:
 - `<HOST>` = `kb.example.com` (desktop) / `kb-laptop.example.com` (laptop)
-- `<TUNNEL>` = `exomem-desktop` / `exomem-laptop`
+- `<TUNNEL>` = `evermatter-desktop` / `evermatter-laptop`
 
 ## Prereqs
 - `winget install --id Cloudflare.cloudflared`
 - The target domain is in your Cloudflare account.
-- exomem already installed and running as a service on `127.0.0.1:8765`.
+- Evermatter already installed and running as a service on `127.0.0.1:8765`.
 
 ## Steps — order matters
 

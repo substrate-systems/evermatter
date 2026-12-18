@@ -10,11 +10,12 @@ Subcommands:
 - `personalize` — scan a vault and generate a starter `_access.yaml` (readonly/excluded siblings)
 - `install-hook` — wire the KB capture + retrieval hooks into Claude Code or Codex
 - `demo` — the packaged 30-second proof: doctor → find → get → audit against a
-  bundled sample vault, no clone/config/vault needed (`uvx exomem demo`)
+  bundled sample vault, no clone/config/vault needed (`uvx evermatter demo`)
 - `studio` — print the local Review Studio URL; `--open` launches it explicitly
 - `tui` — launch the interactive terminal UI over the same product commands
   (requires the optional `tui` extra; needs an interactive terminal)
 - `doctor` — read-only local install/setup preflight
+- `agenda` — print the owner's whole agenda from the running service as one JSON object; reads no vault
 - `auth sessions|revoke` — durable MCP session administration
 - `governance-schema status|plan-migration|stage-migration|commit-migration|restore-migration-backup|downmigrate` — offline schema control
 - `cell-init` — idempotent Evermatter Cloud cell init-container entrypoint: vault
@@ -45,21 +46,26 @@ Subcommands:
 
 from __future__ import annotations
 
-import argparse
-import asyncio
-import importlib.util
-import json
-import math
-import os
-import re
-import sys
 import time
-from collections.abc import Callable
-from dataclasses import replace
-from pathlib import Path
 
-from . import env_compat, semantic_authoring
-from .kbdir import Layout, managed_join, managed_root_label, managed_root_rel
+#: When this process reached the package's own code: `evermatter agenda` counts its deadline from here, so the
+#: imports below are inside it (`agenda_client`). The imports after this clock are why E402 is waived on them.
+STARTED = time.monotonic()
+
+import argparse  # noqa: E402
+import asyncio  # noqa: E402
+import importlib.util  # noqa: E402
+import json  # noqa: E402
+import math  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+import sys  # noqa: E402
+from collections.abc import Callable  # noqa: E402
+from dataclasses import replace  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from . import env_compat, semantic_authoring  # noqa: E402
+from .kbdir import Layout, managed_join, managed_root_label, managed_root_rel  # noqa: E402
 
 
 def _module_available(name: str) -> bool:
@@ -129,6 +135,12 @@ def main(argv: list[str] | None = None) -> int:
 
 def _main(argv: list[str] | None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == ["agenda"]:
+        # Ahead of the lean commands: `_run_command` imports vault code, and this command opens no vault. It reads
+        # no placement setting either, so a placement conflict does not stop it.
+        from . import agenda_client
+
+        return agenda_client.run(raw[1:], started=STARTED)
     if raw[:1] and raw[0] in _LEAN_COMMANDS:
         env_compat.refuse_process_conflicts()
         return _run_command(raw[0], raw[1:])
@@ -188,7 +200,7 @@ def _run_cli(argv: list[str] | None = None) -> int:
             os.environ.pop(name, None)
 
 
-#: Commands that must keep working where exomem cannot serve a vault. A user
+#: Commands that must keep working where Evermatter cannot serve a vault. A user
 #: on an unsupported platform has to be able to ask what is wrong and get an
 #: answer, so diagnosis and identification stay reachable; everything else
 #: touches a vault and would otherwise fail per-operation, deep in a write,
@@ -199,7 +211,7 @@ _PLATFORM_INDEPENDENT_COMMANDS = frozenset({"doctor", "install-info"})
 def _unsupported_platform_refusal(raw: list[str]) -> str | None:
     """One clear refusal for a host with no held-filesystem backend, or None."""
     # A bare invocation prints usage, and a bare flag identifies or explains.
-    # Neither touches a vault, and a user who cannot run exomem still needs to
+    # Neither touches a vault, and a user who cannot run Evermatter still needs to
     # be able to read what it would have done.
     if not raw or raw[0] in _PLATFORM_INDEPENDENT_COMMANDS or raw[0].startswith("-"):
         return None
@@ -208,7 +220,7 @@ def _unsupported_platform_refusal(raw: list[str]) -> str | None:
     support = held_fs.platform_support()
     if support.supported:
         return None
-    command = raw[0] if raw else "exomem"
+    command = raw[0] if raw else "evermatter"
     return (
         f"evermatter: {command} cannot run here. {support.reason}. "
         "Run `evermatter doctor` for the full report."
@@ -256,8 +268,8 @@ def _dispatch_main(raw: list[str]) -> int:
     unread_layout = _bind_vault_flag(raw)
     if raw and raw[0] in _COMMANDS:
         return _run_command(raw[0], raw[1:], unread_layout=unread_layout)
-    # Registry-driven product operations (reads + writes): `exomem ask_memory "..."`,
-    # `exomem remember ...`, etc. Product commands take precedence over old
+    # Registry-driven product operations (reads + writes): `evermatter ask_memory "..."`,
+    # `evermatter remember ...`, etc. Product commands take precedence over old
     # short aliases when a name overlaps.
     if raw and not raw[0].startswith("-") and raw[0] in _core_op_names():
         return _core_op_main(raw)
@@ -399,24 +411,6 @@ def _session_metadata(
 _LOCAL_CLIENT_LABEL = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}", re.ASCII)
 
 
-def _local_owner_identity():
-    """The owner identity a local session is issued for.
-
-    The configured sign-in account, so the allowed-account recheck applies to
-    local sessions exactly as it does to remote ones.
-    """
-    from .auth_sessions import SessionIdentity
-
-    raw_id = os.environ.get("EVERMATTER_GITHUB_USER_ID", "").strip()
-    login = os.environ.get("EVERMATTER_GITHUB_USERNAME", "").strip()
-    if not raw_id.isascii() or not raw_id.isdigit() or not login:
-        raise ValueError(
-            "issue-local needs EVERMATTER_GITHUB_USER_ID and EVERMATTER_GITHUB_USERNAME "
-            "(the owner identity)"
-        )
-    return SessionIdentity(github_user_id=int(raw_id), github_login=login)
-
-
 def _write_private_token(path: Path, bearer: str) -> None:
     """Create `path` exclusively, owner-only, and write the bearer to it."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -430,7 +424,7 @@ def _write_private_token(path: Path, bearer: str) -> None:
 
 
 def _issue_local_main(args: argparse.Namespace) -> int:
-    """`exomem auth issue-local`: mint a local client session into a 0600 file.
+    """`evermatter auth issue-local`: mint a local client session into a 0600 file.
 
     The token is never printed or logged. A file that cannot be written leaves
     no usable session behind: the new session is revoked before returning.
@@ -452,8 +446,9 @@ def _issue_local_main(args: argparse.Namespace) -> int:
     env_compat.promote_legacy()
     try:
         from .server_auth import build_local_session_authority
+        from .session_settings import local_owner_identity
 
-        identity = _local_owner_identity()
+        identity = local_owner_identity()
         authority = build_local_session_authority()
     except (SessionStoreUnavailable, OSError):
         print(
@@ -651,19 +646,37 @@ def _sign_out_main(service: str | None) -> int:
 
 
 def _save_main(argv: list[str], *, client_factory=None, upload_transport=None) -> int:
-    """`evermatter save <link>`: fetch the media behind a link on this device and keep it as a Source."""
+    """`evermatter save <link>`: fetch the media behind a link on this device and keep it as a Source.
+
+    With `--file`, it keeps a media file that the person already holds instead, and makes no request to the link's site.
+    """
     parser = argparse.ArgumentParser(
         prog="evermatter save",
         description=(
             "Download the media behind a link on this device, with your browser login when asked, "
-            "and keep it as a Source in your personal service."
+            "and keep it as a Source in your personal service. With --file, keep the file you already hold "
+            "for the link instead; nothing is downloaded."
         ),
     )
     parser.add_argument("link", help="the post's address")
     parser.add_argument("--note", default="", help="your note, kept with the Source")
     parser.add_argument("--browser", default=None, help="read your login from this browser, as NAME or NAME:PROFILE")
     parser.add_argument("--service", default=None, help="the service's MCP URL (default: your agent client's registration)")
+    parser.add_argument("--file", default=None, help="a media file you already hold for this link; nothing is downloaded")
+    parser.add_argument("--info", default=None, help="with --file: the metadata JSON that your downloader wrote, with comments if you want them kept")
+    parser.add_argument("--kind", default=None, help="with --file: the source kind, as a slug, when the link's provider names none")
+    parser.add_argument("--discussion-scope", default=None, help="with --file: the Evidence scope for the comments, instead of the service's")
+    parser.add_argument("--discussion-category", default=None, help="with --file: the Evidence category for the comments, instead of the service's")
     args = parser.parse_args(argv)
+    needs_file = [flag for flag, value in (
+        ("--info", args.info), ("--kind", args.kind), ("--discussion-scope", args.discussion_scope),
+        ("--discussion-category", args.discussion_category)) if value]
+    if args.file and args.browser:
+        conflict = "--browser cannot be used with --file, which makes no request to the link's site; leave out --browser"
+    elif needs_file and not args.file:
+        conflict = f"{needs_file[0]} is for a file you hold; add --file PATH, or leave out {needs_file[0]}"
+    else:
+        conflict = None
 
     try:
         from . import link_save
@@ -679,10 +692,20 @@ def _save_main(argv: list[str], *, client_factory=None, upload_transport=None) -
     from . import cli_sign_in
 
     try:
-        outcome = asyncio.run(link_save.run(
-            args.link, note=args.note, browser=args.browser, service=args.service,
-            client_factory=client_factory, upload_transport=upload_transport,
-        ))
+        if conflict:
+            raise link_save.LinkSaveError("OPTION_INVALID", conflict)
+        if args.file:
+            outcome = asyncio.run(link_save.run_file(
+                args.link, media=args.file, info=args.info, kind=args.kind,
+                discussion_scope=args.discussion_scope, discussion_category=args.discussion_category,
+                note=args.note, service=args.service,
+                client_factory=client_factory, upload_transport=upload_transport,
+            ))
+        else:
+            outcome = asyncio.run(link_save.run(
+                args.link, note=args.note, browser=args.browser, service=args.service,
+                client_factory=client_factory, upload_transport=upload_transport,
+            ))
     except link_save.LinkSaveError as error:
         print(f"Not saved: {error.message}\nDiagnostics:\n  code: {error.code}", file=sys.stderr)
         return 1
@@ -702,7 +725,7 @@ def _save_main(argv: list[str], *, client_factory=None, upload_transport=None) -
 
 
 def _attach_main(argv: list[str], *, transport=None) -> int:
-    """`exomem attach <file>`: send a file's bytes to the local `/upload`.
+    """`evermatter attach <file>`: send a file's bytes to the local `/upload`.
 
     Bytes, never a path: the service never reads the caller's filesystem.
     The request goes only to literal loopback, with a local client token, and
@@ -945,6 +968,7 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt, descript
     import httpx
 
     from . import (
+        cloud_origin,
         held_fs,
         held_uploads,
         upload_handoff,
@@ -964,7 +988,9 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt, descript
         if not isinstance(descriptor, dict) or not fields <= set(descriptor):
             raise ValueError("expected an upload handoff descriptor")
         token = descriptor["token"]
-        resumable = upload_handoff.parse_ticket(token, resumable=True) is not None
+        # A Cloud cell's resumable handoff wraps the ticket in the gateway's resumable envelope.
+        resumable = (upload_handoff.parse_ticket(token, resumable=True) is not None
+                     or cloud_origin.resumable_envelope_nonce(token) is not None)
         # A resumable ticket carries `hold` only when its upload ends as a held file instead of a Source.
         held = resumable and descriptor["hold"] is True
         if (upload_handoff.parse_handoff_token(token) is None
@@ -975,25 +1001,25 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt, descript
                 or not 0 < descriptor["ttl_seconds"] <= upload_tokens.DEFAULT_TTL
                 or type(descriptor["max_bytes"]) is not int
                 or descriptor["max_bytes"] <= 0
-                or (not resumable and descriptor["max_bytes"] > upload_handoff.MAX_BYTES)):
+                or (not resumable and descriptor["max_bytes"] > upload_sessions.max_bytes_from_env())):
             raise ValueError("invalid upload handoff descriptor")
         endpoint = upload_handoff.upload_endpoint(descriptor["upload_url"])
         base = endpoint.removesuffix("/upload")
         if resumable:
             transfer = descriptor["resumable"]
             size = descriptor["size_bytes"]
-            if (descriptor["lane"] != "source" or type(size) is not int or size != descriptor["max_bytes"]
+            if (type(size) is not int or size != descriptor["max_bytes"]
                     or transfer["create_url"] != base + upload_sessions.SESSIONS_PATH
                     or transfer["protocol"] != f"tus {upload_sessions.TUS_VERSION}"
                     # A descriptor may name either spelling while writers flip.
                     or str(transfer["resend_header"]).lower()
                     not in {spelling.lower() for spelling in wire_headers.spellings(upload_sessions.SECRET_HEADER)}
                     or not isinstance(transfer["metadata"], list)
-                    or sorted(transfer["metadata"]) != sorted(upload_sessions.required_metadata("source"))
+                    or sorted(transfer["metadata"]) != sorted(upload_sessions.TICKET_METADATA)
                     or type(transfer["max_part_bytes"]) is not int
                     or not 0 < transfer["max_part_bytes"] <= upload_sessions.MAX_PATCH_BYTES
                     or type(transfer["max_bytes"]) is not int or size > transfer["max_bytes"]):
-                raise ValueError("invalid resumable Source descriptor")
+                raise ValueError("invalid resumable upload descriptor")
         expected = validate_sha256(descriptor["expected_sha256"])
         if args.lane is not None and args.lane != descriptor["lane"]:
             raise ValueError("--lane must match the handoff")
@@ -1028,6 +1054,7 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt, descript
                                     return _send_upload_session(
                                         client, base, token, stream, name, {}, digest, size,
                                         max_part_bytes=transfer["max_part_bytes"], delegated=True, as_held=held,
+                                        saved=isinstance(descriptor.get("saves_to"), dict),
                                         current=lambda: handle.version() == version,
                                         on_receipt=on_receipt,
                                     )
@@ -1035,30 +1062,33 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt, descript
                                 print("attach: upload acknowledgement unavailable; use the same handoff to resume",
                                       file=sys.stderr)
                                 return 1
-                    data = filesystem.read(handle, max_bytes=descriptor["max_bytes"]).require()
-                    if version != handle.version():
-                        raise ValueError("file changed while reading")
-        digest = hashlib.sha256(data).hexdigest()
-        if digest != expected:
-            raise ValueError("file bytes do not match expected_sha256")
+                    if version.size > descriptor["max_bytes"] or not isinstance(handle.descriptor, int):
+                        raise ValueError("file is larger than the handoff takes")
+                    # The request streams the body from the held file, so a file never sits whole in memory.
+                    with os.fdopen(os.dup(handle.descriptor), "rb") as body:
+                        digest = hashlib.file_digest(body, "sha256").hexdigest()
+                        if digest != expected or handle.version() != version:
+                            raise ValueError("file bytes do not match expected_sha256")
+                        body.seek(0)
+                        try:
+                            with httpx.Client(
+                                transport=transport, trust_env=False, follow_redirects=False,
+                                timeout=httpx.Timeout(30.0, read=300.0, write=300.0),
+                            ) as client:
+                                response = client.post(
+                                    endpoint, headers={"Authorization": f"Bearer {token}"},
+                                    files={"file": (name, body, mimetypes.guess_type(name)[0] or "application/octet-stream")},
+                                    data={"hold": "1", "lane": descriptor["lane"],
+                                          **({"filename": name} if "filename" in descriptor else {})},
+                                )
+                        except httpx.HTTPError:
+                            print("attach: upload acknowledgement unavailable; prepare a new handoff before retrying",
+                                  file=sys.stderr)
+                            return 1
     except (OSError, ValueError, TypeError, KeyError, held_fs.HeldFsError):
         print("attach: invalid handoff or file; use a regular file within --root with the expected SHA-256", file=sys.stderr)
         return 2
 
-    try:
-        with httpx.Client(
-            transport=transport, trust_env=False, follow_redirects=False,
-            timeout=httpx.Timeout(30.0, read=300.0, write=300.0),
-        ) as client:
-            response = client.post(
-                endpoint, headers={"Authorization": f"Bearer {token}"},
-                files={"file": (name, data, mimetypes.guess_type(name)[0] or "application/octet-stream")},
-                data={"hold": "1", "lane": descriptor["lane"],
-                      **({"filename": name} if "filename" in descriptor else {})},
-            )
-    except httpx.HTTPError:
-        print("attach: upload acknowledgement unavailable; prepare a new handoff before retrying", file=sys.stderr)
-        return 1
     try:
         payload = response.json()
     except ValueError:
@@ -1075,7 +1105,7 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt, descript
         return 1
     if (payload.get("lane") != descriptor["lane"]
             or payload.get("hash_algorithm") != "sha256" or payload.get("hash") != digest
-            or type(payload.get("size")) is not int or payload["size"] != len(data)
+            or type(payload.get("size")) is not int or payload["size"] != version.size
             or (saved and (payload.get("state") not in ("stored", "already_stored")
                            or not isinstance(payload.get("stored_path"), str)))
             or (not saved and (payload.get("state") != "held"
@@ -1141,6 +1171,15 @@ def _matches_held_handle(receipt: object, sha256: str, size: int) -> bool:
     )
 
 
+def _matches_saved_row(receipt: object, sha256: str, size: int) -> bool:
+    """Whether a session that saves on arrival stored exactly the bytes that were sent."""
+    return (
+        isinstance(receipt, dict) and receipt.get("state") in ("stored", "already_stored")
+        and isinstance(receipt.get("stored_path"), str) and receipt.get("hash_algorithm") == "sha256"
+        and receipt.get("hash") == sha256 and type(receipt.get("size")) is int and receipt["size"] == size
+    )
+
+
 def _attach_resumable(client, base: str, token: str, source: Path, name: str, fields: dict) -> int:
     """Send an ordinary local upload through the same session client."""
     import hashlib
@@ -1153,7 +1192,8 @@ def _attach_resumable(client, base: str, token: str, source: Path, name: str, fi
 
 def _send_upload_session(
     client, base: str, token: str, handle, name: str, fields: dict, sha256: str, size: int,
-    *, max_part_bytes: int | None = None, delegated: bool = False, as_held: bool = False, current=None,
+    *, max_part_bytes: int | None = None, delegated: bool = False, as_held: bool = False, saved: bool = False,
+    current=None,
     on_receipt=_print_receipt,
 ) -> int:
     """Send a file in bounded parts. The saved session can reconcile the last acknowledged offset."""
@@ -1315,7 +1355,14 @@ def _send_upload_session(
             return _attach_refused(state, payload, retained_source=delegated)
         if payload.get("state") == upload_sessions.COMMITTED:
             receipt = payload.get("receipt")
-            if delegated and not (_matches_held_handle if as_held else _matches_source_receipt)(receipt, sha256, size):
+            if saved and isinstance(receipt, dict) and isinstance(receipt.get("save"), dict):
+                # The bytes arrived but the save did not store them; the receipt's `next` says what keeps them.
+                print(json.dumps(receipt, ensure_ascii=False))
+                print(f"attach: the file arrived but was not saved ({receipt['save'].get('code')}); "
+                      f"{receipt.get('next', '')}", file=sys.stderr)
+                return 1
+            matches = _matches_saved_row if saved else _matches_held_handle if as_held else _matches_source_receipt
+            if delegated and not matches(receipt, sha256, size):
                 print("attach: the upload receipt does not match the file bytes", file=sys.stderr)
                 return 1
             if not delegated:
@@ -1334,6 +1381,11 @@ def _send_upload_session(
             if payload.get("code") == "SOURCE_OUTCOME_UNKNOWN":
                 print("attach: the Source outcome is unknown. Run the same command again to check its receipt",
                       file=sys.stderr)
+                return 1
+            if payload.get("code") == "EVIDENCE_OUTCOME_UNKNOWN":
+                # The session record stays, so the same command picks up this session and reads its receipt.
+                print("attach: the bytes are held and the Evidence outcome is unknown. Run the same command again "
+                      "to check its receipt", file=sys.stderr)
                 return 1
             # The service holds every byte; the session record stays so the next run retries the commit.
             print(f"attach: the upload is held but not preserved yet ({payload.get('code')}); "
@@ -1356,7 +1408,9 @@ def _serve_main(argv: list[str]) -> int:
             "Inspect the bootstrap arguments:\n"
             "  evermatter bootstrap --help\n\n"
             "Inspect any product command's arguments:\n"
-            "  evermatter <command> --help"
+            "  evermatter <command> --help\n\n"
+            "Print the owner's whole agenda from the running service, as one JSON object for a script:\n"
+            "  evermatter agenda"
         ),
     )
     parser.add_argument(
@@ -1445,7 +1499,7 @@ def _tui_stdio_is_tty() -> bool:
 
 
 def _tui_main(argv: list[str]) -> int:
-    """`exomem tui` — the interactive terminal UI over the product commands.
+    """`evermatter tui` — the interactive terminal UI over the product commands.
 
     Guards run before any TUI import so a piped invocation or a lean install
     fails in milliseconds with one actionable line, never a traceback.
@@ -1627,7 +1681,7 @@ def _index_main(argv: list[str]) -> int:
             f"for this vault (operation={owner.get('operation')!r}, "
             f"held {owner.get('age_seconds')}s). Two processes contending for the "
             "graph claim soft-deadlock rather than sharing it.\n"
-            "index: take a stop window — stop the exomem service, run this drain "
+            "index: take a stop window — stop the Evermatter service, run this drain "
             "to completion, then restart the service.",
             file=sys.stderr,
         )
@@ -1688,9 +1742,9 @@ def _index_main(argv: list[str]) -> int:
 
 
 def _prominence_main(argv: list[str]) -> int:
-    """`exomem prominence [off|light|balanced|maximal]` — how much Evermatter speaks up.
+    """`evermatter prominence [off|light|balanced|maximal]` — how much Evermatter speaks up.
 
-    Orthogonal to `exomem mode`, which governs machine footprint. Shares the same
+    Orthogonal to `evermatter mode`, which governs machine footprint. Shares the same
     config file so one write can never drop the other's setting. Torch-free, so it
     stays instant.
     """
@@ -1746,7 +1800,8 @@ def _prominence_main(argv: list[str]) -> int:
     try:
         path = prom_mod.write_prominence(args.level)
     except ValueError as e:
-        print(f"prominence: {e}", file=sys.stderr)
+        found = getattr(e, "path", None)  # an unreadable config names its file to the owner at the terminal
+        print(f"prominence: {e}" + (f" ({found})" if found else ""), file=sys.stderr)
         return 2
     canonical = prom_mod.normalize(args.level)
     print(f"Prominence set to '{canonical}'  ({path})")
@@ -1764,7 +1819,7 @@ def mode_config_path():
 
 
 def _mode_main(argv: list[str]) -> int:
-    """`exomem mode [quiet|normal|performance]` — show or set the per-machine compute mode.
+    """`evermatter mode [quiet|normal|performance]` — show or set the per-machine compute mode.
 
     Torch-free (no vault, no model import) so it stays instant. Writing persists to
     the per-machine config file (`mode.config_path()`), which the running server picks up live within ~10s
@@ -1809,6 +1864,7 @@ def _mode_main(argv: list[str]) -> int:
         )
         policy = mode_mod.resolved()
         policy["idle_cpu_cache_release"] = mode_mod.idle_cpu_cache_release()
+        policy["preload_reranker"] = mode_mod.preload_reranker()
         policy["source"] = source
         policy["config_path"] = str(mode_mod.config_path())
         if args.json:
@@ -1816,6 +1872,7 @@ def _mode_main(argv: list[str]) -> int:
         else:
             print(f"mode: {policy['mode']}  (source: {source})")
             print(f"  preload_models:          {policy['preload_models']}")
+            print(f"  preload_reranker:        {policy['preload_reranker']}")
             print(f"  preload_cpu_caches:      {policy['preload_cpu_caches']}")
             print(f"  retain_cpu_caches:       {policy['retain_cpu_caches']}")
             print(f"  idle_cpu_cache_release:  {policy['idle_cpu_cache_release']}")
@@ -1828,6 +1885,9 @@ def _mode_main(argv: list[str]) -> int:
 
     try:
         path = mode_mod.write_mode(args.mode)
+    except mode_mod.UnreadableConfig as e:
+        print(f"mode: {e} ({e.path})", file=sys.stderr)
+        return 2
     except ValueError as e:
         print(f"mode: {e}", file=sys.stderr)
         return 2
@@ -1900,6 +1960,10 @@ def _dreamer_main(argv: list[str]) -> int:
     value = {"on": "on", "off": "off", "pause": "paused", "resume": "on"}[args.action]
     try:
         path = dreamer.write_setting(value)
+    except ValueError as error:
+        found = getattr(error, "path", None)  # an unreadable config names its file to the owner at the terminal
+        print(f"dreamer: {error}" + (f" ({found})" if found else ""), file=sys.stderr)
+        return 2
     except OSError:
         from . import mode as mode_mod
 
@@ -2030,7 +2094,7 @@ def _install_info_main(argv: list[str]) -> int:
 def _doctor_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="evermatter doctor",
-        description="Read-only local setup preflight for Evermatter installs.",
+        description="Check an Evermatter install, or remove a retained replica at the owner's request.",
     )
     parser.add_argument(
         "--vault",
@@ -2045,16 +2109,14 @@ def _doctor_main(argv: list[str]) -> int:
     )
     parser.add_argument("--json", action="store_true", help="emit stable JSON")
     parser.add_argument(
+        "--remove-retained-replica", action="store_true",
+        help="remove the verified replica from the previous layout with the service stopped",
+    )
+    parser.add_argument(
         "--probe",
         action="store_true",
         help="with --profile remote or ha: also verify live endpoints using read-only GETs. "
         "Default is fully offline.",
-    )
-    parser.add_argument(
-        "--replica-url",
-        action="append",
-        default=None,
-        help="with --profile ha --probe: replica origin to inspect; repeat once per replica",
     )
     parser.add_argument(
         "--canary-observes-another-service",
@@ -2068,13 +2130,31 @@ def _doctor_main(argv: list[str]) -> int:
     from . import env_compat
 
     env_compat.promote_legacy()
+    if args.remove_retained_replica:
+        from .cli_ops import OpError
+        from .collection_store.connection import CollectionStoreError
+        from .governance.principal import library_scope
+        from .held_fs import HeldFsError
+        from .relayout.operation import remove_replica_route
+
+        target = args.vault or os.environ.get("EVERMATTER_VAULT_PATH")
+        if not target:
+            print("doctor: set --vault or EVERMATTER_VAULT_PATH", file=sys.stderr)
+            return 2
+        try:
+            with library_scope():
+                result = remove_replica_route(Path(target))
+        except (CollectionStoreError, HeldFsError, OpError, OSError) as error:
+            print(error, file=sys.stderr)
+            return 1
+        print(json.dumps(result) if args.json else result["outcome"])
+        return 0
     from . import doctor as doctor_module
 
     report = doctor_module.doctor(
         vault=args.vault,
         profile=args.profile,
         probe=args.probe,
-        replica_urls=args.replica_url,
         canary_observes_another_service=args.canary_observes_another_service,
     )
     if args.json:
@@ -2256,8 +2336,31 @@ def _relations_main(argv: list[str]) -> int:
     return 0
 
 
+def _warm_ocr_second_reader() -> bool:
+    """Fetch the served artifact that the second OCR reader's enabled scripts need; False when that fails.
+
+    It runs on a lexical-only install too, because the reader does not use the search models.
+    Only the served artifact downloads; RapidOCR's own models ship in the extra's wheel.
+    """
+    from . import ocr_second_reader
+
+    if not ocr_second_reader.configured_setting(ocr_second_reader.load_entry()).names:
+        return True
+    t0 = time.perf_counter()
+    try:
+        runnable = ocr_second_reader.fetch_models()
+    except Exception as e:  # noqa: BLE001 — warm reports the failure and exits non-zero
+        print(f"  second OCR reader models: FAILED ({e})", file=sys.stderr)
+        return False
+    if runnable is None:
+        print("  second OCR reader models: skipped (a Cloud cell does not run the second reader)")
+    else:
+        print(f"  second OCR reader models: ready ({time.perf_counter() - t0:.1f}s)")
+    return True
+
+
 def _warm_main(argv: list[str]) -> int:
-    """`exomem warm` — pre-download/load the search models on the user's terms.
+    """`evermatter warm` — pre-download/load the search models on the user's terms.
 
     The server warms these in the background by default; this command exists
     so a user (or a deploy/provisioning script) can pay the GB-scale first
@@ -2287,10 +2390,10 @@ def _warm_main(argv: list[str]) -> int:
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
         print(
             "warm: EVERMATTER_DISABLE_EMBEDDINGS is set — this install runs lexical-only, "
-            "so there are no models to warm. Unset it (and `uv sync --extra embeddings`) "
+            "so there are no search models to warm. Unset it (and `uv sync --extra embeddings`) "
             "for hybrid search."
         )
-        return 0
+        return 0 if _warm_ocr_second_reader() else 1
 
     from . import embedding_backend, embeddings
 
@@ -2356,11 +2459,8 @@ def _warm_main(argv: list[str]) -> int:
     else:
         print("  CLIP: skipped (EVERMATTER_DISABLE_CLIP)")
 
-    from . import ocr_second_reader
-
-    # Only the served Cyrillic artifact downloads; RapidOCR's own models ship in the extra's wheel.
-    if ocr_second_reader.configured_setting(ocr_second_reader.load_entry()).names:
-        _step("second OCR reader models", ocr_second_reader.fetch_models)
+    if not _warm_ocr_second_reader():
+        failed = True
 
     if vault_root is not None:
         from . import warmup
@@ -2885,6 +2985,7 @@ def _collections_main(argv: list[str]) -> int:
         print("collections: set --vault or EVERMATTER_VAULT_PATH", file=sys.stderr)
         return 2
 
+    from . import writer_lease
     from .cli_ops import OpError
     from .collection_store import admission, owner
     from .collection_store.connection import CollectionStoreError
@@ -2958,7 +3059,7 @@ def _collections_main(argv: list[str]) -> int:
                 result = admission.adopt_local_route(Path(args.vault), why=args.why, preview_id=args.preview_id,
                                                      acknowledge_skipped=args.acknowledge_skipped)
             print(json.dumps(result, sort_keys=True))
-    except (CollectionError, CollectionStoreError, OpError, OSError) as error:
+    except (CollectionError, CollectionStoreError, OpError, OSError, writer_lease.LeaseSettingsRefused) as error:
         code, message = getattr(error, "code", type(error).__name__), str(error)
         print(message if message.startswith(f"{code}:") else f"{code}: {message}", file=sys.stderr)
         return 1
@@ -3023,15 +3124,20 @@ def _store_mode_main(argv: list[str]) -> int:
     release.add_argument("--why", help="reason for the release (required with --apply)")
     relayout = subcommands.add_parser(
         "relayout",
-        help="plan the move of the managed folder's content to the vault root; the plan reads "
-        "the vault and writes nothing",
+        help="plan, apply, verify or revert a vault layout move",
     )
+    relayout_action = relayout.add_mutually_exclusive_group(required=True)
+    relayout_action.add_argument("--plan", action="store_true", help="print the move without writing")
+    relayout_action.add_argument("--apply", action="store_true", help="move to root or resume a committed move with the service stopped")
+    relayout_action.add_argument("--verify", action="store_true", help="compare the committed move with its backup and fresh derived rows")
+    relayout_action.add_argument("--revert", action="store_true", help="return to nested with the service stopped")
     relayout.add_argument(
-        "--plan",
-        action="store_true",
-        required=True,
-        help="print the plan: outcome, counts, alternatives and samples of each listing",
+        "--backup", type=Path,
+        help="separate SQLite backup from before the move. To revert an interrupted apply, give an unused backup filename",
     )
+    relayout.add_argument("--why", help="reason recorded in the audit trail")
+    relayout.add_argument("--target", type=Layout, choices=tuple(Layout), help="plan this layout (default: root)")
+    relayout.add_argument("--preview-digest", help="approve the preview's exact changes to append-only pages")
     relayout.add_argument(
         "--full", action="store_true", help="list every entry instead of the first 20 of each listing"
     )
@@ -3049,6 +3155,22 @@ def _store_mode_main(argv: list[str]) -> int:
     if applying and not (args.why or "").strip():
         print(f"store-mode {args.command}: --apply needs a non-blank --why", file=sys.stderr)
         return 2
+    if args.command == "relayout":
+        if args.revert and not (args.why or "").strip():
+            print("store-mode relayout: --revert needs a non-blank --why", file=sys.stderr)
+            return 2
+        if args.verify and args.backup is None:
+            print("store-mode relayout: --verify needs the source --backup", file=sys.stderr)
+            return 2
+        if args.full and not args.plan:
+            print("store-mode relayout: --full needs --plan", file=sys.stderr)
+            return 2
+        if args.target is not None and not args.plan:
+            print("store-mode relayout: --target needs --plan", file=sys.stderr)
+            return 2
+        if args.preview_digest is not None and not (args.apply or args.revert):
+            print("store-mode relayout: --preview-digest needs --apply or --revert", file=sys.stderr)
+            return 2
     if args.command == "rollback" and applying and args.export_to is None:
         print("store-mode rollback: --apply needs --export-to", file=sys.stderr)
         return 2
@@ -3066,6 +3188,7 @@ def _store_mode_main(argv: list[str]) -> int:
     from .cli_ops import OpError
     from .collection_store.connection import CollectionStoreError
     from .governance.principal import library_scope
+    from .held_fs import HeldFsError
     from .vault_store import migrate as store_migrate
     from .vault_store import mode as store_mode
     from .vault_store import release as store_release
@@ -3088,7 +3211,18 @@ def _store_mode_main(argv: list[str]) -> int:
                     else store_release.dry_run(root)
                 )
             elif args.command == "relayout":
-                result = relayout.render(relayout.plan(root), full=args.full)
+                from . import layout
+                from .relayout import operation
+
+                if args.plan:
+                    result = relayout.render(relayout.plan(root, args.target or layout.Layout.ROOT), full=args.full)
+                elif args.verify:
+                    result = operation.verify_route(root, args.backup)
+                else:
+                    target = layout.Layout.NESTED if args.revert else layout.Layout.ROOT
+                    result = operation.apply_route(
+                        root, target, backup=args.backup, reason=args.why, preview_digest=args.preview_digest,
+                    )
             elif applying:
                 result = store_rollback.apply_route(
                     root, export_to=args.export_to, why=args.why,
@@ -3100,6 +3234,7 @@ def _store_mode_main(argv: list[str]) -> int:
         print(json.dumps(result, sort_keys=args.command not in ("release", "relayout")))
     except (
         CollectionStoreError,
+        HeldFsError,
         OpError,
         OSError,
         state_migration.StateMigrationManifestError,
@@ -3230,7 +3365,12 @@ def _lease_main(argv: list[str]) -> int:
 
     from . import writer_lease
 
-    config = writer_lease.LeaseConfig.from_env()
+    try:
+        config = writer_lease.LeaseConfig.from_env()
+    except ValueError as exc:
+        # from_env refuses settings only through ValueError, and its message starts with the code.
+        _lease_print_error(str(exc), as_json=args.json)
+        return 1
     if not config.enabled:
         _lease_print_error(
             "writer-lease coordination is not configured (EVERMATTER_WRITER_LEASE_URL unset).",
@@ -3839,10 +3979,19 @@ def _cell_init_main(argv: list[str]) -> int:
         # has a recorded backup; the init container reads it optionally.
         backed_up = os.environ.get("EVERMATTER_CLOUD_CELL_BACKED_UP") == "true"
         result = cell_init.run_cell_init(vault, host_root=host_root, backed_up=backed_up)
+        store = None
+        if host_root is not None:
+            from . import cell_store
+
+            # The upgrade hold's key, once per restore point id; every refusal keeps the mode with a named code.
+            store = cell_store.run_in_cell(vault, host_root=host_root, key=os.environ.get(cell_store.KEY_ENV))
     except cell_init.CellInitError as error:
         if error.code == cell_init.EMPTY_VOLUME_REFUSED:
             cell_init.report_refusal(error.code)
         _cell_init_failure_line(error.code, error.step)
+        return 1
+    except cli_fence.StoreFenceRefusal as refused:
+        _cell_init_failure_line(refused.code, "vault_store")
         return 1
     except Exception:  # noqa: BLE001 - fail closed: no traceback, no absolute paths
         _cell_init_failure_line("CELL_INIT_FAILED", "unknown")
@@ -3851,6 +4000,8 @@ def _cell_init_main(argv: list[str]) -> int:
     report = {
         "vault_created": result.vault_created,
     }
+    if store is not None:
+        report["vault_store"] = store
     if as_json:
         print(json.dumps(report))
     else:
@@ -3871,7 +4022,7 @@ def _init_main(argv: list[str]) -> int:
     parser.add_argument(
         "--force",
         action="store_true",
-        help=f"Overlay the scaffold even if {managed_root_label()} exists (existing files kept).",
+        help="Replace the scaffold files in an existing vault.",
     )
     parser.add_argument(
         "--layout",
@@ -3883,22 +4034,31 @@ def _init_main(argv: list[str]) -> int:
 
     from . import init as init_module
     from .cli_ops import OpError
+    from .collection_store import admission
+    from .collection_store.connection import CollectionStoreError
+    from .governance.principal import library_scope
     from .vault_store import cli_fence
 
     vault = args.vault or os.environ.get("EVERMATTER_VAULT_PATH") or "."
     cli_fence.require("init", Path(vault))
     try:
-        report = init_module.init_vault(Path(vault), force=args.force, vault_layout=args.layout)
+        with library_scope():
+            report = init_module.init_vault(Path(vault), force=args.force, vault_layout=args.layout)
     except FileExistsError as e:
         print(f"evermatter init: {e}", file=sys.stderr)
         return 1
     except OpError as error:
         print(f"evermatter init: {error.message}\n{error.remediation}", file=sys.stderr)
         return 1
+    except CollectionStoreError as error:
+        print(f"evermatter init: {error}", file=sys.stderr)
+        return 1
     # In `root` the managed root is the vault root, which has no folder name to print.
     label = "vault" if report["layout"] == Layout.ROOT else managed_root_rel()
     print(f"Initialized {label} at {report['kb']}")
     print(f"  {len(report['created'])} files created + the typed folder tree.")
+    if note := admission.pending_publication_note(report.get("lease_reason")):
+        print(f"evermatter init: {note}", file=sys.stderr)
     if (storage := report.get("original_storage")) is not None:
         if storage["layout"] == "shared":
             print("  Originals are stored once, however many filings share their bytes.")
@@ -4058,6 +4218,8 @@ def _package_skills_main(argv: list[str]) -> int:
     print("Upload these in the client's settings:")
     print("  claude.ai  -> Settings > Capabilities > Skills > upload")
     print("  ChatGPT    -> Settings > Skills > upload")
+    if report["former_names"]:
+        print(f"If you uploaded a skill under an earlier name, remove it there: {', '.join(report['former_names'])}")
     print("Claude Code and Codex do not need these - run `evermatter install-skill`.")
     return 0
 
@@ -4289,8 +4451,8 @@ def _install_hook_main(argv: list[str]) -> int:
         home = report["hook_home"] if args.activation_mode else (
             "~/.codex" if report["client"] == "codex" else "~/.claude"
         )
-        print(f"  {home}/exomem-capture-nudge.log   (write / capture)")
-        print(f"  {home}/exomem-retrieve-nudge.log  (read / retrieval)")
+        print(f"  {home}/evermatter-capture-nudge.log   (write / capture)")
+        print(f"  {home}/evermatter-retrieve-nudge.log  (read / retrieval)")
     else:
         print("Add this to your hook config (merge into hooks):")
         print(hook_module.snippet(report["installed"]))
@@ -4300,8 +4462,18 @@ def _install_hook_main(argv: list[str]) -> int:
 # --------------------------------------------------------------------------- #
 # Simple product actions (friendly CLI aliases over canonical registry commands)
 # --------------------------------------------------------------------------- #
+def _bind_alias_vault(argv: list[str]) -> list[str]:
+    """Pass the alias's --vault to the registry command through its environment."""
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--vault", default=None)
+    chosen, rest = parser.parse_known_args(argv)
+    if chosen.vault:
+        os.environ["EVERMATTER_VAULT_PATH"] = str(Path(chosen.vault).expanduser())
+    return rest
+
+
 def _faces_main(argv: list[str]) -> int:
-    """`exomem faces on|off|status|set|name|delete ...`: `on` here; the rest through the registry command `manage_faces`."""
+    """`evermatter faces on|off|status|set|name|delete ...`: `on` here; the rest through the registry command `manage_faces`."""
     # nosemgrep: ep-word-set -- the help flags this CLI's parsers register.
     if not argv or argv[0] in {"-h", "--help"}:
         print(
@@ -4314,15 +4486,35 @@ def _faces_main(argv: list[str]) -> int:
     head, rest = argv[0], argv[1:]
     if head == "on":
         return _faces_on_main(rest)
-    # Every faces command takes `--vault` as `on` does; the registry commands read the vault from the environment.
-    vault_parser = argparse.ArgumentParser(add_help=False)
-    vault_parser.add_argument("--vault", default=None)
-    chosen, rest = vault_parser.parse_known_args(rest)
-    if chosen.vault:
-        os.environ["EVERMATTER_VAULT_PATH"] = str(Path(chosen.vault).expanduser())
+    rest = _bind_alias_vault(rest)
     if head == "off":
         return _core_op_main(["manage_faces", "--action", "set", "--state", "off", *rest])
     return _core_op_main(["manage_faces", "--action", head, *rest])
+
+
+def _pack_main(argv: list[str]) -> int:
+    """`evermatter pack list|preview|install|upgrade|disable|enable|export ...`: an alias over the registry command `manage_packs`."""
+    # nosemgrep: ep-word-set -- the help flags this CLI's parsers register.
+    if not argv or argv[0] in {"-h", "--help"}:
+        print(
+            "usage: evermatter pack {list,preview,install,upgrade,disable,enable,export} [SOURCE|PACK] ...\n\n"
+            "Domain packs. `preview` shows what installing or upgrading SOURCE would do, with the plan_id that\n"
+            "confirms it; `install` and `upgrade` take --plan-id. SOURCE is a pack folder or zip on this machine,\n"
+            "or the vault path of a stored zip. `disable` and `enable` take the installed pack's id. `export` takes\n"
+            "the new pack's id, --selection as JSON, and --to for where to write the zip. The other options are\n"
+            "those of `evermatter manage_packs --help`."
+        )
+        return 0 if argv else 2
+    action, rest = argv[0], _bind_alias_vault(argv[1:])
+    # The one word after the action names what it works on, so a person never writes JSON for it.
+    if rest and not rest[0].startswith("-"):
+        target, rest = rest[0], rest[1:]
+        if action in {"preview", "install", "upgrade"}:  # nosemgrep: ep-word-set, ep-word-membership -- the command schema fixes which pack actions take a source.
+            local = Path(target).expanduser()
+            rest = ["--source", json.dumps({"path": str(local.resolve())} if local.exists() else {"zip": target}), *rest]
+        else:
+            rest = ["--pack", target, *rest]
+    return _core_op_main(["manage_packs", "--action", action, *rest])
 
 
 def _faces_on_main(argv: list[str]) -> int:
@@ -5003,7 +5195,7 @@ def _run_offline_state_migration(
 
     vault_root = _offline_vault_root(vault)
     authority = state_migration.assert_offline_migration_authority(
-        source="exomem maintain --migrate-state --offline",
+        source="evermatter maintain --migrate-state --offline",
     )
     if arm_connector_boundary:
         return state_migration.arm_connector_boundary_offline(vault_root, authority=authority)
@@ -5093,6 +5285,11 @@ def _simple_maintain_main(argv: list[str]) -> int:
         ),
     )
     parser.add_argument(
+        "--migrate-store-default",
+        action="store_true",
+        help="with --migrate-state --offline: run the backup-first default vault-store migration",
+    )
+    parser.add_argument(
         "--cleanup-held-upload-cancellations", action="store_true",
         help="with --migrate-state --offline: finish temporary cancellation markers before downgrading",
     )
@@ -5121,9 +5318,14 @@ def _simple_maintain_main(argv: list[str]) -> int:
         parser.error("--arm-connector-boundary requires --migrate-state --offline without --adopt-state")
     if args.migrate_collections and (
         not args.migrate_state or args.adopt_state or args.arm_connector_boundary
-        or args.cleanup_held_upload_cancellations
+        or args.cleanup_held_upload_cancellations or args.migrate_store_default
     ):
         parser.error("--migrate-collections requires --migrate-state --offline without other state steps")
+    if args.migrate_store_default and (
+        not args.migrate_state or args.adopt_state or args.arm_connector_boundary
+        or args.cleanup_held_upload_cancellations
+    ):
+        parser.error("--migrate-store-default requires --migrate-state --offline without other state steps")
     if args.cleanup_held_upload_cancellations and (
         not args.migrate_state or args.adopt_state or args.arm_connector_boundary or args.migrate_collections
     ):
@@ -5145,7 +5347,7 @@ def _simple_maintain_main(argv: list[str]) -> int:
 
             try:
                 authority = state_migration.assert_offline_migration_authority(
-                    source="exomem maintain --cleanup-held-upload-cancellations --offline",
+                    source="evermatter maintain --cleanup-held-upload-cancellations --offline",
                 )
                 # The launcher passes its own deadline; an operator's run gets a bounded default budget.
                 deadline = args.deadline_monotonic if args.deadline_monotonic is not None else time.monotonic() + 600
@@ -5175,6 +5377,22 @@ def _simple_maintain_main(argv: list[str]) -> int:
             else:
                 print(f"Error: {error}", file=sys.stderr)
             return 1
+        store_default = None
+        if args.migrate_store_default:
+            from .governance.principal import library_scope
+            from .vault_store import default_migration
+
+            try:
+                with library_scope():
+                    store_default = default_migration.migrate_by_default(
+                        _offline_vault_root(args.vault), why="managed upgrade to store mode"
+                    )
+            except Exception as error:  # noqa: BLE001 - the handoff needs the refusal's stable text
+                if args.json:
+                    print(json.dumps({"success": False, "error": {"message": str(error)}}))
+                else:
+                    print(f"Error: {error}", file=sys.stderr)
+                return 1
         collections, unsafe = None, False
         if args.migrate_collections:
             from .collection_store import migration
@@ -5203,6 +5421,8 @@ def _simple_maintain_main(argv: list[str]) -> int:
             }
             if collections is not None:
                 data["collections"] = collections
+            if store_default is not None:
+                data["vault_store"] = store_default
             print(json.dumps({"success": True, "data": data}))
         else:
             print(f"Machine-local state is ready at {resolution.state_dir}")
@@ -5550,20 +5770,21 @@ def _print_human(result, *, op: str | None = None) -> None:
 def _print_review_human(result: dict) -> None:
     items = result.get("items") or []
     states = result.get("state_summary") or {}
-    all_total = result.get("all_total", result.get("total", len(items)))
+    total = result.get("total", len(items))
+    all_total = result.get("all_total", total)
+    shown = result.get("shown", len(items))
     print("Epistemic Inbox")
-    print(
-        "  "
-        f"{result.get('shown', len(items))} shown, {result.get('total', len(items))} in view, "
-        f"{all_total} total"
-    )
+    if total is None:
+        print(f"  {shown} shown, total unknown")
+    else:
+        print(f"  {shown} shown, {total} in view, {all_total} total")
     hidden = []
     for name in ("snoozed", "dismissed", "competing"):
         if states.get(name):
             hidden.append(f"{states[name]} {name}")
     if hidden:
         print(f"  Hidden: {', '.join(hidden)}")
-    if not items:
+    if not items and total is not None:
         print("\nNothing needs attention in this view.")
         return
 
@@ -5842,7 +6063,7 @@ def _project_main(argv: list[str]) -> int:
         ),
     )
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--vault", help="Vault root (default: $EXOMEM_VAULT_PATH). The command runs in the repository.")
+    common.add_argument("--vault", help="Vault root (default: $EVERMATTER_VAULT_PATH). The command runs in the repository.")
     common.add_argument("--dry-run", action="store_true", help="Report the change and write nothing.")
     actions = parser.add_subparsers(dest="action", required=True)
     bind = actions.add_parser("bind", parents=[common], help="list this repository's origin remote, or this folder, on a project")
@@ -5854,10 +6075,10 @@ def _project_main(argv: list[str]) -> int:
     from .vault import PathGuardError
     from .vault_store import cli_fence
 
-    vault_path = args.vault or os.environ.get("EXOMEM_VAULT_PATH")
+    vault_path = args.vault or os.environ.get("EVERMATTER_VAULT_PATH")
     if not vault_path:
         # The current directory is the repository, never the vault, so there is no default to fall back on.
-        print("Error [VAULT_NOT_FOUND]: pass `--vault <path>` or set EXOMEM_VAULT_PATH to your vault.", file=sys.stderr)
+        print("Error [VAULT_NOT_FOUND]: pass `--vault <path>` or set EVERMATTER_VAULT_PATH to your vault.", file=sys.stderr)
         return 1
     vault = Path(vault_path).expanduser()
     cli_fence.require(f"project {args.action}", vault)
@@ -6085,9 +6306,10 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "cell-media-collect": _cell_media_collect_main,
     "cell-original-offer": _cell_original_offer_main,
     # A thin alias over the registry command, so there is exactly one leaf; the long form
-    # `exomem activate_context` keeps working.
+    # `evermatter activate_context` keeps working.
     "activate": _activate_main,
     "faces": _faces_main,
+    "pack": _pack_main,
 }
 
 # The table entries that never configured the one-shot CLI log file: the cloud client, the cell jobs and the

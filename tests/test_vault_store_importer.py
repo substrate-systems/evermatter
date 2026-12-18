@@ -32,6 +32,7 @@ from evermatter import (
     commands,
     extraction_parts,
     file_watcher,
+    foreground_priority,
     held_operation,
     lexstore,
     recall_policy,
@@ -40,7 +41,7 @@ from evermatter import (
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, preview
 from evermatter.collection_store.writer import CollectionWriter
-from evermatter.governance.principal import library_scope, request_scope
+from evermatter.governance.principal import library_scope, owner_principal, request_scope
 from evermatter.vault_store import (
     derivation,
     held,
@@ -52,6 +53,7 @@ from evermatter.vault_store import (
     read,
     relationship_files,
     relationships,
+    rollback,
     verify,
     write,
 )
@@ -150,6 +152,205 @@ def test_an_outside_body_edit_with_an_intact_relations_block_is_imported(
     assert not rows(stored, "SELECT path FROM store_held")
 
 
+def test_an_import_between_a_projection_and_its_record_leaves_the_projection_unheld(
+    stored, writer, projecting, importing, related_pages, monkeypatch,
+):
+    """An importer that holds a projection with a relations block as a person's edit when the file
+    watcher's import reads it after the projector published it and before the projector recorded it,
+    so that no later revision of the page reaches its file again."""
+    source, _target = related_pages
+    grown = source + b"\n- [finding] The tide turned early. ^early\n"
+    commit(writer, **put(ALPHA, grown))
+    record = projector.Projector._record_projected
+    watched = []
+
+    def import_before_the_record(self, page, *rest):
+        if page.path == ALPHA and not watched:
+            watched.append(importing.import_paths([ALPHA]))
+        return record(self, page, *rest)
+
+    monkeypatch.setattr(projector.Projector, "_record_projected", import_before_the_record)
+    assert projecting.run_pass().projected == 1
+    assert (watched[0].held, rows(stored, "SELECT path FROM store_held")) == ([], [])
+    watch = grown + b"\n- [decision] Keep the evening watch. ^watch\n"
+    commit(writer, **put(ALPHA, watch))
+
+    assert projecting.run_pass().projected == 1
+
+    projected = (stored / ALPHA).read_bytes()
+    assert projected != watch and relationship_files.strip_block(projected) == watch
+    assert not rows(stored, "SELECT path FROM store_held")
+
+
+@pytest.mark.parametrize("block", ["an earlier block", "another page's block"])
+def test_a_page_file_with_a_block_that_is_not_its_current_one_takes_the_current_block(
+    stored, writer, projecting, importing, related_pages, monkeypatch, block,
+):
+    """An importer that counts any verifying relations block on the stored page as Evermatter's, also with nothing
+    queued for the path: a restored earlier file, or a block pasted from another page, then stays on disk for good,
+    and the store-mode rollback names it as a person's edit."""
+    source, _target = related_pages
+    earlier = (stored / ALPHA).read_bytes()
+    commit(writer, relationship_change=relationships.Change(
+        actor="owner", added=(relationships.Relationship("lamp-link", "lamp-id", "supports", "tide-id"),),
+    ))
+    assert not projecting.run_pass().deferred
+    current, beta = (stored / ALPHA).read_bytes(), (stored / BETA).read_bytes()
+    betas_block = beta[len(relationship_files.strip_block(beta)):]
+    assert current != earlier and relationship_files.strip_block(source + betas_block) == source
+    (stored / ALPHA).write_bytes(earlier if block == "an earlier block" else source + betas_block)
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+
+    importing.import_paths([ALPHA])
+    projecting.run_pass()
+    with closing(connection.open_reader(connection.store_path(stored), governed=False)) as reader:
+        found = rollback.inspect(stored, reader)
+
+    assert (stored / ALPHA).read_bytes() == current
+    assert (found.edited, rows(stored, "SELECT path FROM store_held")) == ([], [])
+
+
+def test_an_outside_edit_in_a_variant_folder_gets_one_name_advice_item(
+    stored, writer, projecting, importing, monkeypatch
+):
+    """A person's spelling imports unchanged, with one review item naming the registered spelling."""
+    registered = f"{NOTES}/Research Food"
+    variant = f"{NOTES}/Research food"
+    existing = f"{registered}/Existing.md"
+    created = f"{variant}/Outside.md"
+    commit(writer, **put(existing, b"# Existing\n"))
+    assert projecting.run_pass().projected == 1
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 60)
+    person = b"# Outside\n\nA page saved in an editor.\n"
+    (stored / created).parent.mkdir(parents=True)
+    (stored / created).write_bytes(person)
+
+    assert importing.import_paths([created]).deferred == [created]
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+    assert importing.import_paths([created]).imported == [created]
+    assert (stored / created).read_bytes() == person
+
+    with request_scope(owner_principal(surface="mcp")):
+        listed = commands.op_review_memory(stored, mode="attention", limit=50)
+    advice = [item for item in listed["items"] if "outside_name_advice" in item.get("categories", ())]
+
+    assert len(advice) == 1
+    assert advice[0]["path"] == created
+    assert any(
+        registered in reason["detail"]
+        for reason in advice[0]["reasons"]
+        if reason["category"] == "outside_name_advice"
+    )
+    assert (stored / created).read_bytes() == person
+
+    importing.import_paths([created])
+    with request_scope(owner_principal(surface="mcp")):
+        again = commands.op_review_memory(stored, mode="attention", limit=50)
+    assert [
+        item for item in again["items"] if "outside_name_advice" in item.get("categories", ())
+    ] == advice
+
+
+def meta_advice(root):
+    return rows(root, "SELECT key, value FROM store_meta WHERE key LIKE 'outside-name-advice/v1/%' ORDER BY key")
+
+
+def seed_advice(writer, rel, kind, suggested, term):
+    key, value = importer.name_advice._entry(rel, kind, suggested, term=term)
+    with writer.handle.transaction() as tx:
+        tx.execute(
+            "INSERT INTO store_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+    return key
+
+
+def test_an_outside_rename_with_folder_advice_defers_until_the_bytes_settle(
+    stored, writer, projecting, importing, monkeypatch
+):
+    """A rename updates the file's change time, so its advice waits for settled bytes, as a plain import does."""
+    registered = f"{NOTES}/Research Food"
+    variant = f"{NOTES}/Research food"
+    existing = f"{registered}/Existing.md"
+    commit(writer, **put(existing, b"# Existing\n"))
+    assert projecting.run_pass().projected == 1
+    moved = f"{variant}/Beta.md"
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 60)
+    (stored / variant).mkdir(parents=True)
+    (stored / BETA).rename(stored / moved)
+
+    report = importing.import_paths([BETA, moved])
+
+    assert sorted(report.deferred) == sorted([BETA, moved])
+    assert report.moved == {}
+    assert rows(stored, "SELECT path FROM store_pages WHERE path = ?", BETA) != []
+    assert rows(stored, "SELECT path FROM store_pages WHERE path = ?", moved) == []
+    assert meta_advice(stored) == []
+
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+    again = importing.import_paths([BETA, moved])
+
+    assert again.moved == {moved: BETA}
+    assert rows(stored, "SELECT path FROM store_pages WHERE path = ?", moved) != []
+    assert any(
+        importer.name_advice.decode(value)["path"] == moved for _key, value in meta_advice(stored)
+    )
+
+
+def test_a_sweep_compacts_resolved_name_advice_and_keeps_unresolved_advice(
+    stored, writer, projecting, importing, monkeypatch
+):
+    registered = f"{NOTES}/Research Food"
+    variant = f"{NOTES}/Research food"
+    existing = f"{registered}/Existing.md"
+    created = f"{variant}/Outside.md"
+    commit(writer, **put(existing, b"# Existing\n"))
+    assert projecting.run_pass().projected == 1
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+    (stored / created).parent.mkdir(parents=True)
+    (stored / created).write_bytes(b"# Outside\n")
+    assert importing.import_paths([created]).imported == [created]
+    resolved_keys = {key for key, _value in meta_advice(stored)}
+    assert resolved_keys
+    unresolved_key = seed_advice(writer, ALPHA, "folder", registered, NOTES)
+    (stored / created).rename(stored / registered / "Outside.md")
+
+    importing.sweep()
+
+    keys = {key for key, _value in meta_advice(stored)}
+    assert not keys & resolved_keys
+    assert unresolved_key in keys
+    from evermatter import audit
+
+    findings = audit._check_outside_name_advice(stored)
+    assert [finding.path for finding in findings] == [ALPHA]
+
+
+def test_a_sweep_compacts_at_most_sixty_four_resolved_name_advice_rows(stored, writer, importing):
+    keys = [
+        seed_advice(writer, f"{NOTES}/Gone{number:02d}.md", "folder", f"{NOTES}/Research Food", NOTES)
+        for number in range(70)
+    ]
+
+    importing.sweep()
+    left = {key for key, _value in meta_advice(stored)}
+    assert len(set(keys) - left) == 64
+    assert len(left) == 6
+
+    importing.sweep()
+    assert meta_advice(stored) == []
+
+
+def test_vocabulary_advice_names_the_registered_spelling(tmp_path):
+    body = b"---\ntitle: Trial\ntype: experiment\ndomain: fod\n---\n# Trial\n"
+
+    advice = importer.name_advice.vocabulary_advice(
+        tmp_path, "Knowledge Base/Notes/Trial.md", body
+    )
+
+    assert [importer.name_advice.decode(value)["suggested"] for _key, value in advice] == ["food"]
+
+
 def test_an_ordinary_editor_list_uses_no_projection_witness(stored, importing):
     path = stored / ALPHA
     edited_page = path.read_bytes() + b"\n- Notes \xc2\xb7 refer to section two\n"
@@ -158,6 +359,74 @@ def test_an_ordinary_editor_list_uses_no_projection_witness(stored, importing):
     assert importing.import_paths([ALPHA]).imported == [ALPHA]
     assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", ALPHA) == [(edited_page,)]
     assert not rows(stored, "SELECT path FROM store_held")
+
+
+def test_a_periodic_sweep_reads_no_file_while_a_request_runs(stored, importing, monkeypatch):
+    """Hashing every owned file is CPU-bound Python: unyielded, it slowed every request (GIL)."""
+    path = stored / ALPHA
+    edited_page = path.read_bytes() + b"\nA line written in an outside editor.\n"
+    path.write_bytes(edited_page)
+    first_read = []
+    observe = importer.Importer._observe
+
+    def stamping(filesystem, rel, report, **options):
+        first_read.append(time.monotonic())
+        return observe(filesystem, rel, report, **options)
+
+    monkeypatch.setattr(importer.Importer, "_observe", staticmethod(stamping))
+    running, request_ended = threading.Event(), []
+
+    def request():
+        with foreground_priority.foreground():
+            running.set()
+            time.sleep(0.5)
+            request_ended.append(time.monotonic())
+
+    beside = threading.Thread(target=request, daemon=True)
+    beside.start()
+    assert running.wait(timeout=5)
+
+    # The sweep runs on this thread, which owns the test's store writer.
+    assert file_watcher.FileWatcher(stored, importer=importing)._sweep_store(seed=False) is True
+    beside.join(timeout=5)
+
+    assert first_read and first_read[0] >= request_ended[0]
+    assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", ALPHA) == [(edited_page,)]
+
+
+def test_a_busy_boundary_in_the_sweeps_media_recovery_lets_the_pass_finish_its_follow_up(
+    stored, importing, monkeypatch
+):
+    """A media step that raises when another job holds the vault boundary: the pass then reports a
+    failed sweep and skips its import follow-up, the listing comparison, the census and binding
+    recovery, although its imports committed."""
+    from evermatter import media_bindings, media_processing
+
+    edited_page = (stored / ALPHA).read_bytes() + b"\nA line written in an outside editor.\n"
+    (stored / ALPHA).write_bytes(edited_page)
+    recoveries, bindings = [], []
+
+    def busy(root, **options):
+        recoveries.append(root)
+        raise OpError("MUTATION_BUSY", "another job holds the vault boundary", "Retry later.")
+
+    real_bindings = media_bindings.recover
+
+    def following(root, **options):
+        bindings.append(root)
+        return real_bindings(root, **options)
+
+    monkeypatch.setattr(media_processing, "reconcile_all_media", busy)
+    monkeypatch.setattr(media_bindings, "recover", following)
+    watcher = file_watcher.FileWatcher(stored, importer=importing)
+    watcher._seed_published.set()
+
+    assert watcher._sweep_store(seed=False) is True
+    assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", ALPHA) == [(edited_page,)]
+    assert len(bindings) == 1, "the pass recovered the media bindings after its media step"
+
+    assert watcher._sweep_store(seed=False) is True
+    assert len(recoveries) == 2, "a later pass runs the media recovery again"
 
 
 def test_an_intact_relations_block_allows_an_authored_wikilink_to_its_target(
@@ -1207,43 +1476,144 @@ def test_a_clean_sweep_counts_every_path_it_examined_as_unchanged(stored, import
     assert (report.settled, report.unchanged) == (0, owned + len(unowned))
 
 
-def test_a_sweep_does_not_hash_a_binary_that_shows_the_version_it_hashed_before(
-    stored, importing, monkeypatch
+@pytest.fixture
+def opened(monkeypatch):
+    """The paths that the importer opens and hashes, in order: the sweep's walk and its settle."""
+    paths = []
+    observe = importer.Importer._observe
+
+    def recording(filesystem, rel, report, **options):
+        paths.append(rel)
+        return observe(filesystem, rel, report, **options)
+
+    monkeypatch.setattr(importer.Importer, "_observe", staticmethod(recording))
+    return paths
+
+
+def owned_paths(root):
+    return {found.rel for found in ownership.iter_owned(root, include_relations=True)}
+
+
+@pytest.mark.skipif(not importer.vault.STAT_GENERATION_TRUSTED, reason="the walk cannot witness change time")
+def test_a_sweep_opens_no_file_whose_walk_shows_the_version_it_hashed_before(
+    stored, importing, opened, monkeypatch
 ):
-    """A sweep that reads every binary of the vault each interval, however large, or one that
-    trusts a version so far that it misses an edit that keeps the file's size."""
-    digests = []
-    real = hashlib.file_digest
-
-    def counting(*arguments, **options):
-        digests.append(1)
-        return real(*arguments, **options)
-
-    monkeypatch.setattr(hashlib, "file_digest", counting)
-    binaries = sum(
-        1
-        for found in ownership.iter_owned(stored)
-        if ownership.classify(found.rel) is ownership.Ownership.BINARY
-    )
-    assert binaries >= 1
+    """A sweep that opens and hashes every file of the vault each interval, however large, or one
+    that trusts a version so far that it misses an edit that keeps the file's size."""
+    monkeypatch.setattr(importer.vault, "GENERATION_RACY_WINDOW_NS", 0)
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+    owned = owned_paths(stored)
+    assert {ALPHA, DIAGRAM} <= owned
 
     first = importing.sweep()
-    first_reads = len(digests)
-    digests.clear()
+    assert owned <= set(opened)
+    opened.clear()
     second = importing.sweep()
 
-    assert first_reads - len(digests) == binaries, "the second sweep hashed no unchanged binary"
+    assert owned.isdisjoint(opened), "the second sweep opened no unchanged file"
     assert (first.settled, second.settled) == (0, 0) and second.unchanged == first.unchanged
+    page = (stored / ALPHA).read_bytes().replace(b"logs the tide", b"logs the moon")
+    (stored / ALPHA).write_bytes(page)
     body = bytearray(DIAGRAM_BYTES)
     body[0] ^= 0xFF
     (stored / DIAGRAM).write_bytes(bytes(body))
+    opened.clear()
 
     third = importing.sweep()
 
-    assert third.imported == [DIAGRAM], "an edit that keeps the size changes the version"
+    assert set(opened) & owned == {ALPHA, DIAGRAM}, "an edit that keeps the size changes the version"
+    assert sorted(third.imported) == sorted([ALPHA, DIAGRAM])
+    assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", ALPHA) == [(page,)]
     assert rows(stored, "SELECT sha256 FROM store_binaries WHERE path = ?", DIAGRAM) == [
         (sha(bytes(body)),)
     ]
+
+
+@pytest.mark.skipif(not importer.vault.STAT_GENERATION_TRUSTED, reason="the walk cannot witness change time")
+def test_a_sweep_that_trusts_a_files_version_still_settles_a_lost_page_and_a_held_delete(
+    stored, writer, importing, opened, monkeypatch
+):
+    """A sweep that takes a file whose version it trusts for unchanged without comparing its kept
+    hash with the store's record and held deletes: a page that the store lost is never adopted, and
+    a held delete waits for ever while the file holds the recorded bytes."""
+    monkeypatch.setattr(importer.vault, "GENERATION_RACY_WINDOW_NS", 0)
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+    importing.sweep()
+    with writer.handle.transaction() as tx:
+        tx.execute("DELETE FROM store_pages WHERE path = ?", (ALPHA,))
+    # The hold that an event writes when it finds the file gone, here while the file stays in place.
+    [(base, recorded)] = rows(stored, "SELECT revision, sha256 FROM store_manifest WHERE path = ?", BETA)
+    [(revision_of_beta,)] = rows(stored, "SELECT revision FROM store_pages WHERE path = ?", BETA)
+    with writer.handle.transaction(collection_free=True) as tx:
+        projector.record_held(tx, BETA, projector.HELD_DELETE, base, revision_of_beta, recorded, None)
+    opened.clear()
+
+    report = importing.sweep()
+
+    assert (report.imported, report.cleared) == ([ALPHA], [BETA])
+    assert rows(stored, "SELECT COUNT(*) FROM store_held") == [(0,)]
+    assert set(opened) & owned_paths(stored) == {ALPHA, BETA}, "only the settle opened a file"
+
+
+def test_a_sweep_rereads_files_when_the_walk_cannot_witness_change_time(stored, importing, opened, monkeypatch):
+    """Only the handle can prove a binary unchanged. Reopening it need not stream all its bytes."""
+    monkeypatch.setattr(importer.vault, "STAT_GENERATION_TRUSTED", False)
+    monkeypatch.setattr(importer.vault, "GENERATION_RACY_WINDOW_NS", 0)
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+    binary = stored / DIAGRAM
+    reads = []
+    digest = hashlib.file_digest
+
+    def counting(stream, *args, **kwargs):
+        if os.path.samefile(stream.fileno(), binary):
+            reads.append(1)
+        return digest(stream, *args, **kwargs)
+
+    monkeypatch.setattr(hashlib, "file_digest", counting)
+    importing.sweep()
+    assert reads
+    reads.clear()
+    opened.clear()
+
+    importing.sweep()
+
+    assert owned_paths(stored) <= set(opened)
+    assert not reads
+    original = binary.stat()
+    binary.write_bytes(bytes([DIAGRAM_BYTES[0] ^ 0xFF]) + DIAGRAM_BYTES[1:])
+    os.utime(binary, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert importing.sweep().imported == [DIAGRAM]
+
+
+def test_a_sweep_hashes_again_a_file_written_within_the_settling_window_of_its_hash(
+    stored, importing, opened, monkeypatch
+):
+    """A sweep that trusts a version taken in the same clock tick as a write: a second write in that
+    tick keeps every field of the version, and the sweep would never read its bytes."""
+    monkeypatch.setattr(importer.vault, "GENERATION_RACY_WINDOW_NS", 3600 * 1_000_000_000)
+    owned = owned_paths(stored)
+    importing.sweep()
+    opened.clear()
+
+    importing.sweep()
+
+    assert owned <= set(opened), "no version newer than the settling window is trusted"
+
+
+def test_a_full_hash_pass_opens_every_file_whatever_its_version_shows(
+    stored, importing, opened, monkeypatch
+):
+    """A sweep that never reads a trusted file again, so that an edit that keeps every field of its
+    version (a coarse clock, a tool that restores times) stays unsettled for ever."""
+    monkeypatch.setattr(importer.vault, "GENERATION_RACY_WINDOW_NS", 0)
+    monkeypatch.setattr(importer, "FULL_HASH_SECONDS", 0)
+    owned = owned_paths(stored)
+    importing.sweep()
+    opened.clear()
+
+    importing.sweep()
+
+    assert owned <= set(opened)
 
 
 # -- the watcher -----------------------------------------------------------------------------------

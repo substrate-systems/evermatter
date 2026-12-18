@@ -40,7 +40,7 @@ Evidence for 1.1 to 2.1 is in `tests/test_reclassify_source.py` and `tests/test_
 
 ## 5. Source pointer custody
 
-A move of raw bytes beside an unpaired card left the card and its referrers naming a missing path. This group makes a move rewrite prose path mentions, makes pointer drift auditable, and makes it repairable through the same reversible history. Decisions 1 to 3 stand: no append-only byte changes, and the history entry gains one closed key, `pointer`.
+A move of raw bytes beside an unpaired card left the card and its referrers naming a missing path. This group makes a move rewrite prose path mentions, makes pointer drift auditable, and makes it repairable through the same reversible history. Prose path mentions in append-only pages stay as captured. A repointed link in an append-only page uses the governed pointer write. The history entry gains one closed key, `pointer`.
 
 - [x] 5.1 Rename the exact vault path in the body of each page that cites a moved file, found through the lexical catalogue; leave Source and Evidence pages as captured and report them; prove the move and the reclassification preview in `tests/test_source_pointer_custody.py` and `tests/test_reclassify_source.py`.
 - [x] 5.2 Add the `source_pointer_drift` audit category over `evidence_file`, `data_file` and the nested `artifact_path` pointers, from file metadata only, with a one-candidate proposal and a fix that succeeds; prove it in `tests/test_source_pointer_custody.py` and the restricted-caller twin in `tests/test_derived_identifier_egress.py`.

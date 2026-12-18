@@ -375,7 +375,7 @@ def _local_intent(root):
     with closing(connection.open_reader(path)) as reader:
         intent = authority.pending_create(reader)
     if intent is not None and intent["kind"] == authority.MIGRATE:
-        raise admission.migration_pending()
+        raise admission.migration_pending(intent)
     if intent is not None and intent["kind"] != authority.EXPORT:
         raise CollectionStoreError("COLLECTION_STORE_CREATE_CONFLICT",
                                    "a collection create is still pending; finish it before exporting")

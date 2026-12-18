@@ -136,7 +136,7 @@ def test_obs_cli_trace_still_joins_records_carrying_a_thread_name(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`exomem trace` is the only cross-file joiner; unknown keys pass through."""
+    """`evermatter trace` is the only cross-file joiner; unknown keys pass through."""
     from evermatter import mutation_journal, obs_cli
 
     monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path))

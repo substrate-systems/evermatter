@@ -1,4 +1,4 @@
-"""`exomem cell-media-storage`: the cell's storage record, for the backup report (add-cloud-media-store D10).
+"""`evermatter cell-media-storage`: the cell's storage record, for the backup report (add-cloud-media-store D10).
 
 The nightly backup Job runs this beside its use figure and its census. It prints the record line that the cell
 wrote when it last read its two storage figures (`media_storage_record`). When the record is missing or malformed it

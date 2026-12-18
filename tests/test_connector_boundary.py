@@ -11,9 +11,10 @@ from types import SimpleNamespace
 import pytest
 from fastmcp.server import dependencies
 
+from evermatter import serving_vault
 from evermatter.auth_sessions import SessionAuthority, SessionIdentity
 from evermatter.governance import egress, policy, principal
-from evermatter.session_oauth import ExomemSessionOAuthProxy
+from evermatter.session_oauth import EvermatterSessionOAuthProxy
 
 ISSUER = "https://memory.example.test"
 SCOPE = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
@@ -79,13 +80,50 @@ def configured_boundary(vault, tmp_path, monkeypatch):
         async def load():
             bearer, _ = await authority.issue(client_id=client, scopes=["exomem:read", "exomem:write"],
                 identity=SessionIdentity(github_user_id=4242, github_login="fixture-owner"))
-            return await ExomemSessionOAuthProxy.load_access_token(
+            return await EvermatterSessionOAuthProxy.load_access_token(
                 SimpleNamespace(_session_authority=authority), bearer)
         token = asyncio.run(load())
         monkeypatch.setattr(dependencies, "get_access_token", lambda: token)
         return principal.resolve_mcp_principal()
 
     return config, authenticate
+
+
+def test_a_ceiling_refuses_a_snapshot_stand_in_rather_than_denying_nothing(vault):
+    """A stand-in snapshot (a test fake, a wrong value) that the ceiling reads as no snapshot, so it admits every page."""
+    from evermatter.governance import connector_boundary
+
+    stand_in = SimpleNamespace(denied_scopes=lambda _who: frozenset({"private-scope"}))
+    with pytest.raises(TypeError, match="Snapshot"):
+        connector_boundary.ceiling(vault, principal.owner_principal(surface="mcp"), current=stand_in)
+
+
+def test_a_scoped_owner_cannot_read_or_manage_whole_vault_packs(configured_boundary, vault):
+    from evermatter import attention, commands, knowledge_packs
+    from evermatter.cli_ops import OpError
+    from evermatter.domain_packs import held, pack_list, record
+    from evermatter.governance import raw_protection
+
+    with principal.library_scope():
+        stored = record.read(vault, "notes")
+        pack = record.PackRecord("notes", "1.0.0", record.INSTALLED, "", {}, [], "unused.zip")
+        pack.parts["notes"] = record.PartRecord("notes", "collection", record.CREATED, PUBLIC, held={"reason": "edited_by_you"})
+        stored.entry = pack
+        record.write(vault, stored)
+    selection = knowledge_packs.selected_pack_state(vault)
+    _, authenticate = configured_boundary
+    owner = authenticate("limited")
+
+    with principal.request_scope(owner):
+        assert raw_protection.has_unrestricted_access(vault, owner)
+        with pytest.raises(OpError) as refused:
+            commands.op_manage_packs(vault, action="preview", source={"zip": "Evidence/not-visible.zip"})
+        assert refused.value.code == "PACK_OWNER_ONLY"
+        assert not attention.attention(vault, categories=[held.CATEGORY]).items
+        with pytest.raises(ValueError, match="REVIEW_ITEM_NOT_FOUND"):
+            commands.op_review_item_context(vault, "evermatter://review/pack/notes/notes")
+        shown = pack_list.bootstrap_list(vault, selection, owner, selected_only=True)
+        assert all(item["kind"] != pack_list.DOMAIN for item in shown["packs"])
 
 
 @pytest.fixture
@@ -139,6 +177,35 @@ def test_same_owner_clients_have_different_nonbypassable_content(configured_boun
     assert keep is not None and keep(PUBLIC) and not keep(PRIVATE)
     assert egress.owner_only_aggregate(vault, principal=limited) == {
         "available": False, "reason": "audience_restricted"}
+
+
+def test_an_owner_local_background_worker_reads_what_the_owner_reads(configured_boundary, vault, monkeypatch):
+    """A background worker starts a thread with no principal bound, and under an armed boundary an unbound caller
+    reads as the default connector context, so a drain would build over fewer pages than the owner holds."""
+    from evermatter import derived_drain
+
+    seen: list[bool] = []
+    probed = threading.Event()
+
+    def probe(*_args, **_options) -> int:
+        seen.append(egress.quick_page_visible(vault, PRIVATE))
+        probed.set()
+        return 0
+
+    monkeypatch.setattr(derived_drain, "drain_once", probe)
+    assert not egress.quick_page_visible(vault, PRIVATE, principal=principal.owner_principal(surface="rest"))
+    drain = derived_drain.DerivedDrain(
+        vault,
+        dispatch=lambda _root, _status: True,
+        observe_current_generation=lambda _root: "generation-1",
+        visibility_publisher=lambda _root, _receipt: True,
+        retire_visibility=lambda _root, _batches: (),
+    ).start()
+    try:
+        assert probed.wait(10), "the drain never ran a pass"
+    finally:
+        drain.stop(timeout=5)
+    assert seen[0] is True
 
 
 @pytest.mark.parametrize("surface", ["rest", "transfer"])
@@ -345,6 +412,36 @@ def test_capture_namespace_preserves_useful_creation_without_hidden_collision_ob
         "code": "WRITE_REFUSED", "reason": "target is unavailable"}
     assert result.path == "Knowledge Base/Capture/new.md"
     assert "Allowed new note" in (vault / result.path).read_text()
+
+
+def test_a_restricted_source_save_can_append_the_live_log_without_rotating_it(
+    vault, source_schema, sources_inbox_writer, monkeypatch,
+):
+    from evermatter import commands, state_migration
+
+    _, authenticate = sources_inbox_writer
+    (vault / "Knowledge Base/_Governance/scopes/inbox.yaml").write_text(
+        f'governance_version: 1\nid: {INBOX}\npaths: ["Capture/**", "Sources/Inbox/limited/**", "log.md"]\n',
+        encoding="utf-8",
+    )
+    log = vault / "Knowledge Base/log.md"
+    history = "".join(
+        f"## [2026-01-02] note | Notes/Tide report {n}\n\nLow tide moved an hour.\n\n" for n in range(60)
+    )
+    log.write_text("# Activity log\n\n---\n\n" + history, encoding="utf-8")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "2000")
+    authority = state_migration.assert_offline_migration_authority(source="isolated capture stop window")
+    state_migration.arm_connector_boundary_offline(vault, authority=authority)
+
+    with principal.request_scope(authenticate("limited")):
+        captured = commands.op_capture_source(
+            vault, source_schema, content="Ridge counts, 06:10.", title="Ridge survey", source_kind="session",
+        )
+
+    assert captured["source"]["path"].startswith("Knowledge Base/Sources/Inbox/limited/")
+    updated = log.read_text(encoding="utf-8")
+    assert "Ridge survey" in updated and history in updated
+    assert not list((log.parent / "_archive/logs").glob("*.md"))
 
 
 def test_a_restricted_archive_upload_writes_nothing_and_reveals_no_stored_archive(
@@ -676,7 +773,8 @@ def test_mcp_tool_result_withheld_after_origin_session_ends_says_what_to_do(conf
     assert "done" not in json.dumps(result.structured_content)
     if writes:
         assert refusal["message"].endswith("Check memory for the change before you send the request again. "
-                                           "Whether it was saved is not known.")
+                                           "Whether it was saved is not known. "
+                                           + serving_vault.FAILED_WRITE_RULE)
     else:
         assert refusal["message"].endswith("Send the request again. Nothing was read or changed.")
 
@@ -694,10 +792,9 @@ def test_mcp_preview_deadline_reaches_final_connector_policy(configured_boundary
         request_budget,
         server,
         state_migration,
-        writer_lease,
     )
     from evermatter import vault as vault_module
-    from evermatter.governance import store
+    from evermatter.governance import connector_boundary, store
 
     _, authenticate = configured_boundary
     with principal.request_scope(authenticate("full")):
@@ -712,27 +809,30 @@ def test_mcp_preview_deadline_reaches_final_connector_policy(configured_boundary
     assert vault_module.prime_inbound_index(vault, eager=True)
     lexstore.ensure_fresh(vault)
     observer = threading.Event()
-    held, release = threading.Event(), threading.Event()
+    stall, stalled, release = threading.Event(), threading.Event(), threading.Event()
     monkeypatch.setattr(file_watcher, "observing_inbound_recovery_stop", lambda _: observer)
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, "2")
     mcp = server.build_server(require_auth=False)
+    release_view = connector_boundary.release_view
 
-    def hold_policy():
-        with writer_lease.active_manager().reserved_identity_guard(
-            vault, domains=("governance-store",), exclusive=False, advance_generation=False,
-        ):
-            held.set()
-            assert release.wait(10)
+    def slow_release_view(root, principal_):
+        # A slow policy read at the final check. A read takes no store lock, so no held lock can stall it.
+        if stall.is_set():
+            checkpoint = request_budget.current_checkpoint()
+            assert checkpoint is not None  # the final check runs under the request's deadline
+            stalled.set()
+            release.wait(checkpoint.remaining())
+        return release_view(root, principal_)
 
-    holder = threading.Thread(target=hold_policy, daemon=True)
+    monkeypatch.setattr(connector_boundary, "release_view", slow_release_view)
     trace = server.CallTraceMiddleware.on_call_tool
+    traced = []
 
     async def hold_before_terminal_recheck(middleware, context, call_next):
         result = await trace(middleware, context, call_next)
-        if holder.ident is None:
-            holder.start()
-            assert await asyncio.to_thread(held.wait, 3)
+        traced.append(result)
+        stall.set()
         return result
 
     monkeypatch.setattr(server.CallTraceMiddleware, "on_call_tool", hold_before_terminal_recheck)
@@ -747,11 +847,11 @@ def test_mcp_preview_deadline_reaches_final_connector_policy(configured_boundary
                 terminal = await _call(client, *call)
                 assert terminal["error"]["code"] == "RECLASSIFICATION_PREVIEW_WARMING", terminal
                 assert "preview_digest" not in terminal and "references" not in terminal
-                assert held.is_set() and holder.is_alive() and time.monotonic() - started < 3.5
+                assert stalled.is_set() and time.monotonic() - started < 3.5
+                # The digest was there before the final check: it is that check, not the tool, that withheld it.
+                assert "preview_digest" in str(traced[0].structured_content)
             finally:
                 release.set()
-                if holder.ident is not None:
-                    await asyncio.to_thread(holder.join, 3)
             assert (await _call(client, *call))["preview_digest"]
 
     asyncio.run(invoke())

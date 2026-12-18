@@ -26,7 +26,7 @@ The system SHALL create a request-scoped deadline for every MCP tool call at the
 - **THEN** no budget applies and no stage is skipped or truncated
 
 ### Requirement: Heavy Recall Stages Yield To The Remaining Budget
-When a budget applies, the recall path SHALL check the remaining budget against a fixed reserve before starting each heavy stage (`rerank`, the `deep` context pack, `graph_enrich`) and SHALL skip a stage it cannot afford rather than exceed the deadline; the pack assembly SHALL stop adding items at the deadline. Yielding SHALL never reorder the hits that were produced: the ranking equals the unbudgeted call's ranking for the stages that ran. The reranker's reserve SHALL account for a cold model load when the reranker is not resident.
+When a budget applies, the recall path SHALL check the remaining budget against a fixed reserve before starting each heavy stage (`rerank`, the `deep` context pack, `graph_enrich`) and SHALL skip a stage it cannot afford rather than exceed the deadline; the pack assembly SHALL stop adding items at the deadline. Yielding SHALL never reorder the hits that were produced: the ranking equals the unbudgeted call's ranking for the stages that ran. One exception: a budgeted projected search reranks only the ordinary search's capped candidate prefix, so a candidate outside that prefix cannot rise into the returned page, and the returned page itself can differ from an unbudgeted search's, even when every stage fits.
 
 #### Scenario: Rerank is skipped under a tight budget
 - **WHEN** `ask_memory` is called with `rerank=true` and the remaining budget is below the rerank reserve
@@ -38,13 +38,9 @@ When a budget applies, the recall path SHALL check the remaining budget against 
 - **THEN** the pack returned is a prefix of the pack the unbudgeted call assembles
 - **AND** the response names `pack` as truncated
 
-#### Scenario: A cold reranker needs a larger reserve
-- **WHEN** the reranker singleton is not resident and `rerank=true` is requested
-- **THEN** the reserve applied is the cold-load reserve, and the stage is skipped if the remaining budget is below it
-
 #### Scenario: A call that fits the budget is unchanged
 - **WHEN** every requested stage fits inside the remaining budget
-- **THEN** the response is identical to the unbudgeted response and carries no budget block
+- **THEN** the response is identical to the unbudgeted response and carries no budget block, except that a projected search ranks only its capped candidate prefix
 
 ### Requirement: A Budgeted Response Names What It Skipped
 When a budget applied and a stage was skipped or truncated, the recall response SHALL carry a `budget` block with `applied`, `seconds`, `remaining_ms_at_return`, `skipped` and `truncated`, in compact detail as well as full. When nothing was skipped or truncated the block SHALL be omitted. The block SHALL be advisory: the call is a success, and the agent may re-ask with a narrower option set. One exception: a search stopped inside a needed read ends with `SEARCH_DEADLINE_REACHED`.
@@ -182,3 +178,75 @@ A search result whose budget names a skipped or truncated stage SHALL NOT be sto
 - **AND** the same search runs again with time for every stage
 - **THEN** the second search runs every stage and returns the full result
 - **AND** its response carries no `budget` block
+
+### Requirement: A budgeted search admits a rerank it can pay for
+
+Ordinary and projected searches SHALL admit a budgeted rerank only when the remaining time covers the rerank and delivery reserves.
+A budgeted search SHALL NOT load the reranker inside the request.
+
+#### Scenario: The reranker is not resident
+
+- **WHEN** a budgeted search would rerank and the reranker is not loaded
+- **THEN** the search starts one background load, keeps the fused order, reports the rerank as deferred for model loading and does not cache the result
+
+#### Scenario: The background load failed
+
+- **WHEN** the last background load failed less than 60 seconds ago
+- **THEN** a budgeted search marks the response degraded for rerank, names the failure's reason in a timing-enabled response and starts no new load
+
+### Requirement: A budgeted search bounds the wait for reranking
+
+A budgeted search SHALL bound its scoring wait by the remaining time less the delivery reserve, and apply only complete, timely results.
+It SHALL stop scoring for a caller that stopped waiting. A budgeted projected search SHALL score the ordinary search's capped prefix.
+
+#### Scenario: Scoring outlasts the wait
+
+- **WHEN** an admitted scorer has not returned complete scores before the wait ends, in either search path
+- **THEN** the search keeps the fused order and reports rerank as truncated
+- **AND** scoring stops within one batch, and no later score changes the result or enters the result cache
+
+#### Scenario: The scoring slot is busy
+
+- **WHEN** a budgeted search cannot obtain the scoring slot within its remaining time less the reserves
+- **THEN** the search keeps the fused order, marks the response degraded for rerank and does not cache the result
+- **AND** neither the budget nor the warming state reports the rerank
+- **AND** a timing-enabled response names the reason as busy, with the seconds the slot has been held
+
+#### Scenario: A rerank finishes on time
+
+- **WHEN** the scorer returns valid scores before the wait ends
+- **THEN** the scored candidates take the order an unbudgeted rerank gives them
+
+### Requirement: A rerank that was due but did not run marks the response degraded
+
+A search, ordinary or projected, SHALL mark its response degraded for rerank when a due rerank did not run because the scorer was busy, failed or could not load. It SHALL NOT cache that result.
+
+#### Scenario: The scorer fails in a projected search
+
+- **WHEN** the projected reranker raises an error that is not a budget outcome
+- **THEN** the response is marked degraded for rerank, not warming
+
+### Requirement: Budget reports name the stage that stopped
+
+A deadline stop at a catalogue gate SHALL note the lane whose gate stopped as the truncated stage. The refusal's shape SHALL stay unchanged.
+A bootstrap due list lost to an error other than a budget stop SHALL be reported as unavailable, distinct from an empty due list.
+
+#### Scenario: A lane's gate reaches the deadline
+
+- **WHEN** a budgeted search stops at a catalogue gate whose call site reports `search` today, because its deadline passed
+- **THEN** the budget's truncated stages name that gate's lane, not search
+
+#### Scenario: The due list fails
+
+- **WHEN** reading the due list raises an error that is not a budget stop, before or after the deadline
+- **THEN** the bootstrap answer reports the due list as unavailable
+
+### Requirement: A writer under a request budget waits only briefly on the resolver cache lock
+
+A writer under a request budget SHALL wait at most 100 ms for the shared resolver lock to peek the cache. When the lock stays held, it SHALL take its next route.
+A writer without a request budget SHALL wait for the lock and then read the cache, so it does not build a second whole-vault resolver while another build holds the lock.
+
+#### Scenario: A whole-vault build holds the resolver lock
+
+- **WHEN** a budgeted write needs a resolver snapshot while another thread holds the resolver lock
+- **THEN** the write resolves through the store or corpus route after at most 100 ms, and its span records that the lock was busy

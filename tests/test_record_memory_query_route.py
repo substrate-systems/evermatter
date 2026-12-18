@@ -353,6 +353,40 @@ def test_a_link_to_a_page_the_caller_cannot_read_never_shows_and_cannot_filter_o
             assert (error["code"], error["at"]) == ("QUERY_FIELD_UNAVAILABLE", at)
 
 
+def test_a_link_inside_an_object_or_an_array_element_reads_absent_like_a_top_level_one(store):
+    """A link one level down, in an object member or an array element, showed a page the caller cannot read,
+    where the same link as a top-level field reads absent."""
+    fields = {"id": "{type: string, required: true}",
+              "meta": "{type: object, properties: {n: {type: integer}, page: {type: link}, "
+                      "other: {type: array, items: {type: link}}}}",
+              "steps": "{type: array, items: {type: object, properties: {page: {type: link}}}}"}
+    store.create_collection(manifest_path(), manifest(fields=fields, summary=False), why="create", scaffold=False)
+    for page in ("Private/Secret Plan", "Notes/Open Page"):
+        target = store.root / f"Knowledge Base/{page}.md"
+        target.parent.mkdir(parents=True)
+        target.write_text(f"# {page.rsplit('/', 1)[-1]}\n")
+    secret, open_page = "[[Private/Secret Plan]]", "[[Notes/Open Page]]"
+    store.append_record(SUMMARY_CID, item={"id": "linked", "meta": {"n": 1, "page": secret, "other": []},
+                                           "steps": [None, {"page": secret}, {"page": None},
+                                                     {"page": open_page}, None]},
+                        item_key=KEY, why="observe")
+    rows = {"version": 1, "select": ["id", "meta", "steps"]}
+
+    def answer(who):
+        def read(**arguments):
+            return tool(store, "record_memory", who, action="query", collection=SUMMARY_CID, **arguments)
+        typed, legacy = read(query=rows)["rows"], read()["rows"]
+        assert [{name: row.get(name) for name in ("id", "meta", "steps")} for row in legacy] == typed
+        return typed
+
+    assert answer(OWNER) == [{"id": "linked", "meta": {"n": 1, "page": secret, "other": []},
+                              "steps": [None, {"page": secret}, {"page": None}, {"page": open_page}, None]}]
+    write_scope(store.root, paths="Private/**")
+    write_rule(store.root, ceiling=0)
+    assert answer(_external()) == [{"id": "linked", "meta": {"n": 1, "other": []},
+                                    "steps": [None, {}, {"page": None}, {"page": open_page}, None]}]
+
+
 def test_rows_that_link_one_page_in_either_scheme_form_one_group_under_the_current_ref(store):
     """An earlier release stored a page's ref in the old scheme and a later write names the page in the new one.
     Grouped by the link, the page split into two groups, and one group showed the old scheme."""
@@ -447,7 +481,7 @@ def test_query_engine_chapters_are_bounded_read_only_and_name_what_is_unavailabl
         return {path: path.read_bytes() for root in roots for path in sorted(root.rglob("*")) if path.is_file()}
 
     before = vault_files()
-    for name in ("collections", "import"):
+    for name in ("collections", "import", "sql"):
         chapter = mcp("schema_memory", operation="inspect", subject="query-engine", name=name)
         assert (chapter["subject"], chapter["chapter"], chapter["version"]) == ("query-engine", name, 1)
         assert chapter["capability"] and chapter["unavailable"]

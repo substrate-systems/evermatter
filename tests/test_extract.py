@@ -18,6 +18,7 @@ from _identity_pdf import make_pdf
 from evermatter import (
     asr_runtime,
     extract,
+    media_models,
     speaker_attribution,
     state_paths,
     voice_embed,
@@ -604,6 +605,8 @@ def test_an_engine_that_reads_one_language_per_file_refuses_the_multilingual_mod
 
     with pytest.raises(extract.MultilingualUnsupported):
         backend.transcribe(Path("x.wav"), multilingual=True)
+    with pytest.raises(extract.MultilingualUnsupported):  # a set is read per window too, so it is refused the same way
+        backend.transcribe(Path("x.wav"), multilingual=True, languages=("et", "en"))
 
 
 def test_the_speech_policy_reaches_the_model_and_the_engine_decisions_are_recorded(
@@ -1621,3 +1624,310 @@ def test_a_fresh_process_reads_the_ocr_inventory_from_its_cache(tmp_path) -> Non
     # A pack added to the deployment changes the listing, so the inventory is read again.
     _traineddata(tessdata / "est.traineddata", "Latin")
     assert "('est', 'Latin')" in fresh_inventory(f'List of available languages in "{tessdata}/" (2):\neng\nest')
+
+
+# ---------------- a declared set of languages: each stretch is read in the language it is spoken in ----
+
+_RATE = 16000
+
+
+def _clip_pairs(options: dict) -> list[tuple[float, float]] | None:
+    """The clips an engine call was given, as (start, end) seconds, in either pipeline's form."""
+    clips = options.get("clip_timestamps")
+    if clips is None:
+        return None
+    if clips and isinstance(clips[0], dict):
+        return [(clip["start"], clip["end"]) for clip in clips]
+    return list(zip(clips[::2], clips[1::2], strict=True))
+
+
+def _spoken(options: dict) -> list[_FakeSeg]:
+    """One line per clip, naming the language the engine was told to read it in and where it starts."""
+    return [_FakeSeg(f"{options['language']}@{start:g}", start, end) for start, end in _clip_pairs(options) or [(0.0, 1.0)]]
+
+
+class _Features:
+    """The model's feature extractor, reduced to a marker: the second of the recording a window starts at."""
+
+    n_samples = 30 * _RATE
+    nb_max_frames = 3
+
+    def __call__(self, padded):
+        import numpy as np
+
+        return np.full((1, 5), padded[0])
+
+
+class _SetModel(_FakeWhisper):
+    """A model that hears a planted probability of each language in each stretch, and decodes each clip as one line."""
+
+    def __init__(self, heard: dict[int, dict[str, float]], *, device: str = "cpu") -> None:
+        super().__init__([], supported=("en", "et", "fi"), device=device)
+        self.heard = heard  # the second a window starts at -> the probabilities the model gives it
+        self.detections: list[int] = []  # the number of windows in each detection call
+        self.detect_fails_above: int | None = None
+        self.refuses_batched_for: set[str] = set()
+        self.feature_extractor = _Features()
+        self.model = SimpleNamespace(device=device, detect_language=self._detect_language)
+
+    def encode(self, features):
+        return features
+
+    def _detect_language(self, features):
+        self.detections.append(len(features))
+        if self.detect_fails_above is not None and len(features) > self.detect_fails_above:
+            raise RuntimeError("CUDA failed with error out of memory")
+        return [[(f"<|{code}|>", p) for code, p in self.heard[int(row[0, 0])].items()] for row in features]
+
+    def transcribe(self, audio, **options):
+        self.calls.append((audio, options))
+        info = SimpleNamespace(language=options["language"] or "en", language_probability=0.7, duration=60.0, duration_after_vad=48.0)
+        return iter(_spoken(options) if options["language"] else [_FakeSeg("detected", 0.0, 1.0)]), info
+
+
+@pytest.fixture
+def recording(monkeypatch: pytest.MonkeyPatch):
+    """Install a 60 second recording whose speech sits in `spans` (seconds), read by `_SetModel`.
+
+    Returns `(read, batched_calls, vad_calls)`: `read(model, **request)` runs `extract_text` on it.
+    """
+    import numpy as np
+
+    monkeypatch.delenv(extract.ASR_LANGUAGE_ENV, raising=False)
+    audio = np.repeat(np.arange(60, dtype=np.float32), _RATE)  # a sample holds the second it sits in
+    monkeypatch.setattr(extract, "_decode_audio_float32", lambda _path: audio)
+    spans: list[tuple[float, float]] = []
+    batched_calls: list[dict] = []
+    vad_calls: list[int] = []
+    current: list[_SetModel] = []
+
+    class _Pipeline:
+        def __init__(self, model) -> None:
+            self.model = model
+
+        def transcribe(self, audio, **options):
+            if options["language"] in self.model.refuses_batched_for:
+                raise RuntimeError("CUDA failed with error out of memory")
+            batched_calls.append(options)
+            return iter(_spoken(options)), SimpleNamespace(language=options["language"], duration=60.0, duration_after_vad=48.0)
+
+    vad = types.ModuleType("faster_whisper.vad")
+    vad.VadOptions = lambda **options: options
+
+    def get_speech_timestamps(audio, options):
+        vad_calls.append(len(audio))
+        vad.options = options
+        return [{"start": int(a * _RATE), "end": int(b * _RATE)} for a, b in spans]
+
+    vad.get_speech_timestamps = get_speech_timestamps
+    module = types.ModuleType("faster_whisper")
+    module.__spec__ = ModuleSpec("faster_whisper", loader=None)
+    module.BatchedInferencePipeline = _Pipeline
+    module.vad = vad
+    monkeypatch.setitem(sys.modules, "faster_whisper", module)
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", vad)
+
+    def read(model: _SetModel, speech: list[tuple[float, float]], **request):
+        spans[:] = speech
+        current[:] = [model]
+        monkeypatch.setattr(extract, "_get_whisper", lambda: model)
+        return extract.extract_text(Path("x.wav"), media_type="audio", **request)
+
+    return read, batched_calls, vad_calls
+
+
+#: Speech at 0-20 s and 50-60 s is Estonian and at 25-45 s English; a window is 10 seconds long.
+_SWITCHING_SPEECH = [(0.0, 20.0), (25.0, 45.0), (50.0, 60.0)]
+_SWITCHING_HEARD = {
+    0: {"et": 0.9, "en": 0.04, "fi": 0.03},
+    10: {"et": 0.85, "en": 0.1, "fi": 0.03},
+    25: {"et": 0.05, "en": 0.9, "fi": 0.02},
+    35: {"et": 0.1, "en": 0.8, "fi": 0.05},
+    50: {"et": 0.9, "en": 0.05, "fi": 0.03},
+}
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_a_recording_that_switches_reads_each_stretch_in_its_language_and_keeps_time_order(recording, device: str) -> None:
+    read, batched_calls, _vad = recording
+    model = _SetModel(_SWITCHING_HEARD, device=device)
+
+    result = read(model, _SWITCHING_SPEECH, language="et,en")
+
+    # The clips of each language go in as one call with that language forced and the engine's own VAD off.
+    calls = batched_calls if device == "cuda" else [options for _audio, options in model.calls]
+
+    def clips(language: str) -> list[tuple[float, float]]:
+        return [clip for options in calls if options["language"] == language for clip in _clip_pairs(options)]
+
+    assert clips("et") == [(0.0, 20.0), (50.0, 60.0)] and clips("en") == [(25.0, 45.0)]
+    assert all(options["vad_filter"] is False and options["multilingual"] is False for options in calls)
+    assert result.text == "et@0 en@25 et@50"  # one clip per language read first; the lines are in the recording's order
+    facts = result.asr
+    assert (facts.language, facts.languages) == ("et", {"et": 30.0, "en": 20.0})
+    assert (facts.language_mode, facts.language_source, facts.language_requested) == ("multilingual", "requested", "et,en")
+    assert (facts.language_probability, facts.speech_seconds, facts.duration_seconds) == (None, 50.0, 60.0)
+    assert facts.decoding == ("batched" if device == "cuda" else "sequential")
+
+
+def test_a_gpu_too_small_to_detect_a_batch_of_windows_detects_them_one_at_a_time(recording) -> None:
+    read, _batched, _vad = recording
+    model = _SetModel(_SWITCHING_HEARD, device="cuda")
+    model.detect_fails_above = 1
+
+    result = read(model, _SWITCHING_SPEECH, language="et,en")
+
+    assert model.detections == [5, 1, 1, 1, 1, 1]  # the batch failed, then every window was read alone
+    assert result.asr.languages == {"et": 30.0, "en": 20.0}
+
+
+def test_a_language_whose_batched_decode_runs_out_of_gpu_memory_decodes_sequentially_beside_the_others(recording) -> None:
+    read, batched_calls, _vad = recording
+    model = _SetModel(_SWITCHING_HEARD, device="cuda")
+    model.refuses_batched_for = {"en"}
+
+    result = read(model, _SWITCHING_SPEECH, language="et,en")
+
+    assert [options["language"] for options in batched_calls] == ["et"]
+    ((_audio, options),) = model.calls
+    assert (options["language"], options["clip_timestamps"]) == ("en", [25.0, 45.0])
+    assert result.text == "et@0 en@25 et@50" and result.asr.decoding == "sequential"
+
+
+def test_a_recording_that_never_switches_decodes_whole_in_its_one_language(recording) -> None:
+    read, _batched, _vad = recording
+    heard = {start: {"et": 0.9, "en": 0.05} for start in (0, 10, 25, 35, 50)}
+    model = _SetModel(heard)
+
+    result = read(model, _SWITCHING_SPEECH, language="et,en")
+
+    ((_audio, options),) = model.calls
+    assert (options["language"], options["multilingual"], options["vad_filter"]) == ("et", False, True)
+    assert "clip_timestamps" not in options  # today's decode, with the engine's own VAD
+    assert result.asr.languages == {"et": 50.0, "en": 0.0} and result.asr.language == "et"  # seconds from the windows
+
+
+def test_a_window_too_short_to_vote_is_never_detected(recording) -> None:
+    """Catches the detection pass paying for windows whose probabilities the vote never reads."""
+    read, _batched, _vad = recording
+    model = _SetModel(_SWITCHING_HEARD)
+
+    result = read(model, [*_SWITCHING_SPEECH[:2], (46.0, 47.0), _SWITCHING_SPEECH[2]], language="et,en")
+
+    assert sum(model.detections) == 5  # the five 10-second windows; the one-second phrase is not read
+    assert result.asr.languages == {"et": 30.0, "en": 21.0}  # the phrase keeps the current language
+
+
+def test_windows_are_split_at_a_pause_before_they_reach_the_window_length(recording) -> None:
+    """Catches windows cut at fixed points inside continuous speech, which cost a word at every run edge."""
+    read, _batched, _vad = recording
+
+    read(_SetModel(_SWITCHING_HEARD), _SWITCHING_SPEECH, language="et,en")
+
+    window = media_models.model_spec("speech")["faster_whisper"]["declared_set"]["window_seconds"]
+    assert sys.modules["faster_whisper.vad"].options["max_speech_duration_s"] == window
+
+
+def test_the_cpu_detects_one_window_at_a_time(recording) -> None:
+    read, _batched, _vad = recording
+    model = _SetModel(_SWITCHING_HEARD, device="cpu")
+
+    read(model, _SWITCHING_SPEECH, language="et,en")
+
+    assert model.detections == [1, 1, 1, 1, 1]  # detection_batch_cpu, not the CUDA batch
+
+
+def test_a_recording_of_only_short_phrases_takes_the_likeliest_language_of_the_set(recording) -> None:
+    """Catches a recording of only short phrases leaving the set: detected across every language, or forced to its first code."""
+    read, _batched, _vad = recording
+    model = _SetModel({0: {"et": 0.1, "en": 0.3, "fi": 0.5}, 4: {"et": 0.2, "en": 0.6, "fi": 0.1}})
+
+    result = read(model, [(0.0, 2.0), (4.0, 6.0)], language="et,en")
+
+    ((_audio, options),) = model.calls
+    assert (options["language"], options["multilingual"], options["vad_filter"]) == ("en", False, True)
+    assert (result.asr.language, result.asr.languages) == ("en", {"et": 0.0, "en": 4.0})
+    assert result.asr.language_mode == "multilingual"
+
+
+def test_a_recording_with_no_speech_under_a_set_is_forced_to_its_first_code_and_holds_zero_seconds(recording) -> None:
+    """Catches a speechless recording leaving the set or reporting no seconds where the set says none spoke."""
+    read, _batched, _vad = recording
+    model = _SetModel({})
+
+    result = read(model, [], language="et,en")
+
+    ((_audio, options),) = model.calls
+    assert (options["language"], options["multilingual"]) == ("et", False)
+    assert (result.asr.languages, result.asr.speech_seconds) == ({"et": 0.0, "en": 0.0}, 0.0)
+    assert (result.asr.language_rule, result.asr.voting_windows) == ("none", 0)
+
+
+def test_a_code_the_model_does_not_publish_fails_the_set_before_any_detection(recording) -> None:
+    read, _batched, vad_calls = recording
+    model = _SetModel(_SWITCHING_HEARD)
+
+    with pytest.raises(extract.UnsupportedLanguage) as refused:
+        read(model, _SWITCHING_SPEECH, language="et,xx")
+
+    assert refused.value.code == "xx"
+    assert vad_calls == [] and model.detections == [] and model.calls == []
+
+
+@pytest.mark.parametrize(
+    ("request_", "deployment"),
+    [
+        ({"language": "et"}, None),  # one language
+        ({"language": " ET, et "}, None),  # the same code twice is one code
+        ({}, "et"),  # the deployment's one code
+    ],
+)
+def test_a_recording_with_no_set_runs_no_detection_pass(recording, monkeypatch, request_: dict, deployment) -> None:
+    read, _batched, vad_calls = recording
+    model = _SetModel(_SWITCHING_HEARD)
+    if deployment:
+        monkeypatch.setenv(extract.ASR_LANGUAGE_ENV, deployment)
+
+    result = read(model, _SWITCHING_SPEECH, **request_)
+
+    assert vad_calls == [] and model.detections == []
+    assert [options["language"] for _audio, options in model.calls] == ["et"]
+    assert result.asr.languages is None and result.asr.language_mode == "single"
+
+
+def test_a_set_comes_only_from_the_request_which_pins_it(recording, monkeypatch) -> None:
+    read, _batched, vad_calls = recording
+    model = _SetModel(_SWITCHING_HEARD)
+    monkeypatch.setenv(extract.ASR_LANGUAGE_ENV, "fi")
+
+    result = read(model, _SWITCHING_SPEECH, language="et,en")
+
+    assert len(vad_calls) == 1 and result.asr.languages == {"et": 30.0, "en": 20.0}
+    facts = result.asr
+    assert (facts.language_mode, facts.language_source, facts.language_requested) == ("multilingual", "requested", "et,en")
+
+
+def test_a_deployment_value_with_several_codes_is_not_a_set(recording, monkeypatch) -> None:
+    """Catches the deployment value starting a detection pass on every recording, and on engines that cannot read a set."""
+    read, _batched, vad_calls = recording
+    model = _SetModel(_SWITCHING_HEARD)
+    monkeypatch.setenv(extract.ASR_LANGUAGE_ENV, "et,en")
+
+    with pytest.raises(extract.UnsupportedLanguage):
+        read(model, _SWITCHING_SPEECH)
+
+    assert vad_calls == [] and model.detections == []
+
+
+@pytest.mark.parametrize("deployment", [None, "et", "et,en"])
+def test_the_bare_multilingual_mode_still_detects_per_window_without_a_set(recording, monkeypatch, deployment) -> None:
+    read, _batched, vad_calls = recording
+    model = _SetModel(_SWITCHING_HEARD)
+    if deployment:
+        monkeypatch.setenv(extract.ASR_LANGUAGE_ENV, deployment)
+
+    result = read(model, _SWITCHING_SPEECH, multilingual=True)
+
+    ((_audio, options),) = model.calls
+    assert (options["language"], options["multilingual"]) == (None, True) and vad_calls == []
+    assert result.asr.languages is None and result.asr.language_mode == "multilingual"

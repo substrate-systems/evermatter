@@ -243,9 +243,29 @@ def original_intact(vault_root, rel: str, payload: PagePayload, *, bound: bool =
     return original_size(vault_root, rel, payload, bound=bound) is not None
 
 
+def original_recorded(vault_root, rel: str, payload: PagePayload) -> bool:
+    """Whether the original that the page at `rel` names is present, and its binding records the page's payload.
+
+    Reads no bytes of the original, so it suits an advisory read. A door that reuses the page re-hashes it instead.
+    """
+    from . import held_fs
+
+    artifact = payload.artifact_path
+    if artifact is None or PurePosixPath(artifact).parent != PurePosixPath(rel).parent:
+        return False
+    if binding_unproven(vault_root, rel, payload):
+        return False
+    try:
+        snapshot = originals.original_state(vault_root, artifact)
+    except (OSError, ValueError, held_fs.HeldFsError, reserved_paths.ReservedPathLeafError):
+        return False
+    # An original filed before bindings recorded a digest counts by its presence.
+    return snapshot.present and snapshot.binary_sha256 in (None, payload.sha256)
+
+
 def find_duplicate(
     vault_root, *, sha256: str, lane: str, protected: bool, keeps_original: bool | None = None,
-    prefer: Callable[[Duplicate], bool] | None = None,
+    prefer: Callable[[Duplicate], bool] | None = None, rehash: bool = True,
 ) -> DuplicateLookup:
     """The earliest live page of `lane` and protection class whose stored payload hashes to `sha256`.
 
@@ -259,7 +279,8 @@ def find_duplicate(
     (a file hand-over has no use for a text Source whose captured text happens to hash alike), False only a page
     that holds them as captured text, and None either. `prefer` names the hit a door would rather have
     when several live copies exist (older vaults hold one per family); the earliest hit stands when none
-    qualifies.
+    qualifies. `rehash` False checks an original by `original_recorded` instead of reading its bytes, for an
+    advisory read that reuses nothing.
     """
     from . import lexstore
 
@@ -271,7 +292,8 @@ def find_duplicate(
     first: Duplicate | None = None
     for rel in candidates:
         hit = named_duplicate(
-            vault_root, rel, sha256=sha256, lane=lane, protected=protected, keeps_original=keeps_original
+            vault_root, rel, sha256=sha256, lane=lane, protected=protected, keeps_original=keeps_original,
+            rehash=rehash,
         )
         if hit is None:
             continue
@@ -282,7 +304,8 @@ def find_duplicate(
 
 
 def named_duplicate(
-    vault_root, rel: str, *, sha256: str, lane: str, protected: bool, keeps_original: bool | None = None
+    vault_root, rel: str, *, sha256: str, lane: str, protected: bool, keeps_original: bool | None = None,
+    rehash: bool = True,
 ) -> Duplicate | None:
     """The page at `rel` when it still stores `sha256` in `lane` and the protection class, else None.
 
@@ -290,7 +313,7 @@ def named_duplicate(
     page it means (an apply of a plan that named it) and so needs no catalogue. The page's bytes are read
     again and re-derived (a text payload) or re-hashed (an original, a pooled one included; an evicted original
     counts by its binding), and only a caller who may read the page in full gets it; a page that fails any test
-    reads as absent. `keeps_original` narrows the form as in `find_duplicate`.
+    reads as absent. `keeps_original` and `rehash` act as in `find_duplicate`.
     """
     if vault.in_append_only_tree(rel) != lane or raw_protection.marked(rel) != protected:
         return None
@@ -300,7 +323,9 @@ def named_duplicate(
         return None
     if keeps_original is not None and (payload.artifact_path is not None) != keeps_original:
         return None
-    if payload.artifact_path is not None and not original_intact(vault_root, rel, payload, bound=True):
+    if payload.artifact_path is not None and not (
+        original_intact(vault_root, rel, payload, bound=True) if rehash else original_recorded(vault_root, rel, payload)
+    ):
         return None
     return Duplicate(path=rel, ref=payload.ref, payload=payload)
 

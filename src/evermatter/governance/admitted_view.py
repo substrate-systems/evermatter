@@ -20,8 +20,8 @@ subject, and `stale_level` decides the resulting scope set once for each distinc
 answering row and no named exception: it is absent, at level 0.
 
 A page cut (D9) outlives its request only in `_KEPT_CUTS`, whose key holds every input that the cut's statement
-reads: the store's rows at one stamp, the levels that the view decided from them, and what the stale route decides
-a stored subject from.
+reads: the store file and its rows at one stamp, the levels that the view decided from them, and what the stale
+route decides a stored subject from.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ import json
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
     import sqlite3
 
 
+@dataclass(frozen=True, slots=True)
 class PageCut:
     """The stored pages that one floor of a request's view admits, and a digest of their paths (D9).
 
@@ -50,11 +52,9 @@ class PageCut:
     reader keeps for it.
     """
 
-    __slots__ = ("paths", "_digest")
-
-    def __init__(self, paths: frozenset[str]) -> None:
-        self.paths = paths
-        self._digest: str | None = None
+    paths: frozenset[str]
+    # The digest sorts the whole set, so it stays lazy; only that private cache may change after construction.
+    _digest: str | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def digest(self) -> str:
@@ -63,11 +63,12 @@ class PageCut:
         digest = self._digest
         if digest is None:
             text = "\0".join(sorted(self.paths)).encode("utf-8", "surrogatepass")
-            digest = self._digest = hashlib.blake2b(text, digest_size=16).hexdigest()
+            digest = hashlib.blake2b(text, digest_size=16).hexdigest()
+            object.__setattr__(self, "_digest", digest)
         return digest
 
 
-#: Page cuts kept across requests: (vault, store stamp, epoch, fill, set levels, overrides, stale route's caller) ->
+#: Page cuts kept across requests: (vault, store file, store stamp, epoch, fill, set levels, overrides, stale route's caller) ->
 #: the cut of each floor. The cuts' statement reads the store's rows, the view's four values and, on the stale route,
 #: the policy that the epoch digests and the caller's terms of `egress.scope_set_level`. So a caller whose levels
 #: change, a commit and a scope-set pass batch each read cuts of their own. Each entry holds path sets the size of the
@@ -119,6 +120,8 @@ class AdmittedView:
         self._cuts: dict[str, PageCut] = {}
         #: The caller the view was built for; None for the system view, which answers alike for every caller.
         self._who: RequestPrincipal | None = None
+        #: False when the caller is withheld nothing, so classes that the store cannot prove decide no page.
+        self._classes_decide = True
 
     @classmethod
     def system(cls, root: Path) -> AdmittedView:
@@ -154,8 +157,28 @@ class AdmittedView:
                 fill = None if basis.filtering else egress.LEVEL_FULL
             levels: dict[str, int] = {}
             over: dict[str, int] = {}
+            unproven: frozenset[str] = frozenset()
+            classes_decide = True
+            if fill is None and basis.policy.class_scope_ids:
+                from ..vault_store import sensitivity_lineage
+
+                # The stored scope sets read stored lineage; what a pending change may grow is withheld past them.
+                lineage = sensitivity_lineage.request_gate(self._root)
+                if not lineage.filtering:
+                    # A bound store filters the owner too, but withholds nothing from it: a page that no row places
+                    # because its classes are unproven takes the per-path chain's level, which reads it as
+                    # unclassified for this caller.
+                    classes_decide = False
+                    unproven = scope_sets.unresolved_paths(conn)
+                elif lineage.overlay.unsettled is not None:
+                    lineage.refuse()
+                    fill = egress.DISCLOSURE_MIN
+                else:
+                    over = dict.fromkeys(
+                        (key for key in lineage.overlay.withheld if not key.startswith("/")), egress.DISCLOSURE_MIN,
+                    )
             if fill is None:
-                over = self._exceptions(conn, basis)
+                over = {**self._exceptions(conn, basis, unproven), **over}
                 # Each set's text is its identity's preimage (`scope_sets._set_id`); sets are deduplicated across pages.
                 levels = {
                     set_id: egress.scope_set_level(basis, frozenset(json.loads(text)))
@@ -170,6 +193,7 @@ class AdmittedView:
                         over[path] = egress.DISCLOSURE_MIN
             self._basis = basis
             self._who = basis.who
+            self._classes_decide = classes_decide
             self._epoch = "" if current is None else current.epoch
             self._fill = fill
             # Sorted, so one content gives one text, and a kept cut's key (`cut`) matches it.
@@ -179,9 +203,14 @@ class AdmittedView:
             self._indexable = access.indexable_filter(self._root)[1]
             self._built = True
 
-    def _exceptions(self, conn: sqlite3.Connection, basis: egress.ReleaseBasis) -> dict[str, int]:
-        """The named exceptions of a filtering caller, each with the level that the per-path chain gives it (D4)."""
-        wanted = scope_sets.named_exception_paths(conn)
+    def _exceptions(
+        self, conn: sqlite3.Connection, basis: egress.ReleaseBasis, unproven: frozenset[str],
+    ) -> dict[str, int]:
+        """The named exceptions of a filtering caller, each with the level that the per-path chain gives it (D4).
+
+        `unproven` adds the pages whose rows are unresolved, for a caller from whom nothing is withheld.
+        """
+        wanted = scope_sets.named_exception_paths(conn) | unproven
         # Grants that cannot be read count as none, as the per-path chain counts an unavailable grant store
         # (`_active_grants_for_snapshot`): each page keeps its scope set's level and no grant raises it.
         granted = egress.session_grant_paths(self._root, basis) or frozenset()
@@ -197,6 +226,7 @@ class AdmittedView:
             self._fill = None
             self._sets = self._over = "{}"
             self._stale_levels = {}
+            self._classes_decide = True
             self._excluded = {}
             self._lookups = {}
             self._cuts = {}
@@ -230,8 +260,15 @@ class AdmittedView:
         self.require_built()
         return self._over
 
-    def stale_level(self, path: str, subject: str) -> int:
+    def include_sensitivity(self) -> bool:
+        """Whether the bound request's compiled policy uses effective sensitivity."""
+        self.require_built()
+        return self._basis is not None and bool(self._basis.policy.class_scope_ids)
+
+    def stale_level(self, path: str, subject: str, classes: str | None) -> int:
         """The release level of a simple page whose row is stale, from the stored `subject` under the current policy (D4).
+
+        `classes` is the JSON array of the page's proven effective classes, or None when the store cannot prove them.
 
         The policy and the header come from this view and never from a request memo, so a worker thread of the
         request takes the route as the request's own thread does. A subject that does not decode, or whose
@@ -249,10 +286,16 @@ class AdmittedView:
         if header is None:
             with state_paths.pinned_lookups(self._lookups):
                 header = self._header = page_admission.scope_header(self._root, basis.policy)
-        scopes = page_admission.kept_scopes(self._root, header, path, subject)
+        # Only a class policy reads the classes, so any other policy keys every page as unclassified. A caller from
+        # whom nothing is withheld reads a page whose classes are unproven as unclassified (`_classes_decide`).
+        if not basis.policy.class_scope_ids or (classes is None and not self._classes_decide):
+            held: tuple[str, ...] | None = ()
+        else:
+            held = None if classes is None else tuple(sorted(json.loads(classes)))
+        scopes = page_admission.kept_scopes(self._root, header, path, subject, classes=held)
         if scopes is page_admission.UNKNOWN:
             with state_paths.pinned_lookups(self._lookups):
-                scopes = page_admission.subject_scopes(self._root, basis.policy, header, path, subject)
+                scopes = page_admission.subject_scopes(self._root, basis.policy, header, path, subject, classes=held)
         if scopes is None:
             return egress.DISCLOSURE_MIN
         level = self._stale_levels.get(scopes)
@@ -288,7 +331,7 @@ class AdmittedView:
             basis = self._basis
             # The stale route decides a stored subject under the epoch's policy for these terms of the caller alone.
             route = None if basis is None else (
-                basis.who.audience_id, basis.purpose, tuple(sorted(basis.denied)), basis.grants_hash,
+                basis.who.audience_id, basis.purpose, basis.ceiling.key(), basis.grants_hash,
             )
             key = None if store is None else (
                 str(self._root), store, self._epoch, self._fill, self._sets, self._over, route,

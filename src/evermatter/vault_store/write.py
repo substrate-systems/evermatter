@@ -26,11 +26,14 @@ from typing import TYPE_CHECKING, Any
 from .. import epistemic_graph, lexstore, vault
 from ..cli_ops import OpError
 from ..collection_store import connection
+from ..kbdir import Managed
 from . import (
+    canonicity,
     case_check,
     derivation,
     derive,
     mode,
+    name_advice,
     name_mention_pass,
     ownership,
     path_keys,
@@ -45,11 +48,14 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ..collection_store.writer import CollectionWriter
+    from ..relayout.collection_move import Transfer
 
 CONFLICT = "VAULT_STORE_CONFLICT"
 NOT_OWNED = "VAULT_STORE_NOT_OWNED"
 # Exact per-page audit reason for a preserve write whose projection allocates original bytes.
 MEDIA_PAYLOAD_WRITE_REASON = "preserve original Markdown"
+#: Exact audit reason of the canonicity flip; it is not a file write in the projector's life read.
+SUPERSEDED_ORIGIN_REASON = "superseded original"
 log = logging.getLogger(__name__)
 
 
@@ -286,6 +292,10 @@ class StoreChange:
     resolves_held: tuple[HeldRow, ...] = ()
     files_seen: tuple[FileSeen, ...] = ()
     refresh: tuple[str, ...] = ()
+    #: Operation metadata the commit persists atomically with its file change. Every store revision carries this table.
+    meta_entries: tuple[tuple[str, str], ...] = ()
+    #: The removal path is for review bookkeeping only, never canonical bytes or audit state.
+    meta_removals: tuple[str, ...] = ()
     #: Folders that this change moves away as a whole, as file mode's rename of a folder does: a
     #: folder trash's source tree, or a recovery's trash slot. Each is queued as a folder intent
     #: (``folder_intent``), and the projector removes the folder once nothing queued below it is
@@ -293,6 +303,7 @@ class StoreChange:
     vacated_folders: tuple[str, ...] = ()
     relationship_change: relationships.Change | None = None
     anchor_landings: tuple[unit_anchors.AnchorLanding, ...] = ()
+    supersessions: tuple[canonicity.Supersession, ...] = ()
 
     @property
     def paths(self) -> tuple[str, ...]:
@@ -316,8 +327,10 @@ class StoreChange:
         )
 
     def __post_init__(self) -> None:
-        if not self.paths and not self.refresh and self.relationship_change is None:
+        if not self.paths and not self.refresh and self.relationship_change is None and not self.meta_removals:
             raise ValueError("a store change names no file")
+        if any(not key.startswith(name_advice.KEY_PREFIX) for key in self.meta_removals):
+            raise ValueError("a store metadata removal names a key outside review bookkeeping")
         named = (*self.paths, *self.refresh)
         if len(set(named)) != len(named):
             raise ValueError("a store change names a path more than once")
@@ -326,6 +339,9 @@ class StoreChange:
             seen_paths.add(self.relationship_change.projected_base.path)
         if not {seen.rel for seen in self.files_seen} <= seen_paths:
             raise ValueError("a store change records a file that it does not change")
+        copies = [supersession.copy_path for supersession in self.supersessions]
+        if len(set(copies)) != len(copies):
+            raise ValueError("a store change supersedes a copy more than once")
         put_paths = {put.rel for put in self.puts}
         for landing in self.anchor_landings:
             # An alias can outlive the request. Keep it only with the revision that gains the anchor.
@@ -348,6 +364,17 @@ class CommitResult:
     revision: int
     written: tuple[str, ...]
     deleted: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class LayoutTransfer:
+    """The two ownership views of a move planned under the offline owner lease."""
+
+    source: Managed
+    destination: Managed
+    revision: int
+    paths: Mapping[str, str]
+    collections: Transfer | None = None
 
 
 class StoreConflict(OpError):
@@ -999,6 +1026,7 @@ def derived_room(
 
 def commit(
     writer: CollectionWriter, change: StoreChange, *, before_move_commit: Callable[[], None] | None = None,
+    layout_transfer: LayoutTransfer | None = None,
 ) -> CommitResult:
     """Apply ``change`` in one transaction on the store thread's writer, and return its revision.
 
@@ -1013,7 +1041,7 @@ def commit(
     the store thread derives the rows from it after this transaction (``derivation``). The writing
     request derives its own intents once it has released the vault mutation boundary.
     """
-    _require_owned(change)
+    _require_owned(change, layout_transfer)
     if derivation.in_scope():
         raise connection.CollectionStoreError(
             "COLLECTION_STORE_BOUNDARY_REQUIRED",
@@ -1023,23 +1051,39 @@ def commit(
     # source lookup and admission run before the first canonical mutation. A commit writes only the
     # vault store's tables (`_require_owned`), so the collections' release cache holds across it,
     # unless it changes a registry or the access policy, which a collection's release also reads.
-    overlay = rederive.changes_overlay(writer.root, change.paths)
-    transaction = writer.handle.transaction(before_commit=before_move_commit, collection_free=not overlay)
+    overlay_paths = change.paths
+    if layout_transfer is not None:
+        # A registry moved byte for byte still has the same rules. Its derived rows are rekeyed below.
+        unchanged = {path for move in change.moves if move.body is None for path in (move.src, move.dst)}
+        overlay_paths = tuple(path for path in overlay_paths if path not in unchanged)
+    overlay = rederive.changes_overlay(writer.root, overlay_paths)
+    collections = layout_transfer.collections if layout_transfer is not None else None
+    transaction = writer.handle.transaction(
+        before_commit=before_move_commit, collection_free=not overlay and collections is None,
+    )
     with ExitStack() as allocations, transaction as tx:
         row = tx.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
         if row is None or row[0] != mode.STORE_MODE:
             raise connection.CollectionStoreError(NOT_ACTIVE, "this vault is not in store mode")
+        if layout_transfer is not None and row[1] != layout_transfer.revision:
+            raise OpError("RELAYOUT_STORE_CHANGED", "Run relayout --plan again against the current store revision.")
         revision = row[1] + 1
         before = read.vault_triple(tx, row[1])
         check(tx, change.expect)
+        collection_refresh: tuple[str, ...] = ()
+        if collections is not None:
+            assert layout_transfer is not None
+            collection_refresh = collections.commit(writer, layout_transfer.source, layout_transfer.destination, change.reason)
         # Read before the statements: once the commit's rows exist, they hide that a folder spelling is new.
         newly_occupied = case_check.plan(tx, change) if change.origin is Origin.GOVERNED else None
         # Read before the puts land: the overlay's stored bytes are the version this commit replaces.
         settle = overlay and rederive.changes_rows(
-            tx, writer.root, change.paths, {put.rel: put.body for put in change.puts},
+            tx, writer.root, overlay_paths, {put.rel: put.body for put in change.puts},
         )
         _refuse_owned_refresh(tx, change.refresh)
         retained_moves = _marked_moves(tx, change)
+        if not canonicity.present(tx):
+            canonicity.ensure_adopted(tx)
         prepared = allocations.enter_context(
             _reserve_payload_pages(writer, change.puts, retained_moves),
         )
@@ -1048,6 +1092,14 @@ def commit(
         audit = _Trail(tx, revision, change, now)
         entities = name_mention_pass.entity_paths(change.page_paths)
         prior_names = name_mention_pass.canonical_name_spellings(tx, writer.root, entities)
+        if change.deletes:
+            from . import sensitivity_lineage
+
+            # Deleting a page supersedes its pending save. Retain its class evidence before the bytes disappear.
+            # A put or move of the same change lands after this call, so the delete cannot read it as stored yet.
+            sensitivity_lineage.keep_deleted_inputs(
+                tx, writer.root, (page.rel for page in change.deletes), saving=bool(change.puts or change.moves),
+            )
         for put in change.puts:
             expected = change.expect.get(put.rel) if change.relationship_change is not None else None
             _put_page(
@@ -1061,14 +1113,28 @@ def commit(
                        prepared=prepared.get(move.dst))
         for record in change.binaries:
             _record_binary(tx, record, revision, audit)
+        removed_binaries = [*(binary.rel for binary in change.binary_deletes), *(move.src for move in change.binary_moves)]
+        if removed_binaries:
+            from . import sensitivity_lineage
+
+            # A removed file's owners may still wait for indexing. Retain its class evidence before its record goes.
+            sensitivity_lineage.keep_removed_binaries(tx, writer.root, removed_binaries)
         for binary in change.binary_deletes:
             _delete_binary(tx, binary, audit)
         for binary_move in change.binary_moves:
             _move_binary(tx, binary_move, revision, audit)
+        for supersession in change.supersessions:
+            try:
+                copy_sha256 = canonicity.supersede(tx, supersession, revision)
+            except canonicity.SupersessionConflict as conflict:
+                raise StoreConflict(conflict.path, conflict.reason) from conflict
+            audit.record(
+                supersession.copy_path, "write", copy_sha256, reason=SUPERSEDED_ORIGIN_REASON
+            )
         path_keys.record(
             tx,
-            added=(
-                *(put.rel for put in change.puts), *(move.dst for move in change.moves),
+            pages=(*(put.rel for put in change.puts), *(move.dst for move in change.moves)),
+            binaries=(
                 *(record.rel for record in change.binaries), *(move.dst for move in change.binary_moves),
             ),
             removed=(
@@ -1106,6 +1172,15 @@ def commit(
         if settle:
             # The overlay job settles the rows that the registries under ``_Schema`` derive.
             rederive.record_overlay_change(tx, revision)
+        page_paths = change.page_paths
+        if layout_transfer is not None:
+            from . import relayout_rows
+
+            relayout_rows.rekey(tx, layout_transfer.paths, layout_transfer.destination)
+            page_paths = (
+                *(put.rel for put in change.puts), *(delete.rel for delete in change.deletes),
+                *(move.dst for move in change.moves if move.body is not None),
+            )
         _enqueue(tx, audit.intents, revision, now)
         _enqueue_folders(tx, change.vacated_folders, revision, now)
         # An original's rows, and those of the path that a move of one vacates, draw on the floor.
@@ -1114,8 +1189,8 @@ def commit(
             *(path for move in change.moves if move.src in retained_moves for path in (move.src, move.dst)),
         ))
         derivation.enqueue(
-            tx, list(dict.fromkeys((*change.page_paths, *relationship_paths))),
-            list(change.refresh), revision, now, metered,
+            tx, list(dict.fromkeys((*page_paths, *relationship_paths))),
+            [*change.refresh, *collection_refresh], revision, now, metered,
             moved=frozenset((
                 *(move.dst for move in change.moves),
                 *(landing.identity.parent_path for landing in change.anchor_landings if landing.previous is not None),
@@ -1128,10 +1203,18 @@ def commit(
             _drop_held(tx, held)
         for seen in change.files_seen:
             _record_seen(tx, seen, revision)
+        tx.executemany(
+            "INSERT INTO store_meta(key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            change.meta_entries,
+        )
+        tx.executemany("DELETE FROM store_meta WHERE key = ?", ((key,) for key in change.meta_removals))
         tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision,))
         after = read.vault_triple(tx, revision)
-    # A refreshed file is a page of the corpus too (the importer's non-owned Markdown).
-    derivation.committed(writer, before, after, (*change.paths, *change.refresh, *relationship_paths))
+    # Relayout settles its queued pages after it establishes the destination layout and policy on disk.
+    if layout_transfer is None:
+        # A refreshed file is a page of the corpus too (the importer's non-owned Markdown).
+        derivation.committed(writer, before, after, (*change.paths, *change.refresh, *relationship_paths))
     return CommitResult(revision, tuple(audit.written), tuple(audit.deleted))
 
 
@@ -1145,7 +1228,7 @@ def _refuse_owned_refresh(tx: Connection, refresh: tuple[str, ...]) -> None:
             raise OpError(NOT_OWNED, f"the store holds {owned[0]}: write it, do not refresh it")
 
 
-def _require_owned(change: StoreChange) -> None:
+def _require_owned(change: StoreChange, layout_transfer: LayoutTransfer | None = None) -> None:
     """Refuse, before any write, a path that the store cannot hold as its operation needs."""
     if change.relationship_change is not None and (base := change.relationship_change.projected_base) is not None:
         _require_safe(base.path)
@@ -1158,26 +1241,38 @@ def _require_owned(change: StoreChange) -> None:
         # row for is disk-owned and refreshes like an unowned file.
         if ownership.classify(rel) is ownership.Ownership.BINARY:
             raise OpError(NOT_OWNED, f"the store holds {rel}: write it, do not refresh it")
-    pages = (
+    source = layout_transfer.source if layout_transfer is not None else None
+    destination = layout_transfer.destination if layout_transfer is not None else None
+    writes = (
         *(put.rel for put in change.puts),
-        *(delete.rel for delete in change.deletes),
-        *(path for move in change.moves for path in (move.src, move.dst)),
+        *(move.dst for move in change.moves),
     )
-    binaries = (
+    removes = (*(delete.rel for delete in change.deletes), *(move.src for move in change.moves))
+    stored_binaries = (
         *(record.rel for record in change.binaries),
-        *(delete.rel for delete in change.binary_deletes),
         *(move.dst for move in change.binary_moves),
     )
-    for rels, kind in ((pages, ownership.Ownership.PAGE), (binaries, ownership.Ownership.BINARY)):
+    for rels, kind, managed in (
+        (writes, ownership.Ownership.PAGE, destination),
+        (removes, ownership.Ownership.PAGE, source),
+        (stored_binaries, ownership.Ownership.BINARY, destination),
+        ((delete.rel for delete in change.binary_deletes), ownership.Ownership.BINARY, source),
+    ):
         for rel in rels:
             _require_safe(rel)
-            if ownership.classify(rel) is not kind:
+            if ownership.classify(rel, managed) is not kind:
                 raise OpError(NOT_OWNED, f"the store holds no {kind.value} at {rel}")
     for move in change.binary_moves:
-        # A move's source may be a temporary that the store does not own, never a page.
+        # A normal move can take a temporary file. Relayout moves the store's recorded binaries.
         _require_safe(move.src)
-        if ownership.classify(move.src) is ownership.Ownership.PAGE:
+        kind = ownership.classify(move.src, source)
+        if layout_transfer is not None and kind is not ownership.Ownership.BINARY:
+            raise OpError(NOT_OWNED, f"the store holds no binary at {move.src}")
+        if kind is ownership.Ownership.PAGE:
             raise OpError(NOT_OWNED, f"the store holds a page at {move.src}, not a binary")
+    for supersession in change.supersessions:
+        _require_safe(supersession.copy_path)
+        _require_safe(supersession.original_path)
     for folder in change.vacated_folders:
         _require_safe(folder)
 
@@ -1373,7 +1468,8 @@ def queue_projection_repair(writer: CollectionWriter, page: read.PageMeta, proje
 #: Evermatter put at a path in its current life from those of an earlier life, which a person may have
 #: restored.
 BEGINS_A_LIFE = (
-    "(operation IN ('write', 'import') OR (operation = 'move' AND from_path IS NOT NULL))"
+    f"((operation IN ('write', 'import') AND COALESCE(reason, '') != '{SUPERSEDED_ORIGIN_REASON}') "
+    "OR (operation = 'move' AND from_path IS NOT NULL))"
 )
 ENDS_A_LIFE = "(operation = 'delete' OR (operation = 'move' AND from_path IS NULL))"
 #: A migration or a rollback writes one audit row for the whole vault, with no path. Every path's
@@ -1470,6 +1566,10 @@ def _put_page(
         _clear_queued(tx, put.rel)
     audit.wrote(put.rel, digest, queue=not on_disk,
                 reason=MEDIA_PAYLOAD_WRITE_REASON if put.media_allocation else None)
+    canonicity.record_page(
+        tx, put.rel, digest, len(put.body), revision, origin=audit._origin.value
+    )
+    canonicity.refresh_bound_binary(tx, put.rel, revision, origin=audit._origin.value)
 
 
 def _clear_queued(tx: Connection, *paths: str) -> None:
@@ -1489,6 +1589,7 @@ def _delete_page(tx: Connection, page: PageDelete, audit: _Trail) -> None:
         _clear_queued(tx, rel)
     # A path with no page leaves a trail row without a hash: only its file's removal was queued.
     audit.removed(rel, None if row is None else row[0], queue=not page.on_disk)
+    canonicity.remove(tx, rel)
 
 
 def _move_page(
@@ -1545,6 +1646,9 @@ def _move_page(
     # The destination's move and its later write share this revision. Retain the
     # admission proved for the exact source, including a guarded lineage change.
     audit.moved(move, page[1], content[1], media_allocation=media_allocation, project=project)
+    if not canonicity.move(tx, move.src, move.dst, revision):
+        canonicity.record_page(tx, move.dst, content[1], content[2], revision, origin=audit._origin.value)
+    canonicity.refresh_bound_binary(tx, move.dst, revision, origin=audit._origin.value)
 
 
 def _record_binary(tx: Connection, record: BinaryRecord, revision: int, audit: _Trail) -> None:
@@ -1557,6 +1661,9 @@ def _record_binary(tx: Connection, record: BinaryRecord, revision: int, audit: _
     # The file is durable already, so a queued removal of an earlier record of it must not run.
     _clear_queued(tx, record.rel)
     audit.wrote(record.rel, record.sha256, queue=False)
+    canonicity.record_binary(
+        tx, record.rel, record.sha256, record.size, revision, origin=audit._origin.value
+    )
 
 
 def _delete_binary(tx: Connection, binary: BinaryDelete, audit: _Trail) -> None:
@@ -1565,6 +1672,7 @@ def _delete_binary(tx: Connection, binary: BinaryDelete, audit: _Trail) -> None:
         raise StoreConflict(binary.rel, "the store records no binary to delete")
     tx.execute("DELETE FROM store_binaries WHERE path = ?", (binary.rel,))
     audit.removed(binary.rel, row[0], queue=not binary.on_disk)
+    canonicity.remove(tx, binary.rel)
 
 
 def _move_binary(tx: Connection, move: BinaryMove, revision: int, audit: _Trail) -> None:
@@ -1579,6 +1687,8 @@ def _move_binary(tx: Connection, move: BinaryMove, revision: int, audit: _Trail)
         (move.dst, move.sha256, move.size, revision),
     )
     audit.moved_binary(move, None if recorded is None else recorded[0])
+    if not canonicity.move(tx, move.src, move.dst, revision):
+        canonicity.record_binary(tx, move.dst, move.sha256, move.size, revision, origin=audit._origin.value)
 
 
 def _degrade_moves(tx: Connection, paths: tuple[str, ...]) -> None:

@@ -16,11 +16,13 @@ _LISTED = 32
 
 
 def require_relations(root: Path, proposed: collections.CollectionManifest,
-                      current: collections.CollectionManifest | None = None) -> None:
+                      current: collections.CollectionManifest | None = None, *,
+                      registry: relation_registry.RelationRegistry | None = None) -> None:
     """Refuse a new or changed ``relation`` of ``proposed`` that no collection link may carry.
 
     A relation ``current`` already holds is not checked again, so an overlay relation that
-    has since been removed never blocks a revise that leaves the field unchanged.
+    has since been removed never blocks a revise that leaves the field unchanged. ``registry``
+    stands in for the vault's own, so a pack preview can check against the entries it would add.
     """
     held = {} if current is None else {d.dotted: d.relation for d in collections.declared_links(current.schema)}
     named = [d for d in collections.declared_links(proposed.schema)
@@ -28,7 +30,7 @@ def require_relations(root: Path, proposed: collections.CollectionManifest,
     if not named:
         return
     # An overlay the caller may not read is not consulted, so the list never names its relations.
-    admissible = admissible_relations(relation_registry.load_admitted(root) or relation_registry.core_registry())
+    admissible = admissible_relations(registry or relation_registry.load_admitted(root) or relation_registry.core_registry())
     for declaration in named:
         if declaration.relation not in admissible:
             raise collections.CollectionError(

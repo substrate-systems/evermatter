@@ -1,4 +1,4 @@
-"""`exomem init` creates a `root` vault, with a layout record and the registry's areas at the vault root.
+"""`evermatter init` creates a `root` vault, with a layout record and the registry's areas at the vault root.
 
 The CLI runs in a subprocess for the product default, because the suite pins fixture vaults to
 `nested`; the rest call `init_vault` with the layout they test.

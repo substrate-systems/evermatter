@@ -82,6 +82,8 @@ class InFlight:
     declares: bool
     #: The target it names (collection, row), as the operation entry's custody reads it; empty when unknown.
     row: tuple[Any, ...]
+    #: Whether it may make a page appear (`Command.creates_no_page` unset); True when that was not decided.
+    creates_page: bool = True
 
 
 @dataclass(eq=False)
@@ -191,7 +193,7 @@ def entry_for(command: Any, leaf: Mapping[str, Any]) -> InFlight | None:
         if custody is None:
             return None
         declares = write_intake.may_change_declaration(command, leaf)
-        return InFlight(declares, custody.target_values(leaf))
+        return InFlight(declares, custody.target_values(leaf), not command.creates_no_page)
     except Exception:  # noqa: BLE001 - unreadable arguments may change anything
         return InFlight(True, ())
 
@@ -263,4 +265,6 @@ def busy_answer(error: BaseException) -> OpError | None:
     answer = OpError(BUSY_CODE, error.message, error.remediation, details=details)
     # The reply leads with the busy sentence only for an answer the budget ended (`agent_refusal.reply`).
     answer.busy_answer = True  # type: ignore[attr-defined]
+    # The intake reads it from the answer it keeps for (`write_intake_kept._keep_exit`).
+    answer.nothing_to_keep = getattr(error, "nothing_to_keep", False)  # type: ignore[attr-defined]
     return answer

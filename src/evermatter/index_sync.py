@@ -1100,6 +1100,9 @@ def recover_full_receipt_graph_epoch(vault_root: Path, *, build: bool = True) ->
                 continue
             break
         return graph_sync.status(root)["state"] == "current"
+    except graph_sync.GraphRowsInStore:
+        # Not a failure, so no traceback on each drain: the receipts and the epoch stay for a rollback.
+        return False
     except Exception:  # noqa: BLE001 - durable receipt remains the retry authority
         log.warning("deferred full-index graph recovery failed", exc_info=True)
         return False
@@ -2310,9 +2313,13 @@ def delete_after_remove(
             if originals.evicted(vault_root, relative):
                 continue
         except reserved_paths.ReservedPathLeafError as error:
-            # Only a confirmed directory proves the old binary could no longer be filed here.
-            if (error.code != "UNSAFE_PATH"
-                    or reserved_paths.inspect_generic_path(vault_root, relative).kind != "directory"):
+            # Only a confirmed directory proves the old binary could no longer be filed here. A name that
+            # only its spelling on disk opens (`kept_as_written`) has no eviction state: the reader of that
+            # state refuses the name before it reads anything, so the removal is published.
+            if error.code != "UNSAFE_PATH" or not (
+                reserved_paths.kept_as_written(relative)
+                or reserved_paths.inspect_generic_path(vault_root, relative).kind == "directory"
+            ):
                 raise
         safe_paths.append(relative)
     requested_report, paths_truncated = _bounded_paths(safe_paths)

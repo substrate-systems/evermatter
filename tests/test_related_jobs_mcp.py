@@ -1,6 +1,7 @@
 """A door operation reaches the grouped command's own execution boundary: credential rule, lease, egress."""
 
 import dataclasses
+from unittest.mock import ANY
 
 import pytest
 import test_single_purpose_tools_mcp as pilot_mcp
@@ -34,7 +35,8 @@ def test_writer_status_does_not_build_bootstrap_during_an_outage(build, monkeypa
         return await _call(client, "inspect_memory", {"operation": "writer.status"})
 
     mcp = build()
-    assert _session(mcp, scenario) == status
+    # The MCP seam adds the `store` block that names the serving vault (name-the-serving-vault D7).
+    assert _session(mcp, scenario) == status | {"store": ANY}
     assert seams.rules[-1][0] == "coordination_status"
 
 

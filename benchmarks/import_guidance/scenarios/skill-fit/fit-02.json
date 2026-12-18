@@ -1,0 +1,10 @@
+{
+  "id": "fit-02",
+  "title": "The person closes off a month's accounts",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "It's the 31st. Let's close off October for the joint account before I forget."
+  ]
+}

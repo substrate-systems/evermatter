@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial, wraps
 from pathlib import Path, PurePosixPath
@@ -32,6 +32,7 @@ from . import (
     source_result_attribution,
     table_calls,
 )
+from .asr_facts import LANGUAGE_MODE_MULTILINGUAL
 from .cli_ops import OpError
 from .mutation_terminal import as_reused, unapplied_parts
 from .preserve import (
@@ -41,7 +42,6 @@ from .preserve import (
     DESTINATION_ACCEPTED_FORM,
     DuplicateArtifact,
     PreserveError,
-    declared_speech_tracks,
     destination_segment_refusal,
     diarize_pin,
     disclose_retained_speaker_choice,
@@ -59,7 +59,12 @@ from .vault import (
     read_guarded_text,
     walk_vault_md,
 )
-from .writer_lease import active_manager, active_mutation_request_id, mark_active_mutation_committed
+from .writer_lease import (
+    active_manager,
+    active_mutation_request_id,
+    mark_active_mutation_committed,
+    parts_unconfirmed,
+)
 
 MAX_FILES = 8
 #: The per-file and per-call caps on a Cloud cell. The artifact broker's grants
@@ -76,7 +81,7 @@ _RETRIEVAL_DEADLINE_SECONDS = 20.0
 _BATCH_DEADLINE_SECONDS = 60.0
 #: The slowest average rate a standalone server's pull may keep beyond its fixed allowance:
 #: 2 Mbit/s, below any broadband link, so only a pull that trickles or stalls runs out.
-_MIN_BYTES_PER_SECOND = 256 * 1024
+MIN_BYTES_PER_SECOND = 256 * 1024
 #: A Cloud cell's default staged-file ceiling: 200 MiB is about 17 s of the 25 s that one 50 s call leaves for a
 #: commit, at the ~12 MiB/s that apply measured (the batch re-reads its copy 15 times); a measured volume replaces it.
 _CLOUD_ADOPTION_CEILING = 200 * 1024 * 1024
@@ -91,13 +96,68 @@ _DNS_WORKERS = threading.BoundedSemaphore(4)
 _RETRIEVAL_WORKERS = threading.BoundedSemaphore(4)
 
 
-class SafeFetchError(Exception):
-    """A stable, content-free artifact retrieval failure."""
+#: The origin headers a fetch failure or a response carries to its caller: the signals that `link-acquisition` maps.
+#: The artifact broker returns exactly these from an origin, so a Cloud cell reads the same signals a server reads.
+# nosemgrep: ep-word-set -- the closed set of protocol header names a fetch forwards as policy signals.
+SIGNAL_HEADERS = (
+    "retry-after", "cf-mitigated", "www-authenticate", "tdm-reservation", "tdm-policy", "content-type", "content-length",
+)
+#: The closed set of causes that a `SafeFetchError` may name, set where the fetcher knows the protocol or socket fact.
+# nosemgrep: ep-word-set -- closed set of fetcher fault kinds that `link_acquisition` maps to outcomes, not vocabulary.
+CAUSES = frozenset({
+    "dns", "not_public", "too_large", "redirects", "downgrade", "timeout", "tls", "reset", "status", "robots",
+    "robots_unavailable", "tdm_reserved", "not_expected", "busy", "restarted", "cancelled",
+})
 
-    def __init__(self, code: str, reason: str) -> None:
+
+class SafeFetchError(Exception):
+    """A stable, content-free artifact retrieval failure.
+
+    `cause`, `status` and `headers` carry the protocol signals of the failure (`CAUSES`, the origin's HTTP status and its
+    `SIGNAL_HEADERS`), so a caller that must tell failures apart never reads the reason text.
+    """
+
+    def __init__(
+        self, code: str, reason: str, *, cause: str | None = None, status: int | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
         super().__init__(reason)
         self.code = code
         self.reason = reason
+        self.cause = cause
+        self.status = status
+        self.headers: dict[str, str] = dict(headers or {})
+
+
+def _cause_of(error: BaseException | None) -> str | None:
+    """The cause that a socket or TLS exception names; None when it names none of them."""
+    if isinstance(error, ssl.SSLError):
+        return "tls"
+    if isinstance(error, (ConnectionResetError, BrokenPipeError, http.client.RemoteDisconnected, http.client.IncompleteRead)):
+        return "reset"
+    if isinstance(error, TimeoutError):  # socket.timeout is TimeoutError
+        return "timeout"
+    return None
+
+
+def signal_headers(response: http.client.HTTPResponse) -> dict[str, str]:
+    """The `SIGNAL_HEADERS` that `response` carries, lower-cased by name."""
+    found = {}
+    for name in SIGNAL_HEADERS:
+        value = response.getheader(name)
+        if value is not None:
+            found[name] = value[:512]
+    return found
+
+
+@dataclass(frozen=True)
+class FetchResponse:
+    """The final successful response of a fetch, shown to its gate before one body byte is read."""
+
+    url: str
+    status: int
+    headers: Mapping[str, str]
+    redirects: int
 
 
 @dataclass
@@ -108,10 +168,14 @@ class FetchBudget:
     #: Each byte a pull receives moves its deadlines `1 / min_bytes_per_second` seconds
     #: later. Zero keeps them fixed, as a cell and the artifact broker's own deadline expect.
     min_bytes_per_second: int = 0
+    #: A Cloud cell's broker pulls, held to the broker grant's 100 MiB and fixed deadlines even
+    #: when this budget admits session-sized held files (add-cloud-upload-sessions D5). One
+    #: instance per call, so its total counts every pull of the call. None: pulls take this budget.
+    pull_cap: FetchBudget | None = None
 
     def validate_content_length(self, length: int) -> None:
         if length < 0 or length > self.max_file_bytes or self.total_bytes + length > self.max_total_bytes:
-            raise SafeFetchError("TOO_LARGE", "download exceeds the size limit")
+            raise SafeFetchError("TOO_LARGE", "download exceeds the size limit", cause="too_large")
 
     def consume(self, size: int) -> None:
         self.validate_content_length(size)
@@ -131,17 +195,26 @@ def fetch_budget() -> FetchBudget:
     call's handles together, as large as a session may be. It bounds a pull by a
     minimum rate rather than a fixed time: a fixed time either stops a healthy
     multi-gigabyte pull or lets a trickle run as long. A Cloud cell keeps
-    the broker-bound cap and fixed deadlines.
+    the broker-bound cap and fixed deadlines — unless its session switch is on,
+    when a held handle can be as large as a session commits (add-cloud-upload-sessions D5).
+    Its broker pulls still go through `pull_cap`, the broker's 100 MiB and fixed deadlines.
     """
     from .cloud_cell import cloud_mode_enabled
 
     if cloud_mode_enabled():
-        return FetchBudget()
+        from .cloud_origin import upload_sessions_enabled
+
+        if not upload_sessions_enabled():
+            return FetchBudget()
+        from .upload_sessions import max_bytes_from_env
+
+        cap = max_bytes_from_env()
+        return FetchBudget(max_file_bytes=cap, max_total_bytes=cap, pull_cap=FetchBudget())
     from .upload_sessions import max_bytes_from_env
 
     cap = max_bytes_from_env()
     return FetchBudget(
-        max_file_bytes=cap, max_total_bytes=cap, min_bytes_per_second=_MIN_BYTES_PER_SECOND
+        max_file_bytes=cap, max_total_bytes=cap, min_bytes_per_second=MIN_BYTES_PER_SECOND
     )
 
 
@@ -190,6 +263,8 @@ class StagedArtifact:
     reference: str = ""
     #: The pinned file of a kept save that a redeem staged: its row owns the bytes.
     pinned: str | None = None
+    #: The ticket status follows the upload from its hold through pinned custody.
+    upload_status: str | None = None
 
 
 @dataclass(frozen=True)
@@ -225,7 +300,7 @@ def remaining_retrieval_timeout(
     """Return the remaining absolute retrieval budget or fail content-free."""
     remaining = deadline - (clock or _monotonic)()
     if remaining <= 0:
-        raise SafeFetchError("SAFE_FETCH_FAILED", "download retrieval timed out")
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download retrieval timed out", cause="timeout")
     return min(_TIMEOUT_SECONDS, remaining)
 
 
@@ -257,7 +332,7 @@ def _bounded_retrieval_call(
                 cancel()
             except (AttributeError, OSError, http.client.HTTPException):
                 pass
-        return SafeFetchError("SAFE_FETCH_FAILED", "download retrieval timed out")
+        return SafeFetchError("SAFE_FETCH_FAILED", "download retrieval timed out", cause="timeout")
 
     try:
         return request_budget.bounded_blocking_call(
@@ -287,8 +362,17 @@ def validate_download_url(value: object):
 
 
 def validate_redirect_url(current_url: str, location: str):
-    """Resolve and validate one redirect target under the same hostile-input rules."""
-    return validate_download_url(urljoin(current_url, location))
+    """Resolve and validate one redirect target under the same hostile-input rules.
+
+    A fragment is never sent to an origin, so one on the target is dropped, not refused; a hop
+    from https to plain http is refused under its own cause rather than as a malformed URL.
+    """
+    resolved = urljoin(current_url, location)
+    parts = urlsplit(resolved)
+    if parts.scheme.lower() == "http" and urlsplit(current_url).scheme.lower() == "https":
+        # `downgrade` names the cause for every caller; the link path's own wording comes from classify.
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download URL must use HTTPS", cause="downgrade")
+    return validate_download_url(parts._replace(fragment="").geturl())
 
 
 def _bounded_resolve(
@@ -297,7 +381,7 @@ def _bounded_resolve(
     """Bound one blocking resolver call without retaining unbounded workers."""
     timeout = remaining_retrieval_timeout(deadline)
     if not _DNS_WORKERS.acquire(timeout=timeout):
-        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved")
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved", cause="timeout")
     result: Queue[tuple[bool, object]] = Queue(maxsize=1)
 
     def _resolve() -> None:
@@ -312,9 +396,9 @@ def _bounded_resolve(
     try:
         succeeded, value = result.get(timeout=remaining_retrieval_timeout(deadline))
     except Empty as error:
-        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved") from error
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved", cause="timeout") from error
     if not succeeded:
-        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved") from value
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved", cause="dns") from value
     return value  # type: ignore[return-value]
 
 
@@ -334,20 +418,20 @@ def resolve_public_addresses(
     try:
         answers = _bounded_resolve(resolve, deadline=deadline) if deadline is not None else resolve()
     except OSError as error:
-        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved") from error
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved", cause="dns") from error
     public: list[str] = []
     try:
         for answer in answers:
             address = ipaddress.ip_address(answer)
             if not address.is_global:
-                raise SafeFetchError("SAFE_FETCH_FAILED", "download destination is not public")
+                raise SafeFetchError("SAFE_FETCH_FAILED", "download destination is not public", cause="not_public")
             rendered = str(address)
             if rendered not in public:
                 public.append(rendered)
     except (TypeError, ValueError) as error:
-        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination is not public") from error
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination is not public", cause="not_public") from error
     if not public:
-        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination is not public")
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination is not public", cause="not_public")
     return tuple(public)
 
 
@@ -422,7 +506,7 @@ def _redeem_held(
     file: Mapping[str, object], budget: FetchBudget, *, vault_root: Path | None, lane: str | None
 ) -> StagedArtifact:
     """Claim a local client's held upload instead of fetching anything."""
-    from . import held_uploads
+    from . import held_uploads, upload_handoff
 
     file_id = _file_id(file)
     if vault_root is None:
@@ -436,11 +520,15 @@ def _redeem_held(
         )
     except held_uploads.HeldUploadError as error:
         raise SafeFetchError(error.code, error.reason) from None
+    if (status := _status_of(held)) is not None:
+        # Claimed and not yet stored: the status reads as running, never as an expired hold.
+        upload_handoff.mark_redeeming(vault_root, status)
     try:
         budget.consume(held.size)
         content_type = held.content_type or _content_type(file.get("mime_type"))
     except BaseException:
-        held_uploads.restore(vault_root, held)
+        if held_uploads.restore(vault_root, held) and status is not None:
+            upload_handoff.mark_held_again(vault_root, status, float(held.record["expires"]))
         raise
     filename = (
         str(file.get("file_name") or "").strip()
@@ -448,7 +536,7 @@ def _redeem_held(
         or fallback_filename(held.sha256, content_type)
     )
     return StagedArtifact(
-        file_id, held.path, held.size, held.sha256, content_type, filename, held=held
+        file_id, held.path, held.size, held.sha256, content_type, filename, held=held, upload_status=status,
     )
 
 
@@ -462,37 +550,54 @@ def _release_staged(
     An unstored file of a covered save waits for the save's exit instead, whose
     kept row takes it as a pinned file (`write_intake_pins`).
     """
-    from . import write_intake_pins
+    from . import upload_handoff, write_intake_pins
 
     for index, artifact in staged.items():
-        if artifact.pinned is not None:
-            continue  # its kept row owns the bytes: its redeem, landing or dismissal releases them
         outcome = outcomes[index] if index < len(outcomes) else None
         stored = outcome is not None and outcome.get("outcome") in {"stored", "replayed"}
-        release = partial(_release_one, vault_root, artifact, stored)
-        if stored and artifact.reference:
+        receipt = _stored_receipt(artifact, outcome) if stored else None
+        if artifact.pinned is not None:
+            if receipt is not None and artifact.upload_status is not None:
+                # The intake row can be redeemed before the original arrival finishes publishing its answer.
+                upload_handoff.update_status(vault_root, artifact.upload_status, state="saved", receipt=receipt)
+            continue  # the kept row releases the pinned bytes
+        release = partial(_release_one, vault_root, artifact, receipt)
+        if receipt is not None and artifact.reference:
             write_intake_pins.note_stored(write_intake_pins.Stored(
-                artifact.reference, artifact.sha256, _stored_receipt(artifact, outcome),
+                artifact.reference, artifact.sha256, receipt,
             ))
         waiting = write_intake_pins.Waiting(
             artifact.reference, artifact.path, artifact.size, artifact.sha256,
-            artifact.content_type, artifact.filename, release, _held_status(artifact),
+            artifact.content_type, artifact.filename, release, artifact.upload_status, _hold_of(artifact),
         )
         if not stored and artifact.reference and write_intake_pins.defer(waiting):
             continue
         release()
 
 
-def _release_one(vault_root: Path, artifact: StagedArtifact, stored: bool) -> None:
-    from . import held_uploads
+def _hold_of(artifact: StagedArtifact) -> str | None:
+    """The binding of the hold that an artifact was claimed from, if it was claimed from one."""
+    record = artifact.held.record if artifact.held is not None else None
+    binding = record.get("binding") if isinstance(record, Mapping) else None
+    return binding if isinstance(binding, str) else None
 
+
+def _release_one(vault_root: Path, artifact: StagedArtifact, receipt: dict[str, object] | None) -> None:
+    """Remove a stored file's staged bytes, or put an unstored hold back; its upload status says which."""
+    from . import held_uploads, upload_handoff
+
+    status = artifact.upload_status
     try:
-        if artifact.held is not None and not stored:
-            held_uploads.restore(vault_root, artifact.held)
+        if artifact.held is not None and receipt is None:
+            if held_uploads.restore(vault_root, artifact.held) and status is not None:
+                upload_handoff.mark_held_again(vault_root, status, float(artifact.held.record["expires"]))
         else:
             artifact.path.unlink(missing_ok=True)
     except OSError:
         pass
+    if receipt is not None and status is not None:
+        # Every save of a hold marks its status, so a hold gone with no `saved` status can only have expired.
+        upload_handoff.mark_saved(vault_root, status, receipt)
 
 
 def _stored_receipt(
@@ -503,15 +608,18 @@ def _stored_receipt(
     return {
         key: value
         for key, value in (
-            ("file_id", artifact.file_id), ("ref", outcome.get("ref")), ("path", path)
+            ("file_id", artifact.file_id), ("ref", outcome.get("ref")), ("path", path),
+            ("page", outcome.get("page")), ("sidecar_path", outcome.get("sidecar_path")),
+            ("stored_path", outcome.get("stored_path")), ("cite", outcome.get("cite")),
+            ("state", outcome.get("state") if reused_copy(outcome) else None),
+            ("hash", outcome.get("hash")), ("hash_algorithm", outcome.get("hash_algorithm")),
         )
         if value
     }
 
 
-def _held_status(artifact: StagedArtifact) -> str | None:
-    """The upload status record of the ticket a held file came from, which says where it went."""
-    record = getattr(artifact.held, "record", None)
+def _status_of(held: object) -> str | None:
+    record = getattr(held, "record", None)
     status = record.get("status") if isinstance(record, Mapping) else None
     return status if isinstance(status, str) else None
 
@@ -538,7 +646,7 @@ def _stage_pinned(
     )
     return StagedArtifact(
         _file_id(file), pinned.path, pinned.size, pinned.sha256, content_type, filename,
-        pinned=pinned.id,
+        pinned=pinned.id, upload_status=pinned.status,
     )
 
 
@@ -558,7 +666,7 @@ def stage_artifact(
 ) -> StagedArtifact:
     """Download one handle to a private temporary file before vault mutation.
 
-    A local client's held upload (`exomem-held:`) is claimed from machine-local
+    A local client's held upload (`evermatter-held:`) is claimed from machine-local
     state instead; it never reaches the network code below.
     """
     from . import write_intake_pins
@@ -581,9 +689,13 @@ def stage_artifact(
     elif cloud:
         from .cloud_artifact_transport import stage_cloud_artifact
 
+        pull = budget.pull_cap or budget
         artifact = stage_cloud_artifact(
-            file, budget, index=index, lane=lane, batch_deadline=batch_deadline
+            file, pull, index=index, lane=lane, batch_deadline=batch_deadline
         )
+        if pull is not budget:
+            # The pull counted itself against the broker's cap; the call's own total counts it too.
+            budget.consume(artifact.size)
     elif directory is None:
         artifact = stage_direct_artifact(file, budget, batch_deadline=batch_deadline)
     else:
@@ -623,8 +735,24 @@ def stage_direct_artifact(
     directory: Path | None = None,
     reserve_bytes: Callable[[int], None] | None = None,
     staging_vault: Path | None = None,
+    user_agent: str | None = None,
+    max_redirects: int = MAX_REDIRECTS,
+    final_redirect_limit: Callable[[str | None], int] | None = None,
+    gate: Callable[[FetchResponse], int | None] | None = None,
+    redirect_gate: Callable[[FetchResponse], None] | None = None,
+    truncate: bool = False,
 ) -> StagedArtifact:
-    """Canonical safe fetch, also used by the isolated artifact broker."""
+    """Canonical safe fetch, also used by the isolated artifact broker.
+
+    A link fetch (`link-acquisition`) adds six optional arguments. `user_agent` names the fetcher to the origin.
+    `max_redirects` is the most redirects the loop follows; `final_redirect_limit` then takes the final response's
+    content type and returns how many of them that response may have taken, because a podcast enclosure passes more
+    measurement redirects than a page and the type is known only at the end. `gate` sees the final successful
+    response before one body byte is read, and returns a byte cap to enforce while streaming — a cap of zero stages
+    an empty artifact and reads no body — or raises. `redirect_gate` sees each hop's target and the redirect
+    response's signals before the hop is requested, and ends the fetch by raising. `truncate` cuts a body at the
+    budget instead of failing, for a reader that takes a prefix, as a crawler takes a cut robots.txt.
+    """
     file_id = _file_id(file)
     current_url = str(file.get("download_url") or "")
     redirects = 0
@@ -663,6 +791,8 @@ def stage_direct_artifact(
                     host_header = host if port == 443 else f"{host}:{port}"
                     connection.putheader("Host", host_header)
                     connection.putheader("Accept-Encoding", "identity")
+                    if user_agent is not None:
+                        connection.putheader("User-Agent", user_agent)
                     connection.endheaders()
                     response = _bounded_retrieval_call(
                         connection.getresponse,
@@ -682,22 +812,31 @@ def stage_direct_artifact(
                     last_error = error
                     connection.close()
             if response is None:
-                raise SafeFetchError("SAFE_FETCH_FAILED", "download could not be retrieved") from last_error
+                raise SafeFetchError(
+                    "SAFE_FETCH_FAILED", "download could not be retrieved", cause=_cause_of(last_error)
+                ) from last_error
             status = response.status
             if status in {301, 302, 303, 307, 308}:
                 location = response.getheader("Location")
+                signals = signal_headers(response)
                 response.close()
                 selected_connection.close()
-                if not location or redirects >= MAX_REDIRECTS:
-                    raise SafeFetchError("SAFE_FETCH_FAILED", "download redirected too many times")
+                if not location or redirects >= max_redirects:
+                    raise SafeFetchError("SAFE_FETCH_FAILED", "download redirected too many times", cause="redirects")
                 parsed_next = validate_redirect_url(current_url, location)
+                if redirect_gate is not None:
+                    redirect_gate(FetchResponse(parsed_next.geturl(), status, signals, redirects + 1))
                 current_url = parsed_next.geturl()
                 redirects += 1
                 continue
             if not 200 <= status < 300:
+                signals = signal_headers(response)
                 response.close()
                 selected_connection.close()
-                raise SafeFetchError("SAFE_FETCH_FAILED", "download response was not successful")
+                raise SafeFetchError(
+                    "SAFE_FETCH_FAILED", "download response was not successful", cause="status", status=status,
+                    headers=signals,
+                )
             content_length = response.getheader("Content-Length")
             try:
                 response_content_type = _content_type(response.getheader("Content-Type"))
@@ -705,8 +844,37 @@ def stage_direct_artifact(
                 response.close()
                 selected_connection.close()
                 raise
+            try:
+                if final_redirect_limit is not None and redirects > final_redirect_limit(response_content_type):
+                    raise SafeFetchError("SAFE_FETCH_FAILED", "download redirected too many times", cause="redirects")
+                cap = None if gate is None else gate(
+                    FetchResponse(current_url, status, signal_headers(response), redirects)
+                )
+            except BaseException:
+                response.close()
+                selected_connection.close()
+                raise
+            if cap is not None:
+                budget.max_file_bytes = min(budget.max_file_bytes, cap)
             declared_size: int | None = None
-            if content_length is not None:
+            if cap == 0:
+                # The row the gate picked keeps no body: an empty staged artifact stands for it, and nothing is read.
+                response.close()
+                selected_connection.close()
+                fd, raw_path = tempfile.mkstemp(
+                    prefix="exomem-artifact-", **({} if directory is None else {"dir": directory}))
+                empty = Path(raw_path)
+                try:
+                    os.chmod(empty, 0o600)
+                except OSError:
+                    pass
+                os.close(fd)
+                empty_digest = hashlib.sha256().hexdigest()
+                content_type = response_content_type or _content_type(file.get("mime_type"))
+                filename = str(file.get("file_name") or "").strip() or fallback_filename(
+                    empty_digest, content_type)
+                return StagedArtifact(file_id, empty, 0, empty_digest, content_type, filename)
+            if content_length is not None and not truncate:
                 try:
                     declared_size = int(content_length)
                     budget.validate_content_length(declared_size)
@@ -747,6 +915,13 @@ def stage_direct_artifact(
                             remaining_retrieval_timeout(deadline)
                             if not block:
                                 break
+                            if truncate and written + len(block) > budget.max_file_bytes:
+                                # A prefix reader takes a cut file: stop at the budget rather than fail.
+                                block = block[: budget.max_file_bytes - written]
+                                written += len(block)
+                                digest.update(block)
+                                sink.write(block)
+                                break
                             written += len(block)
                             budget.validate_content_length(written)
                             if reserve_bytes is not None:
@@ -776,7 +951,7 @@ def stage_direct_artifact(
     except (OSError, http.client.HTTPException) as error:
         if destination is not None:
             destination.unlink(missing_ok=True)
-        raise SafeFetchError("SAFE_FETCH_FAILED", "download could not be retrieved") from error
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download could not be retrieved", cause=_cause_of(error)) from error
     except BaseException:
         if destination is not None:
             destination.unlink(missing_ok=True)
@@ -811,17 +986,37 @@ def _refused_before_commit(error: OpError, *, body_started: bool) -> bool:
     )
 
 
-def store_busy_refusal(error: OpError) -> OpError:
+def store_busy_refusal(error: OpError, *, several: bool = True) -> OpError:
     """Add a file capture's resend answer to a collection-store busy refusal, keeping its own remedy.
 
-    It claims nothing about what was saved: the store's `committed: false` covers its one refused
-    call, not the files that the capture committed before it, so the refusal carries `committed: null`.
+    Among several files it claims nothing about what was saved: the store's `committed: false` covers its one
+    refused call, not the files that the capture committed before it, so the refusal carries `committed: null`.
+    A capture of one file has no earlier file, so the store's own `committed: false` stays: the arrival save reads
+    it as a refusal that kept nothing and retries it, where `null` would make it "not known yet".
     """
     if error.code != "COLLECTION_STORE_BUSY":
         return error
     resend = "Send the same files again; a file already kept comes back `already_stored`."
-    return OpError(error.code, f"{error.message} — {resend}", details={**error.details, "committed": None},
+    details = {**error.details, "committed": None} if several else dict(error.details)
+    return OpError(error.code, f"{error.message} — {resend}", details=details,
                    remediation=" ".join(part for part in (error.remediation, resend) if part))
+
+
+@contextmanager
+def batch_refusal(files: object, adoption: object = None) -> Iterator[None]:
+    """Answer a refusal of a capture batch the way its command does, for `capture_source` and `preserve_artifacts`.
+
+    A store-busy refusal gets its resend answer (`store_busy_refusal`). Several files commit one by one, so one
+    that fails after a commit leaves which of them it stored unconfirmed (`writer_lease.parts_unconfirmed`). That
+    wrap stays outside the capture's own refusal, which the intake seam reads as its cause to keep the other files.
+    An adoption call sends the whole list but stores only the file it selects, so its list is never several parts.
+    """
+    several = isinstance(files, list) and len(files) > 1 and adoption is None
+    with parts_unconfirmed() if several else nullcontext():
+        try:
+            yield
+        except OpError as error:
+            raise store_busy_refusal(error, several=several) from error
 
 
 #: The three terminal states one preserved file can end in. `outcome` mirrors
@@ -986,10 +1181,16 @@ def _unless_written(result: dict) -> dict:
     reused = False
     for row in result.get("files") or ():
         if row.get("outcome") == "stored":
-            if row.get("state") != "already_stored" or row.get("family_added") or (row.get("archive") or {}).get("restored"):
+            if not reused_copy(row):
                 return result
             reused = True
     return as_reused(result) if reused else result
+
+
+def reused_copy(row: Mapping[str, object]) -> bool:
+    """Whether a file row found its exact bytes already saved and wrote nothing: no family added, no member restored."""
+    return (row.get("state") == "already_stored" and not row.get("family_added")
+            and not (row.get("archive") or {}).get("restored"))
 
 
 def _call_sensitivity(vault_root: Path, reports: Sequence[Mapping[str, object]]) -> dict[str, object]:
@@ -2056,7 +2257,6 @@ def _commit_staged_sources(
     """
     from . import add as add_module
     from . import (
-        document_containers,
         document_identity,
         media_jobs,
         source_capture,
@@ -2101,11 +2301,7 @@ def _commit_staged_sources(
                     raise SafeFetchError("INVALID_IMPORT_IDENTITY", "Use the held Source's import ID in a single-file capture.")
                 key = import_key or held_key
                 if key is not None:
-                    safe_name = add_module.source_artifact_name(artifact.filename)
-                    if document_containers.is_container(safe_name):
-                        raise SafeFetchError(
-                            "IMPORT_IDENTITY_COMPOUND_SOURCE", "Save this container without an import ID.",
-                        )
+                    source_imports.require_single_original(add_module.source_artifact_name(artifact.filename))
                 import_capture = (
                     source_imports.ImportCapture.bind(vault_root, key, artifact, title=item_title, source_fields=source_fields)
                     if key is not None else None
@@ -2147,7 +2343,7 @@ def _commit_staged_sources(
                         )
                     if duplicate is None:
                         transcript, transcript_warnings = _redacted_transcript(transcripts, index)
-                        diarize, tracks = artifact.diarize, artifact.tracks
+                        diarize, tracks, language_pin = artifact.diarize, artifact.tracks, None
                         if (
                             correction_speech_original is not None
                             and media_jobs.job_store_path(vault_root).is_file()
@@ -2159,6 +2355,9 @@ def _commit_staged_sources(
                                 diarize = pending.diarize
                             if pending is not None and pending.do_ocr and pending.tracks is not None:
                                 tracks = pending.tracks
+                            multilingual = pending is not None and pending.language_mode == LANGUAGE_MODE_MULTILINGUAL
+                            if pending is not None and pending.do_ocr and (pending.language is not None or multilingual):
+                                language_pin = (pending.language, multilingual)
                         result = add_module.add(
                             vault_root,
                             source_schema,
@@ -2170,6 +2369,10 @@ def _commit_staged_sources(
                                 content_type=artifact.content_type,
                                 diarize=diarize,
                                 tracks=tracks,
+                                language_pin=language_pin,
+                                reused_page=(
+                                    source_fields["correction"].old_source if correction_speech_original is not None else None
+                                ),
                             ),
                             identity_check=identity.frontmatter() if identity is not None else None,
                             import_capture=import_capture,
@@ -2302,7 +2505,14 @@ def capture_source_correction(
     applies: the historical page hash, one successor per predecessor, canonical identity, authority and egress.
     """
     from . import add as add_module
-    from . import media_engines, media_store, media_types, reserved_paths, source_capture, source_corrections
+    from . import (
+        media_engines,
+        media_store,
+        media_types,
+        reserved_paths,
+        source_capture,
+        source_corrections,
+    )
     from .governance import raw_protection as raw_guard
 
     plan = source_corrections.prepare_correction(vault_root, correction)
@@ -2355,7 +2565,6 @@ def capture_source_correction(
         "stored-original", staged_path, size, digest.hexdigest(),
         str(metadata["original_content_type"]) if metadata.get("original_content_type") else None, str(filename),
         diarize=diarize_pin(plan.old_source),
-        tracks=declared_speech_tracks(plan.old_source),
     )
     original_path = vault_root.resolve() / stored
     speech_original = (
@@ -2617,6 +2826,7 @@ def preserve_artifacts(
                     "state": "stored",
                     "stored_path": stored_path,
                     "path": stored_path,
+                    "sidecar_path": payload.get("sidecar_path"),
                     "ref": payload.get("ref"),
                     "size": payload.get("size"),
                     "hash": payload.get("hash"),

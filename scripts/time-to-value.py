@@ -6,9 +6,9 @@ and measures it:
 
 1. `uv build`                          — build the wheel from this checkout
 2. fresh venv + install ONLY the wheel — no repo on sys.path
-3. `exomem demo --json` from a scratch cwd
+3. `evermatter demo --json` from a scratch cwd
    — proves the sample vault ships in the wheel and demo has no repo dependency
-4. `exomem setup --vault <tmp> --yes --skip-claude-register`
+4. `evermatter setup --vault <tmp> --yes --skip-claude-register`
    — proves the wizard completes from a wheel install
 
 Runs with a scrubbed environment (no EXOMEM_*, EVERMATTER_* or KB_MCP_* leakage from a dev
@@ -147,7 +147,7 @@ def main() -> int:
                 )
             # The shipped contract lives outside the note namespace, and this gate
             # deliberately checks the vault from the outside rather than importing
-            # exomem to resolve the path -- the whole point is that the wheel alone
+            # Evermatter to resolve the path -- the whole point is that the wheel alone
             # produced it.
             if not (vault / ".exomem" / "schema" / "SKILL.md").is_file():
                 raise RuntimeError("setup did not initialize the vault scaffold")

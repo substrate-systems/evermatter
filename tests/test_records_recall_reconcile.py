@@ -1370,7 +1370,7 @@ def test_a_record_restored_after_the_plan_is_reported_and_keeps_its_rows(
     def restore_before_the_purge(phase, *args, **kwargs):
         if phase == "purging":
             raw.write_bytes(content)
-        if phase == "units":
+        if phase == "units" and not claims_after_the_purge:
             # The purge has ended. The units phase after it removes the rows of a raw record outside
             # the corpus, as it did before the per-phase holds, so the purge's effect is read here.
             with _sqlite(claims.sidecar_path(tmp_path)) as conn:

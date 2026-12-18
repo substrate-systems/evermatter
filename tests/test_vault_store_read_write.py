@@ -81,6 +81,49 @@ def stored_body(root, rel):
     return rows(root, "SELECT body FROM store_pages WHERE path = ?", rel)[0][0]
 
 
+def test_stranded_receipt_waits_for_current_store_rows_then_retires_despite_stale_sidecars(
+    stored, writer, monkeypatch
+):
+    import test_pending_recall_delta as delta
+
+    from evermatter import derived_receipts, index_sync, pending_recall
+    from evermatter.vault_store import derivation
+
+    # A proven deletion leaves no stored body. An outside editor can then recreate the file.
+    original = "# Gamma\n\nOriginal text.\n"
+    (stored / NEW).write_text(original)
+    delta._publish_change(
+        stored,
+        batch_id="prior-save",
+        generation="prior",
+        changes=((NEW, original, None, None),),
+    )
+    edited = b"# Gamma\n\nChanged outside the store.\n"
+    (stored / NEW).write_bytes(edited)
+    receipt = derived_receipts._load_receipt(stored, "prior-save")
+    proof = derived_receipts.prove_committed(stored, receipt, current_generation="current")
+    assert proof.outcome == "reconcile_required"
+
+    expected = {NEW: hashlib.sha256(edited).hexdigest()}
+    with read.request_snapshot(stored):
+        assert not pending_recall.recall_lanes_hold(stored, expected)
+        write.commit(writer, write.StoreChange(write.Origin.OUTSIDE_EDITOR, "refresh", refresh=(NEW,)))
+        derivation.drain(stored, writer)
+        assert pending_recall.recall_lanes_hold(stored, expected)
+
+    report = derived_receipts.reconcile_stranded_batches(
+        stored, converge=index_sync.converge_paths_from_current_bytes
+    )
+    assert report == {"stranded": 1, "retired": 1, "remaining": 0}
+    assert not derived_receipts.snapshot_pending_visibility(stored, limit=1).paths
+
+    # A subsequent save can leave both the file and the two indexes behind the stored body.
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "SLICE_SECONDS", 0)
+        write.commit(writer, put(NEW, edited + b"Saved in the store.\n"))
+    assert not pending_recall.recall_lanes_hold(stored, expected)
+
+
 @pytest.mark.parametrize("store_rows", ["old_schema", "pending_derivation"])
 def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored, writer, monkeypatch, store_rows):
     from evermatter import deferred_index, freshness, index_sync, lexstore, readiness
@@ -480,7 +523,7 @@ def test_a_page_in_a_vault_with_no_wrapper_folder_still_reads_from_the_store(
     """A byte reader that finds the vault by a wrapper folder in the path serves the lagging
     projection of a vault whose pages sit at the vault root."""
     # Only the ownership rule changes for such a vault: a Markdown file below the root is a page.
-    monkeypatch.setattr(ownership, "classify", lambda rel: ownership.Ownership.PAGE)
+    monkeypatch.setattr(ownership, "classify", lambda rel, managed=None: ownership.Ownership.PAGE)
     flat = "Notes/Flat.md"
     (stored / "Notes").mkdir(exist_ok=True)
     (stored / flat).write_bytes(b"the projection, which lags\n")
@@ -558,6 +601,46 @@ def test_a_projection_that_lags_the_store_is_not_what_the_byte_readers_return(st
     assert with_generation(stored, ALPHA, limit=LIMIT)[0] == EDITED
     assert vault_module.read_bytes_without_pinning(stored / ALPHA, stored) == EDITED
     assert reserved_paths.read_generic_bytes(stored, ALPHA).data == EDITED
+
+
+def test_skill_inspection_reads_canonical_references_even_when_their_projections_are_wrong(stored, writer):
+    from test_context_catalogue import _built
+
+    from evermatter import skill_findings, skills_extension
+    from evermatter.governance import principal
+
+    folder = "Knowledge Base/Skills/example"
+    page = f"{folder}/SKILL.md"
+    reference = f"{folder}/steps.md"
+    fixture = {
+        page: b"---\nname: example\ndescription: Check the example.\n---\n\n1. Read the steps.\n",
+        reference: b"# Steps\n",
+    }
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "skill-reference", puts=tuple(
+            write.PagePut(path, content) for path, content in fixture.items()
+        ),
+    ))
+    (stored / reference).mkdir(parents=True, exist_ok=True)
+    # Pin only the fixture build. Otherwise each catalogue path opens a new store reader.
+    with read.request_snapshot(stored):
+        _built(stored).close()
+
+    owner = principal.owner_principal(surface="library")
+    (skill,) = skills_extension.list_skills(stored, owner, None)["skills"]
+    assert [resource["uri"] for resource in skill["resources"]] == [
+        "skill://example/SKILL.md", "skill://example/steps.md",
+    ]
+    (content,) = skills_extension.read_skill_file(stored, owner, "example", "steps.md").contents
+    assert content.content == fixture[reference].decode()
+
+    (stored / page).write_bytes(b"Stale page\n" * 10_000)
+    write.commit(writer, put(page, fixture[page].replace(b"Check the example.", b"Check the revised example.")))
+    (updated,) = skills_extension.list_skills(stored, owner, None)["skills"]
+    assert updated["frontmatter"]["description"] == "Check the revised example."
+
+    findings, coverage, _ = skill_findings.check(stored)
+    assert (findings, coverage) == ([], "complete")
 
 
 def test_the_text_reader_bounds_a_stored_page_by_its_stored_size_not_its_files(stored, writer):
@@ -1010,3 +1093,17 @@ def test_a_reader_follows_the_manifest_through_an_activation_and_a_rollback(vaul
     assert read.serves(vault, ALPHA) is True
     assert rollback_apply(vault, tmp_path / "export") == 0
     assert read.serves(vault, ALPHA) is False
+
+
+def test_a_short_id_names_a_page_that_only_the_store_holds(stored, writer):
+    """A page an agent just saved is in the store before its file is written; its short id must still resolve."""
+    from evermatter import memory_refs, page_ids, page_names
+
+    identity = "33333333-3333-4333-8333-333333333333"
+    text = f"---\ntitle: Gamma\ntype: note\nexomem_id: {identity}\n---\n# Gamma\n\nOnly the store holds this page.\n"
+    write.commit(writer, put(NEW, text.encode()))
+    assert not (stored / NEW).exists()
+    short_id = page_ids.page_id(identity, NEW, vault_module.content_hash(text))
+
+    assert page_names.memory_ref_of_id(stored, short_id) == memory_refs.memory_ref(identity)
+    assert page_names.memory_ref_of_id(stored, "zzzzzzz.zzzz") is None

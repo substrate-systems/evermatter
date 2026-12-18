@@ -29,7 +29,7 @@ use `/`.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -37,6 +37,11 @@ from .held_fs import vault_name_key
 
 # Obsidian's documented behaviour fixes the Markdown extension that a link leaves implicit.
 MARKDOWN_SUFFIX = ".md"
+
+# These characters delimit a wikilink or change its interpretation in Markdown. A path can contain `/` separators.
+PAGE_TEXT_DELIMITERS = frozenset("#|[]`\r\n")
+# The filename writer also reserves the caret for block references.
+LINK_FILENAME_DELIMITERS = PAGE_TEXT_DELIMITERS | frozenset("^")
 
 #: The basename index: `basename_key` of a file, mapped to every visible Markdown path with it.
 Index = Mapping[str, Sequence[str]]
@@ -63,7 +68,8 @@ class LinkMatch:
         return self.paths[0] if self.outcome is Resolution.RESOLVED else None
 
 
-def _without_suffix(text: str) -> str:
+def without_suffix(text: str) -> str:
+    """Remove one Markdown extension, leaving a companion's inner extension intact."""
     return text[: -len(MARKDOWN_SUFFIX)] if text.lower().endswith(MARKDOWN_SUFFIX) else text
 
 
@@ -74,13 +80,13 @@ def page_text(path: str) -> str:
     loses a single trailing `.md` before it is read, and the text without it would name another file.
     A file that is not Markdown keeps its full name.
     """
-    stem = _without_suffix(path)
+    stem = without_suffix(path)
     return path if stem.lower().endswith(MARKDOWN_SUFFIX) else stem
 
 
 def basename_key(path: str) -> str:
     """The index key of a file path or a link text: its last segment without `.md`, under `vault_name_key`."""
-    return vault_name_key(_without_suffix(path).rsplit("/", 1)[-1])
+    return vault_name_key(without_suffix(path).rsplit("/", 1)[-1])
 
 
 def visible(path: str) -> bool:
@@ -111,6 +117,12 @@ def names_attachment(page: str) -> bool:
     name = page.strip().rsplit("/", 1)[-1]
     stem, dot, extension = name.rpartition(".")
     return bool(stem and dot and extension) and extension.lower() != MARKDOWN_SUFFIX[1:]
+
+
+def literal_page_text(path: str) -> str:
+    """Use a Markdown file's full path and keep its extension when the stem could name an attachment."""
+    text = page_text(path)
+    return path if names_attachment(text) else text
 
 
 def build_attachment_index(paths: Iterable[str]) -> dict[str, list[str]]:
@@ -145,22 +157,28 @@ class IndexResolver:
     alone costs n squared.
     """
 
-    def __init__(self, index: Index) -> None:
-        self._index = index
-        self._keyed: dict[str, tuple[dict[str, set[str]], dict[str, set[str]]]] = {}
+    def __init__(self, index: Index | Callable[[str], Sequence[str]], *, root_prefix: str = "") -> None:
+        # A published census supplies groups on demand without building another index over the whole vault.
+        self._lookup = index if callable(index) else index.get
+        # A caller can keep canonical paths in the result while the keys follow the editor's root.
+        self._root_prefix = root_prefix
+        self._keyed: dict[str, tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]] = {}
 
-    def _group(self, key: str) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    def _group(self, key: str) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
         """The group's files by full path key, and by every shorter trailing path key at a folder boundary."""
         found = self._keyed.get(key)
         if found is None:
             exact: dict[str, set[str]] = {}
             tails: dict[str, set[str]] = {}
-            for path in self._index.get(key, ()):
-                parts = vault_name_key(_without_suffix(path)).split("/")
+            for path in self._lookup(key) or ():
+                parts = vault_name_key(without_suffix(path.removeprefix(self._root_prefix))).split("/")
                 exact.setdefault("/".join(parts), set()).add(path)
                 for depth in range(1, len(parts)):
                     tails.setdefault("/".join(parts[-depth:]), set()).add(path)
-            found = self._keyed[key] = (exact, tails)
+            found = self._keyed[key] = (
+                {name: tuple(sorted(paths)) for name, paths in exact.items()},
+                {name: tuple(sorted(paths)) for name, paths in tails.items()},
+            )
         return found
 
     def resolve(self, page: str) -> LinkMatch:
@@ -173,13 +191,13 @@ class IndexResolver:
         unresolved; several are ambiguous, whichever file Obsidian itself would prefer, so a
         writer never relies on that.
         """
-        text = _without_suffix(page.strip())
+        text = without_suffix(page.strip())
         if not text:
             return LinkMatch(Resolution.UNRESOLVED)
         # `text` has already lost its single `.md`; a stem that still ends in `.md` is part of the file name.
         exact, tails = self._group(vault_name_key(text.rsplit("/", 1)[-1]))
         key = vault_name_key(text)
-        found = tuple(sorted(exact.get(key) or tails.get(key) or ()))
+        found = exact.get(key) or tails.get(key) or ()
         if not found:
             return LinkMatch(Resolution.UNRESOLVED)
         return LinkMatch(Resolution.RESOLVED if len(found) == 1 else Resolution.AMBIGUOUS, found)
@@ -201,7 +219,7 @@ class LinkForm:
 def _group_forms(group: Iterable[str]) -> dict[str, LinkForm]:
     """The link form of every path in a basename group, from a single pass over the group."""
     paths = list(dict.fromkeys(group))
-    keys = {path: vault_name_key(_without_suffix(path)).split("/") for path in paths}
+    keys = {path: vault_name_key(without_suffix(path)).split("/") for path in paths}
     # A trailing path names every file whose path ends with it; a form is unique when it names a single file.
     holders = Counter(
         "/".join(parts[-depth:]) for parts in keys.values() for depth in range(1, len(parts) + 1)

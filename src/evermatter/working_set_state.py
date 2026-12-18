@@ -386,10 +386,14 @@ def _records_manifests(
         except Exception:  # noqa: BLE001 - an unreadable manifest costs its state entry
             log.debug("current state: collection discovery failed", exc_info=True)
             return ()
-    from . import structured_collections
+    from . import structured_collections, working_set_index
 
     try:
-        manifests = structured_collections.discover_collections(vault_root)
+        # A bound writer discovers here once per row of a map or slice read, so each sweep carries the request's clock.
+        with working_set_index.within_request_budget():
+            manifests = structured_collections.discover_collections(vault_root)
+    except working_set_index.ManifestReadBudgetExhausted:
+        raise  # a read the budget cut is unknown, not "no manifests": the caller marks state unavailable
     except Exception:  # noqa: BLE001 - an unreadable manifest costs its state entry
         log.debug("current state: collection discovery failed", exc_info=True)
         return ()

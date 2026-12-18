@@ -418,6 +418,46 @@ def test_mcp_schema_binds_material_to_the_target_at_any_rank(tmp_path, enveloped
     assert report["check_verdict"] == ("passed" if target_material.strip() else "failed")
 
 
+@pytest.mark.parametrize(
+    ("served_ref", "failure"),
+    [
+        ("evermatter://memory/00000000-0000-4000-8000-00000000000a", None),
+        ("exomem://memory/00000000-0000-4000-8000-00000000000a", None),
+        ("evermatter://memory/00000000-0000-4000-8000-00000000000b", "unexpected-response"),
+        (None, "unexpected-response"),
+    ],
+)
+def test_mcp_schema_pinning_a_ref_in_one_scheme_matches_the_other(tmp_path, served_ref, failure):
+    # A case file written before the scheme flip pins the old spelling; the service now emits the new one.
+    from fastmcp import FastMCP
+
+    server = FastMCP("test")
+
+    @server.tool
+    def search_memory(query: str) -> dict:
+        return {"hits": [{"ref": served_ref, "text": "target material"}]}
+
+    case = _canary_case()
+    case["expected"] = {
+        "response_schema": {
+            "type": "object",
+            "required": ["hits"],
+            "properties": {
+                "hits": {
+                    "type": "array",
+                    "contains": {
+                        "type": "object",
+                        "required": ["ref"],
+                        "properties": {"ref": {"const": "exomem://memory/00000000-0000-4000-8000-00000000000a"}},
+                    },
+                }
+            },
+        }
+    }
+    report = _run_canary(tmp_path, server, [case], samples=1, warm_up=False, check="availability")
+    assert report["cases"][0]["attempts"][0]["failure"] == failure
+
+
 def test_mcp_schema_can_require_the_target_at_an_exact_rank(tmp_path):
     from fastmcp import FastMCP
 
@@ -1368,3 +1408,34 @@ def test_a_failed_report_write_turns_a_pass_into_one_failed_event(tmp_path, monk
     assert report["failure"] == "report-write-failed"
     assert not report_file.exists()
     assert "private-write-error" not in output.out + output.err
+
+
+def test_the_canary_names_itself_to_the_server_so_usage_counts_can_leave_its_turns_out(tmp_path, monkeypatch, capsys):
+    # Without its own name the canary's probe turns read as an anonymous agent's turns in every activation count.
+    import fastmcp
+
+    server = fastmcp.FastMCP("test")
+    seen: list[str] = []
+
+    @server.tool
+    def search_memory(query: str) -> dict:
+        from fastmcp.server.dependencies import get_context
+
+        seen.append(get_context().session.client_params.client_info.name)
+        return {"ok": True, "hits": []}
+
+    real_client = fastmcp.Client
+    monkeypatch.setattr(
+        fastmcp, "Client", lambda transport, **kwargs: real_client(server, client_info=kwargs.get("client_info")),
+    )
+    monkeypatch.setenv("TEST_CANARY_TOKEN", "observer-test-token")
+    path = tmp_path / "cases.json"
+    path.write_text(json.dumps([_canary_case()]))
+    gate.main(
+        [
+            "--mcp-url", "https://observer.invalid/mcp", "--cases", str(path),
+            "--token-env", "TEST_CANARY_TOKEN", "--package-mode", "source", "--check", "availability",
+        ]
+    )
+    capsys.readouterr()
+    assert seen and set(seen) == {gate.CANARY_CLIENT_NAME}

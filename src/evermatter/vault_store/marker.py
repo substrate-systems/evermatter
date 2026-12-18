@@ -243,23 +243,12 @@ def read_replica(vault_root: Path) -> Replica:
     Only a file that is missing or half-arrived (a sync copy that is not a database yet) is
     unreadable.
     """
-    path = replica.replica_path(vault_root)
-    if not path.is_file():
+    if not replica.replica_path(vault_root).is_file():
         return Replica(ABSENT)
     try:
-        with closing(
-            sqlite3.connect(
-                f"{path.resolve().as_uri()}?mode=ro",
-                uri=True,
-                timeout=connection.BUSY_TIMEOUT_MS / 1000,
-            )
-        ) as reader:
-            found = dict(
-                reader.execute(
-                    "SELECT key, value FROM store_meta WHERE key IN (?, ?, ?, ?)",
-                    (KEY, DECISION_KEY, schema.META_STORE_ID, schema.META_INSTANCE_ID),
-                )
-            )
+        found = replica.read_copy_meta(
+            vault_root, (KEY, DECISION_KEY, schema.META_STORE_ID, schema.META_INSTANCE_ID)
+        )
     except (sqlite3.Error, OSError) as error:
         return Replica(UNREADABLE, reason=f"{type(error).__name__}: {error}")
     return Replica(

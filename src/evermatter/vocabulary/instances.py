@@ -11,7 +11,7 @@ from types import MappingProxyType
 from typing import Any
 
 from .. import state_paths
-from ..kbdir import managed_root_rel
+from ..kbdir import Layout, managed_root_rel
 from .registry import PUBLIC_INSTANCE, RegistryError, RegistrySpec, Snapshot
 
 
@@ -374,13 +374,21 @@ def match_overlay(root: Path, spec: RegistrySpec, relative_path: str, *,
 def bound_scopes(root: Path, path: str, compiled: Any) -> frozenset[str] | None:
     """Supply assigned registry membership without decoding its definitions."""
     from ..governance import connector_boundary
-    from ..structured_collections import _portable_path_key
-
     requirement = connector_boundary.read_requirement(root)
     if requirement is None or requirement["version"] == 1:
         return None
+    return scopes_from_storage(_bound_storage(root, requirement["vocabulary"]), path, compiled)
+
+
+_ScopeStorage = tuple[tuple[str | None, str, tuple[str, ...], frozenset[str]], ...]
+
+
+def scopes_from_storage(storage: _ScopeStorage, path: str, compiled: Any) -> frozenset[str] | None:
+    """Resolve one path against a prepared registry binding map."""
+    from ..structured_collections import _portable_path_key
+
     child = _portable_path_key(path)
-    for scope, namespace, trees, overlays in _bound_storage(root, requirement["vocabulary"]):
+    for scope, namespace, trees, overlays in storage:
         if scope is not None and scope not in compiled.scopes:
             raise RegistryError("REGISTRY_UNAVAILABLE: canonical binding is unavailable")
         # `_contains` both ways is an equal key; one way is the path inside the tree.
@@ -393,16 +401,14 @@ def bound_scopes(root: Path, path: str, compiled: Any) -> frozenset[str] | None:
 
 def _bound_storage(
     root: Path, document: dict[str, Any],
-) -> tuple[tuple[str | None, str, tuple[str, ...], frozenset[str]], ...]:
+) -> _ScopeStorage:
     """Each binding's scope, namespace, and the portable keys of its history trees and overlays.
 
     They depend only on the binding, the managed root folder name and the areas that its paths are
     read with. A store request asks for every page it admits, so it prepares them once.
     """
-    from .. import layout, registry_history
-    from ..structured_collections import _portable_path_key
+    from .. import layout
     from ..vault_store import read
-    from . import registry_specs
 
     memo = read.request_memo(root)
     if memo is None:
@@ -412,18 +418,33 @@ def _bound_storage(
         kept = memo.get((__name__, "bound storage"))
         if kept is not None and kept[1] == folder and (kept[0] is document or kept[0] == document):
             return kept[2]
+    prepared = prepare_bound_storage(root, document, layout.read_selector)
+    if memo is not None:
+        memo[(__name__, "bound storage")] = (document, folder, prepared)
+    return prepared
+
+
+def prepare_bound_storage(
+    root: Path, document: dict[str, Any], selector: Callable[[str], str], *, layout: Layout | None = None,
+) -> _ScopeStorage:
+    """Prepare instance membership in a served or projected layout from the same binding bytes."""
+    from .. import registry_history
+    from ..structured_collections import _portable_path_key
+    from . import registry_specs
+
+    def history(stem: str) -> str:
+        return registry_history.history_dir(root, stem, layout=layout).relative_to(root).as_posix()
+
     prepared = []
     for scope, binding in ((None, document["public"]), *document["private"].items()):
-        trees = [registry_history.history_dir(root, binding["history"]).relative_to(root).as_posix()]
+        trees = [history(binding["history"])]
         overlays = set()
         for spec in registry_specs().values():
-            overlay, stem = storage(spec, binding)
-            trees.append(registry_history.history_dir(root, stem).relative_to(root).as_posix())
-            overlays.add(_portable_path_key(overlay))
-        prepared.append((scope, layout.read_selector(binding["namespace"]),
+            overlay, stem = _authored_storage(spec, binding)
+            trees.append(history(stem))
+            overlays.add(_portable_path_key(selector(overlay)))
+        prepared.append((scope, selector(binding["namespace"]),
                          tuple(map(_portable_path_key, trees)), frozenset(overlays)))
-    if memo is not None:
-        memo[(__name__, "bound storage")] = (document, folder, tuple(prepared))
     return tuple(prepared)
 
 
@@ -526,7 +547,9 @@ def page_scope(root: Path, path: str, frontmatter: dict, *, registry_scope: str 
     compiled = policy.load(root) if compiled_policy is None else compiled_policy
     page = find_types.ParsedPage(path=Path(root) / path, rel_path=path,
                                 frontmatter=semantic_contract._thaw(frontmatter), body="", title="", mtime=0)
-    scopes = membership._evaluate_markdown_scopes(membership.markdown_subject(page), compiled)
+    # Vocabulary placement uses the page's selectors. Class scopes restrict release after placement.
+    subject = replace(membership.markdown_subject(page), sensitivity=())
+    scopes = membership._evaluate_markdown_scopes(subject, compiled)
     candidates = set(scopes).intersection(document["private"])
     destinations_of, selections = _page_bindings(document)
     destinations = {scope for folder, scope in destinations_of.items() if _contains(folder, path)}

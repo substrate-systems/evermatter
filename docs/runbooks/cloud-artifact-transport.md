@@ -15,7 +15,7 @@ The rollout owner records the reviewed runtime/broker image digest, compatible
 cellctl image digest, Substrate gateway image digest and platform chart version,
 with the release signatures and completed isolation checks. Use the repository's
 normal signed release process. `artifactBroker.image` must be digest-pinned and
-contain `python -m exomem.artifact_broker`; do not use a tag or an older runtime
+contain `python -m evermatter.artifact_broker`; do not use a tag or an older runtime
 image that lacks the broker entry point.
 
 The dedicated Ed25519 pair is held by the exact BWS entries in
@@ -25,17 +25,17 @@ The dedicated Ed25519 pair is held by the exact BWS entries in
 and the next unused destination version. The PEM values use file shape; the
 private half goes only to the gateway. The public half goes to the broker and, while
 the gateway signs (`cloudGateway.artifactTransportEnabled` is true or
-`cloudGateway.uploadCellIds` is set), to cellctl, which gives it to every cell.
+`cloudGateway.uploadCellIds` is set or `cloudGateway.uploadAllCells` is true), to cellctl, which gives it to every cell.
 Seal their separate SOPS artifacts, verify the pair in memory, and apply only
 those destinations through the existing static-secret deployment procedure.
 Refreshing this matrix also requires refreshing its signed active-secret
 registry before any subsequent registry-based apply. The gateway alone receives the private PEM from
 `cloudGateway.artifactSigningKeySecretName` / `artifactSigningKeySecretKey`
 (defaults: `exomem-cloud-artifact-signing-key` / `signing-key`), exposed as
-`EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY`. The broker receives only the public PEM from
+`EVERMATTER_CLOUD_ARTIFACT_SIGNING_KEY`. The broker receives only the public PEM from
 `artifactBroker.publicKeySecretName` / `publicKeySecretKey`
 (defaults: `exomem-artifact-broker-public-key` / `public-key`), exposed as
-`EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY`. Both Secrets belong in `exomem-cloud`.
+`EVERMATTER_ARTIFACT_BROKER_PUBLIC_KEY`. Both Secrets belong in `exomem-cloud`.
 Neither cellctl nor a cell receives the private PEM. The upload handoff
 (`cloud-upload-handoff.md`) describes what the cells do with the same public PEM. Do not reuse the Cloud
 cell-token root or a database credential. Keep key bytes and temporary file
@@ -89,14 +89,14 @@ Keep the current key until its last signed request or grant expires. The broker 
    are 16 lowercase base32 characters. Cellctl receives the list as JSON in
    `CELLCTL_ARTIFACT_BROKER_CELL_IDS` and the endpoint in
    `CELLCTL_ARTIFACT_BROKER_URL`. Only selected cells receive
-   `EXOMEM_CLOUD_ARTIFACT_BROKER_URL` and an updated render digest. Admission
+   `EVERMATTER_CLOUD_ARTIFACT_BROKER_URL` and an updated render digest. Admission
    allows their exact broker namespace/pod peer on TCP 8767. The broker admits
    only those namespaces' runtime pods, excluding backup/restore Job labels.
 4. Wait for the reviewer runtime to converge on the compatible image and
    endpoint. Verify the actual admission policy and both NetworkPolicies before
    enabling issuance. Turn on `cloudGateway.artifactTransportEnabled`; the
-   gateway receives `EXOMEM_CLOUD_ARTIFACT_TRANSPORT_ENABLED=true`, the same
-   `EXOMEM_CLOUD_ARTIFACT_CELL_IDS` JSON list and its separate signing-key
+   gateway receives `EVERMATTER_CLOUD_ARTIFACT_TRANSPORT_ENABLED=true`, the same
+   `EVERMATTER_CLOUD_ARTIFACT_CELL_IDS` JSON list and its separate signing-key
    reference. Enabling issuance without an enabled broker is rejected. The
    gateway's network policy remains unchanged; it does not download files.
    The same switch gives cellctl the public signing key, which it renders into
@@ -118,7 +118,7 @@ cells that are not listed restart, once. The chart renders as before while
 `allCells` is `false`.
 
 The gateway signs grants only for the cells it selects. The gateway image must
-read `EXOMEM_CLOUD_ARTIFACT_ALL_CELLS`, which the chart sets from `allCells`. An
+read `EVERMATTER_CLOUD_ARTIFACT_ALL_CELLS`, which the chart sets from `allCells`. An
 older gateway image ignores it and signs for the listed cells only. With an older
 gateway, the unlisted cells still restart, receive the broker URL and egress,
 and then fail every file call with `SAFE_FETCH_FAILED`, because no grant
@@ -137,7 +137,7 @@ of tenants grows.
 6. Deploy the platform chart and the compatible cellctl and gateway images by the normal release path.
 7. Run the command from step 4 again and compare it with the before snapshot.
 8. Check that only cells outside `cellIds` have a new start time, and that each listed cell kept its start time.
-9. Pick one newly covered cell. Read its `cell` StatefulSet and check that `EXOMEM_CLOUD_ARTIFACT_BROKER_URL` is the broker endpoint.
+9. Pick one newly covered cell. Read its `cell` StatefulSet and check that `EVERMATTER_CLOUD_ARTIFACT_BROKER_URL` is the broker endpoint. A cell on an image older than 0.206.0 carries it as `EXOMEM_CLOUD_ARTIFACT_BROKER_URL`.
 10. Read that cell's `runtime-ingress` NetworkPolicy and check that its one egress rule reaches the broker pod on TCP 8767.
 11. Operator step: attach a synthetic file in a real client to a tenant on a newly covered cell.
 12. Ask the client to preserve the file, then read it back and compare its size and SHA-256 with the original.
@@ -176,3 +176,62 @@ Canonical stored artifacts remain intact. A broker restart rejects grants
 issued before its startup; start a fresh client call rather than replaying one.
 Rotate a broker key pair through a coordinated disabled-issuance interval;
 the broker does not persist replay state or accept overlapping verifier keys.
+
+## Link acquisition
+
+The broker also fetches a link for a Cloud cell (`acquire-sources-from-links`).
+The cell sends the address in a request body with a gateway-signed, single-use
+`acquire` grant. The broker hashes the address and refuses a mismatch. It drops
+any fragment, checks robots and TDMRep at the first and final origin, and fetches
+over public HTTPS on port 443. The broker keeps no copy. It streams the bytes
+and the origin's status and signal headers back to the cell. Until the gateway
+signs `acquire` grants, a cell answers a link with "this service cannot fetch
+links yet; save the text with content and keep url".
+
+1. Deploy the gateway image that signs `acquire` grants. The substrate change is already merged
+   (substrate-systems/substrate#408); check the image carries it the way the rollout above checks
+   the transport change (`git merge-base --is-ancestor <merge commit> <image source commit>` in the
+   Substrate repository). Expect the check to pass; until the cells take the release every link
+   call still answers "this service cannot fetch links yet; save the text with content and keep url".
+2. Deploy the broker with `artifactBroker.enabled`, `image` and `endpoint` as in the rollout above.
+   The `acquire` grant is served on the same 8767 edge and needs no route of its own. Expect the
+   `exomem-artifact-broker` Deployment Ready and `/health/ready` answering.
+3. Set the pools with `artifactBroker.acquire.smallSlots` and `largeSlots`, the used-grant table with
+   `usedGrants`, and the scratch with `scratchMiB`. At saturation the pools and the attachment fetches
+   (4 of 100 MiB) hold about 1400 MiB, so keep `scratchMiB` above that; the default leaves about
+   400 MiB of headroom. Expect the pod's `tmp` emptyDir to render `scratchMiB`Mi.
+4. With no link-acquisition setting a cell runs its own column — hosted on Cloud — and fetches. To
+   hold fetching off while the cells take the release, set `cellctl.linkAcquisitionFleetDefault` to
+   `{"routes": {"page-capture": "off", "direct-http": "off", "feed-list": "off", "link-only": "off"}}`.
+   Expect every cell to restart once with `EVERMATTER_LINK_ACQUISITION` rendered, and a link call on
+   one to answer `refused` with "the operator of this service turned this kind of link off" before
+   anything is fetched.
+5. To open the fleet, set `cellctl.linkAcquisitionFleetDefault` back to `{}` — or keep a narrow
+   override such as `{"routes": {"feed-list": "off"}}` — and restrict one cell with
+   `cellctl.linkAcquisitionCellSettings` (`{"<cell id>": {"routes": {"page-capture": "off"}}}`).
+   A cell's keys win over the fleet default one by one, and an override can only narrow a route
+   to `link-only` or `off`, never turn one on. Expect only the cells whose rendered setting changed
+   to restart.
+6. Fetch one public article from a cell whose setting fetched, and expect `saved` with a captured
+   copy. On a cell whose routes are off, expect "the operator of this service turned this kind of
+   link off"; on a cell behind a gateway that signs no `acquire` grant, expect "this service cannot
+   fetch links yet".
+
+The pools are apart from attachment fetches: a full link pool never delays a
+file grant. A cell waits for a slot until its window ends, then the fetch ends
+`failed` with "the service is busy; call again". The same text covers a full
+used-grant table, which holds each used grant until it expires. File grants keep
+their own table of 1024 records.
+
+cellctl reads the broker's `/metrics` on TCP 8771 once a minute, a port that only cellctl's pod reaches, and sends the platform alert
+`artifact-broker-acquire-saturated` while any pool or the grant table is full.
+It sends nothing while the broker cannot be read. To resolve the alert, raise the
+pool sizes and `scratchMiB` together. A broker restart ends every grant issued
+before it with "the service restarted; call again", and a fresh call succeeds.
+
+To roll back, set `cellctl.linkAcquisitionFleetDefault` to `{"routes": {"page-capture": "off",
+"direct-http": "off", "feed-list": "off", "link-only": "off"}}` and deploy; expect every cell to
+restart once and answer `refused` with "the operator of this service turned this kind of link off"
+before anything is fetched. To take the
+feature out of service, deploy the gateway image that signs no `acquire` grants; cells then answer
+"this service cannot fetch links yet" and keep every saved Source.

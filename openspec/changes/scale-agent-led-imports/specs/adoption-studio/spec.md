@@ -275,9 +275,9 @@ Across every action and every failure mode, adoption SHALL never rewrite, move, 
 
 ### Requirement: A folder outside the vault imports through local staging
 
-`adoption_studio start` SHALL refuse a `path` that is absolute, or that climbs out of the vault by `..`, with `IMPORT_PATH_OUTSIDE_VAULT`, and the message SHALL name `exomem import <folder>`. The check SHALL read the path as text and SHALL NOT resolve it on the filesystem. A path that escapes through a symbolic link inside the vault SHALL get the overview resolver's `INVALID_PATH`.
+`adoption_studio start` SHALL refuse a `path` that is absolute, or that climbs out of the vault by `..`, with `IMPORT_PATH_OUTSIDE_VAULT`, and the message SHALL name `evermatter import <folder>`. The check SHALL read the path as text and SHALL NOT resolve it on the filesystem. A path that escapes through a symbolic link inside the vault SHALL get the overview resolver's `INVALID_PATH`.
 
-The `exomem import <folder>` command SHALL enumerate the folder without following symbolic links, and SHALL select files by these rules:
+The `evermatter import <folder>` command SHALL enumerate the folder without following symbolic links, and SHALL select files by these rules:
 
 - A hidden entry (a name that starts with a dot, or the Windows hidden attribute), at any depth, SHALL be left behind unless the user passes `--include-hidden`.
 - The `.gitignore` files inside the folder SHALL apply, with git's precedence, unless the user passes `--no-gitignore`. The command SHALL NOT hard-code a folder name to leave behind.
@@ -289,7 +289,7 @@ When the import finishes, the command SHALL end by reporting the bytes it staged
 
 #### Scenario: A local folder is staged and adopted
 
-- **WHEN** `exomem import ~/Notes` runs for a folder outside the vault and adoption then starts on the printed path
+- **WHEN** `evermatter import ~/Notes` runs for a folder outside the vault and adoption then starts on the printed path
 - **THEN** the staged files' hashes equal the originals', the manifest accounts for every entry, and the collection label is the folder's name
 
 #### Scenario: Hidden entries, ignored files and links stay behind and are reported
@@ -335,4 +335,4 @@ When the import finishes, the command SHALL end by reporting the bytes it staged
 #### Scenario: An outside path given to start is refused with the route
 
 - **WHEN** `adoption_studio start` receives the absolute path of a folder outside the vault
-- **THEN** it refuses with `IMPORT_PATH_OUTSIDE_VAULT` and names `exomem import`
+- **THEN** it refuses with `IMPORT_PATH_OUTSIDE_VAULT` and names `evermatter import`

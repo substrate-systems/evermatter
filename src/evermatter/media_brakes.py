@@ -67,6 +67,13 @@ _DEFAULT_ANON_MIB = 640
 _DEFAULT_MARGIN_MIB = 128
 # The service-v1 profile's 80% cgroup peak gate (add-cloud-service-resource-policy).
 _DEFAULT_ADMISSION_FRACTION = 0.80
+# The image-view decode budget, reserved for the `images` engine's bounded child
+# (preserved-image-access, "Agents see stored images as image content"): it is the
+# child's whole memory cap, margin included, measured to cover the MAX_DECODE_PIXELS
+# ceiling with margin. cellctl raises the cell pod's request and limit by this budget
+# divided by the admission fraction, so the reservation is scheduler-visible and the
+# child may not exceed it.
+IMAGES_VMDATA_MIB = 1024
 # Percent of the last 10 s that tasks stalled on memory; 10% is sustained reclaim,
 # well above the idle cell's ~0%, and below the stalls that precede an OOM kill.
 _DEFAULT_PRESSURE_AVG10 = 10.0
@@ -114,6 +121,8 @@ class Settings:
     job_timeout_seconds: float
 
     def budget_for(self, engine: str | None) -> Budget:
+        if engine == media_engines.IMAGES:
+            return self.budgets.get(engine, _image_view_budget())
         return self.budgets.get(engine or "", self.default_budget)
 
     def budget_for_loaded(self, engines: Iterable[str | None]) -> Budget:
@@ -179,6 +188,12 @@ def _budgets(raw: str, cell_max: int | None) -> dict[str, Budget]:
         if engine not in (DEFAULT_BUDGET_KEY, CLIP_BUDGET_KEY, *media_engines.ENGINES):
             _warn_once(f"{BUDGETS_ENV} names unknown engine {engine!r}; ignored")
             continue
+        if engine == media_engines.IMAGES:
+            _warn_once(
+                f"{BUDGETS_ENV} cannot override {engine!r}: the cell's scheduler-visible pod raise "
+                "is pinned to the image budget, and an override would silently unmoor it"
+            )
+            continue
         try:
             anon = int(entry["anon_mib"]) * _MIB
             vmdata = int(entry["vmdata_mib"]) * _MIB
@@ -193,6 +208,24 @@ def _budgets(raw: str, cell_max: int | None) -> dict[str, Budget]:
             continue
         budgets[engine] = Budget(anon, vmdata)
     return budgets
+
+
+def _image_view_budget() -> Budget:
+    """The `images` engine's reserved budget: the measured decode child's ceiling plus margin."""
+    return Budget(IMAGES_VMDATA_MIB * _MIB, IMAGES_VMDATA_MIB * _MIB)
+
+
+def image_reserve_bytes(config: Settings, env: Mapping[str, str] | None = None) -> int:
+    """Anonymous memory `admits` must leave free for one image-view decode on this cell.
+
+    The `images` engine's budget is the scheduler's reservation: no media job may
+    spend it, or an image read could not run beside ingestion.
+    """
+    # The deployed set, not `enabled_engines`: a job narrowing its engines with `only()`
+    # must still leave the image headroom free for a read that arrives beside it.
+    if media_engines.IMAGES not in media_engines.deployed_engines(env):
+        return 0
+    return config.budget_for(media_engines.IMAGES).anon_bytes
 
 
 def settings(env: Mapping[str, str] | None = None, cell: CellMemory | None = None) -> Settings:
@@ -313,7 +346,7 @@ def admits(cell: CellMemory, budget: Budget, config: Settings) -> bool:
     limit = ceiling(cell, config)
     if cell.problem is not None or limit is None or cell.anon is None:
         return False
-    return cell.anon + budget.anon_bytes < limit
+    return cell.anon + budget.anon_bytes + image_reserve_bytes(config) < limit
 
 
 def pressure_exceeded(cell: CellMemory, config: Settings) -> bool:
@@ -355,17 +388,20 @@ def context(cell: CellMemory, budget: Budget, config: Settings) -> str:
     When the cell's limit or the engine's budget changes, the verdict no longer holds
     and the job returns to pending.
     """
-    return json.dumps(
-        {
-            "max": cell.max,
-            "high": cell.high,
-            "fraction": config.admission_fraction,
-            "anon_budget": budget.anon_bytes,
-            "vmdata_budget": budget.vmdata_bytes,
-            "margin": config.margin_bytes,
-        },
-        sort_keys=True,
-    )
+    values = {
+        "max": cell.max,
+        "high": cell.high,
+        "fraction": config.admission_fraction,
+        "anon_budget": budget.anon_bytes,
+        "vmdata_budget": budget.vmdata_bytes,
+        "margin": config.margin_bytes,
+    }
+    reserve = image_reserve_bytes(config)
+    # The key exists only where the reserve does: a cell that never selects images keeps
+    # the context shape it had before the engine existed, and no recorded verdict lifts.
+    if reserve:
+        values["image_reserve"] = reserve
+    return json.dumps(values, sort_keys=True)
 
 
 def timeout_context(config: Settings) -> str:

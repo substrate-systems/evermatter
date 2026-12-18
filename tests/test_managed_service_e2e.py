@@ -681,6 +681,51 @@ def test_a_declared_migration_still_runs_between_the_two_workers(tmp_path):
     asyncio.run(scenario())
 
 
+def test_a_declared_store_default_migration_runs_between_the_two_target_starts(tmp_path):
+    """A real supervisor owns the store migration across the verified target's two starts."""
+    from fastmcp import Client
+
+    async def scenario():
+        env_file = tmp_path / "service.env"
+        env_file.write_text("")
+        operator = tmp_path / "operator.env"
+        operator.write_text("EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN=fixture-operator\n")
+        operator.chmod(0o600)
+        async with live_fixture(tmp_path, env_file=env_file) as (url, token, _):
+            async with Client(url, auth=token, mode="auto", timeout=20) as client:
+                before = await client.call_tool("counted", {"marker": "before-store"})
+                (tmp_path / "declare-store-default").write_text("1")
+                result = await transition(tmp_path)
+                assert result["ok"] is True, result
+                vault_store = result["handoff"]["vault_store"]
+                assert vault_store["state"] == "migrated"
+                assert vault_store["expected_downtime_seconds"] > 0
+                after = await client.call_tool("counted", {"marker": "after-store"})
+                assert after.data["pid"] != before.data["pid"]
+
+            entries = events(tmp_path)
+            kinds = [entry["kind"] for entry in entries]
+            migration_at = kinds.index("store-migrate")
+            starts = [
+                (index, entry)
+                for index, entry in enumerate(entries)
+                if entry["kind"] in {"worker-start", "standby-start"}
+            ]
+            target_starts = [
+                (index, entry) for index, entry in starts[1:] if index < migration_at
+            ]
+            final = next((index, entry) for index, entry in starts if index > migration_at)
+            assert target_starts, entries
+            assert target_starts[0][0] < migration_at < final[0]
+            assert all(
+                entry.get("store_migration_owner") == "supervisor"
+                for _index, entry in target_starts
+            )
+            assert final[1].get("store_migration_owner") is None
+
+    asyncio.run(scenario())
+
+
 def test_a_stalled_standby_is_discarded_and_the_old_worker_keeps_serving(
     tmp_path, observe_managed_requests
 ):

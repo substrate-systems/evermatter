@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from evermatter import access, held_fs, vault
+from evermatter import access, find_corpus, held_fs, vault
 
 
 def test_wikilink_resolver_from_entries_matches_disk_resolution(tmp_path: Path) -> None:
@@ -101,6 +101,29 @@ def test_strict_frontmatter_rejects_duplicate_keys_without_weakening_legacy_pars
     assert exc.value.code == "DUPLICATE_FRONTMATTER_KEY"
     assert "first" not in exc.value.reason
     assert "second" not in exc.value.reason
+
+
+# PyYAML's constructors raise these for a value they cannot build, never a YAMLError.
+@pytest.mark.parametrize(
+    "value",
+    ["2026-02-30", "!!int ''", "!!timestamp later"],
+    ids=["ValueError", "IndexError", "AttributeError"],
+)
+def test_a_frontmatter_value_yaml_cannot_construct_is_invalid_frontmatter_to_both_page_parsers(
+    tmp_path: Path, value: str
+) -> None:
+    """Such a value raised out of both parsers, which failed a lexical refresh and the skills list as a whole."""
+    source = f"---\nname: odd\nupdated: {value}\n---\n\nBody.\n"
+    path = tmp_path / "page.md"
+    path.write_text(source, encoding="utf-8")
+
+    parsed = find_corpus.parse_page(path, path.stat().st_mtime, tmp_path, content=source.encode())
+
+    assert vault.parse_frontmatter(source)[:2] == ({}, "Body.\n")
+    with pytest.raises(vault.FrontmatterError) as error:
+        vault.parse_frontmatter(source, strict=True)
+    assert error.value.code == "INVALID_FRONTMATTER"
+    assert parsed is not None and parsed.frontmatter == {} and not parsed.frontmatter_valid
 
 
 def test_custody_frontmatter_distinguishes_incomplete_headers_from_plain_notes() -> None:

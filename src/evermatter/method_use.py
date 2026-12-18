@@ -60,6 +60,12 @@ CATALOGUE_MEANING = (
     "first had. A skill delivered as a method contract carries its body and is never read, so linked_opened misses links "
     "read after it. Responses recorded before the release that records catalogues count nothing."
 )
+EXTENSION_MEANING = (
+    "Each read of a skill's SKILL.md through the extension counts once. A client can fetch the page without using its "
+    "instructions, or use a cached page without fetching it again. The service cannot see the client's own skills or "
+    "join a read to a recall in the same conversation. Rows are "
+    f"kept as long as the served-context rows, and at most {MAX_JOINED_ROWS} of the newest are counted."
+)
 
 
 class _Events:
@@ -169,6 +175,16 @@ def _catalogue_rows(connection: sqlite3.Connection) -> tuple[list[tuple[float, s
         ):
             offers[generation] = json.loads(refs)
     return rows, offers
+
+
+def _extension_reads(connection: sqlite3.Connection) -> list[tuple[float, str]]:
+    """The newest recorded reads of a skill through the extension; a sidecar from before the release has none."""
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "skill_invocations" not in tables:
+        return []
+    return connection.execute(
+        "SELECT timestamp, ref FROM skill_invocations ORDER BY timestamp DESC LIMIT ?", (MAX_JOINED_ROWS,)
+    ).fetchall()
 
 
 def _state(events: _Events, start: float, targets: Sequence[str], now: float, *, logging_off: bool) -> str:
@@ -327,6 +343,7 @@ def report(
             (MAX_JOINED_ROWS,),
         ).fetchall()
         catalogue_rows, offers = _catalogue_rows(connection)
+        extension_rows = _extension_reads(connection)
     servings = [
         (float(served_at), str(item.get("read_ref") or item.get("source_ref") or ""))
         for served_at, task_json in rows
@@ -336,6 +353,7 @@ def report(
     references = {reference for _at, reference in servings if reference}
     references.update(reference for refs in offers.values() for reference in refs)
     references.update(reference for _at, _generation, turn in catalogue_rows for reference in json.loads(turn))
+    references.update(reference for _at, reference in extension_rows)
     paths = _resolve_paths(root, references)
 
     methods: dict[str, dict[str, Any]] = {}
@@ -396,6 +414,11 @@ def report(
             "offers_open": open_, "offers_uncovered": uncovered,
             "linked_opened": _linked_opened(reads, counted, linked(path), now),
         })
+    # One page is one skill however its reference was spelled; rows run newest first, so the newest spelling is kept.
+    read_counts: dict[str, dict[str, Any]] = {}
+    for _at, reference in extension_rows:
+        page = paths.get(reference) or reference
+        read_counts.setdefault(page, {"ref": reference, "path": paths.get(reference), "extension_reads": 0})["extension_reads"] += 1
     return {
         "state": "ready", "window_minutes": METHOD_USE_WINDOW_MINUTES, "rows_joined": len(rows),
         "rows_capped": len(rows) == MAX_JOINED_ROWS, "logging": "off" if logging_off else "on",
@@ -405,5 +428,10 @@ def report(
             "rows_joined": len(catalogue_rows), "rows_capped": len(catalogue_rows) == MAX_JOINED_ROWS,
             "offers_unrecorded": unrecorded,
             "skills": sorted(skills, key=lambda entry: (-entry["offered"], entry["ref"])), "meaning": CATALOGUE_MEANING,
+        },
+        "extension_reads": {
+            "rows_joined": len(extension_rows), "rows_capped": len(extension_rows) == MAX_JOINED_ROWS,
+            "skills": sorted(read_counts.values(), key=lambda entry: (-entry["extension_reads"], entry["ref"])),
+            "meaning": EXTENSION_MEANING,
         },
     }

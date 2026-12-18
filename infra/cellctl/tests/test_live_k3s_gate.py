@@ -37,6 +37,8 @@ LIVE_PATHS = {
     "infra/key-custodian/src/keycustodian/cells.py",
     "infra/ansible/roles/k3s/files/audit-policy.yaml",
     "infra/cellctl/tests/test_k3s_integration.py",
+    # The live suite runs this runbook's marked blocks as written.
+    "docs/runbooks/cloud-operator-access.md",
     # The outage case installs the same Kyverno profile as the hosted admission suite.
     "tests/test_hosted_k3s_admission.py",
     # The real-S3 export transport tests run only in the live job.

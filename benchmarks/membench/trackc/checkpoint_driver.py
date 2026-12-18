@@ -1,13 +1,13 @@
 """Continuation-checkpoint round-trip driver (Track C).
 
-Drives the INSTALLED ``exomem_continuation_checkpoint.py`` hook through the
+Drives the INSTALLED ``evermatter_continuation_checkpoint.py`` hook through the
 same command a client would run (settings entry ``bash
-"<hooks>/exomem-continuation-checkpoint.sh" --client <c>`` for claude,
-``python3 "<hooks>/exomem_continuation_checkpoint.py" --client codex`` for
+"<hooks>/evermatter-continuation-checkpoint.sh" --client <c>`` for claude,
+``python3 "<hooks>/evermatter_continuation_checkpoint.py" --client codex`` for
 codex; install_hook.py lines 261-275), with event JSON on stdin.
 
 Contract facts encoded here (line references are into
-src/evermatter/_hooks/exomem_continuation_checkpoint.py):
+src/evermatter/_hooks/evermatter_continuation_checkpoint.py):
 
 - Event envelope (lines 52-62, 80-89, 232-279): PreCompact requires
   ``trigger`` in {manual, auto} and NO ``source``; SessionStart requires
@@ -58,7 +58,7 @@ from membench.trackc.hook_home import (
     make_workdir,
 )
 
-SCHEMA_VERSION = 1  # exomem_continuation_checkpoint.py line 26
+SCHEMA_VERSION = 1  # evermatter_continuation_checkpoint.py line 26
 MAX_CHECKPOINT_BYTES = 64 * 1024  # line 29
 HOOK_TIMEOUT_SECONDS = 30.0
 _GIT_IDENTITY = {

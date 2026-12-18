@@ -1,4 +1,4 @@
-"""The `skill` block a vault skill's body arrives with: how to follow it, and the skills it links.
+"""The `skill` block a vault skill's body arrives with: how to follow it, the skills it links and the files in its folder.
 
 A page read and a method item that carries a skill's body both build the block here, so the follow
 text and the link rules live in one place. The block never reads a declared list of used skills: a
@@ -22,6 +22,7 @@ from . import (
     get_page,
     lifecycle_statuses,
     procedure_approval,
+    skill_files,
     skills_context,
     vault_skills,
 )
@@ -72,7 +73,8 @@ def for_page(
 ) -> dict[str, Any] | None:
     """The block for the page at `path`, or None when it is no skill.
 
-    A switched-off skill says so in place of the follow text and lists no linked skill.
+    A switched-off skill says so in place of the follow text and lists no linked skill or file. A switched-on one also
+    lists the files of its folder when the caller may read any (`skill_files.list_files`).
     """
     basis = lifecycle_statuses.Basis(root)
     skill, off = identify(root, path, frontmatter, basis=basis)
@@ -80,7 +82,31 @@ def for_page(
         return None
     if off:
         return {"switched_off": SWITCHED_OFF, "skills": []}
-    return live(root, path, body, purpose=purpose, basis=basis)
+    block = live(root, path, body, purpose=purpose, basis=basis)
+    block.update(files_fields(root, path))
+    return block
+
+
+def files_fields(root: Path, path: str) -> dict[str, Any]:
+    """The block's file fields for the skill page at `path`: the files the caller may read (`skill_files.list_files`),
+    the count left out, and whether that count is exact.
+
+    A field the folder gives no cause for is left out, so a skill with no extra file reads as it did before. A file
+    that is no text carries `binary` in place of a `ref`, because `read_page` cannot open it.
+    """
+    listed = skill_files.list_files(root, path)
+    fields: dict[str, Any] = {}
+    if listed.files:
+        fields["files"] = [
+            {"path": file.path, "ref": file.ref, "size": file.size} if skill_files.is_text(root, file)
+            else {"path": file.path, "binary": True, "size": file.size}
+            for file in listed.files
+        ]
+    if listed.omitted:
+        fields["files_omitted"] = listed.omitted
+        if not listed.exact:
+            fields["files_omitted_exact"] = False
+    return fields
 
 
 def live(

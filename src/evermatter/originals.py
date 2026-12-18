@@ -125,6 +125,23 @@ def bound_path(fields: dict[str, object]) -> str | None:
     return paths[0]
 
 
+def note_original(fields: Mapping[str, object]) -> str | None:
+    """The original that a capture note's frontmatter binds, or None.
+
+    A companion schema names it (`bound_path`), and a protected note's binding block names it too.
+    Two different names bind nothing. This reads names only; the mover validates a binding before it
+    pairs two files.
+    """
+    from .governance import raw_protection
+
+    named = {bound_path(dict(fields))}
+    block = fields.get(raw_protection.FIELD)
+    if isinstance(block, Mapping) and isinstance(block.get(raw_protection.ARTIFACT_PATH_KEY), str):
+        named.add(block[raw_protection.ARTIFACT_PATH_KEY])
+    named.discard(None)
+    return next(iter(named)) if len(named) == 1 else None
+
+
 def is_note_path(relative: str) -> bool:
     """A vault note is never offloaded, so it is never evicted (design D1).
 
@@ -476,9 +493,12 @@ def resolve_original_relative(vault: Path, value: str) -> str:
             raise
         relative = canonical_vault_rel(vault, value)
         snapshot = original_state(vault, relative)
-        if snapshot.state != "evicted" and snapshot.local_path is None:
-            raise
-        return relative
+        if snapshot.state == "evicted" or snapshot.local_path is not None:
+            return relative
+        if snapshot.state in ("local", "cached"):
+            # A file now at the path arrived after the first look (a restore placed it): resolve it again.
+            return reserved_paths.resolve_physical_relative(vault, value)
+        raise
 
 
 def resolve_original_path(vault: Path, value: str) -> tuple[Path, str]:
@@ -678,7 +698,7 @@ def companion_candidates(
                 yield companion, held
             continue
         try:
-            data = reserved_paths.read_generic_bytes(vault, companion).data
+            data = reserved_paths.read_generic_bytes(vault, companion, retries=reserved_paths.FLOOR_READ_RETRIES).data
         except reserved_paths.ReservedPathLeafError as error:
             if error.code != "MISSING":
                 raise

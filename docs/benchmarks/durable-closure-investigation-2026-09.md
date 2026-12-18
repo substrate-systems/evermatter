@@ -361,15 +361,15 @@ product-required preparation and any public convergence polling. No SQL read
 or post-write reindex substitutes for a public operation.
 
 The shared row does not exercise evidence immutability, PDF/image extraction
-or Exomem's governance and relation-review contracts. Those richer operations
-are exercised separately by the Exomem workflow and regression tests; absence
+or Evermatter's governance and relation-review contracts. Those richer operations
+are exercised separately by the Evermatter workflow and regression tests; absence
 from this adapter says nothing about another product's overall capabilities.
 These samples do not satisfy the paired own-harness/direct-row fairness
 programme and are not a competitive-suite ranking.
 
 ## Rerunning the public workflow
 
-Use an explicit Python interpreter with the selected Exomem checkout and the
+Use an explicit Python interpreter with the selected Evermatter checkout and the
 runtime dependencies recorded in the sample JSON. Real extraction also requires
 PyMuPDF, Pillow, pytesseract and the Tesseract executable. The harness reports
 missing extraction dependencies as blocked; model-free results do not claim OCR.

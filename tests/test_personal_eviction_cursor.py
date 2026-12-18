@@ -5,14 +5,50 @@ from pathlib import Path
 from threading import Event
 
 import pytest
-from test_media_store import _configure, _stored, _volume, selected_store as selected_store
+from test_media_store import _configure, _stored, _volume
+from test_media_store import selected_store as selected_store
 from test_personal_original_eviction import local_store as local_store
 
 from evermatter import (
-    artifact_lifecycle, held_fs, import_windows, media_bindings, media_capacity, media_jobs, media_replicas, media_store,
-    original_pool, originals, personal_eviction, preserve, reserved_paths,
+    artifact_lifecycle,
+    foreground_priority,
+    held_fs,
+    import_windows,
+    media_bindings,
+    media_capacity,
+    media_jobs,
+    media_replicas,
+    media_store,
+    mutation_lock,
+    original_pool,
+    originals,
+    personal_eviction,
+    preserve,
+    reserved_paths,
 )
 from evermatter.governance.principal import library_scope
+
+
+@pytest.mark.parametrize("cloud", [False, True])
+def test_eviction_keeps_the_next_copy_when_a_request_frees_room_between_copies(
+    vault, selected_store, monkeypatch, cloud,
+):
+    copies = [_stored(vault, "a", 300), _stored(vault, "b", 600)]
+    if cloud:
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setattr(shutil, "disk_usage", _volume(100_000, 75_000, *copies))
+    # A slow store must not end the personal pass before it reaches the second copy.
+    monkeypatch.setattr(media_store, "_PERSONAL_EVICTION_SECONDS", 60)
+
+    def request_frees_room(**_kwargs):
+        if sum(path.exists() for path in copies) == 1:
+            assert not mutation_lock.current_thread_holds_boundary()
+            monkeypatch.setattr(shutil, "disk_usage", _volume(100_000, 50_000, *copies))
+        return 0.0
+
+    monkeypatch.setattr(foreground_priority, "yield_to_foreground", request_frees_room)
+    assert media_store.evict_to_target(vault) == 1
+    assert sum(path.exists() for path in copies) == 1
 
 
 def test_personal_eviction_reaches_a_later_original_after_a_bounded_pass(

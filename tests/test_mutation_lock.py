@@ -2369,7 +2369,7 @@ def test_boundary_metrics_fire_on_every_hold_including_the_quiet_ones(
 ) -> None:
     """Metrics are not logging and keep their coverage through the demotion.
 
-    `exomem_boundary_wait_ms`, `exomem_boundary_hold_ms` and the overdue
+    `evermatter_boundary_wait_ms`, `evermatter_boundary_hold_ms` and the overdue
     counter are the only thing left measuring the boundary once the routine
     rows are at DEBUG, so a hold that logs nothing at INFO must still be
     counted.
@@ -2396,20 +2396,20 @@ def test_boundary_metrics_fire_on_every_hold_including_the_quiet_ones(
     with _reserved_state_hold(coordinator):
         pass
     assert [name for name, _ in durations] == [
-        "exomem_boundary_wait_ms",
-        "exomem_boundary_hold_ms",
+        "evermatter_boundary_wait_ms",
+        "evermatter_boundary_hold_ms",
     ], "a quiet reserved-state hold stopped observing its boundary durations"
-    assert "exomem_boundary_overdue_total" not in counters
+    assert "evermatter_boundary_overdue_total" not in counters
 
     durations.clear()
     with _reserved_state_hold(coordinator):
         time.sleep(0.05)
-    assert "exomem_boundary_overdue_total" in counters, (
+    assert "evermatter_boundary_overdue_total" in counters, (
         "an overdue quiet hold stopped bumping the overdue counter"
     )
     assert [name for name, _ in durations] == [
-        "exomem_boundary_wait_ms",
-        "exomem_boundary_hold_ms",
+        "evermatter_boundary_wait_ms",
+        "evermatter_boundary_hold_ms",
     ]
 
 

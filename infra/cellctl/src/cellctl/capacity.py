@@ -14,6 +14,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 
+from keycustodian.cells import CELL_ID_RE
 from kubernetes.utils.quantity import parse_quantity
 
 from .manifests import JOB_CPU_REQUEST, JOB_MEMORY_REQUEST, ResourceSettings
@@ -243,7 +244,7 @@ class SharedWorkerPolicy:
                 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", self.topology_value)):
             raise ValueError("shared worker topology must be one explicit CSI label and value")
         if (not isinstance(self.cell_ids, tuple) or len(self.cell_ids) > 1024
-                or any(not isinstance(cell, str) or not re.fullmatch(r"[a-z2-7]{16}", cell) for cell in self.cell_ids)
+                or any(not isinstance(cell, str) or not CELL_ID_RE.fullmatch(cell) for cell in self.cell_ids)
                 or len(set(self.cell_ids)) != len(self.cell_ids)):
             raise ValueError("shared worker selection requires unique base32 cell IDs")
         if type(self.occupancy) is not int or self.occupancy < 1:

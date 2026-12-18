@@ -1629,6 +1629,10 @@ class _LinkProjector:
         if spec.type == "array" and spec.items is not None and isinstance(value, list | tuple):
             for item in value:
                 self._link_values(item, spec.items, values)
+        elif spec.type == "object" and isinstance(value, Mapping):
+            for name, member in spec.properties.items():
+                if name in value:
+                    self._link_values(value[name], member, values)
         elif spec.type == "link" and type(value) is str and (raw := value.strip()) not in self.by_value:
             values[raw] = None
 
@@ -1686,12 +1690,15 @@ class _LinkProjector:
 
     @staticmethod
     def carries_links(spec: collections.FieldSpec) -> bool:
-        """Whether projection can withhold this field's values: a link, or an array of them."""
+        """Whether projection can withhold this field's values: a link, or an array or object that holds one."""
         return spec.type == "link" or (
             spec.type == "array" and spec.items is not None and _LinkProjector.carries_links(spec.items)
-        )
+        ) or (spec.type == "object" and any(_LinkProjector.carries_links(member)
+                                             for member in spec.properties.values()))
 
-    def _project_value(self, value: Any, spec: collections.FieldSpec, holder: str | int | None = None) -> Any:
+    def _project_value(
+        self, value: Any, spec: collections.FieldSpec, holder: str | int | None = None, *, in_object: bool = False
+    ) -> Any:
         """`value` as this reader may see it; `holder`, the field or column that holds it, is noted when
         a value is withheld unchecked or shown as text that names no page.
 
@@ -1706,11 +1713,31 @@ class _LinkProjector:
         if not self.carries_links(spec):
             return value
         if spec.type == "array" and spec.items is not None and isinstance(value, list | tuple):
+            element = spec.items
+            while element.type == "array" and element.items is not None:
+                element = element.items
+            # Projection through an object must preserve the stored null positions of its values.
+            keep_nulls = in_object or element.type == "object"
             return [
                 result
                 for item in value
-                if (result := self._project_value(item, spec.items, holder)) is not None
+                if (result := self._project_value(item, spec.items, holder, in_object=in_object)) is not None
+                or (item is None and keep_nulls)
             ]
+        if spec.type == "object" and isinstance(value, Mapping):
+            # A member that holds links is projected as a top-level field is: a withheld page leaves the
+            # member out, so the object reads like one saved without it. Its other members stay as stored.
+            projected = dict(value)
+            for name, member in spec.properties.items():
+                original = projected.get(name)
+                if original is None or not self.carries_links(member):
+                    continue
+                result = self._project_value(original, member, holder, in_object=True)
+                if result is None or (member.type == "array" and original and result == []):
+                    projected.pop(name)
+                else:
+                    projected[name] = result
+            return projected
         if spec.type != "link" or type(value) is not str:
             return value
         if self._allowed(value):
@@ -1825,7 +1852,10 @@ class _LinkProjector:
             # see as far as that collection's governed rows release it (design §17).
             # Only a path names a retired item, which sits under its collection's folder; a bare title never
             # does, so it costs no store lookup.
-            return self._remember(f"forward:{relative}", "/" in target and self._retired_target(relative) is not None)
+            return self._remember(
+                f"forward:{relative}",
+                "/" in target and self._retired_target(vault.wikilink_page_key(relative)) is not None,
+            )
         except (memory_refs.ReferenceError, vault.PathGuardError):
             return False
         if relative in self.verdicts:
@@ -2452,17 +2482,18 @@ def _saved_view_filter_links_are_authorized(
     value: Any, spec: collections.FieldSpec, links: _LinkProjector, holder: str | int
 ) -> bool:
     """Check every link-shaped filter value against the field's element type, as a read of `holder` projects it."""
+    if isinstance(value, list | tuple):
+        # A filter can compare a scalar or object against a list of alternatives.
+        element = spec.items if spec.type == "array" and spec.items is not None else spec
+        return all(_saved_view_filter_links_are_authorized(item, element, links, holder) for item in value)
     if spec.type == "link":
-        if isinstance(value, list | tuple):
-            return all(_saved_view_filter_links_are_authorized(item, spec, links, holder) for item in value)
         # A filter value in either scheme is authorized as the value a read of it shows.
         return links._project_value(value, spec, holder) == context_refs.emitted(value)
     if spec.type == "array" and spec.items is not None:
-        if isinstance(value, list | tuple):
-            return all(
-                _saved_view_filter_links_are_authorized(item, spec.items, links, holder) for item in value
-            )
         return _saved_view_filter_links_are_authorized(value, spec.items, links, holder)
+    if spec.type == "object" and isinstance(value, Mapping):
+        return all(_saved_view_filter_links_are_authorized(value[name], member, links, holder)
+                   for name, member in spec.properties.items() if name in value)
     return True
 
 
@@ -2801,7 +2832,7 @@ def _presentation_inspection(
 
 @canonical_read
 def visible_collection_titles(
-    vault_root: Path, *, semantic_profile: str
+    vault_root: Path, *, semantic_profile: str, title: str | None = None
 ) -> tuple[tuple[tuple[str, str], ...], int]:
     """The `(title, manifest_path)` of each collection of this profile whose manifest the caller may see,
     and how many more such collections live in a store this thread does not serve, so their titles are unknown.
@@ -2811,13 +2842,17 @@ def visible_collection_titles(
     `_authorize` of each manifest path, as the manifest-path route does, so a collection that route
     withholds is neither listed nor counted. It decides visibility only and emits no release receipt,
     as a link projector's `visible_path` does; `released_manifest_paths` records what a reply lists.
+
+    A caller that looks for one ``title`` may pass it: where the store's title index can say which store
+    collections carry it, the others are left out unread. The listed titles then include every visible
+    collection that carries ``title``, and the unserved count is unchanged.
     """
     root = Path(vault_root)
     with authorization_pass(root):
         # A duplicated identity is the refusal of the collection that carries it, not of every title.
         manifests, unreadable = collections.discover_collections_with_errors(
             root, authorize_path=lambda path: _authorize(root, path),
-            reject_duplicates=False, semantic_profile=semantic_profile,
+            reject_duplicates=False, semantic_profile=semantic_profile, title=title,
         )
     titles = tuple((manifest.title, manifest.path) for manifest in manifests
                    if manifest.semantic_profile == semantic_profile)
@@ -3188,6 +3223,12 @@ def _inspection_templates(
             )
 
 
+_CAPTURE_SWITCHED_OFF = (
+    "declared capture method is a skill that is switched off; give its page a status whose class is live, "
+    "or run pack.enable when a pack installed it"
+)
+
+
 def _inspection_capture(
     root: Path, manifest: collections.CollectionManifest, diagnostics: list[dict[str, str]],
     *, policy: Any | None = None, authorize_path: Callable[[str], bool] | None = None,
@@ -3202,10 +3243,11 @@ def _inspection_capture(
     from . import capture_method
 
     readable = authorize_path or (lambda path: _authorize(root, path, policy=policy))
-    if capture_method.resolve(root, manifest.capture_method, readable=readable) is None:
-        diagnostics.append(
-            {"code": "CAPTURE_METHOD_UNAVAILABLE", "reason": "declared capture method is unavailable"}
-        )
+    resolved = capture_method.resolution(root, manifest.capture_method, readable=readable)
+    if resolved.method is None:
+        # Only a page this caller may read reaches `switched_off`, so the finding adds nothing about a withheld one.
+        reason = _CAPTURE_SWITCHED_OFF if resolved.switched_off else "declared capture method is unavailable"
+        diagnostics.append({"code": "CAPTURE_METHOD_UNAVAILABLE", "reason": reason})
 
 
 def _inspection_audit(audit: Any) -> dict[str, Any]:
@@ -3609,7 +3651,8 @@ def project_query_result(
     columns = tuple(result.columns)
     allowed_columns = _query_value_fields(manifest) | _SYSTEM_FIELDS
     if (
-        not columns
+        # A collection with no rows yet has no row to infer columns from; it answers with none.
+        (not columns and (result.rows or result.total_matched or result.continuation is not None))
         or len(columns) != len(set(columns))
         or any(type(column) is not str or column not in allowed_columns for column in columns)
     ):

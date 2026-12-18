@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 from collections.abc import Mapping
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Any, Literal, Never
 
@@ -23,6 +23,7 @@ from . import (
     records,
     request_budget,
     structured_collections,
+    vault,
     writer_lease,
 )
 from .cli_ops import OpError, action_argument_contract
@@ -316,7 +317,10 @@ def record_memory(
             return _with_new_fields(vault_root, action, values, new_fields, new_collection)
         if automatic_collection.creates_from_row(action, collection, new_collection):
             return _append_creating(vault_root, values, new_collection)
-        with record_inputs.guards_rebound() if item_id is not None else nullcontext():
+        with (
+            record_inputs.guards_rebound() if item_id is not None else nullcontext(),
+            _rows_unconfirmed(action, on_reject),
+        ):
             selected, result = preview.dispatch(vault_root, "records", action, values)
         if selected:
             return _name_unapplied_rows(structured_collections.note_assigned_id(result, action, assigned_id))
@@ -343,6 +347,13 @@ def record_memory(
                     "imports here, with or without a collection: the saved file stays kept, and a row can still be "
                     "added one at a time"
                 )
+            if collection is None and _sql_requested(query):
+                from .query_engine.governed_sql import availability_error
+
+                if (error := availability_error()) is not None:
+                    raise error
+                raise CollectionError("QUERY_UNAVAILABLE", "SQL queries run only on a collection store, and none "
+                                      "serves this vault; read one collection with filters and sort_by instead")
             assert collection is not None
             record_governance.resolve_collection(vault_root, collection)
             if action == "import":
@@ -482,15 +493,16 @@ def record_memory(
             manifest = record_governance.require_records_profile(
                 record_governance.resolve_collection_for_mutation(vault_root, collection), action
             )
-            return _name_unapplied_rows(records.bulk_upsert_records(
-                vault_root,
-                manifest,
-                rows=rows,
-                why=why,
-                expected_container_hash=expected_container_hash,
-                source=source,
-                on_reject="abort" if on_reject is None else on_reject,
-            ))
+            with _rows_unconfirmed(action, on_reject):
+                return _name_unapplied_rows(records.bulk_upsert_records(
+                    vault_root,
+                    manifest,
+                    rows=rows,
+                    why=why,
+                    expected_container_hash=expected_container_hash,
+                    source=source,
+                    on_reject="abort" if on_reject is None else on_reject,
+                ))
         if action == "discard":
             assert collection is not None
             assert held is not None
@@ -562,6 +574,14 @@ def record_memory(
         raise OpError(error.code, error.message, refusal["repair"], details=refusal) from error
 
 
+def _rows_unconfirmed(action: str, on_reject: str | None) -> AbstractContextManager[None]:
+    """Only a `skip` bulk upsert commits without its rejected rows, so only its failure after a commit leaves its rows
+    unconfirmed; an `abort` one writes every row or none."""
+    # Both literals are the record action and reject-mode enums that this leaf's signature fixes.
+    skips_rows = action == "bulk_upsert" and on_reject == "skip"
+    return writer_lease.parts_unconfirmed() if skips_rows else nullcontext()
+
+
 def _name_unapplied_rows(result: Any) -> Any:
     """Name the rows a bulk upsert did not apply: each rejected row, and every row of a batch that did not commit.
 
@@ -596,13 +616,17 @@ def _query_output_format(output_format: str | None) -> str | None:
 
 
 def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[str, Any]) -> dict[str, Any]:
-    """`add_record` with `new_collection` for a title that names no collection: create it from the row, then append.
+    """`add_record` with `new_collection` for a title that names no collection: create it from the row, with the row.
 
-    Both steps are the ordinary commands: the automatic create, whose bounds all hold, and the append.
+    The create is the ordinary automatic create, whose bounds all hold. It takes a derived request identity
+    (`writer_lease.mutation_step`), because the store keeps one transaction per identity; the row keeps the call's own.
     The row is checked against the drafted collection first, so a refused row leaves no empty collection.
-    The create takes a derived request identity, because the store keeps one transaction per identity and the
-    append keeps the call's own. A call that fails after the create is reported committed-uncertain by the writer
-    lease, and its retry finds the collection and appends the row.
+
+    A store collection's create commits the row in its own SQLite transaction (design D11), so every answer after
+    that commit covers both: the row's receipt, marked `pending` while the collection is not served yet. A resend
+    under the same identity is found before anything is drafted, because a new draft would carry a new collection id.
+    A Markdown collection's create runs before a plain append; a failure of that append after the create answers
+    committed and names the row as not applied, with the plain append that adds it as `retry_call`.
     """
     for name in ("held", "expected_container_hash", "delivery", "item_key"):
         if values[name] is not None:
@@ -618,6 +642,12 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
     item, body = values["item"], values["body"]
     if not isinstance(item, Mapping):
         raise CollectionError("INVALID_ITEM", "item must be an object")
+    append = {"item": item, "why": values["why"], "body": body, "hold": values["hold"],
+              "effective_at": values["effective_at"]}
+    request_id = writer_lease.active_mutation_request_id()
+    resent = _resent_creating(root, request_id, title, append, natural_key)
+    if resent is not None:
+        return resent
     draft = automatic_collection.minimal_manifest(root, title, item, natural_key)
     manifest = structured_collections.parse_manifest_bytes(
         root, root / draft.manifest_path, draft.manifest_text.encode("utf-8")
@@ -631,8 +661,14 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
         if manifest.storage.strategy != structured_collections.SQLITE_STORAGE:
             raise timeline.unavailable()
         timeline.stated(values["effective_at"], now=dt.datetime.now(dt.UTC))
+    first = None
+    if manifest.storage.strategy == structured_collections.SQLITE_STORAGE:
+        from .collection_store.writer import CollectionWriter
+
+        first = automatic_collection.FirstRow(manifest.path, CollectionWriter.append_arguments(
+            **_plain_append(append)), request_id)
     try:
-        with writer_lease.mutation_step("create"):
+        with writer_lease.mutation_step("create"), automatic_collection.carrying(first):
             created = record_memory(
                 vault_root, "create", manifest_path=draft.manifest_path, manifest_text=draft.manifest_text,
                 why=values["why"], automatic=True,
@@ -652,16 +688,84 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
         "collection_id": created["collection_id"], "title": title, "manifest_path": draft.manifest_path,
         "natural_key": list(draft.natural_key), "fields": list(draft.fields),
     }
-    appended = record_memory(
-        vault_root, "append", collection=draft.manifest_path, item=item, why=values["why"], body=body,
-        hold=values["hold"], effective_at=values["effective_at"],
-    )
-    warnings = [*created.get("warnings", ()), *appended.get("warnings", ())]
-    return {**appended, "automatic": True, "created_collection": made, **({"warnings": warnings} if warnings else {})}
+    if first is not None and first.reply is not None:
+        # A store create answers its marker status; any other than `marker_admitted` is still finishing (D11).
+        if created.get("status") != "marker_admitted":
+            made["status"] = "pending"
+        appended = first.reply
+    else:
+        appended = _append_after_create(vault_root, title, append, made)
+    return _created_reply(appended, made, created.get("warnings", ()))
+
+
+def _created_reply(appended: Mapping[str, Any], made: Mapping[str, Any], create_warnings=()) -> dict[str, Any]:
+    """The answer of an `add_record` with `new_collection`, for its first call and a resend alike: the row's reply,
+    marked automatic, with the collection that it created."""
+    warnings = [*create_warnings, *appended.get("warnings", ())]
+    return {**appended, "automatic": True, "created_collection": dict(made), **({"warnings": warnings} if warnings else {})}
+
+
+def _plain_append(append: Mapping[str, Any]) -> dict[str, Any]:
+    """The arguments that the facade's plain append hands the store for ``append``: it drops each omitted one."""
+    return {name: value for name, value in append.items() if value is not None}
+
+
+def _resent_creating(root: Path, request_id: str | None, title: str, append: Mapping[str, Any], natural_key: list[str]):
+    """The answer to a resend of an `add_record` with `new_collection` whose create the store holds, else None (D11).
+
+    The store finds the create under the call's step identity by indexed reads. The resend answers through the plain
+    append, which replays the first row, as `pending` while the collection is not served yet, in the first call's
+    shape: with `automatic` and `created_collection`. A create recorded without its row, which only a release before
+    the first row joined the create can leave, gets the row that way. Once the collection is served, its title
+    resolves to it, so a resend that starts then is a plain append: it replays the row's receipt without
+    `automatic` and `created_collection`, as the spec allows.
+    """
+    if request_id is None:
+        return None
+    from .collection_store import preview
+    from .collection_store.writer import CollectionWriter, request_digest
+
+    selected, created = preview.dispatch(root, "records", "created_with_row", {"request_id": request_id})
+    if not selected or created is None:
+        return None
+    row = created["row"]
+    digest = request_digest("append", created["manifest_path"], CollectionWriter.append_arguments(**_plain_append(append)))
+    if created["title"] != title or created["natural_key"] != list(natural_key) or (
+            row is not None and (row["collection_id"] != created["collection_id"] or row["request_hash"] != digest)):
+        raise CollectionError("IDEMPOTENCY_KEY_REUSED", "request identity already names different arguments")
+    appended = record_memory(root, "append", collection=created["manifest_path"], **append)
+    made = {
+        "collection_id": created["collection_id"], "title": title, "manifest_path": created["manifest_path"],
+        "natural_key": list(natural_key), "fields": created["fields"],
+        **({"status": "pending"} if created["pending"] else {}),
+    }
+    return _created_reply(appended, made)
+
+
+def _append_after_create(vault_root: Path, title: str, append: dict[str, Any], made: dict[str, Any]) -> dict[str, Any]:
+    """The plain append of a row whose collection's create committed without it, as a Markdown create does.
+
+    The create is already committed, so a failure here answers committed and names the row as not applied.
+    """
+    try:
+        return record_memory(vault_root, "append", collection=made["manifest_path"], **append)
+    except (OpError, CollectionError) as error:
+        from .mutation_terminal import unapplied_parts
+        from .write_intake import INCOMPLETE_SAVE
+
+        raise writer_lease.parts_unapplied(
+            unapplied_parts([0]),
+            code=INCOMPLETE_SAVE,
+            message=f"the collection {title!r} was created, but its first row was not added: {error}",
+            remediation="Send retry_call as a new call to add the row. If it is refused, follow that refusal.",
+            fate="The collection was created; its first row was not saved.",
+            created_collection=made,
+            retry_call={"action": "append", "collection": made["manifest_path"], **_plain_append(append)},
+        ) from error
 
 
 def _current_manifest(
-    vault_root: Path, collection: Any, action: str
+    vault_root: Path, collection: Any, action: str,
 ) -> tuple[structured_collections.CollectionManifest, str, bool | None]:
     """The Records collection `collection` names, with its manifest text, from the store that owns it or from its file.
 
@@ -677,6 +781,63 @@ def _current_manifest(
         record_governance.resolve_collection_for_mutation(vault_root, collection), action
     )
     return manifest, records.manifest_text(vault_root, manifest), None
+
+
+def collection_manifest(
+    vault_root: Path, collection: Any,
+) -> tuple[structured_collections.CollectionManifest, str]:
+    """The Records collection `collection` names, with its manifest text, from the store that owns it or from its file.
+
+    A store collection's file is a projection that can lag its revision, so a reader of the current manifest asks here.
+    """
+    manifest, text, _created_automatically = _current_manifest(vault_root, collection, "inspect")
+    return manifest, text
+
+
+def collection_manifests_for_export(vault_root: Path, selectors: list[str], *, proof, limit: int):
+    """Read selected store manifests together. File selectors must name one exact file or its published identity."""
+    from . import memory_refs
+    from .collection_store import preview
+
+    entries = [proof.selected(vault_root, selector) for selector in selectors]
+    ids = sorted({entry["collection_id"] for entry in entries if entry is not None})
+    stored = preview.export_manifests(vault_root, proof, ids, limit=limit)
+    identities = [memory_refs.parse_memory_ref(value) or memory_refs.normalize_id(value) for value in selectors]
+    files = {identity for identity, entry in zip(identities, entries, strict=True) if identity and entry is None}
+    owners = memory_refs.owners_by_id_without_walk(vault_root, files) or {}
+    result = []
+    for value, identity, entry in zip(selectors, identities, entries, strict=True):
+        if entry is not None:
+            manifest, text = stored[entry["collection_id"]]
+        else:
+            if identity:
+                candidates = owners.get(identity, ())
+                if len(candidates) != 1:
+                    raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+                value = candidates[0]
+            manifest, text = bounded_file_manifest(vault_root, value, limit)
+        if identity and manifest.collection_id != identity:
+            raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+        result.append((record_governance.require_records_profile(manifest, "inspect"), text))
+    return result
+
+
+def bounded_file_manifest(vault_root: Path, collection: str, limit: int):
+    from .governance import egress
+
+    path = structured_collections._reference_key(vault_root, collection)  # noqa: SLF001 - the same exact path spelling as Records
+    if path is None or Path(path).name != structured_collections.MANIFEST_FILENAME:
+        raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+    try:
+        raw, _guard = vault.read_bounded_guarded_bytes(vault_root, path, limit=limit)
+    except vault.PathGuardError as error:
+        # Without the retained bytes, the exporter cannot prove the file's release or report its size.
+        raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection could not be read") from error
+    # Release, identity and schema all describe these same retained bytes.
+    level = egress.release_level_for(vault_root, path, page_snapshot=raw, require_unstripped=True, record=False)
+    if level != egress.LEVEL_FULL:
+        raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+    return structured_collections.parse_manifest_bytes(vault_root, path, raw), raw.decode("utf-8")
 
 
 def _field_revision(
@@ -1107,11 +1268,22 @@ def _require_row_guards(action: object, values: Mapping[str, Any]) -> None:
         _invalid_arguments(f"{action} requires item_id, or item_key with expected_container_hash and expected_item_version")
 
 
+def _sql_requested(query: Any) -> bool:
+    from .query_engine.validation import sql_requested
+
+    return sql_requested(query)
+
+
 def _validate_arguments(action: object, values: dict[str, Any]) -> None:
     if not isinstance(action, str) or action not in ACTIONS:
         _invalid_arguments()
     supplied = {name for name, value in values.items() if value is not None}
-    missing = _REQUIRED_FIELDS[action] - supplied
+    required = _REQUIRED_FIELDS[action]
+    statement = action == "query" and _sql_requested(values["query"])
+    if action == "query" and not statement:
+        # Every query but a SQL statement names its collection; the statement names its own relations.
+        required = required | {"collection"}
+    missing = required - supplied
     surplus = supplied - _ACTION_FIELDS[action]
     if missing or surplus:
         parts = []
@@ -1119,10 +1291,20 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
             parts.append(f"unexpected for {action}: " + ", ".join(sorted(surplus)))
         if missing:
             parts.append(f"missing for {action}: " + ", ".join(sorted(missing)))
-        parts.append(
-            action_argument_contract(action, _ACTION_FIELDS[action], _REQUIRED_FIELDS[action])
-        )
+        parts.append(action_argument_contract(action, _ACTION_FIELDS[action], required))
         _invalid_arguments("; ".join(parts))
+    if statement and supplied - {"query"}:
+        from .query_engine.validation import SQL_CONFLICT_REPAIR, Finding
+
+        conflicting = sorted(supplied - {"query"})
+        repair = SQL_CONFLICT_REPAIR.format(", ".join(conflicting))
+        raise OpError(
+            "QUERY_ARGUMENT_CONFLICT",
+            "a SQL statement names its own relations, so it takes no other argument",
+            repair,
+            details=Finding("QUERY_ARGUMENT_CONFLICT", conflicting[0], "a statement that names its own relations",
+                            tuple(conflicting), repair).as_dict(),
+        )
     if action == "history":
         _require_one_history_selector(values)
     if action == "append" and values["item"] is None and values["held"] is None:

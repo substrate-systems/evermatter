@@ -296,7 +296,7 @@ def _settings(manifests, job_egress_except: tuple[str, ...]):
 ])
 def test_restore_preview_requires_a_readable_snapshot_and_current_binding(monkeypatch, capsys, problem, diagnostic):
     manifests = _manifests()
-    namespace = manifests.namespace_name(CELL_ID)
+    namespace = f"exo-cell-{CELL_ID}"
     namespace_uid = "0c74ffda-8a33-40f5-897f-45ad7df4a017"
     claim_uid = "99d7c14b-abae-46ae-b10f-6efdb748c63e"
     volume_uid = "c617e3a8-39fd-4aeb-818a-e7d254b4d8df"
@@ -318,7 +318,13 @@ def test_restore_preview_requires_a_readable_snapshot_and_current_binding(monkey
             },
         },
     }
-    monkeypatch.setattr(manifests, "_get", lambda _, kind, name, ns=None: objects[kind, name, ns])
+    def get(_, kind, name, ns=None):
+        if (kind, name, ns) not in objects:
+            raise RuntimeError("NotFound")
+        return objects[kind, name, ns]
+
+    monkeypatch.setattr(manifests, "_get", get)
+    monkeypatch.setattr(manifests, "_find", lambda _, kind, name: objects.get((kind, name, None)))
     actual_generation = 2 if problem == "wrong generation" else 3
     monkeypatch.setenv("RESTIC_REPOSITORY", f"s3:https://backup.example.test/backups/cells/{CELL_ID}/repo-{actual_generation}")
     monkeypatch.delenv("RESTIC_REPOSITORY_FILE", raising=False)
@@ -433,8 +439,8 @@ def test_an_in_place_restore_reaches_the_store_its_cell_backs_up_to(stored_key_i
     statefulset = {"spec": {"replicas": 0, "template": {"spec": {"containers": [{"name": "exomem", "image": IMAGE}]}}}}
 
     job = manifests.in_place_job(
-        cell_id=CELL_ID, statefulset=statefulset, snapshot=SNAPSHOT, settings=_settings(manifests, ()),
-        started_at="2026-10-09T10:00:00+00:00", stored_key_id=stored_key_id,
+        cell_id=CELL_ID, namespace=f"exo-cell-{CELL_ID}", statefulset=statefulset, snapshot=SNAPSHOT,
+        settings=_settings(manifests, ()), started_at="2026-10-09T10:00:00+00:00", stored_key_id=stored_key_id,
     )
 
     env = {e["name"]: e for c in job["spec"]["template"]["spec"]["containers"] for e in c.get("env", [])}
@@ -465,8 +471,8 @@ def test_the_restore_jobs_render_as_the_live_cellctl_renders_its_own(env, closed
         started_at="2026-10-09T10:00:00+00:00", storage_class="exomem-cloud-encrypted",
     )[-1]
     in_place = manifests.in_place_job(
-        cell_id=CELL_ID, statefulset=statefulset, snapshot=SNAPSHOT, settings=settings,
-        started_at="2026-10-09T10:00:00+00:00",
+        cell_id=CELL_ID, namespace=f"exo-cell-{CELL_ID}", statefulset=statefulset, snapshot=SNAPSHOT,
+        settings=settings, started_at="2026-10-09T10:00:00+00:00",
     )
 
     assert settings.enforce_pod_templates is closed
@@ -475,7 +481,8 @@ def test_the_restore_jobs_render_as_the_live_cellctl_renders_its_own(env, closed
         assert ("python3 -c" not in script) is closed
 
 
-def test_the_in_place_restore_and_its_helper_run_where_the_cell_runs() -> None:
+@pytest.mark.parametrize("namespace", [f"exo-cell-{CELL_ID}", f"evm-cell-{CELL_ID}"])
+def test_the_in_place_restore_and_its_helper_run_where_the_cell_runs(namespace: str) -> None:
     manifests = _manifests()
     placement = {
         "nodeSelector": {"exomem.io/dedicated-cell": CELL_ID},
@@ -488,18 +495,20 @@ def test_the_in_place_restore_and_its_helper_run_where_the_cell_runs() -> None:
     }}}}
 
     job = manifests.in_place_job(
-        cell_id=CELL_ID, statefulset=statefulset, snapshot=SNAPSHOT,
+        cell_id=CELL_ID, namespace=namespace, statefulset=statefulset, snapshot=SNAPSHOT,
         settings=_settings(manifests, ()),
         started_at="2026-10-09T10:00:00+00:00",
     )
 
-    helper = manifests.helper_pod(cell_id=CELL_ID, statefulset=statefulset, name="cell-restore-helper")
+    helper = manifests.helper_pod(cell_id=CELL_ID, namespace=namespace, statefulset=statefulset, name="cell-restore-helper")
     verify = manifests.helper_pod(
-        cell_id=CELL_ID, statefulset=statefulset, name="restore-verify", scratch=f"exo-scratch-{CELL_ID}-0123abcd"
+        cell_id=CELL_ID, namespace=namespace, statefulset=statefulset, name="restore-verify",
+        scratch=f"exo-scratch-{CELL_ID}-0123abcd"
     )
 
     pod = job["spec"]["template"]["spec"]
-    assert job["metadata"]["namespace"] == helper["metadata"]["namespace"] == f"exo-cell-{CELL_ID}"
+    assert job["metadata"]["namespace"] == helper["metadata"]["namespace"] == namespace
+    assert verify["metadata"]["namespace"] == f"exo-scratch-{CELL_ID}-0123abcd"
     assert pod["containers"][0]["image"] == helper["spec"]["containers"][0]["image"] == IMAGE
     # Without them, a dedicated or shared-profile cell's Job waits Pending while
     # the cell is down, and its helper moves the volume to another node.
@@ -511,23 +520,49 @@ def test_the_in_place_restore_and_its_helper_run_where_the_cell_runs() -> None:
     assert verify["spec"]["volumes"][0]["persistentVolumeClaim"]["readOnly"] is True
 
 
-def _offer_documents(manifests, *, stored_key_id: str = "", statefulset: dict | None = None):
+def test_the_restore_renderers_refuse_a_namespace_outside_the_cells_names() -> None:
+    manifests = _manifests()
+    statefulset = {"spec": {"replicas": 0, "template": {"spec": {"containers": [{"name": "exomem", "image": IMAGE}]}}}}
+    settings = _settings(manifests, ())
+    request = {"snapshot": SNAPSHOT, "path": "a/b", "kind": "file", "sha256": "f" * 64}
+
+    with pytest.raises(ValueError, match="one of the cell's names"):
+        manifests.in_place_job(
+            cell_id=CELL_ID, namespace="exo-scratch-" + CELL_ID, statefulset=statefulset, snapshot=SNAPSHOT,
+            settings=settings, started_at="2026-10-09T10:00:00+00:00",
+        )
+    with pytest.raises(ValueError, match="one of the cell's names"):
+        manifests.helper_pod(
+            cell_id=CELL_ID, namespace="exo-scratch-" + CELL_ID, statefulset=statefulset, name="cell-restore-helper",
+        )
+    with pytest.raises(ValueError, match="one of the cell's names"):
+        manifests.original_offer_documents(
+            cell_id=CELL_ID, namespace="exo-scratch-" + CELL_ID, statefulset=statefulset, settings=settings,
+            request=request,
+        )
+
+
+def _offer_documents(
+    manifests, *, stored_key_id: str = "", statefulset: dict | None = None, namespace: str = f"exo-cell-{CELL_ID}",
+):
     statefulset = statefulset or {"spec": {"replicas": 1, "template": {"spec": {
         "containers": [{"name": "exomem", "image": IMAGE}]}}}}
     request = {"snapshot": SNAPSHOT, "path": "Knowledge Base/Evidence/Field/photo.bin", "kind": "file",
                "sha256": "f" * 64}
     return request, manifests.original_offer_documents(
-        cell_id=CELL_ID, statefulset=statefulset, settings=_settings(manifests, ()), request=request,
+        cell_id=CELL_ID, namespace=namespace, statefulset=statefulset, settings=_settings(manifests, ()), request=request,
         stored_key_id=stored_key_id,
     )
 
 
-def test_the_offer_job_mounts_only_the_host_root_and_carries_the_request_in_a_secret() -> None:
+@pytest.mark.parametrize("namespace", [f"exo-cell-{CELL_ID}", f"evm-cell-{CELL_ID}"])
+def test_the_offer_job_mounts_only_the_host_root_and_carries_the_request_in_a_secret(namespace: str) -> None:
     # Catches an offer Job that can write the vault, or whose spec or log would name the original's path.
     manifests = _manifests()
     from cellctl import manifests as cell_manifests
 
-    request, [secret, job] = _offer_documents(manifests)
+    request, [secret, job] = _offer_documents(manifests, namespace=namespace)
+    assert secret["metadata"]["namespace"] == job["metadata"]["namespace"] == namespace
 
     pod = job["spec"]["template"]["spec"]
     container = pod["containers"][0]
@@ -646,7 +681,7 @@ def test_in_place_restore_guards_distinguish_the_read_only_verifier(monkeypatch,
         pod["spec"]["volumes"].append({"name": "data", "persistentVolumeClaim": {"claimName": "cell-data"}})
     workloads = {"jobs": [job], "pods": [pod]}
     monkeypatch.setattr(manifests, "_kubectl", lambda _context, *args, **_kw: json.dumps({"items": workloads[args[3]]}))
-    monkeypatch.setattr(manifests, "_check_cell_namespace", lambda _context, cell: manifests.namespace_name(cell))
+    monkeypatch.setattr(manifests, "_check_cell_namespace", lambda _context, cell: f"exo-cell-{cell}")
     monkeypatch.setattr(manifests, "_get", lambda _context, kind, *_rest: {"data": {}} if kind == "secret" else statefulset)
     monkeypatch.setattr(manifests, "_cellctl", lambda _context: {"spec": {"replicas": 0}})
     monkeypatch.setattr(manifests, "platform_settings", lambda _deployment: _settings(manifests, ()))
@@ -676,6 +711,7 @@ def test_verifier_statefulset_lookup_has_both_request_and_subprocess_deadlines(m
     pod = {"metadata": {"name": "fixture-pod", "labels": {manifests.JOB_KIND_LABEL: manifests.JOB_KIND_RESTIC_VERIFY}},
            "status": {"phase": "Running"}}
     monkeypatch.setattr(manifests, "_list_workloads", lambda *_args: [pod])
+    monkeypatch.setattr(manifests, "_check_cell_namespace", lambda _kubeconfig, cell_id: f"exo-cell-{cell_id}")
 
     def timed_out(command, *, timeout, **_kw):
         assert command[-6:] == ["get", "statefulset", "cell", "-o", "json", "--request-timeout=10s"]
@@ -1305,3 +1341,97 @@ echo passed
     restored = int(result.stdout.splitlines()[0].removeprefix("restored="))
     assert 2 * 1024 * 1024 <= restored < 1024 * 1024 * 1024
     assert result.stdout.splitlines()[-1] == "passed"
+
+
+def _namespace_kubectl(answers: dict[str, tuple[int, str, str]]):
+    """A fake kubectl that answers `get namespace <name>` from `answers`: (exit code, stdout, stderr)."""
+
+    def run(command, **_kw):
+        name = command[command.index("namespace") + 1]
+        code, out, err = answers[name]
+        return subprocess.CompletedProcess(command, code, out, err)
+
+    return run
+
+
+@pytest.mark.parametrize("prefix", ["exo-cell-", "evm-cell-"])
+def test_the_restore_finds_the_cell_namespace_under_either_name(monkeypatch, prefix: str) -> None:
+    manifests = _manifests()
+    found = json.dumps({"metadata": {"labels": {"exomem.io/cloud-cell": CELL_ID}}})
+    answers = {f"{name}{CELL_ID}": (0, found if name == prefix else "", "") for name in ("exo-cell-", "evm-cell-")}
+    monkeypatch.setattr(manifests.subprocess, "run", _namespace_kubectl(answers))
+
+    assert manifests._check_cell_namespace("fixture", CELL_ID) == f"{prefix}{CELL_ID}"
+
+    answers[f"exo-cell-{CELL_ID}"] = answers[f"evm-cell-{CELL_ID}"] = (0, found, "")
+    with pytest.raises(ValueError, match="exactly one of"):
+        manifests._check_cell_namespace("fixture", CELL_ID)
+
+
+@pytest.mark.parametrize("twin_label", [None, "aaaaaaaaaaaaaaaa"])
+def test_a_twin_cell_namespace_stops_the_restore_whatever_it_is_labelled(monkeypatch, twin_label: str | None) -> None:
+    manifests = _manifests()
+    def document(label: str | None) -> str:
+        labels = {} if label is None else {"exomem.io/cloud-cell": label}
+        return json.dumps({"metadata": {"labels": labels}})
+
+    answers = {
+        f"exo-cell-{CELL_ID}": (0, document(CELL_ID), ""),
+        f"evm-cell-{CELL_ID}": (0, document(twin_label), ""),
+    }
+    monkeypatch.setattr(manifests.subprocess, "run", _namespace_kubectl(answers))
+
+    with pytest.raises(ValueError, match="exactly one of"):
+        manifests._check_cell_namespace("fixture", CELL_ID)
+
+
+@pytest.mark.parametrize("label", [None, "aaaaaaaaaaaaaaaa"])
+def test_the_one_cell_namespace_must_carry_the_cell_label(monkeypatch, label: str | None) -> None:
+    manifests = _manifests()
+    labels = {} if label is None else {"exomem.io/cloud-cell": label}
+    answers = {
+        f"exo-cell-{CELL_ID}": (0, json.dumps({"metadata": {"labels": labels}}), ""),
+        f"evm-cell-{CELL_ID}": (0, "", ""),
+    }
+    monkeypatch.setattr(manifests.subprocess, "run", _namespace_kubectl(answers))
+
+    with pytest.raises(ValueError, match="does not carry exomem.io/cloud-cell"):
+        manifests._check_cell_namespace("fixture", CELL_ID)
+
+
+def test_a_failed_namespace_lookup_stops_the_restore_instead_of_reading_as_absent(monkeypatch) -> None:
+    manifests = _manifests()
+    found = json.dumps({"metadata": {"labels": {"exomem.io/cloud-cell": CELL_ID}}})
+    monkeypatch.setattr(manifests.subprocess, "run", _namespace_kubectl({
+        f"exo-cell-{CELL_ID}": (1, "", "Error from server (Forbidden): namespaces is forbidden"),
+        f"evm-cell-{CELL_ID}": (0, found, ""),
+    }))
+
+    with pytest.raises(RuntimeError, match="Forbidden"):
+        manifests._check_cell_namespace("fixture", CELL_ID)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="the restore script is bash")
+@pytest.mark.parametrize(("legacy", "new", "code", "message"), [
+    ("absent", "labelled", 0, f"evm-cell-{CELL_ID}"),
+    ("labelled", "absent", 0, f"exo-cell-{CELL_ID}"),
+    ("labelled", "labelled", 1, "exactly one of"),
+    ("forbidden", "labelled", 1, "reading namespace exo-cell-"),
+])
+def test_the_restore_shell_reads_only_notfound_as_an_absent_namespace(
+    tmp_path: Path, legacy: str, new: str, code: int, message: str,
+) -> None:
+    fake = f"""
+admin() {{
+  case "$3:$([ "$3" = exo-cell-{CELL_ID} ] && echo {legacy} || echo {new})" in
+    *:absent) ;;
+    *:labelled) printf '%s {CELL_ID}' "$3" ;;
+    *:forbidden) echo 'Error from server (Forbidden): namespaces is forbidden' >&2; return 1 ;;
+  esac
+}}
+resolve_cell_namespace {CELL_ID}
+"""
+    result = _restore_shell(tmp_path, fake)
+
+    assert result.returncode == code, result.stderr
+    assert message in (result.stdout if code == 0 else result.stderr)

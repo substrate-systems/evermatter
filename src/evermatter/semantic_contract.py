@@ -17,7 +17,7 @@ import threading
 import time
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from dataclasses import fields as dataclass_fields
@@ -44,6 +44,7 @@ from . import (
     obsidian_links,
     page_fields,
     relation_endpoints,
+    relation_options,
     relation_registry,
     request_budget,
     semantic_authoring,
@@ -94,7 +95,6 @@ _CONNECTIVITY_ORIGINS = frozenset(
     }
 )
 _MAX_WIKILINK_FACTS_PER_PAGE = 32
-_AUTHORED_SCHEMA_ORIGINS = frozenset({"markdown_relation", "semantic_relation"})
 _CREATE_LIKE = frozenset({"create", "replacement", "adoption_compile", "tier2_create"})
 # Bulk operations the generic-relation barrier skips: a batch import authors edges in numbers
 # that no caller can answer one by one, and its reviewer already decides each page as a whole.
@@ -332,6 +332,8 @@ class SemanticPageState:
     neutral_document: SemanticUnitDocument | None = field(default=None, repr=False)
     # None means that an older state did not retain carrier coverage.
     prose_carriers: Mapping[str, Any] | None = field(default=None, repr=False)
+    # Where the body starts in the newline-normalized source; embed offsets add it to unit positions.
+    source_body_start: int | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "frontmatter", _freeze(dict(self.frontmatter)))
@@ -754,6 +756,9 @@ class ContractFinding:
     resolved_rule: tuple[str, str, str]
     contracts: tuple[str, ...] = ()
     provenance: tuple[tuple[str, str, str, str], ...] = ()
+    #: The relation keys that settle the finding, best first, for an agent reply to list; most findings have none.
+    #: It stays off `as_dict`: a finding list shares a byte budget, and each copy of the names would cost rows.
+    options: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -1301,6 +1306,7 @@ class SemanticCorpusContext:
 
     vault_root: Path
     pages: Mapping[str, SemanticPageState]
+    #: Entries are ordered by vault-relative path, including after a page delta.
     resolver_entries: tuple[tuple[str, str], ...]
     resolver_full_paths: frozenset[str]
     resolver_kb_stripped: frozenset[str]
@@ -1909,12 +1915,15 @@ def _parse_page_state(
     raw_source = source
     logical_source = raw_source.replace("\r\n", "\n").replace("\r", "\n")
     frontmatter, body, _ = vault.parse_frontmatter(logical_source)
+    source_body_start = len(logical_source) - len(body)
     page_type_value = frontmatter.get("type")
     page_type = str(page_type_value) if page_type_value else None
     projects = _page_projects(frontmatter)
     normalized_id = read_identity(frontmatter).id
     registry = relation_registry or globals()["relation_registry"].core_registry()
     language = language_registry or semantic_language_registry.core_registry()
+    # Both the resident resolver and a full build need the original body. Blanking prose first can change the title.
+    title = vault.resolve_display_title(frontmatter, body, rel_path)
     body, prose_carriers = authored_body(body, rel_path)
     candidates = semantic_units.scan_semantic_units(body, path=rel_path)
     document = semantic_units.parse_semantic_units(
@@ -1930,7 +1939,6 @@ def _parse_page_state(
         project=None,
         page_type=page_type,
     )
-    title = vault.resolve_display_title(frontmatter, body, rel_path)
     # Collected here, where the body is already in scope, so fact derivation
     # never re-reads the file. Deduped by normalized target and capped, because
     # a pathological page would otherwise inflate the corpus fact graph.
@@ -2027,6 +2035,7 @@ def _parse_page_state(
         ),
         neutral_document=document,
         prose_carriers=prose_carriers,
+        source_body_start=source_body_start,
     )
 
 
@@ -2175,7 +2184,7 @@ class ReferenceIdentitySnapshot:
 
 @dataclass(frozen=True, slots=True)
 class ReferenceWikilinkResolution:
-    """One I/O-free wikilink resolution from an exact cached corpus context."""
+    """One wikilink resolution from an exact corpus and the caller's path history."""
 
     status: str
     path: str | None = None
@@ -2509,58 +2518,139 @@ def current_writer_resolver_entries(
             return decline(CHANGED_DURING_PROOF)
 
 
+def resolve_corpus_wikilinks(
+    context: SemanticCorpusContext, raw_targets: Iterable[str], visible: Callable[[str], bool] | None = None,
+) -> dict[str, ReferenceWikilinkResolution]:
+    """Resolve one operation's links after bounded reads of the histories they can name."""
+    from . import prior_claims
+    from .cli_ops import OpError
+    from .collection_store import aliases, connection
+    from .structured_collections import CollectionError
+
+    targets = tuple(dict.fromkeys(raw_targets))
+    resolved: dict[str, ReferenceWikilinkResolution] = {}
+    slashed: dict[str, str] = {}
+    for raw in targets:
+        cleaned = vault.wikilink_page_key(vault.split_wikilink_target(raw)[0])
+        if "/" not in cleaned:
+            continue
+        for axis, key in vault.wikilink_key_stages(cleaned):
+            if axis != "path":
+                continue
+            matches = vault.wikilink_candidates(context.resolver_candidates_by_key, (key,), visible=visible)
+            if matches:
+                resolved[raw] = (ReferenceWikilinkResolution("resolved", matches[0].path) if len(matches) == 1
+                                 else ReferenceWikilinkResolution("ambiguous"))
+                break
+        else:
+            slashed[raw] = cleaned
+    bound_claims = getattr(context, "prior_claims", None)
+    if bound_claims is not None:
+        claimants = bound_claims.claimants
+    else:
+        keys = set(slashed.values())
+
+        def admitted_paths(paths: set[str]) -> set[str]:
+            return {
+                path for path in paths
+                if any(c.path == path for c in context.resolver_candidates_by_key.get(vault._wikilink_path_key(path), ()))
+                and (visible is None or visible(path))
+            }
+
+        claims = prior_claims.claimants_for_keys(
+            context.vault_root, keys | {managed_join(key) for key in keys}, admitted_paths,
+        )
+
+        def claimants(key: str) -> Iterable[str]:
+            return claims.get(key, ())
+
+    resolver = context.link_resolver() if slashed else None
+    for raw in slashed:
+        prior = vault.prior_path_pages(
+            context.vault_root, raw, resolver, visible=visible if bound_claims is not None else None, claimants=claimants,
+        )
+        if prior:
+            resolved[raw] = (ReferenceWikilinkResolution("resolved", prior[0]) if len(prior) == 1
+                             else ReferenceWikilinkResolution("ambiguous"))
+    remaining = {key for raw, key in slashed.items() if raw not in resolved}
+    retired: Collection[str] = ()
+    if remaining:
+        try:
+            retired = aliases.stored_link_targets(context.vault_root, remaining)
+        except (CollectionError, connection.CollectionStoreError, OpError):
+            # Keep completed path proofs and unrelated titles when the store cannot check its aliases.
+            unresolved_aliases = {key for key in remaining if aliases.retired_spellings(key)}
+            for raw, key in slashed.items():
+                if key in unresolved_aliases and raw not in resolved:
+                    resolved[raw] = ReferenceWikilinkResolution("unavailable")
+    return {
+        raw: resolved[raw] if raw in resolved else _resolve_reference_wikilink_from_context(
+            context, raw, visible, retired=retired,
+        )
+        for raw in targets
+    }
+
+
 def _resolve_reference_wikilink_from_context(
     context: SemanticCorpusContext,
     raw_target: str,
     visible: Callable[[str], bool] | None = None,
+    *,
+    retired: Collection[str] | None = None,
 ) -> ReferenceWikilinkResolution:
-    """Resolve against immutable context maps, preserving union ambiguity.
+    """Resolve against immutable context maps, preserving union ambiguity for bare names.
+
+    A slashed target checks live, prior, and retired paths before the title. A retired row
+    resolves the name without an ordinary page endpoint. A bare name keeps
+    this copy's own rule: its stem and title matches are one set, so a page whose file name
+    is the name and another whose title is the name make the link ambiguous. A relation's
+    end must name one page, and `normalize_wikilink`'s stem-first answer could pick the
+    wrong one silently.
+    A link that no stage resolves takes the writer's last step (`_obsidian_reference`).
 
     `visible` restricts every match to the pages it admits (a writer's own
     view, see `vault.writer_link_visibility`); `None` matches every page.
     """
 
-    cleaned = str(raw_target or "").strip()
-    if cleaned.startswith("[[") and cleaned[-2:] == "]]":
-        cleaned = cleaned[2:-2].strip()
-    cleaned = cleaned.split("|", 1)[0].split("#", 1)[0]
-    cleaned = cleaned.removesuffix(".md").strip().strip("/")
-    if not cleaned:
+    cleaned = vault.wikilink_page_key(vault.split_wikilink_target(raw_target)[0])
+    stages = vault.wikilink_key_stages(cleaned) if cleaned else []
+    if not stages:
         return ReferenceWikilinkResolution("unresolved")
-
     if "/" in cleaned:
-        for key in (cleaned, managed_join(cleaned)):
-            matches = vault.wikilink_candidates(
-                context.resolver_candidates_by_key, (key,), visible=visible
-            )
-            if len(matches) > 1:
-                return ReferenceWikilinkResolution("ambiguous")
-            if matches:
-                return ReferenceWikilinkResolution("resolved", matches[0].path)
-        # No Knowledge-Base-relative step follows: `normalize_wikilink` matches that form
-        # by `managed_join(cleaned)` in `full_paths`, which the second candidate above
-        # already tried. Testing `kb_stripped` instead would let a hidden vault-root page
-        # with the same name decide the result.
+        if retired is None:
+            return resolve_corpus_wikilinks(context, (raw_target,), visible)[raw_target]
+        if cleaned in retired:
+            return ReferenceWikilinkResolution("retired")
+        key = vault.title_key(cleaned)
+        matches = vault.wikilink_candidates(
+            context.resolver_candidates_by_key, context.resolver_titles.get(key, ()), title_key=key, visible=visible,
+        )
+        if len(matches) > 1:
+            return ReferenceWikilinkResolution("ambiguous")
+        if matches:
+            return ReferenceWikilinkResolution("resolved", matches[0].path)
         return _obsidian_reference(context, cleaned, visible)
 
-    matches = {
-        candidate.path for candidate in vault.wikilink_candidates(
-            context.resolver_candidates_by_key,
-            context.resolver_stems.get(cleaned, ()), visible=visible,
+    found: set[str] = set()
+    for axis, key in stages:
+        if axis == "path":
+            continue  # a bare name's path keys name the same files its stem does
+        keys = (
+            context.resolver_stems.get(key, ())
+            if axis == "stem"
+            else context.resolver_titles.get(key, ())
         )
-    }
-    matches.update(
-        candidate.path for candidate in vault.wikilink_candidates(
-            context.resolver_candidates_by_key,
-            context.resolver_titles.get(vault.title_key(cleaned), ()),
-            title_key=vault.title_key(cleaned), visible=visible,
+        found.update(
+            candidate.path for candidate in vault.wikilink_candidates(
+                context.resolver_candidates_by_key, keys,
+                title_key=key if axis == "title" else None, visible=visible,
+            )
         )
-    )
-    if len(matches) > 1:
+    if len(found) > 1:
         return ReferenceWikilinkResolution("ambiguous")
-    if not matches:
+    if not found:
         return _obsidian_reference(context, cleaned, visible)
-    return ReferenceWikilinkResolution("resolved", next(iter(matches)))
+    return ReferenceWikilinkResolution("resolved", next(iter(found)))
 
 
 def _obsidian_reference(
@@ -2585,17 +2675,27 @@ def resolve_reference_wikilink(
     snapshot: ReferenceIdentitySnapshot | None,
     raw_target: str,
 ) -> ReferenceWikilinkResolution:
-    """Resolve from one exact current cached context without filesystem work."""
+    return resolve_reference_wikilinks(vault_root, snapshot, (raw_target,))[raw_target]
+
+
+def resolve_reference_wikilinks(
+    vault_root: Path,
+    snapshot: ReferenceIdentitySnapshot | None,
+    raw_targets: Iterable[str],
+) -> dict[str, ReferenceWikilinkResolution]:
+    """Resolve from one exact current cached context without walking the vault or rereading pages."""
     root = Path(vault_root)
+    targets = tuple(dict.fromkeys(raw_targets))
+    unavailable = ReferenceWikilinkResolution("unavailable")
     if snapshot is None or not reference_identity_snapshot_is_current(root, snapshot):
-        return ReferenceWikilinkResolution("unavailable")
+        return dict.fromkeys(targets, unavailable)
     context = snapshot._cache_context_identity
     if not isinstance(context, SemanticCorpusContext):
-        return ReferenceWikilinkResolution("unavailable")
-    result = _resolve_reference_wikilink_from_context(context, raw_target)
+        return dict.fromkeys(targets, unavailable)
+    results = resolve_corpus_wikilinks(context, targets)
     if not reference_identity_snapshot_is_current(root, snapshot):
-        return ReferenceWikilinkResolution("unavailable")
-    return result
+        return dict.fromkeys(targets, unavailable)
+    return results
 
 
 @dataclass(frozen=True, slots=True)
@@ -2717,6 +2817,7 @@ def _store_resident_entry(
     The files that the store does not own have no such revision, so a walk proves them. This needs no
     freshness registry: a store-mode watcher seeds none. A file's entry holds what its build reads of it
     besides its bytes (``_file_entry``), so a chmod or a new hard link fails the proof as an edit does.
+    When the walk finds only such files changed, the entry advances by them (``_advance_unowned_files``).
     """
     share = _WRITER_CENSUS.get() if writer_resolver else None
     if _store_census_owns(root) is None:
@@ -2731,14 +2832,80 @@ def _store_resident_entry(
     if writer_proof is not None and writer_proof[0] == root and writer_proof[1] is entry:
         return entry
     disk = _disk_page_census(root)
-    if disk is None or disk != frozenset(item for item in entry[0] if item[1] == "f"):
+    if disk is None:
+        # DEBUG, as the census logs its cause: a tree that holds an alias declines every lookup until it goes.
+        log.debug("semantic corpus advance declined reason=%s", "census_unsafe")
         return None
+    if disk != frozenset(item for item in entry[0] if item[1] == "f"):
+        entry = _advance_unowned_files(root, cache_key, entry, disk, registry, language)
+        if entry is None:
+            return None
     if share is not None:
         from .collection_store.preview import bound_writer
 
         if bound_writer(root) is not None:
             share.proof = (root, entry)
     return entry
+
+
+def _advance_unowned_files(
+    root: Path,
+    cache_key: tuple[str, str],
+    entry: tuple[tuple, SemanticCorpusContext],
+    disk: frozenset[_FileEntry],
+    registry: relation_registry.RelationRegistry,
+    language: semantic_language_registry.SemanticLanguageRegistry,
+) -> tuple[tuple, SemanticCorpusContext] | None:
+    """The resident ``entry`` advanced by the files that the store does not own whose walk moved, else None.
+
+    ``disk`` is the walk that differed from the entry: a new or edited file of a script or an editor,
+    or a view page that the store publishes. Each such file costs a page delta, where a decline sends
+    the writer's resolver and the background builder to a read of every stored page. The new census
+    keeps the walk's own entries, taken before the delta reads the files, so a file that changes after
+    the walk differs again at the next walk and is read again.
+
+    It declines, logging the reason, and the caller builds from nothing as before, when no page delta
+    applies (``_markdown_census_delta``: a mode, link or owner change), more than
+    ``_PAGE_DELTA_LIMIT`` files moved, the store, its configuration or the entry moved, the delta's
+    locality is not provable, or a file cannot be read.
+    """
+    from .vault_store import read
+
+    def declined(reason: str) -> None:
+        log.info("semantic corpus advance declined reason=%s", reason)
+
+    walked = tuple(sorted({*(item for item in entry[0] if item[1] != "f"), *disk}))
+    changed = _markdown_census_delta(entry[0], walked)
+    if changed is None:
+        return declined("unowned_change_not_a_page_delta")
+    if len(changed) > _PAGE_DELTA_LIMIT:
+        return declined("too_many_pages_named")
+    with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
+        with _CORPUS_CONTEXT_CACHE_LOCK:
+            if _CORPUS_CONTEXT_CACHE.get(cache_key) is not entry:
+                return declined("census_moved")
+        # The configuration and the capture inventory's store witness read one store state.
+        with read.snapshot(root) as view, read.pinned(root, view):
+            if _config_census(root) != _stored_config_census(entry[0]):
+                return declined("census_moved")
+            try:
+                context = _reconcile_markdown_delta(
+                    root, entry[1], changed,
+                    relation_definitions=registry, language=language, patch_only=True,
+                )
+            except Exception:  # noqa: BLE001 - the build from nothing reads the file again and raises its own error.
+                log.info("semantic corpus advance declined reason=%s", "file_unreadable", exc_info=True)
+                return None
+        if context is None:
+            return declined("delta_not_local")
+        advanced = (walked, context)
+        with _CORPUS_CONTEXT_CACHE_LOCK:
+            if _CORPUS_CONTEXT_CACHE.get(cache_key) is not entry:
+                return declined("census_moved")
+            _CORPUS_CONTEXT_CACHE[cache_key] = advanced
+            # A store-mode vault keeps no caption (`advance_corpus_for_store_commit`).
+            _drop_corpus_caption_locked(cache_key)
+    return advanced
 
 
 def _bound_release_cache(root: Path):
@@ -3032,7 +3199,7 @@ def _observe_census_walk(elapsed_ms: float, outcome: str) -> None:
     """
     try:
         metrics.observe_duration_ms(
-            "exomem_corpus_census_walk_ms",
+            "evermatter_corpus_census_walk_ms",
             elapsed_ms,
             {"caller": current_call_context(), "outcome": outcome},
         )
@@ -3106,16 +3273,13 @@ def _config_inputs(root: Path) -> tuple[Path, ...]:
     )
 
 
-def _markdown_name(name: str) -> bool:
-    """Whether a file name has the ``.md`` suffix, in any letter case (``Path.suffix``: a name that is only
-    the suffix has none). A file extension is a closed set that the format fixes."""
-    return len(name) > 3 and name.casefold().endswith(".md")
+_markdown_name = vault.is_markdown_name
 
 
 _FileEntry = tuple[str, str, int, int, int, int, int, int]
 
 
-def _file_entry(rel: str, info: os.stat_result, path: str | os.PathLike[str]) -> _FileEntry:
+def _file_entry(rel: str, info: os.stat_result) -> _FileEntry:
     """The census entry of a Markdown file, from the one ``lstat`` that the walk takes of it.
 
     Size and mtime say that its bytes may have changed. The mode (type and permission bits), the link
@@ -3124,13 +3288,10 @@ def _file_entry(rel: str, info: os.stat_result, path: str | os.PathLike[str]) ->
     neither size nor mtime. An access-control list or a security label is in no stat result, so no entry
     carries it.
 
-    The link count is the one that the vault walk's rule reads (``lstat``). A directory entry's own stat
-    withholds it (zero) on Windows, so only there is the file stat'ed again, as ``semantic_census`` does
-    for the file id; on POSIX the entry costs no further stat. A walk and a patch then record the same
-    entry for the same file on every platform.
+    The link count is the one that the vault walk's rule reads (``lstat``), so a walk and a patch record
+    the same entry for the same file on every platform. A directory entry's own stat would not do: it
+    withholds the link count (zero) on Windows.
     """
-    if not info.st_nlink:
-        info = os.stat(path, follow_symlinks=False)
     return (rel, "f", info.st_size, info.st_mtime_ns, info.st_mode, info.st_nlink, info.st_uid, info.st_gid)
 
 
@@ -3173,72 +3334,93 @@ def _disk_page_census(root: Path) -> frozenset[_FileEntry] | None:
     kb = vault.kb_root(root)
     owned = _store_census_owns(root)
 
-    def strict_walk(directory: Path, directory_rel: str) -> None:
+    def strict_name(folder: find_corpus.WalkFolder, name: str, directory: bool) -> bool:
         # Mirror of _build_identity_census: every canonical entry under KB,
         # alias-free. Closed runtime namespaces are never knowledge inputs.
-        at_kb_root = directory == kb
-        for child in os.scandir(directory):
-            request_budget.checkpoint()
-            rel = f"{directory_rel}/{child.name}"
-            if owned is not None and owned(rel):
-                continue
-            if _prune_identity_census_name(child.name, at_kb_root=at_kb_root):
-                continue
-            # Alias refusal comes first and applies to EVERY entry, exactly as
-            # in the walk this mirrors: an aliased subtree can hide or
-            # duplicate pages whatever its name looks like, so filtering by
-            # suffix ahead of this check would open a hole.
-            if child.is_symlink():
-                raise _CensusUnsafe
-            is_directory = child.is_dir(follow_symlinks=False)
-            # Filter BEFORE the stat -- the half of #528 that fixed
-            # `_build_identity_census` but never reached this mirror. The
-            # managed root also holds SQLite's transient sidecars
-            # (`.embeddings.sqlite-wal`, `-shm`), created and dropped as
-            # connections open and close. They are not census input, so
-            # statting them bought nothing and cost a race: one vanishing
-            # between the listing and the stat raised FileNotFoundError, which
-            # the handler below turns into a census of `None` -- degrading
-            # every caller to an uncached full build (#561).
-            if not is_directory and not _markdown_name(child.name):
-                continue
-            # A `.md` that vanishes in that same window still fails closed,
-            # unlike in `_build_identity_census`, which skips it. That walk
-            # reports a snapshot; this one is a cache key, and `None` costs
-            # one uncached build where silently omitting a page could vouch
-            # for a cached context the corpus no longer matches.
-            info = child.stat(follow_symlinks=False)
-            if vault._is_reparse(info):
-                raise _CensusUnsafe
-            if stat.S_ISDIR(info.st_mode):
-                strict_walk(Path(child.path), rel)
-                continue
-            if not stat.S_ISREG(info.st_mode):
-                raise _CensusUnsafe
-            entries.add(_file_entry(rel, info, child.path))
+        if owned is not None and owned(folder.below + name):
+            return False
+        if _prune_identity_census_name(name, at_kb_root=folder.top):
+            return False
+        # Filter a file BEFORE the stat -- the half of #528 that fixed
+        # `_build_identity_census` but never reached this mirror. The
+        # managed root also holds SQLite's transient sidecars
+        # (`.embeddings.sqlite-wal`, `-shm`), created and dropped as
+        # connections open and close. They are not census input, so
+        # statting them bought nothing and cost a race: one vanishing
+        # between the listing and the stat raised FileNotFoundError, which
+        # the handler below turns into a census of `None` -- degrading
+        # every caller to an uncached full build (#561). A folder entry, a
+        # link included, is always stat'ed, so an alias meets the kind test
+        # whatever its name looks like.
+        return directory or _markdown_name(name)
 
-    def loose_walk(directory: Path, directory_rel: str) -> None:
-        # Mirror of vault.walk_vault_md: skip dirs and sync-conflict copies, and leave out every link or reparse
-        # point, a folder or a page, as its `lstat` rule does. The listing says a link is one with no stat on POSIX.
-        for child in os.scandir(directory):
-            request_budget.checkpoint()
-            rel = f"{directory_rel}/{child.name}" if directory_rel else child.name
-            if owned is not None and owned(rel):
-                continue
-            if child.is_dir(follow_symlinks=False):
-                if vault.in_excluded_scan_dir(rel) or _listing_is_reparse_folder(child):
-                    continue
-                loose_walk(Path(child.path), rel)
-            elif _markdown_name(child.name) and ".sync-conflict-" not in child.name:
-                try:
-                    info = child.stat(follow_symlinks=False)
-                except FileNotFoundError:
-                    # Same race, same answer as the strict walk above: a page
-                    # that vanished between the listing and the stat is not in
-                    # this snapshot.
-                    continue
-                if _lstat_is_page_file(info):
-                    entries.add(_file_entry(rel, info, child.path))
+    def strict_kind(_entry: find_corpus.WalkEntry, info: os.stat_result) -> str | None:
+        # Alias refusal applies to EVERY entry that the name rule admits, exactly as
+        # in the walk this mirrors: an aliased subtree can hide or duplicate pages.
+        # A page, the common entry, is tested first.
+        if stat.S_ISREG(info.st_mode) and not vault._is_reparse(info):
+            return "md"
+        if stat.S_ISDIR(info.st_mode) and not vault._is_reparse(info):
+            return "dir"
+        raise _CensusUnsafe
+
+    def strict_listed(item: os.DirEntry) -> str:
+        # `strict_kind` for a folder that the listing types as a directory, which is no link.
+        if _listing_is_reparse_folder(item):
+            raise _CensusUnsafe
+        return "dir"
+
+    def loose_name(folder: find_corpus.WalkFolder, name: str, directory: bool) -> bool:
+        # Mirror of vault.walk_vault_md: skip dirs and sync-conflict copies.
+        if owned is not None and owned(folder.below + name):
+            return False
+        if directory:
+            return not vault.in_excluded_scan_dir(folder.below + name)
+        return _markdown_name(name) and ".sync-conflict-" not in name
+
+    def loose_kind(_entry: find_corpus.WalkEntry, info: os.stat_result) -> str | None:
+        # It leaves out every link or reparse point, a folder or a page, as the `lstat` rule of walk_vault_md does.
+        if _lstat_is_page_file(info):
+            return "md"
+        return "dir" if stat.S_ISDIR(info.st_mode) and not vault._is_reparse(info) else None
+
+    def loose_listed(item: os.DirEntry) -> str | None:
+        # `loose_kind` for a folder that the listing types as a directory, which is no link.
+        return None if _listing_is_reparse_folder(item) else "dir"
+
+    def refuse(_where: object, error: OSError) -> None:
+        raise error
+
+    def loose_stat_error(entry: find_corpus.WalkEntry, error: OSError) -> None:
+        # A `.md` that vanishes between the listing and the stat fails closed in the strict walk,
+        # unlike in `_build_identity_census`, which skips it: that walk reports a snapshot, and this
+        # one is a cache key, where `None` costs one uncached build but silently omitting a page
+        # could vouch for a cached context the corpus no longer matches. The loose walk has always
+        # left out a page that vanished in that window, and a folder that vanished fails closed.
+        if isinstance(error, FileNotFoundError) and not entry.folder:
+            return
+        raise error
+
+    # The strict walk's page stats, by path. The loose walk crosses the managed root again, and judges a page that
+    # the strict walk took by the same `lstat`, so the census holds one stat of each page.
+    taken: dict[str, os.stat_result] = {}
+
+    def walk(anchor: Path, prefix: str, rule: find_corpus.EntryRule, on_stat_error, *, strict: bool) -> None:
+        # From a stack, which keeps one folder open: the census is a set and needs no walk order.
+        pages = find_corpus.walk_tree(
+            anchor,
+            rule,
+            prefix=prefix,
+            stacked=True,
+            taken=None if strict else taken,
+            checkpoint=request_budget.checkpoint,
+            on_list_error=refuse,
+            on_stat_error=on_stat_error,
+        )
+        for entry, info in pages:
+            entries.add(_file_entry(entry.rel, info))
+            if strict:
+                taken[entry.path] = info
 
     try:
         try:
@@ -3250,8 +3432,11 @@ def _disk_page_census(root: Path) -> frozenset[_FileEntry] | None:
             # census must refuse to vouch for that tree rather than mask it.
             if not stat.S_ISDIR(kb_info.st_mode) or vault._is_reparse(kb_info):
                 raise _CensusUnsafe
-            strict_walk(kb, kb.relative_to(root).as_posix())
-        loose_walk(root, "")
+            # The managed root's own path is "." in a `root` vault, and the strict entries have always been spelled from it.
+            rule = find_corpus.EntryRule(strict_name, strict_kind, listed=strict_listed)
+            walk(kb, kb.relative_to(root).as_posix(), rule, refuse, strict=True)
+        rule = find_corpus.EntryRule(loose_name, loose_kind, listed=loose_listed)
+        walk(root, "", rule, loose_stat_error, strict=False)
     except _CensusUnsafe:
         # A deliberate refusal: the tree holds an alias or a nonregular page.
         log.debug("corpus census refused an unsafe tree at %s", root)
@@ -3752,7 +3937,7 @@ def _patch_markdown_census(
         else:
             # What the walk does with the path: a link, a folder or another file type has no entry.
             if _lstat_is_page_file(info):
-                entries[rel_path] = _file_entry(rel_path, info, path)
+                entries[rel_path] = _file_entry(rel_path, info)
             else:
                 entries.pop(rel_path, None)
     return tuple(sorted(entries.values()))
@@ -3886,9 +4071,9 @@ def _identity_guarded_delta_source(root: Path, rel_path: str) -> str | None:
             and access.access_tier(root, rel_path) == access.TIER_READ_WRITE
         )
         code = (
-            "ACTIVATION_MANIFEST_PAGE_UNREADABLE"
+            activation_manifest.MANIFEST_PAGE_UNREADABLE
             if governed_writable
-            else "IDENTITY_CENSUS_PAGE_UNREADABLE"
+            else activation_manifest.CENSUS_PAGE_UNREADABLE
         )
         raise activation_manifest.ActivationManifestError(
             code,
@@ -5018,7 +5203,7 @@ def _build_and_admit_corpus_context(root: Path, cache_key: tuple[str, str]) -> b
         build_ms = (time.perf_counter() - started) * 1000.0
         # Keep the publisher's full-build cost visible independently of warmup.
         metrics.observe_duration_ms(
-            "exomem_corpus_build_ms",
+            "evermatter_corpus_build_ms",
             build_ms,
             {"caller": current_call_context(), "outcome": "populate"},
         )
@@ -5291,6 +5476,7 @@ def build_corpus_context_with_census(
     enriches the pages it may see and keeps nothing.
     """
     from .governance import egress
+    from .governance.principal import effective_principal
 
     root = Path(vault_root)
     basis = status_basis or lifecycle_statuses.Basis(root)
@@ -5349,7 +5535,16 @@ def build_corpus_context_with_census(
         )
 
     with egress.disclosure_boundary(root, "semantic_corpus_admission", sink=True):
-        visible = egress.restricted_release_filter(root)
+        # `restricted_release_filter` hands a bound store's owner a filter too, to keep collection views
+        # current, which costs a store-thread write minutes and also withheld tombstoned pages and views whose
+        # bytes are not the current render. The owner gets the corpus that file mode gives, built off the
+        # store thread. The explicit principal keeps a caller that no surface bound restricted:
+        # `caller_restricted(root)` reads that caller as unrestricted wherever no connector boundary is armed.
+        visible = (
+            egress.restricted_release_filter(root)
+            if egress.caller_restricted(root, principal=effective_principal())
+            else None
+        )
         restricted = visible is not None or writer_visibility is not None
         report["restricted"] = int(restricted)
         memo = prepared = None
@@ -5404,14 +5599,15 @@ def build_corpus_context_with_census(
         if cache is not None:
             # Which saves still decide collection views again, and why, as the desktop reads it.
             log.info(
-                "semantic corpus admission views_decided=%d kept_hits=%d last_drop=%s kept_key=%s",
-                cache.view_decisions - decided[0], cache.view_hits - decided[1], cache.last_drop, cache.kept_key_digest,
+                "semantic corpus admission views_decided=%d kept_hits=%d last_drop=%s last_whole_drop=%s kept_key=%s",
+                cache.view_decisions - decided[0], cache.view_hits - decided[1], cache.last_drop,
+                cache.last_whole_drop, cache.kept_key_digest,
             )
         withheld = frozenset() if admitted is None else frozenset(context.pages) - admitted
         report["withheld"] = len(withheld)
         report["admit_ms"] = (time.perf_counter() - admit_started) * 1000.0
-        # A kind or label save keeps most pages' parse. A bound store filters the owner too, so the
-        # test is whether this caller sees every page; any other caller re-parses its own.
+        # A kind or label save keeps most pages' parse. A page this caller is withheld, or a writer
+        # whose links resolve over fewer pages, re-parses its own.
         reuse = (
             _HeadingReuse.between(stale, definitions, selection)
             if stale is not None and not withheld and writer_visibility is None
@@ -5516,6 +5712,7 @@ def build_corpus_context_with_census(
                 writer_visibility=view,
                 resolver_source=context,
                 activation_census=context.activation_census,
+                withheld=withheld,
             )
             if patched is not None:
                 return patched
@@ -5792,7 +5989,7 @@ def _build_corpus_context_with_census(
                         # No changed page: only the store revision moved, as a commit of no page
                         # that a build reads moves it. The context stands for the new census.
                         if changed_paths:
-                            _record_store_thread_corpus_work(root, "exomem_store_thread_corpus_reconciles_total")
+                            _record_store_thread_corpus_work(root, "evermatter_store_thread_corpus_reconciles_total")
                         context = entry[1] if not changed_paths else _reconcile_markdown_delta(
                             root,
                             entry[1],
@@ -5940,7 +6137,7 @@ def _build_corpus_context_with_census(
                     join_deadline=join_deadline,
                 )
         started = time.perf_counter()
-        _record_store_thread_corpus_work(root, "exomem_store_thread_corpus_builds_total")
+        _record_store_thread_corpus_work(root, "evermatter_store_thread_corpus_builds_total")
         context = _build_corpus_context_uncached(
             root,
             candidate=candidate,
@@ -5949,7 +6146,7 @@ def _build_corpus_context_with_census(
         )
         build_ms = (time.perf_counter() - started) * 1000.0
         metrics.observe_duration_ms(
-            "exomem_corpus_build_ms",
+            "evermatter_corpus_build_ms",
             build_ms,
             {"caller": current_call_context(), "outcome": "rebuild"},
         )
@@ -5977,7 +6174,7 @@ def _build_corpus_context_with_census(
                         stable_census = None
                         break
                     if changed_paths:
-                        _record_store_thread_corpus_work(root, "exomem_store_thread_corpus_reconciles_total")
+                        _record_store_thread_corpus_work(root, "evermatter_store_thread_corpus_reconciles_total")
                         context = _reconcile_markdown_delta(
                             root,
                             context,
@@ -6157,7 +6354,7 @@ def _read_loose_page(root: Path, rel_path: str, disk_path: Path) -> str | None:
             and access.access_tier(root, rel_path) == access.TIER_READ_WRITE
         ):
             raise activation_manifest.ActivationManifestError(
-                "ACTIVATION_MANIFEST_PAGE_UNREADABLE",
+                activation_manifest.MANIFEST_PAGE_UNREADABLE,
                 f"could not read governed semantic page {disk_path}: {error}",
             ) from error
         return None
@@ -6169,15 +6366,20 @@ def _read_corpus_source(root: Path, path: Path) -> str:
     return vault.read_guarded_text(root, path)[0]
 
 
+UNREADABLE_PAGE_CODES = frozenset(
+    {activation_manifest.MANIFEST_PAGE_UNREADABLE, activation_manifest.CENSUS_PAGE_UNREADABLE}
+)
+
+
 def _unreadable_identity_page(
     root: Path, rel: str, path: Path
 ) -> activation_manifest.ActivationManifestError:
     """The refusal for a page that the identity census admits and cannot read."""
     code = (
-        "ACTIVATION_MANIFEST_PAGE_UNREADABLE"
+        activation_manifest.MANIFEST_PAGE_UNREADABLE
         if activation.is_managed_governed_path(root, path)
         and access.access_tier(root, rel) == access.TIER_READ_WRITE
-        else "IDENTITY_CENSUS_PAGE_UNREADABLE"
+        else activation_manifest.CENSUS_PAGE_UNREADABLE
     )
     return activation_manifest.ActivationManifestError(
         code,
@@ -6186,19 +6388,33 @@ def _unreadable_identity_page(
 
 
 def _strict_page_identity(rel: str, source: str) -> str | None:
-    """The stable identity that the identity census reads from a page's text, by its strict parse:
-    frontmatter that the parse refuses refuses the census."""
+    """The stable identity that the identity census reads from a page's text, by its strict parse.
+
+    Frontmatter that the strict parse refuses holds no identity when the lenient parse, which every
+    read uses, finds no identity key either: reads resolve no reference to such a page, so it cannot
+    take part in uniqueness, and one broken page never blocks writes to the others. The audit names
+    it (`frontmatter_compliance`). A refused page whose lenient parse still finds an identity key,
+    such as a duplicated key that the lenient parse resolves to its last value, refuses the census:
+    leaving it out would let a second page take its identity unseen.
+    """
     # Newlines as `_parse_page_state` and the reference scan read them:
     # on raw bytes a CR-only page shows no frontmatter, so no identity.
     logical_source = source.replace("\r\n", "\n").replace("\r", "\n")
     try:
         frontmatter, _, _ = vault.parse_frontmatter(logical_source, strict=True)
     except vault.FrontmatterError as error:
+        lenient, _, _ = vault.parse_frontmatter(logical_source)
+        if not read_identity(lenient).present:
+            return None
         raise activation_manifest.ActivationManifestError(
             error.code,
-            f"could not safely inspect stable identity at {rel}",
+            f"could not safely inspect stable identity at {rel}: {error.reason}",
         ) from error
     return read_identity(frontmatter).id
+
+
+def _casefolded_name(item: os.DirEntry) -> str:
+    return item.name.casefold()
 
 
 def _build_identity_census(
@@ -6220,76 +6436,76 @@ def _build_identity_census(
     def unreadable(rel: str, path: Path) -> activation_manifest.ActivationManifestError:
         return _unreadable_identity_page(root, rel, path)
 
-    def walk(directory: Path) -> None:
-        try:
-            children = sorted(os.scandir(directory), key=lambda item: item.name.casefold())
-        except OSError as error:
+    def unsafe_entry() -> activation_manifest.ActivationManifestError:
+        return activation_manifest.ActivationManifestError(
+            "IDENTITY_CENSUS_UNSAFE_ENTRY",
+            "stable-identity census contains a filesystem alias",
+        )
+
+    def name(folder: find_corpus.WalkFolder, entry_name: str, directory: bool) -> bool:
+        if _prune_identity_census_name(entry_name, at_kb_root=folder.top):
+            return False
+        # The store holds this path's pages; their files are projections it reads below.
+        if owned is not None and owned(folder.below + entry_name):
+            return False
+        # Filter a file BEFORE the stat. The managed root also holds
+        # SQLite's transient sidecars (`.embeddings.sqlite-shm`, `-wal`),
+        # created and dropped as embedding connections open and close.
+        # They are not census input, so statting them bought nothing and
+        # cost a race: the sidecar could vanish in the window between the
+        # listing and the stat, and the FileNotFoundError escalated into a
+        # hard census failure (#528). A folder entry, a link included, is
+        # always stat'ed, so an alias meets the kind test whatever its name.
+        return directory or _markdown_name(entry_name)
+
+    def kind(entry: find_corpus.WalkEntry, info: os.stat_result) -> str | None:
+        # Alias refusal applies to EVERY entry that the name rule admits, exactly as
+        # before: an aliased subtree can hide or duplicate pages whatever its name.
+        if stat.S_ISLNK(info.st_mode) or vault._is_reparse(info):
+            raise unsafe_entry()
+        if stat.S_ISDIR(info.st_mode):
+            return "dir"
+        if not _markdown_name(entry.name):
+            return None
+        if not stat.S_ISREG(info.st_mode):
             raise activation_manifest.ActivationManifestError(
-                "IDENTITY_CENSUS_ENUMERATION_FAILED",
-                "could not enumerate the stable-identity census",
-            ) from error
-        for child in children:
-            request_budget.checkpoint()
-            if _prune_identity_census_directory(kb, directory, child.name):
-                continue
-            path = Path(child.path)
-            # The store holds this path's pages; their files are projections it reads below.
-            if owned is not None and owned(path.relative_to(root).as_posix()):
-                continue
-            # Alias refusal comes first and applies to EVERY entry, exactly as
-            # before: an aliased subtree can hide or duplicate pages whatever
-            # its name looks like, so filtering by suffix ahead of this check
-            # would open a hole. `is_symlink()` answers from the listing.
-            try:
-                if child.is_symlink():
-                    raise activation_manifest.ActivationManifestError(
-                        "IDENTITY_CENSUS_UNSAFE_ENTRY",
-                        "stable-identity census contains a filesystem alias",
-                    )
-                is_directory = child.is_dir(follow_symlinks=False)
-            except OSError as error:
-                raise activation_manifest.ActivationManifestError(
-                    "IDENTITY_CENSUS_ENTRY_UNREADABLE",
-                    "could not inspect a stable-identity census entry",
-                ) from error
-            # Filter BEFORE the stat. The managed root also holds
-            # SQLite's transient sidecars (`.embeddings.sqlite-shm`, `-wal`),
-            # created and dropped as embedding connections open and close.
-            # They are not census input, so statting them bought nothing and
-            # cost a race: the sidecar could vanish in the window between the
-            # listing and the stat, and the FileNotFoundError escalated into a
-            # hard census failure (#528).
-            if not is_directory and path.suffix.casefold() != ".md":
-                continue
-            try:
-                info = child.stat(follow_symlinks=False)
-            except FileNotFoundError:
-                # Deleted between the listing and the stat. The census is a
-                # snapshot, not a lock — a page that no longer exists is simply
-                # not in it, and change detection belongs to the freshness
-                # machinery. Every other OSError still fails closed below.
-                continue
-            except OSError as error:
-                raise activation_manifest.ActivationManifestError(
-                    "IDENTITY_CENSUS_ENTRY_UNREADABLE",
-                    "could not inspect a stable-identity census entry",
-                ) from error
-            if vault._is_reparse(info):
-                raise activation_manifest.ActivationManifestError(
-                    "IDENTITY_CENSUS_UNSAFE_ENTRY",
-                    "stable-identity census contains a filesystem alias",
-                )
-            if stat.S_ISDIR(info.st_mode):
-                walk(path)
-                continue
-            if path.suffix.casefold() != ".md":
-                continue
-            if not stat.S_ISREG(info.st_mode):
-                raise activation_manifest.ActivationManifestError(
-                    "IDENTITY_CENSUS_NONREGULAR_MARKDOWN",
-                    "stable-identity census contains nonregular Markdown",
-                )
-            rel = path.relative_to(root).as_posix()
+                "IDENTITY_CENSUS_NONREGULAR_MARKDOWN",
+                "stable-identity census contains nonregular Markdown",
+            )
+        # A file with another hard link is read, as it always was.
+        return "md"
+
+    def unlisted(_directory: str, error: OSError) -> None:
+        raise activation_manifest.ActivationManifestError(
+            "IDENTITY_CENSUS_ENUMERATION_FAILED",
+            "could not enumerate the stable-identity census",
+        ) from error
+
+    def unstatted(_entry: find_corpus.WalkEntry, error: OSError) -> None:
+        if isinstance(error, FileNotFoundError):
+            # Deleted between the listing and the stat. The census is a
+            # snapshot, not a lock — a page that no longer exists is simply
+            # not in it, and change detection belongs to the freshness
+            # machinery. Every other OSError still fails closed.
+            return
+        raise activation_manifest.ActivationManifestError(
+            "IDENTITY_CENSUS_ENTRY_UNREADABLE",
+            "could not inspect a stable-identity census entry",
+        ) from error
+
+    def walk(directory: Path) -> None:
+        prefix = directory.relative_to(root).as_posix()
+        for entry, _info in find_corpus.walk_tree(
+            directory,
+            find_corpus.EntryRule(name, kind),
+            prefix="" if prefix == "." else prefix,
+            sort_key=_casefolded_name,
+            checkpoint=request_budget.checkpoint,
+            on_list_error=unlisted,
+            on_stat_error=unstatted,
+        ):
+            path = Path(entry.path)
+            rel = entry.rel
             try:
                 source = _read_corpus_source(root, path)
             except FileNotFoundError:
@@ -6496,29 +6712,38 @@ def _context_with_page_delta(
     resolver_source: SemanticCorpusContext | None = None,
     activation_census: activation_manifest.ActivationCensus | None = None,
     prior_claims: Any = None,
+    withheld: frozenset[str] = frozenset(),
 ) -> SemanticCorpusContext | None:
     """The corpus of `pages` from `base` by re-deriving only what `delta` reaches.
 
     `delta` lists the paths whose state was added, replaced or removed.
     `resolver_source` is a context that already holds the resolver of `pages`;
     without it the resolver is patched from `base`. `prior_claims`, when given,
-    are the claims the links of `pages` resolve prior paths by. Returns None, and
-    the caller derives the whole corpus, whenever locality is not provable.
+    are the claims the links of `pages` resolve prior paths by. `withheld` names the
+    paths that `pages` holds as raw states, which a restricted caller's build keeps
+    for pages it may not see. Returns None, and the caller derives the whole corpus,
+    whenever locality is not provable; the reason goes to the debug log.
     """
     old = base.pages
     delta = tuple(path for path in delta if old.get(path) is not pages.get(path))
     if len(delta) > _PAGE_DELTA_LIMIT:
+        log.debug("page delta declined: %d changed pages exceed the limit", len(delta))
         return None
     if (registry.core_version, registry.extension_hash) != (
         base.registry.core_version, base.registry.extension_hash,
     ):
+        log.debug("page delta declined: the registry differs from the base's")
         return None
     for path in delta:
         before, after = old.get(path), pages.get(path)
-        if before is not None and after is not None and (
+        # A withheld page's raw state carries the structural parse's registry hashes, never the selection's that
+        # its enriched state has. The delta re-derives the page and every fact that targets it with `registry`
+        # below, so the hash difference cannot make a stale fact survive.
+        if path not in withheld and before is not None and after is not None and (
             before.relation_registry_hash != after.relation_registry_hash
             or before.language_registry_hash != after.language_registry_hash
         ):
+            log.debug("page delta declined: a changed page was parsed under other registries")
             return None
 
     ordered = pages if all(path in old for path in delta) and all(
@@ -6620,6 +6845,7 @@ def _context_with_page_delta(
                 affected.add(page.path)
                 stale_authors.add(page.path)
     if len(affected) > max(_PAGE_DELTA_LIMIT, len(pages) // 2):
+        log.debug("page delta declined: %d re-derived pages exceed the limit", len(affected))
         return None
     candidate_facts = _derive_relation_facts(
         base.vault_root,
@@ -6781,6 +7007,7 @@ def _resolve_target(
     visible: Callable[[str], bool] | None = None,
     *,
     source_path: str | None = None,
+    retired: Callable[[str], str | None] | None = None,
 ) -> tuple[str, str | None, str | None, str | None]:
     page_part, authored_anchor, alias = _target_parts(raw_target)
     if not page_part and authored_anchor and source_path:
@@ -6789,7 +7016,7 @@ def _resolve_target(
         return "resolved", f"{source_path}#{authored_anchor}", authored_anchor, alias
     try:
         normalized, _, candidate = vault._normalize_wikilink(
-            raw_target, root, resolver=resolver, strict=True, visible=visible
+            raw_target, root, resolver=resolver, strict=True, visible=visible, retired=retired,
         )
     except vault.AmbiguousWikilinkError:
         return "ambiguous", None, authored_anchor, alias
@@ -7003,14 +7230,19 @@ def stored_relationship_fact(
 
 def _relation_facts_from_rows(
     root: Path,
-    raw_facts: Iterable[Mapping[str, Any]],
+    raw_facts: Sequence[Mapping[str, Any]],
     resolver: vault.WikilinkResolver | None,
     registry: relation_registry.RelationRegistry,
     resolved_states: Mapping[str, SemanticPageState],
     writer_view: tuple[str, Callable[[str], bool]] | None,
 ) -> tuple[RelationFact, ...]:
+    from .collection_store import aliases
+
     occurrences: Counter[tuple[str, str, str, str, str, str]] = Counter()
     facts: list[RelationFact] = []
+    retired = aliases.batch_link_targets(
+        root, lambda: (raw["raw_target"] for raw in raw_facts if not raw.get("bound_target")),
+    )
     for raw in foreground_priority.yielding_in_bulk(raw_facts):
         state = raw["authored"]
         selected_registry = _authored_relations(state, registry)
@@ -7027,6 +7259,7 @@ def _relation_facts_from_rows(
                 if writer_view is not None and state.path == writer_view[0]
                 else None,
                 source_path=state.path,
+                retired=retired,
             )
         resolved_base = resolved_target.split("#", 1)[0] if resolved_target else None
         target_state = resolved_states.get(resolved_base or "")
@@ -7326,6 +7559,8 @@ class _WikilinkResolverView:
     rule_cache: list = field(default_factory=list, repr=False, compare=False)
     #: The corpus's own prior-path claims, when it binds any (`SemanticCorpusContext.prior_claims`).
     bound_claims: Any = None
+    #: The folder check kept for these maps (`vault.resolver_path_check`); they never change.
+    folder_memo: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     def obsidian_match(
         self, page: str, *, visible: Callable[[str], bool] | None = None
@@ -7365,11 +7600,14 @@ def _qualifying_body_wikilink_targets(
     visible: Callable[[str], bool] | None = None,
 ) -> tuple[str, ...]:
     """Resolve body links by normalized set membership without relation facts."""
+    from .collection_store import aliases
+
     resolver = corpus.link_resolver()
+    retired = aliases.batch_link_targets(corpus.vault_root, lambda: (raw for raw, _ in page.body_wikilinks))
     targets: list[str] = []
     for raw_target, _line in page.body_wikilinks:
         status, resolved, _anchor, _alias = _resolve_target(
-            corpus.vault_root, raw_target, resolver, visible  # type: ignore[arg-type]
+            corpus.vault_root, raw_target, resolver, visible, retired=retired  # type: ignore[arg-type]
         )
         if status != "resolved" or resolved is None:
             continue
@@ -8082,7 +8320,7 @@ def _observed_namespaces(
     required_relations: set[str] = set()
     allowed_relations: set[str] = set()
     for fact in writer_authored_facts(page, corpus):
-        if fact.origin not in _AUTHORED_SCHEMA_ORIGINS:
+        if fact.origin not in relation_registry.AUTHORED_ORIGINS:
             continue
         if fact.canonical_relation is not None:
             required_relations.add(fact.canonical_relation)
@@ -8245,14 +8483,22 @@ def spells_unlinked_reason() -> bool:
     return tool is not None and "unlinked_reason" in tool.model.model_fields
 
 
+#: The relations that a disposition remediation names in its own text. Findings share a bounded response budget, so
+#: the text names the best three; `options`, which the agent reply lists as its candidates, carries every named one.
+_REMEDIATION_RELATIONS = 3
+
+
 def _disposition_finding(
     page: SemanticPageState,
     disposition: RelationDisposition,
+    corpus: SemanticCorpusContext,
     *,
     existing: bool = True,
 ) -> ContractFinding | None:
     if disposition.satisfied or not page.eligible_compiled:
         return None
+    # The relations that settle the finding when they name a page that exists, so one corrected retry lands.
+    named = relation_options.named_relations(corpus.registry_for(page.path))
     decision_arguments = (
         "unlinked_reason explaining your bounded review decision"
         if spells_unlinked_reason()
@@ -8278,14 +8524,15 @@ def _disposition_finding(
             ("Add a qualifying typed relation. " + relation_review_stable_id_remediation())
             if existing and page.identity_kind == "path"
             else (
-                "Link a related page with a typed relation or a prose link in the body, or "
-                "re-issue the same "
+                "Link a related page by a prose link or a specific relation that the evidence states"
+                f"{relation_options.such_as(named[:_REMEDIATION_RELATIONS])}, or re-issue the same "
                 f"{'edit' if existing else 'creation'} with "
                 f"{decision_arguments}."
             )
         ),
         governed_element_identity=("relations", "disposition"),
         resolved_rule=RELATION_DISPOSITION_RULE,
+        options=named,
     )
 
 
@@ -8584,6 +8831,7 @@ def _raw_findings(
         disposition_finding = _disposition_finding(
             page,
             disposition,
+            corpus,
             existing=before is not None or mode == "posthoc",
         )
         if disposition_finding is not None:

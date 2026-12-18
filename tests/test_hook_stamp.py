@@ -23,7 +23,7 @@ import pytest
 
 from evermatter import hook_stamp, install_info
 from evermatter import install_hook as hook_module
-from evermatter._hooks import exomem_retrieve_nudge as retrieve
+from evermatter._hooks import evermatter_retrieve_nudge as retrieve
 
 PROMPT = "Please look at how the depot ledger reconciles and tell me what changed."
 STALE = "999.0.0"
@@ -119,7 +119,7 @@ def _run_hook(hook_dir: Path, profile: Path, session: str, **env: str) -> str:
     environment.update(env)
     done = subprocess.run(
         [
-            sys.executable, "-I", "-S", str(hook_dir / "exomem_retrieve_nudge.py"),
+            sys.executable, "-I", "-S", str(hook_dir / "evermatter_retrieve_nudge.py"),
             "--client", "claude", "--hook-home", str(profile), "--activation-mode", "mcp",
         ],
         input=json.dumps({"session_id": session, "prompt": PROMPT}),
@@ -299,7 +299,7 @@ def test_a_profile_bound_to_native_checkpoints_is_told_too(tmp_path, health):
     environment.pop("EVERMATTER_RETRIEVE_INJECT", None)
     done = subprocess.run(
         [
-            sys.executable, "-I", "-S", str(profile / "hooks" / "exomem_retrieve_nudge.py"),
+            sys.executable, "-I", "-S", str(profile / "hooks" / "evermatter_retrieve_nudge.py"),
             "--client", "claude", "--hook-home", str(profile), "--activation-mode", "mcp",
             "--refresh-event", "UserPromptSubmit",
         ],
@@ -330,7 +330,7 @@ def _deployed_hook(hook_dir: Path, profile: Path, monkeypatch):
     monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(profile))
     monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
     monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
-    spec = importlib.util.spec_from_file_location("deployed_retrieve_hook", hook_dir / "exomem_retrieve_nudge.py")
+    spec = importlib.util.spec_from_file_location("deployed_retrieve_hook", hook_dir / "evermatter_retrieve_nudge.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

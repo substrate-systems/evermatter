@@ -24,6 +24,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
+from .cloud_cell import CELL_ID_PATTERN
 from .media_slot_client import (
     ACQUIRE_PATH,
     POLL_PATH,
@@ -40,7 +41,7 @@ MAX_JOB_ENV = "EVERMATTER_MEDIA_SLOT_MAX_JOB_SECONDS"
 
 _MIB = 1024 * 1024
 # The shape of a cell ID (cloud_import_job checks the same); the network policy bounds who may send one.
-_CELL_ID = re.compile(r"[a-z2-7]{16}")
+_CELL_ID = re.compile(CELL_ID_PATTERN)
 # A shape check, not a vocabulary: the engine name only reaches the log, so it may not carry a
 # newline or a forged log line. Which name means what is for the operator reading it.
 _ENGINE = re.compile(r"[a-z0-9_-]{1,64}")

@@ -301,14 +301,17 @@ def main() -> None:
         if args.compare is not None:
             comparison = compare_faces(args.kind, spec, root, args.source, args.compare, args.detector_source)
     else:
+        sources = spec["recipe"].get("graph_sources", {})
         for name in spec["graphs"]:
+            source = args.source / sources.get(name, name)
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            if args.externalized:
-                shutil.copyfile(args.source / name, target)
-                shutil.copyfile((args.source / name).with_suffix(".data"), target.with_suffix(".data"))
+            # A renamed graph is re-saved: copying it would keep the old .data name inside the .onnx.
+            if args.externalized and source.name == target.name and source.with_suffix(".data").exists():
+                shutil.copyfile(source, target)
+                shutil.copyfile(source.with_suffix(".data"), target.with_suffix(".data"))
             else:
-                model = onnx.load(args.source / name, load_external_data=False)
+                model = onnx.load(source, load_external_data=False)
                 onnx.save_model(model, target, save_as_external_data=True, all_tensors_to_one_file=True, location=target.with_suffix(".data").name, size_threshold=1024)
         for name in spec["recipe"].get("offline_optimized", []):
             optimize_offline(root / name)

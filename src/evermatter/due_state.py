@@ -982,12 +982,78 @@ def _refs_resolver(
     return resolve
 
 
+def _reflection_keys(
+    vault_root: Path, collection: str, entries: Iterable[Mapping[str, Any]],
+) -> frozenset[str] | None:
+    """Resolve one collection's reflecting items together. File-backed records use their path guard."""
+    writer = selected_writer(vault_root, collection)
+    if writer is None:
+        return None
+    keys = {
+        str(record.get("key") or "")
+        for entry in entries
+        for record in entry["component"].get("reflecting_records") or ()
+        if isinstance(record, Mapping) and type(record.get("path")) is str
+    }
+    return writer._allowed_item_keys(collection, keys) if keys else frozenset()
+
+
+def _visible_observation(vault_root, entry, keep, routing, page_exists, reflection_keys=None):
+    """Coverage needs the audience's observation and due date, without resolving unrelated review identities."""
+    from . import audit as audit_module
+    from . import collection_claims
+
+    component = entry["component"]
+    collection = str(component.get("collection") or "")
+    if component.get("kind") == BACKFILL_KIND:
+        if not collection or not keep(collection):
+            return None
+        return audit_module.backfill_component(component, keep)
+    page_path = str(component.get("page_path") or "")
+    if not collection or not page_path or not keep(collection) or not keep(page_path):
+        return None
+
+    advisory = collection_claims.route(
+        component.get("terms") or (),
+        routing(),
+        facets=component.get("facets") or None,
+    )
+    if not advisory or advisory.get("collection") != collection:
+        return None
+    matched = {str(term) for term in advisory.get("matched_terms") or ()}
+    previous = {str(term) for term in component.get("matched_terms") or ()}
+    allowed = reflection_keys() if reflection_keys else _reflection_keys(vault_root, collection, (entry,))
+    for record in component.get("reflecting_records") or ():
+        if (
+            not isinstance(record, Mapping)
+            or type(record.get("path")) is not str
+            or not (str(record.get("key") or "") in allowed if allowed is not None else keep(record["path"]))
+            or not page_exists(record["path"])
+        ):
+            continue
+        support = record.get("support")
+        if support == "link":
+            return None
+        if support == "natural_key" and matched.intersection(
+            str(term) for term in record.get("terms") or ()
+        ):
+            return None
+        if support is None and matched == previous:
+            return None
+    return audit_module.unreflected_observation_component(
+        component,
+        advisory.get("matched_terms") or (),
+        advisory.get("matched_predicates") or (),
+    )
+
+
 def _survivors_only(
     vault_root: Path,
     entry: dict[str, Any],
     keep: Any,
-    routing: Callable[[], list[Any]],
+    routing: Callable[[], Iterable[Any]],
     refs: Callable[[list[str]], dict[str, str]] | None = None,
+    page_exists: Callable[[str], bool | None] | None = None,
 ) -> dict[str, Any] | None:
     """Re-derive one entry from the joined pages THIS audience may see.
 
@@ -1009,6 +1075,8 @@ def _survivors_only(
 
     `refs` resolves review refs for the recomposed finding's paths; a serve
     passes one `_refs_resolver` so every entry shares a single sidecar lookup.
+    `page_exists` answers whether a reflecting record's page exists; a caller
+    that checks many entries passes one `_page_exists_memo`.
     """
     component = entry.get("component")
     if not isinstance(component, dict):
@@ -1018,6 +1086,9 @@ def _survivors_only(
 
         def refs(paths: list[str]) -> dict[str, str]:
             return direct(vault_root, paths)
+    if page_exists is None:
+        def page_exists(rel_path: str) -> bool | None:
+            return _page_exists(vault_root, rel_path)
     if component.get("family") in {"artifact_role_promotion", "transient_state_review"}:
         return entry
     if component.get("family") == "collection_candidate":
@@ -1066,63 +1137,12 @@ def _survivors_only(
         return _entry(
             vault_root, finding, refs(paths)
         )
-    if component.get("family") == "unreflected_observations":
-        collection = str(component.get("collection") or "")
-        if component.get("kind") == BACKFILL_KIND:
-            from . import audit as audit_module
-
-            if not collection or not keep(collection):
-                return None
-            finding = audit_module.backfill_component(component, keep)
-            if finding is None:
-                return None
-            return _entry(vault_root, finding, refs([finding.path]))
-        page_path = str(component.get("page_path") or "")
-        if not collection or not page_path or not keep(collection) or not keep(page_path):
-            return None
-        from . import audit as audit_module
-        from . import collection_claims
-
-        advisory = collection_claims.route(
-            component.get("terms") or (),
-            routing(),
-            facets=component.get("facets") or None,
-        )
-        if not advisory or advisory.get("collection") != collection:
-            return None
-        matched = {str(term) for term in advisory.get("matched_terms") or ()}
-        previous = {str(term) for term in component.get("matched_terms") or ()}
-        writer = selected_writer(vault_root, collection)
-        for record in component.get("reflecting_records") or ():
-            if (
-                not isinstance(record, Mapping)
-                or type(record.get("path")) is not str
-                or not (writer._allows_item(collection, str(record.get("key") or ""))
-                        if writer is not None else keep(record["path"]))
-                or not _page_exists(vault_root, record["path"])
-            ):
-                continue
-            support = record.get("support")
-            if support == "link":
-                return None
-            if support == "natural_key" and matched.intersection(
-                str(term) for term in record.get("terms") or ()
-            ):
-                return None
-            if support is None and matched == previous:
-                return None
-        finding = audit_module.unreflected_observation_component(
-            component,
-            advisory.get("matched_terms") or (),
-            advisory.get("matched_predicates") or (),
-        )
+    if component.get("family") == _OBSERVATION_FAMILY:
+        finding = _visible_observation(vault_root, entry, keep, routing, page_exists)
         if finding is None:
             return None
-        paths = sorted({finding.path, *(finding.paths or [])})
-        rebuilt = _entry(
-            vault_root, finding, refs(paths)
-        )
-        return rebuilt
+        paths = [finding.path] if component.get("kind") == BACKFILL_KIND else sorted({finding.path, *(finding.paths or [])})
+        return _entry(vault_root, finding, refs(paths))
     if component.get("family") == _RECURRENCE_FAMILY:
         # A withheld group page is not served at all; withheld rows are dropped
         # and the finding recomposed from the survivors, so a count this
@@ -1280,6 +1300,23 @@ def _page_exists(vault_root: Path, rel_path: str) -> bool | None:
     from .vault_store import read
 
     return read.page_exists(vault_root, rel_path)
+
+
+def _page_exists_memo(vault_root: Path) -> Callable[[str], bool | None]:
+    """`_page_exists` asked once per path within one read.
+
+    The entries of one collection name the same reflecting records, so a read
+    over all of them would otherwise open a store snapshot per entry for the
+    same page.
+    """
+    answers: dict[str, bool | None] = {}
+
+    def exists(rel_path: str) -> bool | None:
+        if rel_path not in answers:
+            answers[rel_path] = _page_exists(vault_root, rel_path)
+        return answers[rel_path]
+
+    return exists
 
 
 def _unbucket(bucket: Any) -> list[dict[str, Any]]:
@@ -1671,8 +1708,11 @@ def _routing_targets(
             continue
         items = [item for item in stored_items if isinstance(item, Mapping) and type(item.get("path")) is str]
         if writer is not None:
-            allowed = writer._allowed_item_keys(
-                manifest.collection_id, [str(item.get("key") or "") for item in items]
+            # Decided once per kind of row: a save routes over every item of every collection, and one
+            # decision per item made each save's reply cost grow with the vault's rows.
+            allowed = writer.released_item_keys(
+                manifest.collection_id, [str(item.get("key") or "") for item in items],
+                facade_profile="records",
             )
             items = [item for item in items if str(item.get("key") or "") in allowed]
         else:
@@ -1719,8 +1759,9 @@ def visible_claim_items(vault_root: Path, manifest_path: str) -> list[dict[str, 
     from .governance import egress as egress_module
 
     root = Path(vault_root)
-    if selected_writer(root, manifest_path) is not None:
-        return _recompute_claims(root).get(manifest_path, {}).get("items", [])
+    writer = selected_writer(root, manifest_path)
+    if writer is not None:
+        return _store_claim_items(root, writer, manifest_path)
     row = ((_load_shared(root) or {}).get("claims") or {}).get(manifest_path)
     if not isinstance(row, Mapping) or not isinstance(row.get("items"), list):
         return []
@@ -1739,19 +1780,48 @@ def visible_claim_items(vault_root: Path, manifest_path: str) -> list[dict[str, 
     ]
 
 
+def _store_claim_items(root: Path, writer: Any, manifest_path: str) -> list[dict[str, Any]]:
+    """The items `_recompute_claims(root)` holds for one store collection, read from that collection alone.
+
+    The whole rebuild decides and reads every collection in the store, which made a save's reply cost grow
+    with the vault. This one decides the named collection's visibility as discovery does
+    (`CollectionWriter.released_manifest`) and reads its rows as the rebuild does.
+    """
+    from . import record_formats
+    from . import structured_collections as collections_module
+
+    manifest = writer.released_manifest(manifest_path)
+    if manifest is None or str(manifest.path) != manifest_path or manifest.semantic_profile != "records":
+        return []
+    try:
+        snapshot = record_formats.read_served_snapshot(root, manifest)
+    except (collections_module.CollectionError, OSError, ValueError):
+        snapshot = None
+    return _claim_projection_row(manifest, snapshot)["items"]
+
+
 def _routing_snapshot(
     vault_root: Path, payload: dict[str, Any], keep: Any
-) -> Callable[[], list[Any]]:
-    """Reuse routing only within one projection read and its audience."""
-    targets: list[Any] | None = None
+) -> Callable[[], Any]:
+    """Reuse routing only within one projection read and its audience.
 
-    def routing() -> list[Any]:
-        nonlocal targets
-        if targets is None:
+    The snapshot is a `collection_claims.RoutingCorpus`: it iterates as the
+    targets, and `route` reuses its normalised claims instead of deriving them
+    again for every entry it routes.
+    """
+    from . import collection_claims
+
+    corpus: collection_claims.RoutingCorpus | None = None
+
+    def routing() -> collection_claims.RoutingCorpus:
+        nonlocal corpus
+        if corpus is None:
             # Reloading the whole projection for every finding multiplies
             # carrier latency by the number of collection candidates.
-            targets = routing_targets(vault_root, payload=payload, authorize_path=keep)
-        return targets
+            corpus = collection_claims.RoutingCorpus.of(
+                routing_targets(vault_root, payload=payload, authorize_path=keep)
+            )
+        return corpus
 
     return routing
 
@@ -1793,19 +1863,66 @@ def _collection_observation_coverages(
     payload = _load_shared(vault_root)
     if payload is None:
         return {path: {"complete": False, "unreflected": [], "pending": []} for path in paths}
-    routing = _routing_snapshot(vault_root, payload, authorize_path)
+    # Authorization, routing, page existence and the grouping of entries depend
+    # on the read, not on the entry: each is derived once here and shared by every
+    # entry of every collection in the batch. Many entries name few collections, so
+    # deriving them per entry made the read's cost grow with the entries.
+    keep = _decided_once(authorize_path)
+    routing = _routing_snapshot(vault_root, payload, keep)
+    entries = _observation_entries_by_collection(payload, frozenset(paths))
+    page_exists = _page_exists_memo(Path(vault_root))
     return {
         path: _observation_coverage(
-            vault_root, path, payload, authorize_path, routing, effective_now, manifests
+            vault_root, path, payload, keep, routing, effective_now, manifests,
+            page_exists=page_exists, entries=entries.get(path, ()),
         )
         for path in paths
     }
 
 
+def _decided_once(keep: Callable[[str], bool]) -> Callable[[str], bool]:
+    """`keep` asked once per path within one read, as a serve asks it.
+
+    The verdict cannot change within the read, and a disclosure receipt is kept
+    once per path, so the answers and the receipts are the ones asking each time gives.
+    """
+    verdicts: dict[str, bool] = {}
+
+    def decided(path: str) -> bool:
+        if path not in verdicts:
+            verdicts[path] = bool(keep(path))
+        return verdicts[path]
+
+    return decided
+
+
+def _observation_entries_by_collection(
+    payload: Mapping[str, Any], requested: frozenset[str],
+) -> dict[str, list[dict[str, Any]]]:
+    """Walk the projection once and retain only the observations of the requested manifests."""
+    categories = payload.get("categories")
+    pages = categories.get(_OBSERVATION_FAMILY) if isinstance(categories, Mapping) else None
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    if not isinstance(pages, Mapping):
+        return grouped
+    for bucket in pages.values():
+        for entry in _unbucket(bucket):
+            component = entry.get("component")
+            if isinstance(component, Mapping) and component.get("family") == _OBSERVATION_FAMILY:
+                path = str(component.get("collection") or "")
+                if path in requested:
+                    grouped.setdefault(path, []).append(entry)
+    return grouped
+
+
 def _observation_coverage(
-    vault_root, manifest_path, payload, authorize_path, routing, effective_now, manifests=None
+    vault_root, manifest_path, payload, authorize_path, routing, effective_now, manifests,
+    *, page_exists, entries,
 ):
-    """Compose one collection using the batch's current operation and decoded projection."""
+    """Compose one collection using the batch's current operation and decoded projection.
+
+    `entries` are this collection's stored observation entries.
+    """
     categories = payload.get("categories")
     claims = payload.get("claims")
     manifest = (
@@ -1832,37 +1949,35 @@ def _observation_coverage(
         return {"complete": False, "unreflected": [], "pending": []}
     open_refs: set[str] = set()
     pending_refs: set[str] = set()
-    for bucket in pages.values():
-        for entry in _unbucket(bucket):
-            component = entry.get("component")
-            if (
-                not isinstance(component, Mapping)
-                or component.get("family") != _OBSERVATION_FAMILY
-                or str(component.get("collection") or "") != manifest_path
-            ):
-                continue
-            rebuilt = _survivors_only(Path(vault_root), entry, authorize_path, routing)
-            if rebuilt is None:
-                continue
-            component = rebuilt.get("component") or {}
-            if component.get("kind") == BACKFILL_KIND:
-                open_refs.update(
-                    str(row["ref"])
-                    for row in component.get("pages") or ()
-                    if isinstance(row, Mapping) and _page_exists(Path(vault_root), str(row["path"]))
-                )
-                continue
-            page_path = str(component.get("page_path") or "")
-            if not page_path or not _page_exists(Path(vault_root), page_path):
-                continue
-            reference = str(component.get("observation_ref") or "")
-            if not reference:
-                continue
-            due_at = _datetime(rebuilt.get("due"))
-            if due_at is not None and due_at > effective_now:
-                pending_refs.add(reference)
-            else:
-                open_refs.add(reference)
+
+    @functools.cache
+    def reflection_keys() -> frozenset[str] | None:
+        # Only this snapshot and audience can share the collection's access decisions.
+        return _reflection_keys(Path(vault_root), manifest_path, entries)
+
+    for entry in entries:
+        finding = _visible_observation(vault_root, entry, authorize_path, routing, page_exists, reflection_keys)
+        if finding is None or (due := _due_since(finding)) is None:
+            continue
+        component = finding.component or {}
+        if component.get("kind") == BACKFILL_KIND:
+            open_refs.update(
+                str(row["ref"])
+                for row in component.get("pages") or ()
+                if isinstance(row, Mapping) and page_exists(str(row["path"]))
+            )
+            continue
+        page_path = str(component.get("page_path") or "")
+        if not page_path or not page_exists(page_path):
+            continue
+        reference = str(component.get("observation_ref") or "")
+        if not reference:
+            continue
+        due_at = _datetime(due)
+        if due_at is not None and due_at > effective_now:
+            pending_refs.add(reference)
+        else:
+            open_refs.add(reference)
     from . import due_state_queue
 
     return {

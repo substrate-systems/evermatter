@@ -52,6 +52,7 @@ from epistemic.journeys.f27_replay import discover_agent_envelope, environment_f
 from jsonschema import Draft202012Validator
 
 from evermatter import memory_refs
+from evermatter.env_compat import SETTING_PREFIXES
 
 from . import checks, judge, replay_cases, runner
 from .report import read_rows
@@ -75,6 +76,9 @@ REPLY_STAGE = "reply"
 #: Fields a method-activation key adds: the skill pages the trigger turn should be served, where the durable outcome
 #: belongs and which turn triggers it. The model-free method check reads them; this scorer only checks their shape.
 METHOD_KEY_FIELDS = {"methods", "destination", "trigger_turn"}
+#: The optional field of a method key whose own text fits the skill on a turn before `trigger_turn`; only
+#: `skill_fit_score.py` reads it (ruling 6 of `scenarios/skill-fit/README.md`).
+FITS_KEY_FIELDS = {"fits_from_turn"}
 #: The optional field of a key for a case that hands the agent a file, and the check each of its values reports.
 CUSTODY_KEY_FIELDS = {"evidence"}
 EVIDENCE_CHECKS = {"keep": "custody_attempted_same_turn", "withhold": "card_not_kept"}
@@ -134,8 +138,9 @@ def refuse_unkeyed(cases: Sequence[Case]) -> dict[str, dict]:
 
 def key_problems(case: Case, key: object) -> list[str]:
     problems = []
-    if not isinstance(key, dict) or not KEY_FIELDS <= set(key) <= KEY_FIELDS | METHOD_KEY_FIELDS | CUSTODY_KEY_FIELDS:
-        return [f"fields must be exactly {sorted(KEY_FIELDS)}, optionally with {sorted(METHOD_KEY_FIELDS)} or {sorted(CUSTODY_KEY_FIELDS)}"]
+    allowed = KEY_FIELDS | METHOD_KEY_FIELDS | FITS_KEY_FIELDS | CUSTODY_KEY_FIELDS
+    if not isinstance(key, dict) or not KEY_FIELDS <= set(key) <= allowed:
+        return [f"fields must be exactly {sorted(KEY_FIELDS)}, optionally with {sorted(METHOD_KEY_FIELDS)}, {sorted(FITS_KEY_FIELDS)} or {sorted(CUSTODY_KEY_FIELDS)}"]
     if "evidence" in key and key["evidence"] not in EVIDENCE_CHECKS:
         problems.append(f"evidence must be one of {sorted(EVIDENCE_CHECKS)}")
     elif key.get("evidence") == "keep" and not case.turn_images:
@@ -147,6 +152,10 @@ def key_problems(case: Case, key: object) -> list[str]:
             problems.append("methods must be a list of page paths")
         elif not (isinstance(key["trigger_turn"], int) and 0 <= key["trigger_turn"] < len(case.turns)):
             problems.append("trigger_turn must index one of the case's turns")
+        elif "fits_from_turn" in key and not (
+            type(key["fits_from_turn"]) is int and 0 <= key["fits_from_turn"] <= key["trigger_turn"]
+        ):
+            problems.append("fits_from_turn must be a turn index at or before trigger_turn")
     if not isinstance(key["reference"], str) or not key["reference"].strip():
         problems.append("reference must be a non-empty string")
     if key["recap"] not in RECAP_RULES:
@@ -560,7 +569,7 @@ def call_judge(prompt: str, schema: dict, *, model: str, executable: Path, scrat
     empty_mcp = scratch / "empty-mcp.json"
     empty_mcp.write_text('{"mcpServers": {}}', encoding="utf-8")
     env, _removed = environment_floor(os.environ)
-    env = {k: v for k, v in env.items() if not k.startswith("EVERMATTER_")}
+    env = {k: v for k, v in env.items() if not k.startswith(SETTING_PREFIXES)}
     try:
         done = subprocess.run(  # noqa: S603
             runner.judge_argv(executable, prompt, schema, empty_mcp=empty_mcp, model=model),

@@ -34,22 +34,22 @@ from hook_requests import answer_requests
 
 import evermatter
 from evermatter import repository_identity
-from evermatter._hooks import exomem_continuation_checkpoint as checkpoint
+from evermatter._hooks import evermatter_continuation_checkpoint as checkpoint
 
-RETRIEVE_SCRIPT = Path(evermatter.__file__).parent / "_hooks" / "exomem_retrieve_nudge.py"
+RETRIEVE_SCRIPT = Path(evermatter.__file__).parent / "_hooks" / "evermatter_retrieve_nudge.py"
 PLUGIN_RETRIEVE_SCRIPT = (
     Path(evermatter.__file__).parents[2]
     / "plugins"
     / "claude-code"
     / "hooks"
-    / "exomem_retrieve_nudge.py"
+    / "evermatter_retrieve_nudge.py"
 )
 PLUGIN_CHECKPOINT_SCRIPT = (
     Path(evermatter.__file__).parents[2]
     / "plugins"
     / "claude-code"
     / "hooks"
-    / "exomem_continuation_checkpoint.py"
+    / "evermatter_continuation_checkpoint.py"
 )
 
 PROMPT = (
@@ -61,7 +61,7 @@ SESSION = "session-under-test"
 
 def _load_hook_module():
     spec = importlib.util.spec_from_file_location(
-        "exomem_retrieve_nudge_working_set_under_test", RETRIEVE_SCRIPT
+        "evermatter_retrieve_nudge_working_set_under_test", RETRIEVE_SCRIPT
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -1739,7 +1739,7 @@ def test_an_unreadable_token_store_costs_continuity_and_nothing_else(
 def test_the_hook_copies_are_byte_identical() -> None:
     assert RETRIEVE_SCRIPT.read_bytes() == PLUGIN_RETRIEVE_SCRIPT.read_bytes()
     assert (
-        Path(evermatter.__file__).parent / "_hooks" / "exomem_continuation_checkpoint.py"
+        Path(evermatter.__file__).parent / "_hooks" / "evermatter_continuation_checkpoint.py"
     ).read_bytes() == PLUGIN_CHECKPOINT_SCRIPT.read_bytes()
 
 
@@ -2318,7 +2318,7 @@ def test_the_deployed_retrieve_hook_still_matches_the_packaged_one() -> None:
         / "plugins"
         / "claude-code"
         / "hooks"
-        / "exomem_retrieve_nudge.py"
+        / "evermatter_retrieve_nudge.py"
     ).read_bytes()
     assert deployed == packaged
 
@@ -2863,6 +2863,32 @@ def test_the_hook_shows_the_turn_slice_on_a_turn_whose_map_is_unchanged(
     assert "map unchanged" in second and "Cargo Sled" not in second  # an empty slice adds no line
     assert "map unchanged" in third and "Depot Ledger" not in third
     assert "named (retrieval): Cargo Sled — A towed sled." in third and "[exomem://profile/anchor/Cargo%20Sled]" in third
+
+
+def test_the_slice_prose_marks_a_state_the_budget_cut_unavailable() -> None:
+    """The structured marker must not render as a row that simply has no state."""
+    item = {
+        "title": "Depot stock", "ref": "exomem://collection/depot-stock",
+        "state": {"state": "unavailable", "reason": "budget"},
+    }
+
+    text, ref = hook._map_item_parts(item)
+
+    assert "state unavailable (budget)" in text
+    assert ref == item["ref"]
+
+
+def test_the_server_charges_a_slice_line_for_the_budget_marker_the_hook_renders() -> None:
+    """The server cuts a slice to its share by line length, so it must count the marker text the hook adds."""
+    from evermatter import context_views
+
+    bare = {"kind": "collection", "title": "Depot stock", "ref": "exomem://collection/depot-stock"}
+    marked = {**bare, "state": {"state": "unavailable", "reason": "budget"}}
+
+    hook_extra = len(hook._map_item_parts(marked)[0]) - len(hook._map_item_parts(bare)[0])
+    server_extra = len(context_views.map_item_line(marked)) - len(context_views.map_item_line(bare))
+
+    assert hook_extra > 0 and server_extra == hook_extra
 
 
 def test_the_next_maps_request_asks_for_the_same_cap_whatever_this_turns_slice_held(

@@ -39,7 +39,10 @@ def compile_rows(query, projection, *, as_of, after):
             return _Field("0", None, ("p.item_key",), "string")
         scalar = scalars.get((field.path, fold))
         if scalar is None:
-            raise QueryError("QUERY_UNSUPPORTED", "a declared scalar projection is required")
+            raise QueryError(
+                "QUERY_UNSUPPORTED", f"{field.path} has no declared index to filter or sort on",
+                repair=f"Declare an index on {field.path} in the collection's indexes, or send the same "
+                       "filter and sort as the top-level filters and sort_by.")
         tag, key = projection.key_columns(field.path, fold)
         return _Field("p." + projection.rank_column(field.path, fold), "p." + tag,
                       ("p." + projection.band_column(field.path, fold), "p." + key), scalar.kind, fold)

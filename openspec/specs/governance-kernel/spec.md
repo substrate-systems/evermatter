@@ -266,10 +266,22 @@ planning or replay, and it produces no mirror effect or authority change.
 Scope membership SHALL be evaluated at query time against an already-parsed Markdown
 page or an explicit non-Markdown classification outcome using the scope's selectors
 (path globs, projects, tags, types, detector classes, explicit refs) minus its `exclude`
-selectors, memoized per immutable content identity and policy fingerprint. Membership
-SHALL NOT be materialized as an index-time table and SHALL NOT add a component to the
-deletion/upsert fan-out. A policy change SHALL invalidate membership by fingerprint
-mismatch.
+selectors, memoized per immutable content identity and policy fingerprint. In file mode,
+membership SHALL NOT be materialized as an index-time table and SHALL NOT add a component
+to the deletion/upsert fan-out. In file mode, a policy change SHALL invalidate membership
+by fingerprint mismatch.
+
+In store mode, the derivation of a stored page MAY record that page's scope set: the set
+of scope ids that select it, computed by this same evaluation, with the membership epoch
+it was computed under. The epoch SHALL be a digest of the release version, a scope-set
+version, the facts version and the inputs that `membership.subject_inputs` names. The epoch SHALL hold no access-file input. A recorded scope set SHALL answer a request only under its
+currency proof. Otherwise only a simple page (one whose admission fact `simple` is 1) whose row fails only the epoch check, under a
+policy with no sensitivity selector (a selector over a page's effective sensitivity class, defined by the sensitivity propagation change), SHALL be evaluated from its stored subject. A named
+exception SHALL be decided per path, and any other page SHALL be absent for a filtering
+caller until the store derives its row. Membership that is unresolved
+SHALL be recorded as unresolved and never as an empty scope set. The derivation SHALL
+record no scope set under a blocked policy, and SHALL NOT read the access file. A recorded scope set SHALL NOT
+hold a caller's verdict, level, grant or purpose.
 
 Non-Markdown membership SHALL distinguish `CLASSIFIED(scope_ids)` from `UNRESOLVED`.
 For each scope, a path/ref exclusion SHALL first prove exclusion and a path/ref positive
@@ -338,6 +350,32 @@ membership authority. New companions SHALL carry the descriptor at creation, exc
 
 - **WHEN** the policy fingerprint changes
 - **THEN** previously memoized membership is recomputed against the new policy
+
+#### Scenario: A recorded scope set stops answering when its epoch moves
+
+- **WHEN** a store-mode vault's scopes, rules or grants documents or release version change after a page's scope set was recorded
+- **THEN** a request under the new epoch does not use that recorded scope set
+- **AND** a simple page is evaluated from its stored subject under a policy with no sensitivity selector, and a part, frame or inheriting page is absent until the re-derivation pass records a scope set under the new epoch
+- **AND** under a policy with a sensitivity selector, every page is absent until the pass completes
+
+#### Scenario: Unresolved membership is not recorded as empty
+
+- **WHEN** the membership of a page is unresolved at derivation
+- **THEN** the page's row records the state `unresolved` and no scope set
+- **AND** a filtering caller does not read the page through the recorded row
+
+#### Scenario: A blocked policy records nothing
+
+- **WHEN** the policy is blocked while a page is derived
+- **THEN** the derivation records no scope set for the page
+- **AND** the evaluation of a blocked policy never reads as an empty scope set
+- **AND** the store queues the page for the scope-set pass, so the pass records the page once the policy recovers, also when recovery returns an epoch that the pass already finished
+
+#### Scenario: A fail-closed access file changes no scope set
+
+- **WHEN** the access file is fail-closed while a page is derived
+- **THEN** the derivation records the scope set that it records otherwise, and no recall-exclusion value
+- **AND** the access file's recovery moves no epoch and changes no record
 
 #### Scenario: Missing companion under semantic-only scope is unresolved
 
@@ -1250,3 +1288,126 @@ A governed projection catalog SHALL hold the text of each further part of a Sour
 - **WHEN** the projector refresh republishes a row whose projection text is unchanged
 - **THEN** the embedding model is called for no such row
 - **AND** the new row carries the stored vector of the old row
+
+### Requirement: A restricted read equals the vault without the pages withheld from the reader
+
+In store mode, a read by a caller that a filter applies to SHALL return the result that the same read returns for that caller on the vault with the caller's withheld pages removed. A withheld page is a page that the read neither shows nor turns into a notice. The only differences SHALL be six effects, four exceptions and the listing exception, each named in the scenarios. An unfenced owner sees none of the six effects. A fenced owner is a filtering caller and sees them.
+
+#### Scenario: A withheld page does not take a candidate slot
+
+- **WHEN** a restricted caller runs `find` and many withheld pages match the query better than any released page
+- **THEN** the caller receives the released pages that the same read returns on the vault without the withheld pages
+- **AND** no withheld page uses a slot that a released page could fill
+
+#### Scenario: A match through a withheld child does not rank
+
+- **WHEN** in store mode a restricted caller runs `find`, and a page that the caller may see matches the query only through the text of a withheld child, such as a video whose only match is its withheld scene frame
+- **THEN** the page does not rank, as on the vault without the withheld pages
+- **AND** the result does not show that the withheld child matched
+
+#### Scenario: A graph hop through a withheld page breaks the path
+
+- **WHEN** a restricted caller reads a neighbourhood in which the only route between two released pages crosses a withheld page, or an edge that a withheld page authored
+- **THEN** the result holds neither the withheld page nor that edge
+- **AND** the two released pages are not joined through it
+
+#### Scenario: A deadline cut refuses and serves no partial result
+
+- **WHEN** a time deadline cuts a restricted caller's read before it completes
+- **THEN** the read refuses with a retry outcome
+- **AND** no partial result reaches the caller, so the served content never depends on withheld rows
+
+#### Scenario: A page with a pending derivation is absent
+
+- **WHEN** a page's derivation is pending and a filtering caller reads
+- **THEN** the page is absent until it is derived, with no notice
+- **AND** its absence depends on no other page
+
+#### Scenario: An inheriting page waits for its row
+
+- **WHEN** a release upgrade, a policy-document edit or a source edit leaves a part's or frame's row stale
+- **THEN** the page is absent for filtering callers until the pass re-derives it
+- **AND** the stale route never evaluates it
+
+#### Scenario: A sensitivity policy makes every page wait
+
+- **WHEN** a release upgrade or a policy-document edit moves the epoch under a policy with a sensitivity selector
+- **THEN** every page is absent for filtering callers until the pass completes
+- **AND** a page that was derived while the policy was blocked stays absent after recovery until the pass derives it
+
+#### Scenario: An unresolved page is absent for up to ten minutes
+
+- **WHEN** a page's access cannot be resolved for a moment and a filtering caller reads
+- **THEN** the page is absent until the pass retries it, within ten minutes
+- **AND** today's per-path chain recovers on the next request, so this is a named difference
+
+#### Scenario: Governance inspection treats a withheld path as missing
+
+- **WHEN** in store mode a non-owner uses `explain` or `simulate` for a path withheld at no disclosure, for any reason, and again after the path is deleted
+- **THEN** both requests receive the same error class and text
+- **AND** a path with a terminal `release_reason` stays inspectable, and owner inspection is unchanged
+
+#### Scenario: A whole-vault maintenance pass is the owner's
+
+- **WHEN** in store mode a filtering caller runs a maintenance mode whose report or plan id reduces every page (`fix`, `backfill-ids` or `reconcile`)
+- **THEN** it receives the owner-only refusal that an audit receives, decided before anything is read
+
+#### Scenario: An adoption scan refuses only its whole-vault census
+
+- **WHEN** in store mode a filtering caller requests a scan-only adoption report
+- **THEN** the scan returns its filtered overview and the owner-only refusal in its `semantic_census` field
+- **AND** the scan does not run the semantic census
+
+#### Scenario: Four cases stay exceptions
+
+- **WHEN** a filtering caller reads a bridge, a pending identity duplicate, or a derived name mention of a name that matches a released page and a withheld page, or a filtering writer's write-path check meets a withheld page
+- **THEN** the bridge discloses its abstraction of withheld sources as it does today, the duplicate follows today's identity rule, the name mention counts as ambiguous for every caller, and the write-path check sees the withheld page and refuses a colliding spelling
+- **AND** these four, with the listing exception below, are the exceptions to the rule above
+
+#### Scenario: A restricted listing leaves out entries it cannot tie to a released page
+
+- **WHEN** a filtering caller reads a generated listing that holds an entry naming no page (such as a moved page), an entry naming a folder that holds only withheld pages, or a `log.md` entry for a withheld page
+- **THEN** the listing omits each such entry, although the vault without the withheld pages could still show it
+- **AND** this is the listing exception: a listing entry is free text that the store cannot tie to a released page, and an append-only log keeps entries that deleting a page would not remove, so the restricted listing errs toward leaving such entries out
+
+### Requirement: A read never uses a page's withheld state to choose its result
+
+The filter SHALL apply before limit, count, ranking and recursion. A row limit SHALL count released rows only. A read SHALL NOT use a page's withheld state to choose a candidate, a count or a stopping point. Restricted ranking SHALL use statistics keyed by the admitted relation's content and never by the caller. FTS5 `bm25()` SHALL NOT rank a filtering caller.
+
+#### Scenario: A new read joins the canary run
+
+- **WHEN** a change registers a read operation that returns a withheld page's title to a filtering caller
+- **THEN** the canary run, which enumerates every registered read, fails and names the operation
+- **AND** the equality check also needs the new read's argument generator
+
+#### Scenario: Restricted ranking ignores withheld pages
+
+- **WHEN** a restricted caller runs `find`
+- **THEN** its document-frequency statistics cover only the admitted pages
+- **AND** the statistics are keyed by the admitted relation's content, not by the caller
+
+### Requirement: A time deadline refuses the whole read
+
+A time deadline SHALL refuse the whole read. Whether a deadline cuts a read MAY depend on the rows that the read scans, withheld rows included. This requirement does not cover timing or deadline outcomes.
+
+#### Scenario: A deadline outcome may follow the scan size
+
+- **WHEN** two restricted reads return the same released rows, and one scans more withheld rows before it ends
+- **THEN** a deadline can cut the read that scans more
+- **AND** whichever read finishes serves only released rows, and a cut read serves none
+
+### Requirement: No caller verdict is stored
+
+A store-mode read SHALL NOT store a caller's verdict, level, grant or view in the store or in a connection that another request can borrow. An in-process memo of a decision SHALL be allowed only when its key covers every input that the decision reads.
+
+#### Scenario: A request ends
+
+- **WHEN** a restricted request ends
+- **THEN** the store holds no row for that caller
+- **AND** the next request on the same connection builds its own admitted view
+
+#### Scenario: A memo keys on every input
+
+- **WHEN** a grant, a policy, a tombstone or a page changes after a memoized decision
+- **THEN** the changed input is part of the memo's key, so the memo does not answer
+- **AND** the decision is evaluated again

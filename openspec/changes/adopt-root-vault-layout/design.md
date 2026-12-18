@@ -16,27 +16,14 @@ This change took over design D12 and task group 9 of `make-vault-store-canonical
 
 **Closest existing tool.** Obsidian's own move with "update links" repoints only the wikilinks that Obsidian resolves. It runs no disclosure check, touches no pointer field (`evidence_file`, `parent_media`), applies no naming rule, and sees only files under its own root. In store mode the outside-edit importer would hold each edit it makes to an append-only page. It cannot do the relayout, so custom work is justified. Most parts of that work are existing code (see "Reuse, not rewrite").
 
-**Measured facts.** The read-only plan reproduces every count below on any copy. The counts come from two sources, and the private copies are not in the repository.
-
-From `relayout --plan` on a disposable real-vault copy, 2026-11-16. They decided O1 to O7:
-- The plan's flattening alternative counts only title-named pages of the note types that declare a partition: 683 more of them move. They take no extra suffix, because derived names are already unique across the vault (O3). The count leaves out the domain level below `Sources/<Kind>/` and pages with fixed names in partition folders (navigation pages, pages without a title, sidecars and artifacts), so collisions between fixed names under full flattening are not measured yet (task 5.1b). No governance scope changes members, because the copy defines none, and the alternative does not evaluate `_access.yaml` tiers. Evidence keeps its scope and category folders, so an earlier pass's 70 to 82 colliding Evidence names no longer apply.
-- The relayout renames 12,119 existing derived pages to their title names.
-- Names unique across the vault need 1,452 ` (2)`-type suffixes. Names unique only per folder would need 1,379. These replace an earlier pass's 1,651 across the vault and 1,505 per folder.
-- Three top-level entries outside the old wrapper clash with an area name, `index.md` or `log.md`: two empty folders and a stray view file.
-- Of 76 links that Obsidian resolves and Exomem does not, 59 point into the `_Schema/` folder, 14 are bare names that differ only in letter case, and 3 point into a folder outside the wrapper.
-
-From a copy of about 13.9k pages that an earlier design pass used (the store change's spike records its copy as 13.7k pages). These are not rechecked:
-- 19,743 of 20,437 links are path links, and 1,997 of those include the wrapper.
-- 287 titles contain `#`.
-- 1,998 pages share a title with another page.
-- 91% of Markdown files carry an `exomem_id`, with no duplicates.
+**Measured facts.** The owner decided O1 to O7 on 2026-11-16 from `relayout --plan` on a disposable copy of a real vault. The plan's counts stay in the owner's private record, and the read-only plan reproduces them on any copy. The planner now places every page by full flattening (task 5.1b), and the rehearsal records its counts (task 5.7).
 
 Facts checked against today's code:
-- The sites that built or compared the wrapper through `kb_dirname()` or `kb_prefix()` (512 lines in 131 files) now call the managed-root helpers in `src/exomem/kbdir.py`. The literal `Knowledge Base` still appears on 308 lines of 101 Python files under `src/exomem` (plain text count, 2026-11-16), in user-facing errors, docstrings, examples and the demo.
+- The sites that built or compared the wrapper through `kb_dirname()` or `kb_prefix()` (512 lines in 131 files) now call the managed-root helpers in `src/evermatter/kbdir.py`. Task 4.9 made the literal wrapper name in user-facing errors, docstrings, examples and the demo layout-neutral.
 - A semgrep rule refuses a new `kb_dirname()` or `kb_prefix()` call outside that module.
-- The store schema is at version 17. This change adds no table: the layout record and the relayout record are pages.
-- The typed writer reads the shipped registry only.
-- `_APPEND_ONLY = ("Sources", "Evidence")` sits in code (`access.py`).
+- This change adds no table: the layout record and the relayout record are pages. Task 5.10 adds a name key (NFC-casefold) to the store's path keys, so the vault-wide name check is an indexed lookup.
+- The typed writer reads the shipped registry and the vault overlay (tasks 4.1 and 4.2).
+- The append-only areas come from the note-type roles `source` and `evidence` (`access.append_only_areas`).
 - Governance scopes select by path globs and refs, and only `paths` and `refs` can select a non-Markdown item.
 
 ## Goals / Non-Goals
@@ -97,13 +84,14 @@ The decision:
 2. In `root`, `translate_path` drops a leading wrapper segment and reads `Notes/<Area>/...` as `<Area>/...` for a registered compiled area or home.
 3. Governance YAML and `_access.yaml` are never rewritten. Selectors are read through the translation.
 4. A path `ref` or a filename glob that names a page the relayout renames cannot be translated. `--plan` lists each of them, and the operator converts it to an id ref. Membership already matches `exomem_id`.
-5. For every scope, tier and instance binding, the check compares the members before and after. `--apply` refuses on any difference, and `--verify` repeats the check. The check reuses the existing membership kernels. The delivered plan compares a scope by identity, a tier by each file's tier at its path, and an instance binding by whether its translated path value still holds the same number of files. Comparing a binding's members by identity is the work of `--apply` and `--verify` (tasks 5.2 and 5.4). The same holds for a file whose scopes come from a document container's binding or from a companion page: the plan counts it under `files_not_evaluated` with its reason, because it reads neither source, and `--apply` and `--verify` evaluate it.
+5. The check compares the members of each scope, tier and instance binding by file identity. It includes unmanaged files that the vault can serve. It uses the existing membership kernels to read container and companion bindings. If a binding cannot be proved, the plan reports the gap. `--apply` refuses on a gap or difference, and `--verify` reads the membership again from the completed layout.
 6. Pointer fields get the move writer's transforms, and `parent_media` joins that set. The move writer repoints the other pointer fields today (`move_file._repoint_artifact` and its siblings, which include `governance_companion.artifact_path`) and does not repoint `parent_media` or the three path fields of a document container member's binding (`container_member.parent_path`, `parent_page` and `artifact_path`). The relayout repoints all four kinds, and the move writer's gap in the container fields stays old debt.
+7. RAW and lifecycle protection also bind to the path. Placement keeps a RAW marker in the new path. Apply and revert refuse if path protection would change or if the move would invalidate a release that still matches its approved bytes. A collection field release binds to the canonical classification and the path used to remove it, even when the projected manifest is absent. The preview names the affected file and the approval when one exists. The offline move uses the store's existing admission rule for a governance catalog.
 
 ### L4. Areas come from registries, and the folder value is read, never rewritten
 
 Registries name every area, and code never spells an area name:
-- A compiled type's `folder` is its area name. The `Notes/` parent exists only in `nested`.
+- A compiled type's `folder` is its area name. The `Notes/` parent exists only in `nested`: the relayout moves a page directly in `Notes/` to the managed root. Two things keep a `Notes/` folder, and the plan lists both: the generated Notes hub, until task 5.1c retires it, and a `Notes/<X>` folder whose `<X>` names no registered area, until the owner registers that area or moves its pages into one before the move (L9).
 - A `folder` value that starts with `Notes/` reads as the `nested` parent plus the area name. The same read-time rule covers homes. An existing overlay stays valid.
 - The relayout does not rewrite overlay `folder` values. A rewrite would add a byte change to verify and to undo, and the note-type registry spec refuses a change of `folder` on an existing entry.
 - Note types with role `source`, `evidence` and `entity` get a `folder` attribute, which changes no entry's meaning.
@@ -111,7 +99,7 @@ Registries name every area, and code never spells an area name:
 - The machinery folders (`_Schema`, `_trash`, `_archive`, `_attachments`, `_compiled`) keep their names. They are a closed product set.
 - `init` derives its folders from the registries, which also fixes the missing `Notes/Procedures` folder. The append-only areas derive from roles `source` and `evidence`.
 
-The typed writer reads the shipped registry only. An overlay-defined compiled area therefore needs `add-note-type-registry` task 2.4 (folders, partitions and stems onto the registry). Coordinate with that change's owner, or take that part in the root layout PR.
+The typed writer reads the shipped registry and the vault overlay, so an overlay-defined compiled area places its pages too (tasks 4.1 and 4.2).
 
 ### L5. Readable names and the naming corrections
 
@@ -126,25 +114,29 @@ A name is derived when the page's note type names its files from the page's fron
 
 A date prefix comes from the page's recorded date and never from the date of a write. For a `started` stem it is the `started` value. For a `dated` stem it is the frontmatter `created` value, falling back to the page's first store audit row. D12's derived-name rule covered compiled stems only. Source names are `YYYY-MM-DD-<slug>` (date of capture), and entity names have no declared stem. The pack declares a `stem` for source and entity before the relayout re-derives them. For any dated stem, the relayout keeps the date prefix of the current filename when it parses, so the relayout never moves a date.
 
-### L6. Uniqueness uses two name sets and the casefold key
+### L6. Uniqueness uses a vault-wide check and a folder check
 
 Two sets of names answer two questions:
 - **Name uniqueness** counts owned Markdown pages outside the machinery folders, so a trashed page never holds a name.
 - **Link uniqueness** counts every Markdown file that Obsidian sees, machinery folders included.
 
-Both compare under the NFC-casefold key (`held_fs.vault_name_key`). Exomem's stem lookup is case-sensitive (`resolver.stems.get(cleaned)`) and Obsidian's is not. The check "exactly a single file for both" must use the casefold key.
+The writer's vault-wide check and the link check use the NFC-casefold key (`held_fs.vault_name_key`). The writer also checks filenames within the destination folder by NFKC and case folding (`vault.free_name_key`). That check prevents two spellings in one folder from making both files ambiguous to path readers. The relayout uses the free-name key for filenames. Its final path check compares parent paths under NFC and case folding.
 
-On a collision of a derived name in a `root` vault, the writer appends ` (2)`, ` (3)` and so on, taking the lowest number that no page holds. The suffix counts toward the 200-byte cap, so the writer shortens the title part first. In store mode the check reads the store, never the projection. A slug name, and a `title` name in a `nested` vault, keep the `-2` contract of the `vault-file-naming` spec. A derived name yields to fixed names whatever the path order. The relayout resolves collisions among derived names in ascending order of the pages' current paths, so a second plan run gives the same names. Uniqueness is vault-wide, by the owner's answer (O3).
+Browsing keeps the requested folder's spelling. Reading or editing a Markdown file folds its filename to NFKC within that folder.
+
+On a collision of a derived name in a `root` vault, a writer with full visibility appends ` (2)`, ` (3)` and so on, taking the lowest number that no page holds. Each derived name from a restricted create carries a suffix from the new page's identity. A numbered suffix, or the plain title whenever it is free, would tell a restricted writer whether withheld pages hold that name. The cost falls on restricted writers, guests and connector-ceiling sessions: their pages keep a less readable name, which stays until renames on retitle exist (O5). The suffix counts toward the 200-byte cap, so the writer shortens the title part first. In store mode the check reads the store, never the projection. A slug name, and a `title` name in a `nested` vault, keep the `-2` contract of the `vault-file-naming` spec. A derived name yields to fixed names whatever the path order. The relayout resolves collisions among derived names in ascending order of the pages' current paths, so a second plan run gives the same names. Uniqueness is vault-wide, by the owner's answer (O3).
+
+A restricted writer in a `root` vault writes the full vault-relative link to a released target. The same text reaches the page whether another visible or withheld page shares the basename.
 
 ### L7. Links, the Obsidian rule and the resolver order
 
-`obsidian_links.link_form(target, index)` is a pure function in `src/exomem/obsidian_links.py`, which `vault.py` can import. It returns the shortest trailing path of the target, cut at a folder boundary, that is unique among the Markdown files Obsidian sees, under the casefold key. When no trailing path is unique, it returns the target's full vault path, which resolves by the exact-path step of the rule. It takes no layout. A writer in `root` calls it, and a writer in `nested` keeps today's form. The `index` maps the basename key of each file to the paths that hold it. The planner builds that index once from the pages it reads.
+`obsidian_links.link_form(target, index)` is a pure function in `src/evermatter/obsidian_links.py`, which `vault.py` can import. It returns the shortest trailing path of the target, cut at a folder boundary, that is unique among the Markdown files Obsidian sees, under the casefold key. When no trailing path is unique, it returns the target's full vault path, which resolves by the exact-path step of the rule. It takes no layout. A writer in `root` calls it, and a writer in `nested` keeps today's form. The `index` maps the basename key of each file to the paths that hold it. The planner builds that index once from the pages it reads.
 
 A writer needs only the homonym group of the target's basename: an indexed lookup in store mode and the resolver's basename index in file mode, which the resolver keeps in step with its pages as it keeps its stem buckets. It never scans all paths. That lookup belongs to group 4 (task 4.4). `normalize_body_wikilinks`, `render_wikilinks_for_vault` and the f-string emitters of `[[...]]` route through `link_form`.
 
 The path is `[[Name]]` when no other file Obsidian sees has that name. A grouped page needs a real path suffix. When `Scan` is not unique, `Evidence/alpha/receipts/Scan.md` gets `[[receipts/Scan]]` if that is unique, then `[[alpha/receipts/Scan]]`. It never gets `[[Evidence/Scan]]`, which is a suffix of no page. Graph rows keep the resolved vault path, so derived rows keep their meaning. A link repoint changes only the link's target text, and the link still resolves to the same page.
 
-`obsidian_links.IndexResolver` (and `resolve_link`) encode Obsidian's basename-or-path resolution rule. The rule resolves an exact vault path first. It then takes the strict union of the basename matches and the trailing-path matches, and resolves only when that union is a single file. A link text that two files satisfy is ambiguous, whichever file Obsidian would pick, so a writer never relies on Obsidian's choice. The writer, the planner and `--verify` all use it. The rule is closed, because Obsidian's behaviour fixes it, and the module docstring states the rule and its source.
+`obsidian_links.IndexResolver` (and `resolve_link`) encode Obsidian's basename-or-path resolution rule. The rule resolves an exact vault path first. It then takes the strict union of the basename matches and the trailing-path matches, and resolves only when that union is a single file. A link text that two files satisfy is ambiguous, whichever file Obsidian would pick, so a writer never relies on Obsidian's choice. The writer and the planner use it. The rule is closed, because Obsidian's behaviour fixes it, and the module docstring states the rule and its source.
 
 **What Obsidian does, from documentation.** A check of Obsidian's API typings and of a forum answer (not labelled as staff) on 2026-11-16 found three things:
 - An exact vault-root path wins over a same-named file in a subfolder. Only the forum answer says so.
@@ -163,9 +155,13 @@ The resolver's order becomes:
 
 Step 6 runs last, so only links that resolve nowhere today change. A retired collection path keeps precedence over it. A link text that two files satisfy stays unresolved at step 6. The link index leaves out the machinery folders, so a link into `_Schema/` stays unresolved in Exomem, although Obsidian resolves it. Writers still count the files in those folders when they pick a short form (L6).
 
+The reference gate checks the literal path and its implied Markdown extension before it uses `IndexResolver`. A published census can miss a new page even when it knows a Unicode-equivalent name. When two spellings open the same file, the gate checks the current directory entries. A rename can change the stored spelling, and hard links keep their separate path permissions. A bare stem names Markdown pages, and a link that names an attachment by its extension can resolve to that attachment. The shared parser keeps punctuation and percent escapes in the page name. The prose scan reads the whole text and skips only matches inside a page target that the gate admitted. A withheld filename can span that target. The gate checks legacy aliases to redact unresolved wikilinks. It decodes the page name after separating the anchor and alias.
+
+A restricted listing resolves bare and partial wikilinks from their literal page names. An explicit attachment name checks for the attachment before it tries a Markdown page. When Obsidian opens the managed folder itself, the listing resolves wikilinks inside that folder. Inline-code paths keep their exact lookup. The listing omits a wikilink when it finds more than one candidate. It keeps the Markdown extension when removing it would give the page the spelling of an attachment or another Markdown file. The rendered link must still name the released page. A rebuilt link uses the writer's delimiter rules, so one label cannot change another label on the same line. When a path needs a delimiter, the listing shows it as inline code if possible. It leaves out an entry it cannot represent safely.
+
 The relayout repoints the links and pointer fields of append-only `Sources/` and `Evidence/` pages through the governed pointer write that `add-curation-relocation-protocol` builds, in file mode and store mode. A pointer is a link target, a registry-declared pointer field or a page's own folder. The write rests on a ruling: Sources and Evidence content stays immutable, while their pointers become correctable through a governed, previewed, audited, reversible write. This change builds no write of its own and carries no delta of `command-surface`.
 
-Step 6 reaches existing `nested` vaults too, as the owner accepted (O7). The plan on the 2026-11-16 copy found 76 links that Obsidian resolves and Exomem does not. Of these, 59 point into the `_Schema/` folder and stay unresolved on purpose, 14 are bare names that differ only in letter case, and 3 point into a folder outside the wrapper. The resolver work is therefore mainly case-insensitive basename matching under the NFC-casefold key (`held_fs.vault_name_key`), plus the trailing-path step (task 4.4). A `nested` writer keeps today's link form.
+Step 6 reaches existing `nested` vaults too, as the owner accepted (O7). The resolver work is mainly case-insensitive basename matching under the NFC-casefold key (`held_fs.vault_name_key`), plus the trailing-path step (task 4.4). A `nested` writer keeps today's link form.
 
 ### L8. Identity and prior paths
 
@@ -190,42 +186,47 @@ relayouts:
 
 The prior-path index reads it. `reverted` is true for an entry that a revert undid, and such an entry claims no prior path. The revert writes its own entry, whose rows run from the root-layout path back to the nested path. In store mode the record is a stored page, as the layout record is. The index rebuilds from both sources. A page that carries `moved_from` from an earlier governed move keeps it, and its relayout row adds the newer prior path. Resolution, visibility, reserved paths and the index's squatter guard apply to a relayout row exactly as to a `moved_from` row, so a prior path to a page that the caller may not see answers as a missing page. The relayout writes no `moved_from` into pages, so page bytes change only in link spans and pointer fields.
 
-The resolver never calls `kbdir.kb_relative_form`. The prior-path step sits in the resolver, and the managed-relative form that the hosted protected-tree guard and the executors share must agree with it. Three guard bypasses came from two rel-forms that disagreed, so task 5.8 tests that the resolver and the guard read a relayout row as the same current path. The relayout record sits in the vault, so a store-mode rollback keeps it with the other pages and this change adds no export of its own (task 5.9).
+The Hosted gateway and its protected-tree guard retired in #1691. The shared command path follows the lineage rules from `add-curation-relocation-protocol`. Reads may follow the record through the same resolver as links. Ordinary write targets stay literal. Task 5.8 proves both behaviours. A store-mode rollback keeps the relayout record with the other pages (task 5.9).
 
 ### L9. The relayout command
 
-`exomem store-mode relayout` has four actions. The planner takes the target layout as a parameter, so `--plan` and `--revert` use the same code.
+`evermatter store-mode relayout` has four actions. The planner takes the target layout as a parameter, so `--plan` and `--revert` use the same code.
 
-**`--plan [--full]`.** It runs on any vault in file or store mode and writes nothing, and it always prints JSON with the outcome sentence first. `--full` lists every entry instead of the first 20 of each listing. It is deterministic and sorted by current path. It reports:
+**`--plan [--target root|nested] [--full]`.** The root plan works in file or store mode. The nested plan requires a previous move recorded in the store. Both print JSON with the outcome first and write nothing. `--full` lists every entry in each listing. The plan reports:
 - moves, renames, ` (2)` suffixes, truncations, link edits per page (append-only pages separately) and pointer-field edits;
-- each unregistered `Notes/<X>` folder, the unmanaged top-level entries and their links into the managed tree, top-level name collisions and pages it cannot map;
+- each unregistered `Notes/<X>` folder, the generated navigation pages that keep a `Notes/` folder, the unmanaged top-level entries and their links into the managed tree, top-level name collisions and pages it cannot map;
 - every scope, tier or binding whose member set would change, with counts and sample ids, and path refs and globs that need id refs;
 - where `.obsidian` sits;
-- the counts that fed the owner choices (the report's `alternatives`), such as "pages flattening would move: N; scopes flattening would change: K".
+- the remaining naming comparisons in the report's `alternatives`, such as the number of pages title names would rename.
+- `preview_digest` when the move would repoint an append-only page. The digest covers the destinations and the exact before and after bytes.
 
-**Placement.** The path map is a prefix rewrite, a flattening of partition folders and renames of derived basenames. It drops the wrapper, drops `Notes/` before a registered compiled area or home, and moves each page out of a partition folder below the group level into its group folder (O1), or into the area when the area has no group folder. It gives each derived basename the form of the resolved style (O2), unique across the vault (O3). A page in an exempt or unregistered folder keeps its path relative to the managed root, so only the wrapper segment drops. A `Notes/<X>` folder whose `<X>` names no registered area is unregistered, keeps its `Notes/` level, and `--plan` lists it. Fixed names keep their names. A page named after the file it describes keeps its name, so the pair stays bound: the page `<file name>.md` of any file, and the page `<stem>-notes.md` of an unprotected Markdown original. A Markdown original that carries its own type and title keeps its name together with its `.md.md` page. Two fixed names that would take a single path leave a page the plan cannot map.
+**Placement.** The path map is a prefix rewrite, a flattening of partition folders and renames of derived basenames. It drops the wrapper, drops `Notes/` before a registered compiled area or home, and moves each page out of a partition folder below the group level into its group folder (O1), or into the area when the area has no group folder. It gives each derived basename the form of the resolved style (O2), unique across the vault (O3). A page in an exempt or unregistered folder keeps its path relative to the managed root, so only the wrapper segment drops. A `Notes/<X>` folder whose `<X>` names no registered area is unregistered, keeps its `Notes/` level, and `--plan` lists it. A page directly in `Notes/` moves to the managed root with its name, and `--plan` lists it under `moved_from_notes`; a page of a compiled type there keeps its fixed name, as any page outside its area does. A generated navigation page there, the nested Notes hub, keeps `Notes/`: at the root it would take the top index's name, and a `root` vault neither lists nor refreshes it. `--plan` lists it under `kept_in_notes`, and task 5.1c retires it. Fixed names keep their names. A page named after the file it describes keeps its name, so the pair stays bound: the page `<file name>.md` of any file, and the page `<stem>-notes.md` of an unprotected Markdown original. A Markdown original that carries its own type and title keeps its name together with its `.md.md` page. Two fixed names that would take a single path leave a page the plan cannot map.
 
 **`--apply`.** It runs with the service stopped. It refuses and names itself on each failed precondition:
-- store mode is active, no item is held, the projection queue is empty, a store backup exists and free disk space is at least the size of the store;
+- Store mode is active, no item is held, and the projection and derivation queues are empty, so the backup's derived graph matches its pages.
+- The owner supplies `--why` and `--backup` from the current store revision. The backup sits outside the vault and store directory. The store volume has at least one store's worth of free space.
 - no page is unmappable and the disclosure diff is zero;
 - every path ref to a renamed page is converted to an id ref;
 - the top-level namespace is free: no unmanaged top-level entry collides with an area, `index.md` or `log.md`. The owner renames or removes a clashing entry, and the apply then proceeds.
 
 The managed upgrade migrator never runs a relayout.
 
+The offline store-mode owner route holds the writer. `StoreChange` checks old paths against the source layout and new paths against the target layout. Apply uses the planned wikilink spans to preserve code, origin carriers, anchors, aliases, and other page bytes. The governed pointer proof checks each append-only page. A changed wikilink target must retain the same unique `exomem_id`. When the preview includes a digest, the owner passes it with `--preview-digest`. Apply checks it against the writes before it places the marker. Only planned path values may change in a container binding.
+
 The store transaction cannot cover the disk-canonical files under the wrapper: `_Governance/`, `_access.yaml` and the collection replica that carries the store-mode decision. A start between the commit and the renames of those files would read a missing policy as an empty policy, which opens everything. A pre-layout build on another host would find no replica at the old path and start in file mode. The apply therefore runs this sequence:
 1. Write the `relayout_pending` marker.
 2. Commit the single store change: page moves, repointed pages, the relayout record and the layout record.
 3. Run the offline projector drain that the store-mode rollback uses.
 4. Move the disk-canonical files.
-5. Clear the marker.
+5. Recheck disclosure and finish deriving the moved data.
+6. Publish the replica, remove each folder that the move emptied, then clear the marker. A move out of `nested` removes every empty folder in the wrapper, apart from dot-named folders other than part folders, which belong to other tools such as an editor or git.
 
-While the marker stands, the service start and every CLI read refuse with a code that names `--apply` (resume) and `--revert`. Governance root resolution refuses when the root-layout `_Governance/` is missing and the wrapper copy exists. A copy of the replica stays at the old path, so a pre-layout build refuses with `VAULT_STORE_ELSEWHERE`. Doctor reports that copy and removes it on request.
+While the marker stands, the service start and every CLI read refuse with a code that names `--apply` (resume) and `--revert`. Governance root resolution refuses when the root-layout `_Governance/` is missing and the wrapper copy exists. A copy of the replica and of the collection marker stays at the old path, so a pre-layout build refuses with `VAULT_STORE_ELSEWHERE`. Doctor reports the copy. `evermatter doctor --remove-retained-replica` removes both once their bytes match the relayout's record, and with them each folder that their removal empties.
 
-**`--verify`.** It proves:
+**`--verify --backup <source-backup>`.** It compares the completed move with its source backup. The checks use one store revision and collection head. It proves:
 - every owned page maps to exactly a single new path, and the set of `exomem_id` values is unchanged;
 - the member set of every scope, tier and binding is equal by identity;
-- every link occurrence resolves to the same page before and after, and every rewritten link passes the Obsidian rule;
+- each proved wikilink in the managed content resolves to the same target, and each page carries exactly the planned link text, which the plan checked against the Obsidian resolution rule before the apply. The plan reports unresolved and outside wikilinks separately;
 - page bytes equal the old bytes with the planned link and pointer-field edits applied, and binaries keep their hashes;
 - a fresh derivation equals the stored rows, and graph edges are equal once paths are mapped to ids.
 
@@ -238,11 +239,11 @@ The rehearsal adds two checks that `--verify` does not run. It compares the reca
 - a `nested` layout record in the wrapper `_Schema/` replaces the root record in the same store change;
 - a relayout record of the revert's own moves is written in that change, so root-layout paths keep resolving.
 
-It runs offline under the same marker sequence. Run it before a store-mode rollback when `nested` is wanted back.
+Revert runs offline under the same marker sequence. To revert a completed move, supply `--why`, the current root-layout `--backup`, and `--preview-digest` if the reverse preview reports one. If an interrupted forward transaction never committed, `--revert` clears its marker. If the interrupted transaction committed, supply an unused `--backup` path. Revert finishes the forward move first and checks for reverse pointer approval. If approval is missing, it reports the completed forward move and asks for the reverse preview. After revert, verify against the pre-revert backup. Run revert before a store-mode rollback to return to `nested`.
 
 **Outside content stays unmanaged.** D12 made vault-root Markdown outside the old wrapper owned. That would give Exomem write authority over content it never managed: store custody, held outside edits and governed writes. `_access.yaml` read-only trees and excluded sibling trees sit outside the wrapper today. D12 also did not handle name collisions at the root, such as a foreign `Sources/`, `index.md` or `log.md` beside an area of the same name. By the owner's answer (O4), the layout record lists, as `unmanaged`, the top-level entries that sat outside the old wrapper at relayout time. They keep today's meaning: indexed for search where they are today, never written. `--plan` lists them and their links into the managed tree, which the relayout cannot repoint. A top-level entry whose name clashes with an area, `index.md` or `log.md` refuses `--apply` until the owner renames or removes it. Ownership treats the vault root as the managed root, minus dot names, `_Imports` and the unmanaged list.
 
-**Cost of a move.** In file mode, a move renames a file, rewrites each linking page with its own guard and fan-out, and refuses when an append-only page links the target. A file-mode relayout of 14k pages is not practical. In store mode the relayout is a single transaction that re-derives about 8k pages. That is close to a cold build: 82 s for the lexical index plus 50 s for the graph on the spike's copy (unverified for this change). Projection follows. The queue's move intent (operation `move` with the old path, store schema 16) lets the projector rename a page file instead of deleting and rewriting it, which needs the optional addition of store task 4.1. Without it, a move projects as a delete plus a write, which takes roughly 80 minutes. With it, the relayout writes about 8k rewritten files at the spike's 7.5 files per second, roughly 18 minutes (unverified).
+**Cost of a move.** In file mode, a move renames a file, rewrites each linking page with its own guard and fan-out, and refuses when an append-only page links the target, so a file-mode relayout of a large vault is not practical. In store mode the relayout is a single transaction that re-derives the moved pages, at about the cost of a cold build. Projection follows. The queue's move intent (operation `move` with the old path, store schema 16) lets the projector rename a page file instead of deleting and rewriting it, which needs the optional addition of store task 4.1. Without it, a move projects as a delete plus a write, which takes several times longer. The rehearsal measures the time on a real vault (task 5.7).
 
 **Rollback keeps the layout.** A store-mode rollback keeps `root`, and file mode serves it, because both modes share the layout code. The rollback also keeps the relayout record in the vault, because the record is a page. The rollback's precondition of an empty projection queue means no leftover wrapper `_Schema/` exists when it runs. To get `nested` back, run `--revert` first.
 
@@ -253,17 +254,21 @@ It runs offline under the same marker sequence. Run it before a store-mode rollb
 - An old path still resolves through the prior-path index, for a caller who may see the page.
 
 **How an existing vault moves.** The store-mode switch is a separate decision, and the relayout runs after it, in its own maintenance window (O6). After the relayout ships:
-1. Make sure every host runs a build that knows the layout record, and stop the other hosts' services.
-2. Pause file sync to other devices.
-3. Back up the store.
-4. Run `exomem store-mode relayout --plan`. Fix each refusal it names: convert path refs to id refs, and rename or remove a clashing top-level entry.
-5. Stop the service.
-6. Run `exomem store-mode relayout --apply`. Expected result: a summary of moves, renames and link edits, then "projection complete".
-7. Run `exomem store-mode relayout --verify`. Expected result: every check passes.
-8. If the plan said `.obsidian` sits inside the wrapper, move `.obsidian` to the vault root.
-9. Start the service, open the vault root in Obsidian and resume sync.
+1. Upgrade every host to a build that knows the layout record.
+2. Pause file sync and stop services on all hosts.
+3. Keep a recoverable copy of the complete vault tree at the source layout.
+4. Run `evermatter collections backup --to <source-backup>` to keep the matching store snapshot outside the vault.
+5. Run `evermatter store-mode relayout --plan --full` to check paths, disclosure, and pointer edits.
+6. Resolve each reported refusal and repeat the plan. If it reports a digest, review the listed edits. If it lists an unregistered `Notes/<X>` folder, register `<X>` as an area or move its pages into a registered area, then repeat the plan; otherwise that folder keeps its `Notes/` level.
+7. Run `evermatter store-mode relayout --apply --backup <source-backup> --why <reason>` with the reviewed `--preview-digest` when required. Expect `relayout_complete`.
+8. Run `evermatter store-mode relayout --verify --backup <source-backup>`. Expect `verified`.
+9. If the plan reports `.obsidian` inside the wrapper, move it to the vault root.
+10. Open the root in Obsidian and check ordinary Markdown links that use moved paths. The relayout leaves their destinations as written.
+11. Start the service and resume sync after the editor check passes.
+12. After every host runs a build that knows the layout record, run `evermatter doctor --vault <vault> --remove-retained-replica`. Expect `removed`. The old wrapper folder goes too, unless it holds a file that the relayout did not move or a dot-named folder of another tool.
+13. If the plan listed pages under `kept_in_notes`, delete each one with `evermatter delete`, which moves it to the trash, remove the top index's link to it with `edit_memory`, and remove the `Notes/` folder once it is empty, once you no longer need the hub's text. Task 5.1c makes this step unnecessary.
 
-To undo, stop the service and run `exomem store-mode relayout --revert`. If nothing was written since the relayout, restoring the store backup also works.
+Keep the vault offline if either move cannot finish. A full restore uses the complete source vault tree and its matching store backup together. Use the existing owner restore procedure so the restored store, collection authority, and vault tree agree before service start.
 
 ### L10. Registry mechanisms and reuse
 
@@ -274,11 +279,11 @@ To undo, stop the service and run `exomem store-mode relayout --revert`. If noth
 - The machinery folders: a closed product set. Today two sets must agree (`VAULT_SCAN_SKIP_DIRS` and `find_corpus.EXCLUDED_DIR_NAMES`), and they should be a single list. This is reported as old debt.
 - The move writer's pointer fields: a closed set of page-format fields.
 
-No area or folder name enters code. Areas come from the note-type `folder` attribute and the collection profiles. Old instances that this change does not touch (`_APPEND_ONLY`, `init._FOLDERS`, hard-coded `Records` constants) are replaced as the root layout PR reaches them.
+No area or folder name enters code. Areas come from the note-type `folder` attribute and the collection profiles. Task 4.1 replaced the old instances `_APPEND_ONLY` and `init._FOLDERS`; hard-coded `Records` constants are replaced as later work reaches them.
 
 **Reuse, not rewrite.** `semantic_writes.rewrite_wikilinks_for_move`, `move_file._repoint_artifact`, `_repoint_back_references` and `_repoint_parts`, `unique_path`, `sanitize_title_filename`, `WikilinkResolver`, the governance membership kernels, `vault_store.verify`, the multi-move machinery of `vault_store.directory`, and the offline projector entry of the store-mode rollback. The applier builds a single store change on that machinery. Derived rows take a path-map `UPDATE`, and only pages whose bytes change are re-derived. `--verify` proves that a fresh derivation equals the stored rows.
 
-**Load target.** The product's load target is recorded in the design of `make-vault-store-canonical`: 20,000 pages, about 100,000 units and 120,000 edges, with a hub of 10,000 links. In `root` each write adds a name-group lookup for uniqueness and a name-group lookup for each link it writes. No corpus walk is added to any route. The relayout runs offline. The plan over a generated 20,000-page vault finishes within twice a cold lexical build on the same host, with bounded memory. The drill `tests/test_relayout_drill.py` measured this on a single host, in the delivering run: 20,000 pages and 80,000 links, plan 22.2 s against a 303 s cold lexical build, and a tracemalloc peak of 101 MB against 204 MB of page bodies. It runs only when `EXOMEM_RELAYOUT_DRILL_PAGES` is set.
+**Load target.** The product's load target is recorded in the design of `make-vault-store-canonical`: 20,000 pages, about 100,000 units and 120,000 edges, with a hub of 10,000 links. In `root` a writer checks each candidate filename and looks up the basename group of each emitted link. The relayout runs offline. The plan over a generated 20,000-page vault must finish within twice a cold lexical build on the same host, with bounded memory. The drill `tests/test_relayout_drill.py` checks both on a generated vault: the plan takes at most twice a cold lexical build, and its allocation peak stays below the size of the page bodies. It runs only when `EVERMATTER_RELAYOUT_DRILL_PAGES` is set, so CI does not run it; it passed when task 2.10 was delivered.
 
 ### L11. Delivery order
 
@@ -289,8 +294,8 @@ Evidence comes first. Each step names what it waits on. The sizes are judgments,
 | Managed-root helpers | No code outside `kbdir.py` calls `kb_dirname()` or `kb_prefix()`. Done. | nothing | done |
 | Read-only plan and layout model | Layout record resolution (called by the plan only), `translate_path`, `link_form`, the Obsidian rule and `store-mode relayout --plan`. No behaviour change. | nothing | done (this change's PR A) |
 | Owner choices | O1 to O7 decided from the plan's counts on a disposable real-vault copy, 2026-11-16. | the plan | done |
-| Root layout for new vaults | `exomem init` creates a `root` vault, and file mode and store mode serve it. | the plan's layout model and link rule; `add-note-type-registry` task 2.4 for overlay-defined areas | 8 to 12 days |
-| Relayout apply, verify and revert | A store-mode `nested` vault moves to `root` and can move back. | the plan, the root layout and the decided owner choices; the prior-path index and the governed pointer write of `add-curation-relocation-protocol`; the offline projector entry and per-effect writer authority that #2805 and #2818 delivered | 8 to 12 days |
+| Root layout for new vaults | `exomem init` creates a `root` vault, and file mode and store mode serve it. | the plan's layout model and link rule; `add-note-type-registry` task 2.4 for overlay-defined areas | done |
+| Relayout apply, verify and revert | A store-mode `nested` vault moves to `root` and can move back. | the plan, the root layout and the decided owner choices; the prior-path index and the governed pointer write of `add-curation-relocation-protocol`; the offline projector entry and per-effect writer authority that #2805 and #2818 delivered | this change's PR D |
 | Cloud | Cloud import maps `nested` trees to `root` through the planner, and export emits the cell's own layout. | the relayout and Cloud task 6.2 of `make-vault-store-canonical` | 4 to 6 days |
 
 The read-only plan ships no behaviour change. Only the plan calls the layout resolution, `translate_path`, `link_form` and the naming corrections, and the plan computes the trailing-path resolution. Group 4 wires the layout resolution into vault resolution and service start, and wires link form and naming corrections into `root` vaults. Group 4 also adds the resolver's new last step to both layouts (O7). New title-derived names in `nested` vaults follow the naming-and-organisation work. No link or name that exists today changes before then, apart from links that resolve nowhere today.
@@ -299,28 +304,24 @@ Cuts considered. Task order after the writer PRs would delay the owner's evidenc
 
 ## Owner choices (decided 2026-11-16)
 
-The owner decided all seven choices from `relayout --plan` on a disposable real-vault copy. Each entry gives the answer first, then the counts, the option that the owner did not take and the requirements that follow. Examples use an invented insight "Why churn rose in Q3", a research note "Churn drivers" in project "Alpha", and a source article "Pricing basics" of domain "Economics". "Today" means a nested vault whose Obsidian opens the outer vault.
+The owner decided all seven choices from `relayout --plan` on a disposable real-vault copy. Each entry gives the answer first, then the option that the owner did not take and the requirements that follow. Examples use an invented insight "Why churn rose in Q3", a research note "Churn drivers" in project "Alpha", and a source article "Pricing basics" of domain "Economics". "Today" means a nested vault whose Obsidian opens the outer vault.
 
 **O1. Partition folders below an area: flatten.** The tree is `Research/Churn drivers.md` and `Sources/Articles/2026-05-02-Pricing basics.md`. The group folders stay: `Sources/<Kind>/`, `Entities/<Type>/`, `Records/<collection>/`, `Planning/<collection>/` and `Evidence/<scope>/<category>/`. Every other role, compiled included, has no group folder, and the typed writer adds no project, domain or medium folder. A domain-only reclassification moves no file.
-- Plan on the copy: 683 more title-named pages of partitioned note types move, with no extra suffix. The domain level below `Sources/<Kind>/` and fixed-name pages in partition folders are not counted yet (task 5.1b).
 - A vault whose path scope names a partition folder fails the disclosure diff. The plan then refuses until the operator converts that scope to a `projects:` selector.
 - Not taken: keep the partitions (`Research/Alpha/Churn drivers.md`).
 - Follows: the requirements "Pages sit flat inside areas" and "Relayout places every page by rule", and the `adoption-studio` delta (flat `Sources/<Kind>/`).
 
 **O2. Filenames: title names, and existing derived pages rename at the relayout.** The page is `Insights/Why churn rose in Q3.md`, linked `[[Why churn rose in Q3]]`. Obsidian's tree, tabs, search and graph show readable names.
-- Plan on the copy: 12,119 existing derived pages rename to their title names.
 - New pages take title names, in `nested` vaults too, with the three naming corrections. A writer switch that the naming-and-organisation work (`add-curation-relocation-protocol`) builds delivers it, on the single rule in `vault.py` (`corrected_title_name`, `fit_filename`). This change builds none of that switch.
 - Cost: bookmarks, outside notes and scripts that use old names break. The prior-path index covers only Exomem calls.
 - Not taken: slug names (`Insights/why-churn-rose-in-q3.md`).
 - Follows: the requirements "Derived names are unique across the vault" and "Relayout places every page by rule".
 
-**O3. Name uniqueness: vault-wide.** A second "Budget" becomes `Patterns/Budget (2).md`, with links `[[Budget]]` and `[[Budget (2)]]`. A person who types `[[Budget]]` in Obsidian gets a single page.
-- Plan on the copy: 1,452 suffixes vault-wide against 1,379 per folder, so vault-wide costs 73 more.
+**O3. Name uniqueness: vault-wide.** A second "Budget" becomes `Patterns/Budget (2).md`, with links `[[Budget]]` and `[[Budget (2)]]`. A person who types `[[Budget]]` in Obsidian gets a single page. A restricted writer's create takes an identity suffix instead (L6).
 - Not taken: unique per folder (`Insights/Budget.md` and `Patterns/Budget.md`, linked by path). A typed `[[Budget]]` would be ambiguous: Obsidian picks a page and Exomem leaves it unresolved.
 - Follows: the requirements "Derived names are unique across the vault" and "Links use the shortest trailing path that resolves to a single file".
 
 **O4. Content outside today's wrapper: stays unmanaged.** Exomem indexes it for search where it does today and never writes it. The plan lists each unmanaged top-level entry with its links into the managed tree. Those links break in Obsidian after the relayout, because the relayout cannot repoint them. A top-level name that clashes with an area, `index.md` or `log.md` refuses `--apply` until the owner renames or removes the clashing entry.
-- Plan on the copy: 3 clashing entries, two of them empty folders and the third a stray view file.
 - Not taken: adopt the content. Exomem would store, govern and repoint it, and hold a person's concurrent edits for review, at the cost of wider authority and a bigger store.
 - Follows: the requirement "Relayout places every page by rule" and decision L9.
 
@@ -334,8 +335,7 @@ The owner decided all seven choices from `relayout --plan` on a disposable real-
 - Follows: no requirement text and no task group.
 
 **O7. Links resolve the way Obsidian does, in both layouts: accepted.** Exomem resolves a partial-path link such as `[[receipts/Scan]]` and a bare name that differs only in letter case, as Obsidian does. Only links that resolve nowhere today change. A `nested` writer keeps today's link form.
-- Plan on the copy: 76 links resolve for Obsidian and not for Exomem. Of these, 59 point into the `_Schema/` folder, which Exomem leaves out of its link index on purpose, so they stay unresolved. 14 are bare names that differ only in letter case. 3 point into a folder outside the wrapper.
-- The resolver work is therefore mainly case-insensitive basename matching (NFC-casefold, as `held_fs.vault_name_key`) plus the trailing-path step (task 4.4).
+- The resolver work is mainly case-insensitive basename matching (NFC-casefold, as `held_fs.vault_name_key`) plus the trailing-path step (task 4.4).
 - The three naming corrections (the characters of `LINK_FILENAME_REFUSED`, leading dots and the 200-byte cap) apply to new title-derived names in `nested` vaults, as under O2.
 - Not taken: gate the trailing-path step to `root`.
 - Follows: the requirement "Links use the shortest trailing path that resolves to a single file".
@@ -363,13 +363,13 @@ Renames that follow retitles (O5) are not built. The spec delta holds no pin req
 - **Later homonyms.** A later fixed name or outside-edit import can add a second file with a name that an existing bare `[[Name]]` already uses, and the link becomes ambiguous. This is accepted debt, and this change adds no repoint rule for it.
 - **Obsidian homonyms.** A bare `[[Name]]` may resolve in Obsidian to a homonym in `_trash` or `_archive`. Writers count every Obsidian-visible file when they choose the short form.
 - **Old builds.** An older build pointed at a `root` vault could create a fresh wrapper folder. The vault-side marker of the store change's rollback design refuses a build that carries the check. A build from before it ignores the marker, so each host must upgrade before the relayout. The replica copy at the old path covers builds that predate the layout record.
-- **Append-only repoint.** The relayout cannot repoint links in append-only pages without the governed pointer write that `add-curation-relocation-protocol` builds. The apply waits on that change (task 5.6). This change builds no such write.
-- **Prior-path index.** The relayout record is useful only when the prior-path index of `add-curation-relocation-protocol` reads it. The apply waits on that index, and task 5.1 fixes the record's name and format, which that index reads.
-- **Scale.** Each added per-write cost is a bounded lookup. The relayout is the only operation that rewrites many pages, and it runs offline. Rename on retitle, which would rewrite many pages on a write, is deferred (O5).
+- **Append-only repoint.** The relayout repoints links in append-only pages through the governed pointer write that `add-curation-relocation-protocol` delivered (task 5.6). This change builds no such write.
+- **Prior-path index.** The prior-path index of `add-curation-relocation-protocol` reads the relayout record, whose name and format task 5.1 fixed.
+- **Scale.** Each candidate filename uses an indexed lookup in store mode. A run of occupied suffixes can require multiple lookups before allocation. The relayout rewrites pages offline. Rename on retitle is deferred (O5).
 
 **Not verified.**
 - Obsidian's behaviour for partial paths, homonyms, case-insensitive matching and Unicode normalisation comes from its API typings and a forum answer, not from a test in the app (L7). Task 5.7 holds the operator-run check.
-- Every count from the earlier copy that Context lists as not rechecked. The counts of 2026-11-16 are the plan's output on a private copy, so the repository holds no copy to repeat them on.
+- The plan's counts of 2026-11-16. They come from a private copy, so the repository holds no copy to repeat them on.
 - Where a given vault's `.obsidian` sits.
 - The relayout's transaction time, projection time and re-embedding time at the load target.
 - The sizes in the delivery table.

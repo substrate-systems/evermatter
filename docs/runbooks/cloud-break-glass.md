@@ -2,6 +2,8 @@
 
 # Break-glass recovery
 
+Names that start with `EXOMEM_` in this runbook are secret names, control-plane settings that read only that name, or an earlier shell variable that a step clears on purpose. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+
 ## Preconditions
 
 Routine operations are exhausted, two maintainers record approval, and a
@@ -13,7 +15,8 @@ identity to the node, Vercel, Terraform state, or repository.
 set +x
 umask 077
 export SOPS_AGE_KEY_FILE=/secure/offline/exomem-hosted.agekey
-export EXOMEM_SECRET_TMPFS_DIR="${XDG_RUNTIME_DIR:?tmpfs runtime directory required}"
+export EVERMATTER_SECRET_TMPFS_DIR="${XDG_RUNTIME_DIR:?tmpfs runtime directory required}"
+unset EXOMEM_SECRET_TMPFS_DIR
 ```
 
 Use the narrowest escrow artifact through a FIFO or `sops exec-file`. The K3s
@@ -29,8 +32,8 @@ sops exec-file infra/secrets/escrow/k3s-server-token.v2.sops.json \
 ## Verify
 
 ```bash
-test -z "$(find "${EXOMEM_SECRET_TMPFS_DIR}" -maxdepth 1 -name '*exomem*' -print -quit)"
-unset SOPS_AGE_KEY_FILE EXOMEM_SECRET_TMPFS_DIR
+: "${EVERMATTER_SECRET_TMPFS_DIR:?set EVERMATTER_SECRET_TMPFS_DIR}" && test -z "$(find "$EVERMATTER_SECRET_TMPFS_DIR" -maxdepth 1 -name '*exomem*' -print -quit)"
+unset SOPS_AGE_KEY_FILE EVERMATTER_SECRET_TMPFS_DIR
 ```
 
 Record end time and only the content-free result. Destroy the environment.

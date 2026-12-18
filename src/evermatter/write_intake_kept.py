@@ -91,10 +91,60 @@ _COLUMNS = (
     ("prepared_decision", "TEXT"),
     # When the row's grace ends for a link that it names and never staged (`drop_links`).
     ("links_until", "REAL"),
+    # The digest of the row's own call, so that the same call sent again and landed closes the row:
+    # `_failed_by_call` reads it on queued failures, and `keep` writes it on every kept row so the target
+    # supersession can tell a resend of the row's own call from a different save of its target even after a
+    # cap dropped the input (`_settle_resend`). It is not `argument_digest`, which marks a row that holds its
+    # input for a redeem. A kept write adds the column to a store that predates it.
+    ("resend_digest", "TEXT"),
+    # Whether a save whose outcome is unknown is read-first (1 or 0), and the time from which its hold window counts
+    # (OpenSpec settle-unknown-save-outcomes, decision 3). Null on a row that an earlier release left: the sweep
+    # classifies it (`write_intake_unknown`).
+    ("read_first", "INTEGER"),
+    ("read_first_at", "REAL"),
+    # When a claim of a queued unknown save was found final, so the claim step reads it no more (decision 5).
+    ("claim_read_at", "REAL"),
 )
+#: The columns that a kept write may name and a store from an older release lacks; each kept write adds them.
+_LATE_COLUMNS = ("resend_digest", "read_first", "read_first_at", "claim_read_at")
+#: The unknown saves that no pass has classified yet (decision 5): an earlier release left them.
+UNCLASSIFIED_INDEX = "intake_unclassified"
 #: The index of the claim an open receipt names, on the column that only such a receipt adds.
 REPLAY_KEY_INDEX = ("CREATE INDEX IF NOT EXISTS intake_replay_key ON intake(replay_key) "
                     "WHERE replay_key IS NOT NULL")
+
+
+def _add_late_columns(conn: sqlite3.Connection) -> None:
+    """Add the columns of `_LATE_COLUMNS` that a store lacks, in the caller's write transaction."""
+    present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
+    declared = dict(_COLUMNS)
+    for name in _LATE_COLUMNS:
+        if name not in present:
+            conn.execute(f"ALTER TABLE intake ADD COLUMN {name} {declared[name]}")
+    if "read_first" not in present:
+        _install_unclassified(conn)
+
+
+def unknown_columns(conn: sqlite3.Connection, row: str = "intake") -> str:
+    """The read-first columns of a row read, ending with ", ". A store that has not taken them yet reads every
+    unknown save as read-first and unmarked (OpenSpec settle-unknown-save-outcomes, decision 3).
+
+    The read-first index arrives in the transaction that adds the columns, so one schema point read tells.
+    """
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?",
+                    (UNCLASSIFIED_INDEX,)).fetchone() is None:
+        return "1 AS read_first, NULL AS read_first_at, NULL AS claim_read_at, NULL AS read_first_mark, "
+    return (f"{row}.read_first IS NOT 0 AS read_first, {row}.read_first_at AS read_first_at, "
+            f"{row}.claim_read_at AS claim_read_at, {row}.read_first AS read_first_mark, ")
+
+
+def _install_unclassified(conn: sqlite3.Connection) -> None:
+    from .write_intake_access import unresolved_effect_sql
+
+    conn.execute(f"CREATE INDEX IF NOT EXISTS {UNCLASSIFIED_INDEX} ON intake(seq) "
+                 f"WHERE {unresolved_effect_sql()} AND read_first IS NULL")
+
+
 #: The columns whose change moves a row's kept charge; SQLite runs `AFTER UPDATE OF` only for these.
 CHARGE_COLUMNS = ("seq", "state", "scope", "arguments", "kept_custody", "superseded_at", "pinned_bytes")  # nosemgrep: ep-word-set -- intake column names, fixed by this schema.
 
@@ -136,8 +186,8 @@ class Keeping:
 
 
 #: Each input not kept, by its `NotKept` cause, and the time of the last one (`/metrics.json`).
-MISSES_METRIC = "exomem_kept_write_misses_total"
-LAST_MISS_METRIC = "exomem_kept_write_last_miss_unixtime"
+MISSES_METRIC = "evermatter_kept_write_misses_total"
+LAST_MISS_METRIC = "evermatter_kept_write_last_miss_unixtime"
 
 
 def _count_miss(cause: str) -> None:
@@ -187,6 +237,25 @@ def _unknown(row: str | None = None) -> str:
 
     column = f"{row}." if row else ""
     return f"({column}state = '{FAILED}' AND {column}error_code IS '{OUTCOME_UNKNOWN}')"
+
+
+#: The sweep's read of redeems that ended with an unknown outcome (`write_intake_redeem._sweep_unknown`).
+UNKNOWN_REDEEM_INDEX = "intake_unknown_redeem"
+
+
+def unknown_redeem_sql() -> str:
+    """A row that a redeem's claim left failed with an unknown outcome, which that claim can still settle."""
+    return f"{_unknown()} AND redeem_key IS NOT NULL"
+
+
+def unknown_redeems_indexed(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?",
+                        (UNKNOWN_REDEEM_INDEX,)).fetchone() is not None
+
+
+def _install_unknown_redeems(conn: sqlite3.Connection) -> None:
+    if not unknown_redeems_indexed(conn):
+        conn.execute(f"CREATE INDEX {UNKNOWN_REDEEM_INDEX} ON intake(seq) WHERE {unknown_redeem_sql()}")
 
 
 def _resendable_target_sql() -> str:
@@ -336,8 +405,10 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
 
     current = ready(conn)
     if current and write_intake_capacity.formula_current(conn):
-        # Added after the kept formula: an idempotent install upgrades a current store, where a rebuild would recount.
+        # Added after the kept formula: idempotent installs upgrade a current store, where a rebuild would recount.
         _install_later_save(conn)
+        _install_unknown_redeems(conn)
+        _add_late_columns(conn)
         return
     present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
     for name, declaration in _COLUMNS:
@@ -371,6 +442,9 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     # column it adds later).
     conn.execute("CREATE INDEX IF NOT EXISTS intake_redeem_key ON intake(redeem_key) "
                  "WHERE redeem_key IS NOT NULL")
+    _install_unknown_redeems(conn)
+    _add_late_columns(conn)
+    _install_unclassified(conn)
     if "replay_key" in present:
         conn.execute(REPLAY_KEY_INDEX)
     if not current:
@@ -445,6 +519,30 @@ class Attempt:
     #: The row's `file_states`, and the bytes of its pinned files, which the byte caps count.
     files: Sequence[Mapping[str, Any]] = ()
     pinned_bytes: int = 0
+    #: Whether an outcome-unknown row is read-first (`read_first_of`); None for every other row.
+    read_first: bool | None = None
+
+
+def read_first_of(command: Any, leaf: Mapping[str, Any] | None) -> bool:
+    """Whether a save whose outcome is unknown is read-first: an update whose call states no exact version of its
+    target (OpenSpec settle-unknown-save-outcomes, decision 3). A later save of its target marks it too (`settle_resend`).
+
+    A save whose custody or call cannot be read counts as read-first: no step then asks for a resend where the target
+    may have changed.
+    """
+    from . import write_intake
+    from .commands import save_custody
+
+    named = command if not isinstance(command, str) else write_intake.command_named(command)
+    try:
+        custody = None if named is None or leaf is None else save_custody(named, leaf)
+    except Exception:  # noqa: BLE001 - an unreadable call is classified the safe way
+        log.debug("an unknown save's custody could not be read", exc_info=True)
+        custody = None
+    if custody is None:
+        return True
+    # `effect` is `operation_entries.EffectKind`, a closed registry value; only an edit can overwrite a newer value.
+    return custody.effect == "update" and not custody.states_version(leaf)
 
 
 def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
@@ -507,7 +605,7 @@ def keep_with_files(vault_root: Path, attempt: Attempt, *,
     keeps = attempt.keeps_input and attempt.state != write_intake.APPLIED
     files = write_intake_pins.waiting() if keeps else []
     pinning = write_intake_pins.plan(attempt.arguments, files, declared) if files else None
-    states = [{"state": "stored", **receipt} for receipt in saved]
+    states = [{**receipt, "state": "stored"} for receipt in saved]
     if pinning is None:
         return keep(vault_root, replace(attempt, identity=identity, files=states))
     with write_intake_pins.holding(pinning) as held:
@@ -534,9 +632,9 @@ def upgrade_at_start(vault_root: Path) -> None:
     the answer budget. A vault with no store keeps none: creating one changes the vault's private
     identities, which only a save may do. A later keep can prepare the store within its own bound.
     """
-    from . import cloud_cell, write_intake
+    from . import serving_vault, write_intake
 
-    if cloud_cell.cloud_read_only_enabled() or not write_intake.store_path(vault_root).exists():
+    if serving_vault.read_only(vault_root) or not write_intake.store_path(vault_root).exists():
         return
     try:
         deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
@@ -573,6 +671,8 @@ def _transaction(vault_root: Path, deadline: float, *, prepare: bool = False) ->
             # An empty store needs its scope index before the first retained row makes it non-empty.
             if conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None and not write_intake_access.indexed(conn):
                 write_intake_access.ensure_index(conn)
+        # Every kept write may name the columns, and a store from an older release lacks them.
+        _add_late_columns(conn)
         yield conn
         if time.monotonic() >= deadline:
             raise TimeoutError
@@ -585,14 +685,18 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
     with _transaction(vault_root, deadline, prepare=True) as conn:
         now = time.time()
         if attempt.claim_key is not None:
-            # A claim has one row: a sweep cut short after its write resumes here and writes no
-            # second one.
+            # One attempt has one row: a sweep cut short after its write resumes here and writes no second one. A
+            # claim can take new attempts (`claim_hold`), so only the row of this attempt counts.
             swept = conn.execute("SELECT id, attempt_count FROM intake INDEXED BY intake_claim_key "
-                                 "WHERE claim_key = ? LIMIT 1", (attempt.claim_key,)).fetchone()
+                                 "WHERE claim_key = ? AND write_attempt IS ? LIMIT 1",
+                                 (attempt.claim_key, attempt.write_attempt)).fetchone()
             if swept is not None:
                 return Keeping(swept["id"], attempts=swept["attempt_count"])
         identity = attempt.identity if attempt.identity is not None else attempt.arguments
         argument_digest = digest(identity) if encoded is not None else None
+        # The own-call digest stays even where a cap drops the input, so a resend that lands still
+        # marks the row as closed by its own call (`_settle_resend`).
+        resend_digest = digest(identity)
         told_at = now if attempt.told else None
         error = write_intake._report_json(dict(attempt.error))  # noqa: SLF001
         existing = None if argument_digest is None else conn.execute(
@@ -604,11 +708,15 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
         if existing is not None:
             if attempt.write_attempt is not None and existing["write_attempt"] == attempt.write_attempt:
                 return Keeping(existing["id"], attempts=existing["attempt_count"])
-            # A new attempt replaces the grace timestamp, including when no reply named it.
+            # A new attempt replaces the grace timestamp, including when no reply named it. An unknown attempt
+            # records its own classification and claim, from its own outcome time.
             conn.execute(
                 "UPDATE intake SET attempt_count = attempt_count + 1, error_code = ?, error = ?, updated_at = ?, "
-                "told_at = ?, write_attempt = ? WHERE id = ?",
-                (attempt.error_code, error, now, told_at, attempt.write_attempt, existing["id"]),
+                "told_at = ?, write_attempt = ?, claim_key = COALESCE(?, claim_key), "
+                "read_first = COALESCE(?, read_first), read_first_at = CASE WHEN ? THEN ? ELSE read_first_at END "
+                "WHERE id = ?",
+                (attempt.error_code, error, now, told_at, attempt.write_attempt, attempt.claim_key,
+                 _flag(attempt.read_first), attempt.read_first is True, now, existing["id"]),
             )
             return Keeping(existing["id"], attempts=existing["attempt_count"] + 1)
         scope_totals, cell_totals = _totals(conn, attempt.scope)
@@ -635,9 +743,9 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
             "scope, target_collection, target_item, claim_key, told_at, kept_custody, write_attempt, outcome, "
             # A kept row never replays, so it cannot change a declaration before a later save does.
             "redeem_fill, declaration_change, file_states, pinned_bytes, links_until, "
-            "resolved_guard, resolved_target) "
+            "resolved_guard, resolved_target, resend_digest, read_first, read_first_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0, "
-            "?, ?, ?, ?, ?)",
+            "?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 intake_id, attempt.command, encoded, write_intake._json(dict(attempt.principal)),  # noqa: SLF001
                 write_intake._json(dict(attempt.surface)) if attempt.surface else None,  # noqa: SLF001
@@ -652,12 +760,17 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
                 now + GRACE_SECONDS if names_link else None,
                 write_intake._json(dict(attempt.guard)) if attempt.guard else None,  # noqa: SLF001
                 write_intake._json(attempt.resolved_target) if attempt.resolved_target else None,  # noqa: SLF001
+                resend_digest, _flag(attempt.read_first), now if attempt.read_first else None,
             ),
         ).lastrowid
         if attempt.title:
             write_intake._add_titles(conn)  # noqa: SLF001
             conn.execute("INSERT INTO intake_titles (seq, title) VALUES (?, ?)", (seq, attempt.title))
         return Keeping(intake_id, attempts=1, not_kept=full, created=encoded is not None)
+
+
+def _flag(value: bool | None) -> int | None:
+    return None if value is None else int(value)
 
 
 def _now() -> float:
@@ -762,11 +875,47 @@ def wire_call(tool: str, command: str, arguments: Mapping[str, Any]) -> Iterator
 ROW_ID_SLOT = "<the row's current id>"
 
 
-def redeem_call(ref: str, fill: str | None = None) -> dict[str, Any]:
+def redeem_call(ref: str, fill: str | None = None, overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The redeem that sends a kept save again; a refused redeem's own `overrides` stay in it, as its row keeps none."""
     arguments: dict[str, Any] = {"ref": ref}
+    sent = dict(overrides or {})
     if fill is not None:
-        arguments["overrides"] = {fill: ROW_ID_SLOT}
+        sent.setdefault(fill, ROW_ID_SLOT)
+    if sent:
+        arguments["overrides"] = sent
     return {"tool": REDEEM_TOOL, "arguments": {"operation": REDEEM_OPERATION, "arguments": arguments}}
+
+
+#: The key, in a refused redeem's stored refusal and in each later reply that offers the row's redeem, that says the
+#: refused redeem sent overrides. The row keeps only this mark: a stored copy of the overrides would outlive the
+#: save's dropped input and the grace end of any link they name.
+OVERRIDES_NOT_KEPT = "overrides_not_kept"
+
+
+def _retry(ref: str, fill: str | None, overrides: Mapping[str, Any] | None) -> dict[str, Any]:
+    from .governance import scrubber
+
+    retry = redeem_call(ref, fill, overrides)
+    cleaned, hit = scrubber.scrub_value(retry)
+    if hit:
+        # A redaction placeholder can become stored data if an agent resends it.
+        return {"ref": ref, OVERRIDES_NOT_KEPT: True,
+                "next_step": "Send the overrides again without credentials. The last retry included protected text."}
+    return {"ref": ref, "redeem": cleaned}
+
+
+def overrides_not_kept_sql(table: str) -> str:
+    """SQL for the mark of the row's stored refusal (`OVERRIDES_NOT_KEPT`): 1, or NULL."""
+    return f"CASE WHEN json_valid({table}.error) THEN json_extract({table}.error, '$.{OVERRIDES_NOT_KEPT}') END"
+
+
+def overrides_not_kept(marked: Any) -> dict[str, Any]:
+    """What a reply that offers a kept row's redeem adds when its last refused redeem sent overrides."""
+    if not marked:
+        return {}
+    return {OVERRIDES_NOT_KEPT: True,
+            "next_step": "Its last redeem was refused, and the overrides that redeem sent are not kept. "
+                         "Send them again in this redeem's `overrides`."}
 
 
 def fill_sentence(fill: str) -> str:
@@ -801,6 +950,25 @@ def _committed(refusal: Mapping[str, Any]) -> bool | None:
     return refusal.get("committed", False)
 
 
+def commit_answer(error: BaseException) -> bool | None:
+    """What a refusal proves about its save, read the same way by a redeem, the drainer and a receipt's settlement.
+
+    `True`: the save committed and only its reply was lost (`writer_lease._PostCommitOutcomeUncertain` carries
+    `committed: true` at the top; a committed cleanup failure carries it in its outcome, and is not this). `False`:
+    a coded refusal that proves nothing was written, raised as an `OpError` or as a "CODE: reason" error. `None`:
+    a fault, an unknown outcome, a committed failure, or a commit that may have left parts unapplied (it carries
+    `unapplied`, even as null when no result said which).
+    """
+    from . import cli_ops
+
+    refusal = cli_ops.public_refusal(error) if isinstance(error, Exception) else None
+    if refusal is None or refusal.get("code") == OUTCOME_UNKNOWN:
+        return None
+    if refusal.get("committed") is True:
+        return None if "unapplied" in refusal else True
+    return False if _committed(refusal) is False else None
+
+
 def _personal() -> bool:
     from . import cloud_cell
 
@@ -813,14 +981,6 @@ def person_parts_on() -> bool:
     install. A Cloud cell holds them until its gateway can confirm the person's decision; kept rows,
     redeem and supersede run there anyway."""
     return _personal()
-
-
-def cloud_unknown_help(*, listed: bool, title: str = "the save") -> str:
-    """The one landing check an agent can make while Cloud decisions are unavailable."""
-    help_text = f"Check once whether {title} landed and tell the person what you found."
-    if listed:
-        return f"{help_text} Nothing more is needed from you. It stays listed as not confirmed."
-    return f"{help_text} Nothing more is needed from you."
 
 
 def keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any],
@@ -993,15 +1153,15 @@ def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any], *, settling:
 
     None for a call inside an intake replay or a redeem (its own row is the entry), a caller whose
     authority the intake may not replay (a delegated session has no stored principal, so no scope),
-    a read-only Cloud cell, and a call that is no covered save. `settling` reads a committed save's identity to
+    a read-only vault, and a call that is no covered save. `settling` reads a committed save's identity to
     settle the rows it answers: a replay runs under the login that sent it, so its commit settles like an inline one.
     """
-    from . import cloud_cell, write_intake, write_intake_access
+    from . import serving_vault, write_intake, write_intake_access
     from .commands import save_custody
     from .governance import principal as principal_module
     from .governance.egress import is_vault_root
 
-    if (write_intake._REPLAY.get() is not None and not settling) or cloud_cell.cloud_read_only_enabled():  # noqa: SLF001
+    if (write_intake._REPLAY.get() is not None and not settling) or serving_vault.read_only(vault_root):  # noqa: SLF001
         return None
     if write_intake._REDEEM.get() is not None:  # noqa: SLF001
         return None  # a redeem's outcome is written onto its own row
@@ -1009,6 +1169,10 @@ def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any], *, settling:
         return None
     principal = write_intake.principal_record(principal_module.current_principal())
     if principal is None or not write_intake_access.scopes(principal):
+        return None
+    if isinstance(leaf.get("upload"), Mapping):
+        # A save's `upload={path}` only issues a send ticket and the save runs when the file arrives, so a refused
+        # call has no input to redeem. imports.file's `upload` is a token string and stays a covered input.
         return None
     custody = save_custody(command, leaf)
     if custody is None:
@@ -1021,7 +1185,7 @@ def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any], *, settling:
     return Capture(
         command=command.name, arguments=stored, form=form, tool=tool, principal=dict(principal),
         surface=write_intake.surface_record(), scope=write_intake_access.recorded_scope(principal),
-        title=_title(leaf), attempt=uuid.uuid4().hex,
+        title=write_intake._stored_title(leaf, command), attempt=uuid.uuid4().hex,  # noqa: SLF001
         fill=_fill_field(command, leaf, custody, form, tool),
     )
 
@@ -1048,11 +1212,13 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any],
                error: BaseException) -> Exception | None:
     """Keep one exit's input. A refusal that is no certain, uncommitted one of the owner's own keeps nothing:
     a fault without a code, a committed or unknown outcome, a login the service could not verify
-    (an authority refusal), a refusal that wrote a held candidate. Returns the refusal to answer
+    (an authority refusal), a refusal that wrote a held candidate, a busy answer whose leaf wrote nothing. Returns the refusal to answer
     with in place of `error`, if any."""
     from . import cli_ops, write_intake
 
     if getattr(error, "kept", None) is not None or not isinstance(error, Exception):
+        return None
+    if getattr(error, "nothing_to_keep", False) is True:
         return None
     refusal = cli_ops.public_refusal(error)
     if refusal is not None and refusal.get("code") == OUTCOME_UNKNOWN:
@@ -1085,6 +1251,11 @@ def _partial(error: Exception) -> Exception | None:
     uncertain = isinstance(error, writer_lease._PostCommitOutcomeUncertain)  # noqa: SLF001
     cause = error.__cause__ if uncertain else error
     refusal = cli_ops.public_refusal(cause) if isinstance(cause, Exception) else None
+    if refusal is None and isinstance(error, writer_lease._PartialResultLost) and error.details.get("unapplied") is None:  # noqa: SLF001
+        # A fault that is no refusal, such as a store lock lost after a file committed, names no part it left out. The
+        # staged files still say which were stored, so the rest is kept as for a refusal: a file that did commit
+        # comes back `already_stored` when the kept save runs.
+        return error
     if refusal is None or _committed(refusal) is not None:
         return None
     return cause
@@ -1127,14 +1298,55 @@ def _settle_unknown(vault_root: Any, command: Any, leaf: Mapping[str, Any], erro
     captured = capture(vault_root, command, leaf)
     custody = save_custody(command, leaf) if captured is not None else None
     if captured is None or custody is None:
-        return
+        return  # a call that the intake cannot keep keeps its fail-closed claim and its text
+    read_first = read_first_of(command, leaf)
     inferred = write_intake_target.check(vault_root, custody, leaf) == "match"
     attempt = captured.attempted(
         refusal, state=write_intake.APPLIED if inferred else write_intake.FAILED,
         outcome={"inferred": True} if inferred else {"outcome_unknown": True},
+        # The call's claim names the row, so the call's next identical call finds it (`claim_hold`).
+        claim_key=getattr(error, "claim_key", None),
     )
-    keeping = keep_with_files(Path(vault_root), replace(attempt, ending=True))
-    mark(error, keeping, unconfirmed=captured.title or "the change", inferred=inferred)
+    attempt = replace(attempt, ending=True, read_first=None if inferred else read_first)
+    keeping = keep_with_files(Path(vault_root), attempt)
+    # "" names the save's target: an untitled save is read there (`write_intake_settle.named`).
+    mark(error, keeping, unconfirmed=captured.title or "", inferred=inferred, read_first=read_first)
+
+
+
+#: The index of the call digests of queued saves that failed, so a save that lands finds its own earlier failure. It is
+#: created with the first digest written, so a store with no such row never carries it.
+_FAILED_CALL_INDEX = "intake_failed_call"
+#: The rows that one landed save may close in one pass; the kept caps bound the kept rows already.
+_SUPERSEDE_LIMIT = 64
+
+
+def record_failed_call(vault_root: Path, command: str, arguments: Mapping[str, Any], intake_id: str) -> None:
+    """Record the digest of the call of a queued save that ended failed, with no effect or an unknown one.
+
+    The same call sent again and applied then clears the row from the notice (OpenSpec settle-unknown-save-outcomes,
+    decision 6). A corrected call clears nothing: only the person's dismissal ends that row.
+    """
+    try:
+        with _transaction(vault_root, time.monotonic() + WRITE_BOUND_SECONDS, prepare=True) as conn:
+            record_call(conn, arguments, intake_id)
+    except Exception:  # noqa: BLE001 - an unrecorded row stays open for its owner, as it did before
+        log.warning("a failed queued save's call could not be recorded: command %s, intake %s",
+                    command, intake_id, exc_info=True)
+
+
+def record_call(conn: sqlite3.Connection, arguments: Mapping[str, Any], intake_id: str) -> None:
+    """`record_failed_call` in the caller's write transaction."""
+    from . import write_intake
+
+    conn.execute(
+        f"CREATE INDEX IF NOT EXISTS {_FAILED_CALL_INDEX} ON intake(resend_digest) "
+        f"WHERE state = '{write_intake.FAILED}' AND kept_custody = 0 AND superseded_at IS NULL "
+        "AND resend_digest IS NOT NULL")
+    conn.execute(
+        "UPDATE intake SET resend_digest = ? WHERE id = ? AND state = ? AND kept_custody = 0",
+        (digest(arguments), intake_id, write_intake.FAILED),
+    )
 
 
 def failure_target(vault_root: Path, name: str, arguments: Mapping[str, Any],
@@ -1152,6 +1364,7 @@ def failure_target(vault_root: Path, name: str, arguments: Mapping[str, Any],
         return None  # an invalid scope matches no later caller
     check = request_budget.ReadCheckpoint(
         request_budget.RequestBudget(seconds=_FAILURE_KEY_SECONDS), bound_store_reads=True,
+        parent=request_budget.current_checkpoint(),
     )
     try:
         command = write_intake.command_named(name)
@@ -1162,6 +1375,8 @@ def failure_target(vault_root: Path, name: str, arguments: Mapping[str, Any],
             return None
         with request_scope(write_intake.restore_principal(principal)), request_budget.checking(check):
             key = write_intake_target.key(vault_root, custody, arguments, for_resend=True)
+    except request_budget.ReadBudgetExhausted:
+        return None
     except Exception:  # noqa: BLE001 - a failure without a key stays listed as not confirmed
         log.debug("a failed queued save's target key could not be read", exc_info=True)
         return None
@@ -1174,17 +1389,40 @@ def record_failure_target(conn: sqlite3.Connection, intake_id: str, generation: 
                           target: tuple[str, str, str]) -> None:
     """Key the failed row `intake_id` in the caller's write transaction, once its failure is final.
 
-    Only a failure that proves nothing committed takes the key (`_answerable_failure_sql`). A store whose kept
-    columns are not installed yet keeps the failure unkeyed.
+    A failure that proves nothing committed takes the key (`_answerable_failure_sql`), and so does one whose effect is
+    unknown, so that a later save of its target makes it read-first (OpenSpec settle-unknown-save-outcomes, decision
+    3). A store whose kept columns are not installed yet keeps the failure unkeyed.
     """
+    from .write_intake_access import unresolved_effect_sql
+
     try:
         _install_later_save(conn)
         conn.execute(
             "UPDATE intake SET scope = ?, target_collection = ?, target_item = ? "
-            f"WHERE id = ? AND generation = ? AND {_answerable_failure_sql()}", (*target, intake_id, generation),
+            f"WHERE id = ? AND generation = ? AND kept_custody = 0 "
+            f"AND ({_answerable_failure_sql()} OR {unresolved_effect_sql()})", (*target, intake_id, generation),
         )
     except sqlite3.OperationalError:
         log.debug("a failed queued save could not be keyed by its target", exc_info=True)
+
+
+def classify_unresolved(conn: sqlite3.Connection, intake_id: str, generation: int, read_first: bool,
+                        now: float) -> None:
+    """Store the read-first mark of a queued row that just ended, in the caller's write transaction, where its effect
+    is unknown (OpenSpec settle-unknown-save-outcomes, decision 3). A store that has not taken the column at start
+    keeps no mark: the sweep classifies the row later."""
+    from .write_intake_access import unresolved_effect_sql
+
+    # A new unresolved finish needs fresh claim evidence for its replay generation.
+    try:
+        conn.execute(
+            "UPDATE intake SET read_first = ?, claim_read_at = NULL, "
+            "read_first_at = CASE WHEN ? THEN ? ELSE read_first_at END "
+            f"WHERE id = ? AND generation = ? AND {unresolved_effect_sql()}",
+            (int(read_first), read_first, now, intake_id, generation),
+        )
+    except sqlite3.OperationalError:
+        log.debug("an unknown queued save could not be classified", exc_info=True)
 
 
 def forget_later_save(conn: sqlite3.Connection, seq: int) -> None:
@@ -1195,38 +1433,82 @@ def forget_later_save(conn: sqlite3.Connection, seq: int) -> None:
 
 
 def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
-                  result: Mapping[str, Any] | None = None) -> None:
+                  result: Mapping[str, Any] | None = None) -> str | None:
     """A covered save committed: settle the open kept rows it answers (decision 15).
 
     The open `kept` row of the same call, scope and command closes as applied, and its arguments go,
-    since the save it would redeem has landed. Other `kept` or `not_landed` rows of the same scope
-    and target are superseded. They keep their arguments and stay redeemable, and leave the agent's
-    open saves. A queued save of the same scope and target that failed with nothing committed is marked
-    `later_save_at`: it stays failed and listed, and its entry names the later save. Each lookup is a point
-    read, and only a hit takes the write. A miss leaves the row open for the owner to settle.
+    since the save it would redeem has landed. A queued failure of the same call closes the same way, whichever login
+    of the registration sent it, when the caller may read stored details. Other `kept` or `not_landed` rows of the
+    same scope and target are superseded. They keep their arguments and stay redeemable, and leave the agent's open
+    saves. A queued save of the same scope and target that failed with nothing committed is marked `later_save_at`:
+    it stays failed and listed, and its entry names the later save. Each lookup is an indexed seek, and only a hit
+    takes the write. A miss leaves the row open for the owner.
+
+    An unknown save of the same call closes the same way, and an unknown save of any scope whose target this save
+    wrote becomes read-first. Returns the title for the second-copy sentence ("" names the target) when a closed
+    unknown save added content (OpenSpec settle-unknown-save-outcomes, decisions 3 and 6), else None.
     """
+    context: dict[str, Any] = {}
     try:
-        _settle_resend(Path(vault_root), command, leaf, result)
+        return _settle_resend(Path(vault_root), command, leaf, result, context)
     except Exception:  # noqa: BLE001 - settling never changes the save that committed
-        log.debug("a resent save's kept row could not be settled", exc_info=True)
+        command_name = getattr(command, "name", str(command))
+        intake_ids = ",".join(context.get("intake_ids", ())) or "unknown"
+        log.warning("a resent save's kept row could not be settled: command %s, intake %s",
+                    command_name, intake_ids, exc_info=True)
+        return None
+
+
+def _failed_by_call(conn: sqlite3.Connection, leaf: Mapping[str, Any], command: str, scope: str,
+                    registration: tuple[str, str] | None) -> list[tuple[str, str, bool]]:
+    """The queued failures of the registration whose own call is `leaf`, as (id, scope of the login that sent it,
+    whether its effect is unknown).
+
+    A call is its command with its arguments: matching the arguments' digest alone would let a resend under one
+    command close another command's failure that carried the same arguments. The command filters inside the
+    digest's indexed seek, so the index stays the seek. The digest index holds only failures that recorded one,
+    so a store with none has no such index, which is no fault. The registration's scope range filters inside the
+    read's own limit, so a run of matching failures of other registrations cannot crowd the caller's own out of it.
+    """
+    from . import write_intake, write_intake_access
+
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?",
+                    (_FAILED_CALL_INDEX,)).fetchone() is None:
+        return []
+    low, high = registration if registration is not None else (scope, scope + "\0")
+    scope_sql = write_intake_access.receipt_scope_sql("intake")
+    return [
+        (row["id"], row["scope"], bool(row["unresolved"])) for row in conn.execute(
+            f"SELECT id, scope, unresolved FROM (SELECT id, {scope_sql} AS scope, "
+            f"{write_intake_access.unresolved_effect_sql()} AS unresolved FROM intake "
+            f"INDEXED BY {_FAILED_CALL_INDEX} WHERE resend_digest = ? AND command = ? "
+            # A literal state, not a parameter: SQLite uses a partial index only for its own predicate.
+            f"AND state = '{write_intake.FAILED}' AND kept_custody = 0 AND superseded_at IS NULL) "
+            "WHERE scope >= ? AND scope < ? LIMIT ?",
+            (digest(leaf), command, low, high, _SUPERSEDE_LIMIT),
+        )
+    ]
 
 
 def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
-                   result: Mapping[str, Any] | None) -> None:
-    from . import write_intake, write_intake_pins, write_intake_target
+                   result: Mapping[str, Any] | None,
+                   context: dict[str, Any] | None = None) -> str | None:
+    from . import write_intake, write_intake_access, write_intake_pins, write_intake_target
     from .commands import save_custody
+    from .governance import principal as principal_module
 
     if not write_intake.store_path(vault_root).exists():
-        return  # a short-lived process with no store: nothing was ever kept here
+        return None  # a short-lived process with no store: nothing was ever kept here
     captured = capture(vault_root, command, leaf, settling=True)
     if captured is None:
-        return
+        return None
     # A kept file save is found by its files' bytes, which a retry sends again under new handles.
     declared = write_intake_pins.parameters(captured.command, captured.form, captured.tool)
     argument_digest = digest(write_intake_pins.identity(captured.arguments, declared) or captured.arguments)
-    where = ("scope = ? AND command = ? AND argument_digest = ? AND state = ? AND superseded_at IS NULL "
-             "AND kept_custody = 1")
-    values = (captured.scope, captured.command, argument_digest, KEPT)
+    # The open kept rows of the same call: a definite refusal, or a save whose outcome is unknown (decision 6).
+    where = ("scope = ? AND command = ? AND argument_digest = ? AND state IN (?, ?) AND superseded_at IS NULL "
+             f"AND kept_custody = 1 AND (state = '{KEPT}' OR error_code IS '{OUTCOME_UNKNOWN}')")
+    values = (captured.scope, captured.command, argument_digest, KEPT, write_intake.FAILED)
     custody = save_custody(command, leaf)
     target = None if custody is None else write_intake_target.key(vault_root, custody, leaf, result, for_resend=True)
     same_target = ("target_collection = ? AND target_item = ? AND state IN (?, ?) AND scope = ? "
@@ -1235,16 +1517,32 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
     answered = (f"target_collection = ? AND target_item = ? AND scope = ? AND later_save_at IS NULL "
                 f"AND {_answerable_failure_sql()}")
     answered_values = (*(target or ("", "")), captured.scope)
+    # The unknown saves of every scope whose target this save wrote: each becomes read-first from now (decision 3).
+    # The seeks lead with the target columns, so leaving the scope out keeps them seeks.
+    unresolved = write_intake_access.unresolved_effect_sql()
+    kept_unknown = ("target_collection = ? AND target_item = ? AND state = 'failed' AND superseded_at IS NULL "
+                    f"AND kept_custody = 1 AND {unresolved}")
+    queued_unknown = f"target_collection = ? AND target_item = ? AND state = 'failed' AND kept_custody = 0 AND {unresolved}"
     deadline = time.monotonic() + WRITE_BOUND_SECONDS
     try:
         with write_intake._store(vault_root, mode="read", deadline=deadline) as conn:  # noqa: SLF001
-            found = conn.execute(f"SELECT id FROM intake INDEXED BY intake_kept_attempt WHERE {where} LIMIT 1",
-                                 values).fetchone()
+            found = conn.execute(f"SELECT id, {unresolved} AS unresolved FROM intake INDEXED BY intake_kept_attempt "
+                                 f"WHERE {where} LIMIT ?", (*values, _SUPERSEDE_LIMIT)).fetchall()
             keyed = target is not None and target[1] is not None
+            marking = keyed and (
+                conn.execute(f"SELECT 1 FROM intake INDEXED BY intake_kept_target WHERE {kept_unknown} LIMIT 1",
+                             target).fetchone() is not None
+                or _has_index(conn, FAILED_TARGET_INDEX) and conn.execute(
+                    f"SELECT 1 FROM intake INDEXED BY {FAILED_TARGET_INDEX} WHERE {queued_unknown} LIMIT 1",
+                    target).fetchone() is not None
+            )
             superseding = keyed and conn.execute(
                 f"SELECT 1 FROM intake INDEXED BY intake_kept_target WHERE {same_target} LIMIT 1",
                 target_values,
             ).fetchone() is not None
+            # A local owner has no registration: only its own scope.
+            failed = _failed_by_call(conn, leaf, captured.command, captured.scope,
+                                     write_intake_access.registration_range(captured.scope))
             try:
                 answering = keyed and conn.execute(
                     f"SELECT 1 FROM intake INDEXED BY {FAILED_TARGET_INDEX} WHERE {answered} LIMIT 1",
@@ -1255,35 +1553,260 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                 log.debug("the failed-save target index is not installed yet", exc_info=True)
                 answering = False
     except FileNotFoundError:
-        return  # no store yet: nothing was ever kept here
-    if found is None and not superseding and not answering:
-        return
+        return None  # no store yet: nothing was ever kept here
+    if any(scope != captured.scope for _row, scope, _unknown in failed) and not write_intake._stored_details_admitted(  # noqa: SLF001
+        vault_root, principal_module.current_principal(), record=False,
+    ):
+        # Another login's failure is the caller's to clear only where the caller may read what the notice names.
+        failed = [(row, scope, unknown) for row, scope, unknown in failed if scope == captured.scope]
+    if context is not None:
+        rows = [row["id"] for row in found] + [row for row, _scope, _unknown in failed]
+        context["intake_ids"] = tuple(rows)
+    if not found and not superseding and not failed and not answering and not marking:
+        return None
     pins: tuple[str, ...] = ()
+    closed_unknown = False
     with _transaction(vault_root, deadline) as conn:
         now = time.time()
-        if found is not None:
+        for row in found:
             settled = write_intake._json({"settled_by_resend": True})  # noqa: SLF001
             changed = conn.execute(
                 "UPDATE intake SET state = ?, arguments = NULL, error_code = NULL, outcome = ?, "
                 f"updated_at = ?, finished_at = ? WHERE id = ? AND {where}",
-                (write_intake.APPLIED, settled, now, now, found["id"], *values),
+                (write_intake.APPLIED, settled, now, now, row["id"], *values),
             ).rowcount
             if changed:
-                pins = write_intake_pins.drop(conn, found["id"])
+                pins += write_intake_pins.drop(conn, row["id"])
+                closed_unknown = closed_unknown or bool(row["unresolved"])
         if superseding:
             # A superseded row is `kept`: a `not_landed` row leaves the failed saves with it, and
-            # its redeem and owner review read it as every superseded row.
+            # its redeem and owner review read it as every superseded row. The row the resend's own
+            # call belongs to is marked so `read` can say it was replaced rather than lost; a row
+            # the cap wrote without its input still knows its call by `resend_digest`, and a row
+            # written before that column was filled knows it by `argument_digest`.
             conn.execute(
                 "UPDATE intake INDEXED BY intake_kept_target SET superseded_at = ?, state = ?, "
-                f"updated_at = ? WHERE {same_target}", (now, KEPT, now, *target_values),
+                "updated_at = ?, "
+                "outcome = json_set(COALESCE(outcome, '{}'), '$.settled_by_resend', json('true')) "
+                f"WHERE {same_target} AND command = ? AND (resend_digest = ? OR argument_digest = ?)",
+                (now, KEPT, now, *target_values, captured.command, argument_digest, argument_digest),
             )
+            # The own call's rows are superseded already, so `same_target` leaves them out here.
+            conn.execute(
+                "UPDATE intake INDEXED BY intake_kept_target SET superseded_at = ?, state = ?, "
+                f"updated_at = ? WHERE {same_target}",
+                (now, KEPT, now, *target_values),
+            )
+        if failed:
+            # The same call has landed, so its failure is closed. A row that another process dismissed or settled
+            # since the read is not eligible any more and stays as it is.
+            marks = ", ".join("?" for _row in failed)
+            closed = {row[0] for row in conn.execute(
+                "UPDATE intake SET superseded_at = ?, state = ?, updated_at = ? "
+                f"WHERE id IN ({marks}) AND superseded_at IS NULL AND kept_custody = 0 "
+                f"AND state = '{write_intake.FAILED}' RETURNING id",
+                (now, KEPT, now, *(row for row, _scope, _unknown in failed)),
+            ).fetchall()}
+            closed_unknown = closed_unknown or any(unknown and row in closed for row, _scope, unknown in failed)
         if answering:
             # The row stays failed with its arguments: the later save may not hold what this one carried.
             conn.execute(f"UPDATE intake INDEXED BY {FAILED_TARGET_INDEX} SET later_save_at = ?, updated_at = ? "
                          f"WHERE {answered}", (now, now, *answered_values))
-    if answering:
+        if marking:
+            # After the closings above, so the own call's unknown rows, now closed, are not marked.
+            conn.execute(f"UPDATE intake INDEXED BY intake_kept_target SET read_first = 1, read_first_at = ? "
+                         f"WHERE {kept_unknown}", (now, *target))
+            if _has_index(conn, FAILED_TARGET_INDEX):
+                conn.execute(f"UPDATE intake INDEXED BY {FAILED_TARGET_INDEX} SET read_first = 1, read_first_at = ? "
+                             f"WHERE {queued_unknown}", (now, *target))
+    if answering or marking or closed_unknown:
         write_intake._note_failed(vault_root)  # noqa: SLF001 - a reply re-reads the block it words differently now
     write_intake_pins.release(vault_root, pins)
+    custody = save_custody(command, leaf)
+    # `effect` is `operation_entries.EffectKind`, a closed registry value: only an append or a create adds content.
+    adds = custody is not None and custody.effect in ("append", "create")  # nosemgrep: ep-word-membership -- closed EffectKind values
+    return (captured.title or "") if closed_unknown and adds else None
+
+
+def _has_index(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?", (name,)).fetchone() is not None
+
+
+@dataclass(frozen=True, slots=True)
+class Hold:
+    """What an identical call that met its own unknown claim does (`claim_hold`).
+
+    `answer` is the reply to return, or a refusal to raise; None runs the call. `second_copy` titles the save whose
+    earlier attempt may have added its content already ("" names its target), or is None.
+    """
+
+    answer: Any = None
+    second_copy: str | None = None
+
+
+#: The hold read's wait for the store, in the caller's request; a miss answers busy and runs nothing.
+_HOLD_READ_SECONDS = 1.0
+#: State and replay identity columns, excluding the stored call.
+_HOLD_COLUMNS = "id, seq, state, error_code, kept_custody, superseded_at, finished_at, generation, principal"
+
+
+def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any, *, window: float) -> Hold:
+    """The intake's answer to a call that the intake can keep when it meets its own unknown claim (decision 2).
+
+    Two reads look for a row that holds the call: the newest row that names the claim, by `claim_key` or by an open
+    receipt's `replay_key`, and the kept rows of the same call in the claim's client registration (a local owner
+    has none, so its own scope). A read-first row within its window answers "Not sent again", an applied row within
+    the call's window from its settlement answers "Saved", and a claim that may still commit answers "Not confirmed
+    yet". Any other row, or none, runs the call. The call's reply then names a possible second copy when the save adds
+    content, unless every row found has a known outcome. A read that cannot finish answers busy and runs nothing.
+    """
+    from . import write_intake, write_intake_access, write_intake_pins, write_intake_unknown
+
+    root = Path(vault_root)
+    declared = write_intake_pins.parameters(captured.command, captured.form, captured.tool)
+    call_digest = digest(write_intake_pins.identity(captured.arguments, declared) or captured.arguments)
+    unresolved = write_intake_access.unresolved_effect_sql()
+    now = time.time()
+    deadline = time.monotonic() + _HOLD_READ_SECONDS
+    try:
+        with write_intake._store(root, mode="read", deadline=deadline) as conn:  # noqa: SLF001
+            if not ready(conn):
+                return Hold(None, captured.title or "" if _adds(command, captured) else None)
+            columns = f"{_HOLD_COLUMNS}, {unknown_columns(conn)}{unresolved} AS unresolved"
+            present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
+            named = list(conn.execute(f"SELECT {columns} FROM intake INDEXED BY intake_claim_key "
+                                      "WHERE claim_key = ? ORDER BY seq DESC LIMIT 1", (claim_key,)))
+            if "replay_key" in present:
+                named += conn.execute(f"SELECT {columns}, replay_key FROM intake WHERE replay_key = ? "
+                                      "ORDER BY seq DESC LIMIT 1", (claim_key,)).fetchall()
+            else:
+                named = [{**dict(row), "replay_key": None} for row in named]
+            named = sorted(named, key=lambda row: -row["seq"])[:1]
+            registration = write_intake_access.registration_range(captured.scope)
+            low, high = registration if registration is not None else (captured.scope, captured.scope + "\0")
+            kept = conn.execute(
+                f"SELECT {columns} FROM intake INDEXED BY intake_kept_attempt WHERE scope >= ? AND scope < ? "
+                "AND command = ? AND argument_digest = ? AND superseded_at IS NULL AND kept_custody = 1 "
+                "ORDER BY seq DESC LIMIT ?",
+                (low, high, captured.command, call_digest, _SUPERSEDE_LIMIT),
+            ).fetchall()
+            rows = {row["id"]: row for row in [*named, *kept]}
+            scopes = write_intake_access.scopes(captured.principal)
+            owned_refs = {
+                row["id"] for row in rows.values()
+                if row["unresolved"] and (row["read_first"] or row["read_first_mark"] is None)
+                and write_intake_access.exact_lookup_matches(conn, row, captured.principal, scopes)
+            }
+    except FileNotFoundError:
+        rows, owned_refs = {}, set()
+    except (OSError, sqlite3.Error, TimeoutError, RuntimeError) as error:
+        raise _hold_unreadable() from error
+    title = captured.title or ""
+    for row in rows.values():
+        if row["state"] == write_intake.APPLIED and (row["finished_at"] or 0.0) + window > now:
+            return Hold(already_landed_answer())
+        if not row["unresolved"] or row["superseded_at"] is not None:
+            continue
+        if not row["kept_custody"]:
+            try:
+                keys = tuple(key for key in write_intake_unknown.claims_of(root, row, deadline=deadline)
+                             if key != claim_key)
+                if keys and write_intake_unknown.stands(root, keys, deadline)[0] == "open":
+                    return Hold(not_confirmed_yet(title))
+            except (OSError, sqlite3.Error, TimeoutError, RuntimeError) as error:
+                raise _hold_unreadable() from error
+        if row["read_first_mark"] is None:
+            held = write_intake_unknown._classify_met(  # noqa: SLF001 - share legacy classification with the queue
+                root, row, now=now, window=window, deadline=deadline,
+            )
+            if held == "open":
+                raise _hold_unreadable()
+            if held == "settled":
+                try:
+                    with write_intake._bounded_receipt_snapshot(  # noqa: SLF001
+                            root, seconds=deadline - time.monotonic()) as conn:
+                        settled = conn.execute("SELECT state, finished_at FROM intake WHERE id = ?",
+                                               (row["id"],)).fetchone()
+                except (OSError, sqlite3.Error, TimeoutError, RuntimeError) as error:
+                    raise _hold_unreadable() from error
+                if settled is not None and settled["state"] == write_intake.APPLIED:
+                    if (settled["finished_at"] or 0.0) + window > now:
+                        return Hold(already_landed_answer())
+                    continue
+                # Another writer changed the row while the earlier call was being classified.
+                raise _hold_unreadable()
+            read_first = held == "read_first"
+        else:
+            marked_at = row["read_first_at"]
+            read_first = row["read_first"] and marked_at is not None and marked_at + window > now
+        if read_first:
+            ref = None
+            if row["id"] in owned_refs:
+                from .governance.principal import effective_principal
+
+                write_intake._check_login(effective_principal(), write=True, exact=True, record_delivery=True)
+                ref = write_intake.ref_for(row["id"])
+            raise held_read_first_refusal(title, ref=ref)
+    known = bool(rows) and all(
+        row["state"] == write_intake.APPLIED
+        or (not row["unresolved"] and row["superseded_at"] is None and row["error_code"] != OUTCOME_UNKNOWN)
+        for row in rows.values()
+    )
+    return Hold(None, title if _adds(command, captured) and not known else None)
+
+
+def _adds(command: Any, captured: Capture) -> bool:
+    """Whether the save adds content, so that a second run could leave a second copy."""
+    from .commands import save_custody
+
+    leaf = captured.leaf()
+    custody = save_custody(command, leaf) if leaf is not None else None
+    # `effect` is `operation_entries.EffectKind`, a closed registry value: only an append or a create adds content.
+    return custody is not None and custody.effect in ("append", "create")  # nosemgrep: ep-word-membership -- closed EffectKind values
+
+
+def already_landed_answer() -> dict[str, Any]:
+    """Confirm an earlier save without releasing its stored result."""
+    return {"success": True, "committed": True, "replayed": True, "state": "applied",
+            "user_summary": "Saved: an identical save already landed."}
+
+
+def not_confirmed_yet(title: str) -> dict[str, Any]:
+    """The answer to an identical call while a claim of its unknown save may still commit: it runs nothing."""
+    return {"success": True, "committed": None, "replayed": True, "state": "applying",
+            "user_summary": pending_save_summary(title)}
+
+
+def pending_save_summary(title: str) -> str:
+    """Describe a save whose claim may still write."""
+    from .write_intake_settle import named
+
+    subject = f"the save of {named(title)}" if title.strip() else "the earlier save"
+    return f"Not confirmed yet: {subject} may still finish. Read the target later to check what landed."
+
+
+def held_read_first_refusal(title: str, *, ref: str | None = None) -> Exception:
+    """The answer to an identical call of a read-first save within its window: it runs nothing (decision 3)."""
+    from .cli_ops import OpError
+    from .write_intake_settle import held_read_first
+
+    first, _, rest = held_read_first(title, owned=ref is not None).partition(". ")
+    details: dict[str, Any] = {"committed": False}
+    if ref is not None:
+        details["kept_diagnostics"] = {"ref": ref}
+    error = OpError("SAVE_HELD_READ_FIRST", first, rest, details=details)
+    # It ran nothing, and the earlier save keeps its own row: this answer keeps no input.
+    error.nothing_to_keep = True  # type: ignore[attr-defined]
+    return error
+
+
+def _hold_unreadable() -> Exception:
+    from .cli_ops import OpError
+
+    error = OpError("MUTATION_BUSY", "the earlier attempt of this save could not be checked",
+                    "Retry shortly with the same call.", details={"status": "retryable", "committed": False})
+    error.nothing_to_keep = True  # type: ignore[attr-defined]
+    return error
 
 
 def claims_named(vault_root: Path, keys: Sequence[str]) -> set[str]:
@@ -1340,19 +1863,25 @@ def keep_abandoned(vault_root: Any, captured: Capture, error: BaseException, *, 
         log.warning("an abandoned request's input could not be kept", exc_info=True)
 
 
-def _title(leaf: Mapping[str, Any]) -> str | None:
+def titled(leaf: Mapping[str, Any]) -> str | None:
+    """The title the sender gave, never the note or collection a save targets (`Capture.title` falls back to it)."""
     title = leaf.get("title")
     return title if isinstance(title, str) and title.strip() else None
 
 
 def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = None, inferred: bool = False,
-         fill: str | None = None, partly: tuple[int, int] | None = None) -> None:
+         fill: str | None = None, partly: tuple[int, int] | None = None, queued: bool = False,
+         read_first: bool = False, overrides: Mapping[str, Any] | None = None) -> None:
     """Attach what was kept to the refusal, for every surface's reply (`cli_ops.public_refusal`).
 
-    `unconfirmed` names the save whose outcome nobody knows. Its reply leads "Not confirmed:", tells the agent to check
-    before it sends again, and gives no redeem: the save may already have landed. `fill` names the redeem override
+    `unconfirmed` titles the save whose outcome nobody knows ("" names its target). Its reply leads "Not confirmed:",
+    gives the step that `read_first` picks (`write_intake_settle.unknown_step`), and gives no redeem: the save may
+    already have landed. Its remediation is that step, so the reply never says that every identical retry fails. A
+    save that no row holds gets the step without its settlement. `fill` names the redeem override
     that the agent fills with the row's current id (`Capture.fill`). `partly` counts the stored
-    files of a partly saved capture, of all its files: its reply leads "Partly saved:".
+    files of a partly saved capture, of all its files: its reply leads "Partly saved:". `queued` marks a save that is
+    accepted and has not run: its reply says it is queued and will apply, with the queued state. `overrides` are those
+    of the refused redeem that this reply offers again (`redeem_call`).
     """
     from . import write_intake
 
@@ -1362,7 +1891,7 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         diagnostics = {"files_saved": partly[0], "files": partly[1]}
         if keeping.intake_id is not None:
             ref = write_intake.ref_for(keeping.intake_id)
-            error.kept = {"ref": ref, "redeem": redeem_call(ref, fill)}  # type: ignore[attr-defined]
+            error.kept = _retry(ref, fill, overrides)  # type: ignore[attr-defined]
             error.kept_fate = f"The other files are kept as {ref}."  # type: ignore[attr-defined]
             error.kept_diagnostics = {**diagnostics, "kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
         else:
@@ -1372,18 +1901,32 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
             error.kept_diagnostics = {**diagnostics, "not_kept": keeping.not_kept}  # type: ignore[attr-defined]
         return
     if getattr(error, "busy_answer", False):
-        _mark_busy(error, keeping, fill)
+        _mark_busy(error, keeping, fill, overrides)
         return
-    if unconfirmed is not None:
+    if queued and keeping.intake_id is not None:
+        ref = write_intake.ref_for(keeping.intake_id)
         error.kept_lead = _NOT_CONFIRMED_LEAD  # type: ignore[attr-defined]
-    if keeping.intake_id is not None and unconfirmed is not None:
+        error.kept = {"ref": ref}  # type: ignore[attr-defined]
+        error.kept_fate = (  # type: ignore[attr-defined]
+            f"Your save is queued as {ref} and will apply. Read its receipt with that reference once the login can be "
+            "checked.")
+        error.kept_diagnostics = {"kept_state": write_intake.QUEUED, "attempts": keeping.attempts}  # type: ignore[attr-defined]
+        return
+    unknown = unconfirmed is not None
+    if unknown:
+        from .write_intake_settle import named, unknown_step
+
+        error.kept_lead = _NOT_CONFIRMED_LEAD  # type: ignore[attr-defined]
+        step = unknown_step(unconfirmed, read_first=read_first, kept=keeping.intake_id is not None)
+        # The generic remediation says that every identical retry fails, which no longer holds here (decision 7).
+        error.remediation = step  # type: ignore[attr-defined]
+    if keeping.intake_id is not None and unknown:
         ref = write_intake.ref_for(keeping.intake_id)
         error.kept = {"ref": ref}  # type: ignore[attr-defined]
-        found = f"{unconfirmed} appears to be there." if inferred else f"Check whether {unconfirmed} is there."
-        if not person_parts_on():
-            found = cloud_unknown_help(listed=not inferred, title=unconfirmed)
+        found = f"{named(unconfirmed)} appears to be there." if inferred else step
         error.kept_diagnostics = {  # type: ignore[attr-defined]
             "kept_state": "applied" if inferred else "outcome_unknown", "attempts": keeping.attempts,
+            **({} if inferred else {"read_first": read_first}),
         }
         if keeping.not_kept is not None:
             # Past a cap the row records how the save ended, without its input (`Attempt.ending`).
@@ -1397,16 +1940,14 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         return
     if keeping.intake_id is not None:
         ref = write_intake.ref_for(keeping.intake_id)
-        error.kept = {"ref": ref, "redeem": redeem_call(ref, fill)}  # type: ignore[attr-defined]
+        error.kept = _retry(ref, fill, overrides)  # type: ignore[attr-defined]
         error.kept_fate = f"Your input is kept as {ref}."  # type: ignore[attr-defined]
-        if fill is not None:
+        if fill is not None and fill not in (overrides or {}):
             error.kept_fate += f" {fill_sentence(fill)}"  # type: ignore[attr-defined]
         error.kept_diagnostics = {"kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
         return
-    # An unconfirmed save may have landed, so a resend there waits for the agent's own check.
-    resend = f"Check whether {unconfirmed} is there before you send it again." if unconfirmed is not None else _RESEND
-    if unconfirmed is not None and not person_parts_on():
-        resend = cloud_unknown_help(listed=False, title=unconfirmed)
+    # An unconfirmed save may have landed, so a resend there waits for the agent's own read.
+    resend = step if unknown else _RESEND
     if keeping.not_kept == "unavailable":
         error.kept = "unavailable"  # type: ignore[attr-defined]
         error.kept_fate = f"{_UNAVAILABLE} {resend}"  # type: ignore[attr-defined]
@@ -1419,7 +1960,9 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
     error.kept_diagnostics = {"not_kept": keeping.not_kept}  # type: ignore[attr-defined]
 
 
-def _mark_busy(error: BaseException, keeping: Keeping, fill: str | None) -> None:
+def _mark_busy(
+    error: BaseException, keeping: Keeping, fill: str | None, overrides: Mapping[str, Any] | None = None,
+) -> None:
     """Mark the busy answer (`save_answer.busy_answer`): the reply resends, so it names no redeem sentence.
 
     `agent_refusal.reply` leads it with the busy sentence, and puts what was kept in the diagnostics.
@@ -1428,7 +1971,7 @@ def _mark_busy(error: BaseException, keeping: Keeping, fill: str | None) -> None
 
     if keeping.intake_id is not None:
         ref = write_intake.ref_for(keeping.intake_id)
-        error.kept = {"ref": ref, "redeem": redeem_call(ref, fill)}  # type: ignore[attr-defined]
+        error.kept = _retry(ref, fill, overrides)  # type: ignore[attr-defined]
         error.kept_fate = "Your input is kept."  # type: ignore[attr-defined]
         error.kept_diagnostics = {"kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
     elif keeping.not_kept == "unavailable":

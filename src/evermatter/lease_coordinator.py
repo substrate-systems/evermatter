@@ -939,6 +939,56 @@ def _state_ttl(body: dict) -> float | None:
     return ttl
 
 
+class EmbeddedCoordinator:
+    """The coordinator app on a loopback port in a thread of the process that writes the store.
+
+    A Cloud cell has one container, so its writers cannot reach a sidecar (`cell_lease`). The
+    thread is a daemon: the process's own exit ends it, after its lease manager has released.
+    """
+
+    def __init__(self, server, thread: threading.Thread, listener) -> None:  # noqa: ANN001
+        self._server = server
+        self._thread = thread
+        self._listener = listener
+        self.url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+    def close(self, timeout: float = 10.0) -> None:
+        self._server.should_exit = True
+        self._thread.join(timeout)
+        self._listener.close()
+
+
+def start_embedded(
+    database: Path, *, bearer_token: str, operator_token: str | None, start_timeout: float = 10.0
+) -> EmbeddedCoordinator:
+    """Serve the coordinator on 127.0.0.1 at a port the system picks, and return once it listens."""
+    import socket
+
+    import uvicorn
+
+    if not bearer_token:
+        # An empty bearer opens every lease route to any local caller (`authorized`).
+        raise ValueError("an embedded coordinator needs a writer bearer token")
+    app = create_app(database=database, bearer_token=bearer_token, operator_token=operator_token)
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
+    listener.bind(("127.0.0.1", 0))
+    server = uvicorn.Server(
+        uvicorn.Config(app, log_level="error", ws="none", lifespan="off", access_log=False)
+    )
+    thread = threading.Thread(
+        target=server.run, kwargs={"sockets": [listener]}, name="embedded-lease-coordinator", daemon=True
+    )
+    thread.start()
+    deadline = time.monotonic() + start_timeout
+    while not server.started:
+        if not thread.is_alive() or time.monotonic() >= deadline:
+            server.should_exit = True
+            listener.close()
+            raise RuntimeError("WRITER_COORDINATOR_UNAVAILABLE: the embedded coordinator did not start")
+        time.sleep(0.01)
+    return EmbeddedCoordinator(server, thread, listener)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the Evermatter SQLite writer-lease coordinator")
     parser.add_argument("--host", default="127.0.0.1")

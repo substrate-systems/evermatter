@@ -137,6 +137,27 @@ def test_uploads_and_the_broker_fleet_switch_select_cells_independently() -> Non
     assert config.upload_public_key_for_cell(CELL_ID) == config.upload_public_key
 
 
+def test_the_all_cells_switch_gives_every_cell_the_upload_key_and_needs_the_public_key(monkeypatch) -> None:
+    # Catches a cell enrolled after the switch going without the upload key, and the switch turning on with no key.
+    public_key = _public_pem()
+    config = _uploads(public_key, cell_ids=(), upload_all_cells=True)
+    for cell_id in (CELL_ID, OTHER_CELL_ID, UNLISTED_CELL_ID):
+        assert config.upload_public_key_for_cell(cell_id) == public_key
+        assert _digest(cell_id, config) != _digest(cell_id, _uploads(public_key, cell_ids=()))
+    with pytest.raises(ValueError, match="upload activation"):
+        _uploads("", cell_ids=(), upload_all_cells=True)
+    for name, value in (("CELLCTL_B2_BUCKET_NAME", "bucket"), ("CELLCTL_B2_ENDPOINT", "https://s3.example"),
+                        ("CELLCTL_CELL_DATA_BACKUP_BUCKET_NAME", "backup-bucket"),
+                        ("CELLCTL_CELL_DATA_STAGING_BUCKET_NAME", "staging-bucket"),
+                        ("CELLCTL_CELL_DATA_ENDPOINT", "https://s3.cell-data.example"),
+                        ("CELLCTL_UPLOAD_PUBLIC_KEY", public_key), ("CELLCTL_UPLOAD_ALL_CELLS", "true")):
+        monkeypatch.setenv(name, value)
+    assert main.build_cluster_config().upload_all_cells is True
+    monkeypatch.setenv("CELLCTL_UPLOAD_ALL_CELLS", '"yes"')
+    with pytest.raises(ValueError, match="all-cells switch"):
+        main.build_cluster_config()
+
+
 async def test_reconcile_gives_every_cell_the_proof_key_and_only_the_listed_cells_the_upload_key(cell_db) -> None:
     public_key = _public_pem()
     cell_ids = (CELL_ID, OTHER_CELL_ID, UNLISTED_CELL_ID)

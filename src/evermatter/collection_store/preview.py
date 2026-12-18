@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import closing, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cache, wraps
@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
-from .. import memory_refs, published_admission, request_budget, state_paths
+from .. import call_spans, memory_refs, published_admission, request_budget, state_paths
 from .. import structured_collections as collections
 from .connection import CollectionStoreError, SnapshotHandle, WriterConnection
 
@@ -216,6 +216,21 @@ def producing(vault_root: Path, writer: CollectionWriter) -> Iterator[None]:
         _BOUND.reset(token)
 
 
+@contextmanager
+def offline_owner(vault_root: Path, writer: CollectionWriter, *, production: bool) -> Iterator[None]:
+    """Bind the offline owner's ``writer`` for its step, as ``preview_store`` binds a served request's.
+
+    A governed write in the step then takes the served path (``vault.batch_atomic_write``), so no
+    step keeps its own copy of the store's file writer. ``producing`` cannot do this: it leaves a
+    context with no binding unbound.
+    """
+    token = _BOUND.set((Path(vault_root).resolve(), writer, production))
+    try:
+        yield
+    finally:
+        _BOUND.reset(token)
+
+
 def _bound_to(binding: tuple[Path, CollectionWriter, bool], vault_root: Path) -> bool:
     # The vault root's canonical form is configuration, so a request's resolution scope resolves it once.
     return binding[0] == state_paths.resolved_vault_path(vault_root, expanduser=False)
@@ -244,8 +259,56 @@ def selected_writer(vault_root, selector, *, prove=None):
     if entry is None:
         return None
     if entry["collection_id"] not in proof.admitted:
+        from . import admission, authority, connection, replica, served_import
+        from .runtime import _SERVING, create_retry, served
+
+        intent = authority.pending_create(writer.connection)
+        if served_import.finishing(intent, entry["collection_id"]):
+            raise served_import.finishing_refusal()
+        if (intent is not None and intent["kind"] == authority.CREATE
+                and entry["collection_id"] in authority.intent_collection_ids(intent)):
+            if authority.routine_create(intent):
+                # A pending collection must look absent to the same callers as a routed one.
+                with writer.read_collection(entry["collection_id"]):
+                    raise admission.create_refusal(vault_root, writer.connection, _SERVING.get(Path(vault_root).resolve()))
+            # Its create finishes once the owner deletes the kept entries, or else at the serving thread's next
+            # resume, also while one is copying; ``unavailable`` would read as final.
+            code, wait = admission.create_wait(vault_root, writer.connection, None)
+            if code == replica.HELD_CODE:
+                raise CollectionStoreError(code, f"this collection's create {wait}")
+            if served(vault_root):
+                raise connection.busy(admission.create_waits(create_retry(vault_root, intent)))
         raise ownership.unavailable()
     return writer
+
+
+def import_finishing(vault_root, path):
+    """The refusal for the owner's read of a page in a collection that a served import is finishing, or None.
+
+    The release gate withholds such a page, and a withheld page answers as a missing one. The page exists, so
+    its owner hears that its collection is being imported; anyone else still hears that it is missing.
+    """
+    import sqlite3
+
+    from ..cli_ops import OpError
+    from . import authority, ownership, served_import
+
+    if not store_notice(vault_root, lambda _path: False)(path):
+        return None
+    writer = bound_writer(vault_root)
+    try:
+        if writer is None:
+            # A request thread reads the public proof, and the intent through the store's head reader.
+            proof, intent = ownership.current(vault_root), served_import.pending_intent(vault_root)
+        else:
+            proof = ownership.current(vault_root, conn=writer.connection, private=not production_bound(vault_root))
+            intent = authority.pending_create(writer.connection)
+    except (OpError, CollectionStoreError, sqlite3.Error, OSError):
+        return None  # Without a proof the read keeps its missing answer, as before.
+    entry = proof.owner(vault_root, path)
+    if entry is None or entry["collection_id"] in proof.admitted:
+        return None
+    return served_import.finishing_refusal() if served_import.finishing(intent, entry["collection_id"]) else None
 
 
 #: What a caller hears about a store collection in a process that does not serve the store.
@@ -257,33 +320,50 @@ MARKER_UNREADABLE = ("the collection store's authority marker is unreadable, so 
 
 
 def store_notice(vault_root, authorize_path):
-    """Who may learn that the store owns a collection this call cannot reach: a test over manifest paths.
-
-    The vault's owner may, so an unavailable C stays in its inventory, and so may a caller
-    whose release covers the path. Anyone else hears that the collection is absent, so a
-    withheld collection's existence never leaks. A None path (a selector by identity
-    under an unreadable marker) is visible to the owner alone.
-    """
-    from ..governance import raw_protection
+    """Bind the caller and the path authorizer once for this notice pass."""
+    from ..governance import egress
     from ..governance.principal import effective_principal
 
-    who = effective_principal()
-    # An unavailable C must remain visible in its owner's inventory; this grants a notice, never view bytes.
-    owner = raw_protection.is_owner(who) and raw_protection.has_unrestricted_access(vault_root, who)
-    return lambda path: owner or (path is not None and authorize_path(path))
+    return egress.store_notice_filter(vault_root, effective_principal(), authorize_path)
+
+
+def unserved_notice_path(entry) -> str | None:
+    """Only the fixed notice can name a manifest without releasing the manifest's contents."""
+    path = entry.get("path") if isinstance(entry, Mapping) else None
+    if isinstance(path, str) and entry == {"path": path, "error_code": collections.STORE_UNAVAILABLE, "message": UNSERVED}:
+        return path
+    return None
+
+
+def owner_notice_paths(vault_root, hears) -> frozenset[str]:
+    """Bind notices to the current unserved store and the owner's connector boundary once per release."""
+    from ..cli_ops import OpError
+    from . import ownership, runtime
+
+    if runtime.served(vault_root):
+        return frozenset()
+    try:
+        entries = ownership.current(vault_root).entries
+    except (CollectionStoreError, RuntimeError, OpError):
+        return frozenset()
+    return frozenset(path for entry in entries if hears(path := entry["manifest_path"]))
 
 
 def pages_unavailable(vault_root):
     """Whether the store refused a request of this command and this caller may be told its pages were withheld.
 
     The refusal withholds the store's pages together; the owner is told rather than left to find them
-    missing. Anyone else hears nothing, so a withheld store's existence never leaks (`store_notice`).
+    missing, and an owner whose connector boundary is restricted only when the command named a page inside it.
+    Anyone else hears nothing, so a withheld store's existence never leaks (`store_notice`).
     """
     decisions = published_admission.request_decisions()
-    return decisions is not None and decisions.refused() and store_notice(vault_root, lambda _path: False)(None)
+    if decisions is None or not (paths := decisions.withheld()):
+        return False
+    hears = store_notice(vault_root, None)
+    return any(hears(path) for path in paths)
 
 
-def note_withheld_pages(command_name, result, vault_root):
+def note_withheld_pages(command_name, result, vault_root, *, empty_turn=False):
     """Tell the owner that the dispatcher's terminal pass withheld the collection store's pages because the store refused it.
 
     The two answers that carry the dispatcher's notice carry this one in the same fields. Any other
@@ -304,9 +384,7 @@ def note_withheld_pages(command_name, result, vault_root):
         out = {**result, "generation": {**result["generation"], "collection_store": activation_result.UNAVAILABLE}}
         # The stamp lands after the leaf's attach, so `limits` and `user_summary`
         # are recomposed here.
-        recall_summary.attach(
-            out, empty_turn=out.get("user_summary") == recall_summary._ABSTAINED["empty_turn"]
-        )
+        recall_summary.attach(out, empty_turn=empty_turn)
         if "map" in out and isinstance(out.get("budget"), dict):
             out["budget"] = {**out["budget"], "serialized_chars": context_views.serialized_chars(out)}
         return out
@@ -466,6 +544,7 @@ def _request(server, decisions, work):
     """
     from ..cli_ops import OpError
 
+    call_spans.measure(call_spans.STORE_READS)
     if (budget := request_budget.current()) is not None:
         # A read beside the store thread runs on the request's own thread, so it stops deciding pages at the
         # deadline of the stage it serves, and the pages it has not decided are withheld together. A bound
@@ -479,11 +558,11 @@ def _request(server, decisions, work):
             # read, and the command asks this store no more.
             missed = server.missed_read()
             if decisions is not None:
-                decisions.refusals.setdefault(server, missed)
+                decisions.refuse(server, missed, work.calls.keys() - stop.answers.keys())
             return {**dict.fromkeys(work.calls, ("refused", missed, None)), **stop.answers}
     except (CollectionStoreError, OpError) as error:
         if decisions is not None:
-            decisions.refusals.setdefault(server, error)
+            decisions.refuse(server, error, work.calls)
         raise
 
 
@@ -512,11 +591,10 @@ def _decide_through_store(server, read, batch, vault_root, path, args, kwargs):
     from .runtime import projection_route
 
     decisions = published_admission.request_decisions()
-    refused = None if decisions is None else decisions.refusals.get(server)
 
     def alone():
         # Read now: a batch this call just made may have been refused at its deadline.
-        if decisions is not None and (current := decisions.refusals.get(server)) is not None:
+        if decisions is not None and (current := decisions.refusal(server, path)) is not None:
             # One refusal object raised for every page: clear its traceback so it does not grow per page.
             raise current.with_traceback(None)
         return _replay(_request(server, decisions, _Decide(read, vault_root, {path: (args, kwargs)}))[path])
@@ -532,10 +610,11 @@ def _decide_through_store(server, read, batch, vault_root, path, args, kwargs):
     effects = {keyword: shared.pop(keyword) for keyword in batch.effects if keyword in shared}
     # The ambient principal is an input of the answer wherever a call leaves its own out.
     answers = decisions.answers((read, vault_root, effective_principal(), shared))
-    if path not in answers and refused is not None:
+    replayed = path in answers
+    if not replayed and (refused := decisions.refusal(server, path)) is not None:
         # A page decided before the store was refused keeps its answer; any other asks this store no more.
         raise refused.with_traceback(None)
-    if path not in answers:
+    if not replayed:
         calls = {path: ((path,), {**shared, **effects})}
         for other in decisions.pending():
             request_budget.checkpoint()
@@ -551,7 +630,11 @@ def _decide_through_store(server, read, batch, vault_root, path, args, kwargs):
     answer = answers[path]
     # A shared verdict serves an expected hash only when the read checked those same bytes; anything else,
     # including a read that never compared bytes, is decided as the caller asked.
-    return _replay(answer) if expected is None or expected == answer[2] else alone()
+    if expected is not None and expected != answer[2]:
+        return alone()
+    if replayed:
+        call_spans.measure(call_spans.STORE_REPLAYS)
+    return _replay(answer)
 
 
 def canonical_read(function=None, *, projection=False, unavailable=None,
@@ -784,6 +867,44 @@ def read_keyed_row(vault_root: Path, collection: str, item_key: str, *, profile:
         return read(writer, collection, item_key, profile=profile, columns=columns)
 
 
+def review_manifest(root: Path, proof, identity: str, *, limit: int):
+    """Read the current declaration even when the owner opens a review outside the store thread."""
+    if bound_writer(root) is not None:
+        return export_manifests(root, proof, [identity], limit=limit)[identity]
+    from . import capability, governance, ownership
+
+    # A projected file can lag the revision or carry a pending edit. Compare only the released canonical bytes.
+    with ownership.read_snapshot(root) as (conn, current):
+        if identity not in current.admitted:
+            raise ownership.unavailable()
+        with closing(governance.OperationAuthorization(root, conn, mutation=False, ownership_proof=current)) as operation:
+            manifest, text = operation.released_manifests([identity], store_id=current.marker["store_id"], limit=limit)[identity]
+            if not capability.summary_route_open(root, manifest):
+                raise ownership.unavailable()
+            return manifest, text
+
+
+def export_manifests(vault_root, proof, collection_ids, *, limit):
+    """Use the same ownership proof for selection and the capability check of each released manifest."""
+    if not collection_ids:
+        return {}
+    binding = _BOUND.get()
+    writer = bound_writer(vault_root)
+    if writer is None or binding is None:
+        raise CollectionStoreError("COLLECTION_STORE_UNAVAILABLE", UNSERVED)
+
+    def prove():
+        return proof
+
+    for cid in collection_ids:
+        if selected_writer(vault_root, cid, prove=prove) is None:
+            raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+    found = writer.manifests_for_export(collection_ids, store_id=proof.marker["store_id"], limit=limit)
+    for cid, (manifest, _) in found.items():
+        _dispatch_arguments(vault_root, binding, "manifest_text", {"collection": cid}, prove, released_manifest=manifest)
+    return found
+
+
 def dispatch(
     vault_root: Path, profile: str, action: str, values: Mapping[str, Any]
 ) -> tuple[bool, Any]:
@@ -802,11 +923,17 @@ def dispatch(
         writer = binding[1]
         writer._require_operation_context()
         return True, title_lookup.lookup(writer, values, private=not binding[2])
+    if action == "created_with_row":
+        writer = binding[1]
+        writer._require_operation_context()
+        return True, _created_with_row(writer, values["request_id"])
     # nosemgrep: ep-word-membership -- These are the facade actions bound to the two row writer methods.
     if action in {"append", "add", "update", "triage"}:
         save = _prepare_row_save(vault_root, binding, profile, action, values)
         if save is None:
             return False, None
+        if isinstance(save, _Replayed):
+            return True, save.reply
         _writer, method, collection, args = save
         return True, _mutate(vault_root, method, collection, **args)
     writer = binding[1]
@@ -827,6 +954,14 @@ def dispatch(
 
         writer._require_operation_context()
         return True, {**parse_manifest_contract(store_mode=True), "import": contract(), "query": route.contract()}
+
+    if action == "query" and profile == "records" and "collection" not in args:
+        from ..query_engine import governed_sql, validation
+
+        # Only a SQL statement queries without a collection: it names its own relations (record_memory checks that).
+        if validation.sql_requested(args.get("query")):
+            writer._require_operation_context()
+            return True, governed_sql.run(writer, args["query"], production=binding[2])
 
     proof = prove()
     if proof.marker is not None:
@@ -859,6 +994,15 @@ def dispatch(
     if action == "manifest_text":
         current, text = writer.manifest_text(args["collection"])
         return True, (current, text, writer.created_automatically(current.collection_id))
+    if action == "edited_values":
+        # The stored values of the item an update names at its guards, for a facade that judges the update's
+        # whole item before it changes the manifest (`plan_memory`'s window fields); None when the guards moved.
+        from . import row_binding
+
+        current, _ = writer.manifest_text(args["collection"])
+        return True, row_binding.edited_row_values(
+            writer, current, item_key=args["plan_id"], expected_item_version=args["expected_item_version"],
+            expected_container_hash=args["expected_container_hash"])
     # Records inspection is generic in file mode; only its mutations require
     # the Records profile. Planning inspection retains its profile guard.
     if action == "inspect" and profile == "records":
@@ -1018,13 +1162,97 @@ def _dispatch_arguments(vault_root, binding, action, values, prove, *, released_
     return {name: value for name, value in values.items() if value is not None}
 
 
+@dataclass(frozen=True)
+class _Replayed:
+    """A row save that the store answers from its record of the request's earlier commit, without a writer call."""
+
+    reply: Any
+
+
+def _created_with_row(writer, request_id):
+    """The collection that `add_record` with `new_collection` under ``request_id`` created, by indexed reads (D11).
+
+    None when the store holds no create under the request's step identity. Otherwise the collection's id, manifest
+    path, original title, natural key and field names, whether the store still holds the create pending, and the
+    collection and request hash of the transaction under ``request_id`` itself: the first row, or None for a create
+    recorded without its row.
+    """
+    import json
+
+    from .. import vault
+    from ..writer_lease import step_request_id
+    from . import authority
+
+    with writer.read_snapshot(mutation=True):
+        created = writer.request_receipt(step_request_id(request_id, "create"))
+        if created is None:
+            return None
+        row = writer.request_receipt(request_id)
+        # A later revision can rename the collection. Only the creation manifest describes the original request.
+        path, natural_key, manifest = writer.connection.execute(
+            "SELECT c.manifest_path, m.natural_key_json, m.manifest_text FROM collections c JOIN collection_manifests m "
+            "ON m.collection_id = c.collection_id AND m.manifest_version = 1 WHERE c.collection_id = ?",
+            (created["collection_id"],),
+        ).fetchone()
+        intent = authority.pending_create(writer.connection)
+    front = vault.parse_frontmatter(manifest, strict=True)[0]
+    return {"collection_id": created["collection_id"], "manifest_path": path, "title": front["title"],
+            "natural_key": None if natural_key is None else json.loads(natural_key),
+            "fields": list((front.get("item_schema") or {}).get("fields") or ()),
+            "pending": intent is not None and created["collection_id"] in authority.intent_collection_ids(intent),
+            "row": None if row is None else {"collection_id": row["collection_id"], "request_hash": row["request_hash"]}}
+
+
+def _pending_row_replay(vault_root, writer, prove, selector, args, refusal):
+    """A resent first row of a collection that its routine create still holds back, answered as `pending` (D6, D11).
+
+    It replays only a request whose identity names a committed transaction of that collection with the same
+    request hash, and refuses another under that identity as the writer's own request check does. None otherwise,
+    and the caller refuses with ``refusal``.
+    """
+    from .. import mutation_terminal, writer_lease
+    from . import admission, authority, runtime
+    from .writer import CollectionWriter, request_digest
+
+    request_id = writer_lease.active_mutation_request_id()
+    entry = prove().selected(vault_root, selector)
+    intent = authority.pending_create(writer.connection)
+    if (request_id is None or entry is None or not authority.routine_create(intent)
+            or entry["collection_id"] not in authority.intent_collection_ids(intent)):
+        return None
+    writer._require_operation_context()
+    with writer.read_snapshot(mutation=True):
+        stored = writer.request_receipt(request_id)
+        binding = admission.created_binding(writer.connection, intent)
+    if stored is None or stored["collection_id"] != entry["collection_id"]:
+        return None
+    arguments = {name: value for name, value in args.items() if name != "collection"}
+    if stored["request_hash"] != request_digest("append", str(selector), CollectionWriter.append_arguments(**arguments)):
+        raise collections.CollectionError("IDEMPOTENCY_KEY_REUSED", "request identity already names different arguments")
+    # The check reads the head that the lease's renewal had acknowledged; it never waits on the coordinator.
+    admission.confirm_pending_create(runtime._SERVING.get(Path(vault_root).resolve()), binding)
+    warning = runtime.publication_warning(refusal)
+    receipt = stored["receipt"]
+    return mutation_terminal._CanonicalRequestReplay({**receipt, "warnings": [*receipt.get("warnings", ()), warning]})
+
+
 def _prepare_row_save(vault_root, binding, profile, action, values, *, released_manifest=None):
-    """Check the route and select its writer call without invoking it."""
+    """Check the route and select its writer call without invoking it, or answer a replay that needs none."""
     writer = binding[1]
     prove = _prover(vault_root, writer, binding)
     args = _dispatch_arguments(vault_root, binding, action, values, prove, released_manifest=released_manifest)
     selector = args.get("collection", args.get("manifest_path"))
-    if prove().marker is not None and (selector is None or selected_writer(vault_root, selector, prove=prove) is None):
+    from ..cli_ops import OpError
+
+    try:
+        unserved = prove().marker is not None and (
+            selector is None or selected_writer(vault_root, selector, prove=prove) is None)
+    # A pending collection's refusal is an OpError when it is COLLECTION_STORE_BUSY (`connection.busy`).
+    except (CollectionStoreError, OpError) as refusal:
+        if action != "append" or (replay := _pending_row_replay(vault_root, writer, prove, selector, args, refusal)) is None:
+            raise
+        return _Replayed(replay)
+    if unserved:
         return None
     writer._require_operation_context()
     writer._facade_profile = profile
@@ -1051,7 +1279,7 @@ def row_save_refusal(vault_root, profile, action, values, *, released_manifest) 
     if binding is None or not _bound_to(binding, vault_root):
         return None
     save = _prepare_row_save(vault_root, binding, profile, action, values, released_manifest=released_manifest)
-    if save is None:
+    if save is None or isinstance(save, _Replayed):
         return None
     writer, method, collection, args = save
     try:

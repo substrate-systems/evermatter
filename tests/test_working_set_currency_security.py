@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from evermatter import context_roles, lexstore, working_set, working_set_currency, working_set_state
-from evermatter._hooks import exomem_retrieve_nudge as hook
+from evermatter._hooks import evermatter_retrieve_nudge as hook
 from evermatter.governance import egress
 from evermatter.governance.principal import library_scope, request_scope
 from test_governance_egress import _external

@@ -2,7 +2,7 @@
 
 - **Cell images** come from this repository's `Dockerfile`, target `cloud`:
   the release under test (`v1`) and an upgrade (`v2`, the same source with a
-  later `EXOMEM_RELEASE_BUILD_TIME`, hence a new digest). The forced canary
+  later `EVERMATTER_RELEASE_BUILD_TIME`, hence a new digest). The forced canary
   failure (`broken`) derives from `v1` without any network step: its
   `exomem` executable still runs `cell-init` for real, then never serves,
   so it never passes `/health/ready`.
@@ -46,6 +46,7 @@ CELLCTL_ROOT = images.REPO_ROOT / "infra/cellctl"
 ENTRY_MODULE = Path(__file__).with_name("cellctl_entry.py")
 CUSTODIAN_ENTRY_MODULE = Path(__file__).with_name("custodian_entry.py")
 BUMP_MODULE = Path(__file__).with_name("bump_parser_version.py")
+RELEASE_STORE_CLOUD_MODULE = Path(__file__).with_name("release_store_cloud.py")
 
 # What the broken target writes into each backed-up path before it fails, as a half-run migration would.
 # The release mode reads it while the attempt runs and again after the restore.
@@ -68,6 +69,7 @@ class BuiltImages:
     cellctl: str
     gateway_build: str
     build_seconds: dict[str, float]
+    protected_executor: str | None = None
 
 
 def _now_iso() -> str:
@@ -87,15 +89,16 @@ def build_cell_images(run_id: str, workdir: Path, *, prebuilt: str | None) -> tu
             build_cell_image(tag, labels=docker_labels(run_id, image=True))
     broken_dir = workdir / "cell-broken"
     broken_dir.mkdir(parents=True, exist_ok=True)
-    (broken_dir / "exomem-shim").write_text(BROKEN_SHIM, encoding="utf-8")
+    (broken_dir / "cell-shim").write_text(BROKEN_SHIM, encoding="utf-8")
     _derive(
         broken_dir,
         v1,
         broken,
         "USER root\n"
-        "COPY --chmod=0755 exomem-shim /usr/local/lib/exomem-rehearsal-shim\n"
+        "COPY --chmod=0755 cell-shim /usr/local/lib/rehearsal-cell-shim\n"
+        # The cell manifest starts the cell as `exomem cell-init` (cellctl), so the shim stands in for that name.
         'RUN real="$(command -v exomem)" && mv "$real" "$real-real" '
-        '&& ln -s /usr/local/lib/exomem-rehearsal-shim "$real"\n'
+        '&& ln -s /usr/local/lib/rehearsal-cell-shim "$real"\n'
         "USER 10001:10001\n",
         labels=docker_labels(run_id, image=True),
     )
@@ -132,17 +135,40 @@ def build_catalogue_target_images(run_id: str, workdir: Path, base: str, count: 
     return tags
 
 
-def build_cell_image(tag: str, *, labels: list[str] | None = None) -> None:
-    """This checkout's `Dockerfile --target cloud`, stamped with a build time."""
+def build_cell_image(tag: str, *, labels: list[str] | None = None, source: Path = images.REPO_ROOT) -> None:
+    """A checkout's `Dockerfile --target cloud`, stamped with a build time; this checkout by default."""
 
     run(
         [
             "docker", "build", *(labels or []), "--target", "cloud", "--tag", tag,
-            "--build-arg", f"EXOMEM_RELEASE_BUILD_TIME={_now_iso()}",
-            str(images.REPO_ROOT),
+            "--build-arg", f"EVERMATTER_RELEASE_BUILD_TIME={_now_iso()}",
+            str(source),
         ],
         timeout=3600,
     )
+
+
+def release_store_cloud(run_id: str, workdir: Path, base: str, tag: str) -> None:
+    """`base` with `vault-store-cloud-v1` released, as the release that enables the batch will be."""
+
+    context = workdir / "cell-store-cloud"
+    context.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(RELEASE_STORE_CLOUD_MODULE, context / RELEASE_STORE_CLOUD_MODULE.name)
+    _derive(
+        context, base, tag,
+        "USER root\n"
+        f"COPY {RELEASE_STORE_CLOUD_MODULE.name} /tmp/{RELEASE_STORE_CLOUD_MODULE.name}\n"
+        f"RUN python3 /tmp/{RELEASE_STORE_CLOUD_MODULE.name} && rm /tmp/{RELEASE_STORE_CLOUD_MODULE.name}\n"
+        "USER 10001:10001\n",
+        labels=docker_labels(run_id, image=True),
+    )
+
+
+def build_protected_executor_image(tag: str, *, labels: list[str] | None = None) -> None:
+    """This checkout's `Dockerfile --target protected-executor`."""
+
+    run(["docker", "build", *(labels or []), "--target", "protected-executor", "--tag", tag,
+         str(images.REPO_ROOT)], timeout=3600)
 
 
 def _derive(context: Path, base: str, tag: str, body: str, *, labels: list[str] | None = None) -> None:
@@ -215,7 +241,7 @@ def build_gateway_image(run_id: str, workdir: Path, substrate_source: Path, *, m
         "COPY --chown=1000:1000 node_modules ./node_modules\n"
         "COPY --chown=1000:1000 gateway/index.cjs ./gateway/index.cjs\n"
         "EXPOSE 8080\n"
-        "ENV EXOMEM_GATEWAY_PORT=8080\n"
+        "ENV EVERMATTER_GATEWAY_PORT=8080\n"  # mirrors Dockerfile.exomem-gateway (substrate #444)
         "USER 1000:1000\n"
         'CMD ["node", "gateway/index.cjs"]\n',
         encoding="utf-8",

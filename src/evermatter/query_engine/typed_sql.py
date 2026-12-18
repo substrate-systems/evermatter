@@ -157,7 +157,10 @@ def _compile_legacy(query, projection, *, instant, after):
             return "0", None, "p.item_key", "string"
         scalar = scalars.get(field.path)
         if scalar is None:
-            raise QueryError("QUERY_UNSUPPORTED", "a declared scalar projection is required")
+            raise QueryError(
+                "QUERY_UNSUPPORTED", f"{field.path} has no declared index to filter or sort on",
+                repair=f"Declare an index on {field.path} in the collection's indexes, or send the same "
+                       "filter and sort as the top-level filters and sort_by.")
         tag, payload = projection.key_columns(field.path)
         return "p." + projection.rank_column(field.path), "p." + tag, "p." + payload, scalar.kind
 

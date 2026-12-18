@@ -44,11 +44,13 @@ def prose_units(
 
 
 def transcript_ts_for_hit(
-    page: ParsedPage, chunk: str | None, query_norm: str
+    page: ParsedPage, chunk: str | None, query_norm: str, *, passage_ts: float | None = None
 ) -> float | None:
     """Localize a text match inside a TIMED transcript -> seconds, or None.
 
-    Vector lane: the matched chunk is a semantic segment whose first timed line
+    `passage_ts` is the time of the matched line in the hit's whole-line passage
+    (`find_parts.passage_in`), and wins: the reported time is then one the passage shows.
+    Without it, vector lane: the matched chunk is a semantic segment whose first timed line
     carries the segment start. BM25/keyword (no chunk, or a chunk without
     markers): anchor on the first query token's position in the body and take
     the nearest PRECEDING timestamp marker. Only timed audio/video sidecars
@@ -56,6 +58,8 @@ def transcript_ts_for_hit(
     """
     if page.media_type not in ("audio", "video"):
         return None
+    if passage_ts is not None:
+        return passage_ts
     from . import semantic_segments as ss
 
     if chunk:

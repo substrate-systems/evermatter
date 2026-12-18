@@ -1,4 +1,4 @@
-"""The declared offline migration of file collections into the store, `exomem collections migrate`.
+"""The declared offline migration of file collections into the store, `evermatter collections migrate`.
 
 OpenSpec move-structured-collections-to-sqlite P1b.3 and P1b.3b, design §10 and §16 A5.
 Each case drives what an owner runs: the CLI with the service stopped and the operator
@@ -19,7 +19,7 @@ import shutil
 import sqlite3
 import threading
 import time
-from contextlib import ExitStack, closing, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from pathlib import Path
 
 import pytest
@@ -80,7 +80,7 @@ def _append_log(root, lines):
     log.write_text(log.read_text() + "".join(line + "\n" for line in lines))
 
 
-def legacy_vault(root, *, relationships=False):
+def legacy_vault(root, *, relationships=False, work_item_name="Original.md"):
     """A file-mode vault as P1b.1 generates them: every shape the migration must carry."""
     init_vault(root)
     ledger(root)  # Records items, filename recipe, real writer history: an `ok` chain
@@ -102,7 +102,7 @@ def legacy_vault(root, *, relationships=False):
     work.write_text(text)
     manifest = collections.load_manifest(root, work)
     (work.parent / "Items").mkdir()
-    (work.parent / "Items/Original.md").write_text(
+    (work.parent / "Items" / work_item_name).write_text(
         record_formats.render_markdown_item(manifest, values, KEY, "Authored body\n",
             resolve_relationship=record_formats.presentation_relationship_resolver(root, manifest, None)))
     _held(work, 1, {"action": "append", "item": {"title": "Held"}})
@@ -161,7 +161,7 @@ def stop_writer():
 
 
 def migrate(root, step, *, operator=True):
-    """`exomem collections migrate --<step>`, the operator credential set only in the apply shell."""
+    """`evermatter collections migrate --<step>`, the operator credential set only in the apply shell."""
     with pytest.MonkeyPatch.context() as shell:
         if operator:
             shell.setenv(OPERATOR, "operator")
@@ -208,7 +208,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
     monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
     for name, value in {
-        "EVERMATTER_VAULT_PATH": str(root), "EVERMATTER_WRITER_LEASE_URL": "http://localhost",
+        "EVERMATTER_VAULT_PATH": str(root), "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1",
         "EVERMATTER_WRITER_LEASE_VAULT_ID": "migrate", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
         "EVERMATTER_WRITER_LEASE_TOKEN": "lease", "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-service"),
         "EVERMATTER_WRITER_LEASE_PREFERRED": "1",
@@ -418,6 +419,54 @@ def test_a_second_apply_on_a_migrated_vault_reports_nothing_to_migrate(env, caps
     routed = authority.read_marker(root)
     assert migrate(root, "apply") == 0
     assert printed(capsys)["verdict"] == "nothing_to_migrate" and authority.read_marker(root) == routed
+
+
+def test_the_owner_still_reads_stored_receipt_details_after_the_collections_move_to_the_store(env, capsys):
+    """An owner of a file-mode vault whose collections the store now routes, refused the details of
+    its own stored receipts, so an exact receipt read fails with AuthorizationContextUnavailable."""
+    from evermatter import write_intake
+    from evermatter.collection_store import ownership
+    from evermatter.governance.principal import effective_principal
+
+    root = legacy_vault(env)
+    assert migrate(root, "apply") == 0 and printed(capsys)["status"] == "marker_admitted"
+    assert not ownership.routes_no_path(root)
+    assert write_intake.stored_receipt_details_admitted(root, effective_principal()) is True
+
+
+def test_release_preflight_leaves_collection_manifests_for_the_path_checks(env, capsys, monkeypatch):
+    """One read must avoid both a namespace scan and repeated preflight probes for its receipt outcomes."""
+    from evermatter.collection_store import ownership
+    from evermatter.governance import egress
+
+    root = legacy_vault(env)
+    assert migrate(root, "apply") == 0 and printed(capsys)["status"] == "marker_admitted"
+    queries = []
+    reader = connection.ownership_reader
+
+    @contextmanager
+    def trace(*args, **kwargs):
+        with reader(*args, **kwargs) as conn:
+            conn.set_trace_callback(queries.append)
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
+
+    monkeypatch.setattr(connection, "ownership_reader", trace)
+    with ownership.read_scope(root), egress.disclosure_boundary(root, "search regression"):
+        compiled, gate_active = egress.gate_state(root)
+        for name in ("Harbour", "Clifftop", "Station"):
+            egress._outcome_for_decision(
+                root, f"Knowledge Base/Notes/{name}.md", decision=egress.Decision(6), policy=compiled,
+                audience="owner", outcome="release", content_hash=hashlib.sha256(name.encode()).hexdigest(),
+            )
+
+        assert gate_active
+        probes = [query for query in queries if query == "SELECT 1 FROM collections LIMIT 1"]
+        assert len(probes) == 1, queries
+        assert all("collection_manifests" not in query.lower() for query in queries)
+        assert ownership.owned(root, WORK) is not None
 
 
 def test_a_failed_proof_leaves_no_store_marker_or_fence_and_names_the_collection_and_check(
@@ -1627,7 +1676,7 @@ def test_a_service_never_finishes_a_migration_its_owner_left_unfinished(s1, monk
     ticks = []
     tick = runtime.StoreServer._create_tick
     # Only a synchronisation point: the assertions below read the vault, not the calls.
-    monkeypatch.setattr(runtime.StoreServer, "_create_tick", lambda server: ticks.append(server) or tick(server))
+    monkeypatch.setattr(runtime.StoreServer, "_create_tick", lambda server, **keywords: ticks.append(server) or tick(server, **keywords))
     service = Service(root, writer_lease.start_server_lifecycle())
     try:
         _until(lambda: sum(server.runtime is not None for server in ticks) >= 2)
@@ -1709,17 +1758,14 @@ def test_a_summary_create_on_a_cloud_cell_names_no_remedy_its_tenant_cannot_appl
 def test_a_coordinator_without_the_store_fence_names_the_release_to_upgrade_to(tmp_path, monkeypatch):
     """A preflight that takes an older coordinator's silence for collections-store-v1 support,
     or refuses without naming the release that serves it (ruled N3)."""
-    from io import BytesIO
-
-    from starlette.testclient import TestClient
-
     from evermatter.lease_coordinator import create_app
 
     monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
     monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
     root = legacy_vault(tmp_path / "vault")
-    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://localhost")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "single-host")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "migrate")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "service")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOKEN", "lease")
@@ -1727,19 +1773,8 @@ def test_a_coordinator_without_the_store_fence_names_the_release_to_upgrade_to(t
     # An older coordinator: the same app before it served the store-fence route.
     app.router.routes = [route for route in app.router.routes
                          if "collection-store-fence" not in getattr(route, "path", "")]
-    with closing(TestClient(app)) as transport:
-        def urlopen(request, timeout):
-            response = transport.request(request.method, request.full_url, content=request.data,
-                                         headers=dict(request.header_items()))
-            if response.status_code != 200:
-                import urllib.error
-
-                raise urllib.error.HTTPError(request.full_url, response.status_code, "absent", {}, BytesIO())
-            return BytesIO(response.content)
-
-        monkeypatch.setattr("urllib.request.urlopen", urlopen)
-        with library_scope(), pytest.raises(CollectionStoreError) as refused:
-            preflight.preflight(root)
+    with coordinator(app=app), library_scope(), pytest.raises(CollectionStoreError) as refused:
+        preflight.preflight(root)
     from evermatter.install_info import installed_version
 
     assert refused.value.code == preflight.UPGRADE_REQUIRED

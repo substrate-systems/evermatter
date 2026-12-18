@@ -28,9 +28,11 @@ from . import (
     call_spans,
     capabilities,
     fastmcp_types,
+    mutation_journal,
     operation_entries,
     request_budget,
     reserved_paths,
+    thread_cpu,
     wire_headers,
 )
 from .call_spans import (  # noqa: F401 - re-exported for existing importers
@@ -99,7 +101,7 @@ def _evict_oldest_entry_locked() -> None:
             _TOOL_FAILURES.pop(oldest_key, None)
 
 
-def _record_tool_failure(request_id: str, code: str) -> None:
+def _record_tool_failure(request_id: str, code: str, refusal_holder: dict[str, object] | None = None) -> None:
     try:
         now = time.monotonic()
         with _TOOL_FAILURES_LOCK:
@@ -107,7 +109,11 @@ def _record_tool_failure(request_id: str, code: str) -> None:
             total = sum(len(entries) for entries in _TOOL_FAILURES.values())
             if total >= _TOOL_FAILURES_MAX_TOTAL:
                 _evict_oldest_entry_locked()
-            _TOOL_FAILURES.setdefault(request_id, []).append({"code": code, "at": now})
+            entry: dict[str, object] = {"code": code, "at": now}
+            if refusal_holder:
+                # What held the store, for the ledger row of this refused call (`mutation_journal.refusal_holder`).
+                entry["refusal_holder"] = refusal_holder
+            _TOOL_FAILURES.setdefault(request_id, []).append(entry)
     except Exception:  # noqa: BLE001 - the signal channel must never break a tool call
         pass
 
@@ -204,6 +210,7 @@ def _log_tool_failure(
     message: str,
     retry_scope: str | None = None,
     record_breadcrumb: bool = True,
+    refusal_holder: dict[str, object] | None = None,
 ) -> None:
     from .write_intake import preparing_reference
 
@@ -229,16 +236,16 @@ def _log_tool_failure(
                 },
                 content={"message": str(message)[:300]},
             )
-            metrics.inc_counter("exomem_tool_calls_total", {"tool": tool, "outcome": "failure"})
-            metrics.inc_counter("exomem_tool_failures_total", {"tool": tool, "code": code})
+            metrics.inc_counter("evermatter_tool_calls_total", {"tool": tool, "outcome": "failure"})
+            metrics.inc_counter("evermatter_tool_failures_total", {"tool": tool, "code": code})
             if duration_ms is not None:
-                metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
+                metrics.observe_duration_ms("evermatter_tool_duration_ms", duration_ms, {"tool": tool})
         except Exception:  # noqa: BLE001 - observability must never break a tool call
             pass
 
     _emit_tool_diagnostics(record)
     if record_breadcrumb:
-        _record_tool_failure(_MCP_CALL_TOKEN.get() or request_id, code)
+        _record_tool_failure(_MCP_CALL_TOKEN.get() or request_id, code, refusal_holder)
 
 
 def _log_tool_success(
@@ -267,8 +274,8 @@ def _log_tool_success(
                     "retry_scope_hash": _retry_scope_hash(retry_scope),
                 },
             )
-            metrics.inc_counter("exomem_tool_calls_total", {"tool": tool, "outcome": "success"})
-            metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
+            metrics.inc_counter("evermatter_tool_calls_total", {"tool": tool, "outcome": "success"})
+            metrics.observe_duration_ms("evermatter_tool_duration_ms", duration_ms, {"tool": tool})
         except Exception:  # noqa: BLE001 - observability must never break a tool call
             pass
 
@@ -337,6 +344,7 @@ DESTRUCTIVE_OPS: frozenset[str] = frozenset(
         "edit_memory",
         "observe_memory",
         "replace_memory",
+        "supersede_guarded_note",
         "manage_memory_file",
         "maintain_memory",
         "schema_memory",
@@ -457,16 +465,36 @@ class Command:
     #: step or a credential must not run later than its caller expects. Within a declaring command,
     #: `commands.busy_intake_applies` decides per operation (`OperationEntry.queues_when_busy`).
     busy_intake: bool = False
+    #: A command with a write that the intake receipts when its outcome is unconfirmed, without queueing it when the
+    #: boundary is busy (`OperationEntry.receipted`). The rows declare it; `commands.receipted_intake_applies` decides
+    #: per operation.
+    receipted_intake: bool = False
     #: A queueable save (`busy_intake`) that can set any frontmatter field of an existing page it names,
     #: a collection manifest's declared fields included. Queued, it can change what a collection declares
     #: before a later save replays, so `commands.declared_refusal_before_queueing` refuses no declared value
     #: and no added link behind it (a page's status can change what the relation barrier judges). A save that writes only fixed fields of its own,
     #: such as a supersession's `status` and `superseded_by`, leaves it unset.
     sets_any_frontmatter_field: bool = False
+    #: A queueable save that only changes pages that already exist and never makes a missing page appear. A check
+    #: that refuses a page the vault lacks (`commands.declared_refusal_before_queueing`) can then hold behind it.
+    creates_no_page: bool = False
+    #: A save that takes an `upload` declaration. With one it issues a single-use ticket instead of writing, so the
+    #: writer lease never replays its reply to another call (`writer_lease._replay_route`).
+    takes_upload: bool = False
     #: Resolve read-only handles before writer admission; the leaf revalidates the bound guards.
     prepare_arguments: Callable[..., dict[str, typing.Any]] | None = field(
         default=None, compare=False, hash=False
     )
+    #: Admit the call's target, `(vault_root, kwargs)`, before the dispatcher's key replay, so a replay never
+    #: answers for a page the caller may not write or see. It refuses by raising; it writes nothing.
+    admit_before_replay: Callable[..., None] | None = field(default=None, compare=False, hash=False)
+    #: The reply is exactly the leaf's own fields, a closed service contract. The writer keeps its graph and advice
+    #: state in the stored terminal, not in the reply, and the caller chooses no detail level.
+    leaf_reply: bool = False
+    #: Rebuild a `leaf_reply` reply from the vault, `(vault_root, kwargs)`, for a commit whose writer kept only its
+    #: portable receipt, which holds no leaf content. It writes nothing. None, or a failure, leaves the reply
+    #: lost, and the caller hears that the save is stored.
+    recover_reply: Callable[..., Mapping[str, typing.Any] | None] | None = field(default=None, compare=False, hash=False)
 
     def __post_init__(self) -> None:
         if self.renderings and self.argument_rules is None:
@@ -604,6 +632,7 @@ def resolve_invocation(
     strict: bool = True,
     subject: str | None = None,
     sibling: str | None = None,
+    operation_label: str | None = None,
 ) -> tuple[Command, dict[str, typing.Any]]:
     """Resolve one public call to its command and the arguments a direct call would carry.
 
@@ -616,6 +645,7 @@ def resolve_invocation(
     is the server's `strict_input_validation`, which FastMCP applies to the grouped call.
     `subject` is how a type refusal names the call, for a caller whose tool is not the rendering.
     `sibling` is the tool that such a caller sends the operation's other side to, which a wrong-side refusal names.
+    `operation_label` is the public operation name that caller gave, when it differs from the rendering's kind.
 
     Raises the command's own refusal for arguments the rendering does not carry, and
     `UnresolvedInvocation` for a name nothing resolves: a name that routes no call
@@ -675,7 +705,8 @@ def resolve_invocation(
                     flat.setdefault(constraint.path[0], constraint.value)
     try:
         return _resolve_rendered(command, rendering, arguments, carried, tool_arguments,
-                                 parsed, strict=strict, subject=subject, sibling=sibling)
+                                 parsed, strict=strict, subject=subject, sibling=sibling,
+                                 operation_label=operation_label)
     except OpError as error:
         error.command = command
         error.arguments = flat
@@ -683,8 +714,66 @@ def resolve_invocation(
         raise
 
 
+_MISSING_ARGUMENT = object()
+
+
+def _argument_path_value(arguments: Mapping[str, typing.Any], path: tuple[str, ...]) -> object:
+    current: object = arguments
+    for part in path:
+        if not isinstance(current, Mapping) or part not in current:
+            return _MISSING_ARGUMENT
+        current = current[part]
+    return current
+
+
+def _json_literal(value: object) -> str:
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return text if len(text) <= 80 else text[:77] + "..."
+
+
+def _join_clauses(parts: list[str]) -> str:
+    if len(parts) <= 2:
+        return " and ".join(parts)
+    return ", ".join(parts[:-1]) + ", and " + parts[-1]
+
+
+def _selection_guidance(rendering, kind: str, fields: Mapping[str, typing.Any]) -> tuple[str, str] | None:
+    """The current constraint state and the change that admits this rendering's nearest variant."""
+    variants = [variant for variant in rendering.variants if variant.kind == kind]
+    if not variants:
+        return None
+
+    def failed_constraints(variant) -> tuple[operation_entries.LiteralConstraint, ...]:
+        return tuple(constraint for constraint in variant.constraints if not constraint.matches(fields))
+
+    variant = min(variants, key=lambda item: len(failed_constraints(item)))
+    failed = failed_constraints(variant)
+    if not failed:
+        return None
+    aliases = {leaf: wire for wire, leaf in rendering.field_aliases}
+    states = []
+    changes = []
+    for constraint in failed:
+        wire_path = (aliases.get(constraint.path[0], constraint.path[0]), *constraint.path[1:])
+        path_text = ".".join(wire_path)
+        constraint_text = _json_literal(constraint.value)
+        current = _argument_path_value(fields, constraint.path)
+        if current is _MISSING_ARGUMENT:
+            required = "" if constraint.value is None else f"={constraint_text}"
+            states.append(f"without {path_text}{required}")
+        elif current is None or isinstance(current, (bool, int, float, str)):
+            states.append(f"with {path_text}={_json_literal(current)}")
+        else:
+            states.append(f"with {path_text} set")
+        if constraint.allow_omitted or constraint.implied:
+            changes.append(f"leave out {path_text}")
+        else:
+            changes.append(f"set {path_text}={constraint_text}")
+    return _join_clauses(states), _join_clauses(changes)
+
+
 def _resolve_rendered(command, rendering, arguments, carried, tool_arguments, parsed, *, strict, subject=None,
-                      sibling=None):
+                      sibling=None, operation_label=None):
     """Validate business fields after the public discriminator selects its command."""
     from .cli_ops import argument_misfit_text
 
@@ -706,7 +795,14 @@ def _resolve_rendered(command, rendering, arguments, carried, tool_arguments, pa
             # surface, and a grouped call names the rendering.
             to = sibling or ("/".join(capabilities.active_tools(command.name, other_side.effect))
                              if capabilities.current_tool_shape() != "grouped" else "") or other_side.name
-            rules.refuse(f"{kind} is not a {rendering.effect} operation: send it to {to}")
+            guidance = _selection_guidance(rendering, kind, fields)
+            kind_text = operation_label or kind
+            if guidance is None:
+                rules.refuse(f"{kind_text} is not a {rendering.effect} operation: send it to {to}")
+            state, change = guidance
+            rules.refuse(
+                f"{kind_text} {state} is a {other_side.effect} operation: send it to {to}, or {change} here instead."
+            )
         if hint := rendering.constraint_hint(kind):
             rules.refuse(hint)
         rules.refuse(f"{subject or rendering.name} takes {label} as one of: {', '.join(rendering.kinds)}")
@@ -909,11 +1005,11 @@ def _published_parameters(
     if command is not None and command.name == "activate_context":
         from .working_set_conversation import public_input_schema
 
-        # Discovery describes existing bounds; validation still uses the permissive dict.
+        # Advertise the object, but let the leaf handle connectors that send it as text.
         visible = [
             parameter.replace(
                 annotation=typing.Annotated[
-                    dict[str, typing.Any] | None,
+                    dict[str, typing.Any] | str | None,
                     WithJsonSchema({"anyOf": [public_input_schema(), {"type": "null"}]}),
                     Field(description=help_text["conversation"]),
                 ],
@@ -944,7 +1040,8 @@ def _published_parameters(
             if parameter.kind is not inspect.Parameter.VAR_KEYWORD
         ]
     default_response_detail = getattr(command, "response_detail", None)
-    if default_response_detail is not None:
+    # A command whose reply is its leaf's own fields has a fixed detail and publishes no argument for it.
+    if default_response_detail is not None and not getattr(command, "leaf_reply", False):
         response_detail_help = help_text["response_detail"]
         response_detail = inspect.Parameter(
             "response_detail",
@@ -986,7 +1083,7 @@ def agent_refusal_result(
     from . import agent_refusal, cli_ops
 
     detail = arguments.get("response_detail") or default_detail
-    return with_service_notice(agent_refusal.reply(
+    return with_service_notice(with_store_block(agent_refusal.reply(
         refusal,
         error if error is not None else ValueError(refusal.get("message")),
         command=command_name,
@@ -995,7 +1092,21 @@ def agent_refusal_result(
         write=write,
         full=detail == "full",
         envelope=cli_ops.envelope(False, error=dict(refusal)),
-    ))
+    )))
+
+
+def _published_defaults(visible: Iterable[inspect.Parameter]) -> dict[str, typing.Any]:
+    return {p.name: p.default for p in visible if p.default is not inspect.Parameter.empty}
+
+
+def mcp_call_arguments(command: Command, skip: int, arguments: Mapping[str, typing.Any]) -> dict[str, typing.Any]:
+    """The arguments that the bound MCP tool of `command` hands the dispatcher for a call that sets `arguments`.
+
+    FastMCP passes every published default to the bound wrapper, so a call's dispatcher identity includes them.
+    `skip` counts the injected arguments, as `bind_vault` does.
+    """
+    _sig, visible, _hints = _published_parameters(command.leaf, skip, description=None, command=command)
+    return {**_published_defaults(visible), **arguments}
 
 
 def bind_vault(
@@ -1012,7 +1123,7 @@ def bind_vault(
     )
     # Raw transport consumes credentials before validation; tools advertise task inputs only.
     new_sig = sig.replace(parameters=visible)
-    defaults = {p.name: p.default for p in visible if p.default is not inspect.Parameter.empty}
+    defaults = _published_defaults(visible)
 
     def set_arguments(kwargs):
         """The arguments the caller set, which the refusal spells its retry from.
@@ -1030,6 +1141,21 @@ def bind_vault(
             if key in selectors or key not in defaults or value != defaults[key]
         }
 
+    store_fits: list[bool] = []
+
+    def takes_store() -> bool:
+        # Computed on the first call, not at bind time: rendering every return schema slows each start.
+        if not store_fits:
+            store_fits.append(_return_takes_another_key(resolved.get("return")))
+        return store_fits[0]
+
+    if injected:
+        from . import serving_vault
+
+        # The block reads no store per result: an existing store's id is read here, once, not by the first call.
+        serving_vault.warm_vault_id(injected[0])
+
+    @thread_cpu.sampled
     def wrapper(**kwargs):
         from .governance import authorization_request
         from .governance import principal as principal_module
@@ -1039,6 +1165,17 @@ def bind_vault(
         principal = principal_module.current_principal()
         if principal is None:
             raise authorization_request.AuthorizationContextUnavailable
+        view_refusal: BaseException | None = None
+        if command is not None:
+            from . import cli_ops
+
+            try:
+                view = mcp_read_view()
+                if view is not None:
+                    _admit_read_view(command, view, injected[0] if injected else None)
+                    principal = principal.with_read_view(view)
+            except cli_ops.OpError as error:
+                view_refusal = error
 
         context = (
             capabilities.active_surface(surface_descriptor)
@@ -1052,6 +1189,32 @@ def bind_vault(
         with context, principal_module.request_scope(principal), principal_module.invocation_scope():
             if command is None:
                 return leaf(*injected, **kwargs)
+            if view_refusal is not None:
+                # Before the call ledger, the writer lease and the leaf: a view this call cannot take reads nothing.
+                from .commands import invocation_is_read_only
+                from .governance.egress import SelectorCoverageError
+
+                try:
+                    view_write = not invocation_is_read_only(command, kwargs)
+                except SelectorCoverageError:
+                    view_write = True
+                refusal = cli_ops.public_refusal(view_refusal)
+                _log_tool_failure(
+                    tool=command.name,
+                    request_id=mcp_request_id(),
+                    code=str(refusal["code"]),
+                    duration_ms=0.0,
+                    message=str(refusal["message"]),
+                )
+                return agent_refusal_result(
+                    refusal,
+                    view_refusal,
+                    command.name,
+                    set_arguments(kwargs),
+                    (p.name for p in visible),
+                    write=view_write,
+                    default_detail=getattr(command, "response_detail", None),
+                )
             if command.executor == "control_plane":
                 # The gateway answers these before the cell sees them. A call that
                 # arrives anyway is refused here, ahead of the call ledger, the
@@ -1215,6 +1378,9 @@ def bind_vault(
                     result = recall_summary.project(
                         result, str(kwargs.get("response_detail") or "compact")
                     )
+                if takes_store():
+                    # After the leaf's fields and before the notices: which vault served this call.
+                    result = with_store_block(result, injected[0])
                 # Last, after the egress filter: the notice is the gateway's own text, never vault content.
                 result = with_service_notice(result)
                 result = with_disk_warning(result, tool_name, principal, injected[0])
@@ -1229,6 +1395,14 @@ def bind_vault(
                     from . import write_intake
 
                     return write_intake.prepare_reference_result(result)
+                if (
+                    principal.read_view is not None
+                    and (served := _READ_VIEW_SERVED.get()) is not None
+                    and not (isinstance(result, dict) and isinstance(result.get("error"), dict))
+                ):
+                    # The echo confirms the view to its caller; a release that ignored the key sends none,
+                    # and neither does a leaf that answers with a refusal envelope.
+                    served["view"] = principal.read_view
                 return result
             except Exception as error:
                 from . import cli_ops
@@ -1259,6 +1433,7 @@ def bind_vault(
                     duration_ms=duration_ms,
                     message=str(refusal.get("message") or ""),
                     retry_scope=retry_scope,
+                    refusal_holder=mutation_journal.refusal_holder(error),
                 )
                 return agent_refusal_result(
                     refusal,
@@ -1300,19 +1475,74 @@ def _request_dependencies() -> types.ModuleType | None:
     return dependencies
 
 
-def mcp_idempotency_key() -> str | None:
-    """Consume an explicit key without enlarging advertised tool schemas."""
+_ABSENT = object()
+
+
+def _mcp_request_meta(key: str) -> object:
+    """One request metadata value of the current MCP call, or `_ABSENT`."""
     dependencies = _request_dependencies()
     if dependencies is None:
-        return None
+        return _ABSENT
     try:
         request_context = dependencies.get_context().request_context
     except (LookupError, RuntimeError):
-        return None
+        return _ABSENT
     metadata = request_context.meta if request_context is not None else None
-    if metadata is None or MCP_IDEMPOTENCY_META_KEY not in metadata:
+    if metadata is None or key not in metadata:
+        return _ABSENT
+    return metadata[key]
+
+
+def mcp_read_view() -> str | None:
+    """The read view that the call selects in its request metadata, or None. Raises `READ_VIEW_UNKNOWN`."""
+    from .governance import read_view
+
+    value = _mcp_request_meta(read_view.META_KEY)
+    return None if value is _ABSENT else read_view.parse(value)
+
+
+def mcp_selects_read_view() -> bool:
+    """Whether the current MCP call sends the read view key, valid or not; outside a call, False."""
+    from .governance import read_view
+
+    return _mcp_request_meta(read_view.META_KEY) is not _ABSENT
+
+
+def _admit_read_view(command: Command, view: str, vault_root: object) -> None:
+    """Refuse a view that `command` does not declare, then a view that no scope of the active policy serves.
+
+    Each operation that accepts a view is its own command in this release, so its command declares the
+    feature; a command that also carries other operations refuses the view on them itself.
+    """
+    from .governance import policy, read_view
+
+    if read_view.FEATURE not in command.mcp_meta.get(capabilities.SERVICE_CAPABILITIES_META_KEY, ()):
+        raise read_view.unsupported(current_rendering() or command.name)
+    if not isinstance(vault_root, Path) or read_view.serving_scope(policy.load(vault_root), view) is None:
+        raise read_view.undeclared(view)
+
+
+#: The view that served the current MCP call, which its wrapper records. A holder rather than a value: the
+#: wrapper runs in a worker thread, whose context changes never reach the middleware that echoes the view.
+_READ_VIEW_SERVED: ContextVar[dict[str, str] | None] = ContextVar("exomem_read_view_served", default=None)
+
+
+@contextmanager
+def read_view_served_scope():
+    """Collect the view that served this call; the holder stays empty for a refusal or a call without a view."""
+    served: dict[str, str] = {}
+    reset = _READ_VIEW_SERVED.set(served)
+    try:
+        yield served
+    finally:
+        _READ_VIEW_SERVED.reset(reset)
+
+
+def mcp_idempotency_key() -> str | None:
+    """Consume an explicit key without enlarging advertised tool schemas."""
+    key = _mcp_request_meta(MCP_IDEMPOTENCY_META_KEY)
+    if key is _ABSENT:
         return None
-    key = metadata[MCP_IDEMPOTENCY_META_KEY]
     if not isinstance(key, str) or not key:
         raise ValueError("INVALID_IDEMPOTENCY_KEY: MCP metadata requires a nonempty string")
     return key
@@ -1555,6 +1785,30 @@ def gateway_client_context() -> str | None:
     return value if value in prominence.CONTEXTS else None
 
 
+def gateway_app_origin() -> str | None:
+    """The person-facing app origin the Cloud gateway declared for this request, or None.
+
+    Cloud mode only, for the reason `cloud_cell.GATEWAY_APP_ORIGIN_HEADER` gives. Only a strict
+    `https` origin is returned — scheme, host and an optional port, with no userinfo, path, query
+    or fragment — so a reply never builds a link on a caller-shaped value. The origin tunes the
+    reply's handoff only; it is never a tool argument or part of a tool schema.
+    """
+    from . import cloud_cell, cloud_origin
+
+    if not cloud_cell.cloud_mode_enabled():
+        return None
+    dependencies = _request_dependencies()
+    if dependencies is None:
+        return None
+    try:
+        value = wire_headers.read(dependencies.get_http_headers().get, cloud_cell.GATEWAY_APP_ORIGIN_HEADER)
+    except (LookupError, RuntimeError):
+        return None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return cloud_origin.https_origin(value)
+
+
 _service_notice_ignored_logged = False
 
 
@@ -1600,6 +1854,73 @@ def gateway_service_notice() -> dict[str, typing.Any] | None:
     if notice is None:
         _note_ignored_service_notice()
     return notice
+
+
+def takes_another_key(schema: typing.Any) -> bool:
+    """Does a reply under this output schema accept one more top-level key?"""
+    if not isinstance(schema, dict):
+        return True
+    definitions = schema.get("$defs", {})
+    if schema.get("x-fastmcp-wrap-result"):
+        schema = schema.get("properties", {}).get("result", {})
+    reference = schema.get("$ref") if isinstance(schema, dict) else None
+    if isinstance(reference, str) and reference.startswith("#/$defs/"):
+        schema = definitions.get(reference.removeprefix("#/$defs/"), {})
+    return not isinstance(schema, dict) or schema.get("additionalProperties", True) is not False
+
+
+def _return_takes_another_key(annotation: typing.Any) -> bool:
+    """Whether the output schema that FastMCP derives from a tool's return annotation accepts another key."""
+    if annotation is None or annotation is inspect.Signature.empty:
+        return True
+    try:
+        schema = TypeAdapter(annotation).json_schema(mode="serialization")
+    except Exception:  # noqa: BLE001 - an annotation that pydantic cannot render publishes no schema
+        return True
+    return takes_another_key(schema)
+
+
+def with_store_block(result: typing.Any, vault_root: Path | None = None) -> typing.Any:
+    """`result` with the serving vault's `store` block after the leaf's fields, when it is a JSON object.
+
+    It goes before the notices, which the caller adds after it. It replaces a `store` key that a
+    leaf returned, so one name keeps one meaning. A result that is not an object passes unchanged.
+    The result is copied, never changed in place.
+    """
+    payload = result
+    if not isinstance(result, dict) and isinstance(result, fastmcp_types.ToolResult):
+        payload = result.structured_content
+    if not isinstance(payload, dict):
+        return result
+    from . import serving_vault
+
+    try:
+        block = serving_vault.block(vault_root if vault_root is not None else serving_vault.bound_root())
+    except Exception:  # noqa: BLE001 - the block names the vault; a failure to build it never fails the call
+        _log.warning("the store block could not be built", exc_info=True)
+        return result
+    stamped = {key: item for key, item in payload.items() if key != "store"} | {"store": block}
+    from .collection_store import governance as canonical_governance
+
+    if (evidence := canonical_governance._metadata_evidence(payload)) is not None:  # noqa: SLF001
+        # A plain copy drops the canonical metadata provenance that a release of this result reads after the
+        # seam (the projection-access tests do). The block is the service's own text and grants no owner, so
+        # adding it is a trusted terminal transformation, as egress's are.
+        stamped = canonical_governance._seal_metadata_projection(stamped, evidence)  # noqa: SLF001
+    if payload is result:
+        return stamped
+
+    content = result.content
+    if content and isinstance(first := content[0], fastmcp_types.TextContent):
+        # Media repeats its metadata before the images. A separate issuance projection can withhold fields.
+        try:
+            text = json.loads(first.text)
+        except ValueError:
+            text = None
+        if text == payload:
+            updated = first.model_copy(update={"text": json.dumps(stamped, ensure_ascii=False, separators=(",", ":"))})
+            content = [updated, *content[1:]]
+    return result.model_copy(update={"structured_content": stamped, "content": content})
 
 
 def with_service_notice(result: typing.Any) -> typing.Any:
@@ -1767,7 +2088,8 @@ def mcp_request_context(
             activation_result.Observation() if tool == "activate_context" else None
         )
         try:
-            yield call_token
+            with call_spans.in_flight(call_token):
+                yield call_token
         finally:
             _MCP_ACTIVATION_RESULT.reset(activation_reset)
             request_budget.reset_current(budget_reset)

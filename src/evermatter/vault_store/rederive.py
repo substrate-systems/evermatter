@@ -31,7 +31,16 @@ from sqlite3 import Connection
 from .. import access, epistemic_graph, lexstore, registry_history, semantic_index, vault
 from ..governance import scope_sets
 from ..kbdir import managed_join
-from . import block_names, derive, mode, name_mention_pass, referrer_review
+from . import (
+    block_names,
+    derive,
+    mode,
+    name_mention_pass,
+    referrer_review,
+    resident_catalogue,
+    sensitivity_lineage,
+)
+from .read import lexical_revision, vault_triple
 
 _log = logging.getLogger(__name__)
 
@@ -54,8 +63,8 @@ SCOPE_ROWS = "vault_store_scope_rows"
 #: version 5 adds authored unit row keys and title contact, version 6 adds unit links,
 #: version 7 adds deferred unit anchors and aliases, version 8 indexes block names,
 #: version 9 retains referrers that lose a binding or use a moved unit alias, version 10 keeps block-name
-#: conflicts, version 11 adds the stored scope sets of page visibility, and version 12 adds the durable
-#: name-mention walks.
+#: conflicts, version 11 adds the stored scope sets of page visibility, version 12 adds the durable
+#: name-mention walks, and version 13 adds canonicity rows.
 OWNER_SCHEMA = "vault_store_owner_schema"
 # These generations are the closed introduction versions of the owners' derived projections.
 INBOUND_LINKS_OWNER_VERSION = 1
@@ -74,7 +83,17 @@ REFERRER_REVIEW_OWNER_VERSION = 9
 BLOCK_CONFLICTS_OWNER_VERSION = 10
 SCOPE_SETS_OWNER_VERSION = 11
 NAME_MENTIONS_OWNER_VERSION = 12
-OWNER_SCHEMA_VERSION = NAME_MENTIONS_OWNER_VERSION
+CANONICITY_OWNER_VERSION = 13
+SENSITIVITY_LINEAGE_OWNER_VERSION = 14
+OWNER_SCHEMA_VERSION = SENSITIVITY_LINEAGE_OWNER_VERSION
+#: The oldest owner schema that answers may read while a pass builds the newer owner objects. Each newer object's
+#: readers must withhold what its unfilled rows cannot prove: sensitivity lineage answers None for an unproven
+#: item, and a filtering read refuses until the lineage settles. Raise it to the new version when an owner bump's
+#: readers would answer wrongly from objects that the pass has not filled yet.
+SERVING_OWNER_FLOOR = CANONICITY_OWNER_VERSION
+#: The newest owner version whose readers were checked for the floor's rule. A build past it refuses during its pass
+#: until someone checks the new objects' readers and moves this, so a forgotten floor fails closed, never open.
+SERVING_CHECKED_THROUGH = SENSITIVITY_LINEAGE_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
 KEYS = (
@@ -115,6 +134,17 @@ class Registry:
     parser_version: int | None = None
     parser_behind: bool = False
     owner_schema_version: int | None = None
+    #: Whether answers may read the owner objects while they are behind: the store records an owner schema at
+    #: or past ``SERVING_OWNER_FLOOR`` and its lexical catalogue is this build's.
+    owners_answerable: bool = False
+
+    @property
+    def serving_upgrade(self) -> bool:
+        """Only a known earlier parser on owner objects that answers can read qualifies for partial answers."""
+        return (
+            (not self.owner_schema_behind or self.owners_answerable) and self.parser_version is not None
+            and 0 < self.parser_version < semantic_index.PARSER_VERSION
+        )
 
 
 def is_overlay_source(
@@ -298,7 +328,8 @@ def read(conn: Connection, *, include_link_proof: bool = False) -> Registry:
     # No overlay change on record is a revision of 0: every reflected revision is at or past it.
     changed = 0 if OVERLAY_REVISION not in meta else _revision(meta[OVERLAY_REVISION])
     owner = _revision(meta.get(OWNER_SCHEMA))
-    behind = _owners_behind(meta.get(OWNER_SCHEMA)) or not lexstore.catalogue_schema_current(conn)
+    lexical_current = lexstore.catalogue_schema_current(conn)
+    behind = _owners_behind(meta.get(OWNER_SCHEMA)) or not lexical_current
     # Only the rebuild worker and the claim-link reader need the graph proof. Ordinary search
     # can use its cached result without consulting the graph, even while link rows rebuild.
     if include_link_proof and not behind:
@@ -311,7 +342,12 @@ def read(conn: Connection, *, include_link_proof: bool = False) -> Registry:
         state, target = mode.UNKNOWN, None if head is None else head[0]
     else:
         state, target = (CURRENT if reflected >= changed else REBUILDING), changed
-    return Registry(state, reflected, target, behind, parser, parser_behind, owner)
+    # Answers never read the link proof, so whether they may read behind owners rests on the version and lexical schema.
+    answerable = (
+        lexical_current and owner is not None and owner >= SERVING_OWNER_FLOOR
+        and OWNER_SCHEMA_VERSION <= SERVING_CHECKED_THROUGH
+    )
+    return Registry(state, reflected, target, behind, parser, parser_behind, owner, answerable)
 
 
 def recorded_revisions(conn: Connection) -> dict[str, str | None]:
@@ -367,7 +403,8 @@ def waiting_on(conn: Connection, root: Path) -> int:
     A held path waits for a person, so it can hold the job back for as long as the hold lasts. The
     count names no path and no content: status shows it, and the held list names the paths.
 
-    The loaders read the disk until the readers move to the store (tasks 3.1 and 3.2), so a pass
+    The registry loaders read the disk until the readers move to the store (tasks 3.1 and 3.2); the
+    access policy file stays a disk read, because the store holds no bytes for a binary. So a pass
     that began while a path waited would derive rows from the old registry and record them as
     current. The wait costs the seconds that the projector takes, and it lapses once the loaders
     read the store.
@@ -395,22 +432,28 @@ def settle(root: Path, writer) -> str:
     with writer.handle.transaction() as tx:
         if registry.owner_schema_behind:
             _create_owner_objects(tx, root)
-        target, found = _resume(tx, target, registry.state)
+        cursor = _cursor(tx)
+        # An overlay pass restarts when its target moves. An upgrade pins its initial target:
+        # otherwise each page commit would restart the walk before it could finish.
+        if cursor and (registry.state == mode.UNKNOWN or cursor["target"] == target):
+            target, found = cursor["target"], cursor["after"]
+        else:
+            cursor, found = None, ""
         paths = [
             row[0]
             for row in tx.execute(
-                # Published unowned rows need the same generation; the importer still discovers unseen files.
-                "SELECT path FROM store_pages WHERE path > ?1 "
-                f"UNION SELECT path FROM {lexstore.lexical_source(tx, 'pages')} WHERE path > ?1 "
-                "UNION SELECT path FROM identities WHERE path > ?1 ORDER BY path LIMIT ?2",
-                (found, BATCH_PAGES),
+                f"{_page_domain(tx, 'WHERE path > ?1')} ORDER BY path LIMIT ?2", (found, BATCH_PAGES)
             )
         ]
-        if paths:
-            derive.rederive_pages(tx, root, paths)
+        revision = tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()[0]
+        done, total = _counts(cursor, revision, lexical_revision(tx)) if registry.parser_behind else (None, None)
+        # The batch starts from the catalogue resolver that the last batch or commit left (one per pass,
+        # not one per batch) while the store still stands at that triple, and builds one when it does not.
+        before = resident_catalogue.batch_start(root, tx, revision)
+        delta = derive.rederive_pages(tx, root, paths, before=before) if paths else None
         # A batch changes derived rows, and the last one the registry state, with no page commit.
         # Moving the store revision makes every cache keyed on it see that change (task 3.3).
-        tx.execute("UPDATE store_mode SET revision = revision + 1 WHERE id = 1")
+        tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision + 1,))
         if len(paths) < BATCH_PAGES:
             _set(tx, REGISTRY_REVISION, str(target))
             overlay = tx.execute(
@@ -419,16 +462,78 @@ def settle(root: Path, writer) -> str:
             if overlay is not None and _revision(overlay[0]) is None:
                 # Every page reflects the overlay at ``target``, so it replaces the damaged record.
                 _set(tx, OVERLAY_REVISION, str(target))
+                overlay = (str(target),)
+            caught_up = overlay is None or (_revision(overlay[0]) or 0) <= target
             if registry.owner_schema_behind:
                 # The pass has derived every page under this generation, so the lexical stamp may say so.
                 lexstore.stamp_catalogue_schema(tx)
                 _set(tx, OWNER_SCHEMA, str(OWNER_SCHEMA_VERSION))
                 epistemic_graph.stamp_unit_links_generation(tx)
             _set(tx, PARSER_VERSION, str(semantic_index.PARSER_VERSION))
+            if caught_up:
+                # Every page derived its lineage under today's registry, so lineage is settled for its claim rules.
+                # A change that arrived during the pass leaves early pages on older rules, and the next pass settles it.
+                sensitivity_lineage.mark_ready(tx, sensitivity_lineage.claim_rules(root).digest())
             tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
-            return DONE
-        _set(tx, PASS, json.dumps({"target": target, "after": paths[-1], **_generation()}))
-        return ADVANCED
+            outcome = DONE
+        else:
+            following = {"target": target, "after": paths[-1], **_generation()}
+            if registry.parser_behind:
+                if cursor is None:
+                    # Measure once. A concurrent write can invalidate the figures but must not force another scan.
+                    done, total = tx.execute(
+                        f"SELECT SUM(path <= ?), COUNT(*) FROM ({_page_domain(tx)})",
+                        (paths[-1],),
+                    ).fetchone()
+                elif done is not None:
+                    # A batch can drop its own unowned files. Check its bounded set after derivation.
+                    remaining = tx.execute(
+                        f"SELECT COUNT(*) FROM ({_page_domain(tx, 'WHERE path IN (SELECT value FROM json_each(?1))')})",
+                        (json.dumps(paths),),
+                    ).fetchone()[0]
+                    done = done + remaining if remaining == len(paths) else None
+                if done is not None:
+                    following.update(revision=revision + 1, lexical_revision=lexical_revision(tx),
+                                     pages_done=done, pages_total=total)
+            _set(tx, PASS, json.dumps(following))
+            outcome = ADVANCED
+        # The resolver has one entry for every in-vault page. Counting that index per batch
+        # would still make a pass quadratic even when every name stayed the same.
+        indexed = before[0]
+        if delta is not None:
+            indexed = len(delta.catalogue[0]) if delta.catalogue is not None else None
+        after = vault_triple(tx, revision + 1, indexed_pages=indexed)
+    # After the commit, as a drain does: a rolled-back batch leaves the catalogue where it stood. A batch
+    # with no page writes no catalogue row, so its resolver only moves to the new triple.
+    if delta is None:
+        resident_catalogue.advance(root, before, after)
+    else:
+        resident_catalogue.remember(root, after, delta.catalogue)
+    return outcome
+
+
+def _page_domain(conn: Connection, where: str = "") -> str:
+    """The pages a pass derives, as one statement over ``path`` for the walk and its count.
+
+    Published unowned rows need the same generation, and the importer still discovers unseen files.
+    ``where`` filters each source, so a batch reads only the paths after its cursor.
+    """
+    sources = ("store_pages", lexstore.lexical_source(conn, "pages"), "identities")
+    return " UNION ".join(f"SELECT path FROM {source} {where}".rstrip() for source in sources)
+
+
+def _counts(cursor: dict | None, revision: int, stamp: str | None) -> tuple[int | None, int | None]:
+    """Progress describes only the store revision and lexical generation that recorded it."""
+    if cursor and stamp is not None and cursor.get("revision") == revision and cursor.get("lexical_revision") == stamp:
+        done, total = cursor.get("pages_done"), cursor.get("pages_total")
+        if type(done) is int and type(total) is int and 0 <= done <= total:
+            return done, total
+    return None, None
+
+
+def progress(conn: Connection, revision: int) -> tuple[int | None, int | None]:
+    """Read the last committed batch's figures, unknown once the page domain may have changed."""
+    return _counts(_cursor(conn), revision, lexical_revision(conn))
 
 
 def _create_owner_objects(tx: Connection, root: Path) -> None:
@@ -439,17 +544,25 @@ def _create_owner_objects(tx: Connection, root: Path) -> None:
     derives the stored pages; the files that the store does not own get their link rows here, once,
     from the disk that holds them, as migration derives them.
     """
+    from . import canonicity
     from .migrate import create_owner_schema
 
     created = dict(item for group in create_owner_schema(tx) for item in group.items())
+    if canonicity.TABLE in created or canonicity.fill_pending(tx):
+        canonicity.converge(tx, origin="unknown")
     _record_objects(tx, created)
     # These are schema tables an earlier pass may not have created.
     if created.keys() & {
-        "page_admission", "prior_paths", "graph_unit_links",
+        "page_admission", "prior_paths", "graph_unit_links", canonicity.TABLE,
         block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE, *scope_sets.TABLES,
+        *sensitivity_lineage.TABLES,
     }:
         # Earlier batches wrote no rows for a new table, so the cursor cannot skip those pages.
         tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
+    if "sensitivity_items" in created:
+        # The page pass derives page lineage. The following store-thread ticks derive binaries and Records rows.
+        sensitivity_lineage.owe_every_binary(tx)
+        sensitivity_lineage.owe_every_row(tx)
     if "inbound_links" in created:
         held = frozenset(row[0] for row in tx.execute("SELECT path FROM store_pages"))
         vault.derive_inbound_rows(root, tx, include=lambda rel: rel not in held)
@@ -494,29 +607,19 @@ def _due(conn: Connection, root: Path) -> tuple[str, Registry]:
     return (WAITING if waiting_on(conn, root) else READY), registry
 
 
-def _resume(tx: Connection, target: int, state: str) -> tuple[int, str]:
-    """The target of this batch's pass and the path after which it continues.
-
-    A pass for a rebuild starts over at a new target, because the pages before its cursor were
-    derived from an overlay that has changed since. A pass for an unknown state keeps the target it
-    began with: the head moves with every commit, a page committed meanwhile is derived by the
-    overlay it was committed under, and an overlay commit sets its own revision, which this pass
-    does not reflect. Restarting at each head would never finish on a vault that is written to.
-    A different or missing owner or parser generation restarts: earlier pages lack the required rows.
-    """
+def _cursor(tx: Connection) -> dict | None:
+    """Only a cursor from this derivation generation can attest the pages before it."""
     row = tx.execute("SELECT value FROM store_meta WHERE key = ?", (PASS,)).fetchone()
     if row is not None:
         try:
             recorded = json.loads(row[0])
-            pinned = int(recorded["target"])
-            # Only this derivation generation can attest pages before a saved cursor.
-            if all(recorded.get(key) == value for key, value in _generation().items()) and (
-                pinned == target or state == mode.UNKNOWN
-            ):
-                return pinned, str(recorded["after"])
+            if (isinstance(recorded, dict) and isinstance(recorded.get("after"), str)
+                    and all(recorded.get(key) == value for key, value in _generation().items())):
+                recorded["target"] = int(recorded["target"])
+                return recorded
         except (ValueError, KeyError, TypeError):
-            pass  # an unreadable cursor starts the pass over: it costs time, never correctness
-    return target, ""
+            pass  # An unreadable cursor starts the pass over.
+    return None
 
 
 def _generation() -> dict[str, int]:

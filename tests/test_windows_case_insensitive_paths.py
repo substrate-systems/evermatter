@@ -245,7 +245,7 @@ def test_resolve_under_vault_canonicalizes_the_parent_of_a_missing_leaf(
 def test_edit_resolve_returns_the_on_disk_casing(folding_vault: Path) -> None:
     _seed_governed_note(folding_vault)
 
-    candidate, rel = edit_module._resolve(folding_vault, _PHANTOM_REL)
+    candidate, rel, _found = edit_module._resolve(folding_vault, _PHANTOM_REL)
 
     assert rel == _REAL_REL
     assert os.path.samefile(candidate, folding_vault / _REAL_REL)
@@ -256,7 +256,7 @@ def test_edit_resolve_canonicalizes_a_kb_prefixless_address(folding_vault: Path)
     must still come back in the on-disk casing."""
     _seed_governed_note(folding_vault)
 
-    _, rel = edit_module._resolve(folding_vault, f"Notes/Research/Acme/{_LEAF}")
+    _, rel, _found = edit_module._resolve(folding_vault, f"Notes/Research/Acme/{_LEAF}")
 
     assert rel == _REAL_REL
 

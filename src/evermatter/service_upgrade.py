@@ -205,15 +205,20 @@ def _staged_identity(python: Path, *, wheel: bool = False) -> dict[str, object]:
     compares it with the vault's state manifest at cutover and runs the offline
     migrator only when they differ (`seamless-managed-worker-handoff` D8).
     """
-    result = subprocess.run(
-        [str(python), "-I", "-c", _WHEEL_TARGET_PROBE if wheel else _TARGET_PROBE],
-        check=True,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="strict",
-        timeout=10,
-    )
+    from .service_manager import COLD_RELEASE_PROBE_SECONDS, TargetProbeTimeout
+
+    try:
+        result = subprocess.run(
+            [str(python), "-I", "-c", _WHEEL_TARGET_PROBE if wheel else _TARGET_PROBE],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="strict",
+            timeout=COLD_RELEASE_PROBE_SECONDS,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise TargetProbeTimeout(COLD_RELEASE_PROBE_SECONDS) from error
     identity = json.loads(result.stdout)
     if not isinstance(identity, dict) or not isinstance(identity.get("version"), str):
         raise RuntimeError("staged release did not report a usable identity")
@@ -469,6 +474,35 @@ def stage(
         raise
 
 
+def _run_uv(command: list[str]) -> None:
+    # stderr goes to a file, not a pipe, so a long run is never held in
+    # memory; only the bounded window the tail needs is read back. One
+    # byte past the window tells the tail that its first line was cut.
+    with tempfile.TemporaryFile() as stderr:
+        result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=stderr, timeout=900)
+        if result.returncode:
+            stderr.seek(max(0, stderr.seek(0, os.SEEK_END) - _UV_STDERR_READ_WINDOW_BYTES - 1))
+            tail = _uv_stderr_tail(stderr.read())
+            detail = f"; uv stderr: {tail}" if tail else ""
+            raise RuntimeError(f"release staging failed (uv exit {result.returncode}){detail}")
+
+
+def _release_lock(python: Path, profile: str, uv: str) -> Path | None:
+    # The probe may resolve every pin of the hashed export through a mirror, so it gets an install's time.
+    result = subprocess.run(
+        [str(python), "-I", str(Path(__file__).with_name("install_info.py")), profile, uv],
+        check=False, capture_output=True, text=True, encoding="utf-8", errors="strict", timeout=600,
+    )
+    if result.returncode != 0:
+        # The probe's last line names what to change; keep it for the operator.
+        lines = result.stderr.strip().splitlines()
+        raise RuntimeError(f"could not read the release's dependency lock: {lines[-1] if lines else 'no detail'}")
+    if result.stderr:
+        sys.stderr.write(result.stderr)  # the probe's notice of which lock it chose and why
+    path = result.stdout.rstrip("\n")
+    return Path(path) if path else None
+
+
 def _stage_into(
     target_dir: Path,
     launcher: Path,
@@ -500,21 +534,27 @@ def _stage_into(
     elif package_version:
         requirement += f"=={package_version}"
     uv = resolve_uv()
-    for command in (
-        [uv, "venv", "--python", str(launcher), str(environment)],
-        [uv, "pip", "install", "--refresh-package", distribution, "--python", str(target_python),
-         requirement, "--compile-bytecode"],
-    ):
-        # stderr goes to a file, not a pipe, so a long run is never held in
-        # memory; only the bounded window the tail needs is read back. One
-        # byte past the window tells the tail that its first line was cut.
-        with tempfile.TemporaryFile() as stderr:
-            result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=stderr, timeout=900)
-            if result.returncode:
-                stderr.seek(max(0, stderr.seek(0, os.SEEK_END) - _UV_STDERR_READ_WINDOW_BYTES - 1))
-                tail = _uv_stderr_tail(stderr.read())
-                detail = f"; uv stderr: {tail}" if tail else ""
-                raise RuntimeError(f"release staging failed (uv exit {result.returncode}){detail}")
+    python = ["--python", str(target_python)]
+    _run_uv([uv, "venv", "--python", str(launcher), str(environment)])
+    # The release alone first: its lock file for this profile then pins every dependency to the
+    # set CI tested. Resolving the extras here instead would take whatever the index serves today.
+    _run_uv([uv, "pip", "install", "--refresh-package", distribution, *python, "--no-deps", requirement,
+             "--compile-bytecode"])
+    lock = _release_lock(target_python, profile, uv)
+    if lock is not None:
+        hashes = ["--require-hashes"] if lock.suffix == ".txt" else []
+        _run_uv([uv, "pip", "install", *python, *hashes, "--requirements", str(lock), "--compile-bytecode"])
+    else:
+        # A release built before it carried lock files (a rollback target) resolves as it always did.
+        _run_uv([uv, "pip", "install", *python, requirement, "--compile-bytecode"])
+    dependencies = {
+        "profile": profile,
+        "source": "release lock" if lock is not None else "resolved at staging",
+        "lock_sha256": _sha256_file(lock) if lock is not None else "",
+    }
+    _write_provenance(target_dir / "dependencies.json", dependencies)
+    # The supervisor compares the target verbatim, so keep diagnostics out of its protocol.
+    print(f"managed upgrade dependencies: {json.dumps(dependencies, sort_keys=True)}", file=sys.stderr)
     identity = _staged_identity(target_python, wheel=snapshot is not None)
     version = identity["version"]
     if not version or (package_version and version != package_version):
@@ -546,17 +586,19 @@ def _transition_budget() -> float:
 
     The supervisor warms the candidate beside the serving worker before it
     pauses anything, retries a held drain within a patience window equal to
-    the warm budget, and once it has stopped the old worker it waits out the
-    cold-start window for the replacement to report ready. Reporting failure
+    the warm budget, waits for background work to end its running units, and
+    once it has stopped the old worker it waits out the cold-start window for
+    the replacement to report ready. Reporting failure
     while the supervisor is still legitimately waiting is what sends an
     operator to `--resume` in the middle of a handoff that was going to
     succeed, so this covers every one of those budgets, with room for a busy
     host.
     """
+    from .managed_stop import STOP_DRAIN_SECONDS
     from .service_manager import cold_start_window, standby_warm_budget
 
     warm = standby_warm_budget()
-    return warm + warm + cold_start_window() + 120.0
+    return warm + warm + STOP_DRAIN_SECONDS + cold_start_window() + 120.0
 
 
 def _serves_target(status: dict[str, Any], target: dict[str, Any]) -> bool:
@@ -569,6 +611,15 @@ def _serves_target(status: dict[str, Any], target: dict[str, Any]) -> bool:
     )
 
 
+def _store_migration_pending(result: dict[str, Any]) -> dict[str, Any] | None:
+    """The store migration figures of a pending transition in that step, when recorded."""
+    pending = result.get("pending")
+    if not isinstance(pending, dict) or pending.get("phase") != "migrating":
+        return None
+    migration = pending.get("store_migration")
+    return migration if isinstance(migration, dict) else None
+
+
 def _wait_for_target(
     runtime_dir: Path,
     target: dict[str, Any],
@@ -576,6 +627,7 @@ def _wait_for_target(
     *,
     budget: float | None = None,
     interval: float = 1.0,
+    progress_interval: float = 30.0,
 ) -> dict[str, Any]:
     """Poll an accepted transition to its outcome.
 
@@ -587,7 +639,32 @@ def _wait_for_target(
     transition = initial.get("transition") if initial.get("accepted") else None
     result = initial if not transition else control(runtime_dir, {"command": "status"})
     deadline = time.monotonic() + (_transition_budget() if budget is None else budget)
+    migration_seen = False
+    migration_deadlines: dict[tuple[float, float], float] = {}
+    next_progress = time.monotonic()
     while time.monotonic() < deadline:
+        migration = _store_migration_pending(result)
+        if migration is not None:
+            migration_seen = True
+            from .service_manager import cold_start_window
+
+            started_at = float(migration.get("started_at") or time.time())
+            bound = float(migration.get("bound_seconds") or 0.0)
+            remaining = started_at + bound - time.time()
+            key = (started_at, bound)
+            if key not in migration_deadlines:
+                migration_deadlines[key] = time.monotonic() + max(0.0, remaining) + cold_start_window() + 120.0
+            deadline = max(deadline, migration_deadlines[key])
+            if time.monotonic() >= next_progress:
+                elapsed = max(0.0, time.time() - started_at)
+                expected = float(migration.get("expected_seconds") or 0.0)
+                print(
+                    "managed upgrade: migrating the vault to store mode, "
+                    f"{elapsed:.0f} s elapsed of an estimated {expected:g} s of downtime "
+                    f"(an estimate, not a measurement; upper bound {bound:g} s)",
+                    file=sys.stderr,
+                )
+                next_progress = time.monotonic() + progress_interval
         recorded = result.get("last_transition")
         if isinstance(recorded, dict) and (
             transition is None or recorded.get("transition") == transition
@@ -603,6 +680,11 @@ def _wait_for_target(
         time.sleep(interval)
         result = control(runtime_dir, {"command": "status"})
     if not _serves_target(result, target):
+        if migration_seen:
+            raise RuntimeError(
+                "managed upgrade did not reach the staged release; the store migration may still be running. "
+                "Inspect --status, and run --resume once it reports no transition in progress."
+            )
         raise RuntimeError("managed upgrade did not reach the staged release; inspect --status")
     return result
 
@@ -798,6 +880,11 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--wheel", type=Path, help="stage an immutable local Evermatter wheel")
     parser.add_argument("--source-revision", default="", help="full source revision for a local wheel")
     parser.add_argument("--profile", choices=PROFILES, default="standard")
+    parser.add_argument(
+        "--decline-store-migration",
+        action="store_true",
+        help="keep a file-mode vault in file mode during this managed upgrade",
+    )
     args = parser.parse_args(argv)
     try:
         if sys.platform != "linux":
@@ -846,6 +933,7 @@ def main(argv: list[str] | None = None) -> int:
                     result = control(args.runtime_dir, {
                         "command": "upgrade", "target": target,
                         "lifecycle_state_compatibility": list(lifecycle_state_compatibility_ids()),
+                        "decline_store_migration": args.decline_store_migration,
                     })
                     result = _wait_for_target(args.runtime_dir, target, result)
                     result = {

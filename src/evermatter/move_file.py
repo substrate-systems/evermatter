@@ -19,8 +19,10 @@ import datetime as dt
 import hashlib
 import logging
 import time
+import unicodedata
+import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -28,6 +30,7 @@ from types import MappingProxyType
 from typing import Any
 
 from . import (
+    activation_manifest,
     call_spans,
     capabilities,
     graph_sync,
@@ -40,6 +43,7 @@ from . import (
     pointer_write,
     recap_folder,
     reserved_paths,
+    semantic_contract,
     semantic_index,
     semantic_writes,
     source_custody,
@@ -54,6 +58,7 @@ from .kbdir import managed_split_parts
 from .vault import (
     BatchWriteError,
     ContentHashMismatchError,
+    FrontmatterError,
     InboundLink,
     LogWritePlan,
     PathGuard,
@@ -63,16 +68,20 @@ from .vault import (
     WikilinkResolver,
     batch_atomic_write,
     content_hash,
-    find_inbound_wikilinks,
+    find_inbound_wikilinks_many,
     folder_split_warnings,
     in_append_only_tree,
     in_curated_tree,
+    kept_name_refusal,
     parse_frontmatter,
     plan_log_entry,
     read_guarded_text,
     resolve_under_vault,
     respell_new_path,
+    safe_name_parts,
+    sibling_name_variants,
     walk_vault_md,
+    wikilink_keys,
     write_log_entry,
 )
 from .vault_store import availability as store_availability
@@ -109,6 +118,8 @@ class MoveFileResult:
     inbound_debt: list[dict[str, Any]] | None = None
     #: The edit that settles those links, which the reply's `next_action` carries.
     debt_next_action: str | None = None
+    #: The owner's folder job needs the actual paths after steering. Keep them out of the public move reply.
+    paired_original: tuple[str, str] | None = None
 
     def as_dict(self) -> dict:
         answer = {
@@ -158,9 +169,15 @@ def _kind_outcome(result: MoveFileResult) -> dict[str, str]:
 class MoveFileError(Exception):
     code: str
     reason: str
+    #: A support code behind the refusal that the reader cannot act on, such as the vault's own code for
+    #: a path it refused. The reason names what to change; this part is marked apart and may be empty.
+    diagnostics: str = ""
 
     def as_dict(self) -> dict:
-        return {"code": self.code, "reason": self.reason}
+        payload = {"code": self.code, "reason": self.reason}
+        if self.diagnostics:
+            payload["diagnostics"] = self.diagnostics
+        return payload
 
 
 @dataclass(frozen=True)
@@ -237,9 +254,8 @@ def _held_rename(
         # `old_rel` is always a source this call's caller has already resolved
         # to an existing on-disk spelling (including a macOS-origin NFD name
         # on a byte-exact filesystem); `physical=True` opens exactly that
-        # spelling rather than re-normalizing it away. `new_rel` -- the
-        # destination -- is a name being written, so it always takes the
-        # ordinary NFKC spelling.
+        # spelling rather than re-normalizing it away. The plan has also
+        # chosen `new_rel`, including any spelling that a rollback must restore.
         reserved_paths.move_generic_path(
             vault_root,
             old_rel,
@@ -286,13 +302,78 @@ def _compose_transforms(first, second):
     return lambda text: second(first(text))
 
 
+def _markdown_capture(
+    root: Path, rel: str, held: Callable[[str], bool] | None,
+) -> tuple[str, str] | None:
+    """Recognize a preserved Markdown original by the adjacent capture's binding, never by name alone.
+
+    The path that the note binds pairs the two files. The digest that the note recorded is not compared:
+    a governed append or an editor can change an unprotected original, and its bytes then move unchanged.
+    A note whose original is gone moves alone.
+    """
+    from .preserve import MARKDOWN_NOTES_SUFFIX
+
+    def present(path: str) -> bool:
+        return held(path) if held is not None else (root / path).is_file()
+
+    candidates = originals.companion_paths(rel)
+    # Preserve uses -notes.md for Markdown and used .md.md for older Sources.
+    if rel.lower().endswith((MARKDOWN_NOTES_SUFFIX, ".md.md")):
+        candidates = (rel, *candidates)
+    for candidate in candidates:
+        if not present(candidate):
+            continue
+        try:
+            page = reserved_paths.read_generic_bytes(root, candidate).data
+            fields, _, _ = parse_frontmatter(page.decode("utf-8"), custody=True)
+            binding = originals.companion_binding(fields, sidecar_path=candidate)
+            if binding is None or rel not in (candidate, binding.path) or not originals.is_note_path(binding.path):
+                continue
+        except ValueError:
+            continue
+        except reserved_paths.ReservedPathLeafError as error:
+            raise _unreadable_half(error, "capture note", root, candidate) from error
+        return (candidate, binding.path) if present(binding.path) else None
+    return None
+
+
+def _catalog_text(data: bytes) -> str | None:
+    """A Markdown original's text as the catalog hashes it, or None for bytes that are no UTF-8 text."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _named_half(half: str, vault_root: Path, rel: str) -> str:
+    """A capture half as a refusal names it. Moving the other half alone would split the capture, so the
+    refusal names the file to repair; a restricted caller hears no path, for the half may be withheld."""
+    from .governance import egress
+
+    return half if egress.caller_restricted(vault_root) else f"{half}, {rel},"
+
+
+def _unreadable_half(
+    error: reserved_paths.ReservedPathLeafError, half: str, vault_root: Path, rel: str
+) -> MoveFileError:
+    """The refusal for a capture half that exists but that the vault cannot read as one ordinary file."""
+    if error.code in reserved_paths.CHANGE_CODES:
+        return MoveFileError("SOURCE_CHANGED", f"the {half} changed while the move read it; retry the move")
+    return MoveFileError(
+        "MOVE_FAILED",
+        f"the {_named_half(half, vault_root, rel)} could not be read safely. "
+        "Make it one ordinary file, not a link, then retry the move",
+        diagnostics=error.code,
+    )
+
+
 def _paired_artifact(
     vault_root: Path, rel: str, page_held: Callable[[str], bool] | None = None
 ) -> tuple[str, str] | None:
     """Return `(page_rel, binary_rel)` when `rel` is half of a stored artifact.
 
     A captured artifact is two files — the bytes and the page that addresses
-    them, named `<filename>` and `<filename>.md`. Relocating one without the
+    them, with the layout that preserve chose. Relocating one without the
     other leaves the bytes with no page, which is the unaddressable state the
     page contract exists to prevent, or a page describing an artifact that is
     no longer there. So either half names the whole unit.
@@ -313,6 +394,10 @@ def _paired_artifact(
             block, companion, _ = pair
             return companion, block["artifact_path"]
     if rel.lower().endswith(".md"):
+        if not marked(rel) and in_append_only_tree(rel):
+            captured = _markdown_capture(vault_root, rel, page_held)
+            if captured is not None:
+                return captured
         binary_rel = rel[:-3]
         if not binary_rel or binary_rel.lower().endswith(".md"):
             return None
@@ -333,7 +418,20 @@ def paired_move(vault_root: Path, old_page: str, new_page: str) -> tuple[str, st
     pair = _paired_artifact(vault_root, old_page)
     if pair is None or pair[0] != old_page:
         return None
-    return pair[1], new_page.removesuffix(".md")
+    return pair[1], _original_destination(old_page, pair[1], new_page)
+
+
+def _original_destination(old_page: str, original: str, new_page: str) -> str:
+    from .preserve import MARKDOWN_NOTES_SUFFIX
+
+    # A folder move also keeps the original's name for a legacy <stem>-notes.md companion.
+    if PurePosixPath(old_page).name == PurePosixPath(new_page).name:
+        return str(PurePosixPath(new_page).with_name(PurePosixPath(original).name))
+    if originals.is_note_path(original) and old_page == original[:-3] + MARKDOWN_NOTES_SUFFIX:
+        if not new_page.endswith(MARKDOWN_NOTES_SUFFIX):
+            raise MoveFileError("INVALID_PATH", "keep the -notes.md ending or rename the original instead")
+        return new_page.removesuffix(MARKDOWN_NOTES_SUFFIX) + original[-3:]
+    return new_page[:-3] if new_page.lower().endswith(".md") else new_page
 
 
 def _repoint_artifact(old_binary: str, new_binary: str):
@@ -405,15 +503,17 @@ def _lineage_transform(
     undo: bool,
     *,
     keep_vacated: bool = False,
+    vacated_extra: Mapping[str, Any] | None = None,
 ) -> Callable[[str], str]:
     """A content transform that records the move in the page's lineage, or undoes the entry.
 
-    With `keep_vacated`, an undo also records the path it vacates, as a move back does.
+    With `keep_vacated`, an undo also records the path it vacates, as a move back does, with the
+    keys of `vacated_extra`.
     """
     from . import page_lineage
 
     change = (
-        page_lineage.undo_transform(new_rel, old_rel if keep_vacated else None)
+        page_lineage.undo_transform(new_rel, old_rel if keep_vacated else None, vacated_extra)
         if undo
         else page_lineage.append_transform(old_rel, extra)
     )
@@ -559,6 +659,9 @@ class InboundRewrite:
     restored: bool = False
     #: The code and reason that refuse the change to an append-only page.
     refusal: tuple[str, str] | None = None
+    #: The page keeps its links and mentions: the moved page's new name would reach a reader of the page that
+    #: may not read the moved page (`name_disclosure`).
+    kept: bool = False
 
 
 @dataclass(frozen=True)
@@ -605,6 +708,7 @@ def plan_inbound_rewrites(
     new_rel: str,
     inbound: list[InboundLink],
     *,
+    moved_text: str | None,
     named_in: Sequence[str] = (),
     paired: tuple[str, str] | None = None,
     undo: bool = False,
@@ -612,8 +716,8 @@ def plan_inbound_rewrites(
     resolver_factory: Callable[[], WikilinkResolver] | None = None,
 ) -> list[InboundRewrite]:
     return list(iter_inbound_rewrites(
-        vault_root, old_rel, new_rel, inbound, named_in=named_in, paired=paired,
-        undo=undo, check=check, resolver_factory=resolver_factory,
+        vault_root, old_rel, new_rel, inbound, moved_text=moved_text, named_in=named_in,
+        paired=paired, undo=undo, check=check, resolver_factory=resolver_factory,
     ))
 
 
@@ -623,6 +727,7 @@ def iter_inbound_rewrites(
     new_rel: str,
     inbound: list[InboundLink],
     *,
+    moved_text: str | None,
     named_in: Sequence[str] = (),
     paired: tuple[str, str] | None = None,
     undo: bool = False,
@@ -651,19 +756,38 @@ def iter_inbound_rewrites(
     ) if pages else ()
     pointers = page_fields.pointer_fields(vault_root) if pages else frozenset()
     # One matcher holds one resolver for every append-only referrer of the move.
-    matcher = pointer_write.page_matcher(vault_root, {old_rel: new_rel}, resolver_factory=resolver_factory)
+    targets = {old_rel: new_rel}
+    ambiguous_pair = False
+    if paired and store_ownership.is_markdown(paired[0]):
+        targets[paired[0]] = paired[1]
+        # The index can give two physical pages one key. A rewritten path must still identify one page.
+        ambiguous_pair = any(
+            wikilink_keys(page, None)[0] == wikilink_keys(original, None)[0]
+            for page, original in zip((old_rel, new_rel), paired, strict=True)
+        )
+    matcher = pointer_write.page_matcher(vault_root, targets, resolver_factory=resolver_factory)
     # Read on the first append-only page the undo changes, so pages it does not plan never
     # reach the records.
     restore: dict[str, str] | None = None
-    identified = (
-        bool(pages)
-        and old_rel.lower().endswith(".md")
-        and pointer_write.identity_at(vault_root, old_rel) is not None
-    )
+    # A paired original has its own identity, or none, so each target answers for its own links.
+    identified = {
+        path for path in targets
+        if pages and path.lower().endswith(".md") and pointer_write.identity_at(vault_root, path) is not None
+    }
+    # The moved page's readers are decided by the frontmatter it will have, not the one it has.
+    # `pages` only batches each withholder's class reads of the linking pages.
+    withholds = {old_rel: _name_withholder(vault_root, old_rel, new_rel, moved_text, pages)} if pages else {}
+    if pages and paired and paired[0] in targets:
+        from .vault import served_page_bytes
+
+        original = served_page_bytes(vault_root, paired[0])
+        withholds[paired[0]] = _name_withholder(
+            vault_root, *paired, original.decode("utf-8", errors="replace") if original is not None else None, pages
+        )
     for rel in pages:
         if check is not None:
             check()
-        if rel == old_rel:
+        if rel in targets:
             continue
         if store_read.serves(vault_root, rel):
             # A stored page has no file to resolve, and the reader asks the store for its bytes.
@@ -678,7 +802,21 @@ def iter_inbound_rewrites(
             text, guard = reader(vault_root, abs_file)
         except (OSError, UnicodeDecodeError, PathGuardError):
             continue
-        new_text, n_changed = _rewrite_wikilinks(text, old_rel, new_rel)
+        # A companion and its original can have different readers. Check each new name separately.
+        withheld = {path for path, hides in withholds.items() if hides is not None and hides(rel, text)}
+        if len(withheld) == len(targets):
+            yield InboundRewrite(rel, abs_file, in_append_only_tree(rel), 0, text, guard, kept=True)
+            continue
+        new_text, n_changed = text, 0
+        relinked: list[str] = []
+        for before, after in targets.items():
+            if before in withheld:
+                continue
+            new_text, changed = _rewrite_wikilinks(new_text, before, after)
+            if changed:
+                relinked.append(before)
+            n_changed += changed
+        companion_changed = old_rel in relinked
         append_tree = in_append_only_tree(rel)
         # A generated index inside an append-only tree is not captured
         # content: `add` rewrites `Sources/index.md` on every capture.
@@ -691,7 +829,16 @@ def iter_inbound_rewrites(
             append_tree = None
         repoint = refusal = None
         restored = False
-        if append_tree is not None and n_changed:
+        if companion_changed and ambiguous_pair:
+            new_text = text
+            # A rename of either file is such a move too and meets the same refusal.
+            refusal = (
+                "AMBIGUOUS_PATH",
+                f"the original and its note have one link name, so a rewritten link in {rel} could name either file. "
+                "Move this capture with `move_file` and `update_wikilinks=false`, which leaves the links unchanged; "
+                "a folder merge rewrites links, so it needs that move first.",
+            )
+        elif append_tree is not None and n_changed:
             record = None
             try:
                 if undo:
@@ -715,7 +862,7 @@ def iter_inbound_rewrites(
                     new_text,
                     # The move changes links to the moved page wherever they sit, and a registry
                     # pointer field whose value holds one changes as a field.
-                    pointer_write.Declared(fields=pointers, moves={old_rel: new_rel}),
+                    pointer_write.Declared(fields=pointers, moves=targets),
                     reason=(
                         f"undo of the move of {new_rel} to {old_rel}"
                         if restored
@@ -725,25 +872,46 @@ def iter_inbound_rewrites(
                 )
             except pointer_write.PointerWriteError as error:
                 reason = error.reason
-                if error.code == "APPEND_ONLY" and not identified:
+                anonymous = next((path for path in relinked if path not in identified), None)
+                if error.code == "APPEND_ONLY" and anonymous is not None:
                     reason = (
                         f"updating inbound wikilinks would rewrite {rel} in append-only "
-                        f"{append_tree}/, and {old_rel} has no identity to prove that a "
+                        f"{append_tree}/, and {anonymous} has no identity to prove that a "
                         "repointed link still names it. Retry with `update_wikilinks=false` to "
                         "preserve exact bytes and run final-corpus semantic evaluation."
                     )
                 new_text, refusal = text, (error.code, reason)
         # A prose mention in an immutable body can never be rewritten, by this move or any
         # other, so refusing would block every later move of the file; it is left and reported.
+        allowed_moves = tuple(move for move in moves if move.old not in withheld) if withheld else moves
         new_text, n_mentions = path_mentions.rewrite(
-            new_text, moves, apply=not body_immutable
+            new_text, allowed_moves, apply=not body_immutable
         )
         left = n_mentions if body_immutable else 0
         yield InboundRewrite(
             rel, abs_file, append_tree, n_changed, new_text, guard,
             mentions=0 if body_immutable else n_mentions, left_mentions=left,
-            repoint=repoint, restored=restored, refusal=refusal,
+            repoint=repoint, restored=restored, refusal=refusal, kept=bool(withheld) and not n_changed and not n_mentions,
         )
+
+
+def _name_withholder(
+    vault_root: Path, old_rel: str, new_rel: str, moved_text: str | None, linking: Sequence[str] = (),
+) -> Callable[[str, str], bool] | None:
+    """Which linking pages keep their old link, so the moved page's new name reaches no reader that may not
+    read the moved page at its new path (`name_disclosure.withholder`). `linking` only batches their class reads."""
+    from .governance import name_disclosure
+
+    frontmatter: dict[str, Any] | None = {}
+    # A Markdown destination's frontmatter decides scope however the source was named; unread, it is unknown.
+    if old_rel.lower().endswith(".md") or new_rel.lower().endswith(".md"):
+        frontmatter = None
+        if moved_text is not None:
+            # Unreadable frontmatter may hide the selectors that withhold the page; judge it unknown.
+            with suppress(FrontmatterError):
+                frontmatter = parse_frontmatter(moved_text, strict=True)[0]
+    # The moved item keeps its stored classes, which the store holds under its old path until the move derives.
+    return name_disclosure.withholder(vault_root, new_rel, frontmatter, classes_at=old_rel, linking=linking)
 
 
 def move_file(
@@ -801,7 +969,11 @@ def move_file(
     boundary = manager.consistency_guard if validate_only else manager.mutation_guard
     # Protect semantic creation and rollback, then release before standalone index fan-out.
     with ExitStack() as mutation_context, ExitStack() as originals_context:
-        mutation_context.enter_context(boundary(vault_root, operation="move_file"))
+        # A store-mode validation takes no boundary: its request snapshot pins the pages, and the commit reruns
+        # the whole move under `mutation_guard`. A check that held the boundary made every save wait for it.
+        # File mode keeps the guard: it reads the disk.
+        if not (validate_only and store_targets.owns_any(vault_root, files=(old_path, new_path))):
+            mutation_context.enter_context(boundary(vault_root, operation="move_file"))
         try:
             return _move_file_local(vault_root, old_path=old_path, new_path=new_path, update_wikilinks=update_wikilinks, allow_curated=allow_curated, today=today, promotion_reason=promotion_reason, content_transform=content_transform, extra_writes=extra_writes, validate_only=validate_only, _validate_prepared_bindings=_validate_prepared_bindings, _referrer_proof=_referrer_proof, originals_context=originals_context, mutation_context=mutation_context, lineage_entry=lineage_entry, undo_lineage=undo_lineage, preview=preview, preview_digest=preview_digest, record_repoints=record_repoints, _preview_call=_preview_call, _stage=_stage, _exact_content=_exact_content, _caller_judges_contract=_caller_judges_contract, fields=fields)
         except originals.RetirementUnconfirmed as error:
@@ -838,22 +1010,143 @@ def _materialize_originals(vault_root: Path, originals_context: ExitStack, rel: 
 
 
 def _refuse_reserved_destination(
-    vault_root: Path, old_rel: str, new_rel: str, *, validate_only: bool
+    vault_root: Path, own: tuple[str, ...], new_rel: str, *, validate_only: bool
 ) -> None:
-    """Refuse a destination that another live page's lineage claims; the page's own lineage is free."""
+    """Refuse a destination that another live page's lineage claims; the moving pages' own lineage is free."""
     from . import prior_claims
 
     try:
-        prior_claims.require_unreserved(vault_root, new_rel, own=old_rel, newest=not validate_only)
+        prior_claims.require_unreserved(vault_root, new_rel, own=own, newest=not validate_only)
     except prior_claims.ReservedPathError as error:
         code = "DEST_EXISTS" if error.code == "FILE_EXISTS" else error.code
         raise MoveFileError(code=code, reason=error.reason) from None
 
 
-def _refuse_taken_destination(vault_root: Path, new_rel: str) -> None:
+def _refuse_held_move(vault_root: Path, old_rel: str, new_rel: str, promotion_reason: str | None) -> bool:
+    """Refuse a move that source custody or the append-only trees hold, whatever the destination's file name.
+
+    It returns whether the move promotes a Source into Evidence, which the log entry records.
+    """
+    if (held := source_custody.erase_refusal_at(vault_root, old_rel)) is not None:
+        raise MoveFileError(*held)
+
+    # Append-only guards. Rule 2 protects content *immutability*, not file
+    # *location*: a move that stays WITHIN the same append-only tree
+    # (Sources/ -> Sources/, Evidence/ -> Evidence/) carries the bytes
+    # verbatim and only relocates them, so it is permitted — this is the
+    # sanctioned way to organize Sources/ into themed sub-folders. Crossing
+    # the boundary is still forbidden in both directions: moving OUT of an
+    # append-only tree, or INTO one from elsewhere (those go via `add` /
+    # `preserve`).
+    src_append = in_append_only_tree(old_rel)
+    dst_append = in_append_only_tree(new_rel)
+    intra_append = bool(src_append) and src_append == dst_append
+    # Sources -> Evidence is a *promotion*: the same raw item, reclassified once
+    # it becomes proof-bearing. Whether an item is a Source or Evidence is a
+    # judgement about purpose, made at capture time when the answer is often
+    # unknowable — a receipt is reference material until the appliance fails.
+    # The move carries bytes verbatim, exactly like a sanctioned intra-tree
+    # relocation, so content immutability is untouched.
+    #
+    # The reverse is refused, and the asymmetry is the point. `Evidence/<scope>/`
+    # claims to hold everything preserved for that case; handing over a case
+    # means handing over that folder. Removing an item alters what the folder
+    # claims to contain — bytes unchanged, integrity broken. `Sources/` carries
+    # no such completeness property, so promoting out of it subtracts from
+    # nothing.
+    promotion = src_append == "Sources" and dst_append == "Evidence"
+    if promotion and not (promotion_reason or "").strip():
+        raise MoveFileError(
+            code="PROMOTION_REASON_REQUIRED",
+            reason=(
+                f"promoting {old_rel} into {dst_append}/ reclassifies it as "
+                f"proof-bearing; supply `promotion_reason` naming the claim, "
+                f"case, dispute, or record it is being preserved for."
+            ),
+        )
+    if not intra_append and not promotion:
+        if src_append == "Evidence":
+            raise MoveFileError(
+                code="APPEND_ONLY",
+                reason=(
+                    f"{old_rel} is in Evidence/ and cannot be moved out. A case "
+                    f"scope must stay complete: handing over a case means "
+                    f"handing over its folder, so removing an item changes what "
+                    f"that folder claims to contain. Relocation WITHIN "
+                    f"Evidence/ is allowed."
+                ),
+            )
+        if src_append:
+            raise MoveFileError(
+                code="APPEND_ONLY",
+                reason=(
+                    f"{old_rel} is in {src_append}/ which is append-only "
+                    f"(SKILL.md rule 2). Moves OUT of {src_append}/ are "
+                    f"forbidden; relocation WITHIN {src_append}/ is allowed, "
+                    f"and Sources/ may be promoted into Evidence/."
+                ),
+            )
+        if dst_append:
+            raise MoveFileError(
+                code="APPEND_ONLY",
+                reason=(
+                    f"destination {new_rel} is in {dst_append}/. "
+                    f"Use `add` (sources) or `preserve` (evidence) to land "
+                    f"content there from outside {dst_append}/."
+                ),
+            )
+    return promotion
+
+
+def _safe_leaf(vault_root: Path, destination: PurePosixPath, *, replacing: str | None) -> str:
+    """`destination`'s file name, unless its NFKC form is a name no vault file may hold, such as a full-width
+    colon's colon.
+
+    A write that takes a path never creates such a name, but an older release, an outside editor or the
+    evidence writer may have made one. Moving that page onto its own path (`replacing`) renames it to
+    `vault.safe_name_parts` of its file name, numbered by the vault-wide rule of a `root` vault's new page name in
+    every vault (`title_occupancy.TitleCheck`): a file or a prior claim in its folder, another live page's title,
+    or an owned page's file name anywhere holds a name. Any other move to such a name is refused, naming that
+    safe name.
+    """
+    leaf = destination.name
+    if not reserved_paths.kept_as_written(leaf):
+        return leaf
+    stem, suffix = safe_name_parts(leaf)
+    if replacing is None:
+        hint = f": use {stem}{suffix}" if stem else ""
+        raise MoveFileError(
+            "INVALID_PATH",
+            f"{leaf} holds a character that no file name may hold once normalised, such as a full-width colon; "
+            f"choose a name without it{hint}",
+        )
+    if not stem:
+        raise MoveFileError(
+            "INVALID_PATH", f"no file name is left of {leaf} once unsafe characters are removed; move it to a new name",
+        )
+    from . import find, title_occupancy
+
+    # A caller that may not create here hears so first. `unique_page_path` asks the boundary again for each
+    # numbered name in the same folder; a refusal there raises the boundary's own `WRITE_REFUSED` ValueError.
+    _admit_destination(vault_root, destination.with_name(f"{stem}{suffix}").as_posix())
+    # Links already reach the page, so titles count in a slug vault too and the name is unique across a nested
+    # vault as well. The writer snapshot, as a link-bearing write takes it, always answers.
+    # A restricted caller's suffix comes from a fresh identity, as a restricted create's does:
+    # a number counted over pages it cannot see would say that a withheld page holds the name.
+    titles = title_occupancy.TitleCheck(
+        vault_root,
+        None,
+        resolver=lambda: find.writer_resolver_snapshot(vault_root),
+        rename=True,
+        identity=uuid.uuid4().hex,
+    )
+    return titles.unique_page_path(vault_root / destination.parent, stem, suffix, excluding=replacing).name
+
+
+def _refuse_taken_destination(vault_root: Path, new_rel: str, replacing: str) -> None:
     """Refuse a file-mode destination that a file, a folder or an original holds, or that is reserved."""
     try:
-        reserved_paths.inspect_generic_path(vault_root, new_rel)
+        reserved_paths.inspect_generic_path(vault_root, new_rel, physical=True)
     except reserved_paths.ReservedPathLeafError as error:
         if error.code in {
             "CAPABILITY_UNAVAILABLE",
@@ -869,9 +1162,15 @@ def _refuse_taken_destination(vault_root: Path, new_rel: str) -> None:
             raise MoveFileError(
                 "MOVE_FAILED", "held destination acquisition was refused"
             ) from None
-        # A pooled or evicted original holds its logical path with no file there.
-        if originals.is_note_path(new_rel) or not originals.available(vault_root, new_rel):
+        destination = PurePosixPath(new_rel)
+        # A spelling-only move may vacate its own matching leaf. Another matching leaf would make the result ambiguous.
+        variants = sibling_name_variants(vault_root / destination.parent, destination.name)
+        if (all(destination.with_name(name).as_posix() == replacing for name in variants)
+                and (originals.is_note_path(new_rel) or not originals.available(vault_root, new_rel))):
             return
+    if new_rel == replacing:
+        # A repeated rescue (a move onto its own path) of a page whose name is already safe.
+        raise MoveFileError(code="DEST_EXISTS", reason=f"{new_rel} already has this name and a safe one; nothing to move.")
     raise MoveFileError(
         code="DEST_EXISTS",
         reason=(
@@ -1065,7 +1364,44 @@ def _move_file_local(
         new_abs, new_rel = resolve_under_vault(vault_root, new_path)
     except VaultPathError as e:
         raise MoveFileError(code=e.code, reason=e.reason) from e
-    respelled = respell_new_path(vault_root, new_rel, replacing=old_rel)
+    destination = PurePosixPath(new_rel)
+    if new_rel != old_rel and reserved_paths.kept_as_written(destination.name):
+        # Such a name is refused below; a refusal that a retry under the safe name would meet answers first.
+        _refuse_held_move(vault_root, old_rel, new_rel, promotion_reason)
+    same_folder = destination.parent == PurePosixPath(old_rel).parent
+    keep_parent_spelling = False
+    if not store_read.serves(vault_root, new_rel):
+        # Choose the written leaf before publication. A rename within the source's folder already
+        # has an exact parent, so folding that parent could send it to a different folder.
+        folded = unicodedata.normalize("NFKC", new_rel)
+        if reserved_paths.changes_path_boundaries(new_rel, folded):
+            # A full-width solidus in a leaf would become a folder: refuse it rather than make one.
+            raise MoveFileError(
+                code="INVALID_PATH",
+                reason=f"destination holds a character that Unicode compatibility turns into a path separator: {new_rel}",
+            )
+        if PurePosixPath(folded).parent != destination.parent:
+            if not same_folder:
+                raise MoveFileError(
+                    "INVALID_PATH", "choose a destination folder whose spelling stays the same when normalised",
+                )
+            keep_parent_spelling = True
+        leaf = _safe_leaf(vault_root, destination, replacing=old_rel if new_rel == old_rel else None)
+        new_rel = destination.with_name(unicodedata.normalize("NFKC", leaf)).as_posix()
+        new_abs = vault_root / new_rel
+    elif reserved_paths.kept_as_written(new_rel):
+        # The store keeps a name as written, so only a name that NFKC turns into one no file may hold changes.
+        leaf = _safe_leaf(vault_root, destination, replacing=old_rel if new_rel == old_rel else None)
+        if not same_folder and reserved_paths.kept_as_written(destination.parent.as_posix()):
+            raise MoveFileError(
+                "INVALID_PATH", "choose a destination folder whose spelling stays the same when normalised",
+            )
+        new_rel = destination.with_name(leaf).as_posix()
+        new_abs = vault_root / new_rel
+    if new_rel == old_rel and (kept := kept_name_refusal(new_rel, action=None)) is not None:
+        # A kept file name was renamed above, so the name that still holds the character is a folder's.
+        raise MoveFileError("INVALID_PATH", f"{destination.name} already has a safe name, but {kept}")
+    respelled = new_rel if keep_parent_spelling else respell_new_path(vault_root, new_rel, replacing=old_rel)
     if respelled == old_rel != new_rel:
         # Re-spelling led back to the file's own folder: only moving that
         # folder can change its spelling.
@@ -1101,8 +1437,11 @@ def _move_file_local(
     # the semantic write machinery below is written for — and the bytes are
     # renamed alongside it inside the same transaction.
     paired_binary: tuple[str, str] | None = None
+    # A Markdown original's bytes, read once: the catalog publishes them at the new path.
+    markdown_original: bytes | None = None
     # A digest-addressed original moves by repointing its companion; no bytes are renamed or fetched.
     addressed_binary = False
+    paired_page = None
     paired_parts: tuple[str, str] | None = None
     # A raw-marked page's part pages that the store holds, with their hashes.
     stored_parts: dict[str, str] = {}
@@ -1130,23 +1469,62 @@ def _move_file_local(
     )
     if pair is not None:
         page_rel, binary_rel = pair
+        if originals.is_note_path(binary_rel):
+            # Neither entry point may move a sibling withheld from this caller.
+            sibling = page_rel if old_rel == binary_rel else binary_rel
+            try:
+                if store_writer is None:
+                    resolve_under_vault(vault_root, sibling, must_exist=True, must_be_file=True, refuse_withheld=True)
+                else:
+                    store_targets.resolve_existing(vault_root, sibling)
+            except VaultPathError as error:
+                from .governance import egress
+
+                if egress.caller_restricted(vault_root):
+                    # A restricted caller hears nothing about a half that may be withheld from it.
+                    raise MoveFileError("WRITE_REFUSED", "the other half of the capture is unavailable") from error
+                if error.code != "NOT_FOUND":
+                    raise MoveFileError(
+                        "MOVE_FAILED",
+                        f"the other half of this capture, {sibling}, is not one ordinary file; "
+                        "make it one, then move the capture",
+                        diagnostics=error.code,
+                    ) from error
+                raise MoveFileError(
+                    "MISSING_ORIGINAL" if sibling == binary_rel else "WRITE_REFUSED",
+                    f"the other half of this capture, {sibling}, is not a file this vault holds; restore it, then move the capture",
+                ) from error
         if old_rel == binary_rel:
-            if not new_rel.lower().endswith(".md") or raw_protection.marked(old_rel):
+            if originals.is_note_path(binary_rel):
+                from .preserve import _sidecar_path
+
+                paired_binary = (binary_rel, new_rel)
+                new_rel = _sidecar_path(Path(new_rel), protected=page_rel == binary_rel + ".md").as_posix()
+                new_abs = vault_root / new_rel
+            elif not new_rel.lower().endswith(".md") or raw_protection.marked(old_rel):
                 paired_binary = (binary_rel, new_rel)
                 new_rel = f"{new_rel}.md"
                 new_abs = new_abs.with_name(new_abs.name + ".md")
             else:
                 paired_binary = (binary_rel, new_rel[:-3])
             old_rel = page_rel
-            old_abs = old_abs.with_name(old_abs.name + ".md")
+            old_abs = vault_root / old_rel
         else:
-            new_binary = new_rel[:-3] if new_rel.lower().endswith(".md") else new_rel
+            new_binary = _original_destination(page_rel, binary_rel, new_rel)
             if not new_rel.lower().endswith(".md"):
                 new_rel = f"{new_rel}.md"
                 new_abs = new_abs.with_name(new_abs.name + ".md")
             paired_binary = (binary_rel, new_binary)
         _admit_destination(vault_root, new_rel)
         _admit_destination(vault_root, paired_binary[1])
+        if originals.is_note_path(binary_rel):
+            if not originals.is_note_path(paired_binary[1]):
+                raise MoveFileError("INVALID_PATH", "keep the Markdown extension of the original")
+            try:
+                markdown_original = reserved_paths.read_generic_bytes(vault_root, binary_rel).data
+            except reserved_paths.ReservedPathLeafError as error:
+                raise _unreadable_half(error, "Markdown original", vault_root, binary_rel) from error
+            _admit_publication(vault_root, paired_binary[1], markdown_original)
         collection_authority.refuse_view_paths(
             vault_root, (old_rel, new_rel, *paired_binary), MoveFileError
         )
@@ -1169,6 +1547,17 @@ def _move_file_local(
         addressed_binary = originals.digest_addressed(vault_root, paired_binary[0]) is not None and not (
             store_writer is not None and store_targets.holds(vault_root, paired_binary[0])
         )
+        if store_writer is not None and not addressed_binary:
+            # A Markdown original is itself a stored page. A disk rename leaves its store key behind.
+            try:
+                store_targets.refuse_kind_change("move_file", *paired_binary)
+            except OpError as error:
+                raise MoveFileError(error.code, error.message) from error
+            if store_ownership.is_markdown(paired_binary[0]):
+                try:
+                    paired_page = store_read.owned_meta(vault_root, paired_binary[0])
+                except FileNotFoundError as error:
+                    raise MoveFileError("NOT_FOUND", f"original not found: {paired_binary[0]}") from error
         # A shared original keeps no file at its path: renamed to a suffix-less name its companion
         # would read as a note and the census could no longer name it to a restricted caller.
         if addressed_binary and not originals.may_share_bytes(paired_binary[1]):
@@ -1215,10 +1604,13 @@ def _move_file_local(
                 )
             content_transform = _compose_transforms(content_transform, _repoint_parts(new_rel))
 
+    # A Markdown original is a page: its destination passes every check that the note's passes, and
+    # a path that either half of the capture claims is the move's own.
+    page_moves = ((old_rel, new_rel), *((paired_binary,) if paired_binary is not None and originals.is_note_path(paired_binary[0]) else ()))
     if store_writer is not None:
         store_targets.refuse_kind_change("move_file", old_rel, new_rel)
         # The store decides a page's destination: a file left there by a queued delete is no page.
-        if reserved_paths.classify_logical(new_rel).blocked:
+        if any(reserved_paths.classify_logical(end).blocked for _start, end in page_moves):
             raise MoveFileError(
                 "RESERVED_PATH", "destination is reserved for its owning subsystem"
             )
@@ -1237,78 +1629,16 @@ def _move_file_local(
             if (collision := store_read.case_refusal(vault_root, destination, vacated)) is not None:
                 raise MoveFileError(code=collision.code, reason=collision.message)
     else:
-        _refuse_taken_destination(vault_root, new_rel)
+        for start, end in page_moves:
+            _refuse_taken_destination(vault_root, end, start)
     if not recovering_from_trash:
-        _refuse_reserved_destination(vault_root, old_rel, new_rel, validate_only=validate_only)
+        for _start, end in page_moves:
+            _refuse_reserved_destination(
+                vault_root, tuple(start for start, _end in page_moves), end, validate_only=validate_only
+            )
 
-    if (held := source_custody.erase_refusal_at(vault_root, old_rel)) is not None:
-        raise MoveFileError(*held)
-
-    # Append-only guards. Rule 2 protects content *immutability*, not file
-    # *location*: a move that stays WITHIN the same append-only tree
-    # (Sources/ -> Sources/, Evidence/ -> Evidence/) carries the bytes
-    # verbatim and only relocates them, so it is permitted — this is the
-    # sanctioned way to organize Sources/ into themed sub-folders. Crossing
-    # the boundary is still forbidden in both directions: moving OUT of an
-    # append-only tree, or INTO one from elsewhere (those go via `add` /
-    # `preserve`).
+    promotion = _refuse_held_move(vault_root, old_rel, new_rel, promotion_reason)
     src_append = in_append_only_tree(old_rel)
-    dst_append = in_append_only_tree(new_rel)
-    intra_append = bool(src_append) and src_append == dst_append
-    # Sources -> Evidence is a *promotion*: the same raw item, reclassified once
-    # it becomes proof-bearing. Whether an item is a Source or Evidence is a
-    # judgement about purpose, made at capture time when the answer is often
-    # unknowable — a receipt is reference material until the appliance fails.
-    # The move carries bytes verbatim, exactly like a sanctioned intra-tree
-    # relocation, so content immutability is untouched.
-    #
-    # The reverse is refused, and the asymmetry is the point. `Evidence/<scope>/`
-    # claims to hold everything preserved for that case; handing over a case
-    # means handing over that folder. Removing an item alters what the folder
-    # claims to contain — bytes unchanged, integrity broken. `Sources/` carries
-    # no such completeness property, so promoting out of it subtracts from
-    # nothing.
-    promotion = src_append == "Sources" and dst_append == "Evidence"
-    if promotion and not (promotion_reason or "").strip():
-        raise MoveFileError(
-            code="PROMOTION_REASON_REQUIRED",
-            reason=(
-                f"promoting {old_rel} into {dst_append}/ reclassifies it as "
-                f"proof-bearing; supply `promotion_reason` naming the claim, "
-                f"case, dispute, or record it is being preserved for."
-            ),
-        )
-    if not intra_append and not promotion:
-        if src_append == "Evidence":
-            raise MoveFileError(
-                code="APPEND_ONLY",
-                reason=(
-                    f"{old_rel} is in Evidence/ and cannot be moved out. A case "
-                    f"scope must stay complete: handing over a case means "
-                    f"handing over its folder, so removing an item changes what "
-                    f"that folder claims to contain. Relocation WITHIN "
-                    f"Evidence/ is allowed."
-                ),
-            )
-        if src_append:
-            raise MoveFileError(
-                code="APPEND_ONLY",
-                reason=(
-                    f"{old_rel} is in {src_append}/ which is append-only "
-                    f"(SKILL.md rule 2). Moves OUT of {src_append}/ are "
-                    f"forbidden; relocation WITHIN {src_append}/ is allowed, "
-                    f"and Sources/ may be promoted into Evidence/."
-                ),
-            )
-        if dst_append:
-            raise MoveFileError(
-                code="APPEND_ONLY",
-                reason=(
-                    f"destination {new_rel} is in {dst_append}/. "
-                    f"Use `add` (sources) or `preserve` (evidence) to land "
-                    f"content there from outside {dst_append}/."
-                ),
-            )
 
     # Curated-tree guards on EITHER end.
     src_curated = in_curated_tree(old_rel)
@@ -1363,22 +1693,29 @@ def _move_file_local(
     visible, restricted, limited_mover = view.visible, view.restricted, view.limited
     referrer_visible = _referrer_proof.visible if _referrer_proof is not None else visible if limited_mover else None
     # Scan inbound links BEFORE the move, while the old path still exists.
-    stored_check: store_targets.InboundCheck | None = None
+    stored_checks: dict[str, store_targets.InboundCheck] = {}
+    targets = [old_rel]
+    if paired_binary and store_ownership.is_markdown(paired_binary[0]):
+        targets.append(paired_binary[0])
+    # The index keeps an uppercase extension literally. An extensionless link has its own bucket.
+    for target in tuple(targets):
+        if originals.is_note_path(target) and not target.endswith(".md"):
+            targets.append(target[:-3] + ".md")
     if store_writer is not None and update_wikilinks:
         # The store's links and the disk's, each once; the commit binds the store's linking pages. A
         # limited mover that rewrites for itself reads its linking pages through its governed views.
         own_view = _referrer_proof is None and referrer_visible is not None
-        stored_check = store_targets.inbound_links(vault_root, [old_rel], governed=own_view)[old_rel]
-        inbound = list(stored_check.links if stored_check.released is None else stored_check.released)
+        stored_checks = store_targets.inbound_links(vault_root, targets, governed=own_view)
+        inbound = [
+            hit for item in stored_checks.values()
+            for hit in (item.links if item.released is None else item.released)
+        ]
+    elif update_wikilinks:
+        by_target = find_inbound_wikilinks_many(vault_root, targets, visible=referrer_visible)
+        inbound = [hit for links in by_target.values() for hit in links]
     else:
-        inbound = (
-            find_inbound_wikilinks(
-                vault_root, old_rel, visible=referrer_visible, lineage=False
-            )
-            if update_wikilinks
-            else []
-        )
-    if referrer_visible is not None and (stored_check is None or stored_check.released is None):
+        inbound = []
+    if referrer_visible is not None and (not stored_checks or stored_checks[old_rel].released is None):
         inbound = [hit for hit in inbound if referrer_visible(hit.path)]
     # Pages that cite the moved paths in prose come from the catalogue, never from a walk.
     mention_lookup = (
@@ -1397,15 +1734,12 @@ def _move_file_local(
     warnings: list[str] = folder_split_warnings(vault_root, new_abs.parent)
     if mention_lookup is not None and not mention_lookup.complete:
         warnings.append(path_mentions.NOT_CHECKED)
-    if (
-        stored_check is not None
-        and stored_check.unimported
-        and store_targets.caller_is_owner(vault_root)
-    ):
+    unimported = {link.path for item in stored_checks.values() for link in item.unimported}
+    if unimported and store_targets.caller_is_owner(vault_root):
         # A file that nothing imported has no store page to rewrite; it keeps its link. Only the
         # owner hears of it: no policy covers such a file yet.
         warnings.append(
-            f"{len({link.path for link in stored_check.unimported})} file(s) that the store has "
+            f"{len(unimported)} file(s) that the store has "
             "not imported yet keep their link to the old path"
         )
     files_touched: list[str] = []
@@ -1438,7 +1772,11 @@ def _move_file_local(
     # whatever pages exist: its answer and the page's bytes never depend on a withheld page, and
     # a withheld page that still links the vacated path resolves through the lineage.
     keep_vacated = undo_lineage and restricted
-    keeps_lineage = records_lineage(
+    # A previous move can leave the Markdown original behind its companion. Its bytes are evidence,
+    # including frontmatter and self-links, so only external referrers may change. They move as they
+    # are, also when they no longer match the digest that the companion recorded.
+    orphan = pair is None and raw_protection.marked(old_rel) and store_ownership.is_markdown(old_rel)
+    keeps_lineage = not orphan and records_lineage(
         vault_root, old_rel, new_rel, undo=undo_lineage and not keep_vacated
     )
     store_rows = (
@@ -1452,9 +1790,79 @@ def _move_file_local(
     restored: list[Any] = []
     refused: list[MoveFileError] = []
     recheck_referrers = None
+    markdown_move = old_rel.lower().endswith(".md") and new_rel.lower().endswith(".md")
+    kind_change: kind_move.KindChange | None = None
+    kind_debt = kind_move.InboundDebt([])
+    declared_transform = content_transform
+    moved_prelineage: str | None = None
+    moved_text: str | None = None
+    source_changes = 0
+    if markdown_move:
+        try:
+            source, source_guard = read_guarded_text(vault_root, old_abs)
+        except PathGuardError as error:
+            raise MoveFileError(code=error.code, reason=error.reason) from error
+        except ContentHashMismatchError as error:
+            raise MoveFileError(
+                code="SOURCE_CHANGED",
+                reason="the source changed before publication; read it again and retry.",
+            ) from error
+        if orphan and (kind_fields is not None or declared_transform is not None):
+            raise MoveFileError("APPEND_ONLY", "move the original without changing its content")
+        if kind_fields is not None:
+            try:
+                kind_change = kind_move.plan(
+                    vault_root, old_rel=old_rel, new_rel=new_rel, source=source, fields=kind_fields
+                )
+            except kind_move.KindMoveError as error:
+                raise MoveFileError(error.code, error.reason) from error
+            declared_transform = _compose_transforms(
+                declared_transform, _kind_transform(kind_change)
+            )
+        moved_prelineage = source
+        if update_wikilinks and not orphan:
+            moved_prelineage, source_changes = _rewrite_wikilinks(
+                source, old_rel, new_rel
+            )
+            if paired_binary and store_ownership.is_markdown(paired_binary[0]):
+                # The moved companion is absent from the external referrer writes.
+                _, paired_changes = _rewrite_wikilinks(moved_prelineage, *paired_binary)
+                source_changes += paired_changes
+                if paired_changes:
+                    declared_transform = _compose_transforms(
+                        lambda text: _rewrite_wikilinks(text, *paired_binary)[0], declared_transform
+                    )
+            if source_changes and src_append:
+                raise MoveFileError(
+                    code="APPEND_ONLY",
+                    reason=(
+                        f"updating self-links would rewrite moved source "
+                        f"{old_rel} in append-only {src_append}/. Retry "
+                        f"with `update_wikilinks=false` to preserve exact "
+                        f"bytes and run final-corpus semantic evaluation."
+                    ),
+                )
+        if declared_transform is not None:
+            moved_prelineage = declared_transform(moved_prelineage)
+        # Lineage adds only the page's lineage entry, which no scope reads: this text has visibility's exact frontmatter.
+        moved_text = moved_prelineage
+    elif old_rel.lower().endswith(".md"):
+        # A move that is not Markdown-to-Markdown renames the current bytes unchanged.
+        try:
+            moved_text, _unchanged_guard = read_guarded_text(vault_root, old_abs)
+        except UnicodeDecodeError:
+            moved_text = None
+        except PathGuardError as error:
+            raise MoveFileError(code=error.code, reason=error.reason) from error
+        except ContentHashMismatchError as error:
+            raise MoveFileError(
+                code="SOURCE_CHANGED",
+                reason="the source changed before publication; read it again and retry.",
+            ) from error
     if update_wikilinks:
         plans = plan_inbound_rewrites(
-            vault_root, old_rel, new_rel, inbound, named_in=named_in, paired=paired_binary, undo=undo_lineage,
+            vault_root, old_rel, new_rel, inbound, moved_text=moved_text, named_in=named_in,
+            paired=paired_binary, undo=undo_lineage,
         ) if inbound or named_in else []
         if _referrer_proof is not None:
             recheck_referrers = _referrer_proof.verify(
@@ -1468,7 +1876,7 @@ def _move_file_local(
             if item.left_mentions and shown:
                 kept_mentions += 1
             if not (item.changes or item.mentions):
-                if shown and item.left_mentions:
+                if shown and (item.left_mentions or item.kept):
                     referrers.append({"path": rel, "outcome": unchanged})
                 continue
             if not writable_page(rel):
@@ -1620,7 +2028,7 @@ def _move_file_local(
         )
         logged_mentions = reported_mentions if restricted else mentions_updated
         body = (
-            f"Moved {old_rel!r} → {new_rel!r} via exomem Tier 2. "
+            f"Moved {old_rel!r} → {new_rel!r} via evermatter Tier 2. "
             f"wikilinks_updated={logged_updated} across "
             f"{logged_files} file(s)."
         )
@@ -1648,58 +2056,39 @@ def _move_file_local(
     log_rel_no_ext: str
     log_body: str
     log_plan: LogWritePlan
-    kind_change: kind_move.KindChange | None = None
-    kind_debt = kind_move.InboundDebt([])
-    if old_rel.lower().endswith(".md") and new_rel.lower().endswith(".md"):
-        declared_transform = content_transform
+    if markdown_move:
         try:
-            source, source_guard = read_guarded_text(vault_root, old_abs)
-            if kind_fields is not None:
-                # The kind change joins the caller's declared change, and its prior values join
-                # the lineage entry, so a move back can restore the page.
-                try:
-                    kind_change = kind_move.plan(
-                        vault_root, old_rel=old_rel, new_rel=new_rel, source=source, fields=kind_fields
-                    )
-                except kind_move.KindMoveError as error:
-                    raise MoveFileError(error.code, error.reason) from error
-                declared_transform = _compose_transforms(
-                    declared_transform, _kind_transform(kind_change)
-                )
+            if kind_change is not None:
+                # The kind change's prior values join the lineage entry, so a move back can restore the page.
                 lineage_entry = {**dict(lineage_entry or {}), **kind_change.lineage()}
+            # A captured Markdown original keeps its bytes, so it records no lineage of its own. Its
+            # note's entry claims the path the original leaves, and links that still name it resolve.
+            # A restricted undo's entry for the path it vacates claims the original's vacated path too.
+            original_claim = (
+                {page_lineage.ORIGINAL_PATH_KEY: paired_binary[0]}
+                if paired_binary is not None and originals.is_note_path(paired_binary[0])
+                else None
+            )
+            if original_claim is not None and not undo_lineage:
+                lineage_entry = {**dict(lineage_entry or {}), **original_claim}
             # The page's lineage changes last, so it records the move of the final bytes.
             lineage = (
                 None
-                if _exact_content
+                if _exact_content or orphan
                 else _lineage_transform(
-                    old_rel, new_rel, lineage_entry, undo_lineage, keep_vacated=keep_vacated
+                    old_rel, new_rel, lineage_entry, undo_lineage, keep_vacated=keep_vacated,
+                    vacated_extra=original_claim,
                 )
             )
             content_transform = (
                 declared_transform if lineage is None else _compose_transforms(declared_transform, lineage)
             )
-            moved_source = source
-            if update_wikilinks:
-                moved_source, source_changes = _rewrite_wikilinks(
-                    source, old_rel, new_rel
-                )
-                if source_changes:
-                    if src_append:
-                        raise MoveFileError(
-                            code="APPEND_ONLY",
-                            reason=(
-                                f"updating self-links would rewrite moved source "
-                                f"{old_rel} in append-only {src_append}/. Retry "
-                                f"with `update_wikilinks=false` to preserve exact "
-                                f"bytes and run final-corpus semantic evaluation."
-                            ),
-                        )
-                    files_touched.append(old_rel)
-                    wikilinks_updated += source_changes
-                    reported_touched.append(old_rel)
-                    reported_updated += source_changes
-            if declared_transform is not None:
-                moved_source = declared_transform(moved_source)
+            moved_source = moved_prelineage
+            if source_changes:
+                files_touched.append(old_rel)
+                wikilinks_updated += source_changes
+                reported_touched.append(old_rel)
+                reported_updated += source_changes
             if lineage is not None:
                 declared_source, moved_source = moved_source, lineage(moved_source)
                 if src_append and not undo_lineage:
@@ -1720,18 +2109,36 @@ def _move_file_local(
                 from . import state_paths
 
                 # Reuse host placement for this read-only preflight; policy and commit checks stay live.
-                with state_paths.resolution_scope(), call_spans.measure_ms(call_spans.MOVE_PREFLIGHT_MS):
-                    return semantic_writes.preflight_move(
-                        vault_root,
-                        old_path=old_rel,
-                        new_path=new_rel,
-                        source=source,
-                        moved_source=moved_source,
-                        source_guard=source_guard,
-                        destination_guard=destination_guard,
-                        rewrites=writes,
-                        content_transform=content_transform,
-                    )
+                try:
+                    with state_paths.resolution_scope(), call_spans.measure_ms(call_spans.MOVE_PREFLIGHT_MS):
+                        return semantic_writes.preflight_move(
+                            vault_root,
+                            old_path=old_rel,
+                            new_path=new_rel,
+                            source=source,
+                            moved_source=moved_source,
+                            source_guard=source_guard,
+                            destination_guard=destination_guard,
+                            rewrites=writes,
+                            content_transform=content_transform,
+                        )
+                except activation_manifest.ActivationManifestError as error:
+                    # The census reads every Markdown page as UTF-8 text and refuses the vault's writes when
+                    # one is no text. A capture's original is such a page, so its move cannot go ahead as is.
+                    if (
+                        error.code in semantic_contract.UNREADABLE_PAGE_CODES
+                        and markdown_original is not None
+                        and _catalog_text(markdown_original) is None
+                    ):
+                        raise MoveFileError(
+                            "MOVE_FAILED",
+                            f"the {_named_half('Markdown original', vault_root, binary_rel)} is not UTF-8 text, so the "
+                            "vault cannot read it and refuses its writes. If it changed after its capture, put back the "
+                            "recorded bytes from a backup; otherwise leave it as is, since converting it to UTF-8 would "
+                            "change the capture's recorded bytes",
+                            diagnostics=error.code,
+                        ) from error
+                    raise
 
             preflight = run_preflight()
             while visible is not None:
@@ -1781,11 +2188,14 @@ def _move_file_local(
                         content_hash(source),
                     )
                 ]
+                # A Markdown original is a catalog page: the catalog replaces it by its exact bytes.
+                # A binary original has no Markdown predecessor, and the catalog refuses its move.
+                original_text = None if markdown_original is None else _catalog_text(markdown_original)
                 if paired_binary is not None:
                     catalog_removals.append(
                         catalog_publication.CatalogRemoval(
                             paired_binary[0],
-                            None,
+                            None if original_text is None else content_hash(original_text),
                         )
                     )
                 catalog_writes = [
@@ -1794,6 +2204,17 @@ def _move_file_local(
                         path=new_abs,
                         content=moved_source,
                         create_only=True,
+                    ),
+                    *(
+                        ()
+                        if original_text is None or paired_binary is None
+                        else (
+                            PlannedWrite(
+                                path=vault_root / paired_binary[1],
+                                content=original_text,
+                                create_only=True,
+                            ),
+                        )
                     ),
                     *writes,
                     *extra_writes,
@@ -1811,6 +2232,12 @@ def _move_file_local(
                             after_corpus=preflight.after_corpus,
                             writes=tuple(catalog_writes),
                             semantic_states=graph_states,
+                            # The preflight moves only the note; the original leaves its old path too.
+                            removed_paths=(
+                                ()
+                                if original_text is None or paired_binary is None
+                                else (paired_binary[0],)
+                            ),
                         )
 
                     return catalog_publication.prepare_catalog_membership_batch(
@@ -2025,17 +2452,21 @@ def _move_file_local(
                 catalog_target = prepared_catalog(lifecycle_writes)
                 entries: list[binaries.Entry] = []
                 # A digest-addressed original has no store record: the page move carries its repointed binding.
-                if paired_binary is not None and not addressed_binary:
+                if paired_binary is not None and not addressed_binary and paired_page is None:
                     entries.append(binaries.Entry(*paired_binary))
                     _materialize_originals(vault_root, originals_context, paired_binary[0])
                 if paired_parts is not None and not stored_parts:
                     entries.append(binaries.Entry(*paired_parts, folder=True))
                 with store_read.snapshot(vault_root) as view:
                     relocation = binaries.plan(view, entries)
-                part_moves = {
+                companion_moves = {
                     part: f"{paired_parts[1]}{part[len(paired_parts[0]):]}"
                     for part in stored_parts
                 } if paired_parts is not None else {}
+                hashes = dict(stored_parts)
+                if paired_page is not None:
+                    companion_moves[paired_page.path] = paired_binary[1]
+                    hashes[paired_page.path] = paired_page.sha256
                 moved = store_batch.Lifecycle(
                     moves=(
                         PageMove(
@@ -2043,16 +2474,19 @@ def _move_file_local(
                             new_rel,
                             body=None if moved_source == source else moved_source.encode("utf-8"),
                         ),
-                        *(PageMove(part, moved_to) for part, moved_to in part_moves.items()),
+                        *(PageMove(part, moved_to) for part, moved_to in companion_moves.items()),
                     ),
                     expect={
                         old_rel: Expect(
                             sha256=source_guard.expected_content_hash,
-                            linked_from=None if stored_check is None else stored_check.bound,
+                            linked_from=stored_checks[old_rel].bound if stored_checks else None,
                         ),
                         new_rel: Expect(absent=True),
-                        **{part: Expect(sha256=digest) for part, digest in stored_parts.items()},
-                        **{moved_to: Expect(absent=True) for moved_to in part_moves.values()},
+                        **{
+                            part: Expect(sha256=digest, linked_from=stored_checks[part].bound if part in stored_checks else None)
+                            for part, digest in hashes.items()
+                        },
+                        **{moved_to: Expect(absent=True) for moved_to in companion_moves.values()},
                         **relocation.expect(),
                     },
                 )
@@ -2064,8 +2498,8 @@ def _move_file_local(
                         relocation,
                         [*lifecycle_writes, *writes, *extra_writes, *log_plan.writes],
                         moved,
-                        sources={old_rel, *stored_parts, *relocation.recorded},
-                        destinations={new_rel, *part_moves.values(), *(e.dst for e in entries)},
+                        sources={old_rel, *companion_moves, *relocation.recorded},
+                        destinations={new_rel, *companion_moves.values(), *(e.dst for e in entries)},
                         required_guards=required_guards,
                         validate_prepared_bindings=_validate_prepared_bindings,
                     )
@@ -2242,6 +2676,7 @@ def _move_file_local(
             files_touched=reported_touched,
             warnings=warnings,
             semantic=semantic,
+            paired_original=None if restricted else paired_binary,
             pointer_writes=pointer_writes,
             pointer_repointed=[write.reported() for write in (*repoints, *restored)],
             **_kind_report(kind_change, kind_debt),
@@ -2329,6 +2764,22 @@ def _move_file_local(
         except Exception:  # noqa: BLE001 — move remains authoritative; reconcile repairs the index
             log.exception("index update failed for the moved parts of %s", new_rel)
             reconcile_parts = True
+    if paired_binary is not None and originals.is_note_path(paired_binary[0]):
+        # A captured Markdown original is a page of the index too: its row follows it to its new path.
+        try:
+            reports = (
+                index_sync.upsert_after_write(vault_root, [vault_root / paired_binary[1]]),
+                index_sync.delete_after_remove(vault_root, [paired_binary[0]]),
+            )
+        except Exception:  # noqa: BLE001 — move remains authoritative; reconcile repairs the index
+            log.exception("index update failed for the original moved with %s", new_rel)
+            reconcile_parts = True
+        else:
+            # An update that degraded without raising still asks for the reconcile that repairs it.
+            reconcile_parts = reconcile_parts or any(
+                isinstance(report, index_sync.IndexSyncReport) and report.reconcile_required
+                for report in reports
+            )
     try:
         raw_delete_report = index_sync.delete_after_remove(vault_root, [old_rel])
     except Exception:  # noqa: BLE001 — move remains authoritative
@@ -2384,6 +2835,7 @@ def _move_file_local(
         files_touched=reported_touched,
         warnings=warnings,
         semantic=semantic,
+        paired_original=None if restricted else paired_binary,
         pointer_writes=pointer_writes,
         pointer_repointed=[write.reported() for write in (*repoints, *restored)],
         # The index outcome covers every rewritten page, so a mover other
@@ -2466,7 +2918,7 @@ def adopt_move(
             op="move_file",
             rel_path_no_ext=new_rel_no_ext,
             body=(
-                f"Moved {old_rel!r} → {new_rel!r} via exomem Tier 2, adopted after an "
+                f"Moved {old_rel!r} → {new_rel!r} via evermatter Tier 2, adopted after an "
                 "interrupted rename. wikilinks_updated=0 across 0 file(s)."
             ),
         )

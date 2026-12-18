@@ -7,7 +7,7 @@ import json
 import re
 
 import pytest
-from keycustodian.cells import NAMESPACE_PREFIX
+from keycustodian.cells import LEGACY_NAMESPACE_PREFIX
 
 from .test_key_custodian_chart import _namespace_pattern, _scope_rule
 from .test_platform_chart_headers import HELM, _find, _helm_template, _helm_template_result
@@ -47,6 +47,8 @@ def test_the_verifier_takes_the_repository_pairs_the_workflow_and_the_family_fro
         "--repository=ghcr.io/example/older=Example/older",
         "--workflow=.github/workflows/ship.yml",
         "--family=runtime",
+        "--predicate-type=https://evermatter.ai/attestations/image-family/v1",
+        # Last: an older verifier image keeps only the last one, and the signer still emits this type.
         "--predicate-type=https://exomem.dev/attestations/image-family/v1",
         "--deadline-seconds=240",
     ]
@@ -114,7 +116,8 @@ def test_the_verifier_namespace_is_outside_every_pattern_that_lets_cellctl_write
     writable = _namespace_pattern(_scope_rule(_helm_template(*VERIFIER), "may write only inside a cell namespace"))
 
     assert not re.fullmatch(writable, NAMESPACE)
-    assert re.fullmatch(writable, f"{NAMESPACE_PREFIX}aaaaaaaaaaaaaaaa")
+    assert re.fullmatch(writable, f"{LEGACY_NAMESPACE_PREFIX}aaaaaaaaaaaaaaaa")
+    assert re.fullmatch(writable, "evm-cell-aaaaaaaaaaaaaaaa")
 
 
 @pytest.mark.parametrize("image", ["", "ghcr.io/substrate-systems/evermatter-release-verifier:0.228.0"])

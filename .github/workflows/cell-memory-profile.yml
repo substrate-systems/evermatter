@@ -24,7 +24,7 @@ jobs:
         with:
           enable-cache: true
       - name: Profile a cloud cell's resident memory at its fixed points
-        # A real cloud cell (EXOMEM_CLOUD_CELL=1) over a dense synthetic vault,
+        # A real cloud cell (EVERMATTER_CLOUD_CELL=1) over a dense synthetic vault,
         # sampled at import, model load, ready, first hybrid find, first
         # governed write and a reaper tick. The stub encoder keeps every
         # vault-proportional structure at bge-m3's width without the model's

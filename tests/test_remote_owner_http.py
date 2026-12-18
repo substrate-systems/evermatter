@@ -23,7 +23,7 @@ from evermatter import command_surface, server
 from evermatter.auth_sessions import SessionAuthority, SessionIdentity
 from evermatter.governance import principal as principal_module
 from evermatter.governance.authorization_transport import AuthorizationSessionMiddleware
-from evermatter.session_oauth import ExomemSessionOAuthProxy
+from evermatter.session_oauth import EvermatterSessionOAuthProxy
 
 ISSUER = "https://memory.example"
 AUDIENCE = f"{ISSUER}/mcp"
@@ -48,7 +48,7 @@ class _Harness:
 
 
 def _probe_app(vault: Path, *, auth: Any) -> Any:
-    mcp = server.ExomemFastMCP("remote-owner-probe", auth=auth)
+    mcp = server.EvermatterFastMCP("remote-owner-probe", auth=auth)
     mcp.add_middleware(AuthorizationSessionMiddleware(vault))
 
     @mcp.tool(name=TOOL_NAME)
@@ -81,7 +81,7 @@ def oauth_harness(vault: Path, tmp_path: Path) -> _Harness:
         issuer=ISSUER,
         audience=AUDIENCE,
     )
-    oauth = ExomemSessionOAuthProxy(
+    oauth = EvermatterSessionOAuthProxy(
         session_authority=authority,
         upstream_authorization_endpoint="https://github.com/login/oauth/authorize",
         upstream_token_endpoint="https://github.com/login/oauth/access_token",

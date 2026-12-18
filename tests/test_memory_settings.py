@@ -72,7 +72,7 @@ def test_a_bare_call_shows_the_settings_and_the_state(principal, vault):
     names = [item["name"] for item in show["settings"]]
     assert names == [
         "involvement", "notices", "saving_without_asking",
-        "link_suggestions", "structure_suggestions",
+        "link_suggestions", "structure_suggestions", "time_zone",
     ]
     involvement = _setting(show, "involvement")
     assert involvement["value"] in memory_settings.INVOLVEMENT_MEANING
@@ -143,7 +143,7 @@ def test_a_coding_client_is_told_what_the_nudge_hooks_read_and_a_chat_client_is_
 ):
     with request_scope(principal):
         coding = _invoke(vault, change={"involvement": "light"})
-    assert coding["hook_cadence"]["saved_preference_reaches_hooks"] is False
+    assert "saved level" in coding["hook_cadence"]["reads"]
     monkeypatch.setenv("EVERMATTER_SURFACE", "claude-ai")
     with request_scope(principal):
         conversation = _invoke(vault, change={"involvement": "off"})
@@ -250,6 +250,40 @@ def test_saving_without_asking_change_and_reset(principal, vault):
     with request_scope(principal):
         with pytest.raises(OpError):
             _invoke(vault, change={"saving_without_asking": "telepathic"})
+
+
+ENVELOPE_SETTINGS = ("saving_without_asking", "link_suggestions", "structure_suggestions")
+
+
+def test_each_envelope_setting_says_what_it_follows_and_a_reset_hands_it_back_to_involvement(principal, vault):
+    with request_scope(principal):
+        shown = _invoke(vault)
+        overridden = _invoke(vault, change={"saving_without_asking": "advisory"})
+        reset = _invoke(vault, reset=["saving_without_asking"])
+
+    def follows(reply):
+        return {name: _setting(reply, name)["follows"] for name in ENVELOPE_SETTINGS}
+
+    assert follows(shown) == dict.fromkeys(ENVELOPE_SETTINGS, "involvement")
+    assert follows(overridden) == {**follows(shown), "saving_without_asking": "your setting"}
+    assert follows(reset) == follows(shown)
+
+
+def test_each_involvement_choice_says_what_it_changes_for_the_settings_that_follow_it(principal, vault):
+    from evermatter import prominence
+
+    with request_scope(principal):
+        shown = _invoke(vault)
+        overridden = _invoke(vault, change={"link_suggestions": "off"})
+
+    effects = _setting(shown, "involvement")["choice_effects"]
+    assert set(effects) == set(memory_settings.INVOLVEMENT_MEANING)
+    assert effects["maximal"]["summary"] == prominence.CONTRACTS["maximal"].summary
+    assert effects["off"]["settings"]["link_suggestions"] == memory_settings.LINK_SUGGESTIONS_MEANING["off"]
+    assert effects["light"]["settings"]["saving_without_asking"] == memory_settings.SAVING_WITHOUT_ASKING_MEANING["off"]
+    assert effects["balanced"]["settings"]["saving_without_asking"] == memory_settings.SAVING_WITHOUT_ASKING_MEANING["silent"]
+    # A setting the person set themselves does not move with the level, so the level does not claim it.
+    assert "link_suggestions" not in _setting(overridden, "involvement")["choice_effects"]["off"]["settings"]
 
 
 @pytest.mark.parametrize(
@@ -469,3 +503,34 @@ def test_the_shown_guard_is_bounded():
     assert len(memory_settings._SHOWN) == memory_settings._SHOWN_LIMIT
     assert "s-0" not in memory_settings._SHOWN
     assert "s-1030" in memory_settings._SHOWN
+
+
+def test_time_zone_is_saved_for_the_owner_refused_when_unknown_and_removed_by_reset(principal, vault):
+    """The agenda reads the owner's day in this zone: a bad name saved would silently shift every day."""
+    from evermatter import time_zone_setting
+
+    with request_scope(principal):
+        shown = _invoke(vault)
+        assert _setting(shown, "time_zone")["value"] is None
+        assert time_zone_setting.current(vault).name is None
+        with pytest.raises(OpError, match="Europe/Athens"):
+            _invoke(vault, change={"time_zone": "Mars/Olympus"})
+        assert time_zone_setting.current(vault).name is None
+        reply = _invoke(vault, change={"time_zone": "Europe/Athens"})
+        assert _setting(reply, "time_zone")["value"] == "Europe/Athens"
+        assert time_zone_setting.current(vault).name == "Europe/Athens"
+        reply = _invoke(vault, reset=["time_zone"])
+        assert _setting(reply, "time_zone")["value"] is None
+        assert time_zone_setting.current(vault) == time_zone_setting.Zone(None, "no time zone is set")
+
+
+def test_a_time_zone_belongs_to_the_identity_that_set_it(vault):
+    """A second identity that read the first one's zone would show its own agenda in the wrong day."""
+    from evermatter import time_zone_setting
+
+    with request_scope(RequestPrincipal("principal:alice", surface="mcp")):
+        time_zone_setting.set_zone(vault, "America/New_York")
+    with request_scope(RequestPrincipal("principal:bob", surface="mcp")):
+        assert time_zone_setting.current(vault).name is None
+    with request_scope(RequestPrincipal("principal:alice", surface="mcp")):
+        assert time_zone_setting.current(vault).name == "America/New_York"

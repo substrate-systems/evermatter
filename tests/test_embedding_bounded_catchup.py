@@ -82,7 +82,7 @@ def _skew_write(path: Path, rel_path: str, vectors: np.ndarray) -> int:
     Replaces the path's rows and bumps `meta.generation` in one transaction, and
     writes NO change-log row -- that binary has never heard of one. This is not
     hypothetical: `scripts/upgrade.ps1` restarts the service BEFORE calling
-    `Sync-ExomemUvCli` (upgrade.ps1:144), and `-SkipRestart` / `-CliSync never`
+    `Sync-EvermatterUvCli` (upgrade.ps1:144), and `-SkipRestart` / `-CliSync never`
     skip that sync outright, so "new service, old CLI, one vault" is a supported
     reachable state; `docs/deployment.md:377-379` documents direct CLI
     maintenance against that same vault.

@@ -168,7 +168,7 @@ def detect_route() -> dict:
 def _read_profiles(directory: Path) -> dict:
     """The entries already stamped here. A missing, oversized or foreign-schema file gives none:
     the stamp holds facts the next install re-derives, so it is rewritten, not repaired."""
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     try:
         document = json.loads(safe.read_nudge_file(directory / STAMP_NAME, STAMP_MAX_BYTES))
@@ -194,7 +194,7 @@ def record(
     profiles' entries stay. Raises `OSError` when the directory or file is unsafe; the caller
     turns that into a warning because a missing stamp costs a reminder, never the install.
     """
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     hook_dir = Path(hook_dir)
     entry: dict = {

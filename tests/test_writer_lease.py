@@ -854,10 +854,12 @@ def _row(manager: LeaseManager, public_key: str) -> tuple[str, str, bytes | None
 
 def test_config_is_default_off_and_requires_identities() -> None:
     assert LeaseConfig.from_env({}).enabled is False
-    assert LeaseConfig.from_env({}).topology == "multi-host"
     assert LeaseConfig.from_env({}).schema_version == 4
     with pytest.raises(ValueError, match="WRITER_LEASE_CONFIG"):
-        LeaseConfig.from_env({"EVERMATTER_WRITER_LEASE_URL": "https://lease.example"})
+        LeaseConfig.from_env({
+            "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+            "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:8766",
+        })
 
 
 @pytest.mark.parametrize("url", ["http://127.0.0.1:8766", "https://127.2.3.4/", "http://[::1]:8766"])
@@ -868,7 +870,7 @@ def test_single_host_coordination_accepts_literal_loopback_origins(url: str) -> 
         "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
         "EVERMATTER_WRITER_LEASE_REPLICA_ID": "local",
     })
-    assert config.enabled and config.topology == "single-host"
+    assert config.enabled and config.url == url.rstrip("/")
 
 
 @pytest.mark.parametrize("url", [
@@ -887,16 +889,68 @@ def test_single_host_coordination_refuses_origins_that_cannot_prove_locality(url
         })
 
 
+def test_collection_recovery_explains_a_retired_lease_instead_of_raising(tmp_path, monkeypatch, capsys):
+    from evermatter import __main__
+
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", raising=False)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:9")
+    status = __main__.main(["collections", "adopt-local", "--vault", str(tmp_path), "--why", "check history", "--dry-run"])
+    message = capsys.readouterr().err
+    assert status == 1
+    assert "WRITER_LEASE_MULTI_HOST_UNSUPPORTED" in message and "single-host" in message
+
+
 def test_unknown_writer_topology_refuses_even_without_a_coordinator() -> None:
     with pytest.raises(ValueError, match="EVERMATTER_WRITER_LEASE_TOPOLOGY"):
         LeaseConfig.from_env({"EVERMATTER_WRITER_LEASE_TOPOLOGY": "unrecognized"})
 
 
-def test_constructed_single_host_configuration_cannot_bypass_loopback_validation() -> None:
-    with pytest.raises(ValueError, match="literal loopback"):
-        LeaseConfig(topology="single-host", url="https://lease.example",
-                    vault_id="main", replica_id="local")
+@pytest.mark.parametrize("settings", [
+    # Port 9 is closed, so a build that wrongly starts reaches no real coordinator.
+    {"EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:9"},
+    {"EVERMATTER_WRITER_LEASE_TOPOLOGY": "multi-host", "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:9"},
+    {"EVERMATTER_WRITER_LEASE_TOPOLOGY": "multi-host"},
+], ids=["topology-unset", "multi-host", "multi-host-without-coordinator"])
+def test_a_service_configured_for_several_machines_refuses_to_start(
+    settings: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second machine holding the same vault would fork it, so the service never starts as single-host."""
+    for name in ("EVERMATTER_WRITER_LEASE_TOPOLOGY", "EVERMATTER_WRITER_LEASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in {
+        **settings, "EVERMATTER_WRITER_LEASE_VAULT_ID": "main", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "second",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease"),
+    }.items():
+        monkeypatch.setenv(name, value)
 
+    with pytest.raises(ValueError) as refused:
+        writer_lease_module.start_server_lifecycle()
+
+    message = str(refused.value)
+    assert message.startswith("WRITER_LEASE_MULTI_HOST_UNSUPPORTED: ")
+    assert "EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host" in message
+    assert "connector" in message
+
+
+
+def test_a_standby_worker_configured_for_several_machines_refuses_before_it_warms(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A standby takes the lease only at promotion, after the previous worker exits, so it must refuse at its start.
+
+    A standby skips `start_server_lifecycle`, so only the runtime start's own settings check can refuse it.
+    """
+    from evermatter import server, service_standby
+
+    monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "multi-host")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:9")
+    service_standby.enter_standby()
+    try:
+        with pytest.raises(ValueError, match="^WRITER_LEASE_MULTI_HOST_UNSUPPORTED: "):
+            server.build_server(require_auth=False)
+    finally:
+        service_standby.reset_for_tests()
 
 @pytest.mark.parametrize("same_origin", [False, True])
 def test_single_host_coordinator_redirect_cannot_forward_authority_to_another_origin(same_origin, monkeypatch):
@@ -1034,8 +1088,7 @@ def test_single_host_status_read_reconnects_once_when_the_coordinator_dropped_th
     assert len(connections) == 2
 
 
-@pytest.mark.parametrize("topology", ["single-host", "multi-host"])
-def test_passive_coordinator_read_stops_while_the_response_is_still_arriving(topology):
+def test_passive_coordinator_read_stops_while_the_response_is_still_arriving():
     """A responding socket can keep a regular body read alive after the busy-check decision deadline."""
     from concurrent.futures import ThreadPoolExecutor
 
@@ -1069,7 +1122,7 @@ def test_passive_coordinator_read_stops_while_the_response_is_still_arriving(top
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, ThreadPoolExecutor(max_workers=2) as pool:
         serve = pool.submit(server.serve_forever, poll_interval=0.05)
         client = writer_lease_module.LeaseCoordinatorClient(LeaseConfig(
-            url=f"http://127.0.0.1:{server.server_port}", vault_id="main", replica_id="local", topology=topology))
+            url=f"http://127.0.0.1:{server.server_port}", vault_id="main", replica_id="local"))
 
         def lookup():
             check = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=0.25), bound_store_reads=True)
@@ -1087,6 +1140,35 @@ def test_passive_coordinator_read_stops_while_the_response_is_still_arriving(top
             finish.set()
             server.shutdown()
             serve.result(timeout=_OBSERVE_SECONDS)
+
+
+def test_a_single_host_client_loads_no_certificate_store_per_lease_renewal(tmp_path: Path, monkeypatch):
+    """Defect: each request built a new opener, whose HTTPS handler loaded the default certificate store again,
+    so every renewal of an idle cell's lease paid that load (seen 2026-12-10)."""
+    import ssl
+
+    from evermatter.lease_coordinator import start_embedded
+
+    coordinator = start_embedded(tmp_path / "leases.sqlite", bearer_token="writer-token", operator_token=None)
+    contexts = []
+    construct = ssl.SSLContext.__new__
+
+    def counted(cls, *args, **kwargs):
+        contexts.append(cls)
+        return construct(cls, *args, **kwargs)
+
+    monkeypatch.setattr(ssl.SSLContext, "__new__", counted)
+    try:
+        client = writer_lease_module.LeaseCoordinatorClient(LeaseConfig(
+            url=coordinator.url, vault_id="main", replica_id="local", token="writer-token"))
+        record = client.acquire()
+        for _ in range(4):
+            record = client.renew(record.fencing_token)
+            assert record.granted
+    finally:
+        coordinator.close()
+    # At most the one opener's context, however many renewals ran.
+    assert len(contexts) <= 1
 
 
 def test_readiness_measures_each_status_over_one_kept_coordinator_connection(tmp_path: Path):
@@ -1238,7 +1320,8 @@ def test_default_manager_hardens_legacy_configured_state_database(
 def test_config_loads_without_exposing_token_in_status(tmp_path: Path) -> None:
     config = LeaseConfig.from_env(
         {
-            "EVERMATTER_WRITER_LEASE_URL": "https://lease.example/",
+            "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+            "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:8766/",
             "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
             "EVERMATTER_WRITER_LEASE_REPLICA_ID": "desktop",
             "EVERMATTER_WRITER_LEASE_TOKEN": "secret",
@@ -1398,7 +1481,7 @@ def test_coordinator_requests_use_cloudflare_compatible_user_agent(monkeypatch) 
         seen["user_agent"] = request.get_header("User-agent")
         return Response()
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    answer_coordinator_requests(monkeypatch, fake_urlopen)
     client = LeaseCoordinatorClient(
         LeaseConfig(url="https://lease.example", vault_id="main", replica_id="desktop")
     )
@@ -1426,7 +1509,7 @@ def test_coordinator_acquire_and_renew_attest_the_current_schema(monkeypatch) ->
         bodies.append(json.loads(request.data))
         return Response()
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    answer_coordinator_requests(monkeypatch, fake_urlopen)
     client = LeaseCoordinatorClient(
         LeaseConfig(url="https://lease.example", vault_id="main", replica_id="desktop")
     )
@@ -1468,7 +1551,7 @@ def test_coordinator_schema_admission_uses_the_external_gate(monkeypatch) -> Non
         seen["body"] = json.loads(request.data)
         return Response()
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    answer_coordinator_requests(monkeypatch, fake_urlopen)
     client = LeaseCoordinatorClient(
         LeaseConfig(url="https://lease.example", vault_id="main", replica_id="old-v3")
     )
@@ -1513,7 +1596,7 @@ def test_store_client_round_trips_heads_and_keeps_operator_release_headless(
             assert response.status_code == 200
             return BytesIO(response.content)
 
-        monkeypatch.setattr("urllib.request.urlopen", urlopen)
+        answer_coordinator_requests(monkeypatch, urlopen)
         config = LeaseConfig(
             url="https://lease.example", vault_id="main", replica_id="desktop", token="operator"
         )
@@ -1585,7 +1668,7 @@ def test_store_client_retires_a_fence_and_re_enrols_at_the_next_generation(
             assert response.status_code == 200, response.text
             return BytesIO(response.content)
 
-        monkeypatch.setattr("urllib.request.urlopen", urlopen)
+        answer_coordinator_requests(monkeypatch, urlopen)
         operator = LeaseCoordinatorClient(
             LeaseConfig(
                 url="https://lease.example", vault_id="main", replica_id="desktop", token="operator"
@@ -1689,9 +1772,7 @@ def test_store_probe_requires_explicit_consistent_capability(monkeypatch, payloa
 
     from evermatter.writer_lease import LeaseCoordinatorClient
 
-    monkeypatch.setattr(
-        "urllib.request.urlopen", lambda request, timeout: BytesIO(json.dumps(payload).encode())
-    )
+    answer_coordinator_requests(monkeypatch, lambda request, timeout: BytesIO(json.dumps(payload).encode()))
     client = LeaseCoordinatorClient(
         LeaseConfig(url="https://lease.example", vault_id="main", replica_id="desktop")
     )
@@ -1734,7 +1815,7 @@ def test_coordinator_schema_fence_operator_reads_and_advances_exact_generation(
         assert request.headers["Authorization"] == "Bearer operator-secret"
         return Response()
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    answer_coordinator_requests(monkeypatch, fake_urlopen)
     client = LeaseCoordinatorClient(
         LeaseConfig(
             url="https://lease.example",
@@ -1770,7 +1851,8 @@ def test_configured_schema_fence_operator_requires_a_distinct_protected_token() 
     from evermatter.writer_lease import configured_schema_fence_operator_client
 
     base = {
-        "EVERMATTER_WRITER_LEASE_URL": "https://lease.example",
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:8766",
         "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
         "EVERMATTER_WRITER_LEASE_REPLICA_ID": "offline-coordinator",
         "EVERMATTER_WRITER_LEASE_TOKEN": "ordinary-secret",
@@ -1822,7 +1904,7 @@ def test_coordinator_schema_responses_fail_closed_as_unavailable(
         def read(self):
             return response
 
-    monkeypatch.setattr("urllib.request.urlopen", lambda request, timeout: Response())
+    answer_coordinator_requests(monkeypatch, lambda request, timeout: Response())
     client = LeaseCoordinatorClient(
         LeaseConfig(url="https://lease.example", vault_id="main", replica_id="desktop")
     )
@@ -1895,13 +1977,24 @@ def test_lease_record_rejects_inconsistent_schema_fence_metadata(
         LeaseRecord.from_json(payload)
 
 
+def answer_coordinator_requests(patch: pytest.MonkeyPatch, respond) -> None:  # noqa: ANN001
+    """Send the coordinator client's requests to ``respond(request, timeout)`` instead of the network."""
+    from evermatter.writer_lease import LeaseCoordinatorClient
+
+    patch.setattr(
+        LeaseCoordinatorClient,
+        "_open_request",
+        lambda client, request: respond(request, client._request_timeout()),
+    )
+
+
 def _coordinator_answering(monkeypatch, error: Exception):
     """Point the lease client at a URL that answers with `error`."""
 
     def fake_urlopen(request, timeout):  # noqa: ANN001, ARG001
         raise error
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    answer_coordinator_requests(monkeypatch, fake_urlopen)
     from evermatter.writer_lease import LeaseCoordinatorClient
 
     return LeaseCoordinatorClient(
@@ -2005,7 +2098,7 @@ def test_a_credential_in_the_coordinator_url_is_not_echoed_back(monkeypatch) -> 
     def fake_urlopen(request, timeout):  # noqa: ANN001, ARG001
         raise urllib.error.HTTPError("https://lease.example", 404, "Not Found", {}, None)
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    answer_coordinator_requests(monkeypatch, fake_urlopen)
     from evermatter.writer_lease import LeaseCoordinatorClient
 
     client = LeaseCoordinatorClient(
@@ -2449,6 +2542,7 @@ def test_invoke_routes_writes_through_reusable_mutation_guard(
 
 
 def _unreachable_coordinator(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "single-host")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:1")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "main")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "desktop")
@@ -3328,6 +3422,8 @@ def test_identical_retry_never_replays_an_outcome_unknown_execution(
             idempotency_principal_scope="principal:alice",
         )
     assert repeated.value.code == "MUTATION_OUTCOME_UNKNOWN"
+    # The fail-closed answer leads with the read (OpenSpec settle-unknown-save-outcomes, task 1.3).
+    assert repeated.value.remediation.startswith("Read the target")
     assert calls == []
 
 
@@ -3505,9 +3601,10 @@ def test_postcommit_error_cannot_escape_as_precommit_retryable(tmp_path: Path) -
         raise OpError("MUTATION_BUSY", "misleading post-commit error")
 
     command = _command(writes=True, leaf=commits_then_misreports)
+    # The claim keeps the commit it proved, so the resend reports it committed too, never unknown.
     for expected_code in (
         "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN",
-        "MUTATION_OUTCOME_UNKNOWN",
+        "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN",
     ):
         with pytest.raises(OpError) as uncertain:
             manager.invoke(
@@ -3523,6 +3620,138 @@ def test_postcommit_error_cannot_escape_as_precommit_retryable(tmp_path: Path) -
         assert payload["committed"] is (True if expected_code.startswith("MUTATION_COMMITTED") else None)
 
     assert target.read_text(encoding="utf-8") == "committed\n"
+    assert calls == 1
+
+
+@pytest.mark.parametrize(
+    "ending", ["raises-uncertain", "raises-uncertain-and-its-receipt-is-unreadable", "returns-and-its-terminal-is-lost"],
+)
+def test_a_leaf_that_committed_nothing_never_reads_as_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str,
+) -> None:
+    """Defect: a leaf that wrote nothing and then raised the post-commit error, or returned and lost its terminal,
+    was recorded as committed. Every retry then said "it is saved" and dropped the held input. A receipt that cannot
+    be read proves nothing either: it answers unknown, not an internal fault."""
+    manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
+    calls = 0
+
+    def writes_nothing(vault: Path) -> dict[str, object]:
+        nonlocal calls
+        calls += 1
+        if ending.startswith("raises-uncertain"):
+            raise writer_lease_module._PostCommitOutcomeUncertain()  # noqa: SLF001
+        return {"status": "unchanged", "mutated": False}
+
+    if ending == "raises-uncertain-and-its-receipt-is-unreadable":
+        read_receipt = IdempotencyStore._read_exact_evidence  # noqa: SLF001
+
+        def unreadable(self, *args, **kwargs):  # noqa: ANN001, ANN202
+            monkeypatch.setattr(IdempotencyStore, "_read_exact_evidence", read_receipt)
+            raise OSError("receipt unreadable")
+
+        monkeypatch.setattr(IdempotencyStore, "_read_exact_evidence", unreadable)
+    if ending == "returns-and-its-terminal-is-lost":
+        persist = IdempotencyStore._persist_canonically_committed  # noqa: SLF001
+
+        def lose_the_terminal(self, *args, **kwargs):  # noqa: ANN001, ANN202
+            monkeypatch.setattr(IdempotencyStore, "_persist_canonically_committed", persist)
+            raise sqlite3.OperationalError("disk I/O error")
+
+        monkeypatch.setattr(IdempotencyStore, "_persist_canonically_committed", lose_the_terminal)
+    command = _command(writes=True, leaf=writes_nothing)
+
+    answers = []
+    for _ in range(2):
+        with pytest.raises(OpError) as unsure:
+            manager.invoke(command, (tmp_path,), {}, idempotency_key="no-commit", idempotency_principal_scope="principal:alice")
+        answers.append((unsure.value.code, error_dict(unsure.value)["committed"]))
+
+    assert answers == [("MUTATION_OUTCOME_UNKNOWN", None), ("MUTATION_OUTCOME_UNKNOWN", None)]
+    assert calls == 1
+
+
+def test_a_no_write_result_whose_completed_terminal_is_lost_never_reads_as_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a leaf wrote nothing and returned, and recording its completed terminal failed. The call answered
+    committed, which the intake reads as "Saved", and so did a retry whose resume failed the same way."""
+    manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
+    calls = 0
+
+    def writes_nothing(vault: Path) -> dict[str, object]:
+        nonlocal calls
+        calls += 1
+        return {"status": "unchanged", "mutated": False}
+
+    persist = IdempotencyStore._persist_completed_from_canonical  # noqa: SLF001
+    failures = 0
+
+    def lose_the_terminal_twice(self, *args, **kwargs):  # noqa: ANN001, ANN202
+        nonlocal failures
+        failures += 1
+        if failures <= 2:
+            raise sqlite3.OperationalError("disk I/O error")
+        return persist(self, *args, **kwargs)
+
+    monkeypatch.setattr(IdempotencyStore, "_persist_completed_from_canonical", lose_the_terminal_twice)
+    command = _command(writes=True, leaf=writes_nothing)
+
+    def send() -> dict[str, object]:
+        return manager.invoke(command, (tmp_path,), {}, idempotency_key="no-commit",
+                              idempotency_principal_scope="principal:alice")
+
+    answers = []
+    for _ in range(2):  # the call itself, then a retry that resumes the stored result
+        with pytest.raises(OpError) as unsure:
+            send()
+        public = error_dict(unsure.value)
+        answers.append((unsure.value.code, public["committed"]))
+        # The stored result answers a retry with this identity, so a new identity would only run the leaf again.
+        assert "new idempotency key" not in public["remediation"]
+        assert "same identity" in public["remediation"]
+
+    assert answers == [("MUTATION_OUTCOME_UNKNOWN", None), ("MUTATION_OUTCOME_UNKNOWN", None)]
+    assert send()["mutated"] is False
+    assert calls == 1
+
+
+def test_a_committed_failure_whose_terminal_is_lost_keeps_its_code_on_every_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a leaf committed and then failed its cleanup, and recording that failure failed twice. The retry that
+    resumed the stored failure answered a generic unknown outcome instead of the failure's own code."""
+    manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
+    target = tmp_path / "vault" / "Knowledge Base" / "Notes" / "note.md"
+    target.parent.mkdir(parents=True)
+    calls = 0
+
+    def commits_then_fails_its_cleanup(vault: Path) -> None:
+        nonlocal calls
+        calls += 1
+        batch_atomic_write([PlannedWrite(target, "committed\n")], vault_root=vault)
+        raise _committed_error(tmp_path, targets=("Knowledge Base/Notes/note.md",))
+
+    persist = IdempotencyStore._persist_committed_failure  # noqa: SLF001
+    failures = 0
+
+    def lose_the_failure_twice(self, *args, **kwargs):  # noqa: ANN001, ANN202
+        nonlocal failures
+        failures += 1
+        if failures <= 2:
+            raise sqlite3.OperationalError("disk I/O error")
+        return persist(self, *args, **kwargs)
+
+    monkeypatch.setattr(IdempotencyStore, "_persist_committed_failure", lose_the_failure_twice)
+    command = _command(writes=True, leaf=commits_then_fails_its_cleanup)
+
+    codes = []
+    for _ in range(3):  # the call, a retry whose resume also fails to record it, then one that records it
+        with pytest.raises(Exception) as failed:  # noqa: PT011 - the first send raises the leaf's own error type
+            manager.invoke(command, (tmp_path / "vault",), {}, idempotency_key="cleanup-lost",
+                           idempotency_principal_scope="principal:alice")
+        codes.append(getattr(failed.value, "code", None))
+
+    assert codes == ["BATCH_CLEANUP_INCOMPLETE"] * 3
     assert calls == 1
 
 
@@ -3596,6 +3825,196 @@ def test_completed_result_receipt_failure_is_committed_uncertain(
 
     assert target.read_text(encoding="utf-8") == "committed\n"
     assert calls == 1
+
+
+_BINDING = {"store_id": "8a5f3a52-7f4e-4c4f-9a43-4d0b6f1c2e11", "commit_seq": 3, "head_hash": "a" * 64}
+
+
+def _unreported():
+    return writer_lease_module.head_unreported(
+        message="kept locally", remediation="Keep this store.", fate="Only this store holds it.", binding=_BINDING)
+
+
+def _unreported_commit(tmp_path: Path, calls: list[int]):
+    """A leaf that commits a file and then cannot report its store's head, as a collection create can."""
+    (tmp_path / "Knowledge Base").mkdir(exist_ok=True)
+    target = tmp_path / "note.md"
+
+    def commit(vault: Path) -> None:
+        calls.append(1)
+        batch_atomic_write([PlannedWrite(target, "committed\n")], vault_root=vault)
+        raise _unreported()
+
+    manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
+    command = _command(writes=True, leaf=commit)
+
+    def send() -> object:
+        return manager.invoke(command, (tmp_path,), {}, idempotency_key="unreported",
+                              idempotency_principal_scope="principal:alice")
+    return manager, send
+
+
+def _claim(manager: LeaseManager) -> tuple[str, str, bytes | None]:
+    with sqlite3.connect(manager.idempotency.path) as conn:
+        return conn.execute("SELECT key, state, result FROM mutations").fetchone()
+
+
+@pytest.mark.parametrize("settled_by", ["retry", "sweep"])
+def test_a_commit_whose_head_is_unreported_reads_as_unknown_until_its_report_lands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settled_by: str,
+) -> None:
+    """Defect: the claim kept a pickled marker that an older release refused as `IDEMPOTENCY_IN_PROGRESS` without
+    `committed`, so its intake kept the save as one that wrote nothing; and a redeem sweep read it as unknown forever."""
+    from evermatter import write_intake_kept
+
+    calls: list[int] = []
+    reports: list[str | None] = []
+    manager, send = _unreported_commit(tmp_path, calls)
+
+    def unreachable(binding: Mapping[str, object], request_id: str | None) -> None:
+        reports.append(request_id)
+        raise _unreported()
+
+    monkeypatch.setattr(manager, "report_collection_head", unreachable)
+    with pytest.raises(OpError) as first:
+        send()
+
+    assert first.value.code == "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN"
+    assert write_intake_kept.commit_answer(first.value) is None
+    key, state, stored = _claim(manager)
+    # A release since v0.217.0 reads this state alone as an unknown outcome, never as saved.
+    assert state == "outcome_unknown"
+    record = json.loads(stored)
+    assert record["binding"] == _BINDING
+    answer = OpError(record["code"], "recorded", details={"committed": record["committed"],
+                                                          "unapplied": record["unapplied"]})
+    assert write_intake_kept.commit_answer(answer) is None
+    with pytest.raises(OpError) as again:
+        send()
+    assert again.value.code == "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN"
+    assert manager.idempotency.dead_redeem_claim(key, None, report_head=unreachable) == ("owed", None)
+    assert calls == [1] and len(reports) == 2 and reports[0] is not None
+
+    receipts = {reports[0]: {"item_key": "row-1"}}
+    monkeypatch.setattr(manager, "report_collection_head", lambda binding, request_id: receipts.get(request_id))
+    monkeypatch.setattr(manager, "collection_receipt", receipts.get)
+    if settled_by == "sweep":
+        assert manager.idempotency.dead_redeem_claim(
+            key, None, report_head=manager.report_collection_head) == ("applied", None)
+    # The retry that settles the record, or the first one after the sweep did, and every later one return the receipt.
+    for _ in range(2):
+        with pytest.raises(OpError) as settled:
+            send()
+        assert write_intake_kept.commit_answer(settled.value) is True
+        assert settled.value.details["receipt"] == {"item_key": "row-1"}
+    assert _claim(manager)[1] == "committed_uncertain" and calls == [1]
+
+
+def test_a_queued_save_whose_commit_owes_its_head_report_settles_once_the_head_is_acknowledged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the queued-save sweep read a claim that owed its head report as final and never read it again, so the
+    save stayed unknown after the coordinator had acknowledged the head."""
+    from evermatter import write_intake_unknown
+
+    calls: list[int] = []
+    manager, send = _unreported_commit(tmp_path, calls)
+    acknowledged = [False]
+
+    def report(binding: Mapping[str, object], request_id: str | None) -> None:
+        if not acknowledged[0]:
+            raise _unreported()
+
+    monkeypatch.setattr(manager, "report_collection_head", report)
+    with pytest.raises(OpError):
+        send()
+    key = _claim(manager)[0]
+    monkeypatch.setattr(writer_lease_module, "get_manager", lambda: manager)
+
+    assert write_intake_unknown.stands(tmp_path, (key,)) == ("open", None)
+    acknowledged[0] = True
+    assert write_intake_unknown.stands(tmp_path, (key,)) == ("applied", None)
+    assert _claim(manager)[1] == "committed_uncertain" and calls == [1]
+
+
+def test_an_unreported_commit_whose_record_cannot_be_written_answers_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a record that failed left the claim `executing` while the answer asked for a same-identity retry,
+    which could only read the claim as in progress, then as unknown."""
+    calls: list[int] = []
+    manager, send = _unreported_commit(tmp_path, calls)
+
+    def unwritable(self: object) -> bytes:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(writer_lease_module._HeadReportOwed, "to_json", unwritable)
+    with pytest.raises(OpError) as answer:
+        send()
+
+    assert answer.value.code == "MUTATION_OUTCOME_UNKNOWN"
+    assert answer.value.as_public_dict()["committed"] is None
+    with pytest.raises(OpError) as retry:
+        send()
+    # The claim says what the answer said, and the leaf does not run again.
+    assert retry.value.code == "MUTATION_OUTCOME_UNKNOWN" and calls == [1]
+
+
+def test_a_renewal_request_during_a_renewal_starts_one_follow_up_that_reports_the_newer_head(tmp_path: Path) -> None:
+    """Defect: the renewer dropped a request that arrived while a renewal ran, so a create that committed after that
+    renewal read the store's head had its head acknowledged only a whole renewal interval later."""
+    store_id, instance_id = "8a5f3a52-7f4e-4c4f-9a43-4d0b6f1c2e11", "1d6b0a4e-3c2f-4b8e-9f1a-2e7d5c9b8a01"
+    before, after = (writer_lease_module.CollectionStoreHead(store_id, instance_id, seq, character * 64)
+                     for seq, character in ((1, "a"), (2, "b")))
+    current, renewed, pending = [before], [], []
+    first_started, first_resumed, follow_up = threading.Event(), threading.Event(), threading.Event()
+
+    class Store:
+        def report_head(self, token: int) -> object:
+            return current[0]
+
+    class Client:
+        def renew(self, token: int, *, collection_store_capability: str, collection_store_head: object) -> LeaseRecord:
+            renewed.append(collection_store_head)
+            if len(renewed) == 1:
+                first_started.set()
+                assert first_resumed.wait(_HOLD_SECONDS)
+            else:
+                # Both requests made during the first renewal ask for this one follow-up, and for nothing more.
+                pending.append(manager._stop.renew_requested.is_set())
+                follow_up.set()
+            return LeaseRecord("desktop", time.time() + 3600, token, True, collection_store_head=collection_store_head)
+
+    # A long interval: only a request can start a renewal within the test.
+    manager = LeaseManager(LeaseConfig(url="https://lease.example", vault_id="main", replica_id="desktop",
+                                       ttl_seconds=3600, state_dir=tmp_path), client=Client())
+    manager._fencing_token = 1
+    manager._collection_store = Store()
+    renewer = threading.Thread(target=manager._renew_loop, daemon=True)
+    renewer.start()
+    try:
+        deadline = time.monotonic() + _OBSERVE_SECONDS
+        while manager._renew_due_at is None:
+            assert time.monotonic() < deadline, "the renewer never began its wait"
+            time.sleep(0.01)
+        manager.request_store_renewal()
+        assert first_started.wait(_OBSERVE_SECONDS)
+        # A create commits after the running renewal read the store's head, and asks twice.
+        current[0] = after
+        manager.request_store_renewal()
+        manager.request_store_renewal()
+        first_resumed.set()
+
+        assert follow_up.wait(_OBSERVE_SECONDS), "the request made during a renewal was dropped"
+        assert renewed == [before, after] and pending == [False]
+        deadline = time.monotonic() + _OBSERVE_SECONDS
+        while manager.acknowledged_store_head() != after:
+            assert time.monotonic() < deadline, "the follow-up's head was never acknowledged"
+            time.sleep(0.01)
+    finally:
+        first_resumed.set()
+        manager._stop.set()
+        renewer.join(timeout=_HOLD_SECONDS)
 
 
 def test_uncommitted_result_is_completed_without_a_graph_receipt(
@@ -4891,18 +5310,6 @@ def _idle_manager(
     )
 
 
-def test_idle_release_config_defaults_to_60_seconds() -> None:
-    assert LeaseConfig().idle_release_seconds == 60.0
-    config = LeaseConfig.from_env(
-        {
-            "EVERMATTER_WRITER_LEASE_URL": "https://lease.example",
-            "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
-            "EVERMATTER_WRITER_LEASE_REPLICA_ID": "desktop",
-        }
-    )
-    assert config.idle_release_seconds == 60.0
-
-
 def test_single_host_keeps_an_idle_lease_unless_an_idle_period_is_set() -> None:
     single_host = {
         "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
@@ -4919,7 +5326,8 @@ def test_single_host_keeps_an_idle_lease_unless_an_idle_period_is_set() -> None:
 def test_idle_release_config_zero_disables_and_is_valid() -> None:
     config = LeaseConfig.from_env(
         {
-            "EVERMATTER_WRITER_LEASE_URL": "https://lease.example",
+            "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+            "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:8766",
             "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
             "EVERMATTER_WRITER_LEASE_REPLICA_ID": "desktop",
             "EVERMATTER_WRITER_LEASE_IDLE_SECONDS": "0",
@@ -4932,7 +5340,8 @@ def test_idle_release_config_rejects_a_value_between_zero_and_ttl() -> None:
     with pytest.raises(ValueError, match="EVERMATTER_WRITER_LEASE_IDLE_SECONDS"):
         LeaseConfig.from_env(
             {
-                "EVERMATTER_WRITER_LEASE_URL": "https://lease.example",
+                "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+                "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:8766",
                 "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
                 "EVERMATTER_WRITER_LEASE_REPLICA_ID": "desktop",
                 "EVERMATTER_WRITER_LEASE_TTL": "30",
@@ -4944,7 +5353,8 @@ def test_idle_release_config_rejects_a_value_between_zero_and_ttl() -> None:
 def test_idle_release_config_accepts_a_value_at_or_above_ttl() -> None:
     config = LeaseConfig.from_env(
         {
-            "EVERMATTER_WRITER_LEASE_URL": "https://lease.example",
+            "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+            "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:8766",
             "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
             "EVERMATTER_WRITER_LEASE_REPLICA_ID": "desktop",
             "EVERMATTER_WRITER_LEASE_TTL": "30",
@@ -5287,14 +5697,6 @@ def test_owner_lock_registration_failure_falls_back_to_ownerless_grace(
             idempotency_principal_scope="principal:alice",
         )
     assert pending.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
-
-def test_idle_release_default_tracks_a_raised_ttl() -> None:
-    """Raising EVERMATTER_WRITER_LEASE_TTL alone must never brick startup on the
-    idle>=ttl validation: the unset-idle default tracks the TTL."""
-    config = LeaseConfig.from_env({"EVERMATTER_WRITER_LEASE_TTL": "90"})
-    assert config.idle_release_seconds == 90.0
-    assert LeaseConfig.from_env({}).idle_release_seconds == 60.0
-
 
 def test_probe_acquire_does_not_refresh_idle_activity(tmp_path: Path) -> None:
     """An availability probe (media worker polls every 5s) must not count as
@@ -6206,7 +6608,10 @@ def test_idempotency_store_holds_no_sqlite_handle_after_construction(tmp_path: P
     finally:
         gc.enable()
 
-    assert "idempotency.sqlite-wal" not in before
+    if not hasattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE"):
+        # Here the last close deletes the WAL, so a WAL left behind means a handle is still open. A Python that
+        # can keep the WAL keeps it on every close (sidecar_store.skip_checkpoint_on_close), leaked or not.
+        assert "idempotency.sqlite-wal" not in before
     assert before == after
 
 
@@ -6356,3 +6761,208 @@ def test_a_proved_reference_refusal_waits_for_retry_permission(tmp_path, permiss
                          existing_only=lambda: True) == {"ok": True}
     finally:
         write_intake._REPLAY.reset(token)
+
+
+# --- OpenSpec settle-unknown-save-outcomes, tasks 1.2 and 1.3: a kept save's unknown claim holds only while a row
+# of the call holds it. Each save runs in a real process that dies before its commit, as a crash leaves it.
+
+_DIED_KEY = "the-save-that-died"  # the key that `test_write_intake_sweep._SAVE_THEN_DIE` sends
+_OBSERVATION = {"path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
+                "operation": "add", "category": "operating_constraint", "content": "A save that died lands once"}
+
+
+def _died_and_swept(vault: Path, sent: dict, tool: str) -> str:
+    """Run `sent` in a process that dies before its commit, then let the dead-claim sweep keep it; its reference."""
+    from test_write_intake_sweep import _save_and_die
+
+    from evermatter import write_intake, write_intake_sweep
+
+    _save_and_die(vault, "canonical_commit_started", sent, tool=tool)
+    assert write_intake_sweep.sweep(vault) == 1
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        (intake_id,) = conn.execute("SELECT id FROM intake ORDER BY seq DESC LIMIT 1").fetchone()
+    return write_intake.ref_for(intake_id)
+
+
+def _as_an_earlier_release_left_it(vault: Path, ref: str) -> None:
+    """Drop what this release adds to an unknown row: its claim key and its read-first mark."""
+    from evermatter import write_intake
+
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET claim_key = NULL, read_first = NULL, read_first_at = NULL WHERE id = ?",
+                     (ref.removeprefix(write_intake.REF_PREFIX),))
+
+
+def _the_same_call(vault: Path, sent: dict, tool: str) -> dict:
+    from evermatter import commands
+    from evermatter.governance.principal import local_owner_principal, request_scope
+
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == tool)
+    with request_scope(local_owner_principal(surface="mcp")):
+        return writer_lease_module.invoke_command(command, vault, idempotency_key=_DIED_KEY, **sent)
+
+
+def _unsettled(vault: Path) -> list[str]:
+    from evermatter import write_intake
+    from evermatter.governance.principal import local_owner_principal, request_scope
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        block = write_intake.with_unsettled_writes(vault, {"user_summary": "Recalled."})
+    return [save["ref"] for save in block.get("unsettled_writes", {}).get("saves", [])]
+
+
+def _held_for(vault: Path, sent: dict) -> int:
+    return (vault / sent["path"]).read_text(encoding="utf-8").count(sent["content"])
+
+
+def _statuses(vault: Path, collection: str) -> list[str]:
+    from test_write_intake import _command, _send
+
+    return [row["status"] for row in _send(_command("record_memory"), vault,
+                                           {"action": "query", "collection": collection})["rows"]]
+
+
+def test_the_same_call_after_a_kept_save_ended_unknown_commits_once_and_closes_its_row(vault: Path) -> None:
+    """Defect: the save's own identity answered `MUTATION_OUTCOME_UNKNOWN` to every identical call for its whole
+    retry window, so a kept save that had not landed could not be sent again."""
+    from test_write_intake import _ledger_declaring_a_status, _record_a_draft_entry, _status_call
+
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    sent = _status_call(collection, "update", "published", **guards)
+    ref = _died_and_swept(vault, sent, "record_memory")
+    assert ref in _unsettled(vault)
+
+    reply = _the_same_call(vault, sent, "record_memory")
+
+    assert _statuses(vault, collection) == ["published"], reply
+    assert "identical retry" not in json.dumps(reply) and "fail-closed" not in json.dumps(reply)
+    assert ref not in _unsettled(vault)
+
+
+def test_a_covered_append_that_no_row_holds_runs_on_its_same_call_and_names_a_possible_second_copy(
+    vault: Path,
+) -> None:
+    """Defect: with no row kept, the unknown claim held the call for good; now it runs, and the agent learns once that
+    the note may hold the observation twice."""
+    from test_write_intake_sweep import _save_and_die
+
+    from evermatter import write_intake_settle
+
+    _save_and_die(vault, "canonical_commit_started", _OBSERVATION, tool="observe_memory")
+
+    reply = _the_same_call(vault, _OBSERVATION, "observe_memory")
+
+    assert reply["user_summary"].count(write_intake_settle.SECOND_COPY[0]) == 1, reply
+    assert _held_for(vault, _OBSERVATION) == 1
+
+
+@pytest.mark.parametrize("later", ["within-the-window", "past-the-window", "after-the-prune"])
+def test_an_append_settled_as_landed_answers_saved_in_its_window_and_runs_after_it(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, later: str,
+) -> None:
+    """Defect: a save that the agent found landed still answered `MUTATION_OUTCOME_UNKNOWN` to its identical call;
+    once the window or the row is gone, the call is a new save with no second-copy warning."""
+    from evermatter import write_intake, write_intake_settle
+    from evermatter.governance.principal import local_owner_principal, request_scope
+
+    ref = _died_and_swept(vault, _OBSERVATION, "observe_memory")
+    with request_scope(local_owner_principal(surface="mcp")):
+        write_intake_settle.prepare(vault, ref, "settle", "landed", "the note holds the observation")
+    if later == "past-the-window":
+        wall = time.time
+        monkeypatch.setattr(time, "time", lambda: wall() + 25 * 3600)
+    if later == "after-the-prune":
+        with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            conn.execute("DELETE FROM intake WHERE id = ?", (ref.removeprefix(write_intake.REF_PREFIX),))
+
+    reply = _the_same_call(vault, _OBSERVATION, "observe_memory")
+
+    if later == "within-the-window":
+        assert reply["user_summary"] == "Saved: an identical save already landed.", reply
+        assert _held_for(vault, _OBSERVATION) == 0
+    elif later == "past-the-window":
+        # The applied row is a known outcome, so the call that runs names no second copy.
+        assert write_intake_settle.SECOND_COPY[0] not in reply["user_summary"], reply
+        assert _held_for(vault, _OBSERVATION) == 1
+    else:
+        # No row is left to say how the earlier attempt ended, so the reply keeps the sentence (design decision 2).
+        assert reply["user_summary"].count(write_intake_settle.SECOND_COPY[0]) == 1, reply
+        assert _held_for(vault, _OBSERVATION) == 1
+
+
+def test_an_earlier_releases_kept_observation_runs_once_on_its_senders_same_call(vault: Path) -> None:
+    """Defect: a kept save that an earlier release left, with no claim key and its claim left running with no owner,
+    held its sender's identical call for good."""
+    ref = _died_and_swept(vault, _OBSERVATION, "observe_memory")
+    _as_an_earlier_release_left_it(vault, ref)
+    with writer_lease_module.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        conn.execute("UPDATE mutations SET state = 'executing', owner = NULL WHERE key LIKE ?", (f"%{_DIED_KEY}%",))
+
+    reply = _the_same_call(vault, _OBSERVATION, "observe_memory")
+
+    assert "identical retry" not in json.dumps(reply), reply
+    assert _held_for(vault, _OBSERVATION) == 1
+    assert ref not in _unsettled(vault)
+
+
+@pytest.mark.parametrize("ended_by", ["the-persons-dismissal", "the-agents-superseded"])
+def test_an_earlier_releases_unknown_save_runs_once_after_it_is_dismissed_or_superseded(
+    vault: Path, ended_by: str,
+) -> None:
+    """Defect: a dismissal or a supersession closed the row, yet the claim it left still refused the call; no new row
+    names the save after the call lands."""
+    from test_write_intake import _ledger_declaring_a_status, _record_a_draft_entry, _status_call
+
+    from evermatter import write_intake, write_intake_settle
+    from evermatter.governance.principal import local_owner_principal, request_scope
+
+    collection = None
+    if ended_by == "the-persons-dismissal":
+        sent, tool = _OBSERVATION, "observe_memory"
+    else:
+        collection = _ledger_declaring_a_status(vault)
+        guards, _row_id = _record_a_draft_entry(vault, collection)
+        sent, tool = _status_call(collection, "update", "published", **guards), "record_memory"
+    ref = _died_and_swept(vault, sent, tool)
+    _as_an_earlier_release_left_it(vault, ref)
+    if ended_by == "the-persons-dismissal":
+        write_intake.dismiss(vault, ref, effect_checked=True)
+    else:
+        with request_scope(local_owner_principal(surface="mcp")):
+            settled = write_intake_settle.prepare(vault, ref, "settle", "superseded", "the person moved on")
+        assert settled["settled"] == {"ref": ref, "outcome": "superseded"}
+
+    reply = _the_same_call(vault, sent, tool)
+
+    if collection is None:
+        assert _held_for(vault, sent) == 1, reply
+    else:
+        assert _statuses(vault, collection) == ["published"], reply
+    assert _unsettled(vault) == []
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM intake WHERE id != ? AND state != 'applied'",
+                            (ref.removeprefix(write_intake.REF_PREFIX),)).fetchone() == (0,)
+
+
+def test_a_call_that_ends_unknown_again_after_a_supersession_is_named_by_a_new_row(vault: Path) -> None:
+    """Defect if the superseded row named it: the person would see the old, closed save instead of the new one."""
+    from test_write_intake import _ledger_declaring_a_status, _record_a_draft_entry, _status_call
+    from test_write_intake_sweep import _save_and_die
+
+    from evermatter import write_intake_settle, write_intake_sweep
+    from evermatter.governance.principal import local_owner_principal, request_scope
+
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    sent = _status_call(collection, "update", "published", **guards)
+    ref = _died_and_swept(vault, sent, "record_memory")
+    _as_an_earlier_release_left_it(vault, ref)
+    with request_scope(local_owner_principal(surface="mcp")):
+        write_intake_settle.prepare(vault, ref, "settle", "superseded", "the person moved on")
+
+    _save_and_die(vault, "canonical_commit_started", sent)
+    assert write_intake_sweep.sweep(vault) == 1
+
+    named = _unsettled(vault)
+    assert len(named) == 1 and named != [ref], named

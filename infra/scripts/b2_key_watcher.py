@@ -61,12 +61,18 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import count
+from pathlib import Path
 from typing import Any, Protocol, TextIO
 from urllib.parse import urlsplit
 
-# v4, not v3: on 2026-11-01 the v3 b2_list_keys of a live account returned 6 of
-# its 25 keys (the v4 listing returned all 25), so a v3 watcher would be blind to
-# most keys. v4 also reports a key's restriction as the `bucketIds` list.
+# The cell id format comes from the key custodian package in the same release tree, never from a copy.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "key-custodian" / "src"))
+
+from keycustodian.cells import CELL_ID_RE  # noqa: E402
+
+# v4, not v3: the v3 b2_list_keys can leave out keys that the v4 listing returns
+# (seen on 2026-11-01), so a v3 watcher would miss keys. v4 also reports a key's
+# restriction as the `bucketIds` list.
 API_VERSION = "v4"
 AUTHORIZE_URL = f"https://api.backblazeb2.com/b2api/{API_VERSION}/b2_authorize_account"
 SCHEMA_VERSION = 1
@@ -140,10 +146,9 @@ DAY_SECONDS = 86_400
 HIDE_LATENESS_SECONDS = DAY_SECONDS
 PROVIDER_DELAY_SECONDS = 2 * DAY_SECONDS
 
-# A cell prefix is `cells/<cell id>/`. The cell id is the 16-character base32 body of
-# cellctl's namespace rule `exo-cell-[a-z2-7]{16}`. That protocol fixes the shape, so a
-# regex over this closed form is sound; it checks a format, not what anyone meant.
-_CELL_ID = re.compile(r"[a-z2-7]{16}")
+# A cell prefix is `cells/<cell id>/`, with the key custodian's cell id format. That format fixes
+# the shape, so a regex over this closed form is sound; it checks a format, not what anyone meant.
+_CELL_ID = CELL_ID_RE
 _CELL_PREFIX = re.compile(rf"cells/({_CELL_ID.pattern})/")
 _ACCOUNT_LABEL = re.compile(r"[a-z0-9-]{1,32}")
 _ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")

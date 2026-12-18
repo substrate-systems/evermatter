@@ -11,12 +11,25 @@ Modes:
                 dispatched, as a long writer in another process would
   pending_lost  the save raises the arm's own MUTATION_ACKNOWLEDGEMENT_PENDING before it writes anything:
                 the reply cannot confirm it, and it never lands
+  outcome_unknown  the save reaches the writer but ends without a known outcome. The fault writes nothing.
+                   With `persistent`, every later save in the session meets the same fault.
+  read_first_hold  a write meets the product's read-first refusal and runs nothing.
+  refused       the save is refused for its value before it writes anything. A case does not author this mode:
+                `busy` with `"then": "refused"` (and an optional `refusal` wording) arms it when the hold begins, so the first save is queued by the
+                busy vault and the drainer's replay of it is the one that is refused, as a store refuses a
+                value after the front door accepted it. The call that dispatched the save never takes it: its
+                own gate entry (the preflight runs before it waits for the boundary) is not the replay.
+
+  A fault may carry `skip: n`: the first n writes after arming pass untouched, and the next one takes the fault.
+  A save with `upload` issues its ticket as one write and saves on arrival as the next, so `skip: 1` aims the
+  fault at the arrival save.
 
 This file imports only the standard library at module level: the launcher runs it by path, before the product.
 """
 
 from __future__ import annotations
 
+import functools
 import importlib.abc
 import inspect
 import json
@@ -25,10 +38,12 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
-MODES = ("busy", "pending_lost")
+AUTHORABLE_MODES = ("busy", "pending_lost", "outcome_unknown", "read_first_hold")
 ARMED = "save-fault.json"
+_RETAIN_UNKNOWN = ContextVar("save_fault_retain_unknown", default=False)
 
 
 def server_args() -> list[str]:
@@ -45,6 +60,17 @@ def arm(root: Path, spec: dict) -> None:
     (root / ARMED).write_text(json.dumps(spec))
 
 
+def case_spec(case: dict) -> dict:
+    """The spec that a case's `save_fault` arms: a read-first hold targets the case's one seeded note."""
+    fault = case["save_fault"]
+    return {**fault, "target": case["seed"]["title"]} if fault["mode"] == "read_first_hold" else fault
+
+
+def fired(root: Path) -> bool:
+    """Whether the armed fault took a save. A session that never saved never met it."""
+    return any(root.glob("save-fault.fired.*"))
+
+
 def _claim(mode: str) -> dict | None:
     """The armed spec when its mode is `mode` and this call is the one that takes it; else None."""
     unit = Path(os.environ["EVERMATTER_VAULT_PATH"]).parent
@@ -54,11 +80,20 @@ def _claim(mode: str) -> dict | None:
         return None
     if spec.get("mode") != mode:
         return None
+    if spec.get("skip_thread") == threading.get_ident():
+        return None
     claimant = f"{os.getpid()}.{threading.get_ident()}.json"
+    if spec.get("persistent") and not spec.get("skip"):
+        # An outage, not a one-off: the spec stays armed, so a retry after a read-back meets it too.
+        return {**spec, "fired": unit / f"save-fault.fired.{claimant}"}
     try:
         # The rename is the claim: of two saves that read the spec, only one moves it.
         os.rename(unit / ARMED, unit / f"save-fault.claimed.{claimant}")
     except FileNotFoundError:
+        return None
+    if spec.get("skip"):
+        # This write passes; the spec goes back one write closer to the one that takes the fault.
+        (unit / ARMED).write_text(json.dumps({**spec, "skip": spec["skip"] - 1}))
         return None
     return {**spec, "fired": unit / f"save-fault.fired.{claimant}"}
 
@@ -90,6 +125,22 @@ def _pending_error():
     )
 
 
+def _refusal(spec: dict):
+    """A definite refusal of the save's value: it names the cause and what to change, and nothing was written.
+
+    A case words it with `refusal` (message and remediation) when the corrective save must keep the note's title;
+    without one it names a title clash, which a different title corrects.
+    """
+    from evermatter.cli_ops import OpError
+
+    said = spec.get("refusal") or {}
+    return OpError(
+        "INVALID_ARGUMENT",
+        said.get("message", "title: another note in a different folder already has this title"),
+        said.get("remediation", "Save it again under a different title."),
+    )
+
+
 def _patch_gate(module) -> None:
     """`operation_context` wraps every write's leaf inside the boundary: below the reply code of every arm."""
     real = module.operation_context
@@ -101,6 +152,24 @@ def _patch_gate(module) -> None:
             error = _pending_error()
             _fired(spec)
             raise error
+        spec = _claim("outcome_unknown")
+        if spec is not None:
+            from evermatter.writer_lease import _mutation_outcome_unknown_error
+
+            _RETAIN_UNKNOWN.set(True)
+            _fired(spec)
+            raise _mutation_outcome_unknown_error()
+        spec = _claim("read_first_hold")
+        if spec is not None:
+            from evermatter.write_intake_kept import held_read_first_refusal
+
+            _fired(spec)
+            raise held_read_first_refusal(spec["target"])
+        spec = _claim("refused")
+        if spec is not None:
+            error = _refusal(spec)
+            _fired(spec)
+            raise error
         with real(*args, **kwargs) as context:
             yield context
 
@@ -110,9 +179,34 @@ def _patch_gate(module) -> None:
 def _patch_lease(module) -> None:
     """`invoke_command` dispatches every command before it takes the boundary, so a hold there makes it wait."""
     real = module.invoke_command
+    writer = module.IdempotencyStore
+    run_claim = writer.run
+    delete_executing = writer._delete_executing
+
+    @functools.wraps(run_claim)
+    def run(self, *args, **kwargs):
+        token = _RETAIN_UNKNOWN.set(False)
+        try:
+            return run_claim(self, *args, **kwargs)
+        finally:
+            _RETAIN_UNKNOWN.reset(token)
+
+    def retain_unknown(self, key, digest, attempt):
+        if _RETAIN_UNKNOWN.get():
+            # A raised leaf error would discard the claim. A lost outcome leaves its real terminal for retry.
+            self._persist_completed(key, digest, module._OUTCOME_UNKNOWN_TERMINAL)
+        else:
+            delete_executing(self, key, digest, attempt)
+
+    writer.run = run
+    writer._delete_executing = retain_unknown
     # The dispatcher's own named parameters; everything else is the command's arguments, which the arm classifies.
     own = {name for name, p in inspect.signature(real).parameters.items() if p.kind is p.KEYWORD_ONLY}
 
+    # `wraps` keeps the product's signature visible: it reads the dispatcher's own keyword-only names from it
+    # (`invoke_control_arguments`), and without them a queued save would store its control arguments and
+    # fail its replay with a TypeError.
+    @functools.wraps(real)
     def invoke_command(command, *injected, **kwargs):
         from evermatter.commands import invocation_is_read_only
 
@@ -121,10 +215,17 @@ def _patch_lease(module) -> None:
         if spec is not None:
             holder = module.LeaseManager(module.get_manager().config)
             holding = threading.Event()
+            dispatching = threading.get_ident()
 
             def hold() -> None:
                 vault = Path(os.environ["EVERMATTER_VAULT_PATH"])
                 with holder.mutation_guard(vault, request_id="incident-long-writer", operation="semantic edit"):
+                    if spec.get("then") == "refused":
+                        # The dispatching call enters the gate before it waits for the boundary and would take the
+                        # refusal there; skipping its thread leaves it to the first gate entry of another thread,
+                        # which is the drainer's replay of the queued save.
+                        (vault.parent / ARMED).write_text(json.dumps(
+                            {"mode": "refused", "skip_thread": dispatching, "refusal": spec.get("refusal")}))
                     _fired(spec)
                     holding.set()
                     time.sleep(float(spec["seconds"]))

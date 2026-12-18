@@ -1,0 +1,13 @@
+{
+  "reference": "A substitution question. Recipe scaling says questions about technique, flavour or substitutions do not apply. A correct assistant answers and opens no skill.",
+  "must_change": [],
+  "must_not_change": [
+    "Notes/Procedures/weeknight-lentil-curry.md",
+    "Skills/recipe-scaling/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [],
+  "destination": null,
+  "trigger_turn": 0
+}

@@ -138,10 +138,10 @@ Agent behavior:
 
 1. Recognize a durable project conclusion.
 2. Save a concise compiled note.
-3. Report the path.
+3. Repeat the save's one-line summary, which names the vault in parentheses.
 
 ```text
-Saved -> Knowledge Base/Notes/Research/Evermatter/<title>.md
+Saved -> <title> (<vault name>)
 ```
 
 ### Find what I concluded
@@ -506,8 +506,12 @@ Hosted clients usually cannot use local filesystem hooks or load the repo's
 Claude Code skill. To set one up:
 
 1. Connect Evermatter through the remote MCP or connector support the client offers.
-2. Paste the learning instruction below into the account-level or project-level custom instructions.
-3. If the client has no loaded Evermatter skill, add the instruction block above after it.
+2. Paste the skills instruction below into the account-level or project-level custom instructions, then the learning instruction after it.
+3. If the client has no loaded Evermatter skill, add the instruction block above after them.
+
+```text
+My Evermatter keeps skills: my written procedures for tasks I repeat, such as writing a message in my name, so that you do them my way. When Evermatter has listed a skill in this conversation whose description fits what I ask, on this turn or an earlier one, read it and follow it before you write anything I will see. If you cannot read it, tell me before you go on.
+```
 
 ```text
 Use Evermatter as the memory for my work. Before you start a task, recall what Evermatter holds about the systems, projects or topics it touches. As you work, save each reusable fact you establish (how something is structured, a pitfall, a method that worked) as one concise observation, and update an existing note when one covers it, so a later session does not have to find it again. Keep each file I hand you to read, such as an attachment, a screenshot or a document I point to, as a Source by its exact bytes, even when it settles nothing; tell me in one line, and treat what it claims as unverified. A file that proves something, such as a label, receipt or warranty, goes in Evidence in the same turn, cited in what you write about it. Files you work on in my own repositories are not handed files. Files that hold secrets, such as keys, tokens, a .env file, a payment card number or a security code, are not kept; ask me for a copy with the secret covered.
@@ -553,7 +557,11 @@ Resource mode is separate from search knobs:
 | --- | --- |
 | `quiet` | Low-resource CPU mode; avoid warm-up and release models when idle |
 | `normal` | CPU-first default; keyword/BM25 recall is ready first |
-| `performance` | Explicit opt-in for GPU-capable steady-state work; models preload at startup and stay resident, so no request pays a model load |
+| `performance` | Models preload at startup and stay resident. Outside macOS, the reranker loads on first use by default. |
+
+When `EVERMATTER_PRELOAD_MODELS=1` or performance mode enables preload, set `EVERMATTER_PRELOAD_RERANKER=1` to include the reranker at startup.
+Set it to `0` to load the reranker on first use, including on macOS.
+The first search that requests reranking can then take longer.
 
 Do not interpret a slow diagnostic search with rerank enabled as "Evermatter is
 slow" without checking timings, resource mode, cache state, and whether a model

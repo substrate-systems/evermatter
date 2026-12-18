@@ -40,7 +40,7 @@ def build_nested_vault(root: Path) -> None:
     _page(
         root,
         f"{KB}/Notes/Insights/Why churn rose.md",
-        {"type": "insight", "title": "Why churn rose"},
+        {"type": "insight", "title": "Why churn rose", "exomem_id": "00000000-0000-4000-8000-000000000910"},
         "# Why churn rose\n\n## Findings\n",
     )
     _page(
@@ -51,7 +51,7 @@ def build_nested_vault(root: Path) -> None:
     _page(
         root,
         f"{KB}/Notes/Research/Pricing/pricing-experiments.md",
-        {"type": "research-note", "title": "Pricing experiments"},
+        {"type": "research-note", "title": "Pricing experiments", "exomem_id": "00000000-0000-4000-8000-000000000911"},
     )
     _page(
         root,

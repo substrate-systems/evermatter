@@ -147,9 +147,9 @@ def test_force_init_reconciles_organizations_without_overwriting_entity_index(
     text = entity_index.read_text(encoding="utf-8")
     assert "# Entity Catalog" in text
     assert "Custom operator prose." in text
-    assert "People]] (0) — curated" in text
+    assert "- People (0) — curated" in text
     assert "## Recent\n\nKeep this section." in text
-    assert "Entities/Organizations/|Organizations]] (0)" in text
+    assert "- Organizations (0)" in text
 
 
 def test_force_init_creates_folders_from_an_existing_entity_type_registry(

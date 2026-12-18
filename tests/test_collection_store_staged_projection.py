@@ -68,6 +68,40 @@ def test_store_query_filters_on_governed_values(store, field_spec, value, who, m
     assert result.total_matched == matched and result.returned == matched
 
 
+def test_a_default_query_decides_links_only_for_the_rows_that_show_its_columns(store, monkeypatch):
+    """Default columns once decided the links of every leading row before the first was projected, so one row of a
+    link-heavy collection ran out of its query budget. When the first row shows every column, only its links and the
+    returned row's are decided."""
+    text = manifest_text().replace(
+        "    count: {type: integer}\n",
+        "    count: {type: integer}\n"
+        "    related_notes: {type: array, items: {type: link}}\n"
+        "    evidence: {type: array, items: {type: link}}\n",
+    )
+    store.create_collection(manifest_path(), text, why="capture", scaffold=False)
+    for n in range(30):
+        store.append_record(CID, item={"title": f"Row {n:02d}", "count": n,
+                                       "related_notes": [f"[[Knowledge Base/Notes/related-{n}]]"],
+                                       "evidence": [f"[[Knowledge Base/Notes/evidence-{n}]]"]}, why="observe")
+    store.reconcile_views()
+    decided: set[str] = set()
+    prime = record_governance._LinkProjector.prime
+
+    def spy(self, rows):
+        rows = list(rows)
+        decided.update(link for row in rows for field in ("related_notes", "evidence") for link in row.get(field, ()))
+        prime(self, rows)
+
+    monkeypatch.setattr(record_governance._LinkProjector, "prime", spy)
+    with request_scope(owner_principal(surface="mcp")), preview_store(store.root, store.handle):
+        result = record_governance.query_collection(store.root, CID, sort_by="count", limit=1)
+
+    assert result.returned == 1 and {"related_notes", "evidence"} <= set(result.columns)
+    first = result.rows[0]
+    # The returned row's links, and those of the first row in store order, which shows every column.
+    assert {*first["related_notes"], *first["evidence"]} <= decided and len(decided) <= 4, decided
+
+
 def test_optional_schema_collision_cannot_remove_synthesized_store_metadata(store):
     """A declared but absent link field must not govern the query's collection identity."""
     text = manifest_text().replace(

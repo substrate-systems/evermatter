@@ -28,7 +28,7 @@ agent is doing right now.
 - `evermatter-research` - gather sources and save attributed findings.
 - `evermatter-reflect` - extract decisions, failures, patterns, open questions, and next actions.
 - `evermatter-curate` - improve links and compiled-note quality safely.
-- `evermatter-defrag` - reconcile duplicate, stale, or conflicting memory.
+- `evermatter-merge` - merge duplicate, stale, or conflicting memory.
 - `evermatter-review` - drain review and audit queues.
 - `evermatter-media` - search and inspect PDFs, images, audio, video, and other artifacts.
 
@@ -42,6 +42,13 @@ src/evermatter/_scaffold/_Schema/workflow-skills/
 
 `evermatter init` copies them into new vaults under
 `.exomem/schema/workflow-skills/`, outside the note namespace.
+
+A release that changes this guidance reaches clients in two ways. `read_instructions` serves
+the installed release's text, so a managed service upgrade changes it at once. A vault's
+`.exomem/schema/` copy updates only when `evermatter setup` runs again: on an existing vault it
+rewrites each shipped file whose text differs, leaves the vault's own registries alone, and
+reports how many it refreshed. The installed skill folders update when `evermatter install-skill`
+or `evermatter setup` runs again. A managed upgrade rewrites neither.
 
 `evermatter install-skill` installs the core `evermatter` skill and also installs each
 workflow skill as a sibling Claude Code skill folder, so clients that support

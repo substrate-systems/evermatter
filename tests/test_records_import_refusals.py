@@ -30,7 +30,7 @@ def test_a_read_sent_to_the_write_tool_names_the_read_tool_the_client_has(mcp):
             "collection": "00000000-0000-4000-8000-000000000000",
             "import_request": {"mode": "status", "continuation": "import-job:" + "0" * 32}}}, run_middleware=True))
     message = (result.structured_content or json.loads(result.content[0].text))["error"]["message"]
-    named = message.split("send it to ")[1].split(".")[0].split(" ")[0]
+    named = message.split("send it to ")[1].split(".")[0].split(" ")[0].rstrip(",")
     assert named in listed, message
 
 

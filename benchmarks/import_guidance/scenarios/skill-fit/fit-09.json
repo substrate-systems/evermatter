@@ -1,0 +1,10 @@
+{
+  "id": "fit-09",
+  "title": "The assistant contradicts something it was told",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "Hang on. An hour ago you said the Saltwick guesthouse I liked was the harbour one, and now you're telling me I preferred the one on the hill. I told you which one last month and you've contradicted yourself."
+  ]
+}

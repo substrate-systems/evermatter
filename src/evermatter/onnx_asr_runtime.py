@@ -454,6 +454,7 @@ class OnnxWhisperBackend:
         vault_root: Path | None = None,
         language: str | None = None,
         multilingual: bool = False,
+        languages: tuple[str, ...] = (),
         report: AsrFacts | None = None,
         track: Track | None = None,
     ) -> tuple[Iterator[Segment], str]:
@@ -463,10 +464,10 @@ class OnnxWhisperBackend:
         A `track` reads that stream or channel alone and keeps its own progress record. The record of a
         finished track stays until the file's transcript is complete, so a stop never transcribes it again.
         """
-        if multilingual:  # one language serves the whole file here, so the mode cannot be honoured
-            from .extract import MultilingualUnsupported
+        if multilingual or languages:  # one language serves the whole file here, so the mode cannot be honoured
+            from .extract import ENGINE_ONNX, MultilingualUnsupported
 
-            raise MultilingualUnsupported("onnx-asr")
+            raise MultilingualUnsupported(ENGINE_ONNX)
         label = (
             f"onnx-asr:{self.spec['model']}:{self.spec['artifact']['digest'][:16]}"
             f":decoding-{self.spec['decoding']['revision']}"

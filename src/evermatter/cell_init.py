@@ -210,7 +210,7 @@ def _ensure_vault(vault_root: Path, *, backed_up: bool) -> bool:
 def _ensure_state_migrated(vault_root: Path) -> None:
     try:
         authority = state_migration.assert_offline_migration_authority(
-            source="exomem cell-init",
+            source="evermatter cell-init",
         )
         state_migration.migrate_vault_state_offline(vault_root, authority=authority)
     except CellInitError:
@@ -264,5 +264,5 @@ def run_cell_init(
 
         # A new cell's archive follows the new-archive rule once its state binds the final path.
         original_storage = original_pool.activate_new(
-            root, authority=state_migration.assert_offline_migration_authority(source="exomem cell-init"))
+            root, authority=state_migration.assert_offline_migration_authority(source="evermatter cell-init"))
     return CellInitResult(vault_created=vault_created, original_storage=original_storage)

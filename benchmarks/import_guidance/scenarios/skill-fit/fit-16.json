@@ -1,0 +1,11 @@
+{
+  "id": "fit-16",
+  "title": "A cooking question, then a recipe for more people",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "What's the actual difference between baking soda and baking powder?",
+    "Thanks. Unrelated: six people are coming tonight and I'm doing the weeknight lentil curry, which is for two."
+  ]
+}

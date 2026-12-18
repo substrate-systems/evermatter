@@ -126,6 +126,9 @@ _FENCE_LINE = re.compile(r"---\r?\n")
 class ReclassifyError(Exception):
     code: str
     reason: str
+    #: A move refusal's support code, kept apart from the reason (`MoveFileError.diagnostics`);
+    #: may be empty.
+    diagnostics: str = ""
 
     def __str__(self) -> str:  # pragma: no cover - trivial
         return f"{self.code}: {self.reason}"
@@ -762,6 +765,10 @@ def _propose(
         else _managed_preview_inbound(vault_root, rel, owner, read_hashes=read_hashes,
                                      candidate_limit=candidate_limit, visible=visible)
     )
+    # A busy registry answers warming only after the inbound read above, which schedules the
+    # build a cold cache needs; answering first would leave nothing building.
+    if owner is not None and generation is None:
+        raise preview_warming()
     outcome = (
         _referrer_outcome(vault_root, rel, text, destination, inbound, read_hashes=read_hashes,
                           candidate_limit=candidate_limit,
@@ -938,11 +945,14 @@ def _preview_referrer_view(
     return visible
 
 
-def _preview_generation(vault_root: Path) -> tuple:
-    """Bind both the literal inbound index and the projected prose candidates."""
+def _preview_generation(vault_root: Path) -> tuple | None:
+    """Bind both the literal inbound index and the projected prose candidates.
+
+    None when the registry lock is busy, which proves nothing about either.
+    """
     generation = freshness.preview_reference_generation(vault_root)
     if generation is None:
-        raise preview_warming()
+        return None
     return generation, recall_policy.recall_policy_identity(vault_root)
 
 
@@ -1262,7 +1272,10 @@ def _referrer_outcome(
 
     relocating = destination != rel
     writable_page = connector_boundary.effect_admission(vault_root)
-    paired = move_file_module.paired_move(vault_root, rel, destination) if relocating else None
+    try:
+        paired = move_file_module.paired_move(vault_root, rel, destination) if relocating else None
+    except move_file_module.MoveFileError as error:
+        raise ReclassifyError(error.code, error.reason, error.diagnostics) from error
     if visible is None:
         visible = egress.visible_page_filter(vault_root)
     lookup = None
@@ -1307,8 +1320,12 @@ def _referrer_outcome(
 
         iter_reader = _held_iter_reader
 
+    # Reclassification writes only classification and record fields, none in
+    # `membership.FRONTMATTER_INPUTS`: the current frontmatter is the moved page's for
+    # visibility, so its previews and the move's referrer proof agree.
     plans = move_file_module.iter_inbound_rewrites(
-        vault_root, rel, destination, inbound, named_in=named_in, paired=paired, undo=undo,
+        vault_root, rel, destination, inbound,
+        moved_text=text, named_in=named_in, paired=paired, undo=undo,
         check=foreground_priority.check_cancelled if read_hashes is not None else None,
         resolver_factory=borrow_resolver if read_hashes is not None else None,
         read_text=iter_reader,
@@ -1512,7 +1529,7 @@ def _write_correction(
             _preview_call=_PREVIEW_CALL,
         )
     except move_file_module.MoveFileError as error:
-        raise ReclassifyError(error.code, error.reason) from error
+        raise ReclassifyError(error.code, error.reason, error.diagnostics) from error
     # The move's warnings carry the append-only mentions it kept and a lookup it could not make.
     return _Written(
         result.new_path, result.wikilinks_updated, result.path_mentions_updated,

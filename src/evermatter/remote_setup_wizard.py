@@ -1,9 +1,9 @@
-"""`exomem setup --remote` — one-command guided remote-connector onboarding.
+"""`evermatter setup --remote` — one-command guided remote-connector onboarding.
 
 Collapses the six sharp manual steps of docs/remote-quickstart.md (pick a
 tunnel, generate a signing key, populate `.env`, create the GitHub OAuth App,
 verify the live triple, add the connector) into a single interactive,
-idempotent wizard, so a non-engineer can expose exomem for claude.ai / iOS.
+idempotent wizard, so a non-engineer can expose Evermatter for claude.ai / iOS.
 
 Every step is a converger: existing `.env` values are read back as defaults and
 an already-set `EVERMATTER_JWT_SIGNING_KEY` is preserved (rotating it would orphan
@@ -13,7 +13,7 @@ server.build_server). Re-running is always safe.
 The env-var contract is the source of truth in `server.build_server`
 (require_auth branch): EVERMATTER_BASE_URL, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET,
 EVERMATTER_GITHUB_USERNAME, EVERMATTER_GITHUB_USER_ID, EVERMATTER_JWT_SIGNING_KEY, plus
-EVERMATTER_VAULT_PATH and matching coordinator credentials when HA is configured.
+EVERMATTER_VAULT_PATH and credentials for each endpoint when shared session storage is configured.
 
 CLI-only by design: it writes `.env` (secrets), reloads the environment, and
 runs doctor's live probes. All side-effect seams (`input_fn`, `print_fn`,
@@ -51,7 +51,7 @@ def generate_signing_key() -> str:
 
 
 def generate_storage_credential() -> str:
-    """Generate one shared bearer for coordinator, lease, and OAuth state."""
+    """Generate the bearer for the local coordinator."""
     return secrets.token_urlsafe(48)
 
 
@@ -468,9 +468,10 @@ def run_remote_setup(
         signing_key = generate_signing_key()
         report("signing_key", "[done] generated")
 
-    # Active/passive auth state and the writer lease share one authenticated
-    # coordinator. If HA is configured, converge all three credential views to
-    # one value. Reject conflicts before touching the environment file.
+    from .remote_oauth_storage import storage_endpoint
+    from .writer_lease import single_host_origin
+
+    # Only services on the same coordinator share a credential. Validate the settings before writing.
     writer_url = _existing("EVERMATTER_WRITER_LEASE_URL").strip()
     writer_vault_id = _existing("EVERMATTER_WRITER_LEASE_VAULT_ID").strip()
     writer_replica_id = _existing("EVERMATTER_WRITER_LEASE_REPLICA_ID").strip()
@@ -479,11 +480,12 @@ def run_remote_setup(
         _existing("EVERMATTER_OAUTH_STORAGE_NAMESPACE").strip()
         or writer_vault_id
     )
-    ha_enabled = any(
-        _existing(key).strip() for key in doctor_module.HA_AUTH_ENV_KEYS
+    shared_auth = any(
+        _existing(key).strip() for key in doctor_module.SHARED_AUTH_ENV_KEYS
     )
+    coordinator_credential: str | None = None
     storage_credential: str | None = None
-    if ha_enabled:
+    if shared_auth:
         missing_ha = [
             name
             for name, value in (
@@ -497,28 +499,49 @@ def run_remote_setup(
         ]
         if missing_ha:
             print_fn(
-                "setup --remote: HA durable sessions require "
+                "setup --remote: shared session storage requires "
                 f"{', '.join(missing_ha)}. No changes were written."
             )
             return 2
-        token_keys = (
-            "EVERMATTER_LEASE_COORDINATOR_TOKEN",
-            "EVERMATTER_WRITER_LEASE_TOKEN",
-            "EVERMATTER_OAUTH_STORAGE_TOKEN",
-        )
-        configured = {value for key in token_keys if (value := _existing(key).strip())}
-        if len(configured) > 1:
+    try:
+        single_host_origin(writer_url or None, _existing("EVERMATTER_WRITER_LEASE_TOPOLOGY").strip())
+    except ValueError as error:
+        print_fn(f"setup --remote: {error}. No changes were written.")
+        return 2
+    if shared_auth:
+        try:
+            shared = storage_endpoint(writer_url) == storage_endpoint(storage_url)
+        except ValueError as error:
+            print_fn(f"setup --remote: {error} No changes were written.")
+            return 2
+        storage_credential = _existing("EVERMATTER_OAUTH_STORAGE_TOKEN").strip()
+        if not shared and not storage_credential:
             print_fn(
-                "setup --remote: HA credential conflict; coordinator, writer lease, "
-                "and OAuth storage tokens must match. No changes were written."
+                "setup --remote: set EVERMATTER_OAUTH_STORAGE_TOKEN for the separate OAuth storage endpoint. "
+                "No changes were written."
             )
             return 2
-        storage_credential = next(iter(configured), None) or generate_storage_credential()
+        configured = {
+            _existing("EVERMATTER_LEASE_COORDINATOR_TOKEN").strip(),
+            _existing("EVERMATTER_WRITER_LEASE_TOKEN").strip(),
+        }
+        if shared:
+            configured.add(storage_credential)
+        configured.discard("")
+        if len(configured) > 1:
+            print_fn(
+                "setup --remote: credential conflict. Tokens for the same coordinator must match. "
+                "No changes were written."
+            )
+            return 2
+        coordinator_credential = next(iter(configured), None) or generate_storage_credential()
+        if shared:
+            storage_credential = coordinator_credential
         report(
             "ha_auth",
-            "[skipped: existing matching credential preserved]"
+            "[skipped: existing coordinator credential preserved]"
             if configured
-            else "[done] generated matching coordinator credential",
+            else "[done] generated coordinator credential",
         )
 
     # 6. Patch .env in place, preserving every other line. The keys are internal names;
@@ -539,8 +562,8 @@ def run_remote_setup(
     if storage_credential is not None:
         updates.update(
             {
-                "EVERMATTER_LEASE_COORDINATOR_TOKEN": storage_credential,
-                "EVERMATTER_WRITER_LEASE_TOKEN": storage_credential,
+                "EVERMATTER_LEASE_COORDINATOR_TOKEN": coordinator_credential,
+                "EVERMATTER_WRITER_LEASE_TOKEN": coordinator_credential,
                 "EVERMATTER_OAUTH_STORAGE_TOKEN": storage_credential,
             }
         )

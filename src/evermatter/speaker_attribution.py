@@ -8,7 +8,7 @@ Unmatched clusters become stable anonymous `Speaker A/B/…` labels by first-ons
 
 Pure / torch-free (numpy only) so it unit-tests without a GPU. Ported from a production
 `speaker_attribution` module (single-host host-vs-guest → multi-profile), adapted to
-exomem's anonymous `Speaker A` labelling and `EVERMATTER_VOICE_*` env overrides.
+Evermatter's anonymous `Speaker A` labelling and `EVERMATTER_VOICE_*` env overrides.
 
 The attribution is a deterministic *measurement* — a frozen cosine comparison against an
 enrolled centroid with fixed thresholds — not a judgment and not an LLM. It prefers leaving a
@@ -17,8 +17,8 @@ cluster anonymous over assigning an uncertain name (never mis-names).
 from __future__ import annotations
 
 import os
+from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
-from typing import Hashable, Mapping, Optional
 
 import numpy as np
 
@@ -44,7 +44,7 @@ DEFAULT_REL_GAP = _env_float("EVERMATTER_VOICE_REL_GAP", 0.10)
 
 
 def _anon_label(i: int) -> str:
-    """0-indexed guest order → 'Speaker A', 'Speaker B', … (matches exomem's anonymous scheme)."""
+    """0-indexed guest order → 'Speaker A', 'Speaker B', … (matches Evermatter's anonymous scheme)."""
     return f"Speaker {chr(ord('A') + i)}" if i < 26 else f"Speaker {i + 1}"
 
 
@@ -65,7 +65,7 @@ class Attribution:
 
     label: str
     confidence: float
-    matched_profile: Optional[str]
+    matched_profile: str | None
 
 
 def cosine(a, b) -> float:
@@ -167,7 +167,7 @@ def attribute_clusters(
     result: dict[Hashable, Attribution] = {}
     anon_groups: list[tuple[float, list, float]] = []
     for idx, (members, scores, g_onset) in enumerate(group_info):
-        named: Optional[tuple[str, float]] = None
+        named: tuple[str, float] | None = None
         ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
         if ranked:
             best_name, best_score = ranked[0]

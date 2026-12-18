@@ -8,7 +8,7 @@
             "type": "command",
             "command": "python3",
             "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/exomem_retrieve_nudge.py",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/evermatter_retrieve_nudge.py",
               "--client",
               "claude",
               "--hook-home-env",
@@ -28,7 +28,7 @@
             "type": "command",
             "command": "python3",
             "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/exomem_capture_nudge.py",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/evermatter_capture_nudge.py",
               "--client",
               "claude",
               "--hook-home-env",
@@ -48,7 +48,7 @@
             "type": "command",
             "command": "python3",
             "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/exomem_continuation_checkpoint.py",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/evermatter_continuation_checkpoint.py",
               "--client",
               "claude",
               "--hook-home-env",
@@ -67,7 +67,7 @@
             "type": "command",
             "command": "python3",
             "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/exomem_continuation_checkpoint.py",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/evermatter_continuation_checkpoint.py",
               "--client",
               "claude",
               "--hook-home-env",
@@ -85,7 +85,7 @@
             "type": "command",
             "command": "python3",
             "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/exomem_continuation_checkpoint.py",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/evermatter_continuation_checkpoint.py",
               "--client",
               "claude",
               "--hook-home-env",

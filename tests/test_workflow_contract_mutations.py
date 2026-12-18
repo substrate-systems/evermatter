@@ -73,6 +73,7 @@ def test_schema_memory_entity_type_save_dispatches_as_a_mutation_while_inventory
     init_vault(tmp_path)
     command = next(item for item in commands.COMMANDS if item.name == "schema_memory")
     with monkeypatch.context() as isolated:
+        isolated.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "single-host")
         isolated.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:1")
         isolated.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "main")
         isolated.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "desktop")

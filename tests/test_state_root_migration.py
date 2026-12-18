@@ -2079,7 +2079,7 @@ def test_mixed_marker_requires_support_before_bootstrap_or_cached_admission(
             return super().relative_to(PureWindowsPath(other))
 
     # Windows spelling must cross the real portable held-path API on every host.
-    monkeypatch.setattr(authority, "marker_path", lambda root: WindowsMarker(marker))
+    monkeypatch.setattr(authority, "marker_path", lambda root, **_: WindowsMarker(marker))
     before = {path.name: path.read_bytes() for path in state_dir.iterdir()} if existing_state else {}
     monkeypatch.setattr(state_migration, "supported_state_compatibility_ids", lambda: ())
 

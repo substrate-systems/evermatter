@@ -136,7 +136,8 @@ _END_PUBLISHED = """
 """
 _UNREMOVED = """
     SELECT export_id, cell_id FROM exomem_cloud_export_attempts
-    WHERE ended_at IS NOT NULL AND remote_removed_at IS NULL ORDER BY ended_at LIMIT $1
+    WHERE ended_at IS NOT NULL AND remote_removed_at IS NULL AND NOT (export_id = ANY($2::uuid[]))
+    ORDER BY ended_at LIMIT $1
 """
 _MARK_REMOVED = """
     UPDATE exomem_cloud_export_attempts SET remote_removed_at = clock_timestamp()
@@ -350,9 +351,9 @@ class ExportAttempts:
     async def end_published_due(self) -> int:
         return len(await self._fetch(_END_PUBLISHED, SWEEP_LIMIT))
 
-    async def unremoved(self) -> list[tuple[UUID, str]]:
-        """Ended attempts whose objects are still to remove, oldest first."""
-        return [(row["export_id"], row["cell_id"]) for row in await self._fetch(_UNREMOVED, SWEEP_LIMIT)]
+    async def unremoved(self, excluding: Sequence[UUID] = ()) -> list[tuple[UUID, str]]:
+        """Ended attempts whose objects are still to remove, oldest first and not in `excluding`."""
+        return [(row["export_id"], row["cell_id"]) for row in await self._fetch(_UNREMOVED, SWEEP_LIMIT, list(excluding))]
 
     async def mark_removed(self, export_ids: Sequence[UUID]) -> None:
         await self._fetch(_MARK_REMOVED, list(export_ids))

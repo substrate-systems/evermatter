@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from test_media_store import selected_store as selected_store
 
 from evermatter import reserved_paths
 
@@ -94,6 +97,8 @@ def test_browser_recovers_preserved_original_after_external_removal(vault, monke
     downloaded = client.get(url)
     assert downloaded.status_code == 200, downloaded.text
     assert downloaded.content == original
+    # A client checks what it received against the original's recorded SHA-256 (RFC 9530).
+    assert downloaded.headers["repr-digest"] == f"sha-256=:{base64.b64encode(hashlib.sha256(original).digest()).decode()}:"
     assert "attachment;" in downloaded.headers["content-disposition"]
     assert downloaded.headers["cache-control"] == "no-store"
     assert downloaded.headers["referrer-policy"] == "no-referrer"
@@ -144,6 +149,8 @@ def test_exact_grants_refuse_cross_delivery_expiry_and_path_override(vault, monk
             vault, operation="download", artifact=stored["path"]
         )
     url = handoff["deliveries"]["https"]["url"]
+    # A link says how long it stays valid, so an agent never reads a bare epoch number as already past.
+    assert 0 < handoff["deliveries"]["https"]["valid_for_seconds"] <= handoff["ttl_seconds"]
     assert client.get(url + "&path=" + stored["path"]).status_code == 404
     native = handoff["deliveries"]["native_resource"]["uri"].removeprefix("exomem://original/")
     assert client.get("/download", params={"grant": native}).status_code == 404
@@ -553,7 +560,7 @@ def test_application_logs_remove_encoded_artifact_authority(vault, monkeypatch, 
 def test_raw_release_and_receipt_use_the_computed_copy_digest(vault, monkeypatch, tmp_path):
     from test_governance_egress import _receipt_records
 
-    from evermatter import commands
+    from evermatter import artifact_recovery, commands
     from evermatter.governance import egress, raw_protection
     from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
     from evermatter.writer_lease import invoke_command
@@ -594,6 +601,8 @@ def test_raw_release_and_receipt_use_the_computed_copy_digest(vault, monkeypatch
     private.mkdir(mode=0o700)
     copied = reserved_paths.copy_generic_file(vault, saved["path"], private / "original")
     assert raw_protection.permits(vault, saved["path"], who, snapshot=original)
+    # This grant needs the original's digest. A deferred restore cannot prove that release.
+    assert not artifact_recovery.permits_restore_notice(vault, saved["path"], who)
     read = reserved_paths.read_generic_bytes
 
     def no_original(root, path, **kwargs):
@@ -729,7 +738,11 @@ def test_native_admission_restores_signed_authorization_context_for_the_same_log
 
     from evermatter import artifact_recovery, upload_tokens
     from evermatter.governance.authorization_session_lifecycle import AuthorizationSessionContext
-    from evermatter.governance.principal import ClientBinding, OriginSessionBinding, RequestPrincipal
+    from evermatter.governance.principal import (
+        ClientBinding,
+        OriginSessionBinding,
+        RequestPrincipal,
+    )
 
     monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "transport-secret")
     monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "private-authority")
@@ -1194,3 +1207,136 @@ def test_generic_mcp_content_keeps_its_final_origin_check(vault, monkeypatch, su
 
     asyncio.run(consume())
     assert produced
+
+
+@pytest.mark.parametrize("canonical", [False, True], ids=["download", "preview"])
+def test_an_original_fetched_back_past_the_request_deadline_is_still_delivered(
+    vault, selected_store, monkeypatch, canonical,
+):
+    from test_media_store import _offload, _preserved
+
+    from evermatter import artifact_recovery, media_store
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    path = _preserved(vault)
+    source = path.read_bytes()
+    _offload(vault, path)
+    assert media_store.evict(vault, path)
+    fetch = media_store.FilesystemStore.open
+
+    def slow_fetch(*args, **kwargs):
+        time.sleep(2.1)
+        return fetch(*args, **kwargs)
+
+    monkeypatch.setattr(media_store.FilesystemStore, "open", slow_fetch)
+    # The fetch outlasts the budget; the budget still has to cover the read and exit checks on a loaded machine.
+    monkeypatch.setenv("EVERMATTER_MCP_REQUEST_BUDGET_SECONDS", "2.0")
+    who = owner_principal(surface="mcp")
+    relative = path.relative_to(vault).as_posix()
+    with request_scope(who), artifact_recovery.stage(
+        vault, relative, who, canonical=canonical, strict_exit=canonical,
+    ) as (held, _):
+        assert held.size == len(source)
+
+
+def test_a_slow_final_check_or_later_file_spends_the_first_links_lifetime(vault, selected_store, monkeypatch):
+    from test_media_store import _preserved
+
+    from evermatter import artifact_recovery, commands
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    pages = [_preserved(vault, filename=name).relative_to(vault).as_posix() for name in ("first.txt", "last.txt")]
+    monkeypatch.setattr(artifact_recovery, "signing_root", lambda: "private-authority")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://archive.example")
+    verify = artifact_recovery.require_current
+    now = int(time.time())
+
+    def slow_check(*args, **kwargs):
+        nonlocal now
+        result = verify(*args, **kwargs)
+        now += 5
+        return result
+
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(artifact_recovery, "require_current", slow_check)
+    with request_scope(owner_principal(surface="mcp")):
+        single = commands.op_transfer_artifact(vault, operation="download", artifact=pages[0])
+        for link in single["deliveries"].values():
+            assert link["valid_for_seconds"] == link["expires_at"] - now
+        batch = commands.op_transfer_artifact(vault, operation="download", artifacts=pages)
+    for item in batch["artifacts"]:
+        for link in item["deliveries"].values():
+            assert link["valid_for_seconds"] == link["expires_at"] - now
+
+
+def test_a_batch_download_stops_fetching_once_the_call_is_out_of_time(vault, selected_store, monkeypatch):
+    from test_media_store import _offload, _preserved
+
+    from evermatter import artifact_recovery, commands, media_store, request_budget
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    pages = []
+    for name in ("first.txt", "second.txt"):
+        path = _preserved(vault, filename=name)
+        _offload(vault, path)
+        assert media_store.evict(vault, path)
+        pages.append(path.relative_to(vault).as_posix() + ".md")
+    monkeypatch.setattr(artifact_recovery, "signing_root", lambda: "private-authority")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://archive.example")
+    fetch = media_store.FilesystemStore.open
+
+    def slow_fetch(*args, **kwargs):
+        time.sleep(0.6)
+        return fetch(*args, **kwargs)
+
+    monkeypatch.setattr(media_store.FilesystemStore, "open", slow_fetch)
+    with request_scope(owner_principal(surface="mcp")), request_budget.window(0.5):
+        reply = commands.op_transfer_artifact(vault, operation="download", artifacts=pages)
+    assert [("error" in item) for item in reply["artifacts"]] == [False, True]
+    assert "ORIGINAL_NOT_FETCHED_YET" in reply["artifacts"][1]["error"]["message"]
+    # The lead line is what the agent repeats: a page never tried is not a missing one.
+    assert "not tried yet" in reply["outcome"] and "could not be found" not in reply["outcome"]
+
+
+def test_a_page_named_without_the_knowledge_base_folder_still_downloads(vault, selected_store, monkeypatch):
+    from test_media_store import _preserved
+
+    from evermatter import artifact_recovery, commands
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.kbdir import managed_join
+
+    path = _preserved(vault, filename="photo.txt")
+    page = path.relative_to(vault).as_posix()
+    # Callers drop the managed folder, as every other page parameter allows.
+    unprefixed = page.removeprefix(managed_join(""))
+    assert unprefixed != page
+    monkeypatch.setattr(artifact_recovery, "signing_root", lambda: "private-authority")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://archive.example")
+    with request_scope(owner_principal(surface="mcp")):
+        reply = commands.op_transfer_artifact(vault, operation="download", artifacts=[unprefixed])
+    assert "error" not in reply["artifacts"][0], reply["artifacts"][0]
+
+
+@pytest.mark.parametrize("prefixed", [True, False], ids=["full path", "without the managed folder"])
+def test_a_pooled_original_read_by_its_path_answers_its_own_bytes_not_its_page(tmp_path, monkeypatch, prefixed):
+    """Catches a path resolver that answers an original's companion page: a pooled original has no file at its path."""
+    import datetime as dt
+
+    from evermatter import artifact_lifecycle, commands, init, preserve
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.kbdir import managed_join
+
+    data = b'{"exercise_id": 1, "calories": 300}\n' * 8
+    monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
+    vault = tmp_path / "vault"
+    init.init_vault(vault)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    filed = preserve.preserve_bytes(vault, scope="work", category="exports", filename="export.ndjson",
+                                    data=data, today=dt.date(2026, 11, 16))
+    path = str(filed.path)
+    assert not (vault / path).exists()
+    asked = path if prefixed else path.removeprefix(managed_join(""))
+    with request_scope(owner_principal(surface="mcp")):
+        read = commands.op_read_memory(vault, path=asked)
+    assert read["path"] == path
+    assert read["content_hash"] == hashlib.sha256(data).hexdigest()

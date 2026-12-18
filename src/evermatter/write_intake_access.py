@@ -50,34 +50,50 @@ _ISSUER_RELEASE_SECONDS = 0.25
 # A check can first wait this long for an earlier check from the same login or client.
 _ISSUER_SLOT_WAIT_SECONDS = 0.25
 # A save's login check gets longer for each step: the save waits on the store anyway, and a busy host
-# made the status-read allowance refuse valid logins' saves. Reads keep the short allowance.
+# made the status-read allowance refuse valid logins' saves. One issuer check of an exact receipt read gets
+# this long too: a busy host must not leave a sender unable to read the receipt of a save that it made.
+# A list read and every other check keep `_ISSUER_RELEASE_SECONDS`.
 _ISSUER_ADMISSION_SECONDS = 2.0
 _ISSUER_RELEASE_CAPACITY = 4
 _ISSUER_RELEASE_CLIENT_CAPACITY = 2
 _ISSUER_ADMISSION_CAPACITY = 2
+# The checks of a reply's save notice have a pool of their own, so an exact receipt lookup that holds its slot for a
+# full lookup round cannot starve them and make a named failure fall back to the count. The pool has the release pool's
+# shape: two checks for one client, so a client's reads in flight together keep their names, and four in all, so
+# one client cannot hold it.
+_ISSUER_NOTICE_CAPACITY = 4
 _ISSUER_RELEASE_CONDITION = threading.Condition()
 _ACTIVE_RELEASE_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] = {}
 _ACTIVE_ADMISSION_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] = {}
+_ACTIVE_NOTICE_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] = {}
 _REFERENCE_TASKS: set[asyncio.Task[Any]] = set()
-# Covers the usual exact lookup: two snapshots, three issuer reads, the reply and the host check.
-# A slower lookup refuses retryably until it can read a row.
-_REFERENCE_RESPONSE_SECONDS = 0.95
-# A lookup that has read its row by the cutoff runs on: its later stages carry their own allowances.
-# A worker that stalls past this extra time refuses as missing.
-_REFERENCE_LATE_SECONDS = 2.0
+# One exact lookup runs this many issuer checks: before its store read, after it, and the transport's final check.
+_EXACT_LOOKUP_ISSUER_CHECKS = 3
+# The rest of one exact lookup: two snapshots, the reply and the host check.
+_EXACT_LOOKUP_WORK_SECONDS = 0.2
+# Every round of an exact lookup lasts this long for every reference: each issuer check at `_ISSUER_ADMISSION_SECONDS`,
+# plus the lookup's work. A slower round ends unverified, and the next round starts the lookup again.
+_REFERENCE_RESPONSE_SECONDS = _EXACT_LOOKUP_ISSUER_CHECKS * _ISSUER_ADMISSION_SECONDS + _EXACT_LOOKUP_WORK_SECONDS
+# A lookup repeats its rounds for this long at most, and never past the request budget less its delivery reserve.
+_REFERENCE_REPEAT_SECONDS = 20.0
 _REFERENCE_SLOT_POLL_SECONDS = 0.01
 
 
 class _IssuerReleaseSlot:
     """Limit each login to one check for each kind of issuer work."""
 
-    def __init__(self, login: tuple[str, ...], *, admission: bool = False, exact: bool = False) -> None:
+    def __init__(self, login: tuple[str, ...], *, admission: bool = False, exact: bool = False,
+                 notice: bool = False) -> None:
         self.login = login
         self.key = (login, exact)
         self.admission = admission
         self.exact = exact
-        self.active = _ACTIVE_ADMISSION_LOGINS if admission else _ACTIVE_RELEASE_LOGINS
-        self.capacity = _ISSUER_ADMISSION_CAPACITY if admission else _ISSUER_RELEASE_CAPACITY
+        self.notice = notice
+        # Admission and notice checks each draw on a small pool of their own.
+        self.active = (_ACTIVE_ADMISSION_LOGINS if admission
+                       else _ACTIVE_NOTICE_LOGINS if notice else _ACTIVE_RELEASE_LOGINS)
+        self.capacity = (_ISSUER_ADMISSION_CAPACITY if admission
+                         else _ISSUER_NOTICE_CAPACITY if notice else _ISSUER_RELEASE_CAPACITY)
         self.client_capacity = 1 if admission else _ISSUER_RELEASE_CLIENT_CAPACITY
 
     def acquire(self, *, timeout: float) -> bool:
@@ -87,7 +103,7 @@ class _IssuerReleaseSlot:
                     or len(client_slots) >= self.client_capacity):
                 return False
             # Keep one slot free from non-exact work at both limits.
-            return (self.exact or self.admission
+            return (self.exact or self.admission or self.notice
                     or (sum(not slot.exact for slot in self.active.values()) < self.capacity - 1
                         and sum(not slot.exact for slot in client_slots) < self.client_capacity - 1))
 
@@ -110,9 +126,6 @@ class _ReferenceIssuerReservation:
         self.slot = slot
         self._lock = threading.Lock()
         self._checking = self._closed = False
-        # Set before the lookup can read a row. From then on a refusal reads the same for foreign and
-        # missing references, and an outcome still unknown at the late deadline refuses retryably.
-        self.rows_read = False
 
     def acquire(self, *, timeout: float) -> bool:
         if timeout != 0:
@@ -196,9 +209,12 @@ class StatusUnavailable(Exception):
     """The service could not check the login or the store in time, so the outcome is unknown."""
 
 
-def release_state(principal: RequestPrincipal, *, exact: bool = False) -> auth_sessions.OriginLogin:
-    """Recheck a signed login without accepting stale personal connector evidence."""
-    return _issuer_state(principal, admission=False, exact=exact)
+def release_state(principal: RequestPrincipal, *, exact: bool = False, notice: bool = False) -> auth_sessions.OriginLogin:
+    """Recheck a signed login without accepting stale personal connector evidence.
+
+    `notice` draws the check from the pool of a reply's save notice, which no exact receipt lookup holds.
+    """
+    return _issuer_state(principal, admission=False, exact=exact, notice=notice)
 
 
 def can_release(principal: RequestPrincipal, *, exact: bool = False) -> bool:
@@ -209,7 +225,8 @@ def admission_authority(principal: RequestPrincipal) -> auth_sessions.OriginLogi
     return _issuer_state(principal, admission=True)
 
 
-def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool = False) -> auth_sessions.OriginLogin:
+def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool = False,
+                  notice: bool = False) -> auth_sessions.OriginLogin:
     if cloud_cell.is_cloud_issuer_family(principal.issuer_family):
         # The cell relies on the gateway's request proof. Personal issuer checks cannot verify it.
         return auth_sessions.OriginLogin.VALID
@@ -220,9 +237,12 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
     reservation = None if admission else _REFERENCE_ISSUER.get()
     if reservation is not None and reservation.slot.login != login:
         return auth_sessions.OriginLogin.NOT_VALID
-    slot = reservation if reservation is not None else _IssuerReleaseSlot(login, admission=admission, exact=exact)
+    slot = (reservation if reservation is not None
+            else _IssuerReleaseSlot(login, admission=admission, exact=exact, notice=notice))
+    # An exact read names a save its sender made, so each of its checks gets `_ISSUER_ADMISSION_SECONDS`.
+    exact_read = exact or reservation is not None and reservation.slot.exact
+    check = _ISSUER_ADMISSION_SECONDS if admission or exact_read else _ISSUER_RELEASE_SECONDS
     # A reservation already belongs to this request, so only a check without one waits for a slot.
-    check = _ISSUER_ADMISSION_SECONDS if admission else _ISSUER_RELEASE_SECONDS
     wait = 0.0 if reservation is not None else _ISSUER_ADMISSION_SECONDS if admission else _ISSUER_SLOT_WAIT_SECONDS
     seconds = wait + check
     if (budget := request_budget.current()) is not None:
@@ -246,6 +266,7 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
         log_event(_log, logging.INFO, "receipt_issuer_unavailable", fields={
             "request_id": canonical_request_id(peek_request_id()),
             "admission": admission,
+            "notice": notice,
             "exact": exact or reservation is not None,
             "phase": unavailable_at,
             "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
@@ -265,12 +286,6 @@ def reserve_receipt_reader(principal: RequestPrincipal) -> _ReferenceIssuerReser
     return _ReferenceIssuerReservation(slot)
 
 
-def note_rows_read() -> None:
-    """Mark the current exact lookup as reading rows: its refusals must now read alike for every reference."""
-    if (reservation := _REFERENCE_ISSUER.get()) is not None:
-        reservation.rows_read = True
-
-
 @contextmanager
 def receipt_issuer_binding(reservation: _ReferenceIssuerReservation | None) -> Iterator[None]:
     token = _REFERENCE_ISSUER.set(reservation)
@@ -283,22 +298,54 @@ def receipt_issuer_binding(reservation: _ReferenceIssuerReservation | None) -> I
 async def bounded_reference_response(
     principal: RequestPrincipal, prepare: Callable[[], Awaitable[Any]], *, entered: float | None = None,
 ) -> Any:
-    """Release a prepared exact receipt, or hold all refusals to the same cutoff.
+    """Release a prepared exact receipt, repeating the lookup while its login or store cannot be verified.
 
-    Return None to refuse the receipt as missing. Raise `StatusUnavailable` when the login or the
-    store could not be checked in time, at the cutoff when the lookup had not read a row by then.
-    A lookup that read its row by the cutoff releases its receipt when it finishes, within the late
-    allowance.
+    Return None to refuse the receipt as missing. Raise `StatusUnavailable` when no round could verify the
+    login and the store before the total ends: `_REFERENCE_REPEAT_SECONDS` from `entered`, or the request
+    budget less its delivery reserve when that is shorter. Every round runs the whole lookup again and lasts
+    the same time for every reference (`_REFERENCE_RESPONSE_SECONDS`, which fits each issuer check at its
+    allowance), so a foreign, a missing and an unverifiable reference stay alike.
+    """
+    began = time.monotonic() if entered is None else entered
+    budget_end = request_budget.budget_seconds() - request_budget.DELIVERY_RESERVE_SECONDS
+    last_end = began + max(0.0, min(_REFERENCE_REPEAT_SECONDS, budget_end))
+    round_entered = entered
+    while True:
+        try:
+            # A round is as long as the request budget leaves room for, the same for every reference.
+            return await _reference_round(
+                principal, prepare, entered=round_entered, budget_left=began + max(0.0, budget_end) - time.monotonic(),
+            )
+        except StatusUnavailable as unchecked:
+            if time.monotonic() + _REFERENCE_RESPONSE_SECONDS > last_end:
+                if unchecked.__cause__ is not None:
+                    # The class only: its message could carry a reference or a path.
+                    _log.warning("exact receipt lookup could not verify, last error %s", type(unchecked.__cause__).__name__)
+                raise
+        round_entered = None
+
+
+async def _reference_round(
+    principal: RequestPrincipal, prepare: Callable[[], Awaitable[Any]], *, entered: float | None, budget_left: float,
+) -> Any:
+    """One round of an exact lookup: release its receipt, or hold every refusal to the same cutoff.
+
+    The cutoff is `_REFERENCE_RESPONSE_SECONDS` from the round's start, shortened only when the request budget
+    (`budget_left` seconds, less its delivery reserve) leaves less room; the budget never depends on the reference.
+
+    `prepare` returns None for a typed refusal. Any error it raises, and a round that ends before it
+    answers, leave the outcome unknown: the round raises `StatusUnavailable`, never a missing receipt.
     """
     from .governance.projection_timing import surface_refusal_floor
 
     loop = asyncio.get_running_loop()
     elapsed = 0.0 if entered is None else max(0.0, time.monotonic() - entered)
-    deadline = loop.time() + _REFERENCE_RESPONSE_SECONDS - elapsed
+    deadline = loop.time() + min(_REFERENCE_RESPONSE_SECONDS - elapsed, max(0.0, budget_left))
     login = _release_login(principal)
     slot = _IssuerReleaseSlot(login, exact=True) if login is not None else None
     # A partially bound login can never release a receipt. Any other login can retry.
     acquired, unchecked = False, slot is not None
+    failure: BaseException | None = None
     # An earlier lookup from the same login can hold the slot. Wait for it within this cutoff.
     while slot is not None and loop.time() < deadline:
         if acquired := slot.acquire(timeout=0):
@@ -306,8 +353,8 @@ async def bounded_reference_response(
         await asyncio.sleep(min(_REFERENCE_SLOT_POLL_SECONDS, deadline - loop.time()))
     if acquired:
         reservation = _ReferenceIssuerReservation(slot)
-        # The cutoff cancels a lookup that has not read its row. The late allowance bounds the rest.
-        scope = anyio.CancelScope(deadline=deadline + _REFERENCE_LATE_SECONDS)
+        # The cutoff cancels a lookup that has not answered.
+        scope = anyio.CancelScope(deadline=deadline)
 
         async def prepare_before_cutoff():
             binding = _REFERENCE_ISSUER.set(reservation)
@@ -341,29 +388,25 @@ async def bounded_reference_response(
         task.add_done_callback(finish)
         try:
             done, _ = await asyncio.wait({task}, timeout=max(0, deadline - loop.time()))
-            if not done and reservation.rows_read:
-                # Only the sender's own receipt can come back from here. A refusal past the cutoff
-                # leaves when its work ends: foreign and missing references differ in that work only
-                # by a row parse and at most two alias reads.
-                done, _ = await asyncio.wait({task}, timeout=max(0, scope.deadline - loop.time()))
         except BaseException:
             scope.cancel()
             raise
         if done and not task.cancelled():
-            error = task.exception()
-            if error is None and (response := task.result()) is not None:
+            failure = task.exception()
+            if failure is None and (response := task.result()) is not None:
                 reservation.close()
                 return response
-            # A lookup that the late deadline cancelled ends without an answer: unknown, not missing.
-            unchecked = isinstance(error, StatusUnavailable) or scope.cancelled_caught
+            # A lookup that the cutoff cancelled ends without an answer: unknown, not missing.
+            unchecked = failure is not None or scope.cancelled_caught
         else:
-            # No answer by the cutoff, or by the late deadline after a row read: the outcome is
-            # unknown, never a missing receipt. Every reference kind reaches here the same way.
+            # No answer by the cutoff: the outcome is unknown, never a missing receipt.
+            # Every reference kind reaches here the same way.
             scope.cancel()
             unchecked = True
     await asyncio.sleep(max(0, deadline - loop.time()))
     if unchecked:
-        raise StatusUnavailable
+        # StatusUnavailable from `prepare` is its own retryable answer, and it needs no log line.
+        raise StatusUnavailable from (None if isinstance(failure, StatusUnavailable) else failure)
     return None
 
 
@@ -413,9 +456,34 @@ def older_failed_counts(conn: sqlite3.Connection, allowed: Scopes) -> tuple[int,
 
 def _binding_range(access: str) -> tuple[str, str]:
     """The key range that holds every access scope of this access scope's client binding."""
-    binding = json.dumps(json.loads(access)[:-1], ensure_ascii=False, separators=(",", ":"))
-    # Every access scope of this binding starts with the binding list and a comma. "-" follows "," in byte order.
-    return binding[:-1] + ",", binding[:-1] + "-"
+    return _prefix_range(json.loads(access)[:-1])
+
+
+def _prefix_range(parts: list[Any]) -> tuple[str, str]:
+    """The key range of every scope whose list starts with `parts`."""
+    prefix = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
+    # Such a scope starts with the prefix list and a comma. "-" follows "," in byte order.
+    return prefix[:-1] + ",", prefix[:-1] + "-"
+
+
+#: The scope list's leading parts that name one client registration: the binding fields before the first
+#: origin-session field (the audience, the issuer family, the client's issuer and its client id). Later parts are
+#: the generation, the session audience and the login.
+_REGISTRATION_PARTS = next(i for i, field in enumerate(_BINDING_FIELDS) if field.startswith("origin_session."))
+
+
+def registration_range(scope: str) -> tuple[str, str] | None:
+    """The key range of every scope of the client registration that `scope` belongs to.
+
+    None for a scope that names no client, such as the local owner's.
+    """
+    try:
+        parts = json.loads(scope)
+    except ValueError:
+        return None
+    if not isinstance(parts, list) or len(parts) <= _REGISTRATION_PARTS:
+        return None
+    return _prefix_range(parts[:_REGISTRATION_PARTS])
 
 
 def row_matches(row: sqlite3.Row, allowed: Scopes, *, prior_login=None) -> bool:
@@ -429,6 +497,17 @@ def row_matches(row: sqlite3.Row, allowed: Scopes, *, prior_login=None) -> bool:
         )
     except (KeyError, TypeError, ValueError):
         return False
+
+
+def in_range(row: sqlite3.Row | None, span: tuple[str, str] | None) -> bool:
+    """Whether the stored receipt `row` belongs to a scope in the key range `span` (`registration_range`)."""
+    if row is None or span is None:
+        return False
+    try:
+        record = json.loads(row["principal"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return isinstance(record, Mapping) and (scope := recorded_scope(record)) != _INVALID_SCOPE and span[0] <= scope < span[1]
 
 
 def same_legacy_family(

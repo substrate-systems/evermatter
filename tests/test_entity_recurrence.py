@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from evermatter import audit as audit_module
 from evermatter import find as find_module
 
@@ -1115,3 +1117,80 @@ def test_pending_evidence_does_not_supply_spread_but_abandoned_evidence_does(
         status="planned",
     )
     assert _findings(tmp_path) == []
+
+
+@pytest.mark.parametrize("through", ["page_list", "sorted_entries"])
+@pytest.mark.parametrize(
+    ("written", "name"),
+    [
+        ("people/Kit Vale", "Kit Vale"),
+        ("PEOPLE/Kit Vale", "Kit Vale"),
+        ("Cafe\u0301/Ana Ruiz", "Ana Ruiz"),  # NFD spelling of the folder `Café`
+        ("Tidal / Ledger Works", "Tidal / Ledger Works"),
+    ],
+)
+def test_a_first_folder_is_named_by_the_vault_name_key_not_by_its_spelling(
+    tmp_path: Path, through: str, written: str, name: str
+) -> None:
+    """The vault holds `people/` and `People/` as one folder, so a link written in either spelling
+    names the person, not a page titled with the folder path. Both folder checks decide alike."""
+    from evermatter import entity_recurrence, vault
+
+    pages = ["Knowledge Base/People/Kit Vale.md", "Knowledge Base/Caf\u00e9/Ana Ruiz.md"]
+    if through == "page_list":
+        is_path = vault.slashed_path_check(tmp_path, lambda: vault.kb_folder_pages(pages), None)
+    else:
+        entries = tuple(sorted((path, path) for path in pages))
+        is_path = vault.indexed_slashed_path_check(tmp_path, entries, None)
+
+    assert entity_recurrence.parse_link(written, is_path).name == name
+
+
+@pytest.mark.parametrize(
+    ("written", "name"),
+    [
+        ("People/Kai Brandt", "Kai Brandt"),
+        ("people/Kai Brandt", "Kai Brandt"),
+        ("Tidal / Ledger Works", "Tidal / Ledger Works"),
+    ],
+)
+def test_a_link_into_a_registered_type_folder_names_the_entity_before_the_folder_has_a_page(
+    tmp_path: Path, written: str, name: str
+) -> None:
+    """`Entities/People/` is no top folder, so only the registry says `People/Kai Brandt` is a path."""
+    from evermatter import entity_recurrence, vault
+
+    pages = ["Knowledge Base/Projects/plan.md"]
+    is_path = vault.slashed_path_check(tmp_path, lambda: vault.kb_folder_pages(pages), None)
+
+    assert entity_recurrence.parse_link(written, is_path).name == name
+
+
+def test_a_sweep_decides_each_first_folder_once_from_the_pages_it_holds(tmp_path: Path) -> None:
+    """Telling a path from a slashed title reads the page list once and decides each first
+    folder once, not once per link: a sweep reads thousands of links over a handful of folders."""
+    from evermatter import entity_recurrence, vault
+
+    pages = ["Knowledge Base/Projects/plan.md", "Knowledge Base/Archive/old.md"]
+    reads: list[None] = []
+    decided: list[str] = []
+
+    def folders() -> dict[str, tuple[str, ...]]:
+        reads.append(None)
+        return vault.kb_folder_pages(pages)
+
+    def visible(rel: str) -> bool:
+        decided.append(rel)
+        return not rel.startswith("Knowledge Base/Archive/")
+
+    is_path = vault.slashed_path_check(tmp_path, folders, visible)
+
+    names = [entity_recurrence.parse_link(f"Projects/plan-{i}", is_path).name for i in range(200)]
+    names += [entity_recurrence.parse_link(f"Archive/old-{i}", is_path).name for i in range(200)]
+    names += [entity_recurrence.parse_link(f"Tidal / Ledger {i}", is_path).name for i in range(200)]
+
+    assert names[0] == "plan-0"
+    assert names[200] == "Archive/old-0", "a folder of withheld pages reads as absent"
+    assert names[-1] == "Tidal / Ledger 199"
+    assert len(reads) == 1
+    assert len(decided) == 2

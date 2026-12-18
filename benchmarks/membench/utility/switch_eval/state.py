@@ -31,6 +31,7 @@ from pathlib import Path
 from epistemic.journeys.f27_replay import REPO_ROOT, refuse_unsafe_out_dir
 
 from evermatter import kbdir
+from evermatter.env_compat import SETTING_PREFIXES
 from evermatter.governance import receipts
 from evermatter.runtime_resources import CPU_THREADS_ENV, effective_online_cpus
 
@@ -291,9 +292,9 @@ def python_executable() -> str:
     return sys.executable
 
 
-#: The product's settings, and the legacy ``KB_*`` names it promotes to them at
-#: import: an inherited one would change what a child runs with.
-PRODUCT_ENV_PREFIXES = ("EVERMATTER_", "KB_")
+#: The product's settings under every name it reads (``EVERMATTER_``, ``EXOMEM_``, ``KB_MCP_``), and
+#: any other legacy ``KB_*`` name: an inherited one would change what a child runs with.
+PRODUCT_ENV_PREFIXES = (*SETTING_PREFIXES, "KB_")
 
 
 def _child_env(parent: Mapping[str, str], slot: Slot, spec: ArmSpec) -> dict[str, str]:

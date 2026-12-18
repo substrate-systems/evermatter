@@ -328,7 +328,10 @@ _MIN_LATENCY_SAMPLES = 3
 
 
 def _assert_incremental_latency(
-    acknowledgements: list[float], *, bound: float = ACK_BOUND_SECONDS
+    acknowledgements: list[float],
+    *,
+    bound: float = ACK_BOUND_SECONDS,
+    measure: str = "acknowledgement",
 ) -> None:
     assert len(acknowledgements) >= _MIN_LATENCY_SAMPLES, (
         f"this asserts the shape of a series, not one request: "
@@ -337,12 +340,12 @@ def _assert_incremental_latency(
     rendered = [round(seconds, 2) for seconds in acknowledgements]
     slowest = max(acknowledgements)
     assert slowest < bound, (
-        f"slowest acknowledgement {slowest:.2f}s exceeds the incremental bound "
+        f"slowest {measure} {slowest:.2f}s exceeds the incremental bound "
         f"{bound}s: {rendered}"
     )
     median = sorted(acknowledgements)[len(acknowledgements) // 2]
     assert median < ACK_MEDIAN_BOUND_SECONDS, (
-        f"median acknowledgement {median:.2f}s is outside the measured incremental "
+        f"median {measure} {median:.2f}s is outside the measured incremental "
         f"range: {rendered}"
     )
 

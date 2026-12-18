@@ -13,8 +13,11 @@ job's threads, never on a request thread.
 
 from __future__ import annotations
 
+import gc
 import os
+import sys
 import threading
+import tracemalloc
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -220,6 +223,10 @@ def _query_encoders(log) -> list[str]:
 
 def _passages_by(log, model: str) -> list[str]:
     return [text for name, _thread, is_query, text in log if name == model and not is_query]
+
+
+def _pages_built(vault: Path, plan: recall_migration.MigrationPlan) -> int:
+    return len(EmbeddingIndex(vault, path=plan.shadow_path).file_mtimes())
 
 
 def _chunk_texts(vault: Path, path: Path | None = None) -> dict[str, list[str]]:
@@ -654,7 +661,7 @@ def test_a_personal_server_reads_a_build_of_its_own_model(preseeded_world, monke
     assert plan is not None and plan.serving.model == plan.target.model == NEW
     assert plan.serving.fingerprint != plan.target.fingerprint
     log.clear()
-    assert not recall_migration.build(vault, plan, should_stop=lambda: len(_passages_by(log, NEW)) >= 2)
+    assert not recall_migration.build(vault, plan, should_stop=lambda: _pages_built(vault, plan) >= 1)
     built = set(EmbeddingIndex(vault, path=plan.shadow_path).file_mtimes())
     assert built and built != set(embeddings.get_embedding_index(vault).file_mtimes())
     encodes.clear()
@@ -855,9 +862,7 @@ def test_doctor_reports_the_initial_build(preseeded_world, started) -> None:
     if started:
         plan = recall_migration.plan(vault)
         assert plan is not None
-        assert not recall_migration.build(
-            vault, plan, should_stop=lambda: len(_passages_by(log, NEW)) >= 2
-        )
+        assert not recall_migration.build(vault, plan, should_stop=lambda: _pages_built(vault, plan) >= 1)
         embeddings.unload_model()
         embeddings.clear_embedding_indexes()
         recall_migration.reset_for_tests()
@@ -1216,7 +1221,8 @@ def test_status_reports_progress_and_the_serving_space(world) -> None:
     assert status["state"] == "paused"
     assert status["serving"]["model"] == OLD
     assert status["target"]["model"] == NEW
-    assert status["paths_total"] == len(_PAGES)
+    # The pass stopped inside its walk, which has not counted the vault yet.
+    assert status["paths_total"] is None
     assert 0 < status["paths_done"] < len(_PAGES)
     assert status["reembed"] == "on"
 
@@ -1382,3 +1388,77 @@ def test_a_page_that_loses_every_unit_mid_build_does_not_stall_the_build(preseed
 
     assert recall_migration.run(vault, threading.Event()) == "current"
     assert index_paths.active_sidecar_name(vault) is not None
+
+
+def _pass_peak_bytes(vault: Path) -> int:
+    """Peak traced memory above its starting level over one full `_pass` into a fresh sidecar."""
+    find_module.clear_cache()
+    embeddings.clear_embedding_indexes()
+    recall_migration.reset_for_tests()
+    plan = recall_migration.plan(vault)
+    assert plan is not None
+    gc.collect()
+    tracemalloc.start()
+    try:
+        start, _ = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        finished, encoded = recall_migration._pass(vault, plan, should_stop=lambda: False)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert finished and encoded > 0
+    return peak - start
+
+
+@pytest.mark.timeout(180)
+def test_a_pass_holds_no_more_memory_per_page_as_the_vault_grows(preseeded_world, monkeypatch, tmp_path) -> None:
+    # Catches a pass that collects every page's chunks and units before it encodes, so its memory
+    # grows with the vault instead of staying at one batch.
+    scripts = Path(__file__).parents[1] / "scripts"
+    sys.path.insert(0, str(scripts))
+    try:
+        from synth_vault import gen_dense_vault
+    finally:
+        sys.path.remove(str(scripts))
+    warm, small, large = tmp_path / "warm", tmp_path / "small", tmp_path / "large"
+    gen_dense_vault(warm, 20, links_per_note=5, relations=True)
+    gen_dense_vault(small, 100, links_per_note=5, relations=True)
+    gen_dense_vault(large, 400, links_per_note=5, relations=True)
+    monkeypatch.setattr(recall_migration, "BATCH_CHUNKS", 64)  # the real batch, not the fixture's
+    # One commit a page makes a few hundred pages take minutes on a slow disk; what the pass holds is
+    # measured between its encode and its write, so the write itself is left out.
+    monkeypatch.setattr(EmbeddingIndex, "upsert_file", lambda self, *args, **kwargs: None)
+    monkeypatch.setattr(EmbeddingIndex, "upsert_semantic_units", lambda self, *args, **kwargs: None)
+    monkeypatch.setenv("EVERMATTER_PAGE_CACHE_SIZE", "8")  # the page cache is bounded in production
+
+    class Unlogged(list):  # the stub's encode log would keep every text the pass encodes
+        def append(self, _entry) -> None: ...
+
+    monkeypatch.setattr(embedding_backend, "load_encoder", lambda name, **_kwargs: _Model(name, Unlogged()))
+    _pass_peak_bytes(warm)  # imports and first-use state stay out of the measured passes
+
+    peak_small = _pass_peak_bytes(small)
+    peak_large = _pass_peak_bytes(large)
+
+    assert (peak_large - peak_small) / (400 - 100) < 4 * 1024
+
+
+def test_a_pass_reports_an_estimate_but_no_totals_while_it_walks(preseeded_world, monkeypatch) -> None:
+    vault, _log, _loads = preseeded_world
+    monkeypatch.setattr(recall_migration, "BATCH_CHUNKS", 1)  # one page a batch, so the walk spans batches
+    plan = recall_migration.plan(vault)
+    assert plan is not None
+    during_walk: list[dict] = []
+
+    def observe_each_batch() -> bool:
+        during_walk.append(recall_migration.status(vault))
+        return False
+
+    assert recall_migration.build(vault, plan, should_stop=observe_each_batch)
+
+    assert (during_walk[0]["paths_total"], during_walk[0]["chunks_pending"]) == (None, None)
+    walking = [status for status in during_walk if status["paths_total"] is None]
+    assert all(status["chunks_pending"] is None for status in walking)
+    assert any(isinstance(status["eta_seconds"], int) for status in walking)
+    final = recall_migration.status(vault)
+    assert (final["paths_total"], final["paths_done"], final["chunks_pending"]) == (len(_PAGES), len(_PAGES), 0)

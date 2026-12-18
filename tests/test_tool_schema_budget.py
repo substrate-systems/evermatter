@@ -120,45 +120,87 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The weak-relation preview wording also counts toward the wire budget.
 # `query_records.options` names `detail`, and `more` tells callers to resend the same query.
 # Each fragment reply explains how to reassemble the row.
-# `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers): the wire
-# measures 36,307 B and the total rounds it up to 10.
+# `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers).
 # `recall_context.repository`, the key of the session's origin remote that a hook sends so a project's goals reach a
-# session in its repository, added 78 B on 2026-12-05 (serve-goals-for-the-working-subject); the wire measures
-# 36,286 B, and the total and that ceiling round up to 10.
+# session in its repository, added 78 B on 2026-12-05 (serve-goals-for-the-working-subject).
 # The same change lets an agent bind a repository or a folder to its project without computing a hash: `repository`
 # takes the remote URL as well as the key, `workspace` says that a registered project key serves that project's
-# profiles, and the two doors list `schema.bind_project`, `schema.unbind_project` and `schema.preview_binding`. The
-# wire measures 36,412 B; the total, `recall_context` and `inspect_memory` round up to 10.
-# With `add_record.held` and the `evermatter://` save_episode wording from main, the total rounds the wire up to 10.
+# profiles, and the two doors list `schema.bind_project`, `schema.unbind_project` and `schema.preview_binding`.
 # `upload_files.uploads`, up to eight files with their own name, size, digest and caption in one call, added 457 B on
 # 2026-12-05 (keep-originals-until-the-disk-is-full) with no prose beyond the field's own line; the total rounds
 # the merged wire up to 10.
-TOTAL_BUDGET = 36_980
+# `save_source` says that a title and an https `url` alone fetch the link (2026-12-06, acquire-sources-from-links); the
+# total and the save_source ceiling round the measured wire up to 10.
+# The write door's `maintenance.collections` operation, the owner's import of a file collection into the store
+# (make-vault-store-canonical D16), adds to manage_memory; the total rounds the merged wire up to 10.
+# The door operations `maintenance.rewrite_identity` and `maintenance.rollback_identity`, the owner's rename of the
+# stored note identity key and its reverse, add 63 B to each of the two door enums, 126 B in all
+# (rename-stored-identifiers-to-evermatter); the total rounds the merged wire up to 10.
+# save_episode's `about` names the page-ref shape and the refs it refuses, 26 B on 2026-12-09: agents had passed
+# project anchors and map refs there. The total rounds the merged wire up to 10.
+# `upload` on `save_source` and `save_evidence` keeps a disk file in one call, and the save descriptions name it
+# so that agents stop hashing the file themselves (keep-a-sandbox-file-in-one-step); `upload_files` names itself
+# for several files. The total rounds the merged wire up to 10.
+# `decide_review_item` explains that a read-first save needs a new request after the agent reports the target.
+# Its ceiling and the total round the resulting wire size up to 10.
+# With the read-first wording of `decide_review_item` merged beside `upload`, the total rounds the merged wire up to 10.
+# `create_note.content` and `add_observation.text` carry the one sentence that tells a client with no skill to wikilink
+# each identity a text names and to create the Entity of the one it is about, 192 B each, counting the separating space (teach-linking-on-public-writes);
+# the total and the `create_note` and `add_observation` ceilings round the measured wire up to 10.
+# `save_source.options` names `link` (add-link-capture-local-file), so an agent that holds the person's own media
+# file can attach its provider record; the total and the save_source ceiling round the merged wire up to 10.
+# Each page-writing tool's description ends with the one sentence that says to confirm a save with read_page, upload_files
+# included, and save_episode drops its per-line recap caps and takes the writer's `about` count (land-every-valid-save).
+# The total and the `create_note`, `add_observation`, `save_source`, `save_evidence` and `upload_files` ceilings round
+# the measured wire up to 10.
+# `add_plan_item` and `edit_plan_item` name window_start and window_end for a day or period, so the recall agenda can
+# list it (carry-dated-agenda-in-recall); the total and both ceilings round the measured wire up to 10.
+# `memory_settings.more`, which pages the owner's list of removed items (derive-sensitivity-lineage), added 102 B.
+# The `change` text dropped its repeat of the tool's "only when the person asks", and `context` says its limit in
+# fewer words, so memory_settings grew 23 B and the total and its ceiling hold.
+# Domain packs share the read and write tools; `media.attach_readings` joined the write door's enum on 2026-12-13
+# (keep-originals-exact-to-the-agent), 18 B. The read door's `media.audio` operation, a recording's sound measured
+# over a range with an excerpt link (serve-media-moments), adds 14 B.
+# save_source says when to keep a file unasked on 2026-12-15, because clients that see only the MCP tools get no
+# setup-written instruction (keep-shown-files-unasked), 200 B. The total and the save_source ceiling round it up to 10.
+# save_source names the silent level on 2026-12-15, so an owner who set capture to advisory is not told to keep
+# shown files unasked (capture-next-batch), 9 B.
+# `observations.move` and `observations.embed` joined the read door's enum on 2026-12-15, so an MCP client can preview a
+# move or an embed before it lands a line on a profile (relocation preview), 41 B. Round the total and the
+# inspect_memory ceiling up to the next 10 bytes.
+TOTAL_BUDGET = 39_970
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
-    "add_observation": 1940,
-    "add_plan_item": 500,
+    "add_observation": 2040,
+    "add_plan_item": 550,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
     "add_record": 1580,
     "cancel_uploads": 600,
-    "create_note": 2060,
-    "decide_review_item": 1030,
+    "create_note": 2290,
+    "decide_review_item": 1200,
     "download_files": 550,
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24
     # (add-unit-level-supersession).
     "edit_note": 3760,
-    "edit_plan_item": 750,
+    "edit_plan_item": 780,
     "edit_record": 1040,
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
-    "inspect_memory": 2370,
-    "list_review_items": 750,
+    # `pack.list` and `pack.preview` share the read door (add-domain-packs).
+    "inspect_memory": 2520,
+    "list_review_items": 800,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).
-    "manage_memory": 2760,
+    # `maintenance.collections` joined the write door (make-vault-store-canonical D16): 2,761 B.
+    # `maintenance.rewrite_identity` and `maintenance.rollback_identity` joined it
+    # (rename-stored-identifiers-to-evermatter): 2,824 B.
+    # `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` joined the write door
+    # (add-domain-packs): 2,897 B.
+    # `media.attach_readings` joined it (keep-originals-exact-to-the-agent): 2,921 B.
+    "manage_memory": 2930,
     "memory_settings": 1030,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
@@ -168,16 +210,19 @@ TOOL_CEILINGS: dict[str, int] = {
     "read_page": 800,
     "recall_context": 3050,
     # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
-    # description (rename-stored-identifiers-to-evermatter): 1,601 B.
-    "save_episode": 1610,
-    "save_evidence": 1650,
-    "save_source": 1850,
+    # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
+    # it refuses took it to 1,627 B on 2026-12-09.
+    "save_episode": 1630,
+    "save_evidence": 2280,
+    # The one-call fetch sentence (acquire-sources-from-links), `options.link` (add-link-capture-local-file)
+    # and `upload` (keep-a-sandbox-file-in-one-step), and when to keep a file unasked (keep-shown-files-unasked).
+    "save_source": 2840,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24
     # (add-unit-level-supersession).
     "supersede_note": 1410,
-    "upload_files": 2260,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
+    "upload_files": 2330,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only

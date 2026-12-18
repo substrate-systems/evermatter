@@ -7,7 +7,7 @@ See the skill's `page-types` reference for shape and its `writing` reference for
 ## By type
 
 ### Research — project-or-domain-scoped synthesis (0)
-- [[Notes/Research/Personal/|Personal]] (0) — cross-cutting, not tied to a specific project
+- Personal (0) — cross-cutting, not tied to a specific project
 
 ### Insights — distilled cross-cutting lessons (0)
 

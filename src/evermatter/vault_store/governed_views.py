@@ -31,6 +31,8 @@ if TYPE_CHECKING:
 
 #: The columns that identify and describe a stored page; no view exposes the body.
 META_COLUMNS = "path, revision, sha256, size, mtime_ns, frontmatter_json"
+#: A pinned trusted reader can use the address to open a bounded read of the same page body.
+_TRUSTED_META_COLUMNS = f"{META_COLUMNS}, rowid AS store_rowid"
 #: The covering index that serves them without reading the body.
 META_INDEX = "store_pages_meta"
 #: The floors a page cut is read at (D9), each with the level its view starts at: `find` admission and its ranking
@@ -94,7 +96,7 @@ PUBLIC_VIEWS = frozenset((*_PUBLIC, *_DERIVED))
 #: index that metadata reads use, so they never touch a body.
 TRUSTED_SOURCES = {
     "store_pages": "SELECT * FROM store_pages WHERE path = path",
-    "store_pages_meta": f"SELECT {META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX} WHERE path = path",
+    "store_pages_meta": f"SELECT {_TRUSTED_META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX} WHERE path = path",
     "page_admission": "SELECT * FROM page_admission WHERE path = path",
     # The id index orders equal ids by rowid. The alias lets a keyed reader resume there.
     "identities": "SELECT *, rowid AS identity_rowid FROM identities WHERE path = path",
@@ -169,7 +171,7 @@ TRUSTED_SOURCES = {
 #: What a trusted name reads on a connection with no views, where a FROM clause names the table itself. A subquery
 #: keeps the index hint and still takes an alias, which SQLite refuses after `INDEXED BY`.
 UNGUARDED_SOURCES = {
-    "store_pages_meta": f"(SELECT {META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX})",
+    "store_pages_meta": f"(SELECT {_TRUSTED_META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX})",
     # A trusted name that is no table: whole node rows are the table's own columns.
     "graph_node_rows": "graph_nodes",
     "graph_unit_links_by_target": "(SELECT * FROM graph_unit_links INDEXED BY idx_graph_unit_links_target)",
@@ -202,7 +204,8 @@ class Admitted(Protocol):
     def fill(self) -> int | None: ...
     def set_levels(self) -> str: ...
     def overrides(self) -> str: ...
-    def stale_level(self, path: str, subject: str) -> int: ...
+    def include_sensitivity(self) -> bool: ...
+    def stale_level(self, path: str, subject: str, classes: str | None) -> int: ...
     def recall_excluded(self, path: str) -> bool: ...
     def cut(self, floor: str, read: Callable[[], dict[str, frozenset[str]]], store: tuple | None = None) -> PageCut: ...
 
@@ -230,12 +233,17 @@ def _floor_levels() -> dict[str, int]:
 def install(conn: sqlite3.Connection) -> None:
     """Create the connection's functions and views. Call it before `PRAGMA query_only=ON`."""
     from ..governance import page_admission, scope_sets
+    from . import sensitivity_lineage
 
-    inner = f"gv_{secrets.token_hex(8)}_pages"
+    # One draw of 8 random bytes for each name, not one draw per name: each draw is a system call that releases the
+    # GIL, and each release convoys behind busy threads.
+    drawn = secrets.token_hex(8 * (1 + len(TRUSTED_SOURCES) + len(_DERIVED)))
+    tokens = iter(drawn[start:start + 16] for start in range(0, len(drawn), 16))
+    inner = f"gv_{next(tokens)}_pages"
     slot = Slot(
         inner,
-        {table: f"tv_{secrets.token_hex(8)}_{table}" for table in TRUSTED_SOURCES},
-        {view: f"gv_{secrets.token_hex(8)}_{view}" for view in _DERIVED},
+        {table: f"tv_{next(tokens)}_{table}" for table in TRUSTED_SOURCES},
+        {view: f"gv_{next(tokens)}_{view}" for view in _DERIVED},
     )
 
     def bound() -> Admitted:
@@ -253,7 +261,9 @@ def install(conn: sqlite3.Connection) -> None:
     conn.create_function("exomem_gv_fill", 0, lambda: bound().fill())
     conn.create_function("exomem_gv_sets", 0, lambda: bound().set_levels())
     conn.create_function("exomem_gv_over", 0, lambda: bound().overrides())
-    conn.create_function("exomem_gv_stale", 2, lambda path, subject: bound().stale_level(path, subject))
+    conn.create_function(
+        "exomem_gv_stale", 3, lambda path, subject, classes: bound().stale_level(path, subject, classes),
+    )
     conn.create_function("exomem_recall_excluded", 1, lambda path: int(bound().recall_excluded(path)))
     # `ctl`, `lv` and `ov` are materialized once for each statement, and the joins to them are index probes (an
     # automatic index with a bloom filter), so a page that no override names and whose row answers runs no Python.
@@ -263,7 +273,14 @@ def install(conn: sqlite3.Connection) -> None:
     # Each statement parses `exomem_gv_sets()` and `exomem_gv_over()` again; their size is bounded by the distinct
     # scope sets and the named exceptions, never by the number of pages.
     proof = scope_sets.proof_conditions("s", "p", None)
-    conn.execute(f"""CREATE TEMP VIEW "{inner}" AS
+    # A statement that names a missing table fails whole, so a store without lineage tables passes no classes: the
+    # stale route then holds a page unproven, which a class policy withholds and any other policy ignores.
+    classes = "NULL"
+    if sensitivity_lineage.owner_tables_present(conn):
+        conn.create_function("exomem_gv_classes", 0, lambda: int(bound().include_sensitivity()))
+        # The uncorrelated flag runs once on the stale route. CASE skips lineage probes under a plain policy.
+        classes = f"CASE WHEN (SELECT exomem_gv_classes()) THEN {sensitivity_lineage.classes_sql('p.path', 'p.sha256')} END"
+    views = [f"""CREATE TEMP VIEW "{inner}" AS
         WITH ctl(epoch, fill) AS MATERIALIZED (SELECT exomem_gv_epoch(), exomem_gv_fill()),
              lv(id, level) AS MATERIALIZED (SELECT key, value FROM json_each((SELECT exomem_gv_sets()))),
              ov(path, level) AS MATERIALIZED (SELECT key, value FROM json_each((SELECT exomem_gv_over())))
@@ -272,7 +289,7 @@ def install(conn: sqlite3.Connection) -> None:
                  WHEN ov.path IS NOT NULL THEN ov.level
                  WHEN (SELECT fill FROM ctl) IS NOT NULL THEN (SELECT fill FROM ctl)
                  WHEN s.epoch = (SELECT epoch FROM ctl) THEN COALESCE(lv.level, 0)
-                 WHEN f.subject IS NOT NULL THEN exomem_gv_stale(p.path, f.subject)
+                 WHEN f.subject IS NOT NULL THEN exomem_gv_stale(p.path, f.subject, {classes})
                  ELSE 0
                END AS level
         FROM store_pages AS p INDEXED BY {META_INDEX}
@@ -282,18 +299,22 @@ def install(conn: sqlite3.Connection) -> None:
         LEFT JOIN page_admission AS f
           ON s.epoch <> (SELECT epoch FROM ctl) AND f.path = p.path AND f.sha256 = p.sha256
          AND f.facts_version = {page_admission.FACTS_VERSION} AND f.simple = 1
-        WHERE (SELECT exomem_gv_open())""")
+        WHERE (SELECT exomem_gv_open())"""]
     levels = _floor_levels()
     for name, (columns, cut) in _PUBLIC.items():
-        conn.execute(f'CREATE TEMP VIEW {name} AS SELECT {columns} FROM "{inner}" WHERE {cut.format(**levels)}')
+        views.append(f'CREATE TEMP VIEW {name} AS SELECT {columns} FROM "{inner}" WHERE {cut.format(**levels)}')
     for view, name in slot.derived.items():
-        conn.execute(f'CREATE TEMP VIEW "{name}" AS {_DERIVED[view]}')
-        conn.execute(f'CREATE TEMP VIEW "{view}" AS SELECT * FROM "{name}"')
+        views.append(f'CREATE TEMP VIEW "{name}" AS {_DERIVED[view]}')
+        views.append(f'CREATE TEMP VIEW "{view}" AS SELECT * FROM "{name}"')
     for table, name in slot.trusted.items():
         # Each source filters on a key column, so a count or an existence test over the view names the view to the
         # store guard; with none, SQLite flattens the view and probes the table with no column and no view name. The
         # filter must be one SQLite cannot drop: `path IS NOT NULL` folds away on a key it knows is never NULL.
-        conn.execute(f'CREATE TEMP VIEW "{name}" AS {TRUSTED_SOURCES[table]}')
+        views.append(f'CREATE TEMP VIEW "{name}" AS {TRUSTED_SOURCES[table]}')
+    # One script, not one `execute` for each view: `execute` releases the GIL around a statement's prepare and again
+    # around each step, and each release convoys behind busy threads; the script releases it once for each statement.
+    # Every caller installs on a new connection with no open transaction, so the script's leading COMMIT never runs.
+    conn.executescript(";\n".join(views))
     conn.governed_slot = slot  # type: ignore[attr-defined] - a store connection class carries the slot
 
 
@@ -361,8 +382,9 @@ def page_cut(conn: sqlite3.Connection, floor: str) -> PageCut | None:
     does a view that `decides_by_page` refuses: while admission rows are behind, or when the view withholds every
     page at once, the reader filters as it did before the cut.
     """
+    from ..collection_store import schema
     from ..governance.egress import LEVEL_FULL
-    from . import rederive
+    from . import rederive, sensitivity_lineage
 
     if floor not in CUT_FLOORS:
         raise ValueError(f"no page cut is read at {floor!r}")
@@ -371,12 +393,16 @@ def page_cut(conn: sqlite3.Connection, floor: str) -> PageCut | None:
     admitted = conn.governed_slot.admitted  # type: ignore[attr-defined] - `decides_by_page` built it
     if admitted.fill() == LEVEL_FULL:
         return None
-    # What names the rows that the cut reads at this snapshot: a commit, a derivation or registry batch moves the
-    # revision, and a scope-set pass batch its own count (`rederive.SCOPE_ROWS`). `changed_at` tells a store that
-    # was set up again from one whose revisions it repeats.
+    # What names the rows that the cut reads: the revision moves on a commit, derivation or registry batch, the
+    # scope-pass count on its batches, `changed_at` when the store is set up again, and the instance names the store.
+    # A restore over the same file can repeat all four; the token, which each revision move draws at random, cannot.
+    # The pages stamp moves when the lineage tick spreads a class to pages whose bytes did not move.
     store = conn.execute(
-        "SELECT revision, changed_at, (SELECT value FROM store_meta WHERE key = ?) FROM store_mode WHERE id = 1",
-        (rederive.SCOPE_ROWS,),
+        "SELECT revision, changed_at, (SELECT value FROM store_meta WHERE key = ?), "
+        "(SELECT value FROM store_meta WHERE key = ?), (SELECT value FROM store_meta WHERE key = ?), "
+        "CASE WHEN ? THEN (SELECT value FROM store_meta WHERE key = ?) END FROM store_mode WHERE id = 1",
+        (rederive.SCOPE_ROWS, schema.META_INSTANCE_ID, schema.META_REVISION_TOKEN,
+         admitted.include_sensitivity(), sensitivity_lineage.PAGES_STAMP),
     ).fetchone()
 
     def read() -> dict[str, frozenset[str]]:

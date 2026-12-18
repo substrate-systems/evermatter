@@ -21,8 +21,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import held_fs, records, reserved_paths, vault
+from .. import layout as vault_layout
 from .. import structured_collections as collections
-from ..kbdir import Layout, managed_join, managed_root_rel
+from ..kbdir import managed_join, managed_root_rel
 from .connection import CollectionStoreError
 
 _PREFIX = ".exomem-collection-audit-"
@@ -59,6 +60,8 @@ CREATE TABLE findings (
 
 #: Code of a refusal whose cause is only that a vault file changed under the capture; a new scan clears it.
 SOURCE_CHANGED = "COLLECTION_LEGACY_IMPORT_SOURCE_CHANGED"
+#: Code of a refusal whose cause is an audit input that the first pass did not find; its reason names the input.
+INPUT_MISSING = "COLLECTION_LEGACY_AUDIT_INPUT_MISSING"
 
 
 def _invalid() -> CollectionStoreError:
@@ -274,7 +277,10 @@ class LegacyAuditSpool:
                 if result.error.code != "MISSING":
                     raise result.error
             self._owns_companions = True
-            self._connection = sqlite3.connect(self._path, isolation_level=None, timeout=0.05)
+            # A served import lends the spool to the store thread for one hold while the thread that
+            # opened it waits (`served_import`), so one thread at a time uses the connection.
+            self._connection = sqlite3.connect(self._path, isolation_level=None, timeout=0.05,
+                                               check_same_thread=False)
             self._connection.set_progress_handler(self._progress, 1000)
             for pragma in (
                 "cache_size=-2048",
@@ -346,10 +352,17 @@ class LegacyAuditSpool:
         else:
             self._sql("INSERT INTO segments VALUES (?,?,?,?,?,?,?,1)", (path, role, *values))
 
+    @staticmethod
+    def _held(result, path, *, recheck):
+        """The held object of `result`. The first pass names a missing input; a recheck reads its absence as a change."""
+        if not recheck and not result.ok and result.error.code == "MISSING":
+            raise CollectionStoreError(INPUT_MISSING, f"{path} is missing")
+        return result.require()
+
     def _file(self, filesystem, path, role, *, recheck, ingest=False):
         parent_path, _, leaf = path.rpartition("/")
-        with filesystem.parent(parent_path or ".").require() as parent:
-            with filesystem.file(parent, leaf).require() as file:
+        with self._held(filesystem.parent(parent_path or "."), path, recheck=recheck) as parent:
+            with self._held(filesystem.file(parent, leaf), path, recheck=recheck) as file:
                 before = os.fstat(file.descriptor)
                 metadata = (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
                 digest = hashlib.sha256()
@@ -420,11 +433,14 @@ class LegacyAuditSpool:
         try:
             with held_fs.acquire(self._root).require() as filesystem:
                 self._observe(".", "anchor", filesystem.root_identity, recheck=recheck)
-                self._directory(filesystem, managed_root_rel(layout=Layout.NESTED), recheck=recheck)
-                self._directory(filesystem, managed_join("_archive", layout=Layout.NESTED), recheck=recheck)
-                archive = managed_join("_archive/logs", layout=Layout.NESTED)
+                layout = self._layout
+                if managed_root_rel(layout=layout) != held_fs.ROOT_RELATIVE:
+                    # In `root` the managed root is the vault root, which the anchor above already holds.
+                    self._directory(filesystem, managed_root_rel(layout=layout), recheck=recheck)
+                self._directory(filesystem, managed_join("_archive", layout=layout), recheck=recheck)
+                archive = managed_join("_archive/logs", layout=layout)
                 exists = self._directory(filesystem, archive, recheck=recheck)
-                self._file(filesystem, managed_join("log.md", layout=Layout.NESTED), "live", recheck=recheck, ingest=not recheck)
+                self._file(filesystem, managed_join("log.md", layout=layout), "live", recheck=recheck, ingest=not recheck)
                 if exists:
                     with (
                         filesystem.parent(archive).require() as parent,
@@ -490,6 +506,8 @@ class LegacyAuditSpool:
         if self._scanned:
             raise ValueError("an audit spool scans only once")
         self._root = Path(vault_root)
+        # The vault's own layout places its activity log, whichever vault this process is bound to.
+        self._layout = vault_layout.of(self._root)
         self._sql("BEGIN")
         self._source_pass(recheck=False)
         self._sql(
@@ -564,9 +582,13 @@ class LegacyAuditSpool:
                 ordinary += 1
             if ordinary > records._MAX_AUDIT_ARCHIVE_ENTRIES:
                 return records._AuditEvents((), False)
+        history = 0
         for (size,) in self._rows("SELECT size FROM segments WHERE role IN ('live','archive')"):
             if size > records._MAX_AUDIT_SEGMENT_BYTES:
                 return records._AuditEvents((), False)
+            history += size
+        if history > records._MAX_AUDIT_HISTORY_BYTES:
+            return records._AuditEvents((), False)
         if self._sql(
             "SELECT 1 FROM findings WHERE proof=? LIMIT 1", ("scan:" + profile,)
         ).fetchone():

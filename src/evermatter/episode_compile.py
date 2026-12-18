@@ -73,6 +73,7 @@ def _open(root: Path, revisions: Sequence[str], decided: int) -> int | None:
         resolver=lambda: snapshot,
         status_basis=lifecycle_statuses.Basis(root),
         type_basis=note_types.Basis(root),
+        visible=keep,
     )
     # The live revision read back holds a different Decided count than was recorded: claim nothing.
     return None if coverage is None or coverage.decided != decided else len(coverage.open)

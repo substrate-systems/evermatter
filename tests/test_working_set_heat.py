@@ -1269,6 +1269,35 @@ def test_a_deleted_page_leaves_the_profile_at_once(vault) -> None:
     assert INSIGHT not in {item.path for item in heat.load(vault).events}, "purged on flush"
 
 
+def test_store_mode_outside_editor_audit_rows_fold_into_heat(vault, tmp_path, monkeypatch) -> None:
+    """Store mode's canonical outside-edit rows heat the edited page without a file-mtime event."""
+    import sqlite3
+    from datetime import UTC, datetime
+
+    from evermatter import freshness
+    from evermatter.collection_store import connection
+    from evermatter.vault_store import mode, write
+
+    database = tmp_path / "store.sqlite"
+    with sqlite3.connect(database) as store:
+        store.execute(
+            "CREATE TABLE store_audit(seq INTEGER PRIMARY KEY AUTOINCREMENT, revision INTEGER, "
+            "path TEXT, operation TEXT, origin TEXT, sha256 TEXT, reason TEXT, at TEXT, from_path TEXT)"
+        )
+        store.execute(
+            "INSERT INTO store_audit(revision, path, operation, origin, at) VALUES (1, ?, 'import', ?, ?)",
+            (PATTERN, write.Origin.OUTSIDE_EDITOR.value, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")),
+        )
+    monkeypatch.setattr(mode, "store_mode_for_reads", lambda root: True)
+    monkeypatch.setattr(connection, "store_path", lambda root: database)
+    monkeypatch.setattr(freshness, "is_live", lambda root, scope: False)
+    heat.reset_for_tests()
+
+    events = [item for item in heat.profile(vault).events if item.origin == "external"]
+
+    assert [(item.path, item.channel) for item in events] == [(PATTERN, "work")]
+
+
 def test_the_profile_reports_partial_without_a_watcher(vault) -> None:
     heat.reset_for_tests()
     _edit(vault, INSIGHT, "is more robust than", "is steadier than")

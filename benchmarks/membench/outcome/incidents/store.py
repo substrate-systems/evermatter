@@ -35,6 +35,9 @@ from .server import _stop, free_port
 
 READY_SECONDS = 60
 ENROL_SECONDS = 300
+#: The store-mode migration stages and verifies every page of the copy, so it scales with the vault: a copy of
+#: a large personal vault needs far more than one collection's enrolment. A bound against a hung owner, not a wait.
+MIGRATE_SECONDS = 7200
 #: A copied store's first apply finds its last published replica gone and records the divergence, the second adopts
 #: past it and the third confirms the store admitted; a fourth round would only repeat a refusal.
 ADOPT_ROUNDS = 3
@@ -154,6 +157,7 @@ class StoreUnit:
             "--why",
             "serve the outcome suite's working copy in store mode, as the live service does",
             group="store-mode",
+            timeout=MIGRATE_SECONDS,
         )
         return {**result, "seconds": round(time.monotonic() - started, 1)}
 
@@ -165,6 +169,7 @@ class StoreUnit:
         command: str,
         *args: str,
         group: str = "collections",
+        timeout: float = ENROL_SECONDS,
     ) -> dict:
         """One owner's offline ``exomem <group> <command>`` under the operator credential; returns its JSON."""
         done = subprocess.run(  # noqa: S603 - fixed argv; the interpreter and arm are the runner's own
@@ -176,7 +181,7 @@ class StoreUnit:
             cwd=self.root,
             capture_output=True,
             text=True,
-            timeout=ENROL_SECONDS,
+            timeout=timeout,
         )
         if done.returncode != 0:
             raise RuntimeError(f"{doing} failed ({done.returncode}): {done.stderr.strip()[-300:]}")

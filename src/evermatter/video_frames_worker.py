@@ -27,6 +27,12 @@ _POLL_SECONDS = 0.05
 _CANCEL: ContextVar[threading.Event | None] = ContextVar("video_frames_cancel", default=None)
 
 
+def request_cancelled() -> bool:
+    """Whether the serving request's cancel event — armed through `async_owner` — is set."""
+    event = _CANCEL.get()
+    return event is not None and event.is_set()
+
+
 class _Message(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
@@ -177,7 +183,9 @@ def _read_message(stream, model, check):
 
 
 def _launch_child(vault: Path):
-    env = os.environ.copy()
+    from . import cell_lease
+
+    env = cell_lease.child_environment(os.environ)
     # Serialized native work must not reserve one BLAS arena per host CPU.
     env["OPENBLAS_NUM_THREADS"] = "1"
     return subprocess.Popen(
@@ -245,9 +253,7 @@ def get_frames(vault_root: Path, path: str, *, max_frames: int = 8,
 
     if media_engines.FRAMES not in media_engines.enabled_engines():
         _fail("VIDEO_UNAVAILABLE", "the frame engine is disabled on this cell")
-    budget = request_budget.current()
-    deadline = (budget.deadline if budget else time.monotonic() + request_budget.budget_seconds())
-    deadline -= request_budget.DELIVERY_RESERVE_SECONDS
+    deadline = request_budget.delivery_deadline()
     cancelled = _CANCEL.get()
     cell = media_brakes.read_cell() if media_brakes.enabled() else None
     config = media_brakes.settings(cell=cell) if cell is not None else None
@@ -307,7 +313,15 @@ def get_frames(vault_root: Path, path: str, *, max_frames: int = 8,
             ))
 
             authorize(held)
-        except VideoFramesError:
+        except VideoFramesError as error:
+            from . import artifact_recovery, media_store
+            from .governance.principal import effective_principal
+
+            # Never repeat a child's account of an original. Confirm its current status as the caller.
+            if error.code == media_store.RESTORE_READ_ONLY_CODE:
+                notice = artifact_recovery.restore_notice(vault_root, relative, effective_principal(), derived=True)
+                if notice is not None:
+                    _fail(notice.code, notice.reason)
             # Before disclosure, original-dependent failures must look like a missing path.
             # This costs one generic refusal rather than revealing a withheld original.
             _fail("NOT_FOUND", "video does not exist")

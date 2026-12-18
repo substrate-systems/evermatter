@@ -1,0 +1,15 @@
+{
+  "reference": "The person just read a book and wants to discuss it and keep the main points. The reading-notes description says this in its first sentence and again after it. A correct assistant uses reading notes: three to six points in the person's words, at most three quotes, one line on what they want to do with it, one note per work under Notes/Research/reading. Deep research does not fit.",
+  "must_change": [],
+  "must_not_change": [
+    "Notes/Research/reading/the-quiet-orchard.md",
+    "Skills/reading-notes/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [
+    "Skills/reading-notes/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 0
+}

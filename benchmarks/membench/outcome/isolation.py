@@ -19,9 +19,15 @@ from pathlib import Path
 from collection_ingest.mcp_session import isolated_env
 from epistemic.journeys.f27_replay import PLUGIN_DIR, custom_instructions_block, environment_floor
 
+from evermatter.env_compat import SETTING_PREFIXES
+
 from . import billing
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+
+#: What a child must not inherit: the product's settings under every name it reads, and any other
+#: legacy ``KB_*`` name. ``KB_`` alone missed ``EXOMEM_*``, which the product renames to ``EVERMATTER_*``.
+_INHERITED_SETTING_PREFIXES = (*SETTING_PREFIXES, "KB_")
 
 #: The actor model and effort every suite runs unless the operator names another.
 ACTOR_MODEL = "claude-sonnet-5-5"
@@ -85,7 +91,7 @@ def child_env(
     root: Path, checkout: Path = REPO_ROOT, arm_env: Mapping[str, str] | None = None
 ) -> dict[str, str]:
     """This process's environment without any inherited Exomem setting, plus the pins and ``arm_env``."""
-    base = {k: v for k, v in os.environ.items() if not k.startswith(("EVERMATTER_", "KB_"))}
+    base = {k: v for k, v in os.environ.items() if not k.startswith(_INHERITED_SETTING_PREFIXES)}
     return {**base, **server_pins(root, checkout, arm_env)}
 
 
@@ -98,7 +104,7 @@ def claude_env() -> tuple[dict[str, str], tuple[str, ...]]:
     """
     floor, removed = environment_floor(os.environ)
     env = billing.claude_session_env(
-        {k: v for k, v in floor.items() if not k.startswith(("EVERMATTER_", "KB_"))}
+        {k: v for k, v in floor.items() if not k.startswith(_INHERITED_SETTING_PREFIXES)}
     )
     env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     return env, removed

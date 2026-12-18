@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from itertools import chain
 from operator import itemgetter
@@ -57,6 +57,53 @@ _FILE_MTIMES = "SELECT file_path, MAX(file_mtime) AS file_mtime FROM chunks GROU
 #: Per picture page, the picture-terms version its chunks were cut with. No trigger deletes it: the
 #: upsert that replaces a page's chunks rewrites or drops it in the same transaction.
 _PICTURE_TERMS_PREFIX = "picture-terms:"
+#: The stored-state token of a path with no rows, coverage record or change-log entry.
+EMPTY_STORED_STATE = (None, None, (), (), None)
+
+
+def _stored_states_on(
+    conn: sqlite3.Connection, rel_paths: Iterable[str]
+) -> dict[str, Hashable]:
+    """Each path's stored-state token, read from this connection's current transaction."""
+    states: dict[str, Hashable] = {}
+    for rel_path in sorted({path for path in rel_paths if path}):
+        chunk_generation = conn.execute(
+            f"SELECT generation FROM {CHUNK_PATH_LOG.table} WHERE file_path = ?",
+            (rel_path,),
+        ).fetchone()
+        unit_generation = conn.execute(
+            f"SELECT generation FROM {UNIT_PATH_LOG.table} WHERE file_path = ?",
+            (rel_path,),
+        ).fetchone()
+        chunk_mtimes = tuple(
+            row[0]
+            for row in conn.execute(
+                "SELECT DISTINCT file_mtime FROM chunks WHERE file_path = ? ORDER BY file_mtime",
+                (rel_path,),
+            )
+        )
+        unit_states = tuple(
+            (row[0], row[1])
+            for row in conn.execute(
+                "SELECT DISTINCT file_mtime, parent_source_hash FROM semantic_unit_vectors "
+                "WHERE parent_path = ? ORDER BY file_mtime, parent_source_hash",
+                (rel_path,),
+            )
+        )
+        coverage = conn.execute(
+            "SELECT value FROM meta WHERE key = ?", (COVERAGE_PREFIX + rel_path,),
+        ).fetchone()
+        token = (
+            None if chunk_generation is None else chunk_generation[0],
+            None if unit_generation is None else unit_generation[0],
+            chunk_mtimes,
+            unit_states,
+            None if coverage is None else coverage[0],
+        )
+        if token != EMPTY_STORED_STATE:
+            states[rel_path] = token
+    return states
+
 
 
 def _remember_transcript_layout(conn: sqlite3.Connection, paths: AbstractSet[str]) -> None:
@@ -376,13 +423,42 @@ class PageScorer:
         cut = None if self._cut is None else self._cut.key
         return (resident.epoch, resident.generation, resident.instance, resident.stale_paths, digest.digest(), cut)
 
-    def rows(self, path: str) -> np.ndarray | None:
+    @property
+    def resident(self) -> _EmbCache:
+        return self._resident
+
+    def _span(self, path: str) -> tuple[int, int] | None:
+        """The page's rows in the path-sorted matrix, found by bisection; None when it has none it may score."""
         if path in self._skip or (self._cut is not None and not self._cut.keeps(path)):
             return None
         metadata = self._resident.metadata
         low = bisect_left(metadata, path, key=itemgetter(0))
         high = bisect_right(metadata, path, key=itemgetter(0))
-        return self._resident.matrix[low:high] if low < high else None
+        return (low, high) if low < high else None
+
+    def rows(self, path: str) -> np.ndarray | None:
+        span = self._span(path)
+        return None if span is None else self._resident.matrix[span[0]:span[1]]
+
+    def best_rows(self, query_vec: np.ndarray, paths: Iterable[str]) -> dict[str, tuple[float, int, int]]:
+        """Each scored page's best row: `(score, chunk_idx, rows)`, where `rows` counts the page's scored rows."""
+        query = np.asarray(query_vec, dtype=np.float32).reshape(-1)
+        best: dict[str, tuple[float, int, int]] = {}
+        for path in set(paths):
+            if (span := self._span(path)) is not None:
+                scores = self._resident.matrix[span[0]:span[1]] @ query
+                at = int(scores.argmax())
+                best[path] = (float(scores[at]), int(self._resident.metadata[span[0] + at][1]), span[1] - span[0])
+        return best
+
+    def best_refs(
+        self, query_vec: np.ndarray, paths: Iterable[str], proof: ChunkProof,
+    ) -> dict[str, tuple[float, ChunkRef, int]]:
+        """`best_rows` with each best row as a `ChunkRef` under `proof`, the matrix snapshot that scored it."""
+        return {
+            path: (score, ChunkRef(proof, path, chunk), rows)
+            for path, (score, chunk, rows) in self.best_rows(query_vec, paths).items()
+        }
 
     def best_scores(self, query_vec: np.ndarray, paths: Iterable[str]) -> dict[str, float]:
         query = np.asarray(query_vec, dtype=np.float32).reshape(-1)
@@ -1953,35 +2029,70 @@ class EmbeddingIndex:
         finally:
             conn.close()
 
+    def stored_states(self, rel_paths: list[str]) -> dict[str, Hashable]:
+        """One opaque token per path for what this sidecar stores for it.
+
+        The token joins the path's two change-log generations, its distinct chunk mtimes,
+        its distinct semantic-unit mtime/source-hash pairs and its coverage record. Every read
+        runs in one explicit transaction, so the parts cannot come from different writes. An
+        absent sidecar stores nothing and answers an empty dict; a path missing from the dict
+        has the empty token.
+        """
+        paths = sorted({path for path in rel_paths if path})
+        if not paths or not self.path.exists():
+            return {}
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN")
+            try:
+                states = _stored_states_on(conn, paths)
+                conn.commit()
+                return states
+            except Exception:
+                conn.rollback()
+                raise
+        finally:
+            conn.close()
+
     def delete_file(self, rel_path: str) -> None:
         """Remove one parent's page and semantic-unit rows if the sidecar exists."""
         self.purge_paths_if_present([rel_path])
 
     def purge_paths_if_present(
-        self, rel_paths: list[str], *, connection_path: Path | None = None
+        self,
+        rel_paths: list[str],
+        *,
+        connection_path: Path | None = None,
+        unless_changed_from: Mapping[str, Hashable] | None = None,
     ) -> int:
         """Model-free, idempotent removal for paths no longer admitted to recall.
 
         This intentionally never calls :meth:`_connect` for an absent sidecar:
         policy changes and disabled-model writes must be able to clean stale rows
         without creating derived state.  The chunk and semantic-unit tables (and
-        vec0's chunk mirror) move together under one transaction.
+        vec0's chunk mirror) move together under one transaction. With
+        ``unless_changed_from``, a path whose stored state no longer matches the
+        token captured before the work that chose this purge is left untouched.
         """
         paths = sorted({path for path in rel_paths if path})
         target = connection_path if connection_path is not None else self.path
-        if target == self.path:
+        conditional = unless_changed_from is not None
+        if target == self.path and not conditional:
             with self._chunk_receipts_lock:
                 for path in paths:
                     self._chunk_receipts.pop(path, None)
         if not paths or not target.exists():
             return 0
         conn = self._connect(target)
+        removed = 0
+        purged_paths: list[str] = []
         try:
             vec_on = vec_gate(self, conn)
-            with conn:
-                removed = 0
+
+            def purge_selected(selected: list[str]) -> tuple[int, list[str]]:
+                count = 0
                 removed_paths: list[str] = []
-                for rel_path in paths:
+                for rel_path in selected:
                     chunk_count = conn.execute(
                         "SELECT COUNT(*) FROM chunks WHERE file_path = ?", (rel_path,)
                     ).fetchone()[0]
@@ -2002,18 +2113,18 @@ class EmbeddingIndex:
                         (rel_path,),
                     )
                     _delete_coverage(conn, [rel_path])
-                    removed += 1
+                    count += 1
                     removed_paths.append(rel_path)
                 conn.executemany(
-                    "DELETE FROM meta WHERE key = ?", ((_PICTURE_TERMS_PREFIX + path,) for path in paths)
+                    "DELETE FROM meta WHERE key = ?", ((_PICTURE_TERMS_PREFIX + path,) for path in selected)
                 )
                 # After the row deletes, whose triggers owe the stamp: a purged page has no stamp.
                 if _has_store_stamps(conn):
                     conn.executemany(
                         "DELETE FROM store_page_vectors WHERE file_path = ?",
-                        ((path,) for path in paths),
+                        ((path,) for path in selected),
                     )
-                if removed:
+                if count:
                     # ONE bump for the whole batch — hence the explicit path list:
                     # the generation delta alone could never say how many, or
                     # which, paths this retired.
@@ -2021,11 +2132,36 @@ class EmbeddingIndex:
                         conn, CHUNK_PATH_LOG, removed_paths
                     )
                     sidecar_store.bump_generation_for_paths(conn, UNIT_PATH_LOG, removed_paths)
+                return count, removed_paths
+
+            if conditional:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    current = _stored_states_on(conn, paths)
+                    selected = [
+                        path for path in paths
+                        if current.get(path, EMPTY_STORED_STATE)
+                        == unless_changed_from.get(path, EMPTY_STORED_STATE)
+                    ]
+                    removed, purged_paths = purge_selected(selected)
+                    own_epoch, own_gen, own_instance = sidecar_store.read_meta_token(conn)
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+                if target == self.path:
+                    with self._chunk_receipts_lock:
+                        for path in selected:
+                            self._chunk_receipts.pop(path, None)
+            else:
+                with conn:
+                    removed, purged_paths = purge_selected(paths)
                     own_epoch, own_gen, own_instance = sidecar_store.read_meta_token(conn)
         finally:
             conn.close()
         if removed:
-            self._purge_cache_paths(set(paths), own_epoch, own_gen, own_instance)
+            cache_paths = set(paths) if not conditional else set(selected)
+            self._purge_cache_paths(cache_paths, own_epoch, own_gen, own_instance)
         return removed
 
     def purge_exact_persisted_rows(
@@ -3035,11 +3171,13 @@ class EmbeddingIndex:
         defer_cold_load: bool = False,
         incomplete_out: list[str] | None = None,
         floor: str = "released_pages",
+        population_out: list[np.ndarray] | None = None,
     ) -> list[tuple[str, int, str, float]]:
-        """Top-k chunks with eager text, preserving the ordinary search API."""
+        """Top-k chunks with eager text, preserving the ordinary search API; its options match `select_chunks`."""
         return cast(list[tuple[str, int, str, float]], self._search(
             query_vec, k, allowed_paths=allowed_paths, encoded_for=encoded_for,
             defer_cold_load=defer_cold_load, incomplete_out=incomplete_out, floor=floor,
+            population_out=population_out,
         ))
 
     @property
@@ -3052,19 +3190,21 @@ class EmbeddingIndex:
         self, query_vec: np.ndarray, k: int, *, allowed_paths: set[str] | None = None,
         encoded_for: Any = _UNSPECIFIED_SPACE, defer_cold_load: bool = False,
         incomplete_out: list[str] | None = None, floor: str = "released_pages",
+        population_out: list[np.ndarray] | None = None,
     ) -> list[tuple[str, int, str | ChunkRef, float]]:
         """Keep modern passages as references until final evidence selection.
 
         Generation-zero snapshots retain eager text: a cached legacy matrix
         has no durable token, and a different scorer can change tied winners.
+        `population_out`, when given, receives the scores of every admitted row when a matrix scan scored them.
         """
         return self._search(
             query_vec, k, allowed_paths=allowed_paths, encoded_for=encoded_for,
             defer_cold_load=defer_cold_load, defer_text=True, incomplete_out=incomplete_out,
-            floor=floor,
+            floor=floor, population_out=population_out,
         )
 
-    def page_scorer(self) -> PageScorer | None:
+    def page_scorer(self, floor: str = "released_pages") -> PageScorer | None:
         """A scorer bound to the matrix that serves now, or None when no resident matrix serves this profile.
 
         Scoring through it costs O(scored pages' chunks), not O(vault): it scores only those pages' rows, where
@@ -3072,6 +3212,7 @@ class EmbeddingIndex:
         lagging matrix holds stale rows for, or the store does not vouch for. It never loads the matrix on the
         calling thread: a cold one starts the one background load and raises `recall_space.CorpusMatrixCold`.
         The disk-scoring profile keeps no matrix, so it answers None before reading what the store withholds.
+        `floor` is the page cut a filtering caller reads at, as in `_search`.
         """
         resident = self.require_resident_matrix()
         if resident is None:
@@ -3079,7 +3220,22 @@ class EmbeddingIndex:
         withheld = self._withheld()
         if withheld.everything:
             return None
-        return PageScorer(resident, frozenset(withheld.paths), self._cut("released_pages"))
+        return PageScorer(resident, frozenset(withheld.paths), self._cut(floor))
+
+    def best_chunks(
+        self, query_vec: np.ndarray, paths: Iterable[str], *, floor: str = "released_pages",
+    ) -> dict[str, tuple[float, ChunkRef, int]] | None:
+        """Each given page's best row as `(score, ChunkRef, rows)`, scored by bisection (`page_scorer`).
+
+        None when no resident matrix with durable chunk proofs serves: the disk profile, or a generation-zero cache.
+        """
+        scorer = self.page_scorer(floor)
+        if scorer is None or scorer.resident.generation <= 0:
+            return None
+        resident = scorer.resident
+        return scorer.best_refs(
+            query_vec, paths, ChunkProof(self, (resident.epoch, resident.generation, resident.instance), resident.space),
+        )
 
 
     def select_passage_chunks(
@@ -3259,7 +3415,7 @@ class EmbeddingIndex:
         self, query_vec: np.ndarray, k: int, *, allowed_paths: set[str] | None = None,
         encoded_for: Any = _UNSPECIFIED_SPACE, defer_cold_load: bool = False,
         defer_text: bool = False, incomplete_out: list[str] | None = None,
-        floor: str = "released_pages",
+        floor: str = "released_pages", population_out: list[np.ndarray] | None = None,
     ) -> list[tuple[str, int, str | ChunkRef, float]]:
         """Top-k chunk hits: list of `(file_path, chunk_idx, chunk_text, score)`.
 
@@ -3305,7 +3461,7 @@ class EmbeddingIndex:
                     hydrate=True,
                     defer_text=defer_text,
                 )[0]
-        if allowed_paths is None and not withheld and cut is None:
+        if allowed_paths is None and not withheld and cut is None and population_out is None:
             vec_hits = (
                 self._vec_search(query_vec, k, defer_text=True, encoded_for=encoded_for)
                 if defer_text else self._vec_search(query_vec, k)
@@ -3327,6 +3483,7 @@ class EmbeddingIndex:
         return self._score_chunks(
             query_vec, k, metadata, matrix, resident=resident, allowed_paths=allowed_paths,
             withheld=withheld, encoded_for=encoded_for, defer_text=defer_text, cut=cut,
+            population_out=population_out,
         )
 
     def _score_chunks(
@@ -3334,8 +3491,13 @@ class EmbeddingIndex:
         matrix: np.ndarray, *, resident: _EmbCache | None,
         allowed_paths: set[str] | None, withheld: Withheld,
         encoded_for: Any, defer_text: bool, cut: SidecarCut | None = None,
+        population_out: list[np.ndarray] | None = None,
     ) -> list[tuple[str, int, str | ChunkRef, float]]:
-        """Score one immutable matrix through the ordinary masks and chunk proofs."""
+        """Score one immutable matrix through the ordinary masks and chunk proofs.
+
+        `population_out` receives the scores of the rows the masks admit, before the top-k: the population a caller
+        calibrates chance against (`chance_band.chance_floor`). It costs one masked copy, made only when asked.
+        """
         if not metadata:
             return []
         if defer_text and encoded_for is not _UNSPECIFIED_SPACE:
@@ -3369,6 +3531,8 @@ class EmbeddingIndex:
             return []
         # query_vec is (768,) normalized; matrix is (N, 768) normalized.
         scores = matrix @ query_vec.astype(np.float32, copy=False)
+        if population_out is not None:
+            population_out.append(scores if mask is None else scores[mask])
         if mask is not None:
             scores = np.where(mask, scores, -np.inf)
         # argpartition is O(N), then sort the top-k slice.

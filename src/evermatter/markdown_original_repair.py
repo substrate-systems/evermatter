@@ -18,8 +18,6 @@ finishes what a crash or a failed extraction left.
 
 from __future__ import annotations
 
-import json
-import os
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,11 +34,11 @@ from . import (
     originals,
     preserve,
     reserved_paths,
-    state_paths,
     vault,
 )
 from .capture_backfill import CHANGED_WHILE_READ, FOLDER_MOVED, RETIREMENT_UNCONFIRMED
 from .cli_ops import OpError
+from .page_journal import PageJournal
 from .vault_store import read
 
 MODE = "markdown-originals"
@@ -117,47 +115,21 @@ class _Plan:
         return [(rel, digest, self.actions[rel]) for rel, _path, digest in self.pages]
 
 
-class _Record:
+class _Record(PageJournal):
     """The append-only record of the pages this job has written, in the vault's state folder."""
 
     def __init__(self, root: Path) -> None:
-        self.root = root
-        self.path = state_paths.vault_state_dir(root) / RECORD_FILE
+        super().__init__(root, RECORD_FILE)
 
     def held(self) -> dict[str, _Held]:
         """Each recorded page's first line and whether a marker settles it; an unreadable line is no line."""
         held: dict[str, _Held] = {}
-        try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
-        except FileNotFoundError:
-            return held
-        for text in lines:
-            try:
-                line = json.loads(text)
-            except ValueError:
-                continue  # a line that a crash cut short
-            if not isinstance(line, dict) or not isinstance(line.get("path"), str):
-                continue
+        for line in self.lines():
             if line.get("kind") == _BEFORE:
                 held.setdefault(line["path"], _Held(str(line.get("run_id")), str(line.get("page_sha256_before"))))
             elif line.get("kind") == _COMMITTED and line["path"] in held:
                 held[line["path"]].committed = True
         return held
-
-    def append(self, lines: list[dict[str, Any]]) -> None:
-        """Append the lines and reach the disk before returning, so a line exists before the page it describes changes."""
-        state_paths.ensure_vault_state_dir(self.root)
-        payload = "".join(json.dumps(line, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n" for line in lines)
-        descriptor = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            if os.fstat(descriptor).st_size:
-                os.lseek(descriptor, -1, os.SEEK_END)
-                if os.read(descriptor, 1) != b"\n":
-                    payload = "\n" + payload  # a line cut short by a crash must not swallow the first new one
-            os.write(descriptor, payload.encode("utf-8"))
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
 
 
 def repair(vault_root: Path, *, dry_run: bool = True, plan_id: str | None = None) -> dict:

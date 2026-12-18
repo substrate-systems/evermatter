@@ -16,7 +16,7 @@ from pathlib import Path
 from sqlite3 import Connection
 
 from ..governance import page_admission, scope_sets
-from . import read, rederive
+from . import read, rederive, sensitivity_lineage
 
 #: Rows one batch derives: twice the registry pass's batch, because a stored row derives in memory from
 #: stored facts where a registry batch derives whole pages. A request then waits for one short transaction.
@@ -137,13 +137,16 @@ def _refresh(tx: Connection, root: Path, basis: scope_sets.Basis, paths: list[st
     """Derive the row of each path from the store's bytes; a path the store no longer holds loses its row."""
     found: set[str] = set()
     for start in range(0, len(paths), read.KEYS_PER_QUERY):
-        chunk = json.dumps(paths[start:start + read.KEYS_PER_QUERY])
-        for path, sha256, simple, subject, body in tx.execute(_PAGES, (chunk, page_admission.FACTS_VERSION)).fetchall():
-            found.add(path)
-            if simple:
-                scope_sets.refresh_from_facts(tx, root, path, sha256, subject, basis)
-            else:
-                scope_sets.refresh_row(tx, root, path, body, scope_sets.parsed_page(root, path, body), basis)
+        batch = paths[start:start + read.KEYS_PER_QUERY]
+        chunk = json.dumps(batch)
+        # Read classes and their generations together at the scope pass's snapshot.
+        with sensitivity_lineage.reading(tx, batch if basis.policy.class_scope_ids else None):
+            for path, sha256, simple, subject, body in tx.execute(_PAGES, (chunk, page_admission.FACTS_VERSION)).fetchall():
+                found.add(path)
+                if simple:
+                    scope_sets.refresh_from_facts(tx, root, path, sha256, subject, basis)
+                else:
+                    scope_sets.refresh_row(tx, root, path, body, scope_sets.parsed_page(root, path, body), basis)
     tx.executemany("DELETE FROM page_scope_set WHERE path = ?", [(path,) for path in paths if path not in found])
 
 
@@ -174,7 +177,9 @@ def settle(
     outcome, basis = _due(conn, root, retry, now)
     if outcome != rederive.READY or basis is None:
         return outcome
-    with writer.handle.transaction() as tx:
+    # The scope rows and the pass's cursor are the vault store's own: a kept projection decision reads a collection's
+    # rows, the policy and the view's bytes, never `page_scope_set`, `scope_set` or `scope_set_queue`.
+    with writer.handle.transaction(collection_free=True) as tx:
         # Every batch may change the rows that a page view reads, with no revision of its own (`rederive.SCOPE_ROWS`).
         tx.execute(
             "INSERT INTO store_meta(key, value) VALUES (?, '1') "

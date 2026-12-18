@@ -36,6 +36,7 @@ from mcp.shared.exceptions import McpError
 from .http import Resolver
 from .substrate import MCP_URL, OAUTH_CLIENT_ID, PUBLIC_BASE_URL
 
+# The pinned Substrate ref predates the Evermatter path; these names move when the pin moves.
 SCOPES = "exomem.read exomem.write"
 
 
@@ -61,7 +62,8 @@ class BrowserSession:
 
     @property
     def csrf(self) -> str:
-        return self.cookies["exomem_csrf"]
+        # The pinned Substrate writes `evermatter_csrf` and expires `exomem_csrf`; an older pin wrote only the old name.
+        return self.cookies.get("evermatter_csrf") or self.cookies["exomem_csrf"]
 
 
 class HeadlessBrowser:
@@ -72,11 +74,11 @@ class HeadlessBrowser:
         return self._resolver.async_client(cookies=cookies, follow_redirects=False)
 
     async def redeem_invite(self, token: str) -> BrowserSession:
-        """The invite link's page: POST /api/exomem/access/redeem."""
+        """The invite link's page: POST /api/evermatter/access/redeem."""
 
         async with self._client({}) as client:
             response = await client.post(
-                f"{PUBLIC_BASE_URL}/api/exomem/access/redeem",
+                f"{PUBLIC_BASE_URL}/api/evermatter/access/redeem",
                 json={"token": token},
                 headers={"origin": PUBLIC_BASE_URL},
             )

@@ -13,6 +13,7 @@ Sub-folder index maintenance (e.g. categorizing concepts by domain in
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import logging
 import re
 from collections.abc import Collection, Mapping
@@ -738,7 +739,7 @@ def _activity_summary(
         modifier_parts.append(project)
     modifier = ", ".join(modifier_parts)
     return (
-        f"`{path_part}` ({modifier}, mobile via exomem) — \"{name}\""
+        f"`{path_part}` ({modifier}, mobile via evermatter) — \"{name}\""
     )
 
 
@@ -755,7 +756,7 @@ def _log_entry_body(
 ) -> str:
     parts: list[str] = []
     parts.append(
-        f"Mobile link via exomem. entity_type={entity_type}. \"{name}\"."
+        f"Mobile link via evermatter. entity_type={entity_type}. \"{name}\"."
     )
     if "domain" in fields and domain:
         parts.append(f"domain={domain}.")
@@ -1036,6 +1037,8 @@ def link(
     or ENTITY_AMBIGUOUS. Either commits only with an explicit `distinct`
     `identity_decision` bound to the current candidate fingerprint.
     """
+    from . import find as find_module
+    from . import title_occupancy
     from .vocabulary import instances
 
     authored = _authored_entity(project, tags)
@@ -1063,8 +1066,12 @@ def link(
             raise LinkError("REGISTRY_UNAVAILABLE", [], "destination uses a different registry instance")
         return placed
 
+    identity = memory_refs.new_id()
+    get_resolver = functools.cache(lambda: find_module.writer_resolver_snapshot(vault_root))
+    title_check = title_occupancy.TitleCheck(vault_root, slug, resolver=get_resolver, title=name, identity=identity)
     entity_path = folder / f"{filename_slug}.md"
-    rel_entity = place(entity_path)
+    # A restricted caller creates at the identity-suffixed path. Probing the plain name would disclose its occupant.
+    rel_entity = None if title_check.restricted_name_suffix else place(entity_path)
     origin_block = None
     if isinstance(summary, str):
         try:
@@ -1090,9 +1097,7 @@ def link(
     if err is not None:
         raise LinkError(err.code, err.missing, err.reason)
     declared_facets = _validated_facets(registry, definition, facets)
-    from . import find as find_module
     from . import project_keys as project_keys_module
-    from . import title_occupancy
 
     try:
         key_plan = project_keys_module.plan_project_keys(
@@ -1106,7 +1111,6 @@ def link(
     now = today or temporal.now()
     date_iso = temporal.render_date(now)
     stamp_iso = temporal.stamp(now)
-    identity = memory_refs.new_id()
     display_name = name.strip()
     decision = _identity_decision(identity_decision)
     aliases_clean = _clean_aliases(display_name, aliases)
@@ -1118,32 +1122,28 @@ def link(
     accepted_decision = checked
     # Windows and default macOS hold `Ada Lovelace.md` and `ada lovelace.md` as one file, so a
     # name that differs only by case or Unicode form is taken, not free.
-    occupant = (
-        entity_path.name
-        if entity_path.exists()
-        else next(iter(sibling_name_variants(folder, entity_path.name)), None)
-    )
-    if occupant is not None:
-        reason = _entity_exists_reason(
-            vault_root,
-            canonical_vault_rel(vault_root, (folder / occupant).relative_to(vault_root).as_posix()),
+    if rel_entity is not None:
+        occupant = (
+            entity_path.name
+            if entity_path.exists()
+            else next(iter(sibling_name_variants(folder, entity_path.name)), None)
         )
-        if accepted_decision is not None:
-            reason += " A distinct identity needs its own `slug`."
-        raise LinkError("ENTITY_EXISTS", ["name"], reason)
-    _refuse_reserved(vault_root, rel_entity, newest=not validate_only)
-    # The writer snapshot that this write builds for its links also answers which titles are taken. It
-    # is acquired here, after every refusal above, so a refused write pays nothing new.
-    resolver = find_module.writer_resolver_snapshot(vault_root)
-    title_check = title_occupancy.TitleCheck(vault_root, slug, resolver=lambda: resolver, title=name)
+        if occupant is not None:
+            reason = _entity_exists_reason(
+                vault_root,
+                canonical_vault_rel(vault_root, (folder / occupant).relative_to(vault_root).as_posix()),
+            )
+            if accepted_decision is not None:
+                reason += " A distinct identity needs its own `slug`."
+            raise LinkError("ENTITY_EXISTS", ["name"], reason)
+        _refuse_reserved(vault_root, rel_entity, newest=not validate_only)
     if title_check.vault_wide or title_check.held(entity_path.stem):
-        # The name is free as a file but is another page's title, or in a `root` vault another page's name
-        # in any folder: taking it would move every bare link to that title or name here. The refusal above
-        # stays for a file that exists; this only numbers the name.
         numbered = title_check.unique_page_path(folder, entity_path.stem)
-        if numbered != entity_path:
+        if numbered != entity_path or rel_entity is None:
+            rel_entity = place(numbered)
+            _refuse_reserved(vault_root, rel_entity, newest=not validate_only)
             entity_path = numbered
-            rel_entity = place(entity_path)
+    resolver = get_resolver()
     type_resolution = vocabulary_resolution.entity_type_record(
         requested_type,
         definition,

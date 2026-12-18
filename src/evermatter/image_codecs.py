@@ -69,10 +69,8 @@ def _open_raw(path: Path | BinaryIO, max_pixels: int | None):
         import rawpy
     except ImportError as error:
         if sys.platform == "darwin" and platform.machine() == "x86_64":
-            raise ImportError(
-                "Camera raw decoding needs rawpy, which publishes no build for Intel macOS; "
-                "download the original with transfer_artifact operation=download"
-            ) from error
+            # No remedy call here: the caller that shows the image names the download its own surface serves.
+            raise ImportError("Camera raw decoding needs rawpy, which publishes no build for Intel macOS") from error
         raise ImportError("Camera raw decoding requires rawpy; install evermatter[image-codecs]") from error
     limit = max_pixels if max_pixels is not None else (
         2 * Image.MAX_IMAGE_PIXELS if Image.MAX_IMAGE_PIXELS else None

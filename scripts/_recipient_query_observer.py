@@ -185,7 +185,8 @@ def observe_query_timeouts(log_path: Path):
         for owner, name, label in (
             (connection, "open_query_reader", "open_query_reader"),
             (derived_rows, "attach", "derived.attach"),
-            (derived_rows, "row_source", "derived.row_source"),
+            # The session resolves a collection's row source; its is_derived check runs there, outside the module helper.
+            (runtime.ReadSession, "row_source", "derived.row_source"),
             (governance.OperationAuthorization, "__init__", "authorization.init"),
             (governance.OperationAuthorization, "field_plan", "authorization.field_plan"),
             (governance.OperationAuthorization, "summary_release", "authorization.summary_release"),

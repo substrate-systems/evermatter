@@ -60,6 +60,14 @@ def without_low_confidence_ocr(body: str, frontmatter: Mapping[str, Any]) -> str
     return preserve.without_low_confidence_ocr(body)
 
 
+def searched_media_body(body: str, frontmatter: Mapping[str, Any]) -> str:
+    """`body` as every search field reads a media page: without the withheld OCR words, and with its current
+    readings beside the text, which no longer holds the base words they correct (`media_readings.searched_body`)."""
+    from . import media_readings
+
+    return media_readings.searched_body(without_low_confidence_ocr(body, frontmatter), frontmatter)
+
+
 @dataclass
 class ParsedPage:
     path: Path
@@ -77,6 +85,7 @@ class ParsedPage:
     frontmatter_valid: bool = True
     # Parser-owned root lets canonical membership retain portable storage bindings.
     vault_root: Path | None = None
+    frontmatter_limit_hit: bool = False
 
     @property
     def page_type(self) -> str | None:
@@ -246,11 +255,12 @@ class ParsedPage:
         Every audience is served from these fields, so a carrier a hand edit
         pushed into code is withheld too (`provenance.withheld_prose`). A media
         sidecar keeps the OCR words under the confidence floor in a section of its
-        own, which no search field reads.
+        own, which no search field reads, and its readings in a block that search
+        reads only as their current text.
         """
         from . import passage_evidence, provenance
 
-        body = without_low_confidence_ocr(self.body, self.frontmatter)
+        body = searched_media_body(self.body, self.frontmatter)
         body = passage_evidence.without_passage_keys(body, self.frontmatter, self.vault_root)
         return provenance.withheld_prose(body, owner_path=self.rel_path)
 
@@ -409,6 +419,21 @@ def _format_timestamp(seconds: float) -> str:
     h, rem = divmod(total, 3600)
     m, s = divmod(rem, 60)
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def parse_timestamp(text: object) -> int | None:
+    """The seconds a `_format_timestamp` value names, or None for any other value. Its inverse, kept beside it."""
+    if not isinstance(text, str):
+        return None
+    parts = text.split(":")
+    if len(parts) not in (2, 3) or not all(part.isascii() and part.isdigit() for part in parts):
+        return None
+    if any(int(part) >= 60 for part in parts[1:]):
+        return None
+    total = 0
+    for part in parts:
+        total = total * 60 + int(part)
+    return total
 
 
 #: What a page can lend to another page's hit: its text (excerpt, matched passage and part, transcript
@@ -953,6 +978,7 @@ class FindTimings:
         self._t0 = time.perf_counter()
         self._request_trace = recall_timing.CURRENT.get()
         self.stages = StagesTable()
+        self._skill_counts: dict[str, int] = {}
         self.cache: dict[str, Any] = {"enabled": False, "hit": False}
         self.profile: dict[str, Any] = {}
         # Every span's (start, end). `unattributed_ms` merges these rather than
@@ -1078,7 +1104,22 @@ class FindTimings:
             # ledger keeps its existing name bound; spans are inclusive timings.
             # Off the MCP path record_span is a no-op.
             call_spans.record_span(f"recall.{name}", elapsed, ledger_fields)
+            if name == "working_set.skills" and measured:
+                for key in call_spans.SKILL_VIEW_FIELDS:
+                    if key in measured:
+                        self._skill_counts[key] = self._skill_counts.get(key, 0) + int(measured[key])
             entry.update(fields)
+
+    def activation_spans(self) -> list[dict[str, Any]]:
+        """Keep the same view counts on the host log for REST, which has no MCP ledger span."""
+        spans = []
+        for name, stage in self.stages.items():
+            if "ms" in stage:
+                span = {"name": name, "ms": stage["ms"]}
+                if name == "working_set.skills" and self._skill_counts:
+                    span["fields"] = dict(self._skill_counts)
+                spans.append(span)
+        return spans
 
     def mark_source(self, name: str, source: str) -> None:
         """Declare, from inside an open span, where that stage answered from.

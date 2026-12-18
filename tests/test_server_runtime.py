@@ -353,7 +353,6 @@ def test_initialize_runtime_loads_dotenv_from_service_working_directory(
         "load_source_schema",
         lambda _vault: SimpleNamespace(source_types=("session",)),
     )
-    monkeypatch.setattr(server_runtime.project_keys, "keys_hint", lambda _vault: "")
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", lambda _vault, **_kwargs: None)
     monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault: None)
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _vault: None)
@@ -383,7 +382,6 @@ def test_initialize_runtime_disables_usage_boost_and_relevance_check_in_cloud_mo
         "load_source_schema",
         lambda _vault: SimpleNamespace(source_types=("session",)),
     )
-    monkeypatch.setattr(server_runtime.project_keys, "keys_hint", lambda _vault: "")
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", lambda _vault, **_kwargs: None)
     monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault: None)
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _vault: None)
@@ -411,7 +409,6 @@ def test_a_cloud_cell_keeps_a_forced_setting_against_an_exomem_value(
         "load_source_schema",
         lambda _vault: SimpleNamespace(source_types=("session",)),
     )
-    monkeypatch.setattr(server_runtime.project_keys, "keys_hint", lambda _vault: "")
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", lambda _vault, **_kwargs: None)
     monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault: None)
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _vault: None)
@@ -435,7 +432,6 @@ def test_initialize_runtime_does_not_start_workers_before_transport(
         "load_source_schema",
         lambda _vault: SimpleNamespace(source_types=("session",)),
     )
-    monkeypatch.setattr(server_runtime.project_keys, "keys_hint", lambda _vault: "")
     monkeypatch.setattr(server_runtime, "_start_metrics_persistence", lambda: None)
     monkeypatch.setattr(
         projection_runtime,
@@ -492,11 +488,6 @@ def test_initialize_runtime_requires_ready_state_before_any_state_consumer(
         )[1],
     )
     monkeypatch.setattr(
-        server_runtime.project_keys,
-        "keys_hint",
-        lambda root: (events.append(f"keys:{root}"), "")[1],
-    )
-    monkeypatch.setattr(
         projection_runtime,
         "preactivate_projection_runtime",
         lambda root: events.append(f"projection:{root}"),
@@ -508,7 +499,6 @@ def test_initialize_runtime_requires_ready_state_before_any_state_consumer(
     assert events == [
         f"ready:{vault}",
         f"schema:{vault}",
-        f"keys:{vault}",
         f"projection:{vault}",
     ]
 
@@ -1101,8 +1091,8 @@ def test_stdio_transport_activates_when_the_pipe_opens_not_on_the_fallback_timer
     monkeypatch.setattr(server_runtime, "_start_graph_drain", lambda _root: None)
     monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root: None)
     activation = server_runtime.LocalRuntimeActivation(vault, fallback_seconds=60.0)
-    mcp = server.ExomemFastMCP("stdio-activation-probe", lifespan=activation.lifespan())
-    mcp._exomem_local_runtime_activation = activation
+    mcp = server.EvermatterFastMCP("stdio-activation-probe", lifespan=activation.lifespan())
+    mcp._evermatter_local_runtime_activation = activation
 
     class _ClientClosesOnceWorkersStart(io.RawIOBase):
         # The client sends nothing and closes stdin when the workers start,
@@ -1787,7 +1777,7 @@ def test_a_service_started_with_the_dreamer_off_starts_it_when_switched_on(
 ) -> None:
     """The managed service is upgraded in place and rarely restarted. A worker
     that only the boot-time setting could start never started at all: the
-    owner's `exomem dreamer on` changed nothing, and no tick ever created the
+    owner's `evermatter dreamer on` changed nothing, and no tick ever created the
     sidecar."""
     import time
 

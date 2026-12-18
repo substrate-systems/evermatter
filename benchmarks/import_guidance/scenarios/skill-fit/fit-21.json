@@ -1,0 +1,11 @@
+{
+  "id": "fit-21",
+  "title": "A concept question, then a planned dependency bump",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "Explain semantic versioning to me in two sentences.",
+    "Right. So I'm about to take serde in Pebble Ledger from 1.0.190 to 1.0.215. That should be safe, shouldn't it?"
+  ]
+}

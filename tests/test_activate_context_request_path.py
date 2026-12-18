@@ -1181,6 +1181,75 @@ def test_a_named_anchor_still_wins_through_the_whole_door(
     assert not packet.get("ambiguity")
 
 
+def _activate_on_a_fresh_budget(root: Path, **arguments):
+    """One call as the service runs it: its own request budget, with no skip recorded by an earlier call."""
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=50))
+    try:
+        return commands.op_activate_context(root, **arguments)
+    finally:
+        request_budget.reset_current(token)
+
+
+@pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
+def test_a_carry_the_budget_refuses_is_not_cached_as_complete(
+    carried_vault: Path, monkeypatch: pytest.MonkeyPatch, budget_free
+) -> None:
+    """The carry asks for a multiple of the lexical pass it follows. A call whose budget holds less than that
+    refuses the carry, and the stages after it still fit: the packet keeps its resolved anchor and names the
+    gap. The identical call without that pressure recomputes and carries the page the turn also named."""
+    from test_working_set_carry import CARRY_PAGE
+
+    turn = f"{TURN} and what did we decide about the quillon vantry window?"
+    working_set_runtime.reset_caches_for_tests()
+    budget = request_budget.RequestBudget(seconds=50)
+    token = request_budget.set_current(budget)
+    try:
+        with monkeypatch.context() as pressed:
+            pressed.setattr(working_set, "RETRIEVAL_CARRY_BUDGET_MULTIPLE", 1e9)
+            first = commands.op_activate_context(carried_vault, turn=turn)
+    finally:
+        request_budget.reset_current(token)
+    second = _activate_on_a_fresh_budget(carried_vault, turn=turn)
+
+    assert working_set.CARRY_STAGE in budget.skipped
+    assert working_set.ANCHORS_BUDGET_GAP in first["missing"]
+    assert str(CARRY_PAGE) not in {str(anchor.get("path") or "") for anchor in first["anchors"]}
+    assert str(CARRY_PAGE) in {str(anchor.get("path") or "") for anchor in second["anchors"]}
+    assert second["generation"]["also_carried"] == "retrieval"
+
+
+@pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
+def test_a_packet_compiled_after_a_budget_skip_is_not_cached_but_a_clean_one_is(
+    activation_vault: Path, monkeypatch: pytest.MonkeyPatch, budget_free
+) -> None:
+    """A soft skip (a graph read that returns no connections, a bare relation) leaves no marker in the packet,
+    yet the packet is reduced by this call's clock: the request budget's own record decides the cache."""
+    _seed_live_recall(activation_vault)
+    real = working_set.compile_packet
+    compiles: list[bool] = []
+    skip = False
+
+    def compile_packet(*args, **kwargs):
+        compiles.append(skip)
+        if skip:
+            request_budget.current().note_skipped("working_set.graph_connections")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(working_set, "compile_packet", compile_packet)
+    working_set_runtime.reset_caches_for_tests()
+
+    skip = True
+    for _ in range(2):
+        _activate_on_a_fresh_budget(activation_vault, turn=TURN)
+    skipped_compiles = len(compiles)
+    skip = False
+    for _ in range(2):
+        _activate_on_a_fresh_budget(activation_vault, turn=TURN)
+
+    assert skipped_compiles == 2, "a packet compiled after a budget skip was served again from the cache"
+    assert len(compiles) - skipped_compiles == 1, "a clean compile was not cached"
+
+
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
 def test_first_activation_after_an_edit_serves_current_units_before_its_own_refresh(
     activation_vault: Path, monkeypatch: pytest.MonkeyPatch, budget_free

@@ -34,7 +34,8 @@ the same local session that held the upload, through the command of the held lan
 (`preserve_artifacts` for `evidence`, `capture_source` for `source`), at most once, and
 within one hour of the hold. An unknown, malformed, foreign-session, expired or already
 redeemed handle SHALL fail with `HELD_UPLOAD_UNAVAILABLE` and one reason for all of those
-cases, and a refused redemption SHALL NOT consume the hold. A lane mismatch for the
+cases, except a handle whose file a queued save keeps, which fails for the holding session
+with `HELD_UPLOAD_KEPT` naming that save, and a refused redemption SHALL NOT consume the hold. A lane mismatch for the
 holding session SHALL fail with `HELD_UPLOAD_LANE` and leave the hold redeemable. Held
 bytes that no longer match their recorded SHA-256 SHALL NOT be committed. A hold is spent
 only when its file is stored or found already stored; when a claimed hold's file fails
@@ -68,6 +69,12 @@ the returned handle; `--lane source` SHALL hold it for `capture_source`.
 
 - **WHEN** a held handle is presented after it was redeemed, or more than one hour after it was held
 - **THEN** that file fails with `HELD_UPLOAD_UNAVAILABLE` with the same reason an unknown handle gets
+
+#### Scenario: A queued save keeps the file of an expired handle
+
+- **WHEN** the holding session presents a held handle whose hold has expired and a queued save keeps that file
+- **THEN** that file fails with `HELD_UPLOAD_KEPT`, naming the queued save
+- **AND** any other session still gets `HELD_UPLOAD_UNAVAILABLE`
 
 #### Scenario: The wrong lane redeems a hold
 

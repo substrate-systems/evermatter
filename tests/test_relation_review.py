@@ -1093,7 +1093,7 @@ def _prevalidated_commit_counts() -> dict[str, int]:
     snap = metrics.snapshot()
     counts: dict[str, int] = {}
     for entry in snap["counters"]:
-        if entry["name"] != "exomem_prevalidated_commit_total":
+        if entry["name"] != "evermatter_prevalidated_commit_total":
             continue
         outcome = dict(entry["labels"]).get("outcome", "")
         counts[outcome] = counts.get(outcome, 0) + entry["value"]

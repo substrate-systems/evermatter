@@ -2,12 +2,13 @@
 
 ### Requirement: Logins take turns in the write intake
 
-A login is the receipt scope that the intake records for a save. Its oldest open save is due once its back-off has passed and no rule holds it. The drainer SHALL apply at most one save of each other login before a due save. Each claim SHALL read a number of index entries that grows with the number of logins that have open saves, never with the number of open saves. While the receipt-scope index is not ready, the drainer SHALL apply open saves in acceptance order.
+A login is a save's recorded receipt scope. Its oldest open save is due once back-off ends and no rule holds it. With the receipt-scope index ready, the drainer SHALL apply at most one save per other login before a due save. The index entries read per claim SHALL grow only with the number of logins with open saves. Until the index is ready, the drainer SHALL apply open saves in acceptance order.
 
 #### Scenario: One login's backlog of appends holds another login's save for one turn
 
 - **WHEN** login A has many appends queued, such as observations added to pages
 - **AND** login B queues a `remember`
+- **AND** the receipt-scope index is ready and login B's save is due
 - **THEN** login B's save is applied after at most one more of login A's saves
 
 #### Scenario: A claim does not read the backlog
@@ -55,7 +56,7 @@ A save SHALL run before an earlier open save of another login only when the earl
 
 ### Requirement: A failed queued save is marked when a later save of its target commits
 
-A queued create or update that fails with nothing committed SHALL record its exact target key and receipt scope. When a covered save of the same scope and key later commits, inline or from the queue, the failed save SHALL be marked, found by an indexed lookup. It SHALL stay failed, keep its arguments and stay listed until it is dismissed or redeemed. A save that the resend rule queues again SHALL lose its mark.
+A queued create or update that fails with nothing committed SHALL record its exact target key and receipt scope. When a covered save of the same scope and key later commits, inline or from the queue, the failed save SHALL be marked, found by an indexed lookup. It SHALL stay failed, keep its arguments and stay listed until it is dismissed or redeemed, or its own call lands. A save that the resend rule queues again SHALL lose its mark.
 
 #### Scenario: A corrected save that queues too marks the failed save
 

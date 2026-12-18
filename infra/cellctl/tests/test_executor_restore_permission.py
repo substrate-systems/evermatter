@@ -32,6 +32,10 @@ from tests.test_writer_fence import _bind
 
 AUDIENCE = "https://executor.example.test" + RESTORE_PERMISSION_PATH
 NAMES = WorkerNames("cell-example", "restore", "restore-job")
+
+
+async def _names(_fence) -> WorkerNames:
+    return NAMES
 PHYSICAL_DEVICE_ID = "device-fixture"
 
 
@@ -93,7 +97,7 @@ async def _worker_route(cell_db):
                 }},
             }})
 
-        async def physical_device_id(_fence) -> str:
+        async def physical_device_id(_fence, _names) -> str:
             return PHYSICAL_DEVICE_ID
 
         issuer = RestorePermissionIssuer(
@@ -105,7 +109,7 @@ async def _worker_route(cell_db):
             kubernetes_api=httpx.AsyncClient(
                 base_url="https://kubernetes.example.test", transport=httpx.MockTransport(token_review),
             ),
-            audience=AUDIENCE, grant_public_key=substrate.public_key, worker_names=lambda _fence: NAMES,
+            audience=AUDIENCE, grant_public_key=substrate.public_key, worker_names=_names,
             physical_device_id=physical_device_id,
         )
         app = service.executor_app(service.restore_route(issuer, CollectorRegistry()))

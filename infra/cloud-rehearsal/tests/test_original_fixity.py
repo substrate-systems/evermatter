@@ -168,3 +168,26 @@ def test_the_wait_for_fixity_samples_whether_the_cell_answers_ready_on_each_poll
     asyncio.run(original_fixity._await_passes(None, CELL_ID, 2, ready=samples))
 
     assert samples == [True, False, True]
+
+
+@pytest.mark.parametrize(
+    ("cell_id_name", "expected"),
+    [
+        ("EVERMATTER_CLOUD_CELL_ID", "EVERMATTER_ORIGINAL_FIXITY_PASS_SECONDS"),
+        ("EXOMEM_CLOUD_CELL_ID", "EXOMEM_ORIGINAL_FIXITY_PASS_SECONDS"),
+    ],
+)
+def test_the_pass_interval_takes_the_prefix_the_cells_manifest_uses(cell_id_name, expected):
+    # cellctl's admission policy holds a pod's settings to the prefix of its image, so a cell on an older
+    # image refuses a setting under the newer one.
+    statefulset = {"spec": {"template": {"spec": {"containers": [
+        {"name": "exomem", "env": [{"name": "TZ", "value": "UTC"}, {"name": cell_id_name, "value": CELL_ID}]}]}}}}
+
+    assert original_fixity.cell_setting_name(statefulset, original_fixity.PASS_SECONDS_SETTING) == expected
+
+
+def test_a_cell_that_names_no_cell_id_setting_stops_the_pass_interval_change():
+    statefulset = {"spec": {"template": {"spec": {"containers": [{"name": "exomem", "env": []}]}}}}
+
+    with pytest.raises(StepFailure, match="prefix is unknown"):
+        original_fixity.cell_setting_name(statefulset, original_fixity.PASS_SECONDS_SETTING)

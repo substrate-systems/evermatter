@@ -11,6 +11,9 @@ import pytest
 
 from evermatter import layout, note_types
 from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.governance import policy
+from evermatter.held_fs import vault_name_key
 from evermatter.layout import FixedBecause, Layout, NameClass, Placement
 from evermatter.vault_store import read
 
@@ -86,6 +89,34 @@ def test_the_vault_root_record_is_read_before_the_wrapper_record(tmp_path):
 
     assert resolved.layout is Layout.ROOT
     assert resolved.leftover_schema_folders == (f"{KB}/_Schema",)
+
+
+def test_a_pending_relayout_invalidates_even_a_cached_layout(vault):
+    assert layout.of(vault) is Layout.NESTED
+    _write(vault, layout.RELAYOUT_PENDING, "{}")
+
+    with pytest.raises(layout.LayoutError, match="relayout still needs to finish") as refused:
+        layout.of(vault)
+    assert refused.value.code == "RELAYOUT_PENDING"
+    with layout.relayout_recovery(vault):
+        assert layout.of(vault) is Layout.NESTED
+    with pytest.raises(layout.LayoutError, match="relayout still needs to finish"):
+        layout.of(vault)
+
+    (vault / layout.RELAYOUT_PENDING).unlink()
+    assert layout.of(vault) is Layout.NESTED
+
+
+def test_root_governance_refuses_when_only_the_nested_policy_exists(vault):
+    _write(vault, f"_Schema/{layout.RECORD_NAME}", "layout: root\n")
+    (vault / KB / "_Governance").mkdir()
+
+    layout.bind(vault)
+    with pytest.raises(OpError, match="former managed folder") as refused:
+        policy.governance_root(vault)
+    assert refused.value.code == "RELAYOUT_GOVERNANCE_UNMOVED"
+    (vault / KB / "_Governance").rename(vault / "_Governance")
+    assert policy.governance_root(vault) == vault / "_Governance"
 
 
 def test_without_a_record_the_wrapper_schema_or_no_schema_folder_is_nested(tmp_path):
@@ -252,7 +283,7 @@ def test_nested_translation_returns_the_value_unchanged(registry):
 
 
 def _place(registry, path, type_value="insight", title="A title"):
-    return layout.place(path, type_value=type_value, title=title, registry=registry)
+    return layout.place(path, type_value=type_value, title=title, registry=registry, files={vault_name_key(path)})
 
 
 def test_compiled_page_in_a_registered_area_derives_its_name_and_drops_wrapper_and_notes(registry):
@@ -271,7 +302,7 @@ def test_page_in_a_home_or_overlay_area_drops_notes(registry):
     assert _place(registry, f"{KB}/Notes/Equipment/pump.md").new_dir == "Equipment"
     assert (
         _place(registry, f"{KB}/Notes/Playbooks/Q4/restart.md", type_value="playbook").new_dir
-        == "Playbooks/Q4"
+        == "Playbooks"
     )
 
 
@@ -284,6 +315,16 @@ def test_unregistered_notes_folder_keeps_its_level_is_named_and_its_pages_keep_t
     assert placed.new_dir == "Notes/Scratch"
     assert placed.unregistered_folder == "Scratch"
     assert (placed.name_class, placed.fixed_because) == (NameClass.FIXED, FixedBecause.OUTSIDE_AREA)
+
+
+def test_relayout_keeps_fixed_files_in_distinct_compatibility_spelled_folders(registry):
+    paths = ("Notes/Planning（draft）/summary.md", "Notes/Planning(draft)/summary.md")
+    pages = [_place(registry, f"{KB}/{path}") for path in paths]
+
+    allocation = layout.allocate(pages)
+
+    assert not allocation.unmappable
+    assert {page.new_path for page in allocation.placed} == set(paths)
 
 
 def test_other_folders_keep_their_managed_relative_path(registry):
@@ -349,9 +390,9 @@ def test_a_page_named_after_an_existing_file_beside_it_keeps_its_name(registry):
         type_value="source",
         title="Talk",
         registry=registry,
-        files={f"{KB}/Sources/Media/talk.mp4", media},
+        files={vault_name_key(f"{KB}/Sources/Media/talk.mp4"), vault_name_key(media)},
     )
-    alone = layout.place(media, type_value="source", title="Talk", registry=registry, files={media})
+    alone = _place(registry, media, type_value="source", title="Talk")
 
     assert (kept.name_class, kept.fixed_because) == (NameClass.FIXED, FixedBecause.FILE_SIDECAR)
     assert kept.stem + kept.extension == "talk.mp4.md"
@@ -524,6 +565,20 @@ def test_homonyms_compare_under_case_and_unicode_form():
     )
 
     assert _names(result)["b.md"] == f"Failures/{decomposed} (2).md"
+
+
+def test_a_derived_name_yields_to_a_fixed_name_that_only_nfkc_tells_apart(registry):
+    """Every door opens `A（B）.md` as `A(B).md`, so two such names in one folder make both pages unreadable."""
+    title = "検索の気づき（RRF）"
+    derived = _place(registry, f"{KB}/Notes/Insights/a.md", title=title)
+    fixed = _fixed("z/last.md", title, new_dir="Insights")
+
+    result = layout.allocate([derived, fixed])
+
+    assert _names(result) == {
+        f"{KB}/Notes/Insights/a.md": "Insights/検索の気づき(RRF) (2).md",
+        "z/last.md": f"Insights/{title}.md",
+    }
 
 
 def test_derived_name_yields_to_a_fixed_name_whatever_the_path_order():

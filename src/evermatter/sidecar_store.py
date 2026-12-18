@@ -28,6 +28,47 @@ def apply_sidecar_pragmas(conn: sqlite3.Connection) -> None:
         log.warning("sidecar WAL pragmas failed (%s); continuing on default journal", e)
 
 
+#: The WAL size past which the next connection to open the file copies the WAL back and truncates it. Each
+#: connection that opens a file no other connection holds re-reads the whole WAL first, so this keeps that read short.
+WAL_TRUNCATE_BYTES = 1 << 20
+
+
+def skip_checkpoint_on_close(conn: sqlite3.Connection, path: Path) -> sqlite3.Connection:
+    """Leave the WAL of the database at `path` in place when `conn` closes, and bound it when `conn` opens.
+
+    SQLite copies the whole WAL back into the database, with its fsyncs, each time the last connection on a file
+    closes. A connection opened for one transaction is usually that last one, and its commit is durable without the
+    copy, so `conn` skips it where the running Python and SQLite support that.
+
+    SQLite's automatic checkpoint cannot bound the WAL on its own here: a connection that opens a file no other
+    connection holds rebuilds the WAL index and forgets what was already copied back, so the WAL never restarts.
+    The opener is therefore the one checkpoint owner: past `WAL_TRUNCATE_BYTES` it copies the WAL back and
+    truncates it, without waiting for other connections.
+    """
+    option = getattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", None)
+    if option is None:  # Python 3.12 added the option; an earlier one keeps checkpointing on close.
+        return conn
+    try:
+        conn.setconfig(option, True)
+    except sqlite3.Error:  # a linked SQLite without the option keeps the checkpoint, which costs only time
+        return conn
+    try:
+        wal_bytes = Path(f"{path}-wal").stat().st_size
+    except OSError:
+        return conn
+    if wal_bytes > WAL_TRUNCATE_BYTES:
+        try:
+            (wait_ms,) = conn.execute("PRAGMA busy_timeout").fetchone()
+            conn.execute("PRAGMA busy_timeout=0")
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            finally:
+                conn.execute(f"PRAGMA busy_timeout={int(wait_ms)}")
+        except sqlite3.Error:  # a busy or failed checkpoint leaves the WAL to the next opener
+            pass
+    return conn
+
+
 def ensure_sidecar_parent(target: Path) -> None:
     """Create the sidecar's directory, tolerating a parent that cannot be created.
 

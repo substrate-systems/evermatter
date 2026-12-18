@@ -283,6 +283,23 @@ def test_a_warm_listing_and_decision_open_no_page(vault: Path, warm_managed_cell
     assert decision_opened == set()
 
 
+def test_a_store_mode_review_pass_is_keyed_on_the_store_revision(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store-mode commit moves the pass key before its projection touches a file."""
+    from evermatter import freshness
+    from evermatter.vault_store import mode, read
+
+    monkeypatch.setattr(mode, "store_mode_for_reads", lambda root: True)
+    monkeypatch.setattr(read, "current_revision", lambda root: 91)
+    monkeypatch.setattr(freshness, "generation", lambda root, scope: None)
+    worker = review_pass._Worker(vault)
+    key = (review_pass._canonical(vault), review_pass.AUDIT)
+    worker.requested.add(key)
+
+    assert review_pass._due(worker, key)
+
+
 def test_a_listing_with_no_held_pass_runs_only_its_own_audit(
     vault: Path, warm_managed_cell, passes: _Passes
 ) -> None:

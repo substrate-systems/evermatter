@@ -170,6 +170,7 @@ from . import vault as vault_module
 from .collection_store import ownership
 from .collection_store.aliases import link_target as retired_link_target
 from .collection_store.preview import canonical_read, selected_writer
+from .domain_packs import HOLD_REVIEW_CATEGORY
 from .kbdir import (
     managed_form,
     managed_join,
@@ -199,6 +200,8 @@ RELATIONSHIP_ROLE_UNMAPPED = "relationship_role_unmapped"
 _UNMAPPED_ROLE_EXAMPLES = 5
 #: A Source kept on purpose with no note expected (`custody_only: true`); the unprocessed pass emits it.
 CUSTODY_SOURCE = "custody_source"
+#: An outside edit whose folder or term a governed write would have spelled another way.
+OUTSIDE_NAME_ADVICE = "outside_name_advice"
 
 # These category names select implemented audit checks, not vault vocabulary.
 ALL_CATEGORIES: tuple[str, ...] = (
@@ -245,11 +248,14 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "artifact_role_promotion",
     "transient_state_review",
     "collection_view_corrections",
+    "collection_import_gaps",
+    HOLD_REVIEW_CATEGORY,
     "original_fixity",
     "source_pointer_drift",
     "source_identity_conflict",
     # A folder split blocks a whole-vault export, and nothing else tells the owner it is there.
     "path_variants",
+    OUTSIDE_NAME_ADVICE,
     # Two pages that claim to be the owner's own leave every agent without one to read.
     "owner_identity",
     # A skill that is broken or hidden still lists in the catalogue, so only the owner's audit says it is not served as written.
@@ -643,7 +649,8 @@ def audit(
     kb = kb_root(vault_root)
     # These read the catalogue's columns and re-read their own members, so none parses the corpus first.
     projection_checks = _SEMANTIC_AUDIT_CATEGORIES | {
-        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, "owner_identity", "skill_findings", "project_binding",
+        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, HOLD_REVIEW_CATEGORY,
+        "owner_identity", "skill_findings", "project_binding",
     } | set(DUPLICATE_CATEGORIES)
     sense_scope = None
     release = _AUDIT_RELEASE_DEFAULT
@@ -830,12 +837,20 @@ def audit(
             findings.extend(outcome_findings)
             if outcome_metadata:
                 metadata["unreflected_outcomes"] = outcome_metadata
+            if outcome_metadata.get("unevaluated"):
+                # The worklist and the review pass read coverage, not this family's metadata: a collection the
+                # check could not evaluate may hold findings, so the family reads unknown, never clean.
+                metadata.setdefault("coverage", {})["unreflected_outcomes"] = "unknown"
     with stage('recurring_outcomes') as run:
         if run:
             recurring_findings, recurring_metadata = _check_recurring_outcomes(vault_root)
             findings.extend(recurring_findings)
             if recurring_metadata:
                 metadata["recurring_outcomes"] = recurring_metadata
+            if recurring_metadata.get("unevaluated"):
+                # The worklist and the review pass read coverage, not this family's metadata: a collection the
+                # check could not evaluate may hold findings, so the family reads unknown, never clean.
+                metadata.setdefault("coverage", {})["recurring_outcomes"] = "unknown"
     with stage('unreflected_observations') as run:
         if run:
             findings.extend(
@@ -924,6 +939,9 @@ def audit(
     with stage('path_variants') as run:
         if run:
             findings.extend(_check_path_variants(vault_root))
+    with stage(OUTSIDE_NAME_ADVICE) as run:
+        if run:
+            findings.extend(_check_outside_name_advice(vault_root))
     with stage('owner_identity') as run:
         if run:
             owner_findings, owner_coverage = _check_owner_identity(vault_root)
@@ -931,11 +949,14 @@ def audit(
             metadata.setdefault("coverage", {})["owner_identity"] = owner_coverage
     with stage('skill_findings') as run:
         if run:
-            from . import skill_findings
+            from . import claude_skill_limits, skill_findings
 
             found, coverage, switched_off = skill_findings.check(vault_root)
             findings.extend(found)
             metadata.setdefault("coverage", {})[skill_findings.CATEGORY] = coverage
+            if coverage != "unknown":
+                # Exempt files can leave no finding on which to explain the estimate.
+                metadata["skill_scan_estimate"] = claude_skill_limits.load().lock_file_estimate
             if switched_off is not None:
                 metadata[skill_findings.SWITCHED_OFF] = switched_off
     duplicate_categories = selected & set(DUPLICATE_CATEGORIES)
@@ -956,6 +977,18 @@ def audit(
             findings.extend(correction_findings)
             if correction_coverage is not None:
                 metadata.setdefault("coverage", {})["collection_view_corrections"] = correction_coverage
+    with stage('collection_import_gaps') as run:
+        if run:
+            gap_findings, gap_coverage = _check_collection_import_gaps(vault_root)
+            findings.extend(gap_findings)
+            if gap_coverage is not None:
+                metadata.setdefault("coverage", {})["collection_import_gaps"] = gap_coverage
+    with stage(HOLD_REVIEW_CATEGORY) as run:
+        if run:
+            held_findings, held_coverage = _check_pack_part_held(vault_root)
+            findings.extend(held_findings)
+            if held_coverage is not None:
+                metadata.setdefault("coverage", {})[HOLD_REVIEW_CATEGORY] = held_coverage
     with stage('original_fixity') as run:
         if run:
             fixity_findings, fixity_coverage = _check_original_fixity(vault_root)
@@ -1025,6 +1058,50 @@ def _check_collection_view_corrections(vault_root: Path) -> tuple[list[AuditFind
     from .collection_store import edit_back
 
     return edit_back.attention_findings(vault_root)
+
+
+@call_spans.timed("audit.collection_import_gaps")
+def _check_collection_import_gaps(vault_root: Path) -> tuple[list[AuditFinding], str | None]:
+    """Held files that the service's import of a file collection did not take, until the owner acknowledges them.
+
+    Only a store-mode vault imports in the service. An unreadable store leaves the queue's coverage unknown.
+    """
+    from .collection_store import served_import
+    from .vault_store import mode as store_mode
+
+    in_store_mode, unreadable = store_mode.store_mode_or_unreadable(vault_root)
+    if unreadable is not None:
+        return [], "unknown"
+    if not in_store_mode:
+        return [], None
+    try:
+        found = served_import.unacknowledged(vault_root)
+    except Exception:  # noqa: BLE001 - an unreadable store leaves coverage unknown, never none
+        return [], "unknown"
+    return [
+        AuditFinding(
+            category="collection_import_gaps", severity="warn", path=gap["paths"][0],
+            # The finding reaches connector surfaces, whose egress decides each path in `paths`.
+            detail=served_import.message(gap, named=False),
+            proposed_fix=(f"Review these files, then call manage_memory with operation {served_import.OPERATION}, "
+                          "acknowledge_skipped=true, collection and the plan_id that its preview names."),
+            # Every held file the record names, so an audience that may not see one never receives it.
+            paths=list(gap["paths"]),
+            meta={"collection_id": gap["collection_id"], "gap": gap["n"]},
+        )
+        for gap in found
+    ], None
+
+
+@call_spans.timed(f"audit.{HOLD_REVIEW_CATEGORY}")
+def _check_pack_part_held(vault_root: Path) -> tuple[list[AuditFinding], str | None]:
+    """The domain pack parts that an install or upgrade holds for the owner's decision, read from the pack record alone.
+
+    A vault with no installed pack has no record and no finding. The item clears when the record no longer holds the part.
+    """
+    from .domain_packs import held
+
+    return held.findings(vault_root)
 
 
 @call_spans.timed("audit.original_fixity")
@@ -1309,6 +1386,67 @@ def _check_path_variants(vault_root: Path) -> list[AuditFinding]:
                     )
                 )
     return findings
+
+
+@call_spans.timed("audit.outside_name_advice")
+def _check_outside_name_advice(vault_root: Path) -> list[AuditFinding]:
+    """Read the name advice that outside-edit imports recorded, while the imported state still holds it."""
+    from .vault_store import mode, name_advice, read
+
+    if not mode.store_mode_for_reads(vault_root):
+        return []
+    findings: list[AuditFinding] = []
+    seen: set[tuple[str, str, str]] = set()
+    with read.snapshot(vault_root) as view:
+        rows = view.connection.execute(
+            "SELECT value FROM store_meta WHERE key LIKE ? ORDER BY key",
+            (f"{name_advice.KEY_PREFIX}%",),
+        )
+        for (value,) in rows:
+            request_budget.checkpoint()
+            advice = name_advice.decode(value)
+            if advice is None:
+                continue
+            path = advice["path"]
+            kind = advice["kind"]
+            suggested = advice["suggested"]
+            term = advice["term"]
+            identity = (path, kind, suggested)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            if not name_advice.still_needed(vault_root, view, advice):
+                continue
+            if kind == "folder":
+                parent = PurePosixPath(path).parent.as_posix()
+                detail = (
+                    f"The outside edit keeps the folder spelling {parent!r}; "
+                    f"the registered spelling is {suggested!r}."
+                )
+                fix = "move the page to the registered folder spelling, or keep the person's spelling deliberately"
+            elif kind == "vocabulary":
+                detail = (
+                    f"The outside edit uses the unregistered term {term!r}; "
+                    f"the registered spelling is {suggested!r}."
+                )
+                fix = "decide the vocabulary term, or keep the person's term deliberately"
+            else:
+                continue
+            findings.append(
+                AuditFinding(
+                    category=OUTSIDE_NAME_ADVICE,
+                    severity="info",
+                    path=path,
+                    detail=detail,
+                    proposed_fix=fix,
+                    meta={
+                        "advice_kind": kind,
+                        "suggested_spelling": suggested,
+                        "term": term,
+                    },
+                )
+            )
+    return sorted(findings, key=lambda finding: (finding.path, finding.detail))
 
 
 @call_spans.timed("audit.owner_identity")
@@ -2801,7 +2939,7 @@ def _custody_marked(content: bytes) -> bool:
         return vault_module.opens_frontmatter_fence(text)
     try:
         frontmatter = vault_module.yaml_safe_load(fm_match.group(1)) or {}
-    except vault_module.MALFORMED_FRONTMATTER_ERRORS + (yaml.YAMLError,):
+    except vault_module.FRONTMATTER_PARSE_ERRORS:
         return True
     return isinstance(frontmatter, dict) and frontmatter.get("custody_only") is True
 
@@ -3327,26 +3465,32 @@ def _check_wikilinks(
                 continue
             if target_for_resolve.lstrip("/") in full_paths:
                 continue
-            if "/" in target_for_resolve and retired_link_target(vault_root, target_for_resolve):
+            if "/" in target_for_resolve and retired_link_target(
+                vault_root, vault_module.wikilink_page_key(target_for_resolve)
+            ):
                 continue
             moved_claimants = prior_claimants(target_for_resolve) if "/" in target_for_resolve else []
             if len(moved_claimants) == 1:
                 continue
-            # Bare-name lookup: Obsidian resolves [[name]] by filename anywhere
-            # in the vault. Only attempt if no path separator.
-            ambiguous_stem = False
-            ambiguous_title = False
-            if "/" not in target_for_resolve:
-                stem_matches = names_to_paths.get(target_for_resolve)
-                if stem_matches and len(stem_matches) == 1:
-                    continue
-                ambiguous_stem = bool(stem_matches)
-                # Title fallback. Only resolves when unambiguous; ambiguous
-                # title matches stay flagged so the user can disambiguate.
-                title_matches = titles_to_paths.get(vault_module.title_key(target_for_resolve))
-                if not ambiguous_stem and title_matches and len(title_matches) == 1:
-                    continue
-                ambiguous_title = not ambiguous_stem and bool(title_matches)
+            # Stem and title lookups: the resolver's own stages, so a name that the reader
+            # resolves is never a forward reference. Obsidian resolves [[name]] by filename
+            # anywhere in the vault, which only a name without a path separator can be; a title may
+            # hold "/". A prior path that several pages claim stays flagged ahead of a title.
+            stem_matches: list[str] | None = None
+            title_matches: list[str] | None = None
+            for axis, key in vault_module.wikilink_lookup_stages(target_for_resolve):
+                if axis == "stem":
+                    stem_matches = names_to_paths.get(key)
+                elif axis == "title" and not moved_claimants:
+                    title_matches = titles_to_paths.get(key)
+            if stem_matches and len(stem_matches) == 1:
+                continue
+            ambiguous_stem = bool(stem_matches)
+            # Title fallback. Only resolves when unambiguous; ambiguous
+            # title matches stay flagged so the user can disambiguate.
+            if not ambiguous_stem and title_matches and len(title_matches) == 1:
+                continue
+            ambiguous_title = not ambiguous_stem and bool(title_matches)
             # Attachment links: Obsidian resolves a wikilink carrying an
             # explicit (non-.md) extension to the file on disk of any type
             # (e.g. [[.../scan.pdf]], [[Reference/diagram.png]]). The resolution
@@ -3656,6 +3800,7 @@ def _check_unprocessed_sources(
     today = today or dt.date.today()
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     type_basis = note_types.Basis(vault_root)
+    visible = vault_module.writer_link_visibility(vault_root)
     if lookup is None:
         lookup = {page.rel_path: page for page in pages}.get
 
@@ -3697,6 +3842,7 @@ def _check_unprocessed_sources(
             resolver=resolver,
             status_basis=status_basis,
             type_basis=type_basis,
+            visible=visible,
         )
         if coverage.compiled:
             continue
@@ -4062,6 +4208,20 @@ def _check_frontmatter_compliance(
     for page in pages:
         request_budget.checkpoint()
         fm = page.frontmatter
+        # A page with no frontmatter block parses either way, so only one with a block, or a broken one, is read again.
+        if (fm or not page.frontmatter_valid) and (problem := _frontmatter_problem(vault_root, page.rel_path)):
+            findings.append(
+                AuditFinding(
+                    category="frontmatter_compliance",
+                    severity="error",
+                    path=page.rel_path,
+                    detail=_frontmatter_problem_detail(problem, page),
+                    proposed_fix=(
+                        "Fix that line of the frontmatter, for example by quoting a value that holds ': ' "
+                        "or by removing a repeated key."
+                    ),
+                )
+            )
         excluded = vault_module.first_excluded_field(fm)
         if excluded is not None:
             field, _reason = excluded
@@ -4214,6 +4374,43 @@ def _check_frontmatter_compliance(
 
 
 # ---------------- check: unregistered_project_key ----------------
+
+
+def _frontmatter_problem(vault_root: Path, rel_path: str) -> str | None:
+    """Why the strict parse refuses this page's frontmatter, naming the line; None when it parses.
+
+    The lenient parse that gives the audit its pages keeps the last copy of a repeated key, so only a second
+    read with the strict parse, which the identity census and the writers use, finds that.
+    """
+    try:
+        text = reserved_paths.read_generic_bytes(vault_root, rel_path).data.decode("utf-8")
+    except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
+        return None
+    try:
+        vault_module.parse_frontmatter(vault_module.markdown_lf(text), strict=True)
+    except vault_module.FrontmatterError as error:
+        return error.reason
+    return None
+
+
+def _frontmatter_problem_detail(problem: str, page: find_module.ParsedPage) -> str:
+    """What a strict-parse problem costs the page's writes, as the census and the writers apply it."""
+    from . import memory_refs
+
+    if not page.frontmatter_valid:
+        return (
+            f"The frontmatter does not parse ({problem}), so the page holds no fields and no identity. "
+            "Writes to other pages go on without it; writes to it are refused."
+        )
+    if memory_refs.read_identity(page.frontmatter).present:
+        return (
+            f"The frontmatter does not parse strictly ({problem}) and the page holds an identity, so every "
+            "governed write is refused until that line is fixed."
+        )
+    return (
+        f"The frontmatter does not parse strictly ({problem}); reads keep the last copy of a repeated key. "
+        "Writes to other pages go on without it; writes to it are refused."
+    )
 
 
 @call_spans.timed("audit.unregistered_project_keys")

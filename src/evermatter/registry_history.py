@@ -46,7 +46,7 @@ from typing import Any
 
 from . import held_fs
 from . import vault as vault_module
-from .kbdir import managed_root
+from .kbdir import Layout, managed_root
 
 log = logging.getLogger(__name__)
 
@@ -59,8 +59,8 @@ _HEADER_PREFIX = "# exomem-history: "
 VERSION_RE = re.compile(r"^\d{8}T\d{12}Z-[0-9a-f]{8}$")
 
 
-def history_dir(vault_root: Path, stem: str) -> Path:
-    return managed_root(Path(vault_root)) / "_Schema" / "history" / stem
+def history_dir(vault_root: Path, stem: str, *, layout: Layout | None = None) -> Path:
+    return managed_root(Path(vault_root), layout=layout) / "_Schema" / "history" / stem
 
 
 def version_id(moment: dt.datetime, tag: str) -> str:

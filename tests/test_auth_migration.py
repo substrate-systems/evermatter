@@ -28,7 +28,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 
 from evermatter.auth_sessions import InvalidRefreshToken
-from evermatter.session_oauth import ExomemSessionOAuthProxy
+from evermatter.session_oauth import EvermatterSessionOAuthProxy
 
 
 class Verifier:
@@ -130,7 +130,7 @@ def _form_request(path: str, values: dict[str, str]) -> Request:
 
 def test_connector_routes_discovery_dcr_callback_and_consent_remain_compatible() -> None:
     legacy = OAuthProxy(**_kwargs(MemoryStore()))
-    durable = ExomemSessionOAuthProxy(
+    durable = EvermatterSessionOAuthProxy(
         session_authority=Authority(),
         **_kwargs(MemoryStore()),
     )
@@ -181,7 +181,7 @@ def _stable_registration_fields(body: dict[str, Any]) -> dict[str, Any]:
 @pytest.mark.anyio
 async def test_discovery_and_real_http_dcr_match_legacy_fastmcp() -> None:
     legacy = OAuthProxy(**_kwargs(MemoryStore()))
-    durable = ExomemSessionOAuthProxy(
+    durable = EvermatterSessionOAuthProxy(
         session_authority=Authority(),
         **_kwargs(MemoryStore()),
     )
@@ -255,7 +255,7 @@ async def test_discovery_and_real_http_dcr_match_legacy_fastmcp() -> None:
 
 @pytest.mark.anyio
 async def test_canonical_discovery_separates_offline_and_resource_scopes() -> None:
-    proxy = ExomemSessionOAuthProxy(
+    proxy = EvermatterSessionOAuthProxy(
         session_authority=Authority(),
         valid_scopes=["offline_access", "exomem:read", "exomem:write"],
         **_kwargs(MemoryStore()),
@@ -278,7 +278,7 @@ async def test_canonical_discovery_separates_offline_and_resource_scopes() -> No
 
 @pytest.mark.anyio
 async def test_authorize_preserves_downstream_state_pkce_resource_and_redirect() -> None:
-    proxy = ExomemSessionOAuthProxy(
+    proxy = EvermatterSessionOAuthProxy(
         session_authority=Authority(),
         **_kwargs(MemoryStore()),
     )
@@ -322,7 +322,7 @@ async def test_legacy_jti_and_upstream_records_are_not_dual_read_or_mutated() ->
         collection="mcp-upstream-tokens",
     )
     authority = Authority()
-    proxy = ExomemSessionOAuthProxy(
+    proxy = EvermatterSessionOAuthProxy(
         session_authority=authority,
         **_kwargs(storage),
     )
@@ -344,7 +344,7 @@ async def test_refresh_and_revocation_paths_never_read_or_mutate_legacy_state(
 ) -> None:
     storage = MemoryStore()
     authority = Authority()
-    proxy = ExomemSessionOAuthProxy(
+    proxy = EvermatterSessionOAuthProxy(
         session_authority=authority,
         **_kwargs(storage),
     )

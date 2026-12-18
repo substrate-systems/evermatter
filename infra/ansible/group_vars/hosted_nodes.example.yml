@@ -5,15 +5,15 @@ base_admin_ssh_cidrs: []
 base_administrator_authorized_keys:
   - ssh-ed25519 replace-with-operator-public-key
 
-k3s_server_token: replace-with-high-entropy-cluster-token
-# Mandatory once k3s_agents has a host; distinct from k3s_server_token.
-# Secret: infra/secrets/ansible/k3s-agent-token.{version}.sops.json.
-k3s_agent_token: replace-with-a-different-high-entropy-agent-token
+# The K3s server token, agent token and etcd upload key never go in this file.
+# They arrive from SOPS through infra/scripts/ansible_with_sops.sh:
+#   k3s_server_token <- k3s-server-token.{version}.sops.json
+#   k3s_agent_token <- k3s-agent-token.{version}.sops.json
+#   k3s_etcd_s3_access_key <- etcd-s3-access-key.{version}.sops.json
+#   k3s_etcd_s3_secret_key <- etcd-s3-secret-key.{version}.sops.json
 k3s_etcd_s3_endpoint: s3.eu-central-003.backblazeb2.com
 k3s_etcd_s3_region: eu-central-003
 k3s_etcd_s3_bucket: replace-with-database-backup-bucket
-k3s_etcd_s3_access_key: replace-with-database-backup-key-id
-k3s_etcd_s3_secret_key: replace-with-database-backup-application-key
 # Dedicated agents (docs/runbooks/cloud-dedicated-host.md) add, from SOPS:
 #   dedicated_host_tang_keys <- tang-keys.{version}.sops.json
 #   dedicated_host_recovery_passphrase_<host, - as _> <- one file per host

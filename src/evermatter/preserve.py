@@ -34,12 +34,16 @@ import os
 import re
 import sqlite3
 import stat
+import sys
 import tempfile
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
+
+import yaml
 
 from . import (
     capture_dates,
@@ -57,6 +61,7 @@ from . import (
 )
 from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
 from .capture_metadata import CaptureFacts
+from .held_fs import vault_name_key
 from .kbdir import managed_join, managed_relative
 from .ocr_facts import OcrFacts, engine_with_ocr_text
 from .source_inspection import Inspection, inspect_source, is_dataset_name
@@ -77,6 +82,7 @@ from .vault import (
     folder_split_warnings,
     kb_root,
     parse_frontmatter,
+    plan_log_content,
     prepend_log_entry,
     read_guarded_text,
     relative_posix,
@@ -133,7 +139,6 @@ def _parts_module():
 
 
 MAX_DECODED_BYTES = 5 * 1024 * 1024  # 5 MB — base64-via-model path (tokens cost real money)
-MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB — HTTP /upload path (raw bytes, no token cost).
 #: The receipt's notice for a photo that states no camera metadata. It says what the file lacks and what often causes it,
 #: since the server cannot know that the client removed the metadata.
 NO_CAMERA_METADATA_WARNING = (
@@ -141,9 +146,6 @@ NO_CAMERA_METADATA_WARNING = (
     "A chat client often sends a re-encoded copy without it. "
     "To keep the original's metadata, send the original file from disk."
 )
-# Aligns with the Cloudflare free-plan ~100 MB edge cap, so the public path and this app cap
-# agree. A deployment that wants larger uploads over a non-Cloudflare route (LAN/Tailscale
-# direct to the origin) raises EVERMATTER_UPLOAD_MAX_BYTES in its .env.
 
 _ADOPTION_RECEIPT_FIELD = "artifact_adoption"
 _ADOPTION_RECEIPT_VERSION = 1
@@ -377,16 +379,59 @@ def _artifact_name(
     return safe, protected
 
 
+MARKDOWN_NOTES_SUFFIX = "-notes.md"
+
+
 def _sidecar_name(name: str, *, protected: bool) -> str:
     """The file name of the page beside an artifact: `<name>.md`, or `<stem>-notes.md` for an unprotected `.md`."""
     if name.lower().endswith(".md") and not protected:
-        return f"{name[:-3]}-notes.md"
+        return name[:-3] + MARKDOWN_NOTES_SUFFIX
     return f"{name}.md"
+
+
+def has_sidecar_pair(path: str, files: AbstractSet[str]) -> bool:
+    """Whether a Markdown path is either end of a named original and sidecar pair in the set of vault path keys."""
+    from .governance import raw_protection
+
+    key = vault_name_key(path)
+    if key[:-3] in files or _sidecar_name(key, protected=True) in files:
+        return True
+    if raw_protection.marked(path):
+        return False
+    if key.endswith(MARKDOWN_NOTES_SUFFIX):
+        original = key.removesuffix(MARKDOWN_NOTES_SUFFIX) + ".md"
+        if original in files:
+            return True
+    return _sidecar_name(key, protected=False) in files
 
 
 def _sidecar_path(artifact: Path, *, protected: bool) -> Path:
     """The page beside an artifact."""
     return artifact.with_name(_sidecar_name(artifact.name, protected=protected))
+
+
+def _taken_companion_reason(
+    vault_root: Path, folder: Path, filename: str, companion: Path, protected: bool,
+) -> str:
+    """Why a capture cannot take its companion's path, and the one change that lets it land.
+
+    Two different files can reach one Evidence folder under one name, such as a download and a camera original
+    of a phone. The refusal names the free filename that the capture's own collision rule (`add.artifact_pair`)
+    picks, so the caller corrects it once. It never says the bytes are saved: the companion that blocks the
+    path says nothing of whether its file is still there.
+    """
+    from .add import AddError, artifact_pair
+
+    shown = companion.relative_to(vault_root).as_posix()
+    name = Path(filename)
+    try:
+        free, _page = artifact_pair(folder, name.stem, name.suffix, vault_root=vault_root, protected=protected)
+    except AddError:
+        return f"{shown!r} already exists. Send these bytes again with a new filename."
+    return (
+        f"{shown!r} already exists, and Evidence capture cannot adopt or overwrite a companion. "
+        f"Send these bytes again with filename={free.name!r}."
+    )
 
 
 def _refuse_reserved_capture(vault_root: Path, paths: tuple[Path, ...]) -> None:
@@ -572,6 +617,34 @@ def evidence_artifact(
     return evidence_folder(vault_root, scope, category) / name, protected
 
 
+def taken_name_refusal(vault_root: Path, artifact_path: Path) -> PreserveError | None:
+    """The `ARTIFACT_EXISTS` refusal of a preservation whose name the vault already holds, or None.
+
+    Evidence is append-only, so the caller needs a new filename. `preserve` raises it, and the busy intake
+    asks it at the call (`commands.declared_refusal_before_queueing`).
+    """
+    # A pooled filing has no file at its logical name, which stays taken while its companion binds it.
+    try:
+        taken = artifact_path.exists() or originals.pooled(vault_root, artifact_path) is not None
+    except originals.RetirementUnconfirmed:
+        taken = True  # A filing whose deletion its witness cannot confirm still holds its name.
+    # The store's commit refuses a name that differs only by case from a stored path, so a twin of the stored
+    # name counts as taken here, and the upload refuses as for any taken name, before any bytes land.
+    collision = None if taken else case_collision(vault_root, artifact_path)
+    if collision is not None:
+        return PreserveError("ARTIFACT_EXISTS", ["filename"], collision)
+    if taken:
+        return PreserveError(
+            "ARTIFACT_EXISTS",
+            ["filename"],
+            (
+                f"{artifact_path.relative_to(vault_root).as_posix()!r} already "
+                "exists. Evidence is append-only; pick a new filename or rename."
+            ),
+        )
+    return None
+
+
 def case_collision(vault_root: Path, artifact_path: Path) -> str | None:
     """Why the artifact's path would split a stored spelling by case, or None; always None in file mode.
 
@@ -636,7 +709,7 @@ def preserve(
     text: str | None = None,
     today: dt.date | None = None,
     max_decoded_bytes: int = MAX_DECODED_BYTES,
-    max_stream_bytes: int = MAX_UPLOAD_BYTES,
+    max_stream_bytes: int | None = None,
     adoption_seed: Mapping[str, object] | None = None,
     text_origin: str = "upload",
     raw_protection: bool = False,
@@ -745,29 +818,10 @@ def preserve(
     if _allocation is not None and _allocation["artifact"] != artifact_path.relative_to(vault_root).as_posix():
         raise ValueError("native preservation destination changed")
 
-    # A pooled filing has no file at its logical name, which stays taken while its companion binds it.
-    try:
-        taken = artifact_path.exists() or originals.pooled(vault_root, artifact_path) is not None
-    except originals.RetirementUnconfirmed:
-        taken = True  # A filing whose deletion its witness cannot confirm still holds its name.
-    # The store's commit refuses a name that differs only by case from a stored path, so a twin of the stored
-    # name counts as taken here, and the upload refuses as for any taken name, before any bytes land.
-    collision = None if taken else case_collision(vault_root, artifact_path)
-    if collision is not None:
+    if (taken := taken_name_refusal(vault_root, artifact_path)) is not None:
         if _allocation is not None:
             raise DefiniteNoEffect.destination_exists(_allocation["destination"])
-        return _raise("ARTIFACT_EXISTS", ["filename"], collision)
-    if taken:
-        if _allocation is not None:
-            raise DefiniteNoEffect.destination_exists(_allocation["destination"])
-        return _raise(
-            "ARTIFACT_EXISTS",
-            ["filename"],
-            (
-                f"{artifact_path.relative_to(vault_root).as_posix()!r} already "
-                "exists. Evidence is append-only; pick a new filename or rename."
-            ),
-        )
+        raise taken
 
     if content_base64 is not None:
         try:
@@ -846,6 +900,11 @@ def preserve(
             # Stream into a process-private spool first. It spills to disk above
             # 8 MiB, so large uploads stay bounded in RAM while no canonical path
             # becomes visible before governance preflight succeeds.
+            # A stream with no cap of its own keeps the server's per-file cap: one setting for every upload route.
+            if max_stream_bytes is None:
+                from .upload_sessions import max_bytes_from_env
+
+                max_stream_bytes = max_bytes_from_env()
             artifact_size, artifact_hash = _copy_stream(content_stream, spool, limit=max_stream_bytes)
         elif artifact_bytes is not None:
             artifact_size = len(artifact_bytes)
@@ -917,10 +976,7 @@ def preserve(
             return _raise(
                 "COMPANION_EXISTS",
                 ["filename"],
-                (
-                    f"{sidecar_path.relative_to(vault_root).as_posix()!r} already "
-                    "exists. Evidence capture cannot adopt or overwrite a companion."
-                ),
+                _taken_companion_reason(vault_root, folder, filename_safe, sidecar_path, raw_protection),
             )
         else:
             if text_clean:
@@ -1045,10 +1101,10 @@ def preserve(
         rel_artifact_for_summary = managed_relative(rel_artifact)
         activity_summary = (
             f"`{rel_artifact_for_summary}` (evidence, {folder.parent.name}/{folder.name}, "
-            f"mobile via exomem)"
+            f"mobile via evermatter)"
         )
         log_body = (
-            f"Mobile preserve via exomem. scope={folder.parent.name}, "
+            f"Mobile preserve via evermatter. scope={folder.parent.name}, "
             f"category={folder.name}, filename={filename_safe}."
         )
         if description and description.strip():
@@ -1097,20 +1153,15 @@ def preserve(
         # A store-mode log is a stored page that may have no file yet; the disk alone would call it missing.
         log_held = store_read.holds_file(vault_root, relative_posix(log_file, vault_root))
         if log_held and not raw_protection and effect_admitted(log_file):
-            current_log, _guard = read_guarded_text(vault_root, log_file)
+            current_log, live_guard = read_guarded_text(vault_root, log_file)
             new_log = _prepend_log_entry(
                 current_log,
                 date_iso=stamp_iso,
                 rel_path=rel_artifact,
                 body=log_body,
             )
-            writes.append(
-                PlannedWrite(
-                    path=log_file,
-                    content=new_log,
-                    expected_hash=content_hash(current_log),
-                )
-            )
+            # The log write carries its rotation, as every other log writer's does.
+            writes.extend(plan_log_content(vault_root, log_text=new_log, live_guard=live_guard).writes)
         elif not raw_protection and not log_held:
             warnings.append(f"{managed_join('log.md')} missing; skipped log entry")
 
@@ -1239,7 +1290,7 @@ def preserve_stream(
     description: str | None = None,
     text: str | None = None,
     today: dt.date | None = None,
-    max_bytes: int = MAX_UPLOAD_BYTES,
+    max_bytes: int | None = None,
     adoption_seed: Mapping[str, object] | None = None,
     text_origin: str = "upload",
     raw_protection: bool = False,
@@ -1297,7 +1348,7 @@ def preserve_bytes(
     description: str | None = None,
     text: str | None = None,
     today: dt.date | None = None,
-    max_bytes: int = MAX_UPLOAD_BYTES,
+    max_bytes: int | None = None,
     adoption_seed: Mapping[str, object] | None = None,
     raw_protection: bool = False,
 ) -> PreserveResult:
@@ -1731,17 +1782,14 @@ def ensure_media_sidecar(
     `.md` sidecar, so `find()` can't surface them (a CLIP/text match maps to `<file>.md`,
     which doesn't exist). This writes a minimal stub (`media_type` + `evidence_file` pointer,
     `extracted_by: none`) and embeds it. Idempotent: returns (existing_sidecar, False) if one
-    already exists, else (new_sidecar, True). Used by `exomem backfill-media`.
+    already exists, else (new_sidecar, True). Used by `evermatter backfill-media`.
     """
     extract = _extract_module()
     media_type = extract.media_type_for(binary_path)
     if media_type is None:
         raise ValueError(f"not an extractable media file: {binary_path.name!r}")
     name = binary_path.name
-    if name.lower().endswith(".md"):
-        sidecar = binary_path.with_name(name[:-3] + "-notes.md")
-    else:
-        sidecar = binary_path.with_name(name + ".md")
+    sidecar = _sidecar_path(binary_path, protected=False)
     from .governance import connector_boundary
     from .vault_store import read as store_read
 
@@ -1798,10 +1846,7 @@ def ensure_artifact_page(
         return ensure_media_sidecar(vault_root, binary_path, today=today)
 
     name = binary_path.name
-    if name.lower().endswith(".md"):
-        page = binary_path.with_name(f"{name[:-3]}-notes.md")
-    else:
-        page = binary_path.with_name(f"{name}.md")
+    page = _sidecar_path(binary_path, protected=False)
     from .governance import connector_boundary
     from .vault_store import read as store_read
 
@@ -1845,6 +1890,8 @@ def ensure_artifact_page(
 #: The heading of the caption section of an Evidence page: the writer emits it and the duplicate lookup reads it back.
 DESCRIPTION_HEADING = "## Description"
 _EXTRACTED_HEADING = "## Extracted text"
+#: How long an extraction waits for the state lock to record the readings format before it keeps no word boxes.
+_READINGS_ENROL_SECONDS = 2.0
 #: The section after the extracted text that holds the OCR words under the confidence floor. It
 #: stays in the sidecar, and no search field reads it (`without_low_confidence_ocr`).
 LOW_CONFIDENCE_OCR_HEADING = "## Low-confidence OCR"
@@ -1907,13 +1954,22 @@ def extracted_text(content: str) -> str:
     The low-confidence OCR section is not part of it: it is the words the extraction withheld.
     """
     content = with_newline(content, "\n")
+    bounds = extracted_text_bounds(content)
+    return "" if bounds is None else content[bounds[0] : bounds[1]]
+
+
+def extracted_text_bounds(content: str) -> tuple[int, int] | None:
+    """Where `extracted_text` stands in `content`, which holds LF line endings; None when it has no such section."""
     heading = content.find(_EXTRACTED_HEADING)
     if heading == -1:
-        return ""
+        return None
     start = heading + len(_EXTRACTED_HEADING)
     end = _extraction_end(content, start)[0]
     section = _low_confidence_start(content, start, end)
-    return content[start : end if section is None else section].strip()
+    stop = end if section is None else section
+    raw = content[start:stop]
+    lead = len(raw) - len(raw.lstrip())
+    return start + lead, start + lead + len(raw.strip())
 
 
 def machine_text_span(content: str) -> tuple[int, int]:
@@ -2042,6 +2098,7 @@ def update_sidecar_extraction(
     speakers: list[dict] | None = None,
     speaker_verification: str | None = None,
     attempts: int | None = None,
+    asr: AsrFacts | None = None,
     ocr: OcrFacts | None = None,
     binary_hints: tuple[int, int] | None = None,
     defer_index_fanout: bool = False,
@@ -2076,6 +2133,7 @@ def update_sidecar_extraction(
         speakers=speakers,
         speaker_verification=speaker_verification,
         attempts=attempts,
+        asr=asr,
         ocr=ocr,
         binary_hints=binary_hints,
     )
@@ -2111,6 +2169,17 @@ def sidecar_extraction_writes(
     parts = _parts_module()
     pieces = parts.split(text)
     metadata = parse_frontmatter(before)[0]
+    ocr = fields.get("ocr")
+    if isinstance(ocr, OcrFacts) and ocr.words is not None:
+        from . import media_readings, state_migration
+
+        try:
+            media_readings.enrol(vault_root, lock_timeout=_READINGS_ENROL_SECONDS)
+        except (state_migration.StateMigrationOfflineRequired, state_migration.StateMigrationManifestError,
+                TimeoutError) as error:
+            # The text still lands; only its word boxes wait for the next extraction.
+            log.warning("kept no server readings for %s: %s", sidecar_path.name, error)
+            fields["ocr"] = replace(ocr, words=None)
     plan = parts.plan(
         vault_root,
         sidecar_path,
@@ -2218,6 +2287,34 @@ def set_speech_tracks_pin(content: str, tracks: Sequence[Track] | None) -> str:
     from .speech_tracks import as_data
 
     return _set_frontmatter_field(content, _SPEECH_TRACKS_FIELD, json.dumps(as_data(tracks), ensure_ascii=False))
+
+
+class _OneLineDumper(yaml.SafeDumper):
+    """Write a hand-edited value on one line, which is all that `_set_frontmatter_field` replaces later.
+
+    JSON cannot hold every value that YAML reads, such as a date as a key. Plain YAML style spreads a text
+    with a line break over several lines, so every text is double-quoted, with its line breaks escaped.
+    """
+
+
+_OneLineDumper.add_representer(
+    str, lambda dumper, text: dumper.represent_scalar("tag:yaml.org,2002:str", text, style='"')
+)
+
+
+def keep_speech_tracks_pin(content: str, page: str) -> str:
+    """`content` with the declaration of tracks that `page` holds, as written.
+
+    It is not read here: a hand-edited declaration that cannot be read must reach the next extraction,
+    which says what is wrong with it. Without it the recording would be read as one mix, and nobody told.
+    """
+    pinned = speech_tracks_pin(page)
+    if pinned is None:
+        return content
+    written = yaml.dump(
+        pinned, Dumper=_OneLineDumper, default_flow_style=True, allow_unicode=True, sort_keys=False, width=sys.maxsize
+    )
+    return _set_frontmatter_field(content, _SPEECH_TRACKS_FIELD, written.removesuffix("...\n").strip())
 
 
 def set_diarize_pin(content: str, diarize: bool | None) -> str:
@@ -2348,6 +2445,10 @@ def render_sidecar_extraction(
     content = _set_extracted_text(
         content, text, _cap_low_confidence_text(ocr.low_confidence_text) if ocr is not None else ""
     )
+    from . import media_readings
+
+    # The words of the earlier text no longer describe this one; client and person readings stay.
+    content = media_readings.with_server_words(content, ocr.words if ocr is not None else None)
     return with_newline(content, newline)
 
 
@@ -2511,6 +2612,34 @@ def asr_language_pin(content: str) -> tuple[str | None, bool]:
     return None, fields.get(_ASR_MODE_FIELD) == LANGUAGE_MODE_MULTILINGUAL
 
 
+def _set_asr_language_pin(content: str, language: str | None, multilingual: bool) -> str:
+    """Record a language pin in the form `asr_language_pin` reads: the language, else the multilingual mode."""
+    if language is not None:
+        return _set_frontmatter_field(content, _ASR_PIN_FIELD, yaml_scalar(language))
+    if multilingual:
+        return _set_frontmatter_field(content, _ASR_MODE_FIELD, yaml_scalar(LANGUAGE_MODE_MULTILINGUAL))
+    return content
+
+
+def set_asr_language_pin(content: str, language: str | None, multilingual: bool) -> str:
+    """`content` pinned to `language`, else to the multilingual mode, in place of any earlier pin."""
+    content = _remove_frontmatter_fields(content, lambda key: key in (_ASR_PIN_FIELD, _ASR_MODE_FIELD))
+    return _set_asr_language_pin(content, language, multilingual)
+
+
+def keep_speech_pins(content: str, page: str) -> str:
+    """`content` with the choices that `page` records for how its recording is read: the speaker-label choice,
+    the declared tracks and the pinned language.
+
+    They are requests, not facts of an extraction, so new bytes and a correction of the Source keep them,
+    although `is_extraction_field` names the label choice and the language among the fields a new extraction
+    replaces. The tracks stay as written (`keep_speech_tracks_pin`).
+    """
+    content = set_diarize_pin(content, diarize_pin(page))
+    content = keep_speech_tracks_pin(content, page)
+    return _set_asr_language_pin(content, *asr_language_pin(page))
+
+
 def _set_ocr_confidence(content: str, ocr: OcrFacts | None) -> str:
     """Record the mean OCR word confidence or remove the measurement from the earlier extraction."""
     if ocr is None or ocr.confidence is None:
@@ -2531,9 +2660,7 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
         lambda key: key.startswith(_ASR_FIELD_PREFIX) and (asr is not None or key != _ASR_PIN_FIELD),
     )
     if asr is None:
-        if pinned_multilingual:
-            content = _set_frontmatter_field(content, _ASR_MODE_FIELD, yaml_scalar(LANGUAGE_MODE_MULTILINGUAL))
-        return content
+        return _set_asr_language_pin(content, None, pinned_multilingual)
 
     def number(value: float | None, places: int) -> str:
         return "null" if value is None else repr(round(float(value), places))
@@ -2541,11 +2668,23 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
     def text(value: str | None) -> str:
         return "null" if value is None else yaml_scalar(value)
 
+    # A set's seconds per language, as a flow mapping with quoted keys: an unquoted `no` (Norwegian) reads as a boolean.
+    languages = (
+        []
+        if asr.languages is None
+        else [("asr_languages", json.dumps({code: round(seconds, 2) for code, seconds in asr.languages.items()}, ensure_ascii=False))]
+    )
+    # Under a set, what decided the opening language and how many windows voted, so a wrong language is diagnosable.
+    if asr.language_rule is not None:
+        languages.append(("asr_language_rule", text(asr.language_rule)))
+    if asr.voting_windows is not None:
+        languages.append(("asr_voting_windows", str(asr.voting_windows)))
     fields = [
         ("asr_language", text(asr.language)),
         ("asr_language_probability", number(asr.language_probability, 4)),
         ("asr_language_source", text(asr.language_source)),
         (_ASR_MODE_FIELD, text(asr.language_mode)),
+        *languages,
         ("asr_decoding", text(asr.decoding)),
         ("asr_speech_seconds", number(asr.speech_seconds, 2)),
         ("asr_duration_seconds", number(asr.duration_seconds, 2)),

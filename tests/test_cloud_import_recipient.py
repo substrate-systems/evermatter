@@ -138,8 +138,8 @@ EXECUTOR = "https://executor.example.test"
 NAMESPACE = f"synthetic-{CELL_ID}"
 
 
-def _cell_namespace(cell_id: str) -> str:
-    return f"synthetic-{cell_id}"
+def _cell_namespaces(cell_id: str) -> tuple[str, ...]:
+    return (f"synthetic-{cell_id}",)
 
 
 @dataclass(frozen=True)
@@ -190,7 +190,7 @@ def _token() -> str:
 
 def _route_app(api: httpx.AsyncClient, store, *, concurrency: int = 2) -> Starlette:
     return Starlette(routes=[protected_import_registration_route(
-        api=api, audience=EXECUTOR + REGISTRATION_PATH, cell_namespace=_cell_namespace, store=store,
+        api=api, audience=EXECUTOR + REGISTRATION_PATH, cell_namespaces=_cell_namespaces, store=store,
         concurrency=concurrency, observe=lambda _outcome, _seconds: None,
     )])
 

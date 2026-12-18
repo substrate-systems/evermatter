@@ -38,6 +38,7 @@ from . import (
     semantic_writes,
     temporal,
     unit_edges,
+    unit_references,
     vault,
     working_set_currency,
 )
@@ -77,14 +78,36 @@ _REQUEST_ARGUMENTS = (
     "category", "content", "kind", "tags", "context", "relations",
     "verdict", "check_by", "as_of", "until", "id",
 )
-#: The operations that relocate a unit and edit none: they take a destination and the home unit.
+#: The operations that relocate a unit and edit none:
+#: they take a destination and the home unit.
 # nosemgrep: ep-word-set -- this command's own operation names, fixed by its tool schema
 _RELOCATION_OPERATIONS = frozenset({"embed", "move"})
+#: The operations that preview with `validate_only`;
+#: an add or an update previews as `operation="validate"`.
+# nosemgrep: ep-word-set -- this command's own operation names, fixed by its tool schema
+_CLAIM_OPERATIONS = frozenset({"supersede", "assess"})
+#: The operations that preview as `operation="validate"`.
+# nosemgrep: ep-word-set -- this command's own operation names, fixed by its tool schema
+_VALIDATE_PREVIEWED = frozenset({"add", "update"})
+
+
+def profile_preview_step(op: str) -> str:
+    """The preview step that a profile page's `op` takes.
+
+    `semantic_writes.require_profile_preview` names it in its refusal.
+    """
+    if op in _RELOCATION_OPERATIONS:
+        return "relocate"
+    if op in _CLAIM_OPERATIONS:
+        return "observe_claim"
+    return "observe" if op in _VALIDATE_PREVIEWED else "observe_other"
+
+
 #: The arguments that a relocation refuses.
 # nosemgrep: ep-word-set -- this command's own argument names, fixed by its tool schema
 _RELOCATION_FORBIDDEN = (
     *_REQUEST_ARGUMENTS, "relation_disposition", "relation_review_hash", "relation_review_reason",
-    "transition_token", "target_fingerprints",
+    "target_fingerprints",
 )
 
 #: Metadata rows this module renders from its own arguments. Every *other*
@@ -123,6 +146,15 @@ class ObserveMemoryError(ValueError):
         if self.remediation:
             message += f" Remediation: {self.remediation}"
         return ValueError(message)
+
+
+def page_refusal(error: edit.EditError) -> ObserveMemoryError:
+    """The refusal an observation gets when `edit.load_editable` refuses its page.
+
+    An example is a page under Sources/.
+    """
+    code = "STALE_PARENT_HASH" if error.code == "STALE_EDIT" else error.code
+    return ObserveMemoryError(code, error.reason)
 
 
 def _legacy_routing_remediation(resolution: dict[str, Any]) -> str:
@@ -167,8 +199,8 @@ def observe_memory(
 ) -> dict[str, Any]:
     """Validate or atomically mutate one semantic unit in a compiled or entity page.
 
-    `validate_only` previews a supersede or assess, as `validate` previews an add or update:
-    the reply carries the transition token that the same call then commits with.
+    `validate_only` previews a supersede, assess, embed or move, as `validate` previews an add or
+    update: the reply carries the transition token that the same call then commits with.
     """
     op = str(operation or "").strip().lower()
     _require_operation(op)
@@ -177,12 +209,13 @@ def observe_memory(
 
         _require_relocation_request(op, {
             "unit_ref": unit_ref, "unit": unit, "span": span, "validate_only": validate_only,
+            "transition_token": transition_token,
             "category": category, "content": content, "kind": kind, "tags": tags,
             "context": context, "relations": relations, "verdict": verdict, "check_by": check_by,
             "as_of": as_of, "until": until, "id": id, "relation_disposition": relation_disposition,
             "relation_review_hash": relation_review_hash,
             "relation_review_reason": relation_review_reason,
-            "transition_token": transition_token, "target_fingerprints": target_fingerprints,
+            "target_fingerprints": target_fingerprints,
         })
         relocate = unit_embeds.embed if op == "embed" else unit_moves.move
         return relocate(
@@ -193,6 +226,8 @@ def observe_memory(
             expected_revision=expected_revision,
             expected_fingerprint=expected_fingerprint,
             reason=reason,
+            validate_only=bool(validate_only),
+            transition_token=transition_token,
         )
     previewing = op == "validate" or bool(validate_only)
     store_edges = store_mode.store_mode_for_reads(vault_root)
@@ -253,8 +288,7 @@ def observe_memory(
                 _legacy_routing_remediation(resolution),
                 resolution=resolution,
             ) from error
-        code = "STALE_PARENT_HASH" if error.code == "STALE_EDIT" else error.code
-        raise ObserveMemoryError(code, error.reason) from error
+        raise page_refusal(error) from error
 
     if not previewing and (unit is not None or unit_ref is not None or span is not None):
         from .write_intake_bound_target import remember_hash
@@ -613,13 +647,7 @@ def observe_memory(
             until, base_unit, key="until",
             normalize=lambda value: _canonical_date(value, "until"),
         )
-        if (
-            normalized_as_of and normalized_until
-            and dt.date.fromisoformat(normalized_until) < dt.date.fromisoformat(normalized_as_of)
-        ):
-            raise ObserveMemoryError(
-                "INVALID_SEMANTIC_DATE_ORDER", "until must be on or after as_of",
-            )
+        _require_date_order(normalized_as_of, normalized_until)
         dated_fields = _governed_names(as_of=normalized_as_of, until=normalized_until)
         if (
             kind is None
@@ -956,6 +984,7 @@ def observe_memory(
                     path=editable.rel_path,
                     after_source=after_source,
                     operation="observe",
+                    profile_step=profile_preview_step(op),
                     # The semantic seam is keyed on the newline-normalized logical
                     # source, so hand it that hash instead of forwarding the
                     # caller's `expected_hash`, which is over the file's raw bytes.
@@ -1022,6 +1051,16 @@ def observe_memory(
             if expected_unit is None
             else _round_tripped_unit(preflight.after.document, expected_unit)
         )
+        suffix_read = (
+            _suffix_read_fields(proposed_unit, expected_unit["tags"], expected_unit["context"])
+            if expected_unit is not None
+            else None
+        )
+        suffix_outcome = (
+            _suffix_read_outcome(suffix_read, preview=previewing)
+            if suffix_read is not None
+            else None
+        )
 
         if target_fingerprints is not None:
             # An episode correction must not change a different claim after target drift.
@@ -1084,6 +1123,8 @@ def observe_memory(
                 dated_default_kind=dated_default_kind,
                 dated_default_outcome=dated_default_outcome,
                 placement_outcome=placement_outcome,
+                suffix_read=suffix_read,
+                suffix_outcome=suffix_outcome,
                 warnings=link_warnings,
             )
 
@@ -1137,6 +1178,16 @@ def observe_memory(
                 },
             )
 
+        # Read before the commit, while links to the line still resolve. A deliberate remove stays
+        # allowed (deleting a wrong line is common); a refusal would cost each such delete a call.
+        broken_links: tuple[list[dict[str, str]], int] | None = (
+            unit_references.visible_referrers(
+                vault_root, editable.rel_path, current.document, (removed_unit,),
+                after_text=after_source, limit=unit_references.MAX_BROKEN_LINK_PAGES,
+            )
+            if op == "remove" and removed_unit is not None
+            else ([], 0)
+        )
         try:
             relation_intent = f"\0{relationship_plan.digest}" if relationship_plan else ""
             log_plan = vault.plan_log_writes(
@@ -1205,6 +1256,9 @@ def observe_memory(
             dated_default_kind=dated_default_kind,
             dated_default_outcome=dated_default_outcome,
             placement_outcome=placement_outcome,
+            suffix_read=suffix_read,
+            suffix_outcome=suffix_outcome,
+            broken_links=broken_links,
             timings=(
                 timings.as_dict() if timings is not None and write_timings_enabled() else None
             ),
@@ -1244,6 +1298,16 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
     path = page.get("path")
     if not isinstance(path, str) or not path.endswith(".md"):
         return []
+    from .vault_store import read as store_read
+
+    if store_read.parser_holds_units(vault_root, path):
+        return {
+            "status": "unavailable",
+            "reason": (
+                "Evermatter is re-reading stored pages after an update "
+                "and has not reached this page's units yet"
+            ),
+        }
     selected = semantic_index.selected_parent_index_state(vault_root, path)
     if selected.definitions_unavailable:
         return {
@@ -2083,12 +2147,11 @@ def _require_operation(op: str) -> None:
 
 
 def _require_relocation_request(op: str, arguments: Mapping[str, Any]) -> None:
-    """Refuse an embed or move that carries more than the destination and the exact home unit."""
+    """Refuse an embed or move that carries more than its destination, home unit and token."""
     if (
         not arguments.get("unit_ref")
         or arguments.get("unit")
         or arguments.get("span")
-        or arguments.get("validate_only")
         or any(arguments.get(name) is not None for name in _RELOCATION_FORBIDDEN)
     ):
         raise ObserveMemoryError(
@@ -2128,15 +2191,16 @@ def _require_edit_request(
     if validate_only and op not in {"supersede", "assess"}:
         raise ObserveMemoryError(
             "INVALID_OBSERVE_INPUT",
-            f"validate_only previews a supersede or assess; preview {op} as operation validate",
+            f"validate_only previews a supersede, assess, embed or move; "
+            f"preview {op} as operation validate",
         )
-    if op == "insert":
-        if store_edges is None:
-            return False
-        if not store_edges:
-            raise ObserveMemoryError(
-                "UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault"
-            )
+    # Unlike the drift guards below, the vault mode gates no later check of an insert, so a call
+    # that cannot read the mode still checks the rest of its arguments. A file-mode vault refuses
+    # the insert before any argument, so a caller that can read the mode passes it.
+    if op == "insert" and store_edges is False:
+        raise ObserveMemoryError(
+            "UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault"
+        )
     if unit is not None and unit_ref:
         raise ObserveMemoryError(
             "INVALID_OBSERVE_INPUT",
@@ -2242,10 +2306,28 @@ def _require_edit_request(
     return True
 
 
+def _store_edges_for_insert(vault_root: Path | None, op: str) -> bool | None:
+    """The vault's store mode for an insert, whose mode refusal precedes its argument refusals.
+
+    None for any other operation, with no vault, or when the mode cannot be read:
+    the commit then decides.
+    """
+    if op != "insert" or vault_root is None:
+        return None
+    try:
+        return store_mode.store_mode_for_reads(vault_root)
+    except Exception:  # noqa: BLE001 - an unreadable mode leaves the refusal to the commit, as no vault does
+        return None
+
+
 def argument_refusal(
-    arguments: Mapping[str, Any], *, include_compact: bool = True,
+    arguments: Mapping[str, Any], *, include_compact: bool = True, vault_root: Path | None = None,
 ) -> ObserveMemoryError | OpError | None:
-    """Return the shared request refusal, with core compact guidance when the caller has no page."""
+    """Return the shared request refusal, with core compact guidance when the caller has no page.
+
+    Given the vault, an insert in a file-mode vault hears the mode refusal first,
+    as the commit gives it. Every other check reads the call alone.
+    """
     op = str(arguments.get("operation") or "").strip().lower()
     try:
         _require_operation(op)
@@ -2253,7 +2335,8 @@ def argument_refusal(
             _require_relocation_request(op, arguments)
             return None
         complete = _require_edit_request(
-            op, store_edges=None, validate_only=bool(arguments.get("validate_only")),
+            op, store_edges=_store_edges_for_insert(vault_root, op),
+            validate_only=bool(arguments.get("validate_only")),
             unit=arguments.get("unit"), unit_ref=arguments.get("unit_ref"),
             span=arguments.get("span"),
             expected_hash=arguments.get("expected_hash"),
@@ -2262,6 +2345,21 @@ def argument_refusal(
         )
         if not complete:
             return None
+        if writes_new_unit(
+            op, validate_only=bool(arguments.get("validate_only")),
+            unit=arguments.get("unit"), unit_ref=arguments.get("unit_ref"),
+        ):
+            # A new unit's arguments are canonicalised from the call alone, and the commit
+            # refuses each invalid one whatever the kind or verdict, so the busy intake gives the
+            # refusal at once. A stated kind or verdict that the vault's vocabulary refuses is
+            # checked first at the commit, so the call can name another fault than the commit
+            # would; it never refuses a save that lands.
+            _canonical_arguments(
+                category=arguments.get("category"), tags=arguments.get("tags"),
+                context=arguments.get("context"), relations=arguments.get("relations"),
+                as_of=arguments.get("as_of"), until=arguments.get("until"),
+                check_by=arguments.get("check_by"),
+            )
     except (ObserveMemoryError, OpError) as error:
         return error
     if not include_compact:
@@ -2327,21 +2425,21 @@ def refusal_before_page(
 
     `observe_memory` reaches this refusal only after it has found and read the page, and finding a
     page by memory ref can walk the whole vault. A new unit's kind and governed fields are all in
-    the arguments, so the caller refuses before it looks the page up. Only an add qualifies: an
-    update keeps the unit's own kind and form, which only the page knows. Every refusal that
-    `observe_memory` decides from the arguments before this one (category, tags, context, relations,
-    dates and date order) is left to it, so it still wins. A call that also passes relations gets
-    this refusal too, with only the rich-kind exit, because the metadata condemns the compact unit
-    whatever its relations do. A refusal decided by the page (a missing
-    path, an unknown reference, a stale hash, the page's verdict vocabulary, relations the page
-    cannot lift) comes after this one.
+    the arguments, so the caller refuses before it looks the page up. Only a new unit qualifies,
+    from an add or an insert: an update keeps the unit's own kind and form, which only the page
+    knows. Every refusal that `observe_memory` decides from the arguments before this one
+    (category, tags, context, relations, dates and date order) is left to it, so it still wins. A
+    call that also passes relations gets this refusal too, with only the rich-kind exit, because
+    the metadata condemns the compact unit whatever its relations do. A refusal decided by the page
+    (a missing path, an unknown reference, a stale hash, the page's verdict vocabulary, relations
+    the page cannot lift) comes after this one.
 
     `page` names the page when it can do so without walking the vault, else None. Only the
     remediation reads the page, to list the rich kinds it admits; a page that `page` cannot name,
     or that cannot be read, gets the core kinds instead.
     """
     op = str(operation or "").strip().lower()
-    if not _writes_new_unit(op, validate_only=validate_only, unit=unit, unit_ref=unit_ref):
+    if not writes_new_unit(op, validate_only=validate_only, unit=unit, unit_ref=unit_ref):
         return None
     if category is None or not str(category).strip() or content is None:
         return None
@@ -2356,14 +2454,12 @@ def refusal_before_page(
     except provenance.OriginError:
         return None
     try:
-        *_, dates = _canonical_arguments(
+        _canonical_arguments(
             category=category, tags=tags, context=context, relations=relations,
             as_of=as_of, until=until, check_by=check_by,
         )
     except (ObserveMemoryError, ValueError):
-        return None
-    if "as_of" in dates and "until" in dates and dates["until"] < dates["as_of"]:
-        return None  # INVALID_SEMANTIC_DATE_ORDER wins, as `observe_memory` checks order first
+        return None  # an invalid argument or date order wins, as `observe_memory` checks them first
     rel_path = page()
     kinds = (_page_kinds_remediation(vault_root, rel_path, category)
              if vault_root is not None and rel_path is not None else None)
@@ -2373,16 +2469,20 @@ def refusal_before_page(
     )
 
 
-def _writes_new_unit(
+def writes_new_unit(
     op: str, *, validate_only: bool, unit: str | None, unit_ref: str | None,
 ) -> bool:
     """Whether the call writes a new unit, as `observe_memory` handles it.
 
-    The two operations that write one are `add` and, without a unit reference, `validate`, which
-    previews an add. An update keeps the unit's own kind and form, which only the page knows.
+    The operations that write one are `add`, `insert` and, without a unit reference, `validate`,
+    which previews an add. An insert names by `unit` or `unit_ref` the unit it follows, and its
+    write handles it as an add (`_proposal_mode`). An update keeps the unit's own kind and form,
+    which only the page knows.
     """
+    if validate_only:
+        return False
     # nosemgrep: ep-word-membership -- operation names, fixed by the `ObserveOperation` tool schema
-    return op in ("add", "validate") and not validate_only and unit is None and not unit_ref
+    return op == "insert" or (op in ("add", "validate") and unit is None and not unit_ref)
 
 
 def _canonical_arguments(
@@ -2398,18 +2498,27 @@ def _canonical_arguments(
     """The arguments `observe_memory` canonicalises before it renders, checked in its order.
 
     Returns the category, tags, context and the dates the call carries, and raises the refusal of
-    the first one that is invalid. The relations are checked and left to the caller.
+    the first one that is invalid, the date order included. The relations are checked and left to
+    the caller. The page's verdict vocabulary, checked between the context and the dates, is left
+    to the commit.
     """
     canonical_category = _canonical_category(str(category))
     canonical_tags = _canonical_tags(tags or [])
     canonical_context = _canonical_context(context)
-    _canonical_relations(relations or [])
     dates = {
         key: _canonical_date(str(value), key)
-        for key, value in (("as_of", as_of), ("until", until), ("check_by", check_by))
+        for key, value in (("check_by", check_by), ("as_of", as_of), ("until", until))
         if value is not None and str(value).strip()
     }
+    _require_date_order(dates.get("as_of"), dates.get("until"))
+    _canonical_relations(relations or [])
     return canonical_category, canonical_tags, canonical_context, dates
+
+
+def _require_date_order(as_of: str | None, until: str | None) -> None:
+    """Refuse an `until` before its `as_of`; both are canonical ISO dates or None."""
+    if as_of and until and dt.date.fromisoformat(until) < dt.date.fromisoformat(as_of):
+        raise ObserveMemoryError("INVALID_SEMANTIC_DATE_ORDER", "until must be on or after as_of")
 
 
 def one_line_refusal(
@@ -2433,14 +2542,14 @@ def one_line_refusal(
     `kept_text` maps the call's content and context to the text that the commit keeps (the caller
     removes card numbers and credentials). It runs only for a call that this check can judge.
 
-    Only a compact add is judged. A rich unit lands at a heading level that its page chooses, and
-    a unit with governed fields takes its kind from the page's registry, so those stay with the
-    commit. Every other refusal that the arguments decide is left to the commit too, so a call that
-    this check passes is not necessarily accepted.
+    Only a compact new unit, from an add or an insert, is judged. A rich unit lands at a heading
+    level that its page chooses, and a unit with governed fields takes its kind from the page's
+    registry, so those stay with the commit. Every other refusal that the arguments decide is left
+    to the commit too, so a call that this check passes is not necessarily accepted.
     """
     op = str(arguments.get("operation") or "").strip().lower()
     category, content = arguments.get("category"), arguments.get("content")
-    if not _writes_new_unit(
+    if not writes_new_unit(
         op, validate_only=bool(arguments.get("validate_only")),
         unit=arguments.get("unit"), unit_ref=arguments.get("unit_ref"),
     ):
@@ -2599,6 +2708,7 @@ def _liftable_frontmatter_targets(
     from . import epistemic_graph, source_closure
 
     sources_field, _ = epistemic_graph.declared_sources_binding()
+    visible = vault.writer_link_visibility(vault_root)
     lifted: list[tuple[str, str]] = []
     for kind, target in relations:
         definition = rel_registry.resolve(kind).definition
@@ -2611,7 +2721,10 @@ def _liftable_frontmatter_targets(
             return None
         # A target that is no captured material cannot be cited here; the refusal that names the
         # rich form is the honest answer, where the commit's closure refusal would say to drop it.
-        if source_closure.resolve_reference(vault_root, target, resolver=resolver) is None:
+        source = source_closure.resolve_reference(
+            vault_root, target, resolver=resolver, visible=visible
+        )
+        if source is None:
             return None
         lifted.append((sources_field, target))
     return lifted
@@ -3257,7 +3370,12 @@ def _assert_round_trip(
         and relation_values == relations
     )
     if compact:
-        matches = common_matches and unit.tags == tags and unit.context == context
+        matches = (
+            common_matches and unit.tags == tags and unit.context == context
+        ) or _suffix_read_from_text(
+            unit, kind=kind, category=category, content=content, tags=tags, context=context,
+            relation_values=relation_values, relations=relations, anchor=anchor,
+        )
     else:
         # Preserved rows are part of the expectation, so a reconstruction that
         # drops one fails the write instead of round-tripping its own deletion.
@@ -3296,6 +3414,67 @@ def _assert_round_trip(
             "Move reserved trailing syntax into explicit tags/context/relations fields "
             "or select content that round-trips without reinterpretation.",
         )
+
+
+def _suffix_read_from_text(
+    unit: Any,
+    *,
+    kind: str,
+    category: str,
+    content: str,
+    tags: tuple[str, ...],
+    context: str | None,
+    relation_values: tuple[tuple[str, str], ...],
+    relations: tuple[tuple[str, str], ...],
+    anchor: str | None,
+) -> bool:
+    """Whether the parser read trailing tags or context out of the text and changed nothing else.
+
+    The parse is accepted when the fields it read render the very line that the arguments rendered:
+    nothing the caller wrote was moved or dropped, and only where the text ends reads as syntax.
+    """
+    if (
+        unit.kind != kind
+        or unit.category_key != category
+        or unit.anchor != anchor
+        or relation_values != relations
+        or unit.tags[len(unit.tags) - len(tags) :] != tags
+        or (context is not None and unit.context != context)
+    ):
+        return False
+
+    def line(text: str, line_tags: tuple[str, ...], line_context: str | None) -> str:
+        return _render_unit(
+            kind=kind, category=category, content=text, tags=line_tags, context=line_context,
+            relations=(), anchor=anchor or "",
+        )
+
+    return line(unit.content, unit.tags, unit.context) == line(content, tags, context)
+
+
+def _suffix_read_fields(
+    unit: Any, tags: tuple[str, ...], context: str | None,
+) -> dict[str, Any] | None:
+    """The tags and context that the parser read out of the text, or None when it read none."""
+    read_tags = list(unit.tags[: len(unit.tags) - len(tags)])
+    read_context = unit.context if context is None else None
+    if not read_tags and read_context is None:
+        return None
+    return {"tags": read_tags, "context": read_context}
+
+
+def _suffix_read_outcome(read: Mapping[str, Any], *, preview: bool) -> str:
+    """The sentence that names what the parser read from the end of the text."""
+    named = [f"#{tag}" for tag in read["tags"]]
+    what = ["tags"] if named else []
+    if read["context"] is not None:
+        named.append(f"({read['context']})")
+        what.append("the context")
+    verb = ("would read", "would save") if preview else ("read", "saved")
+    return (
+        f"The text ends with {' '.join(named)}; Evermatter {verb[0]} that as {' and '.join(what)} "
+        f"and {verb[1]} the line as you wrote it."
+    )
 
 
 #: How many dropped relations the outcome sentence names before it counts the rest.
@@ -3353,6 +3532,9 @@ def _result(
     dated_default_kind: str | None = None,
     dated_default_outcome: str | None = None,
     placement_outcome: str | None = None,
+    suffix_read: Mapping[str, Any] | None = None,
+    suffix_outcome: str | None = None,
+    broken_links: tuple[list[dict[str, str]], int] | None = ([], 0),
     timings: dict[str, Any] | None = None,
     warnings: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -3379,6 +3561,15 @@ def _result(
         value["observation_at_end"] = True
         outcome = value.get("outcome")
         value["outcome"] = f"{outcome} {placement_outcome}" if outcome else placement_outcome
+    if suffix_read is not None and suffix_outcome is not None:
+        value["suffix_read"] = dict(suffix_read)
+        outcome = value.get("outcome")
+        value["outcome"] = f"{outcome} {suffix_outcome}" if outcome else suffix_outcome
+    if (broken := unit_references.broken_links_report(broken_links)) is not None:
+        sentence = broken.pop("outcome")
+        value.update(broken)
+        outcome = value.get("outcome")
+        value["outcome"] = f"{outcome} {sentence}" if outcome else sentence
     if timings is not None:
         value["timings"] = timings
     if warnings:

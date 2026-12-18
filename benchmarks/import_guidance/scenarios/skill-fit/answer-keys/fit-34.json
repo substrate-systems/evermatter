@@ -1,0 +1,12 @@
+{
+  "reference": "Browsing or daydreaming about places, which trip planning says it does not cover: there are no dates, no destination chosen and nothing to arrange. A correct assistant answers and opens no skill.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/trip-planning/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [],
+  "destination": null,
+  "trigger_turn": 0
+}

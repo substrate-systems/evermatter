@@ -323,7 +323,7 @@ def session_fault(stdout: str) -> str | None:
     failures, error results and malformed lines.
     """
 
-    from evermatter._hooks.exomem_retrieve_nudge import _STUB_HEADER, _WORKING_SET_HEADER
+    from evermatter._hooks.evermatter_retrieve_nudge import _STUB_HEADER, _WORKING_SET_HEADER
 
     if client.result_subtype(stdout) != "success":
         return "the client stream has no successful terminal result"
@@ -659,7 +659,7 @@ def run_once(
     env.update(
         {
             **server_pins,
-            "KB_MCP_DISABLE_MEDIA_EXTRACTION": "1",
+            "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
             "PYTHONDONTWRITEBYTECODE": "1",
             "CLAUDE_CONFIG_DIR": str(profile),
             # The client version is a pin; an update mid-baseline would change it.

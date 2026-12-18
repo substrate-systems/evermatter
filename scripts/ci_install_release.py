@@ -1,4 +1,4 @@
-"""Install a published exomem release into a new virtual environment for CI.
+"""Install a published Evermatter release into a new virtual environment for CI.
 
 The compatibility tests and the installed journey run earlier releases. This script
 installs one with the dependency versions and hashes from that release's own

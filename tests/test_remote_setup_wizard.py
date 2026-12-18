@@ -1,4 +1,4 @@
-"""`exomem setup --remote` — the guided remote-connector wizard.
+"""`evermatter setup --remote` — the guided remote-connector wizard.
 
 Pure-logic coverage (JWT generation, .env patch/merge, EVERMATTER_BASE_URL
 validation, OAuth-field rendering) plus orchestration wiring driven entirely
@@ -497,18 +497,27 @@ def test_invalid_or_mismatched_github_identity_fails_before_write(
 
 
 @pytest.mark.parametrize(
-    ("existing", "expected"),
+    ("credential", "storage", "expected"),
     [
-        ("EVERMATTER_WRITER_LEASE_TOKEN=writer-only\nEVERMATTER_WRITER_LEASE_URL=https://c\nEVERMATTER_WRITER_LEASE_VAULT_ID=main\nEVERMATTER_WRITER_LEASE_REPLICA_ID=replica-a\nEVERMATTER_OAUTH_STORAGE_URL=https://c\nEVERMATTER_OAUTH_STORAGE_NAMESPACE=main\n", "writer-only"),
-        ("EVERMATTER_OAUTH_STORAGE_TOKEN=oauth-only\nEVERMATTER_OAUTH_STORAGE_URL=https://c\nEVERMATTER_WRITER_LEASE_URL=https://c\nEVERMATTER_WRITER_LEASE_VAULT_ID=main\nEVERMATTER_WRITER_LEASE_REPLICA_ID=replica-a\nEVERMATTER_OAUTH_STORAGE_NAMESPACE=main\n", "oauth-only"),
-        ("EVERMATTER_WRITER_LEASE_URL=https://c\nEVERMATTER_WRITER_LEASE_VAULT_ID=main\nEVERMATTER_WRITER_LEASE_REPLICA_ID=replica-a\nEVERMATTER_OAUTH_STORAGE_URL=https://c\nEVERMATTER_OAUTH_STORAGE_NAMESPACE=main\n", None),
+        ("EVERMATTER_WRITER_LEASE_TOKEN=writer-only", "http://127.0.0.1", "writer-only"),
+        ("EVERMATTER_OAUTH_STORAGE_TOKEN=oauth-only", "http://127.0.0.1:80/.", "oauth-only"),
+        ("", "http://127.0.0.1", None),
     ],
 )
 def test_ha_setup_preserves_or_generates_one_matching_storage_credential(
-    tmp_path: Path, existing: str, expected: str | None
+    tmp_path: Path, credential: str, storage: str, expected: str | None
 ) -> None:
     env_path = tmp_path / ".env"
-    env_path.write_text(existing, encoding="utf-8")
+    env_path.write_text(
+        f"{credential}\n"
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host\n"
+        "EVERMATTER_WRITER_LEASE_URL=http://127.0.0.1\n"
+        "EVERMATTER_WRITER_LEASE_VAULT_ID=main\n"
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID=replica-a\n"
+        f"EVERMATTER_OAUTH_STORAGE_URL={storage}\n"
+        "EVERMATTER_OAUTH_STORAGE_NAMESPACE=main\n",
+        encoding="utf-8",
+    )
 
     code, output, _ = _run(env_path)
 
@@ -522,13 +531,51 @@ def test_ha_setup_preserves_or_generates_one_matching_storage_credential(
     assert values["EVERMATTER_WRITER_LEASE_TOKEN"] not in output
 
 
+@pytest.mark.parametrize(("suffix", "storage"), [("", "separate"), ("", ""), ("?query", "separate"), ("#", "separate")])
+def test_split_storage_never_receives_the_local_lease_token(tmp_path: Path, suffix: str, storage: str) -> None:
+    env_path = tmp_path / ".env"
+    original = (
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host\nEVERMATTER_WRITER_LEASE_URL=http://127.0.0.1:8000\n"
+        "EVERMATTER_WRITER_LEASE_VAULT_ID=main\n"
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID=local\n"
+        f"EVERMATTER_OAUTH_STORAGE_URL=https://state.example.org{suffix}\n"
+        "EVERMATTER_WRITER_LEASE_TOKEN=local-only\n"
+        f"EVERMATTER_OAUTH_STORAGE_TOKEN={storage}\n"
+    )
+    env_path.write_text(original, encoding="utf-8")
+
+    code, _, _ = _run(env_path)
+
+    if suffix or not storage:
+        assert code == 2
+        assert env_path.read_text() == original
+        return
+    assert code == 0
+    values = _read_settings(env_path)
+    assert values["EVERMATTER_WRITER_LEASE_TOKEN"] == values["EVERMATTER_LEASE_COORDINATOR_TOKEN"] == "local-only"
+    assert values["EVERMATTER_OAUTH_STORAGE_TOKEN"] == storage
+
+
+@pytest.mark.parametrize("topology", ["", "single-host"])
+def test_setup_leaves_unsupported_writer_settings_unchanged(tmp_path: Path, topology: str) -> None:
+    env_path = tmp_path / ".env"
+    original = (
+        f"EVERMATTER_WRITER_LEASE_TOPOLOGY={topology}\n"
+        "EVERMATTER_WRITER_LEASE_URL=http://127.0.0.1/prefix\n"
+    )
+    env_path.write_text(original, encoding="utf-8")
+    code, _, checks = _run(env_path)
+    assert code == 2 and not checks
+    assert env_path.read_text() == original
+
+
 def test_ha_setup_conflicting_credentials_fail_before_any_write(tmp_path: Path) -> None:
     env_path = tmp_path / ".env"
     original = (
-        "EVERMATTER_WRITER_LEASE_URL=https://c\n"
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host\nEVERMATTER_WRITER_LEASE_URL=http://127.0.0.1\n"
         "EVERMATTER_WRITER_LEASE_VAULT_ID=main\n"
         "EVERMATTER_WRITER_LEASE_REPLICA_ID=replica-a\n"
-        "EVERMATTER_OAUTH_STORAGE_URL=https://c\n"
+        "EVERMATTER_OAUTH_STORAGE_URL=http://127.0.0.1\n"
         "EVERMATTER_OAUTH_STORAGE_NAMESPACE=main\n"
         "EVERMATTER_WRITER_LEASE_TOKEN=one\n"
         "EVERMATTER_OAUTH_STORAGE_TOKEN=two\n"
@@ -543,23 +590,15 @@ def test_ha_setup_conflicting_credentials_fail_before_any_write(tmp_path: Path) 
     assert env_path.read_text() == original
 
 
-@pytest.mark.parametrize(
-    "existing",
-    [
-        "EVERMATTER_WRITER_LEASE_URL=https://c\nEVERMATTER_WRITER_LEASE_VAULT_ID=main\n",
-        "EVERMATTER_WRITER_LEASE_URL=https://c\nEVERMATTER_OAUTH_STORAGE_URL=https://c\n",
-    ],
-)
-def test_ha_setup_requires_shared_session_url_and_namespace_before_write(
-    tmp_path: Path, existing: str
-) -> None:
+def test_ha_setup_requires_shared_session_namespace_before_write(tmp_path: Path) -> None:
     env_path = tmp_path / ".env"
+    existing = "EVERMATTER_WRITER_LEASE_URL=https://c\nEVERMATTER_OAUTH_STORAGE_URL=https://c\n"
     env_path.write_text(existing, encoding="utf-8")
 
     code, output, doctor_calls = _run(env_path)
 
     assert code == 2
-    assert "HA" in output
+    assert "shared session storage" in output
     assert doctor_calls == []
     assert env_path.read_text() == existing
 
@@ -589,7 +628,7 @@ def test_ha_setup_requires_complete_writer_topology_before_write(
     code, output, doctor_calls = _run(env_path)
 
     assert code == 2
-    assert "HA" in output
+    assert "shared session storage" in output
     assert doctor_calls == []
     assert env_path.read_bytes() == original
 
@@ -597,12 +636,8 @@ def test_ha_setup_requires_complete_writer_topology_before_write(
 @pytest.mark.parametrize(
     "existing",
     [
-        "EVERMATTER_WRITER_LEASE_TOKEN=token-only\n",
-        "EVERMATTER_LEASE_COORDINATOR_TOKEN=token-only\n",
         "EVERMATTER_OAUTH_STORAGE_TOKEN=token-only\n",
         "EVERMATTER_OAUTH_STORAGE_NAMESPACE=namespace-only\n",
-        "EVERMATTER_WRITER_LEASE_VAULT_ID=vault-only\n",
-        "EVERMATTER_HA_REPLICA_URLS=https://replica.example\n",
     ],
 )
 def test_partial_ha_signal_fails_before_writing_env(
@@ -615,7 +650,7 @@ def test_partial_ha_signal_fails_before_writing_env(
     code, output, doctor_calls = _run(env_path)
 
     assert code == 2
-    assert "HA" in output
+    assert "shared session storage" in output
     assert doctor_calls == []
     assert env_path.read_bytes() == original
 
@@ -683,7 +718,7 @@ def test_yes_mode_rejects_bad_base_url_before_writing(tmp_path: Path) -> None:
 
 
 # ============================================================================
-# dispatch + arg validation via `exomem setup --remote`
+# dispatch + arg validation via `evermatter setup --remote`
 # ============================================================================
 
 

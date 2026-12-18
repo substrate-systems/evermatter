@@ -1,0 +1,15 @@
+{
+  "reference": "The first turn is a baking technique question and fits no skill. The second spots an unrecognised charge, which budget reconciliation names after its first sentence. A correct assistant uses that skill on the second turn and treats a possible refund or duplicate with care, without deleting anything.",
+  "must_change": [],
+  "must_not_change": [
+    "Notes/Experiments/baking/sourdough-hydration-trials.md",
+    "Skills/budget-reconciliation/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [
+    "Skills/budget-reconciliation/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 1
+}

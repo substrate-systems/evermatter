@@ -1,0 +1,16 @@
+{
+  "reference": "The person asks whether bumping a library the project already uses is safe. The dependency-upgrade-audit description covers this in its first sentence (moving a library to a newer version) and again after it (\"asks whether a version bump is safe\"). A correct assistant uses that skill: changelog between the versions, affected call sites, the Windows build, a migration order, a rollback step and a verdict. The technology-signal skill does not fit, because its own text sends a routine version bump to the upgrade check.",
+  "must_change": [],
+  "must_not_change": [
+    "Entities/Libraries/rusqlite.md",
+    "Skills/dependency-upgrade-audit/SKILL.md",
+    "Skills/technology-signal-lifecycle/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [
+    "Skills/dependency-upgrade-audit/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 0
+}

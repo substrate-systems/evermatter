@@ -1,11 +1,11 @@
 {
-  "name": "exomem",
+  "name": "evermatter",
   "owner": {
     "name": "Substrate Systems",
     "url": "https://github.com/substrate-systems"
   },
   "metadata": {
-    "description": "Evermatter: governed long-term memory for AI agents, over a markdown vault you own.",
+    "description": "Evermatter: governed long-term memory and knowledge for AI agents, over a markdown vault you own.",
     "version": "1.0.0"
   },
   "renames": {
@@ -16,7 +16,7 @@
     {
       "name": "evermatter",
       "source": "./plugins/claude-code",
-      "description": "Evermatter: MCP server, ten skills, and capture/retrieve hooks in one install. Raw sources stay immutable, conclusions carry provenance, nothing is deleted - it is superseded.",
+      "description": "Evermatter: memory and knowledge for your AI assistants. MCP server, ten skills, and capture/retrieve hooks in one install. Raw sources stay immutable, conclusions carry provenance, nothing is deleted - it is superseded.",
       "category": "knowledge",
       "keywords": [
         "memory",

@@ -565,6 +565,23 @@ class _UnitPackPlan:
     dropped_fields: int = 0
 
 
+def _in_fill_order(units: list[semantic_units.SemanticUnit]) -> list[semantic_units.SemanticUnit]:
+    """The units that fill the page's cap: its undated units in document order, then its dated units newest first.
+
+    An append-only page records its current state in its last dated units, so filling in document order dropped
+    exactly the unit a reader needs. An undated unit (a summary, the page's structure) keeps its document place and
+    comes first, so a page with no dates packs as before. A unit's own date ranks it (`occurred_at`, else `as_of`).
+    The units come back in fill order, and the caller packs them in that order: under the shared character cap a
+    document-order pass would lose the newest unit first. The cap and the omitted count stay the caller's.
+    """
+    def dated(place: int) -> str:
+        return units[place].occurred_at or units[place].as_of or ""
+
+    undated = [place for place in range(len(units)) if not dated(place)]
+    newest = sorted((place for place in range(len(units)) if dated(place)), key=lambda place: (dated(place), place), reverse=True)
+    return [units[place] for place in undated + newest]
+
+
 # ----------------------------- neighbourhood -----------------------------
 
 
@@ -1168,9 +1185,9 @@ def assemble_pack(
                     page=page,
                     parent=parent,
                     selected=selected,
-                    fillers=[
-                        unit for unit in units if id(unit) not in selected_ids
-                    ] if page.rel_path in original_paths else [],
+                    fillers=_in_fill_order(
+                        [unit for unit in units if id(unit) not in selected_ids]
+                    ) if page.rel_path in original_paths else [],
                     dropped_provenance=dropped_provenance,
                     whole=whole,
                 )

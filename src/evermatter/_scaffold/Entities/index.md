@@ -6,11 +6,11 @@ See the skill's `page-types` reference (§ entity) and its `writing` reference (
 
 ## By type
 
-- [[Entities/People/|People]] (0)
-- [[Entities/Organizations/|Organizations]] (0)
-- [[Entities/Concepts/|Concepts]] (0)
-- [[Entities/Libraries/|Libraries]] (0)
-- [[Entities/Decisions/|Decisions]] (0)
+- People (0)
+- Organizations (0)
+- Concepts (0)
+- Libraries (0)
+- Decisions (0)
 
 ## Recent
 

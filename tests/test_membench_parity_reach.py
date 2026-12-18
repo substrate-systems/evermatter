@@ -418,9 +418,11 @@ def test_a_full_reply_is_scored_on_the_packet_its_compact_part_leaves_out(
     case = {"id": "c1", "turn": "t", "decisive_refs": [lead, linked]}
     packet = _packet(leads=[_lead(lead, linked)])
     packet["task_context"]["missing"] = [{"role": "task_context", "reason": "lane_failed"}]
-    # The compact part keeps the lead and drops its links and the block's `missing`; `full` keeps them aside.
+    # The compact part keeps the lead and trims its links to what an agent reads, and drops the block's `missing`; `full` keeps them aside.
+    packet["task_context"]["candidates"][0]["links"][0]["origin"] = "wikilink"
     reply = recall_summary.project(packet, "full")
-    assert "links" not in reply["task_context"]["candidates"][0]
+    assert "origin" not in reply["task_context"]["candidates"][0]["links"][0]
+    assert "missing" not in reply["task_context"]
 
     report = _score(tmp_path, snapshot, [case], [_row("c1", reply, [])], [_row("c1", reply, [])])
 

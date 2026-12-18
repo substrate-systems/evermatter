@@ -267,13 +267,14 @@ When the caller has failed saves, the `unsettled_writes` block SHALL name how to
 
 ### Requirement: Other owner logins see only a count of failed saves
 
-The `unsettled_writes` block of every verified login of the owner account SHALL give the number of failed saves that the owner's other logins sent and that are not dismissed. It SHALL carry no title, argument, reference or time of those saves. It SHALL name the owner's local `evermatter intake list` as the next step for them.
+The `unsettled_writes` block of every verified login of the owner account SHALL give, in its `diagnostics`, the number of failed saves that the owner's other logins sent and that are not dismissed, and name the local `evermatter intake list` as the next step. It SHALL carry no title, argument, reference or time of those saves, and the reply's `user_summary` SHALL NOT mention them. The save notice that `name-every-failed-save` defines tells a later sign-in of the same client which saves failed.
 
 #### Scenario: Another login of the owner sees only a count
 
 - **WHEN** a save that one owner client sent fails
 - **AND** a second owner client recalls or saves
-- **THEN** the second client's reply says that one save from another login failed and names `evermatter intake list`
+- **THEN** the second client's `unsettled_writes.diagnostics` counts one failed save of another login and names `evermatter intake list`
+- **AND** its `user_summary` says nothing of that save
 - **AND** the reply carries no title, argument, reference or time of that save
 
 ### Requirement: The other-login count relies on owner-only admission
@@ -440,18 +441,25 @@ A signed personal receipt SHALL be available only to its originating owner accou
 - **AND** the second client does not see the receipt in lists or in the counts of its own saves
 - **AND** the second client's `unsettled_writes` counts the receipt only when it failed and is not dismissed, without its title, arguments, reference or time
 
+#### Scenario: A later sign-in of the same client is told by the save notice
+
+- **WHEN** a save that one login of a client sent fails
+- **AND** a later sign-in of the same client registration has no connector restriction
+- **THEN** only its save notice names that save, as `name-every-failed-save` says
+- **AND** its `unsettled_writes` counts the save without title, argument, reference or time
+
 #### Scenario: A newly signed-in client retries an older login's save
 
 - **WHEN** the same client resends a recognised write using the same original identity after signing in again
 - **THEN** the service preserves the earlier save's eligible execution claim
-- **AND** the response does not disclose the earlier login's reference, arguments, or outcome
+- **AND** the retry's own answer does not disclose the earlier login's reference, arguments, or outcome
 
 #### Scenario: The issuer cannot confirm a previously valid login
 
 - **WHEN** a connector has cached evidence for a login that the issuer cannot confirm
 - **THEN** the connector receives no reference, arguments, outcome, counts, or unsettled saves of an earlier save
-- **AND** a new save is accepted within its login's bound, except a fetched Source, as "A new save whose login check cannot finish is accepted and verified before the replay" specifies, and its reply names only that save's own reference
-- **AND** a lookup that the service could not verify before reading a receipt, or a list or resend that it could not verify, returns a retryable refusal, not a missing reference
+- **AND** a new save is accepted within its login's bound, except a fetched Source, as "A new save whose login check cannot finish is accepted and verified before the replay" specifies, and its reply, or the refusal of a save it has just sent, names only that save's own reference (`name-every-failed-save`)
+- **AND** a lookup that the service could not verify before reading a receipt, after it repeated the lookup for the time that `name-every-failed-save` allows, or a list or resend that it could not verify, returns a retryable refusal, not a missing reference
 - **AND** a status reply marks only its intake counts unknown
 - **AND** the next reply that confirms the login names the unsettled saves that this reply could not disclose
 

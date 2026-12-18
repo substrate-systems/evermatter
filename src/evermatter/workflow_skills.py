@@ -1,7 +1,7 @@
 """Workflow-skill manifest helpers.
 
 The canonical skill documents live inside the shipped `_Schema/` scaffold so
-`exomem init`, `exomem install-skill`, and `bootstrap()` all describe the same
+`evermatter init`, `evermatter install-skill`, and `bootstrap()` all describe the same
 product surface.
 """
 
@@ -152,14 +152,21 @@ def load_index() -> dict[str, Any]:
     return data
 
 
-def legacy_skill_name(name: str) -> str:
-    """The name that the core or a workflow skill ``name`` carried before the rename."""
-    return LEGACY_SKILL_NAME + name.removeprefix(CORE_SKILL_NAME)
-
-
 def list_skills() -> list[dict[str, Any]]:
     """Return workflow-skill manifest entries in configured order."""
     return list(load_index()["skills"])
+
+
+def earlier_skill_names(name: str) -> list[str]:
+    """Every name that an installed copy of the core or workflow skill ``name`` may still carry.
+
+    These are its ``former_names`` in the index, oldest first, and the ``exomem`` spelling of its
+    oldest name. A later name never shipped under ``exomem``, so a folder that carries it is the
+    user's own.
+    """
+    former = [str(old) for skill in list_skills() if skill["name"] == name for old in skill.get("former_names", [])]
+    oldest = former[0] if former else name
+    return [*former, LEGACY_SKILL_NAME + oldest.removeprefix(CORE_SKILL_NAME)]
 
 
 def source_dir(name: str) -> Path:

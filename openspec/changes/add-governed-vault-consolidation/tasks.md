@@ -138,6 +138,7 @@ Open: 7.2 has no test that moves or reclassifies a page across instances, and 7.
 - [ ] 8.2 Inventory source and destination completely with bounded private archive intake; prove every canonical object and unsupported entry has an explicit disposition.
 - [ ] 8.3 Reconcile identities, paths, exact duplicates, and dependent conflicts; prove durable duplicate provenance and complete reference integrity before publication.
 - [ ] 8.4 Preserve Sources, Evidence, Records, media, sidecars, units, history, relations, citations, and review provenance; prove source authority and indexes never become destination authority.
+  - When a layout mapping changes a link target or registered pointer field in an append-only page, write it through the governed pointer write; prove that every other byte stays as captured.
 - [ ] 8.5 Import under stopped maintenance with verified copies, fingerprints, and a complete preimage; prove exact retries and crash recovery without overwriting later work.
 - [ ] 8.6 Preserve plaintext-free append-only evidence and surviving copies through abort/rollback; prove receipts never become policy or knowledge and later edits remain accounted for.
 - [ ] 8.7 Document offline operation and rehearse full import/rollback on disposable copies; verify allowed utility, hidden-corpus independence, and source immutability.

@@ -73,7 +73,7 @@ MAIN_LABEL, EARLIER_LABEL = "Collection", "Earlier collection"
 MEDIA_DEADLINE_S = 300.0
 # The scorer reads the cell's vault through its own local server. With engines on, that server would extract
 # media that the cell left pending and the scorer would credit the text to Cloud, so it runs none.
-SCORER_ENV = {"EXOMEM_MEDIA_ENGINES": ""}
+SCORER_ENV = {"EVERMATTER_MEDIA_ENGINES": ""}
 LOCAL_MEDIA_DEADLINE_S = 900.0  # about 100 attachments with OCR on one runner core
 LISTED_ITEMS = 100  # a group's report names this many items per state; the counts cover all of them
 SCORE_TIMEOUT_S = 3600
@@ -532,7 +532,7 @@ def write_drive_log(plan: RawImportPlan, name: str, session: Any, adopted: Mappi
         "server": drive.git_head(images.REPO_ROOT), "python": str(plan.python),
         "paths": {"vault": str(vault), "state": str(state), "collection_name": prefix},
         "server_root": str(images.REPO_ROOT), "env_extra": SCORER_ENV,
-        "search_mode_note": "EXOMEM_DISABLE_EMBEDDINGS=1: search_memory runs its lexical lane only",
+        "search_mode_note": "EVERMATTER_DISABLE_EMBEDDINGS=1: search_memory runs its lexical lane only",
         "tool_calls_total": len(calls), "calls": calls, "total_wall_s": adopted["seconds"],
         "journeys": [adopted["journey"]], "media": {"after_first_run": adopted["media"], "after_rerun": adopted["media"]},
         "snapshot_after_first_run": pages, "snapshot_after_rerun": pages,
@@ -587,7 +587,7 @@ async def run_raw_import(ctx: Context, plan: RawImportPlan) -> None:
     earlier_key = json.loads(earlier_key_path.read_text(encoding="utf-8"))
     out["key"] = {"profile": key["profile"], "seed": key["seed"], "fixture_tree_sha256": key["fixture_tree_sha256"],
                   "summary": key["summary"]}
-    out["scoring"] = {"scorer_engines_for_cloud_copies": SCORER_ENV["EXOMEM_MEDIA_ENGINES"] or "none",
+    out["scoring"] = {"scorer_engines_for_cloud_copies": SCORER_ENV["EVERMATTER_MEDIA_ENGINES"] or "none",
                       "scorer_engines_for_the_local_arm": "all (personal profile)",
                       "note": "media recall rows compare unlike engine sets; the item groups and the verdict do not use them"}
     record = StepRecord(0, "raw_import")

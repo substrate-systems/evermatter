@@ -51,18 +51,18 @@ spec:
                     secretKeyRef:
                       name: {{ $health.databaseSecretName | quote }}
                       key: {{ $health.databaseSecretKey | quote }}
-                - name: EXOMEM_HEALTH_MEMORY_BEARER
+                - name: {{ include "exomem.settingPrefix" $ }}HEALTH_MEMORY_BEARER
                   valueFrom:
                     secretKeyRef:
                       name: {{ $health.bearerSecretName | quote }}
                       key: {{ $health.bearerSecretKey | quote }}
-                - name: EXOMEM_HEALTH_MEMORY_PAGE
+                - name: {{ include "exomem.settingPrefix" $ }}HEALTH_MEMORY_PAGE
                   value: {{ $health.page | quote }}
-                - name: EXOMEM_HEALTH_MEMORY_BODY_TEMPLATE
+                - name: {{ include "exomem.settingPrefix" $ }}HEALTH_MEMORY_BODY_TEMPLATE
                   value: {{ $health.bodyTemplate | quote }}
-                - name: EXOMEM_HEALTH_MEMORY_TIMEOUT_MS
+                - name: {{ include "exomem.settingPrefix" $ }}HEALTH_MEMORY_TIMEOUT_MS
                   value: {{ $health.timeoutMs | quote }}
-                - name: EXOMEM_HEALTH_MEMORY_MCP_URL
+                - name: {{ include "exomem.settingPrefix" $ }}HEALTH_MEMORY_MCP_URL
                   value: {{ printf "http://cell.%s.svc.cluster.local:8765/mcp" $syntheticNamespace | quote }}
               resources:
                 requests: {cpu: 5m, memory: 32Mi}

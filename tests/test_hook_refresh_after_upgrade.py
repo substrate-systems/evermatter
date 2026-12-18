@@ -31,7 +31,7 @@ def _wired_settings() -> dict:
                     "hooks": [
                         {
                             "type": "command",
-                            "command": "bash ~/.claude/hooks/exomem-retrieve-nudge.sh",
+                            "command": "bash ~/.claude/hooks/evermatter-retrieve-nudge.sh",
                             "timeout": 10,
                         }
                     ]
@@ -68,8 +68,8 @@ def test_refresh_wired_profiles_refreshes_a_wired_profile(tmp_path: Path) -> Non
     entry = report["profiles"][0]
     assert entry["success"] is True, entry["error"]
     assert entry["settings_path"] == str(settings)
-    assert (profile / "hooks" / "exomem-retrieve-nudge.sh").exists()
-    assert any("exomem-retrieve-nudge.sh" in cmd for cmd in _ups_commands(settings))
+    assert (profile / "hooks" / "evermatter-retrieve-nudge.sh").exists()
+    assert any("evermatter-retrieve-nudge.sh" in cmd for cmd in _ups_commands(settings))
 
     persisted = json.loads(
         hook_module._upgrade_refresh_report_path(home).read_text(encoding="utf-8")
@@ -117,7 +117,7 @@ def test_refresh_wired_profiles_resolves_a_symlinked_settings_file(tmp_path: Pat
     entry = report["profiles"][0]
     assert entry["success"] is True, entry["error"]
     assert entry["settings_path"] == str(real_settings)
-    assert any("exomem-retrieve-nudge.sh" in cmd for cmd in _ups_commands(real_settings))
+    assert any("evermatter-retrieve-nudge.sh" in cmd for cmd in _ups_commands(real_settings))
 
 
 def test_refresh_wired_profiles_reports_a_hook_error_without_raising(tmp_path: Path) -> None:

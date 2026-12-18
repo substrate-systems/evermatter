@@ -16,6 +16,7 @@ import pytest
 from evermatter import accel, cuda_containment
 
 _ENV_KEYS = (
+    cuda_containment.DEVICES_ENV,
     "EVERMATTER_DEVICE",
     "EVERMATTER_TORCH_DEVICE",
     "EVERMATTER_EMBED_DEVICE",
@@ -519,7 +520,7 @@ def test_cuda_if_performance_performance_marginal_is_cpu(monkeypatch: pytest.Mon
     assert accel.cuda_if_performance() == "cpu"
 
 
-# ---- bulk_device: the `exomem index` CLI opt-in ----
+# ---- bulk_device: the `evermatter index` CLI opt-in ----
 
 def test_bulk_device_explicit_wins(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(accel, "gpu_usable", lambda *a, **k: False)

@@ -218,6 +218,7 @@ def build(run_dir: Path, cases: dict[str, dict]) -> dict:
         "model": outcome["model"],
         "effort": outcome["effort"],
         "budget_usd_per_session": outcome["budget_usd"],
+        "billing_transport": outcome["billing"].get("transport"),
         "billing": billing.line(
             outcome["billing"]["actor"],
             sorted({s["observed"]["billing"] for s in sessions + attempts}),
@@ -251,6 +252,13 @@ def _interval(pair: dict) -> str:
     if pair["mean_difference"] is None:
         return f"needs {MIN_UNITS} paired cases, has {pair['paired_cases']}"
     return f"mean difference {pair['mean_difference']}, 95% interval {pair['ci95']}"
+
+
+def _cost_source(report: dict) -> str:
+    """Who reported the cost figure, and whether it was billed."""
+    if report.get("billing_transport") == "cli":
+        return "notional on the subscription, as the CLI reported"
+    return "on API credits as the launcher reported"
 
 
 def _partial_note(totals: dict, cap_usd: float) -> str:
@@ -348,7 +356,7 @@ def markdown(report: dict) -> str:
     cap = report["budget_usd_per_session"]
     lines += [
         "",
-        f"Cost: {cost['sessions']} sessions, ${cost['cost_usd']} on API credits as the launcher reported, "
+        f"Cost: {cost['sessions']} sessions, ${cost['cost_usd']} {_cost_source(report)}, "
         f"{cost['seconds']} s of session time, tokens {json.dumps(cost['tokens'])}"
         + _partial_note(cost, cap)
         + ".",

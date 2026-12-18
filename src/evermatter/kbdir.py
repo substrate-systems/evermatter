@@ -15,7 +15,7 @@ The helpers take an optional layout. An explicit layout decides for that call. `
 managed root that the process has bound (``bind``): the layout and unmanaged entries of the vault the
 process serves, which is ``nested`` with no unmanaged entries until a vault is bound, so a process that
 never serves a ``root`` vault gets today's strings exactly. In ``root`` the vault root is the managed
-root: there is no wrapper to add or remove, and a path whose first component sits outside Exomem's care
+root: there is no wrapper to add or remove, and a path whose first component sits outside Evermatter's care
 (a dot folder, the import staging folder or an entry that the layout record lists as unmanaged) is
 outside the managed root.
 """

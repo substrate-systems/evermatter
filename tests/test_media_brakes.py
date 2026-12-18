@@ -135,3 +135,52 @@ def test_a_child_that_loads_speech_and_the_clip_tower_adds_their_heaps_but_not_t
     monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
 
     assert media_worker._budget_for(job, config) == media_brakes.Budget(1280 * _MIB, 4096 * _MIB)
+
+
+def test_a_cell_without_images_keeps_its_verdict_context_across_the_release() -> None:
+    """Failure caught: the release adding an `image_reserve` key to every verdict context,
+    lifting every memory-blocked job on cells that never select the engine."""
+    env = {"EVERMATTER_MEDIA_ENGINES": "documents,ocr"}
+    config = media_brakes.settings(env)
+    cell = media_brakes.CellMemory(anon=0, max=3 * _GIB, high=None, pressure_avg10=None)
+    budget = config.default_budget
+
+    head = media_brakes.context(cell, budget, config)
+
+    assert "image_reserve" not in head
+    # The recorded context of a verdict from before the engine existed has no key either,
+    # so it still matches byte for byte and the verdict does not lift.
+    import json
+
+    recorded = json.dumps(
+        {
+            "max": cell.max,
+            "high": None,
+            "fraction": config.admission_fraction,
+            "anon_budget": budget.anon_bytes,
+            "vmdata_budget": budget.vmdata_bytes,
+            "margin": config.margin_bytes,
+        },
+        sort_keys=True,
+    )
+    assert recorded == head
+    assert not media_brakes.verdict_lifted(recorded, current=head, config=config)
+
+
+def test_the_image_reserve_reads_the_deployed_engines_of_the_given_env() -> None:
+    """Failure caught: the reserve answering from the process environment rather than the
+    caller's, or charging a cell that never selected the engine."""
+    config = media_brakes.settings({})
+
+    assert media_brakes.image_reserve_bytes(config, {"EVERMATTER_MEDIA_ENGINES": "documents,ocr"}) == 0
+    reserve = media_brakes.image_reserve_bytes(config, {"EVERMATTER_MEDIA_ENGINES": "images"})
+    assert reserve == media_brakes.IMAGES_VMDATA_MIB * _MIB
+
+
+def test_an_images_budget_override_is_refused_because_cellctl_cannot_track_it() -> None:
+    """Failure caught: an operator override quietly unmooring the decode budget from the
+    scheduler-visible pod raise pinned to the constant."""
+    raw = '{"images": {"anon_mib": 2048, "vmdata_mib": 2048}}'
+    config = media_brakes.settings({"EVERMATTER_MEDIA_BUDGETS": raw})
+
+    assert config.budget_for("images").vmdata_bytes == media_brakes.IMAGES_VMDATA_MIB * _MIB

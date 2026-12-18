@@ -4,7 +4,7 @@ The runner starts this file with the arm's ``PYTHONPATH``, so the arm's own writ
 frontmatter parser and status registry seed the vault and read the seeded note back. The runner
 never parses a note itself.
 
-    python arm_side.py seed VAULT WORK [--no-instruction]  # note JSON, list of notes or null on stdin; places WORK/CLAUDE.md unless told not to; prints the probe of each
+    python arm_side.py seed VAULT WORK [--no-instruction] [--level LEVEL]  # note JSON, list of notes or null on stdin; places WORK/CLAUDE.md for LEVEL unless told not to; prints the probe of each
     python arm_side.py seed_sources VAULT WORK  # list of Sources on stdin; captures each; prints the receipts
     python arm_side.py seed_collections VAULT   # list of collections on stdin; creates each; prints the pages written
     python arm_side.py prominence LEVEL         # sets the capture prominence; prints the level the arm then resolves
@@ -17,10 +17,12 @@ never parses a note itself.
     python arm_side.py read VAULT TOOL          # calls TOOL on this vault; prints its result text (arguments JSON on stdin)
     python arm_side.py seed_dir VAULT DIR...    # lays each seed directory's pages into the vault, in argument order
     python arm_side.py build_embeddings VAULT   # builds the arm's embedding index; prints the vectors built
+    python arm_side.py prepare_intake VAULT     # prepares an empty intake for unknown-save cases
     python arm_side.py withhold                 # prints what the transport needs to withhold one write's acknowledgement
     python arm_side.py probe VAULT PATH         # prints the note at the vault-relative PATH
     python arm_side.py sources VAULT            # prints every Source page and every page citing Sources
     python arm_side.py mint                     # session JSON on stdin; prints a sign-in token for a loopback server
+    python arm_side.py vault_id VAULT           # makes the vault's collection store if it has none; prints its `store.vault_id`
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ import re
 import shutil
 import sys
 import time
+from collections.abc import Collection
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -71,23 +74,29 @@ def probe(vault: Path, relative: str) -> dict:
 
 
 def seed(
-    vault: Path, work: Path, notes: dict | list[dict] | None, instruction: bool = True
+    vault: Path, work: Path, notes: dict | list[dict] | None, instruction: bool = True, level: str | None = None
 ) -> dict | list[dict] | None:
     """Write the arm's learning instruction into ``work/CLAUDE.md`` and the case's notes, if any, into the vault.
 
     With ``instruction`` false no ``CLAUDE.md`` is written: the session reads only what the server sends.
+    ``level`` is the case's capture prominence: setup writes the instruction for the person's level, so a case at
+    light or off gets that level's text, not the coding default's.
 
     One note object gives its probe; a list gives the probe of each note, written in order. A note may carry
     ``relation_disposition`` and ``relation_review_reason``, which go to the writer as given: the reviewed
     outcome for a page that has no truthful relation to the others.
     """
-    from evermatter import commands
+    from evermatter import commands, prominence
     from evermatter.client_config import place_learning_instruction
     from evermatter.governance.principal import owner_principal, request_scope
-    from evermatter.prominence import LEARNING_INSTRUCTION
 
     if instruction:
-        place_learning_instruction(work / "CLAUDE.md", LEARNING_INSTRUCTION)
+        # What setup places at the case's level, else the coding default; an arm older than user_instruction places
+        # its learning instruction.
+        place = getattr(prominence, "user_instruction", None)
+        placed_level = level or prominence.default_for_context(prominence.CODING_CONTEXT)
+        text = place(placed_level) if place else prominence.LEARNING_INSTRUCTION
+        place_learning_instruction(work / "CLAUDE.md", text)
     if notes is None:
         return None
     paths = []
@@ -116,7 +125,7 @@ def seed_sources(vault: Path, work: Path, sources: list[dict]) -> list[dict]:
     A file goes through a held upload, so the Source holds its original as an attachment does. A failed
     capture raises: a case whose seed is missing would measure nothing.
     """
-    from evermatter import commands, held_uploads, upload_handoff
+    from evermatter import commands, held_uploads, upload_sessions
     from evermatter.governance.principal import (
         ClientBinding,
         OriginSessionBinding,
@@ -145,7 +154,7 @@ def seed_sources(vault: Path, work: Path, sources: list[dict]) -> list[dict]:
                     lane="source",
                     filename=path.name,
                     content_type=mimetypes.guess_type(path.name)[0],
-                    max_bytes=upload_handoff.MAX_BYTES,
+                    max_bytes=upload_sessions.max_bytes_from_env(),
                 )
                 files = [held["file"]]
             result = commands.op_capture_source(
@@ -305,6 +314,17 @@ def build_indexes(vault: Path) -> dict:
     context_catalogue.ContextCatalogue(vault).rebuild()
     lexstore.ensure_fresh(vault)
     return {"seconds": round(time.perf_counter() - started, 2)}
+
+
+def prepare_intake(vault: Path) -> dict:
+    """Prepare the arm's empty save inbox before a case exercises a retained outcome."""
+    from evermatter import write_intake, write_intake_kept
+
+    # Creating the schema for a fresh fixture can exceed the product's reply budget.
+    deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS
+    with write_intake_kept._transaction(vault, deadline, prepare=True) as conn:
+        write_intake._add_titles(conn)
+    return {"prepared": True}
 
 
 def build_embeddings(vault: Path) -> dict:
@@ -515,16 +535,25 @@ def collections(vault: Path) -> dict:
     return {"collections": described}
 
 
-def lay_seed_dir(seed: Path, kb_root: Path) -> None:
+def lay_seed_dir(seed: Path, kb_root: Path, skip: Collection[Path] = ()) -> None:
     """Copy one seed directory's pages into the knowledge base, over what it holds.
 
     The one copier the session-close seed worker shares: a later directory's file replaces an
     earlier one at the same relative path. A copied manifest's item directory is created too:
     git keeps no empty folder, and an arm that queries the collection needs the directory its
-    ``storage.source`` names.
+    ``storage.source`` names. ``skip`` names files of ``seed`` to leave out, with the item
+    directory of a skipped manifest: the caller creates those through the arm's own commands.
     """
-    shutil.copytree(seed, kb_root, dirs_exist_ok=True)
+    left_out = set(skip)
+    shutil.copytree(
+        seed,
+        kb_root,
+        dirs_exist_ok=True,
+        ignore=lambda folder, names: [name for name in names if Path(folder, name) in left_out],
+    )
     for manifest in seed.rglob("*_collection.md"):
+        if manifest in left_out:
+            continue
         source = None
         in_storage = False
         for line in manifest.read_text(encoding="utf-8").splitlines():
@@ -725,10 +754,18 @@ def withhold() -> dict:
 
 
 def instructions() -> dict:
-    """The text the arm's own server hands every client when it connects."""
+    """The text the arm's own server hands every client when it connects, and its learning instruction.
+
+    The learning instruction is what a user's custom instructions hold in a client that has no ``CLAUDE.md``:
+    the text setup would place at the hosted default level, or the bare learning instruction on an arm older
+    than ``user_instruction``.
+    """
+    from evermatter import prominence
     from evermatter.server import SERVER_INSTRUCTIONS
 
-    return {"server": SERVER_INSTRUCTIONS}
+    place = getattr(prominence, "user_instruction", None)
+    text = place(prominence.default_for_surface("chatgpt")) if place else prominence.LEARNING_INSTRUCTION
+    return {"server": SERVER_INSTRUCTIONS, "learning_instruction": text}
 
 
 def sources(vault: Path) -> dict:
@@ -851,16 +888,37 @@ def mint(session: dict) -> dict:
     return {"token": token}
 
 
+def vault_id(vault: Path) -> dict:
+    """The id that the arm's `store` block shows for ``vault``, its collection store made first if missing.
+
+    A read-only vault's primary is named by this id, so it must exist before either server starts.
+    """
+    from evermatter import serving_vault
+    from evermatter.collection_store import connection
+
+    path = connection.store_path(vault)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with connection.open_writer(path, lease_check=lambda: True):
+            pass  # the store's first writer gives it its id; no server serves this vault yet
+    return {"vault_id": serving_vault.vault_id(vault)}
+
+
 if __name__ == "__main__":
     command, *args = sys.argv[1:]
     if command == "seed":
-        result = seed(Path(args[0]), Path(args[1]), json.load(sys.stdin), instruction="--no-instruction" not in args)
+        level = args[args.index("--level") + 1] if "--level" in args else None
+        result = seed(
+            Path(args[0]), Path(args[1]), json.load(sys.stdin), instruction="--no-instruction" not in args, level=level
+        )
     elif command == "seed_sources":
         result = seed_sources(Path(args[0]), Path(args[1]), json.load(sys.stdin))
     elif command == "seed_collections":
         result = seed_collections(Path(args[0]), json.load(sys.stdin))
     elif command == "build_indexes":
         result = build_indexes(Path(args[0]))
+    elif command == "prepare_intake":
+        result = prepare_intake(Path(args[0]))
     elif command == "build_embeddings":
         result = build_embeddings(Path(args[0]))
     elif command == "prominence":
@@ -889,6 +947,8 @@ if __name__ == "__main__":
         result = sources(Path(args[0]))
     elif command == "mint":
         result = mint(json.load(sys.stdin))
+    elif command == "vault_id":
+        result = vault_id(Path(args[0]))
     else:
         result = probe(Path(args[0]), args[1])
     print(json.dumps(result, default=str))

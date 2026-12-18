@@ -9,6 +9,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -22,6 +23,13 @@ from typing import Any
 
 LOCK_NAME = "stop-reservation.lock"
 INTENT_NAME = "stop-intent.json"
+STOP_WANTED_NAME = "stop-wanted.json"
+STOP_HOLDERS_NAME = "stop-holders.json"
+#: How long a stop waits for background work to reach the end of the units it is running.
+STOP_DRAIN_SECONDS = 60.0
+# A stop that dies mid-wait leaves its marker. Its process identity frees the work at once; the expiry is the backstop.
+_STOP_WANTED_SLACK_SECONDS = 30.0
+STOP_DRAIN_POLL_SECONDS = 0.05
 WORKER_SOCKET_NAME = "worker.sock"
 STANDBY_SOCKET_NAME = "worker-standby.sock"
 EXPECTED_PLACEMENT_ENV = "EVERMATTER_MANAGED_EXPECTED_PLACEMENT"
@@ -344,9 +352,22 @@ def confirm_unit_requests_drained(directory: Path, worker_pid: int) -> None:
     write_intent(directory, replace(intent, requests_drained=True))
 
 
-def reserve_stop(directory: Path, worker: WorkerIdentity) -> StopReservation | None:
-    """Prepare a stop under the exclusive lock, or leave serving work alone."""
-    descriptor = try_lock(directory, worker.lock, exclusive=True)
+def _exclusive(directory: Path, lock: LockIdentity, descriptor: int | None) -> int | None:
+    """Take the exclusive lock, or adopt one that a stop drain already holds on the same lock file."""
+    if descriptor is None:
+        return try_lock(directory, lock, exclusive=True)
+    if lock_identity(descriptor) != lock:
+        os.close(descriptor)
+        raise ValueError("the managed stop lock identity changed")
+    return descriptor
+
+
+def reserve_stop(directory: Path, worker: WorkerIdentity, *, descriptor: int | None = None) -> StopReservation | None:
+    """Prepare a stop under the exclusive lock, or leave serving work alone.
+
+    A `descriptor` from `StopDrain` is the exclusive lock already held; the reservation takes it over.
+    """
+    descriptor = _exclusive(directory, worker.lock, descriptor)
     if descriptor is None:
         return None
     try:
@@ -357,8 +378,8 @@ def reserve_stop(directory: Path, worker: WorkerIdentity) -> StopReservation | N
         raise
 
 
-def resume_stop(directory: Path, intent: StopIntent) -> StopReservation | None:
-    descriptor = try_lock(directory, intent.worker.lock, exclusive=True)
+def resume_stop(directory: Path, intent: StopIntent, *, descriptor: int | None = None) -> StopReservation | None:
+    descriptor = _exclusive(directory, intent.worker.lock, descriptor)
     if descriptor is None:
         return None
     try:
@@ -370,12 +391,157 @@ def resume_stop(directory: Path, intent: StopIntent) -> StopReservation | None:
         raise
 
 
+def _boot_clock() -> float:
+    # Comparable across processes within one boot, and it keeps counting through a suspend.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+class BackgroundWorkBusy(BlockingIOError):
+    """A stop waited its whole bound and background work still held the lock."""
+
+    def __init__(self, holders: tuple[str, ...] = ()) -> None:
+        self.holders = holders
+        # Seconds the stop waited for background work, when its caller measured them.
+        self.waited_s: float | None = None
+        named = f" ({', '.join(holders)})" if holders else ""
+        super().__init__(f"the serving worker has background work in progress{named}")
+
+
+@dataclass
+class StopDrain:
+    """Hold new background work back while a stop waits for the running units to end.
+
+    A shared-lock holder never blocks a new shared claim, so a stop that only retries its exclusive
+    lock can wait forever on a busy vault. The marker makes `WorkerReservation.claim` refuse new work
+    for this worker, so the lock comes free once the permits already granted close.
+    """
+
+    directory: Path
+    worker: WorkerIdentity
+    seconds: float = STOP_DRAIN_SECONDS
+    #: A lock descriptor the caller opened (the shell's inherited one); None opens a new one.
+    unit_descriptor: int | None = None
+    token: str = field(default_factory=lambda: uuid.uuid4().hex)
+    ends: float = field(default=0.0, init=False)
+    posted: bool = field(default=False, init=False)
+
+    def begin(self) -> None:
+        self.ends = _boot_clock() + self.seconds
+        stopper = os.getpid()
+        write_record(self.directory / STOP_WANTED_NAME, {
+            "protocol": PROTOCOL,
+            "token": self.token,
+            "boot": boot_identity(),
+            "worker": [self.worker.pid, self.worker.started],
+            "stopper": [stopper, process_start(stopper)],
+            "expires": self.ends + _STOP_WANTED_SLACK_SECONDS,
+        })
+        self.posted = True
+
+    def poll(self) -> int | None:
+        """The held exclusive lock, or None to poll again; raises `BackgroundWorkBusy` once the bound passes."""
+        if self.unit_descriptor is None:
+            descriptor = try_lock(self.directory, self.worker.lock, exclusive=True)
+        else:
+            try:
+                _verify_unit_lock(self.directory, self.unit_descriptor, self.worker)
+                descriptor = self.unit_descriptor
+            except BlockingIOError:
+                descriptor = None
+        if descriptor is not None:
+            return descriptor
+        if _boot_clock() >= self.ends:
+            raise BackgroundWorkBusy(self.holders())
+        return None
+
+    def holders(self) -> tuple[str, ...]:
+        try:
+            record = read_record(self.directory / STOP_HOLDERS_NAME)
+        except (OSError, ValueError):
+            return ()
+        names = None if record is None or record.get("token") != self.token else record.get("holders")
+        if not isinstance(names, list):
+            return ()
+        return tuple(name for name in names if isinstance(name, str) and name)
+
+    def wait(self) -> int:
+        """Block until the exclusive lock is held. The marker is withdrawn either way."""
+        self.begin()
+        try:
+            while (descriptor := self.poll()) is None:
+                time.sleep(STOP_DRAIN_POLL_SECONDS)
+            return descriptor
+        finally:
+            self.withdraw()
+
+    def withdraw(self) -> None:
+        """Let background work claim again. A held exclusive lock still excludes it until the stop settles."""
+        if not self.posted:
+            return
+        self.posted = False
+        for name in (STOP_WANTED_NAME, STOP_HOLDERS_NAME):
+            path = self.directory / name
+            try:
+                record = read_record(path)
+            except (OSError, ValueError):
+                record = None
+            if record is not None and record.get("token") == self.token:
+                path.unlink(missing_ok=True)
+        sync_directory(self.directory)
+
+
+def _stop_wanted(reservation: WorkerReservation) -> str | None:
+    """The token of a live stop marker aimed at this worker, else None.
+
+    A marker that cannot be read, or whose stop process, boot or expiry has passed, holds nothing back:
+    the exclusive lock alone keeps a stop safe, and the marker only lets it win the lock.
+    """
+    try:
+        record = read_record(reservation.directory / STOP_WANTED_NAME)
+        if record is None or record.get("protocol") != PROTOCOL or record.get("boot") != reservation.boot:
+            return None
+        token, worker = record.get("token"), record.get("worker")
+        stopper, expires = record.get("stopper"), record.get("expires")
+        if (
+            not isinstance(token, str) or not token
+            or worker != [reservation.identity.pid, reservation.identity.started]
+            or not isinstance(expires, (int, float)) or _boot_clock() >= expires
+            or not isinstance(stopper, list) or len(stopper) != 2 or type(stopper[0]) is not int
+            or process_start(stopper[0]) != stopper[1]
+        ):
+            return None
+    except (OSError, ValueError):
+        return None
+    return token
+
+
+_permits_guard = threading.Lock()
+# Open permits by descriptor, named for the work that holds them, so a stop that times out can name it.
+_open_permits: dict[int, str] = {}
+_published_holders: tuple[str, tuple[str, ...]] | None = None
+
+
+def _publish_holders(directory: Path, token: str) -> None:
+    global _published_holders
+    with _permits_guard:
+        holders = tuple(sorted(_open_permits.values()))
+        if _published_holders == (token, holders):
+            return
+        _published_holders = (token, holders)
+    try:
+        write_record(directory / STOP_HOLDERS_NAME, {"token": token, "holders": list(holders)})
+    except OSError:
+        logging.getLogger(__name__).debug("could not publish the background work a stop waits for", exc_info=True)
+
+
 @dataclass(frozen=True)
 class WorkPermit:
     descriptor: int | None = None
 
     def close(self) -> None:
         if self.descriptor is not None:
+            with _permits_guard:
+                _open_permits.pop(self.descriptor, None)
             os.close(self.descriptor)
 
     def start_thread(self, target: Callable[[], None], *, name: str) -> threading.Thread:
@@ -385,6 +551,10 @@ class WorkPermit:
             finally:
                 self.close()
 
+        if self.descriptor is not None:
+            with _permits_guard:
+                if self.descriptor in _open_permits:
+                    _open_permits[self.descriptor] = name
         try:
             thread = threading.Thread(target=run, name=name, daemon=True)
             thread.start()
@@ -401,8 +571,14 @@ class WorkerReservation:
     boot: str
     control_group: str
 
-    def claim(self) -> WorkPermit | None:
-        """Return a permit, or None when the work has to wait for a stop or for a reservation it cannot verify."""
+    def claim(self, *, past_stop_marker: bool = False) -> WorkPermit | None:
+        """Return a permit, or None when the work has to wait for a stop or for a reservation it cannot verify.
+
+        `past_stop_marker` lets a short unit through a waiting stop's marker; the exclusive lock still refuses it.
+        """
+        if not past_stop_marker and (token := _stop_wanted(self)) is not None:
+            _publish_holders(self.directory, token)
+            return None
         try:
             descriptor = try_lock(self.directory, self.identity.lock, exclusive=False)
         except (OSError, ValueError):
@@ -411,12 +587,20 @@ class WorkerReservation:
             return None
         if descriptor is None:
             return None
+        # A marker posted between the first check and the lock: refuse now, not after the stop waits out one more unit.
+        if not past_stop_marker and (token := _stop_wanted(self)) is not None:
+            os.close(descriptor)
+            _publish_holders(self.directory, token)
+            return None
         try:
             intent = read_intent(self.directory)
-            if intent is None or intent.phase is StopPhase.PREPARED:
+            if (
+                intent is None or intent.phase is StopPhase.PREPARED
                 # With a shared lock, the old holder of a prepared intent cannot have dispatched a stop.
-                return WorkPermit(descriptor)
-            if not intent.applies(self.identity, self.boot, self.control_group):
+                or not intent.applies(self.identity, self.boot, self.control_group)
+            ):
+                with _permits_guard:
+                    _open_permits[descriptor] = threading.current_thread().name
                 return WorkPermit(descriptor)
         except (OSError, ValueError):
             os.close(descriptor)
@@ -485,7 +669,7 @@ def _settle_repair_record(record: Path, attempt: str, lag_only: bool | None) -> 
         write_record(record, {"lag_only": previous is not False and lag_only is not False, "owner": None})
 
 
-def claim_work() -> WorkPermit | None:
+def claim_work(*, past_stop_marker: bool = False) -> WorkPermit | None:
     reservation = _worker_reservation
     if reservation is None:
         return _unmanaged
@@ -494,7 +678,7 @@ def claim_work() -> WorkPermit | None:
 
     if service_standby.in_standby():
         return _unmanaged
-    return reservation.claim()
+    return reservation.claim(past_stop_marker=past_stop_marker)
 
 
 def start_work_thread(
@@ -1121,12 +1305,11 @@ def verify_unit_binding(
     for hosted_root in hosted_roots:
         if not hosted_root:
             continue
-        # This command runs before the launcher changes version. Use its existing state validator
-        # in a separate environment so the proof cannot read or change the invoking shell's placement.
+        # A PID alone cannot prove that the launcher is ready. Keep placement on the independent worker.
+        # Release boundary: D5 retires the installed release's exomem import.
         result = subprocess.run(
             [
-                str(python), "-I", "-c",
-                # Release boundary: the proof runs in the installed launcher's interpreter, before the launcher changes version; the D5 removal review flips it.
+                sys.executable, "-I", "-c",
                 "from exomem.state_paths import _hosted_state_root_for, state_store_root; "
                 "_hosted_state_root_for(state_store_root() / 'vault-leaf')",
             ],
@@ -1395,6 +1578,11 @@ def main(argv: list[str]) -> int:
             bridge.add_argument("--port", type=int, required=True)
             bridge.add_argument("--held-cleanup")
             bridge.add_argument("--worker-generation", action="store_true")
+    drain = commands.add_parser("drain-unit")
+    drain.add_argument("directory", type=Path)
+    drain.add_argument("descriptor", type=int)
+    drain.add_argument("worker_pid", type=int)
+    drain.add_argument("--seconds", type=float, default=STOP_DRAIN_SECONDS)
     for name in ("status", "prepare-unit", "arm-unit", "dispatch-unit", "clear-unit", "grace"):
         command = commands.add_parser(name)
         command.add_argument("directory", type=Path)
@@ -1472,6 +1660,16 @@ def main(argv: list[str]) -> int:
             return 0
         if args.command == "grace":
             grace_for_unit_stop(args.directory, args.unit)
+            return 0
+        if args.command == "drain-unit":
+            worker = serving_worker(args.directory, args.worker_pid)
+            if worker is None:
+                raise ValueError("could not verify stop reservation for the serving unit")
+            try:
+                StopDrain(args.directory, worker, args.seconds, unit_descriptor=args.descriptor).wait()
+            except BackgroundWorkBusy as error:
+                print(f"managed stop: {error}", file=sys.stderr)
+                return 3
             return 0
         if args.command == "prepare-unit":
             worker = serving_worker(args.directory, args.worker_pid)

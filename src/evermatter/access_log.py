@@ -1,7 +1,7 @@
 """Pure-ASGI access log: one structured record per HTTP request.
 
-Modeled on `edge_ingress.py`'s pure-ASGI middleware style so it can be
-installed in the same `middleware=` list FastMCP passes to uvicorn/Starlette,
+Pure ASGI so it can be
+installed in the `middleware=` list FastMCP passes to uvicorn/Starlette,
 without depending on FastMCP's own request lifecycle. It resolves one request
 id per request — from the inbound `x-exomem-request-id` header when it is
 UUIDv4-shaped, else a freshly minted one — injects it as a request header
@@ -205,7 +205,7 @@ class AccessLogMiddleware:
                 from . import metrics
 
                 metrics.inc_counter(
-                    "exomem_http_requests_total",
+                    "evermatter_http_requests_total",
                     {"status": str(response_status.get("status") or 0)},
                 )
             except Exception:  # noqa: BLE001 - observability must never break a request

@@ -89,7 +89,10 @@ spec:
                 {{- end }}
                 - {{ printf "--workflow=%s" $deploy.workflow | quote }}
                 - {{ printf "--family=%s" $deploy.cellFamily | quote }}
-                - {{ printf "--predicate-type=%s" $profile.familyPredicateType | quote }}
+                # An older verifier image keeps the last --predicate-type only, so the type that the signer emits stays last.
+                {{- range $profile.acceptedFamilyPredicateTypes }}
+                - {{ printf "--predicate-type=%s" . | quote }}
+                {{- end }}
                 # The Job's own deadline: each candidate gets an even share of what remains.
                 - {{ printf "--deadline-seconds=%d" $deadlineSeconds | quote }}
               resources:

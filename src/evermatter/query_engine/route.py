@@ -7,7 +7,7 @@ closed object against the admitted collection's declaration, and the shared
 read session admits, bounds and executes it, as a typed row page or a grouped
 reduction, in the requested mode and execution profile.
 
-``chapter`` answers ``schema_memory(subject="query-engine", operation="inspect")``
+``chapter`` answers a request to inspect the query engine's schema
 from the same validator, profile and importer constants. It reads no vault
 content and writes nothing.
 """
@@ -34,7 +34,7 @@ from . import (
 from .runtime import QueryError, QueryLimits
 
 VERSION = 1
-CHAPTERS = ("collections", "import")
+CHAPTERS = ("collections", "import", "sql")  # nosemgrep: ep-word-set -- the chapters chapter() implements
 #: Where a refusal points the caller, and whether the same request can succeed later.
 _REPAIRS = {
     "QUERY_BUSY": ("query", store_connection.READ_REMEDIES["QUERY_BUSY"], True),
@@ -73,12 +73,13 @@ def details(error: QueryError) -> dict:
     if finding is None:
         at, repair, retryable = _REPAIRS.get(
             error.code, ("query", "Revise the query; describe the collection for its fields.", False))
+        repair = getattr(error, "repair", None) or repair
         finding = validation.Finding(error.code, at, error.message, (), repair, retryable)
     found = finding.as_dict()
     return found if error.progress is None else {**found, "progress": error.progress}
 
 
-def _profile(raw) -> str:
+def request_profile(raw) -> str:
     """The session profile, read before validation; an invalid value is reported by validation."""
     profile = raw.get("execution_profile") if isinstance(raw, dict) else None
     return profile if profile in validation.PROFILES else "interactive"
@@ -147,7 +148,7 @@ def run(writer, selector: str, raw, *, facade_profile: str,
 
     with writer.read_collection(selector, facade_profile=facade_profile) as manifest:
         collection_id = manifest.collection_id
-    limits = QueryLimits(profile=_profile(raw))
+    limits = QueryLimits(profile=request_profile(raw))
     with connection.session_at_pin(
             writer.handle, writer.root, limits=limits, collections=(collection_id,)) as session:
         session.link_text = LinkText(writer.root)
@@ -284,8 +285,9 @@ def contract() -> dict:
     return {"route": capabilities.active_call_route(
                 "record_memory",
                 {"action": "query", "collection": "<collection>", "query": {"version": VERSION}}),
-            "grammar": {"tool": "schema_memory",
-                        "args": {"subject": "query-engine", "operation": "inspect", "name": "collections"}},
+            "grammar": capabilities.active_call_route(
+                "schema_memory", {"subject": "query-engine", "operation": "inspect", "name": "collections"}),
+            "sql": _sql_pointer(),
             "modes": list(validation.MODES), "execution_profiles": list(validation.PROFILES),
             "item_keys": {
                 "default_order": (
@@ -301,6 +303,17 @@ def contract() -> dict:
                 "key_range": (
                     f"On an {item_keys.ORDERED_V1} collection, a key range bound must be the exact spelling "
                     "of an item key (lowercase base32hex); an equality that no key spells matches no row.")}}
+
+
+def _sql_pointer() -> dict:
+    """Where the SQL mode starts: its route without a collection, and its chapter."""
+    from . import governed_sql
+
+    return {"route": capabilities.active_call_route(
+                "record_memory", {"action": "query", "query": {"version": VERSION, "sql": "<one SELECT>"}}),
+            "chapter": capabilities.active_call_route(
+                "schema_memory", {"operation": "inspect", "subject": "query-engine", "name": "sql"}),
+            "when": governed_sql.WHEN, "setting": governed_sql.setting()}
 
 
 def chapter(name: str | None) -> dict:
@@ -328,6 +341,10 @@ def chapter(name: str | None) -> dict:
                               "totals by rollup. omitted lists each recommendation a budget stopped.",
                 },
                 "unavailable": ["import into a file-mode collection: IMPORT_UNAVAILABLE"]}
+    if name == "sql":
+        from . import governed_sql
+
+        return {**head, "capability": "collection-sql", **governed_sql.sql_contract()}
     limits = validation.LIMITS
     return {
         **head, "capability": "collection-query",
@@ -358,7 +375,8 @@ def chapter(name: str | None) -> dict:
                       "references": "a path through up to 2 single-valued declared references; a leaf whose "
                                     "reference did not resolve is unknown under three-valued logic; "
                                     "where is allowed on a reduction and forces the base-row path"},
-            "order_by": f"up to {limits['order_by']} of {{field, direction: asc|desc, nulls: first|last}}",
+            "order_by": f"up to {limits['order_by']} of {{field, direction: asc|desc, nulls: first|last}}; "
+                        "a grouped query orders its groups by group keys or aggregate aliases",
             "group_by": {"max": limits["group_by"], "key": {"field": "<declared field or reference path>",
                                                              "bucket": list(validation.BUCKETS),
                                                              "from": "inclusive local date, bucketed key only",
@@ -399,7 +417,8 @@ def chapter(name: str | None) -> dict:
                                     "QUERY_INPUT_LIMIT", "QUERY_ARGUMENT_CONFLICT", "QUERY_UNAVAILABLE",
                                     *_REPAIRS})},
         "unavailable": [
-            "joins, having, text and graph: use dotted reference paths instead of joins",
+            "joins and having in this grammar: use dotted reference paths, or a SQL statement (the sql chapter)",
+            "text and graph",
             "percentile and distinct_count",
             "a path through a many-valued reference: expand it in related",
             "execution_profile analytics on row queries",

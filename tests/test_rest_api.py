@@ -7,6 +7,8 @@ is cleared so the repo `.env` / dev shell can't clobber the per-test fixture vau
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from starlette.testclient import TestClient
 
@@ -24,7 +26,7 @@ def _client(vault, monkeypatch: pytest.MonkeyPatch, **env: str) -> TestClient:
     for key, value in env.items():
         monkeypatch.setenv(key, value)
     mcp = server.build_server(require_auth=False)
-    return TestClient(mcp.http_app())
+    return TestClient(mcp.http_app(middleware=server.http_middleware(mcp)))
 
 
 def test_rest_disabled_without_key(vault, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -261,6 +263,24 @@ def test_rest_command_timer_covers_response_construction_and_ingress_exclusions(
     assert command["refusals"] == 2 and command["excluded"] == 1
     assert command["p50_ms"] >= 15
     assert leaf["observed"] == 1 and leaf["abstentions"] == 1
+
+
+@pytest.mark.parametrize("access_log", [True, False])
+def test_rest_activation_identifies_only_a_matching_http_observation(vault, monkeypatch, tmp_path, access_log):
+    from evermatter import query_log
+
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_DISABLE_ACCESS_LOG", "0" if access_log else "1")
+    monkeypatch.setattr(query_log, "_disabled", lambda: False)
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="service-key")
+    headers = {"Authorization": "Bearer service-key"}
+    if not access_log:
+        headers["x-exomem-request-id"] = "11111111-1111-4111-8111-111111111111"
+    response = client.post("/api/recall_context", json={"turn": " "}, headers=headers)
+    assert response.status_code == 200
+    [activation] = (tmp_path / "activations.jsonl").read_text(encoding="utf-8").splitlines()
+    expected = response.headers["x-exomem-request-id"] if access_log else None
+    assert json.loads(activation)["request_id"] == expected
 
 
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default

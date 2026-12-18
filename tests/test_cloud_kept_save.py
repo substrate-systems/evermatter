@@ -17,7 +17,7 @@ from evermatter.cli_ops import OpError
 
 
 def test_cloud_keeps_and_redeems_a_record_then_supersedes_a_refused_edit(cell):
-    """The original login can redeem a kept save and a JSON version identifies the later edit."""
+    """A kept save is redeemed by its sign-in or a later one of the same client; a JSON version names the later edit."""
     key, app, vault = cell
     setup_ledger_collection(vault)
 
@@ -34,9 +34,11 @@ def test_cloud_keeps_and_redeems_a_record_then_supersedes_a_refused_edit(cell):
             "operation": "review.redeem_save", "arguments": {"ref": ref},
         }}
         redeem = _redeem(ref, {"item": ledger_item(word_count="42")})
-        refused_other = await call("manage_memory", redeem, LOGIN_B)
+        # Another client's sign-in has no reach to the save; a later sign-in of the same client does.
+        other_client = {**LOGIN_B, "client_id": "https://other.example/oauth.json"}
+        refused_other = await call("manage_memory", redeem, other_client)
         assert "error" in refused_other and "redeemed" not in refused_other
-        first = await call("manage_memory", redeem)
+        first = await call("manage_memory", redeem, LOGIN_B)
         again = await call("manage_memory", redeem)
         assert first["redeemed"] == again["redeemed"] == {"ref": ref, "state": "applied"}
 
@@ -101,12 +103,17 @@ def test_cloud_caps_count_the_login_and_cell_and_do_not_expire_kept_inputs(cell,
 
 
 def test_cloud_outcome_unknown_asks_for_one_check_and_refuses_owner_decisions(cell, monkeypatch):
-    """The cell cannot promise a retry, settlement or removal after an uncertain writer outcome."""
+    """The agent can check an uncertain save while the cell still blocks decisions that need the owner."""
     key, app, vault = cell
     setup_ledger_collection(vault)
 
     def unknown(*_args, **_kwargs):
         raise writer_lease._mutation_outcome_unknown_error()  # noqa: SLF001 - inject an uncertain claim result
+
+    def tells_the_agent_to_check(step: str) -> None:
+        assert "Read " in step and " once." in step
+        assert "If it holds this save, settle it as landed" in step
+        assert "If it does not, send the same call again, unchanged." in step
 
     async def scenario(client):
         async def call(tool, arguments):
@@ -119,21 +126,21 @@ def test_cloud_outcome_unknown_asks_for_one_check_and_refuses_owner_decisions(ce
         error = refused["error"]
         ref = error["kept"]["ref"]
         assert error["code"] == "MUTATION_OUTCOME_UNKNOWN"
-        assert "Check once" in error["message"] and "Nothing more is needed" in error["message"]
+        tells_the_agent_to_check(error["message"])
         assert "retry" not in error and "redeem" not in error["kept"]
 
         reviewed = await call("review_memory", {"mode": "queued-write", "ref": ref})
         assert reviewed["queued_write"]["committed"] is None
-        assert "Check once" in reviewed["user_summary"] and "Nothing more is needed" in reviewed["user_summary"]
+        tells_the_agent_to_check(reviewed["user_summary"])
         recall = await call("activate_context", {"turn": "Did the earlier record save land?"})
         assert "save_notice" not in recall
         (pending,) = recall["unsettled_writes"]["saves"]
         assert pending["ref"] == ref and pending["committed"] is None
-        assert "Check once" in pending["next_step"] and "stays listed as not confirmed" in pending["next_step"]
+        tells_the_agent_to_check(pending["next_step"])
         assert "redeem" not in pending and "resend" not in pending
         redeem = await call("manage_memory", _redeem(ref, {}))
         assert redeem["error"]["code"] == "KEPT_SAVE_NEEDS_OWNER"
-        assert "Check once" in redeem["error"]["message"]
+        tells_the_agent_to_check(redeem["error"]["message"])
 
         for decision in ({"action": "settle", "outcome": "not_landed"}, {"action": "dismiss"}):
             prepared = await call("triage_memory", {"item_id": ref, "why": "Check the save", **decision})

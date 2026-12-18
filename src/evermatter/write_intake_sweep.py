@@ -57,7 +57,13 @@ def sweep(vault_root: Any, manager: Any = None, *, limit: int = SWEEP_BATCH) -> 
 
 
 def _sweep(vault_root: Path, manager: Any, limit: int) -> int:
-    from . import write_intake_kept, write_intake_pins, write_intake_redeem, writer_lease
+    from . import (
+        write_intake_kept,
+        write_intake_pins,
+        write_intake_redeem,
+        write_intake_unknown,
+        writer_lease,
+    )
 
     manager = manager or writer_lease.get_manager()
     # The claim stores the root as the invocation resolved it (`LeaseManager._receipt_vault_root`).
@@ -65,6 +71,9 @@ def _sweep(vault_root: Path, manager: Any, limit: int) -> int:
     # A redeem whose process died ends on its own row, by its phase and its claim.
     claims = _sweep_claims(root, manager, limit)
     ended = write_intake_redeem.sweep_dead(root, manager, limit)
+    # An unknown queued save whose claim settled ends as its replay would have; earlier-release rows get classified.
+    ended += write_intake_unknown.sweep_claims(root)
+    ended += write_intake_unknown.sweep_unclassified(root)
     # A restore that this process's own redeem could not write goes back on its row, with no caller to ask.
     ended += write_intake_redeem.finish_pending_restores(root)
     # A kept row's link that was never staged goes at the grace end (design decision 13).
@@ -131,6 +140,8 @@ def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
     else:
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.FAILED,
                                      outcome={"swept": True, "outcome_unknown": True})
+        # Classified while the call is in memory (OpenSpec settle-unknown-save-outcomes, decision 3).
+        attempt = replace(attempt, read_first=write_intake_kept.read_first_of(captured.command, captured.leaf()))
     # A crash row records how its save ended even past a cap, without its input (`Attempt.ending`).
     return write_intake_kept.keep(vault_root, replace(attempt, ending=True)).intake_id is not None
 

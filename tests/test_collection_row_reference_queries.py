@@ -475,3 +475,22 @@ def test_a_reference_never_changes_planning_state(store):
     assert before == after
     for item in result["rows"]:
         assert item["related"]["plan"]["row"]["title"] == "cycle one"
+
+
+def test_groups_through_a_reference_follow_an_aggregate_order(world):
+    """A grouped reduction that names a reference orders its groups by an aggregate alias, not by key."""
+    result = run(world, {"group_by": [{"field": "leave"}],
+                         "aggregates": {"total": {"op": "sum", "field": "hours"}},
+                         "related": ["site"], "order_by": [{"field": "total", "direction": "desc"}]})
+    totals = [group["total"] for group in result["groups"]]
+    assert len(set(totals)) == len(totals) > 1 and totals == sorted(totals, reverse=True)
+    ascending = run(world, {"group_by": [{"field": "leave"}],
+                            "aggregates": {"total": {"op": "sum", "field": "hours"}},
+                            "related": ["site"], "order_by": [{"field": "total"}]})
+    assert [group["total"] for group in ascending["groups"]] == sorted(totals)
+
+
+def test_groups_through_a_reference_refuse_an_order_by_a_field_that_is_neither_key_nor_alias(world):
+    error = refused(world, {"group_by": [{"field": "leave"}], "aggregates": {"n": {"op": "count"}},
+                            "related": ["site"], "order_by": [{"field": "hours"}]})
+    assert error.code in {"QUERY_FIELD_UNKNOWN", "QUERY_FIELD_UNAVAILABLE"}

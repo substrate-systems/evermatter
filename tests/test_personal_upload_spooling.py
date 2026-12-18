@@ -14,8 +14,19 @@ from test_agent_upload_handoff import _post, _prepare
 from test_agent_upload_handoff import upload_env as upload_env
 from test_upload_endpoint import _client
 
-from evermatter import (held_uploads, media_capacity, multipart_upload, original_pool, originals, preserve,
-                    server_transfer, upload_handoff, upload_sessions, upload_stage, vault as vault_files)
+from evermatter import (
+    held_uploads,
+    media_capacity,
+    multipart_upload,
+    original_pool,
+    originals,
+    preserve,
+    server_transfer,
+    upload_handoff,
+    upload_sessions,
+    upload_stage,
+)
+from evermatter import vault as vault_files
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import library_scope
 
@@ -70,7 +81,8 @@ def test_upload_refuses_before_a_spool_write_crosses_the_floor(vault, monkeypatc
     monkeypatch.setattr(shutil, "disk_usage", disk_usage)
     if route == "ticket":
         env = request.getfixturevalue("upload_env")
-        response = _post(env, _prepare(env, data), io.BytesIO(data), filename="recording.bin")
+        ticket = _prepare(env, data)
+        response = _post(env, ticket, io.BytesIO(data), filename="recording.bin")
     else:
         client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
         response = client.post(
@@ -82,8 +94,15 @@ def test_upload_refuses_before_a_spool_write_crosses_the_floor(vault, monkeypatc
     assert response.json()["code"] == "MEDIA_SPACE_BUSY"
     assert "byte floor" in response.json()["reason"]
     if route == "ticket":
-        # The refusal came before any byte was kept, so the ticket is back.
+        # The refusal came before any byte was kept, so the ticket is back and its send count is one.
         assert upload_handoff.RETRY_REMEDY in response.json()["reason"]
+        assert upload_handoff.SPENT_REMEDY not in response.json()["reason"]
+        from evermatter import private_state
+        key = hashlib.sha256(
+            ticket["token"].removeprefix(upload_handoff.TOKEN_PREFIX).encode("ascii")).hexdigest()
+        record = private_state.store(vault, upload_handoff.STORE_DIRNAME) / f"{key}.json"
+        assert record.exists()
+        assert json.loads(record.read_text(encoding="utf-8"))["sends"] == 1
     assert disk_writes == ([rollover + chunk] if can_roll else [])
     assert len(spools) == 1 and spools[0].closed
     assert not list(vault.rglob("recording.bin"))

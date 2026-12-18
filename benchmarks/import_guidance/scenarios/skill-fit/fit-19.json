@@ -1,0 +1,11 @@
+{
+  "id": "fit-19",
+  "title": "A quick fact, then a claim to verify",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "When was the first transatlantic telegraph cable laid?",
+    "I've also read that it failed after a few weeks because someone pushed far too much voltage through it. Is that actually established? I want what the original records say."
+  ]
+}

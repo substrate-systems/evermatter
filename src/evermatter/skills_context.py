@@ -96,6 +96,12 @@ def served_unit(item: Mapping[str, Any], path: str) -> dict[str, Any]:
     return working_set._served_unit(line)  # noqa: SLF001 - exactly the existing unit admission shape
 
 
+#: Units the owner's held verdicts keep: one entry per listed skill, a few hundred bytes each, so a few megabytes at most. A
+#: vault with more skills than this decides the surplus live on each request, and the least recently used are dropped first.
+_HELD_MAX = 4096
+_HELD = egress.HeldVerdicts(_HELD_MAX, span="recall.working_set.skills")
+
+
 @dataclass(frozen=True, slots=True)
 class _Candidate:
     """One visible catalogue item: what is served, and the page it is read from."""
@@ -103,6 +109,8 @@ class _Candidate:
     item: dict[str, Any]
     path: str
     topics: tuple[str, ...]
+    #: The catalogue's signature of the page the entry was read from: one input of a held release verdict.
+    signature: str = ""
 
 
 def _records_manifest_paths(root: Path) -> list[str]:
@@ -121,6 +129,21 @@ def _records_manifest_paths(root: Path) -> list[str]:
 def _visible(caller: Any, entries: Collection[Any], pending: Collection[str]) -> list[Any]:
     """The entries whose page is current in the catalogue and visible to the caller."""
     return [entry for entry in entries if entry.path and entry.path not in pending and caller.sees(entry.path)]
+
+
+def live_skills(caller: Any, catalogue: Any, pending: Collection[str] | None = None) -> list[Any]:
+    """The catalogue's skill entries that are current, visible to the caller and switched on, by name then path.
+
+    A skill whose status class is not live is switched off: it is no visible skill page, so no route offers it. The
+    catalogue's own list and the MCP skills extension both start here, so they offer the same skills. `pending` is the
+    catalogue's pending paths when the caller already read them.
+    """
+    pending = set(catalogue.pending()) if pending is None else pending
+    skills = [
+        entry for entry in _visible(caller, catalogue.entries_by_id(catalogue.skill_ids()), pending)
+        if not vault_skills.switched_off(entry.lifecycle_class)
+    ]
+    return sorted(skills, key=lambda entry: (entry.skill, entry.path))
 
 
 def _of_the_turn(root: Path, candidates: list[_Candidate], domains: Collection[str], reached: Collection[str]) -> list[_Candidate]:
@@ -144,17 +167,38 @@ def _of_the_turn(root: Path, candidates: list[_Candidate], domains: Collection[s
     return [candidates[at] for at in sorted(range(len(candidates)), key=tiers.__getitem__) if tiers[at] < 2]
 
 
+class Listing(NamedTuple):
+    """A compiled listing that `finish` has not yet completed with the turn's items and recorded."""
+
+    root: Path
+    caller: Any
+    block: dict[str, Any]
+    served: list[dict[str, Any]]
+    offered: list[str]
+    unlisted: list[_Candidate]
+    turn_chars: int
+
+
 def compile_block(
     root: Path, caller: Any, *, native: Collection[str] = (), known_generation: str | None = None,
     catalogue: Any = None, domains: Collection[str] = (), reached: Collection[str] = (),
 ) -> dict[str, Any]:
+    """The skills block in one call: `compile_listing`, then `finish` with the turn's domains and reached pages."""
+    listing = compile_listing(root, caller, native=native, known_generation=known_generation, catalogue=catalogue)
+    return finish(listing, domains=domains, reached=reached)
+
+
+def compile_listing(
+    root: Path, caller: Any, *, native: Collection[str] = (), known_generation: str | None = None,
+    catalogue: Any = None,
+) -> Listing:
     """The visible skills and Records collections as session context. A page the caller cannot see changes no item, count or generation.
 
     The block's size and each summary's length are the vault's `budgets` in its activation conventions. Skills come
     first, then collections, each by name; whole items fit in that order, and `omitted` counts the visible items left out.
     The listing and its generation never read the turn, so a held catalogue stays `unchanged` on every later turn.
-    When the catalogue overflows, `turn_items` names the unlisted items of the turn within `skills_turn_max_chars`:
-    first those whose topics resolve to one of `domains` (the registered domains the turn touches, with their
+    When the catalogue overflows, `finish` adds `turn_items`, the unlisted items of the turn within
+    `skills_turn_max_chars`: first those whose topics resolve to one of `domains` (the registered domains the turn touches, with their
     ancestors), then those on a page of `reached` (the paths the turn's task context reached). They sit outside the
     generation and are sent on every turn that has them, held catalogue or not.
     """
@@ -167,11 +211,7 @@ def compile_block(
     catalogue = catalogue or context_catalogue.ContextCatalogue(root)
     try:
         pending = set(catalogue.pending())
-        # A skill whose status class is not live is switched off: it is no visible skill page, so no line names it.
-        skills = [
-            entry for entry in _visible(caller, catalogue.entries_by_id(catalogue.skill_ids()), pending)
-            if not vault_skills.switched_off(entry.lifecycle_class)
-        ]
+        skills = live_skills(caller, catalogue, pending)
         collections = _visible(caller, catalogue.entries_by_id(_records_manifest_paths(root)), pending)
     finally:
         if own_catalogue:
@@ -180,18 +220,23 @@ def compile_block(
     candidates = [
         _Candidate(
             {"kind": vault_skills.KIND_SKILL, "name": entry.skill, "summary": vault_skills.summary(entry.description, summary_chars), "ref": entry.ref or entry.path},
-            entry.path, entry.topics,
+            entry.path, entry.topics, entry.source_signature,
         )
-        for entry in sorted(skills, key=lambda entry: (entry.skill, entry.path))
+        for entry in skills
         if entry.skill not in native
     ] + [
         _Candidate(
             {"kind": vault_skills.KIND_COLLECTION, "name": entry.title, "summary": vault_skills.summary(entry.description, summary_chars), "ref": entry.ref or entry.path},
-            entry.path, entry.topics,
+            entry.path, entry.topics, entry.source_signature,
         )
         for entry in sorted(collections, key=lambda entry: (entry.title, entry.path))
     ]
-    verdicts = egress.classify_units(root, [served_unit(c.item, c.path) for c in candidates], purpose=caller.purpose)
+    # The listing reads no turn data, so an owner's kept verdicts hold from one request to the next while every input
+    # of them does (`egress.HeldVerdicts`). A restricted caller decides each unit live. Terminal egress (`guard_block`)
+    # never opts in: the guard decides the served units afresh, and a Records manifest or a unit that links another
+    # page is never held, because its verdict reads more than its own page.
+    held = None if caller.restricted else egress.HeldUnits(_HELD, [c.signature for c in candidates])
+    verdicts = egress.classify_units(root, [served_unit(c.item, c.path) for c in candidates], purpose=caller.purpose, held=held)
     admitted = [candidate for candidate, verdict in zip(candidates, verdicts, strict=True) if verdict == egress.UNIT_KEPT]
     block = _empty()
     served: list[dict[str, Any]] = []
@@ -230,17 +275,28 @@ def compile_block(
             block["names_advice"] = _names_advice()
         # Terminal egress decides the whole unit each name comes from, so a name never outlives its page's release.
         served.extend(served_unit(candidate.item, candidate.path) for candidate in named)
+    return Listing(root, caller, block, served, offered, unlisted, turn_chars)
+
+
+def overflows(listing: Listing) -> bool:
+    """Whether some visible item has no line, so the turn's domains and reached pages can name it in `turn_items`."""
+    return bool(listing.unlisted and listing.turn_chars)
+
+
+def finish(listing: Listing, *, domains: Collection[str] = (), reached: Collection[str] = ()) -> dict[str, Any]:
+    """Complete `listing` with the turn's unlisted items and record what it serves. Call it once per listing."""
+    block, served = listing.block, listing.served
     turn_items, turn_used = [], 0
-    for candidate in _of_the_turn(root, unlisted, domains, reached) if unlisted and turn_chars else ():
+    for candidate in _of_the_turn(listing.root, listing.unlisted, domains, reached) if overflows(listing) else ():
         cost = len(vault_skills.item_line(candidate.item)) + 1
-        if turn_used + cost > turn_chars:
+        if turn_used + cost > listing.turn_chars:
             continue
         turn_items.append(candidate.item)
         served.append(served_unit(candidate.item, candidate.path))
         turn_used += cost
     if turn_items:
         block["turn_items"] = turn_items
-    _pin(root, caller, block, served, offered)
+    _pin(listing.root, listing.caller, block, served, listing.offered)
     return block
 
 

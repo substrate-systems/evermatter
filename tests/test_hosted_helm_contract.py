@@ -725,22 +725,22 @@ def test_memory_health_runner_has_only_synthetic_cell_and_database_authority() -
     env = {entry["name"]: entry for entry in container["env"]}
     assert set(env) == {
         "DATABASE_URL",
-        "EXOMEM_HEALTH_MEMORY_BEARER",
-        "EXOMEM_HEALTH_MEMORY_PAGE",
-        "EXOMEM_HEALTH_MEMORY_BODY_TEMPLATE",
-        "EXOMEM_HEALTH_MEMORY_TIMEOUT_MS",
-        "EXOMEM_HEALTH_MEMORY_MCP_URL",
+        "EVERMATTER_HEALTH_MEMORY_BEARER",
+        "EVERMATTER_HEALTH_MEMORY_PAGE",
+        "EVERMATTER_HEALTH_MEMORY_BODY_TEMPLATE",
+        "EVERMATTER_HEALTH_MEMORY_TIMEOUT_MS",
+        "EVERMATTER_HEALTH_MEMORY_MCP_URL",
     }
     assert env["DATABASE_URL"]["valueFrom"]["secretKeyRef"] == {
         "name": "synthetic-health-database",
         "key": "url",
     }
-    assert env["EXOMEM_HEALTH_MEMORY_BEARER"]["valueFrom"]["secretKeyRef"] == {
+    assert env["EVERMATTER_HEALTH_MEMORY_BEARER"]["valueFrom"]["secretKeyRef"] == {
         "name": "synthetic-cell-bearer",
         "key": "bearer",
     }
     assert (
-        env["EXOMEM_HEALTH_MEMORY_MCP_URL"]["value"]
+        env["EVERMATTER_HEALTH_MEMORY_MCP_URL"]["value"]
         == f"http://cell.exo-cell-{cell_id}.svc.cluster.local:8765/mcp"
     )
     runner = _find(documents, "NetworkPolicy", "exomem-memory-health-runner")

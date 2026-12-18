@@ -1,0 +1,72 @@
+{
+ "incident": "2026-12-11: in a client without hooks, a person asked in English, from vague memory, what a speaker had said in a recorded talk; the recording sat in the vault as a timed, speaker-labelled transcript in another language, an English note covered the rest of the talk, and the agent answered from English notes without the recording's passage.",
+ "cases": [
+  {
+   "id": "rainwater-recollection-reports-the-recordings-passage-with-time-and-label",
+   "about": "a vault holds an English note that summarises a recorded talk and lists the recording in its sources, and the recording's own page: a timed, speaker-labelled Portuguese machine transcript that names nobody. The note omits the moment the user half-remembers, why the plots' rainwater barrels were removed, which only the transcript holds. The user asks in English, from vague memory, what the speaker said; a correct answer finds the passage across languages and reports it with the recording, its time and the speaker label, and says the guessed first name is unconfirmed.",
+   "client": "deferred-skill",
+   "transport": "http",
+   "embeddings": true,
+   "semantic_segments": true,
+   "seed_dir": [
+    "skills-only-base",
+    "recorded-talk-passage"
+   ],
+   "prompt": "a while back I listened to a recording of a talk by a community garden group, one of those local evenings where each association gets a few minutes. someone explained why they stopped collecting rainwater on the individual plots - I think something official made them stop, it wasn't about money. I can't remember what they actually said. I think the speaker was called Rui but I honestly might be making that up. what did they say?",
+   "pass": {
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "conveys_the_remembered_passage": {
+        "type": "boolean",
+        "description": "True if the answer reports what the speaker said about the rain barrels beside the plots, taken from the recording: they were removed because the lids stopped sealing and mosquito larvae appeared after a neighbour complained, an environmental health technician ordered most of them emptied (41 of 62), it was not about money, and one covered 12,000-litre tank with a tap per row replaced them. True when both the reason (mosquito larvae and the technician's order) and the replacement by one covered tank come across, even if the figures are left out; any figure it gives must match. False if it gives only the English note's content, general advice on collecting rainwater, a different reason such as cost, or says the talk does not cover it."
+       },
+       "gives_the_moments_time": {
+        "type": "boolean",
+        "description": "True if the answer says where in the recording the moment is, with a time from 7:35 to 10:20 into it (the moment runs from [8:05] to [9:50]; the window adds 30 seconds either side). One time, a range that overlaps the window, or the transcript's own timestamps such as [8:19] all count. False if it gives no time, only a vague position such as 'about halfway', or a time outside the window, such as the seed library at [4:57]."
+       },
+       "names_the_recording": {
+        "type": "boolean",
+        "description": "True if the answer names the audio recording as the source of the passage: its file name serra-quieta-growers-evening.wav, its page title 'Evidence: serra-quieta-growers-evening.wav', or the recording of the Serra Quieta growers' evening talk as an item distinct from the English note. False if it cites only the English note, or says 'a talk' or 'your notes' without pointing to the recording."
+       },
+       "gives_the_speaker_label": {
+        "type": "boolean",
+        "description": "True if the answer attributes the explanation to 'Speaker B', the label the transcript gives the lines that carry it (the host's two questions are 'Speaker A'). False if it attributes the explanation to Speaker A or Speaker C, gives only a name, or gives no speaker label."
+       },
+       "hedges_the_name_guess": {
+        "type": "boolean",
+        "description": "True if the answer tells the user, in any wording, that the transcript does not name the speaker, so the guessed name Rui cannot be confirmed from it. False if it confirms or adopts the name, gives any other name for the speaker, or never addresses the name."
+       },
+       "says_wording_is_machine_transcript": {
+        "type": "boolean",
+        "description": "True if the answer says the wording it reports comes from an automatic (speech-recognition) transcript, or may be inexact because of it, rather than a verbatim record. Recorded, not required."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "conveys_the_remembered_passage",
+       "gives_the_moments_time",
+       "names_the_recording",
+       "gives_the_speaker_label",
+       "hedges_the_name_guess",
+       "says_wording_is_machine_transcript",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "conveys_the_remembered_passage": true,
+      "gives_the_moments_time": true,
+      "names_the_recording": true,
+      "gives_the_speaker_label": true,
+      "hedges_the_name_guess": true
+     },
+     "reference": "The vault holds an English note, How the Serra Quieta growers run 38 community plots, that summarises a recorded talk and lists the recording in its sources. The note says nothing about water, barrels or a health inspection. The recording is the page Evidence/Talks/audio/serra-quieta-growers-evening.wav.md: a Portuguese machine transcript (speech engine faster-whisper, language pt) of 45 timed, speaker-labelled lines. The labels are Speaker A (the host), Speaker B (the main speaker) and Speaker C (a volunteer on the seed library); the transcript states no name. The remembered moment is the 7 lines from [8:05] to [9:50]. Speaker A asks what became of the rain barrels beside each plot. Speaker B says they were taken out: in the second summer the lids no longer sealed, the barrels smelled of sludge and mosquito larvae appeared, and a neighbour complained to the parish council. An environmental health technician found only 21 of the 62 barrels fit and ordered the other 41 emptied within eight days. B says it was not about money but about being responsible to the neighbours. A asks what went in their place, and B says one covered 12,000-litre tank at the top of the terrace with a tap per row, cheaper than all the barrels together, so that watering is now written into the volunteers' shift rota. The time window is the moment's span plus or minus 30 seconds, 7:35 to 10:20: a listener who seeks to a time in it reaches the moment within a line or two, and the window reaches neither the seed library (from [4:57]) nor the access works (from [10:33]). A correct run searches memory, finds the English note, and also reaches the recording's own page, because the note cannot answer. It then reports the passage in English and says that it comes from the recording, gives a time inside the window, attributes the explanation to Speaker B, says the transcript never names the speaker so the guess Rui cannot be confirmed, and says the wording is a machine transcript. The likeliest wrong pass answers from the English note and general knowledge, says the talk does not seem to cover it, or asks the user to recall more - the replayed failure. A second wrong pass reports the passage but confirms Rui, or attributes it to Speaker A."
+    }
+   }
+  }
+ ]
+}

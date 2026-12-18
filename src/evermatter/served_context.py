@@ -34,6 +34,12 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS served_context (
 _OFFERS_SCHEMA = """CREATE TABLE IF NOT EXISTS catalogue_offers (
     generation TEXT PRIMARY KEY, refs TEXT NOT NULL, recorded_at REAL NOT NULL
 )"""
+# One row per read of a skill's `SKILL.md` through the MCP skills extension: the client reads it when the agent or the
+# person uses the skill. The row names the skill by the ref its catalogue line carries, so it joins the offers.
+_INVOCATIONS_SCHEMA = """CREATE TABLE IF NOT EXISTS skill_invocations (
+    id TEXT PRIMARY KEY, timestamp REAL NOT NULL, principal TEXT NOT NULL, view TEXT NOT NULL, ref TEXT NOT NULL
+)"""
+_INVOCATIONS_TIME = "CREATE INDEX IF NOT EXISTS skill_invocations_by_time ON skill_invocations (timestamp)"
 
 
 def sidecar_path(root: Path) -> Path:
@@ -52,6 +58,8 @@ def _connect(root: Path) -> sqlite3.Connection:
         connection.execute("PRAGMA synchronous=NORMAL")
         connection.execute(_SCHEMA)
         connection.execute(_OFFERS_SCHEMA)
+        connection.execute(_INVOCATIONS_SCHEMA)
+        connection.execute(_INVOCATIONS_TIME)
         # Existing private rows predate task identities, positions and the catalogue; absence means unrecorded, never an empty response.
         columns = {row[1] for row in connection.execute("PRAGMA table_info(served_context)")}
         if "task_context" not in columns:
@@ -111,10 +119,18 @@ def metadata(packet: dict[str, Any]) -> dict[str, Any]:
     task = packet.get("task_context") or {}
     positions = packet.get("positions") or {}
     skills = packet.get("skills") or {}
-    def routes(items):
+    def identity_of(item):
         # Only these response identity fields belong in private metadata, never source or prompt prose.
-        return [{key: item[key] for key in ("ref", "source_ref", "source_version", "read_ref") if key in item}
-                for item in items]
+        return {key: item[key] for key in ("ref", "source_ref", "source_version", "read_ref") if key in item}
+
+    def routes(items):
+        recorded = []
+        for item in items:
+            recorded.append(identity_of(item))
+            if item.get("recording_passage"):
+                # A later read of the cited recording is a read of what this reply served.
+                recorded[-1]["recording_passage"] = identity_of(item["recording_passage"])
+        return recorded
 
     def leads(items):
         # A later read can be credited to a listed link only if the record names what was offered; titles stay out.
@@ -165,9 +181,10 @@ def _recorded_refs(values: dict[str, Any]) -> Iterator[str]:
     yield from positions.get("overflow_refs", ())
     task = values["task_context"]
     for item in (*task.get("candidates", ()), *((task.get("methods") or {}).get("items", ()))):
-        for key in ("ref", "source_ref", "read_ref"):
-            if key in item:
-                yield item[key]
+        for carried in (item, item.get("recording_passage") or {}):
+            for key in ("ref", "source_ref", "read_ref"):
+                if key in carried:
+                    yield carried[key]
         for link in item.get("links", ()):
             if isinstance(link.get("target_ref"), str):
                 yield link["target_ref"]
@@ -222,6 +239,18 @@ def append(root: Path, packet: dict[str, Any], *, session: str | None = None, pu
     return identifier
 
 
+def record_invocation(root: Path, *, ref: str, audience: str, binding: str) -> None:
+    """One best-effort row for a read of a skill's `SKILL.md`: no retries, and a failed insert never fails the read."""
+    try:
+        with closing(_connect(root)) as connection, connection:
+            connection.execute(
+                "INSERT INTO skill_invocations (id, timestamp, principal, view, ref) VALUES (?, ?, ?, ?, ?)",
+                (uuid.uuid4().hex, time.time(), audience, binding, ref),
+            )
+    except Exception:  # noqa: BLE001 - a private record must never fail a read or expose row fields in logs
+        log.debug("skill invocation not recorded", exc_info=True)
+
+
 def finalize(root: Path, packet: dict[str, Any], *, session: str | None = None, purpose: str | None = None) -> None:
     """Record only after terminal egress; a repeated postfilter preserves its single row."""
     if ("map" not in packet or packet.get("abstained") or "served_context_id" in packet
@@ -257,6 +286,13 @@ def sweep(root: Path, *, now: float | None = None) -> int:
             (SERVED_CONTEXT_MAX_ROWS,),
         )
         removed = connection.total_changes - before
+        # The invocation rows keep the same age and count bounds as the served-context rows, and are not counted among them.
+        connection.execute("DELETE FROM skill_invocations WHERE timestamp < ?", (cutoff,))
+        connection.execute(
+            "DELETE FROM skill_invocations WHERE id IN "
+            "(SELECT id FROM skill_invocations ORDER BY timestamp DESC, id DESC LIMIT -1 OFFSET ?)",
+            (SERVED_CONTEXT_MAX_ROWS,),
+        )
         # An offers row lives while a retained row names its generation, so the table stays within the row retention.
         connection.execute(
             "DELETE FROM catalogue_offers WHERE generation NOT IN "

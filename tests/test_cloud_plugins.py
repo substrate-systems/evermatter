@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import importlib.util
 import json
 import os
+import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -132,9 +135,9 @@ def test_claude_cloud_hooks_use_canonical_bytes_and_native_mcp_binding(tmp_path:
                     if event in {"Stop", "UserPromptSubmit"}:
                         assert args[5:] == ["--activation-mode", "mcp"]
         for filename in (
-            "exomem_retrieve_nudge.py",
-            "exomem_capture_nudge.py",
-            "exomem_continuation_checkpoint.py",
+            "evermatter_retrieve_nudge.py",
+            "evermatter_capture_nudge.py",
+            "evermatter_continuation_checkpoint.py",
         ):
             assert (
                 archive.read("hooks/" + filename)
@@ -223,6 +226,22 @@ def test_claude_manifest_validation_rejects_what_claude_ai_refuses(
         cloud_plugins._validate_claude_manifest(manifest)
 
 
+@pytest.mark.parametrize(("length", "refused"), [(1024, False), (1025, True)])
+def test_skill_description_validation_rejects_what_claude_ai_refuses(
+    tmp_path: Path, length: int, refused: bool
+) -> None:
+    # The Agent Skills format caps a skill's description at 1024 characters and claude.ai
+    # refuses an upload past it; the build must fail before such a package ships.
+    skill = tmp_path / "evermatter-sample" / "SKILL.md"
+    skill.parent.mkdir()
+    skill.write_text(f"---\nname: evermatter-sample\ndescription: '{'x' * length}'\n---\n\nBody.\n")
+    if refused:
+        with pytest.raises(ValueError, match="evermatter-sample.*1025.*1024"):
+            cloud_plugins._validate_skill_descriptions(tmp_path)
+    else:
+        cloud_plugins._validate_skill_descriptions(tmp_path)
+
+
 def test_registered_cloud_hooks_do_not_read_or_forward_local_credentials(tmp_path: Path) -> None:
     # Catch a public archive carrying local credential access, or losing its
     # native activation/capture behaviour when that local-only dependency is absent.
@@ -239,7 +258,7 @@ def test_registered_cloud_hooks_do_not_read_or_forward_local_credentials(tmp_pat
     # The standard library's network clients; the directory pairs a credential read with a send.
     network_modules = {"urllib", "http", "socket", "ssl"}
     with zipfile.ZipFile(tmp_path / "built/claude-hooks.zip") as archive:
-        assert "hooks/exomem_local_credentials.py" not in archive.namelist()
+        assert "hooks/evermatter_local_credentials.py" not in archive.namelist()
         for name in archive.namelist():
             if name.startswith("hooks/") and name.endswith(".py"):
                 for identifier in credential_identifiers:
@@ -411,7 +430,7 @@ def test_openai_package_pins_every_install_line_to_the_release(tmp_path: Path) -
     offenders = [
         path.relative_to(package).as_posix()
         for path in package.rglob("*.md")
-        if cloud_plugins._MUTABLE_EXOMEM_INSTALL.search(path.read_text(encoding="utf-8"))
+        if cloud_plugins._MUTABLE_EVERMATTER_INSTALL.search(path.read_text(encoding="utf-8"))
         or package_skills.RELEASE_PLACEHOLDER in path.read_text(encoding="utf-8")
     ]
     assert not offenders
@@ -457,8 +476,11 @@ def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> 
     )
     assert release["profile"] == "product-cloud"
     for name in ("evermatter", *(str(item["name"]) for item in workflow_skills.list_skills())):
-        payload = package_skills.skill_payload(name)
         for provider in ("claude", "openai"):
+            # The directory edition links the core skill's references instead of copying them.
+            payload = package_skills.skill_payload(
+                name, shared_references=provider == "claude" and name != "evermatter"
+            )
             for relative, content in payload.items():
                 assert (
                     tmp_path / provider / "skills" / name / relative
@@ -469,12 +491,61 @@ def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> 
                 not name.startswith("/") and ".." not in Path(name).parts
                 for name in archive.namelist()
             )
+            owner = "evermatter" if provider == "claude" else "evermatter-capture"
             assert (
-                archive.read("skills/evermatter-capture/references/writing.md")
-                == (
-                    tmp_path / provider / "skills/evermatter-capture/references/writing.md"
-                ).read_bytes()
+                archive.read(f"skills/{owner}/references/writing.md")
+                == (tmp_path / provider / f"skills/{owner}/references/writing.md").read_bytes()
             )
+
+
+def test_directory_edition_workflow_skills_link_the_core_references(tmp_path: Path) -> None:
+    cloud_plugins.build_packages(ROOT, tmp_path)
+    package = tmp_path / "claude"
+    for item in workflow_skills.list_skills():
+        skill = package / "skills" / str(item["name"])
+        assert not (skill / "references").exists()
+        text = (skill / "SKILL.md").read_text()
+        # A link to the skill's own folder would dangle, as no copy ships there.
+        assert "](references/" not in text
+        for target in re.findall(r"\]\((\.\./evermatter/references/[\w-]+\.md)", text):
+            assert (skill / target).is_file()
+    # The other editions keep a full copy in each workflow skill.
+    assert (tmp_path / "claude-hooks/skills/evermatter-capture/references/writing.md").is_file()
+
+
+def test_directory_edition_refuses_text_over_its_limit(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("x" * 1001)
+    (tmp_path / "icon.png").write_bytes(b"\x89PNG" + b"\0" * 5000)
+    with pytest.raises(ValueError, match="1001 bytes of non-image"):
+        cloud_plugins._validate_claude_directory(tmp_path, max_text_bytes=1000)
+
+
+@pytest.mark.parametrize("former", ["keep the `exomem_id` key", "write to help@substratesystems.io"])
+def test_directory_edition_refuses_the_former_name_and_host(tmp_path: Path, former: str) -> None:
+    # A reviewer reads these files; a scaffold edit for installed vaults once brought the old key back.
+    (tmp_path / "skills").mkdir()
+    (tmp_path / "skills/guide.md").write_text(former)
+    with pytest.raises(ValueError, match="skills/guide.md"):
+        cloud_plugins._validate_claude_directory(tmp_path)
+
+
+def test_the_check_command_names_the_file_that_holds_the_former_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The command once printed only "ValueError", so the author of a scaffold edit could not find the line.
+    spec = importlib.util.spec_from_file_location("cloud_plugin_cli", ROOT / "scripts/cloud-plugin.py")
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+
+    def refuse(*_: object) -> dict:
+        (tmp_path / "guide.md").write_text("keep the `exomem_id` key")
+        cloud_plugins._refuse_former_name(tmp_path)
+        return {}
+
+    monkeypatch.setattr(cloud_plugins, "check_packages", refuse)
+    monkeypatch.setattr("sys.argv", ["cloud-plugin.py", "check"])
+    assert cli.main() == 1
+    assert "must not name exomem: guide.md" in capsys.readouterr().out
 
 
 def test_cloud_packages_are_deterministic_and_drift_is_rejected(tmp_path: Path) -> None:
@@ -496,6 +567,81 @@ def test_cloud_packages_are_deterministic_and_drift_is_rejected(tmp_path: Path) 
     assert "extra: openai/.app.json" in cloud_plugins.check_packages(ROOT, tmp_path)["issues"]
     (tmp_path / "openai/plugin.json").write_text('{"name":"bad"}')
     assert "drift: openai/plugin.json" in cloud_plugins.check_packages(ROOT, tmp_path)["issues"]
+
+
+def test_gemini_archive_carries_the_cloud_address_release_and_every_skill(
+    tmp_path: Path,
+) -> None:
+    # Gemini CLI installs the platform-named release asset, so these archive bytes are what
+    # users get: a wrong address, a stale skill or an unfilled install line would ship unnoticed.
+    definition = json.loads((ROOT / "plugins/cloud/definition.json").read_text())
+    release = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    cloud_plugins.build_packages(ROOT, tmp_path)
+    with zipfile.ZipFile(tmp_path / "gemini.zip") as archive:
+        names = set(archive.namelist())
+        manifest = json.loads(archive.read("gemini-extension.json"))
+        pages = {name: archive.read(name).decode() for name in names if name.endswith(".md")}
+        claude = zipfile.ZipFile(tmp_path / "claude.zip")
+        core = "skills/evermatter/SKILL.md"
+        assert archive.read(core) == claude.read(core)
+    assert manifest["mcpServers"] == {"evermatter": {"type": "http", "url": definition["resource"]}}
+    assert manifest["version"] == release
+    assert {name.split("/")[1] for name in names if name.startswith("skills/")} == {
+        name.split("/")[1] for name in claude.namelist() if name.startswith("skills/")
+    }
+    # The archive's runnable commands name the release, never the fill-in placeholder.
+    assert package_skills.RELEASE_PLACEHOLDER not in "".join(pages.values())
+    assert all(not cloud_plugins._MUTABLE_EVERMATTER_INSTALL.search(text) for text in pages.values())
+    # Release recovery uploads the one built archive under every platform name Gemini CLI picks by.
+    uploads = [definition["release_assets"]["gemini.zip"]]
+    uploads += definition["release_asset_aliases"]["gemini.zip"]
+    assert sorted(name.split(".")[0] for name in uploads) == ["darwin", "linux", "win32"]
+
+
+def test_repository_root_manifest_is_the_archives_and_the_root_loads_nothing_else(
+    tmp_path: Path,
+) -> None:
+    # The gallery crawler reads the root manifest; a tarball install copies the whole root.
+    cloud_plugins.build_packages(ROOT, tmp_path)
+    assert (ROOT / "gemini-extension.json").read_bytes() == (
+        tmp_path / "gemini/gemini-extension.json"
+    ).read_bytes()
+    loaded_from_an_extension_root = (
+        "GEMINI.md", "commands", "agents", "policies", "hooks", "skills", "themes"
+    )
+    assert [name for name in loaded_from_an_extension_root if (ROOT / name).exists()] == []
+
+
+def test_gemini_manifest_check_rejects_a_changed_address_or_a_missing_manifest(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "source"
+    shutil.copytree(
+        ROOT / "plugins/cloud", root / "plugins/cloud", ignore=shutil.ignore_patterns("generated")
+    )
+    shutil.copytree(ROOT / "src/evermatter/_hooks", root / "src/evermatter/_hooks")
+    shutil.copy(ROOT / "pyproject.toml", root / "pyproject.toml")
+    cloud_plugins.build_packages(root)
+    assert cloud_plugins.check_packages(root) == {"ok": True, "issues": []}
+    manifest = root / "gemini-extension.json"
+    manifest.write_text(manifest.read_text().replace("mcp.evermatter.ai", "mcp.example.test"))
+    assert cloud_plugins.check_packages(root)["issues"] == ["drift: gemini-extension.json"]
+    manifest.unlink()
+    assert cloud_plugins.check_packages(root)["issues"] == ["missing: gemini-extension.json"]
+
+
+def test_readme_host_snippets_name_the_cloud_address_from_the_definition() -> None:
+    # The README snippets are static text; the address they show comes from the definition.
+    definition = json.loads((ROOT / "plugins/cloud/definition.json").read_text())
+    antigravity = {"mcpServers": {definition["server_key"]: {"serverUrl": definition["resource"]}}}
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert json.dumps(antigravity, indent=2) in readme
+    repository = definition["repository"]
+    # The extension carries no code, so the pinned-install rule for the Python package does not
+    # apply. A `--ref` freezes the install on that tag: Gemini CLI's update check then compares
+    # against that same tag and never offers a newer release.
+    installs = [line for line in readme.splitlines() if line.startswith("gemini extensions install")]
+    assert installs == [f"gemini extensions install {repository}"]
 
 
 def test_cloud_package_check_rejects_symlinks_and_extra_directories(tmp_path: Path) -> None:
@@ -534,7 +680,20 @@ def test_cloud_openai_schema_and_public_archives(tmp_path: Path) -> None:
     assert extension["publication"]["countries"] == []
     assert extension["publication"]["release_notes"].strip()
     assert json.loads((tmp_path / "openai/mcp.json").read_text())["mcpServers"] == {
-        "evermatter": {"type": "streamable-http", "url": "https://mcp.evermatter.ai/mcp"}
+        "evermatter": {
+            "type": "streamable-http",
+            "url": "https://mcp.evermatter.ai/mcp",
+            "extensions": {
+                "com.openai": {
+                    "auth": {
+                        "type": "oauth",
+                        "client": {"mode": "cimd"},
+                        "authorizationUrl": "https://evermatter.ai/api/evermatter/oauth/authorize",
+                        "tokenUrl": "https://evermatter.ai/api/evermatter/oauth/token",
+                    }
+                }
+            },
+        }
     }
     archives = [
         tmp_path / "claude.zip",

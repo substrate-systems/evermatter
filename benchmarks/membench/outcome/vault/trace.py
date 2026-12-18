@@ -239,7 +239,8 @@ def show(
     tokens = sum(v for v in (session.get("tokens") or {}).values() if isinstance(v, int))
     lines = [
         f"{case['id']} arm {arm}: {session['status']}, {session['tool_calls']} tool calls, "
-        f"{session['seconds']} s, ${session['cost_usd']} (credits), {tokens} tokens",
+        f"{session['seconds']} s, ${session['cost_usd']} ({(session.get('observed') or {}).get('billing', 'unknown')}), "
+        f"{tokens} tokens",
         f"question ({case['as_of']}): {_clip(case['turn'], width)}",
         "hooks: "
         + (", ".join(f"{h['event']} ({h['chars']} chars)" for h in full["hooks"]) or "none ran"),

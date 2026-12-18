@@ -102,6 +102,8 @@ class SortKey:
     field: Field
     direction: str = "asc"
     nulls: str = "last"
+    #: Appended by validation as a tie-breaker; the request did not name it.
+    implicit: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,7 +206,11 @@ def fields(query: Query) -> Iterator[Field]:
 
     yield from query.select.fields
     yield from leaves(query.where)
+    # An aggregate alias names a reduction's output, not a stored field.
+    aliases = set() if query.aggregate is None else {value.name for value in query.aggregate.values}
     for key in query.order_by.keys:
+        if key.field.alias is None and key.field.path in aliases:
+            continue
         yield key.field
     if query.aggregate is not None:
         for group in query.aggregate.groups:

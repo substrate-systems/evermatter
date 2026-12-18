@@ -38,7 +38,7 @@ from evermatter.service_ingress import (
     LocalListener,
     ServiceIngress,
 )
-from evermatter.session_oauth import ExomemSessionOAuthProxy
+from evermatter.session_oauth import EvermatterSessionOAuthProxy
 
 ISSUER = "https://memory.example"
 AUDIENCE = f"{ISSUER}/mcp"
@@ -60,7 +60,7 @@ class _NeverExternalVerifier:
 
 
 def _probe_app(vault: Path, *, auth: Any, middleware: list | None = None) -> Any:
-    mcp = server.ExomemFastMCP("local-ingress-probe", auth=auth)
+    mcp = server.EvermatterFastMCP("local-ingress-probe", auth=auth)
     mcp.add_middleware(AuthorizationSessionMiddleware(vault))
 
     @mcp.tool(name=TOOL_NAME)
@@ -104,8 +104,8 @@ def _authorities(tmp_path: Path) -> tuple[SessionAuthority, SessionAuthority]:
     return public, local
 
 
-def _oauth(public: SessionAuthority, local: SessionAuthority | None) -> ExomemSessionOAuthProxy:
-    return ExomemSessionOAuthProxy(
+def _oauth(public: SessionAuthority, local: SessionAuthority | None) -> EvermatterSessionOAuthProxy:
+    return EvermatterSessionOAuthProxy(
         session_authority=public,
         upstream_authorization_endpoint="https://github.com/login/oauth/authorize",
         upstream_token_endpoint="https://github.com/login/oauth/access_token",
@@ -121,6 +121,18 @@ def _oauth(public: SessionAuthority, local: SessionAuthority | None) -> ExomemSe
             local_ingress.LocalCredentialVerifier(local) if local is not None else None
         ),
     )
+
+
+@pytest.fixture(autouse=True)
+def short_exact_lookup_round(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Time the transport around an exact lookup with a short round.
+
+    Every refusal waits its whole round and these checks answer at once, so the real round would only push the
+    tests past their own waits. `tests/test_write_intake.py` pins the real round.
+    """
+    from evermatter import write_intake_access
+
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.95)
 
 
 @pytest.fixture
@@ -561,7 +573,6 @@ def test_a_worker_without_a_supervisor_socket_arms_no_gate(monkeypatch) -> None:
         auth = None
 
     assert [m.cls for m in server.http_middleware(Fake())] == [
-        server.EdgeIngressMiddleware,
         server.AccessLogMiddleware,
         server.PrimeMcpSSEMiddleware,
     ]
@@ -730,6 +741,87 @@ async def test_rest_on_local_ingress_does_not_need_the_rest_key_configured(
 
 
 @pytest.mark.anyio
+async def test_signed_rest_withholds_a_settlement_refusal_after_issuer_failure(
+    real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from evermatter import (
+        auth_sessions,
+        write_intake,
+        write_intake_kept,
+        write_intake_redeem,
+        writer_lease,
+    )
+
+    identifier = "c" * 32
+    ref = write_intake.ref_for(identifier)
+    prepare_outage = issuer_unreadable = seeded = marked_refusal = False
+    revalidate = auth_sessions.origin_login_state_sync
+    reaches = write_intake_redeem.reaches
+    invoke = writer_lease.invoke_command
+
+    def authority(who, *, require_owner=False):
+        if issuer_unreadable and require_owner:
+            return auth_sessions.OriginLogin.UNREADABLE
+        return revalidate(who, require_owner=require_owner)
+
+    def check_reach(*args, **kwargs):
+        nonlocal issuer_unreadable
+        permitted = reaches(*args, **kwargs)
+        if prepare_outage:
+            issuer_unreadable = True
+        return permitted
+
+    def seed_and_settle(command, vault, *args, **kwargs):
+        nonlocal seeded, issuer_unreadable
+        if marked_refusal:
+            write_intake.require_receipt_release(principal_module.effective_principal())
+            issuer_unreadable = True
+            raise write_intake_kept.held_read_first_refusal("Fixture note", ref=ref)
+        if command.name == "triage_memory" and not seeded:
+            caller = principal_module.effective_principal()
+            with write_intake._write(vault, create=True) as database:
+                database.execute(
+                    "INSERT INTO intake (id, command, principal, state, kept_custody, error_code, "
+                    "accepted_at, updated_at, next_attempt_at) VALUES (?, 'remember', ?, 'kept', 1, 'SCHEMA_ENUM', 1, 1, 1)",
+                    (identifier, json.dumps(write_intake.principal_record(caller))),
+                )
+            seeded = True
+        return invoke(command, vault, *args, **kwargs)
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", authority)
+    monkeypatch.setattr(write_intake_redeem, "reaches", check_reach)
+    monkeypatch.setattr(writer_lease, "invoke_command", seed_and_settle)
+
+    async with _real_doors(real_worker) as doors:
+        headers = {"authorization": f"Bearer {real_worker.local_token}"}
+
+        async def settle(selected):
+            response = await doors.local.post("/api/triage_memory", headers=headers, json={
+                "ref": selected, "action": "settle", "outcome": "superseded", "why": "Check the earlier save.",
+            })
+            assert selected not in response.text
+            return {key: value for key, value in response.json()["error"].items() if key != "request_id"}
+
+        assert (await settle(ref))["code"] == "KEPT_SAVE_NOT_UNKNOWN"
+        missing_ref = write_intake.ref_for("f" * 32)
+        assert (await settle(missing_ref))["code"] == "QUEUED_WRITE_NOT_FOUND"
+        prepare_outage = True
+        existing = await settle(ref)
+        assert issuer_unreadable
+        issuer_unreadable = False
+        missing = await settle(missing_ref)
+        assert existing == missing
+        assert missing["code"] == "AUTHORIZATION_SESSION_UNAVAILABLE"
+
+        # A regular receipt refusal can carry details even when it did not originate in settlement.
+        issuer_unreadable = False
+        marked_refusal = True
+        assert await settle(ref) == missing
+
+
+@pytest.mark.anyio
 async def test_signed_rest_checks_receipt_authority_at_delivery(
     real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -745,6 +837,7 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
         metrics,
         server_rest,
         write_intake,
+        write_intake_access,
         writer_lease,
     )
 
@@ -753,6 +846,8 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
     unreadable = revoked = seeded = False
     withhold_lookup = False
     withhold_delivery = revoke_delivery = False
+    # One round per lookup: the answer for a login that cannot be verified is under test, not the repeat.
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0)
     dispatched = []
     revalidate = auth_sessions.origin_login_state_sync
     lookup_sequence = write_intake._exact_reference_sequence
@@ -813,7 +908,7 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
         await app(scope, receive, capture)
 
     def count_success(name, labels=None, value=1):
-        if name == "exomem_tool_calls_total" and labels == {"tool": "review_memory", "outcome": "success"}:
+        if name == "evermatter_tool_calls_total" and labels == {"tool": "review_memory", "outcome": "success"}:
             counters_after_send.append(bool(sent_bodies))
         inc_counter(name, labels, value)
 
@@ -1069,6 +1164,7 @@ async def test_signed_rest_names_an_unsettled_save_on_every_reply_while_a_writer
 ) -> None:
     import json
     import sqlite3
+    import time
 
     from evermatter import write_intake, write_intake_access, writer_lease
 
@@ -1080,12 +1176,14 @@ async def test_signed_rest_names_an_unsettled_save_on_every_reply_while_a_writer
         nonlocal holder, record
         if record is None:
             record = write_intake.principal_record(principal_module.effective_principal())
+            # A save that failed just now: a reply leaves out one that failed a week ago.
+            now = time.time()
             with write_intake._write(vault, create=True) as database:
                 assert write_intake_access.ensure_index(database)
                 database.execute(
                     "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
-                    "VALUES (?, 'remember', ?, 'failed', 1, 1, 1)",
-                    (identifier, json.dumps(record)),
+                    "VALUES (?, 'remember', ?, 'failed', ?, ?, 1)",
+                    (identifier, json.dumps(record), now, now),
                 )
             # Naming an unsettled save only reads, so a writer that holds the store delays no reply.
             holder = sqlite3.connect(write_intake.store_path(vault), check_same_thread=False)
@@ -1337,6 +1435,7 @@ async def test_exact_receipt_traces_final_authority_with_request_workers_exhaust
         call_ledger,
         metrics,
         write_intake,
+        write_intake_access,
         write_intake_notice,
         writer_lease,
     )
@@ -1385,10 +1484,12 @@ async def test_exact_receipt_traces_final_authority_with_request_workers_exhaust
         return record_call(**fields)
 
     def observe_counter(name, labels=None, value=1):
-        if name == "exomem_tool_calls_total" and labels.get("tool") == "review_memory":
+        if name == "evermatter_tool_calls_total" and labels.get("tool") == "review_memory":
             counters.append(labels["outcome"])
         inc_counter(name, labels, value)
 
+    # One round: this test's issuer stays unreadable, and the request has 3 s.
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0)
     monkeypatch.setattr(write_intake, "authoritative_reference_request", occupy_workers_after_authentication)
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", issuer)
     monkeypatch.setattr(writer_lease, "invoke_command", read_receipt)
@@ -1558,6 +1659,8 @@ async def test_exact_receipt_refuses_retryably_at_cutoff_while_initial_host_chec
 
     monkeypatch.setattr(connector_boundary, "release_view", stall_host)
     monkeypatch.setattr(call_ledger, "record_call", observe_ledger)
+    # One round per lookup: the cutoff of a single round is under test, not the repeat.
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0)
     ref = write_intake.ref_for("c" * 32)
     headers = {"authorization": f"Bearer {real_worker.local_token}"}
     arguments = {"mode": "queued-write", "ref": ref}
@@ -1822,13 +1925,20 @@ async def test_owner_static_credentials_through_the_tunnel_are_logged_not_refuse
             files={"file": ("a.txt", b"bytes", "text/plain")},
             data={"scope": "Local", "category": "Tunnel"},
         )
+        # The download checks its credential again after its awaits; the count must still see one use.
+        download = await doors.public.get(
+            "/download", params={"path": upload.json()["path"]},
+            headers={**tunnel, "authorization": f"Bearer {UPLOAD_TOKEN}"},
+        )
 
     assert rest.status_code == 200
     assert loopback.status_code == 200
     assert upload.status_code == 201, upload.text
+    assert download.status_code == 200, download.text
     counted = [r.getMessage() for r in caplog.records if "owner_credential_transit" in r.getMessage()]
     assert counted == [
         "event=owner_credential_transit credential=rest_api_key transit=cloudflare",
+        "event=owner_credential_transit credential=upload_token transit=cloudflare",
         "event=owner_credential_transit credential=upload_token transit=cloudflare",
     ]
     # Log-only: the unauthenticated /metrics.json, reachable through the

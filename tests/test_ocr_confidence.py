@@ -241,6 +241,16 @@ def test_words_that_do_not_match_tesseracts_text_keep_the_whole_text() -> None:
     assert reading.split(70) == ("steady qz", "")
 
 
+def test_a_right_to_left_mark_in_tesseracts_text_still_lets_a_doubted_word_be_withheld() -> None:
+    # Tesseract writes U+200F before an Arabic-script word in its text, never in its word list.
+    reading = _reading(("steady", 95.0), ("س", 20.0), ("calm", 90.0), text="steady \u200fس\ncalm")
+
+    kept, dropped = reading.split(70)
+
+    assert kept == "steady\ncalm"
+    assert dropped == "\u200fس"
+
+
 def test_a_reading_without_words_has_no_confidence_and_keeps_its_text() -> None:
     reading = OcrReading("steady", ())
 

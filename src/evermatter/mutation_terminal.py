@@ -7,24 +7,26 @@ import logging
 import re
 import uuid
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import unquote
 
 from . import (
     capabilities,
-    cloud_cell,
     context_refs,
     document_identity,
     memory_refs,
     operation_entries,
     page_ids,
     relation_registry,
+    serving_vault,
     source_result_attribution,
     write_advice,
 )
 from . import curation as curation_module
 from .kbdir import managed_join, managed_split
 from .operation_entries import OutcomeVerb
+from .readings_schema import ATTACH_READINGS_OPERATION
 from .speech_attach_schema import SPEECH_OPERATIONS
 
 log = logging.getLogger(__name__)
@@ -127,6 +129,8 @@ _PLAN_RECEIPT_FIELDS = (
     "audit_correlation",
     # Each supplied value that the write stored in its field's type (`records.with_coerced`).
     "coerced",
+    # Only a write that added the plan's window fields carries this: the owner reviews the schema change.
+    "added_fields",
 )
 
 #: The closed mutation state machine. A client may branch on exactly these values and
@@ -183,6 +187,11 @@ _SPEECH_REPLY_FIELDS = (
     "speakers", "speaker_verification", "names_not_carried", "prior_extraction", "speech_job", "renamed",
     "next_action",
 )
+#: The fields of an attach-readings reply, which the agent reads as built: the ids it revises or retracts later.
+#: `readings_attach` bounds the list by the call's own items.
+_READINGS_REPLY_FIELDS = (
+    "operation", "outcome", "sidecar_path", "readings", "current_readings", "base_text_narrowed", "note",
+)
 #: The media operations whose result reports how many jobs they requeued.
 MEDIA_REQUEUE_OPERATIONS = frozenset({"retry", "reprocess"})
 
@@ -190,8 +199,8 @@ MEDIA_REQUEUE_OPERATIONS = frozenset({"retry", "reprocess"})
 #: `canonical_loop` and by the shipped SKILL.md; `tests/test_plain_write_outcomes.py`
 #: keeps both copies equal to this one.
 NARRATION_RULE = (
-    "Tell the user the user_summary. Give codes, ids, hashes, retries and sync state "
-    "only if asked. State a blocker plainly."
+    "Relay user_summary with the vault name. Give codes, ids, hashes, retries and sync state "
+    "only if asked. Name blockers."
 )
 
 #: Keys a client may branch on. Everything else in a response is advisory.
@@ -270,6 +279,10 @@ _OPERATIONAL_KEYS = frozenset(
         "vocabulary_sync",
         # The paths of the append-only pages a move repointed; the reply names them by title.
         "pointer_repointed_paths",
+        # The pages whose links a remove left pointing nowhere; the reply names them by title.
+        "links_broken_paths",
+        # Whether the page files have caught up with the store: sync state, read at render.
+        "projection",
     }
 )
 
@@ -969,7 +982,7 @@ def _artifact_receipt_projection(result: Any) -> dict[str, Any]:
                         row["warnings_omitted"] = len(item["warnings"]) - _MAX_WARNINGS
                 else:
                     unverified.append("warnings")
-            for key in ("path", "page", "ref"):
+            for key in ("path", "page", "sidecar_path", "ref"):
                 if key in item and string(item[key], limit=2048):
                     row[key] = item[key]
             if "identity" in item:
@@ -1656,6 +1669,8 @@ def _undeclared_referents_projection(leaf: Any) -> dict[str, Any] | None:
     Same posture as `_entity_candidate_projection`: kept at compact detail, and a malformed
     or oversized block is DROPPED rather than allowed to widen the wire contract.
     """
+    from .capture_sweep import referents_guidance
+
     if not isinstance(leaf, Mapping):
         return None
     for container_key in ("creation", "semantic", "source", None):
@@ -1669,7 +1684,8 @@ def _undeclared_referents_projection(leaf: Any) -> dict[str, Any] | None:
         projected = [_undeclared_referent(item) for item in names]
         if any(item is None for item in projected):
             continue
-        return {"names": projected}
+        guidance = referents_guidance()
+        return None if guidance is None else {"names": projected, "guidance": guidance}
     return None
 
 
@@ -2601,14 +2617,7 @@ def _user_summary(
         head = f"Already {verb}"
     else:
         return None
-    path = result.get("path")
-    paths = result.get("paths")
-    if isinstance(path, str):
-        names = [path]
-    elif isinstance(paths, (list, tuple)):
-        names = [item for item in paths if isinstance(item, str)]
-    else:
-        names = []
+    names = written_paths(result)
     # A stored row whose path did not read is in the batch rows, named by its `file_id`, but not in `paths`.
     # The sentence counts the files the rows say were stored, so it never reads as fewer than `summary.stored`.
     # `_batch_rows` lists the rows with a path first, so the ids of the unnamed files follow the paths.
@@ -2624,6 +2633,111 @@ def _user_summary(
         # A replacement stores `paths` as [old, new]. The person now has the new page, so it leads.
         return f"{head} -> {names[1]}, was {names[0]}"
     return _lead(head, names) + _capture_clauses(result, head, verb)
+
+
+def written_paths(result: Mapping[str, Any]) -> list[str]:
+    """The paths a terminal stores as written: its `path`, or its `paths`."""
+    path = result.get("path")
+    paths = result.get("paths")
+    if isinstance(path, str):
+        return [path]
+    if isinstance(paths, (list, tuple)):
+        return [item for item in paths if isinstance(item, str)]
+    return []
+
+
+#: The held paths that a reply's diagnostics name; the blocker sentence counts the rest.
+_MAX_HELD_PATHS = 8
+
+
+def _held_sentence(holds: Sequence[Any]) -> str:
+    """The blocker sentence of a held save: what differs, then each choice the holds offer now and what it does.
+
+    The resolution decides whether this save survives, so the sentence names only the choices that the store
+    still offers (keep-mine closes once a later save moves the page) and says what each does for the hold's
+    kind, spelled for the serving surface.
+    """
+    from . import held_operation
+    from .vault_store import held, projector
+
+    one = len(holds) == 1
+    kinds = {hold.kind for hold in holds}
+    verb = "deleted" if kinds == {projector.HELD_DELETE} else "changed" if kinds == {projector.HELD_EDIT} else (
+        "changed or deleted")
+    sentence = (
+        f"The page file was {verb} outside Evermatter, so the file and the save differ" if one else
+        f"{len(holds)} page files were {verb} outside Evermatter, so those files and the save differ"
+    )
+    files = "file" if one else "files"
+    clauses = []
+    for choice in (held.KEEP_STORE, held.KEEP_MINE):
+        offering = [hold for hold in holds if choice in hold.choices]
+        if not offering:
+            continue
+        if choice == held.KEEP_STORE:
+            # Keep-store first saves the person's bytes outside the vault (`held._export`); a deleted file has none.
+            edits = sum(hold.kind == projector.HELD_EDIT for hold in offering)
+            does = (
+                f"which keeps this save and writes it to the {files}" if not edits else
+                f"which keeps this save, writes it to the {files} and moves the person's "
+                f"{'edit' if edits == 1 else 'edits'} to the {held.EXPORT_FOLDER} folder"
+            )
+        else:
+            mine = {hold.kind for hold in offering}
+            does = (
+                "which deletes the page, and this save with it" if mine == {projector.HELD_DELETE} and one else
+                "which deletes the pages, and this save with them" if mine == {projector.HELD_DELETE} else
+                f"which replaces this save with the {files}" if mine == {projector.HELD_EDIT} else
+                "which replaces this save with each changed file and deletes each page whose file was deleted"
+            )
+        part = f"for {len(offering)} of them, " if len(offering) < len(holds) else ""
+        clauses.append(f"{part}{choice}, {does}")
+    if not clauses:
+        # Only a held binary offers no choice here.
+        return f"{sentence}. {held.BINARY_BLOCK.removesuffix('.')}"
+    resolve = capabilities.active_call_text("maintain_memory", {"mode": held_operation.RESOLVE_MODE})
+    return f"{sentence} until a person picks {', or '.join(clauses)}, through {resolve}"
+
+
+def projection_report(vault_root: Path, paths: Sequence[str]) -> tuple[dict[str, Any] | None, str | None]:
+    """The `projection` diagnostic of a save's `paths` and the blocker sentence for `user_summary`.
+
+    Read when a reply or a receipt lookup renders, never stored: a later lookup reads the files as they
+    stand then. Both are None in a file-mode vault, where the files are the store. Only a hold adds a
+    sentence for the person; a wait is sync state, which `NARRATION_RULE` keeps to the diagnostics.
+    """
+    from .vault_store import projector
+
+    found = projector.projection_of(vault_root, list(paths)) if paths else None
+    if found is None:
+        return None, None
+    report: dict[str, Any] = {"state": found.state}
+    blocker = None
+    if found.state == projector.PENDING:
+        if found.age_seconds is not None:
+            report["age_seconds"] = found.age_seconds
+        if found.age_seconds is not None and found.age_seconds < projector.PROJECTION_GRACE_SECONDS:
+            report["note"] = "The page file catches up shortly."
+        elif found.age_seconds is not None:
+            report["note"] = f"The page file has waited {found.age_seconds} seconds to catch up."
+        else:
+            report["note"] = "The page file has not caught up yet."
+    elif found.state == projector.HELD:
+        report["held"] = [hold.path for hold in found.holds[:_MAX_HELD_PATHS]]
+        blocker = _held_sentence(found.holds)
+        report["note"] = blocker + "."
+    elif found.state == projector.UNKNOWN:
+        report["note"] = "Whether the page file has caught up could not be read."
+    return report, blocker
+
+
+def _plan_fields_added(leaf: Any) -> list[str]:
+    """The window fields that a plan write declared on its plan, as its receipt names them."""
+    from . import planning
+
+    if not valid_planning_receipt(leaf) or not isinstance(leaf.get("added_fields"), list):
+        return []
+    return [name for name in planning.WINDOW_FIELDS if name in leaf["added_fields"]]
 
 
 def _capture_clauses(result: Mapping[str, Any], head: str, verb: OutcomeVerb | None) -> str:
@@ -2684,8 +2798,9 @@ def _is_adoption_leaf(leaf: Any) -> bool:
 
 
 #: Leaf operations whose reply is one sentence for the owner. `project_binding` lists or removes a repository
-#: or a working folder on a project, which names no page for the generic "Saved" lead to cite.
-_STATED_OUTCOME_OPERATIONS = frozenset({"approve_procedure", "project_binding"})  # nosemgrep: ep-word-set -- leaf operation names that this module and commands define.
+#: or a working folder on a project, which names no page for the generic "Saved" lead to cite. `manage_packs`
+#: installs, upgrades or switches parts whose pages the reply lists itself, so its own sentence leads.
+_STATED_OUTCOME_OPERATIONS = frozenset({"approve_procedure", "project_binding", "manage_packs"})  # nosemgrep: ep-word-set -- leaf operation names that this module and commands define.
 
 
 def _stated_outcome(leaf: Any) -> str | None:
@@ -2710,9 +2825,15 @@ def is_canonical_terminal(result: Any) -> bool:
 
 
 def project_terminal(
-    result: Any, detail: ResponseDetail = "compact", *, outcome_verb: OutcomeVerb | None = None
+    result: Any, detail: ResponseDetail = "compact", *, outcome_verb: OutcomeVerb | None = None,
+    vault_root: Path | None = None, leaf_reply: bool = False,
 ) -> Any:
-    """Project a canonical terminal, preserving unversioned legacy results."""
+    """Project a canonical terminal, preserving unversioned legacy results.
+
+    With `vault_root`, a committed write in a store-mode vault reads its `projection` now
+    (`projection_report`); without it, the reply carries none. A `leaf_reply` command's legacy reply is
+    exactly its leaf's fields (`Command.leaf_reply`), so it carries no advice state.
+    """
     if not isinstance(detail, str) or detail not in _RESPONSE_DETAILS:
         raise ValueError("response_detail must be one of: compact, full, legacy")
     if not is_canonical_terminal(result):
@@ -2741,7 +2862,7 @@ def project_terminal(
         else None
     )
     if detail == "legacy":
-        if advice_sync is not None and isinstance(leaf, Mapping):
+        if advice_sync is not None and isinstance(leaf, Mapping) and not leaf_reply:
             return source_result_attribution.carry(leaf, {**leaf, "sync": advice_sync})
         return leaf
     compact: dict[str, Any] = {}
@@ -2784,16 +2905,15 @@ def project_terminal(
         user_summary = left_out
     records_routing = _records_routing_projection(leaf)
     if user_summary is not None:
-        # Named at render time from the deployment, so a replay of the stored terminal reads the
-        # same. Two connectors can present one display name; the sentence says which store it was.
+        # Named at render time from the deployment, so a replay of the stored terminal shows the current
+        # label. Two connectors can present one display name; the sentence says which vault it was.
         compact["user_summary"] = (
-            f"{user_summary}{_unfiled_record_clause(records_routing)} "
-            f"({cloud_cell.store_identity()['name']})"
+            f"{user_summary}{_unfiled_record_clause(records_routing)} {serving_vault.summary_suffix()}"
         )
-        # An update that dropped relations, a compact observation whose source link went to the
-        # page, a dated observation, an entity saved without a refused edge or with an affiliation
-        # kept as text, or a kind-changing move that kept fields or left links in debt reports its
-        # effect where the person reads the reply.
+        # An update that dropped relations, a compact observation whose source link went to the page,
+        # a dated observation, an entity saved without a refused edge or with an affiliation kept as
+        # text, a kind-changing move that kept fields or left links in debt, or an observation whose
+        # text ends like tags reports its effect where the person reads the reply.
         if (
             isinstance(leaf, Mapping)
             and (
@@ -2805,10 +2925,28 @@ def project_terminal(
                 or leaf.get("relations_cited")
                 or leaf.get("kind_defaulted")
                 or leaf.get("observation_at_end")
+                or leaf.get("suffix_read")
+                or leaf.get("links_broken")
+                or leaf.get("links_unchecked")
             )
             and isinstance(leaf.get("outcome"), str)
         ):
             compact["user_summary"] += f". {leaf['outcome']}"
+        if isinstance(leaf, Mapping) and isinstance(broken := leaf.get("links_broken"), list):
+            # A remove left these readable pages linking to nothing; the agent tells the person.
+            compact["links_broken"] = [title for title in broken if isinstance(title, str)]
+            compact["links_broken_paths"] = [
+                path for path in leaf.get("links_broken_paths") or () if isinstance(path, str)
+            ]
+            if isinstance(count := leaf.get("links_broken_count"), int):
+                compact["links_broken_count"] = count
+        if isinstance(leaf, Mapping) and leaf.get("links_unchecked") is True:
+            compact["links_unchecked"] = True
+        if added := _plan_fields_added(leaf):
+            # The person hears of the schema change that the write made to their plan, not only the agent.
+            # Plain words, since the agent repeats this to the person; Planning fixes the two window fields.
+            words = {("window_start",): "a start date field", ("window_end",): "an end date field"}
+            compact["user_summary"] += f". This plan now has {words.get(tuple(added), 'start and end date fields')}"
     flagged = _identity_findings(artifact_receipt)
     if flagged and "user_summary" in compact:
         compact["user_summary"] += f". {flagged[0][1]}"
@@ -2826,6 +2964,12 @@ def project_terminal(
             page["title"] for page in repointed[:_MAX_REPOINTED_PAGES]
         ]
         compact["pointer_repointed_paths"] = [page["path"] for page in repointed]
+    if vault_root is not None and result.get("state") == "committed" and result.get("ok") is True:
+        projection, blocker = projection_report(vault_root, written_paths(result))
+        if projection is not None:
+            compact["projection"] = projection
+        if blocker is not None and "user_summary" in compact:
+            compact["user_summary"] += f". {blocker}"
     compact.update({key: result[key] for key in _ENVELOPE_KEYS if key in result})
     if "idempotency_key" in result:
         compact["idempotency_key"] = result["idempotency_key"]
@@ -2894,6 +3038,8 @@ def project_terminal(
             compact["outcome"] = stated_outcome
     elif isinstance(leaf, Mapping) and leaf.get("operation") in SPEECH_OPERATIONS:
         compact.update({key: leaf[key] for key in _SPEECH_REPLY_FIELDS if key in leaf})
+    elif isinstance(leaf, Mapping) and leaf.get("operation") == ATTACH_READINGS_OPERATION:
+        compact.update({key: leaf[key] for key in _READINGS_REPLY_FIELDS if key in leaf})
     elif isinstance(leaf, Mapping) and leaf.get("operation") == "configure_memory":
         # The configuration contract is metadata-only and bounded by the
         # canonical prominence vocabulary. Keep the newly effective contract
@@ -3051,6 +3197,14 @@ def project_terminal(
         warning = leaf.get("graph_rebuild_warning")
         if isinstance(warning, str) and 0 < len(warning) <= 128:
             compact["graph_rebuild_warning"] = warning
+    # A reconcile whose search-index step did not finish says so, with what to do next, in the default detail
+    # too. Reconcile owns the states; this checks only their shape.
+    lexical = leaf.get("lexical_status") if isinstance(leaf, Mapping) else None
+    if isinstance(lexical, str) and lexical.isidentifier() and len(lexical) <= 32:
+        compact["lexical_status"] = lexical
+        next_step = leaf.get("lexical_next_step")
+        if isinstance(next_step, str) and 0 < len(next_step) <= 512:
+            compact["lexical_next_step"] = next_step
     structure_suggestion = _structure_suggestion_projection(leaf)
     if structure_suggestion is not None:
         compact["structure_suggestion"] = structure_suggestion

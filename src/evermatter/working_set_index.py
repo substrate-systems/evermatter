@@ -28,7 +28,9 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import json
 import logging
+import operator
 import os
 import re
 import sqlite3
@@ -37,7 +39,7 @@ import time
 import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1064,53 +1066,68 @@ def _kb_walk_member(skip_folders: frozenset[str]) -> Callable[[str], bool]:
     A page that the store holds may have no file yet, so only its path can say whether the walk
     would list it. The managed root is read once, for a loop over a corpus.
     """
+    from . import reserved_paths
+
     under = managed_splitter()
+    reserved = find_corpus.reserved_test(reserved_paths)
 
     def admits(rel: str) -> bool:
         below = under(rel)
+        if below is None or not rel.lower().endswith(".md"):
+            return False
+        parts = below.split("/")
         return (
-            below is not None
-            and rel.lower().endswith(".md")
-            and not any(_skipped_name(part, skip_folders) for part in below.split("/"))
+            not find_corpus.is_sync_conflict_copy(parts[-1])
+            and not any(_skipped_name(part, skip_folders) for part in parts)
+            and not reserved(below)
         )
 
     return admits
+
+
+def _kb_walk_rule(skip_folders: frozenset[str], reserved_paths) -> find_corpus.EntryRule:
+    """`_walk_kb`'s entry rule: its own name rule, with the shared reserved and kind tests of `find_corpus.walk_md`."""
+
+    def name(folder: find_corpus.WalkFolder, entry_name: str, directory: bool) -> bool:
+        # The managed root's own entries: in a `root` vault, the ones that sit outside it (`kbdir`'s rule).
+        if _skipped_name(entry_name, skip_folders) or (folder.top and outside_managed_root(entry_name)):
+            return False
+        return directory or find_corpus.walk_name_admits(entry_name, directory=False)
+
+    return find_corpus.EntryRule(name, find_corpus.walk_kind, find_corpus.reserved_test(reserved_paths))
 
 
 def _walk_kb(
     vault_root: Path,
     *,
     skip_folders: frozenset[str] = _SKIP_DIR_NAMES,
-    skip: Callable[[Path], bool] | None = None,
+    skip: Callable[[str], bool] | None = None,
 ):
     """Walk the KB tree, skipping dot-directories and `skip_folders` (the
     vault's effective `anchors.skip_folders` convention — case-sensitive,
     exactly as this walk always compared its own skip list).
 
-    `skip` is asked about each Markdown-named entry before the walk tests it, as
+    It leaves out what `find_corpus.walk_md` leaves out by kind and by the reserved registry: a
+    link, a junction, a file with another hard link and a reserved path, and also a sync conflict
+    copy. It takes each folder's entries by name and walks from a stack, and that order reaches
+    its readers: an anchor keeps its first links in walk order.
+
+    `skip` is asked about each Markdown-named entry, by its path string, before the walk tests it, as
     `find_corpus.walk_md`'s is: the store lists the pages it holds, and their files are left alone."""
+    from . import reserved_paths
+
     root = managed_root(Path(vault_root))
     if not root.is_dir():
         return
-    stack = [root]
-    while stack:
-        directory = stack.pop()
-        try:
-            entries = sorted(directory.iterdir(), key=lambda item: item.name)
-        except OSError:
-            continue
-        top = directory is root
-        for entry in entries:
-            name = entry.name
-            # The managed root's own entries: in a `root` vault, the ones that sit outside it (`kbdir`'s rule).
-            if _skipped_name(name, skip_folders) or (top and outside_managed_root(name)):
-                continue
-            if skip is not None and entry.suffix.lower() == ".md" and skip(entry):
-                continue
-            if entry.is_dir():
-                stack.append(entry)
-            elif entry.suffix.lower() == ".md":
-                yield entry
+    for entry, _info in find_corpus.walk_tree(
+        root,
+        _kb_walk_rule(skip_folders, reserved_paths),
+        skip=skip,
+        # By name, as `sorted` orders the names.
+        sort_key=operator.attrgetter("name"),
+        stacked=True,
+    ):
+        yield Path(entry.path)
 
 
 def _source_signature(path: Path, stored: freshness.FileSignature | None = None) -> str:
@@ -2250,7 +2267,7 @@ class ManifestReadBudgetExhausted(RuntimeError):
 
 
 @contextmanager
-def _within_request_budget() -> Iterator[None]:
+def within_request_budget() -> Iterator[None]:
     """Run a manifest discovery under the request's deadline, a stage reserve before it, unless one is bound already."""
     budget = request_budget.current()
     if budget is None or request_budget.current_checkpoint() is not None:
@@ -2262,7 +2279,7 @@ def _within_request_budget() -> Iterator[None]:
                 yield
     except request_budget.ReadBudgetExhausted:
         budget.note_truncated("working_set.collection_manifests")
-        raise ManifestReadBudgetExhausted from None
+        raise ManifestReadBudgetExhausted("working_set.collection_manifests") from None
 
 
 def collection_manifests(
@@ -2282,7 +2299,8 @@ def collection_manifests(
     if bound_writer(vault_root) is not None:
         from . import structured_collections
 
-        return structured_collections.discover_collections(Path(vault_root))
+        with within_request_budget():
+            return structured_collections.discover_collections(Path(vault_root))
     published = published_collection_manifests(vault_root, generation, token=token)
     if published is not None:
         return published
@@ -2298,13 +2316,13 @@ def collection_manifests(
     try:
         # The shared set is the owner's, as `_write` derives it, and no request binds this
         # thread to the store, so the store this process serves is read beside its thread.
-        with principal.owner_local_producer(vault_root, "working_set_index"), _within_request_budget():
+        with principal.owner_local_producer(vault_root, "working_set_index"), within_request_budget():
             manifests = store_runtime.read_served(vault_root, discover)
     except (CollectionStoreError, OpError):
         # A store that cannot answer now leaves its collections out of this answer alone:
         # publishing that set would keep them out until the index next moves.
         log.debug("activation: the collection store could not answer manifest discovery", exc_info=True)
-        with _within_request_budget():
+        with within_request_budget():
             return discover()
     if _may_store(vault_root, generation, sidecar_identity(token)):
         publish_collection_manifests(vault_root, generation, manifests, token=token)
@@ -2859,6 +2877,52 @@ class WorkingSetIndex:
             for name, path in rows:
                 out.setdefault(str(name), []).append(str(path))
         return {name: tuple(paths) for name, paths in out.items()}
+
+    def paths_for_name_prefixes(
+        self, prefixes: Iterable[str], *, stamp: str, conventions_hash: str, limit: int,
+    ) -> tuple[set[str], bool]:
+        """Read bounded hints from one already published name map."""
+        paths: set[str] = set()
+        if not stamp or disabled() or not self.path.is_file():
+            return paths, False
+        try:
+            with closing(sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=0)) as conn:
+                conn.execute("BEGIN")
+                if conn.execute("SELECT value FROM index_meta WHERE key = 'freshness_key'").fetchone() != (stamp,):
+                    return paths, False
+                if conn.execute("SELECT value FROM meta WHERE key = 'conventions_hash'").fetchone() != (conventions_hash,):
+                    return paths, False
+                complete = True
+                # Seek exact names and names followed by whitespace, skipping paths and longer words.
+                # NFKC folds the other Unicode space characters to ASCII space.
+                bounds = [
+                    interval
+                    for prefix in sorted(prefixes)
+                    for interval in (
+                        (prefix, prefix + "!"),
+                        *((prefix + chr(mark), prefix + chr(mark + 1)) for mark in (0x85, 0x1680, 0x2028, 0x2029)),
+                    )
+                ]
+                for (encoded,) in conn.execute(
+                    """
+                    SELECT (
+                        SELECT json_group_array(path) FROM (
+                            SELECT path FROM page_names
+                            WHERE name >= json_extract(wanted.value, '$[0]')
+                              AND name < json_extract(wanted.value, '$[1]')
+                            LIMIT ?
+                        )
+                    )
+                    FROM json_each(?) AS wanted
+                    """,
+                    (limit + 1, json.dumps(bounds)),
+                ):
+                    rows = json.loads(encoded)
+                    complete = complete and len(rows) <= limit
+                    paths.update(rows[:limit])
+        except sqlite3.Error:
+            return set(), False
+        return paths, complete
 
     def anchors(self) -> tuple[AnchorRow, ...]:
         """Every anchor row, copy-on-write cached on the sidecar's write token."""

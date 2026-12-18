@@ -20,6 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 from test_activate_context_maps import _activate
+from test_connector_boundary import configured_boundary  # noqa: F401
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import (
     ALPHA,
@@ -51,6 +52,7 @@ from evermatter import (
     project_keys,
     reconcile,
     reserved_paths,
+    semantic_contract,
     warmup,
     working_set,
     working_set_runtime,
@@ -61,7 +63,7 @@ from evermatter.audit import AuditFinding, AuditReport
 from evermatter.collection_store import connection, preview
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.find_types import FindTimings, Hit
-from evermatter.governance import egress
+from evermatter.governance import egress, policy
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 from evermatter.kbdir import managed_join
 from evermatter.vault_store import importer, ownership, read, write
@@ -236,7 +238,7 @@ def test_find_get_page_and_listing_answer_from_the_store_when_every_projected_fi
 def restrict_external(root, selector):
     """An active policy: pages that `selector` (a scope selector line) names are withheld from the
     external audience."""
-    governance = root / "Knowledge Base" / "_Governance"
+    governance = policy.governance_root(root)
     (governance / "scopes").mkdir(parents=True)
     (governance / "rules").mkdir()
     (governance / "scopes" / "secret.yaml").write_text(
@@ -981,13 +983,18 @@ def test_a_governed_write_and_a_reconcile_in_store_mode_start_no_file_mode_repai
     assert lexstore.get_store(served)._stranded_scopes == set()
 
 
+@pytest.mark.parametrize("neutral_scope", [False, True], ids=["tag-scope", "with-class-scope"])
 def test_a_store_page_tagged_into_a_restricted_scope_is_withheld_whatever_its_projected_file_says(
-    stored, writer  # noqa: F811
+    stored, writer, neutral_scope  # noqa: F811
 ):
     """A decision read from the projected file releases a page that the store already holds in a
     restricted scope (the file still has the old tags, or none), and withholds an open page whose
     file has not been written yet."""
+    from test_governance_egress import write_neutral_class_scope
+
     restrict_external(stored, 'tags: ["secret"]')
+    if neutral_scope:
+        write_neutral_class_scope(stored)
     restricted = "Knowledge Base/Notes/Gen/Restricted.md"
     open_page = "Knowledge Base/Notes/Gen/Open.md"
     write.commit(
@@ -1000,7 +1007,7 @@ def test_a_store_page_tagged_into_a_restricted_scope_is_withheld_whatever_its_pr
                     restricted,
                     b"---\ntitle: R\ntype: note\ntags: [secret]\n---\n# R\n\nHeld back.\n",
                 ),
-                write.PagePut(open_page, b"---\ntitle: O\ntype: note\n---\n# O\n\nOpen.\n"),
+                write.PagePut(open_page, b"---\ntitle: O\ntype: note\nsensitivity: [health]\n---\n# O\n\nOpen.\n"),
             ),
         ),
     )
@@ -1421,6 +1428,61 @@ def test_a_bound_store_decides_whether_a_caller_is_restricted_as_file_mode_does(
     assert read.holds_file(store_root, f"{folders['store']}/One.md") is restricted
 
 
+#: Who saves, whether the host's connector ceiling fences them from a scope, and whether a page that the
+#: scope holds is withheld from them in a bound store and in file mode. The caller that no surface bound has
+#: no principal: a bound store reads it as the fail-closed floor (`effective_principal`), and file mode reads
+#: it as unrestricted wherever no connector boundary is armed.
+SAVING_CALLERS = {
+    "the owner": (owner_principal(surface="mcp"), False, False, False),
+    "an external caller": (EXTERNAL, False, True, True),
+    "an owner fenced by the connector ceiling": (None, True, True, True),
+    "a caller that no surface bound": (None, False, True, False),
+}
+
+
+@pytest.mark.timeout(300)
+@pytest.mark.parametrize("caller", SAVING_CALLERS)
+def test_a_save_in_a_bound_store_withholds_from_each_restricted_caller_what_file_mode_does(
+    request, vault, caller  # noqa: F811
+):
+    """A store-thread save skips the release filter for the owner, whom it costs minutes. A save that gates
+    the skip on who the caller is, drops the principal that keeps an unbound caller restricted, or drops the
+    filter for everyone, builds the corpus that its link resolution reads with a page that its caller may
+    not see: the page's title shows through a link."""
+    who, fenced, withheld_in_a_bound_store, withheld_in_file_mode = SAVING_CALLERS[caller]
+    if fenced:
+        _config, authenticate = request.getfixturevalue("configured_boundary")
+        who = authenticate("limited")  # the owner's login, denied the private scope by the host
+        hidden = "Knowledge Base/Notes/private.md"
+    else:
+        restrict_external(vault, 'paths: ["Knowledge Base/Notes/Secret/**"]')
+        hidden = "Knowledge Base/Notes/Secret/S.md"
+        (vault / hidden).parent.mkdir(parents=True)
+        (vault / hidden).write_text(
+            "---\ntitle: Merger Plan Codename\ntype: note\n---\n# S\n\nThe keeper's private log.\n"
+        )
+    build_indexes(vault)
+
+    def released(root):
+        """Whether the corpus that a save builds holds the hidden page as a page that its caller may read."""
+        # `None` lifts the owner that the `vault` fixture binds for the whole test, as a call that no surface bound.
+        with request_scope(who):
+            context, _census = semantic_contract.build_corpus_context_with_census(root)
+        return context.pages[hidden].type_basis is not None
+
+    assert released(vault) is not withheld_in_file_mode
+
+    store_root = request.getfixturevalue("stored")
+    bound = request.getfixturevalue("writer")
+    token = preview._BOUND.set((store_root.resolve(), bound, False))
+    try:
+        in_a_bound_store = released(store_root)
+    finally:
+        preview._BOUND.reset(token)
+
+    assert in_a_bound_store is not withheld_in_a_bound_store
+
+
 @pytest.mark.timeout(300)
 @pytest.mark.parametrize("reads", ["the store", "the files"])
 def test_attention_counts_the_capped_contradiction_pairs_for_the_owner_of_a_bound_store(
@@ -1569,13 +1631,13 @@ def test_the_terminal_ui_counts_the_stored_notes_and_starts_no_file_warm_up(
     """A session that starts the file warm-up in a store-mode vault builds its catalogue and drain
     queues from files that the vault does not have, and its home screen counts a note that only the
     store holds as none."""
-    from evermatter.tui.backend import ExomemBackend
+    from evermatter.tui.backend import EvermatterBackend
 
     started = []
     monkeypatch.setattr(warmup, "start_background", lambda root: started.append(root))
     # The lean fallback sets process-wide environment variables, which this test must not leak.
-    monkeypatch.setattr(ExomemBackend, "_apply_lean_fallback", staticmethod(lambda: None))
-    backend = ExomemBackend(str(stored))
+    monkeypatch.setattr(EvermatterBackend, "_apply_lean_fallback", staticmethod(lambda: None))
+    backend = EvermatterBackend(str(stored))
     assert backend.resolve_vault().initialized
     notes = backend.corpus_size()["notes"]
 

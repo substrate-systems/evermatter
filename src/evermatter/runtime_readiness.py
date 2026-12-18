@@ -429,6 +429,28 @@ def _public_lexical_repair(value: object) -> dict[str, object] | None:
     }
 
 
+def public_parser_pass(value: Mapping[str, Any] | None) -> dict[str, object]:
+    """Project the store's parser pass into fixed, content-free fields: a state, two page counts and two parser versions.
+
+    A missing or unreadable measurement reads ``unknown`` with no counts, never ``current`` or zero.
+    """
+    from .vault_store.read import PASS_CURRENT, PASS_RUNNING, PASS_UNKNOWN
+
+    state = value.get("state") if isinstance(value, Mapping) else None
+
+    def count(name: str) -> int | None:
+        raw = value.get(name) if isinstance(value, Mapping) else None
+        return raw if type(raw) is int and raw >= 0 else None
+
+    return {
+        "state": state if state in (PASS_RUNNING, PASS_CURRENT) else PASS_UNKNOWN,
+        "pages_done": count("pages_done"),
+        "pages_total": count("pages_total"),
+        "required_parser": count("required_parser"),
+        "recorded_parser": count("recorded_parser"),
+    }
+
+
 def _public_catalogue_lag(retrieval: Mapping[str, Any]) -> dict[str, object]:
     """Project a served catalogue lag into fixed, content-free fields."""
     raw_scopes = retrieval.get("lagging_scopes")
@@ -465,6 +487,7 @@ def build_runtime_readiness(
     originals: Mapping[str, Any] | None = None,
     original_storage: Mapping[str, Any] | None = None,
     matrix_warm: str | None = None,
+    vault_store: Mapping[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Build the public readiness payload from already-measured coordination state.
 
@@ -496,7 +519,7 @@ def build_runtime_readiness(
         # unmeasured lease is exactly what takeover must not be attempted on.
         # It says nothing about a standalone cell: with no coordinator there is
         # no lease to confirm, and the contract is that standalone stays ready
-        # without multi-host coordination.  `enabled` is safe to trust in the
+        # without writer-lease coordination.  `enabled` is safe to trust in the
         # timed-out payload because it is read from the environment rather than
         # from the probe that failed.
         if coordination.get("status_timed_out") is True:
@@ -584,6 +607,9 @@ def build_runtime_readiness(
         payload["original_storage"] = dict(original_storage)
     if matrix_warm is not None:
         payload["matrix_warm"] = {"state": matrix_warm}
+    if vault_store is not None:
+        # A Cloud cell's mode (a closed set) and cell-init's last outcome code (any code-shaped token; `cell_store`).
+        payload["vault_store"] = {"mode": vault_store["mode"], "last_outcome": vault_store["last_outcome"]}
     return payload
 
 
@@ -827,6 +853,12 @@ def _bounded_coordination_status(
     return value
 
 
+def configured_vault_path() -> Path | None:
+    # A relative path would probe whichever boundary the service's cwd happens to name.
+    raw = os.environ.get("EVERMATTER_VAULT_PATH", "").strip()
+    return Path(raw) if Path(raw).is_absolute() else None
+
+
 def runtime_readiness(
     *,
     mcp_tool_surface_sha256: str | None,
@@ -840,17 +872,7 @@ def runtime_readiness(
     coordination: Mapping[str, Any]
     configured_vault: Path | None = None
     try:
-        configured_raw = os.environ.get("EVERMATTER_VAULT_PATH", "").strip()
-        # Only an absolute path names a boundary this process can probe. A
-        # relative one resolves against whatever the service's cwd happens to
-        # be, so it would measure some other boundary and publish that as this
-        # vault's state; that is a blind "free", which is the failure being
-        # fixed here. Fall through to the process-local `unknown` instead.
-        configured_vault = (
-            Path(configured_raw)
-            if configured_raw and Path(configured_raw).is_absolute()
-            else None
-        )
+        configured_vault = configured_vault_path()
         measured = _bounded_coordination_status(
             configured_vault,
             _coordination_readiness_status,
@@ -895,7 +917,47 @@ def runtime_readiness(
         originals=_measure_originals(configured_vault),
         original_storage=original_pool.held_activation(),
         matrix_warm=readiness.matrix_warm_state(),
+        vault_store=_vault_store_at_start,
     )
+
+
+def measure_parser_pass(vault: Path) -> dict[str, Any] | None:
+    """Measure parser diagnostics off the event loop. None when the vault has no store.
+
+    A read that fails is ``unknown``: readiness must answer, and a guess of ``current`` would hide a pass.
+    """
+    try:
+        from .vault_store import read
+
+        found = read.parser_pass_now(vault)
+        return None if found is None else public_parser_pass(found.figures())
+    except Exception:  # noqa: BLE001 - readiness must answer; an unknown pass is still an answer
+        return public_parser_pass(None)
+
+
+# Read once at start, not per probe: only cell-init changes the mode and the outcome, and it runs before this
+# process, so a per-probe read would tie the kubelet's health check to the store for the same answer.
+_vault_store_at_start: dict[str, str | None] | None = None
+
+
+def measure_vault_store_at_start(vault: Path) -> None:
+    """Hold the serving process's ``vault_store`` block; a block it could not read at start stays unknown."""
+    global _vault_store_at_start
+    _vault_store_at_start = _measure_vault_store(vault)
+
+
+def _measure_vault_store(vault: Path | None) -> dict[str, str | None] | None:
+    """A Cloud cell's ``vault_store`` block, which cellctl reads as it reads ``retrieval.state``; local installs omit it."""
+    from . import cloud_cell
+
+    if not cloud_cell.cloud_mode_enabled():
+        return None
+    from . import cell_store
+
+    try:
+        return cell_store.readiness_block(vault)
+    except Exception:  # noqa: BLE001 - readiness must answer; an unknown block is still an answer
+        return {"mode": cell_store.UNKNOWN, "last_outcome": cell_store.UNKNOWN}
 
 
 def _measure_originals(vault: Path | None) -> dict[str, Any]:

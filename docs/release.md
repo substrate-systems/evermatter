@@ -2,7 +2,7 @@
 
 # Release checklist
 
-exomem is source-first today: users can install from a checkout with `uv`.
+Evermatter is source-first today: users can install from a checkout with `uv`.
 Release Please manages version bumps, `CHANGELOG.md`, tags, and GitHub Releases.
 When `PYPI_PUBLISH_ENABLED=true` is configured for the repository, release-created
 workflows also publish the wheel/sdist to PyPI using trusted publishing.
@@ -51,9 +51,9 @@ docker run --rm ghcr.io/substrate-systems/evermatter:latest demo --json
 Optional host-specific checks:
 
 ```bash
-uv run python -m exomem doctor --profile hybrid
-uv run python -m exomem doctor --profile media
-uv run python -m exomem doctor --profile remote
+uv run python -m evermatter doctor --profile hybrid
+uv run python -m evermatter doctor --profile media
+uv run python -m evermatter doctor --profile remote
 ```
 
 Run the optional checks only on machines configured for those profiles. `media`

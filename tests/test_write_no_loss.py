@@ -35,6 +35,7 @@ from evermatter import (
     metrics,
     operation_entries,
     request_budget,
+    serving_vault,
     write_intake,
     write_intake_access,
     write_intake_capacity,
@@ -245,7 +246,7 @@ def test_a_save_refused_at_a_full_kept_cap_names_the_owner_review_and_counts_the
 
     assert error["message"].endswith(
         "Kept saves are full: the owner can review them, or run `evermatter intake list` on the "
-        "vault's host.")
+        "vault's host. " + serving_vault.FAILED_WRITE_RULE)
     assert _misses("scope_rows") == before + 1
     assert [row["arguments"] for row in _kept_rows(vault)] == [first]
 
@@ -335,7 +336,7 @@ def test_a_plan_item_its_tool_refuses_replies_not_saved_and_keeps_the_call_as_se
 
     ref = error["kept"]["ref"]
     assert error["message"].startswith("Not saved: add_plan_item: `item`: ")
-    assert error["message"].endswith(f"Your input is kept as {ref}.")
+    assert error["message"].endswith(f"Your input is kept as {ref}. {serving_vault.FAILED_WRITE_RULE}")
     assert error["kept"]["redeem"] == {
         "tool": "manage_memory", "arguments": {"operation": "review.redeem_save", "arguments": {"ref": ref}},
     }
@@ -397,6 +398,15 @@ def test_a_record_refusal_that_holds_its_candidate_keeps_no_row(vault: Path) -> 
     with pytest.raises(Exception) as refused:  # noqa: PT011 - the Records error class is the leaf's own
         _send(_command("record_memory"), vault, call, scope=None)
     assert cli_ops.public_refusal(refused.value)["held"]["held_id"]
+    assert _kept_rows(vault) == []
+
+
+def test_a_refused_save_with_upload_keeps_no_row(vault: Path, monkeypatch) -> None:
+    """A save with `upload` only issues a send ticket, so a refused one has nothing to redeem and names no redeem."""
+    error = _mcp_call(_mcp(monkeypatch), "save_source", {"title": "Board pack", "upload": {"path": "/data/board.pdf"}})
+
+    assert error["error"]["code"] == "SOURCE_KIND_REQUIRED", error
+    assert "kept" not in error["error"] and "redeem" not in json.dumps(error), error
     assert _kept_rows(vault) == []
 
 

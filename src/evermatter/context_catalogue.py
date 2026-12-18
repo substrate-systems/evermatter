@@ -28,9 +28,10 @@ import secrets
 import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import (
     activation,
@@ -222,6 +223,11 @@ def sidecar_path(vault_root: Path) -> Path:
     return vault_state_dir(Path(vault_root)) / SIDECAR_NAME
 
 
+def _skill_index_current(conn: sqlite3.Connection) -> bool:
+    # The original index could seek a name but had to scan every retired skill with that name.
+    return any(column == "lifecycle_class" for _, _, column in conn.execute("PRAGMA index_info(entries_skill)"))
+
+
 class ContextCatalogue:
     """One vault's catalogue sidecar. Every write that changes a row bumps the token."""
 
@@ -322,7 +328,12 @@ class ContextCatalogue:
             conn.execute("ALTER TABLE entries ADD COLUMN entity_type TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_thread ON entries(thread_key)")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_stance ON entries(stance) WHERE stance = 1")
-        conn.execute("CREATE INDEX IF NOT EXISTS entries_skill ON entries(skill) WHERE skill != ''")
+        if not _skill_index_current(conn):
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                if not _skill_index_current(conn):
+                    conn.execute("DROP INDEX IF EXISTS entries_skill")
+                    conn.execute("CREATE INDEX entries_skill ON entries(skill, lifecycle_class, path) WHERE skill != ''")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_profile ON entries(profile) WHERE profile = 1")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_self_mark ON entries(self_mark) WHERE self_mark = 1")
         for table, column in (
@@ -383,7 +394,7 @@ class ContextCatalogue:
 
     def built(self) -> bool:
         """Whether one complete fold has finished: a cold catalogue is not a small one."""
-        return self._meta("built") == "1"
+        return self._meta("built") == _built_basis()
 
     def tags_filled(self) -> bool:
         """Whether one full fold has stored every entry's tags since `entry_tags` was added."""
@@ -477,6 +488,55 @@ class ContextCatalogue:
                 (f"*/{vault_skills.SKILL_FILE}",),
             )
         ]
+
+    def skills_named(self, names: Iterable[str], *, limit: int) -> tuple[dict[str, list[str] | None], bool]:
+        """Read live candidates without migrating the catalogue. None marks a name beyond the previous index's limit."""
+        found: dict[str, list[str] | None] = {}
+        if disabled() or not self.path.is_file():
+            return found, False
+        try:
+            with closing(sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=0)) as conn:
+                conn.execute("BEGIN")
+                if conn.execute("SELECT value FROM catalogue_meta WHERE key = 'built'").fetchone() != (_built_basis(),):
+                    return found, False
+                wanted = set(names)
+                # The previous index can seek a name. Bound its whole range before filtering by status.
+                if not _skill_index_current(conn):
+                    for (name,) in conn.execute(
+                        """
+                        SELECT wanted.value FROM json_each(?) AS wanted
+                        WHERE EXISTS (
+                            SELECT 1 FROM entries INDEXED BY entries_skill
+                            WHERE skill != '' AND skill = wanted.value LIMIT 1 OFFSET ?
+                        )
+                        """,
+                        (json.dumps(sorted(wanted)), limit),
+                    ):
+                        found[name] = None
+                complete = not found and conn.execute("SELECT 1 FROM pending LIMIT 1").fetchone() is None
+                eligible = [key for key in (None, *sorted(lifecycle_statuses.CLASSES)) if not vault_skills.switched_off(key)]
+                # IS also seeks the NULL class when the registry could not classify a skill.
+                for name, encoded in conn.execute(
+                    """
+                    SELECT wanted.value, (
+                        SELECT json_group_array(path) FROM (
+                            SELECT entries.path FROM json_each(?) AS eligible
+                            CROSS JOIN entries INDEXED BY entries_skill
+                            WHERE skill != '' AND skill = wanted.value AND lifecycle_class IS eligible.value
+                            AND NOT EXISTS (SELECT 1 FROM pending WHERE pending.path = entries.path)
+                            LIMIT ?
+                        )
+                    )
+                    FROM json_each(?) AS wanted
+                    """,
+                    (json.dumps(eligible), limit + 1, json.dumps(sorted(wanted.difference(found)))),
+                ):
+                    rows = json.loads(encoded)
+                    complete = complete and len(rows) <= limit
+                    found[name] = [path for path in rows[:limit] if vault_skills.is_skill_file(path)]
+        except sqlite3.Error:
+            return found, False
+        return found, complete
 
     def current_skill_rows(self, paths: Iterable[str]) -> dict[str, tuple[str, str | None, str | None]]:
         """`path -> (skill name, page ref, status class)` for the named skill pages whose row still matches the file.
@@ -1360,7 +1420,7 @@ class _Fold:
 
     def _meta_updates(self, freshness_stamp: str | None) -> dict[str, str]:
         updates = {
-            "built": "1",
+            "built": _built_basis(),
             "conventions_hash": self.registry.conventions_hash,
             "status_dependency": json.dumps(list(self.basis.dependency)),
             "activation_token": json.dumps(list(self.activation_token)),
@@ -1372,6 +1432,19 @@ class _Fold:
         if freshness_stamp is not None:
             updates["freshness_key"] = freshness_stamp
         return updates
+
+
+#: Bump when a fold reads page bytes differently in a way a served answer depends on.
+#: Kept apart from `semantic_index.PARSER_VERSION`, which moves for index-only reasons: each bump
+#: here empties the catalogue for one full fold, while map, domain, topic and profile views abstain.
+#: Still 1 under the bounded YAML merge reader: the only rows it would refuse are headers past its
+#: merge budget, and the skills extension re-reads every served header through that reader anyway.
+FOLD_BASIS = 1
+
+
+def _built_basis() -> str:
+    """Make updates and rollbacks refold entries that another fold basis read; basis 1 keeps the stored "1"."""
+    return str(FOLD_BASIS)
 
 
 def _read_page(absolute: Path, vault_root: Path) -> Any:
@@ -1554,6 +1627,20 @@ _INLINE_LOCKS: dict[Path, threading.Lock] = {}
 _CHECKPOINTS: dict[Path, freshness.FreshnessCheckpoint] = {}
 
 
+class _StoreBasis(NamedTuple):
+    """What a store-mode fold reads besides the pages that the change log names. A change to any of
+    them can move rows that no page change names, so the advance then diffs the whole vault."""
+
+    lineage: tuple[str | None, str | None]
+    overlay: str | None
+    registry: str | None
+    policy: tuple[str, str]
+
+
+#: A store-mode vault's audit point at its catalogue's last fold, with the basis that the fold read.
+_STORE_POINTS: dict[Path, tuple[int, _StoreBasis]] = {}
+
+
 def keep_current(vault_root: Path) -> bool:
     """Bring a built catalogue to the vault as it is now; False when a retry is owed.
 
@@ -1657,7 +1744,7 @@ def ensure_unlisted(
         return UNAVAILABLE, None, False
     if not catalogue.built():
         if _managed() and fold != FOLD_BACKGROUND:
-            _schedule(root, freshness_stamp)
+            _schedule(root, freshness_stamp, "not_built")
             build_record.note_warming(
                 build_record.WAITING_ON_CONTEXT_CATALOGUE, working_set_runtime.background_build_state(root)
             )
@@ -1688,19 +1775,20 @@ def _advance(
     # A catalogue from before `entry_tags` serves its rows, marked stale, while one background fold stores the tags.
     if not catalogue.tags_filled():
         # The fill is a full fold, so it also brings in the freshness delta.
-        return _catch_up(root, freshness_stamp, fold)
+        return _catch_up(root, freshness_stamp, fold, "tags_not_filled")
     return _advance_delta(root, catalogue, index, freshness_stamp, fold)
 
 
-def _catch_up(root: Path, freshness_stamp: str, fold: str) -> bool:
+def _catch_up(root: Path, freshness_stamp: str, fold: str, reason: str) -> bool:
     """The full fold a catalogue owes: run it here for the scheduled pass, else leave it to that pass.
 
-    True when the catalogue stays behind by work `pending()` cannot list.
+    `reason` names the trigger that the fold logs. True when the catalogue stays behind by work
+    `pending()` cannot list.
     """
     if fold == FOLD_BACKGROUND:
-        return bool(_fold_all(root, freshness_stamp).get("unavailable"))
+        return bool(_fold_all(root, freshness_stamp, reason).get("unavailable"))
     if fold == FOLD_INLINE:
-        _schedule(root, freshness_stamp)
+        _schedule(root, freshness_stamp, reason)
     return True
 
 
@@ -1715,36 +1803,131 @@ def _advance_delta(
     if fold == FOLD_DEFER:
         return True  # the rows stored now are served as they are, and the scheduled pass folds the movement
     key = root.absolute()
+    if find_corpus.store_serves(root):
+        # Only the vault's one background job may write both the rows and their audit point.
+        # An older request snapshot could otherwise publish its rows after a newer fold.
+        if fold == FOLD_INLINE:
+            _schedule(root, freshness_stamp, None)
+            return True
+        return _advance_by_store_log(root, catalogue, freshness_stamp)
     checkpoint = _CHECKPOINTS.get(key)
-    if checkpoint is None or not freshness.is_live(root, "kb"):
-        return _catch_up(root, freshness_stamp, fold)
+    if checkpoint is None or not _kb_delta_bridges(root):
+        return _catch_up(root, freshness_stamp, fold, "no_checkpoint" if checkpoint is None else "kb_registry_not_live")
     delta = freshness.delta_since(root, "kb", checkpoint)
     if not delta.complete:
-        return _catch_up(root, freshness_stamp, fold)
+        return _catch_up(root, freshness_stamp, fold, "delta_incomplete")
     if delta.changed or delta.deleted or pending or not mirrored:
-        from . import epistemic_graph
-
-        background = fold == FOLD_BACKGROUND
-        # The span counts a background fold's waits for requests as work; `waited_ms` takes them apart.
-        with (
-            call_spans.span("recall.working_set.catalogue.fold", {}) as measured,
-            foreground_priority.recording_waits(measured),
+        if _fold_delta(
+            root, catalogue, delta.changed, delta.deleted, dict(delta.target_signatures), freshness_stamp, fold
         ):
-            result = catalogue.update(
-                delta.changed,
-                delta.deleted,
-                expected=dict(delta.target_signatures),
-                limit=None if background else INLINE_FOLD_LIMIT,
-                freshness_stamp=freshness_stamp or None,
-                prove=True if background else epistemic_graph.SINGLE_FLIGHT,
-            )
-            _measure_fold(measured, result)
-        if result.get("unavailable"):
             return True
-        if result.get("deferred"):
-            _schedule(root, freshness_stamp)
         _CHECKPOINTS[key] = delta.to
     return False
+
+
+def _advance_by_store_log(root: Path, catalogue: ContextCatalogue, freshness_stamp: str) -> bool:
+    """Fold the store's change log in the background slot shared with whole-vault folds."""
+    from .collection_store import connection
+    from .vault_store import read
+
+    key = root.absolute()
+    since = _STORE_POINTS.get(key)
+    if since is None:
+        return _catch_up(root, freshness_stamp, FOLD_BACKGROUND, "no_point")
+    try:
+        with read.snapshot(root) as view:
+            basis = _store_basis(root, view)
+            named = view.pages_changed_since(since[0]) if basis == since[1] else None
+            if named is not None:
+                reached, changed = named
+                # A relationship can move the graph token without naming any page in the log.
+                view.prime_page_metadata(changed)
+                with read.pinned(root, view):
+                    if _fold_delta(root, catalogue, sorted(changed), (), None, freshness_stamp, FOLD_BACKGROUND):
+                        return True
+                _STORE_POINTS[key] = (reached, basis)
+                return False
+            fields = zip(_StoreBasis._fields, since[1], basis, strict=True)
+            reason = next((f"{name}_changed" for name, was, now in fields if was != now), "log_cannot_name_pages")
+    except (connection.CollectionStoreError, sqlite3.Error):
+        log.debug("context catalogue could not fold the store's change log", exc_info=True)
+        reason = "store_unreadable"
+    return _catch_up(root, freshness_stamp, FOLD_BACKGROUND, reason)
+
+
+def _store_basis(root: Path, view: Any) -> _StoreBasis:
+    """The `_StoreBasis` of a store-mode vault, read through `view`."""
+    from . import recall_policy
+    from .collection_store.views import store_identity
+    from .vault_store import rederive
+
+    store = store_identity(view.connection)
+    revisions = rederive.recorded_revisions(view.connection)
+    return _StoreBasis(
+        lineage=(store.get("store_id"), store.get("instance_id")),
+        overlay=revisions[rederive.OVERLAY_REVISION],
+        registry=revisions[rederive.REGISTRY_REVISION],
+        policy=recall_policy.recall_policy_identity(root),
+    )
+
+
+def _store_point(root: Path) -> tuple[int, _StoreBasis] | None:
+    """The audit point and basis that a whole-vault fold starting now covers; None for a file-mode vault."""
+    if not find_corpus.store_serves(root):
+        return None
+    from .collection_store import connection
+    from .vault_store import read
+
+    try:
+        with read.snapshot(root) as view:
+            return view.audit_point(), _store_basis(root, view)
+    except (connection.CollectionStoreError, sqlite3.Error):
+        log.debug("context catalogue could not read the store's audit point", exc_info=True)
+        return None  # the next advance finds no point and diffs the whole vault again
+
+
+def _fold_delta(
+    root: Path,
+    catalogue: ContextCatalogue,
+    changed: Iterable[str],
+    deleted: Iterable[str],
+    expected: Mapping[str, freshness.FileSignature] | None,
+    freshness_stamp: str,
+    fold: str,
+) -> bool:
+    """Fold the pages that a delta names; True when the update was unavailable, so the catalogue stays behind."""
+    from . import epistemic_graph
+
+    background = fold == FOLD_BACKGROUND
+    # The span counts a background fold's waits for requests as work; `waited_ms` takes them apart.
+    with (
+        call_spans.span("recall.working_set.catalogue.fold", {}) as measured,
+        foreground_priority.recording_waits(measured),
+    ):
+        result = catalogue.update(
+            changed,
+            deleted,
+            expected=expected,
+            limit=None if background else INLINE_FOLD_LIMIT,
+            freshness_stamp=freshness_stamp or None,
+            prove=True if background else epistemic_graph.SINGLE_FLIGHT,
+        )
+        _measure_fold(measured, result)
+    if result.get("unavailable"):
+        return True
+    if result.get("deferred"):
+        _schedule(root, freshness_stamp, "more_pages_than_limit")
+    return False
+
+
+def _kb_delta_bridges(root: Path) -> bool:
+    """Whether the `kb` freshness registry names every change, so a fold may bridge its delta.
+
+    In store mode the importer settles a write and nothing maintains that registry, yet a promoted
+    standby's rebaseline seeds it live: its delta then reads empty for ever, and only the signature
+    diff of `_fold_all` sees a store write.
+    """
+    return freshness.is_live(root, "kb") and not find_corpus.store_serves(root)
 
 
 def _measure_fold(measured: dict[str, Any], result: Mapping[str, Any]) -> None:
@@ -1770,32 +1953,47 @@ def _inline_lock(root: Path) -> threading.Lock:
         return _INLINE_LOCKS.setdefault(root, threading.Lock())
 
 
-def _schedule(root: Path, freshness_stamp: str = "") -> None:
-    """Single-flight one background pass for a vault: a rebuild when cold, else a signature diff.
+def _schedule(root: Path, freshness_stamp: str, reason: str | None) -> None:
+    """Schedule a whole-vault pass for a named reason, otherwise advance by the store log.
 
     The activation index's scheduler owns the slot, the shutdown binding and the
     thread, so a vault never runs both passes at once and a stopping runtime
-    waits for either one.
+    waits for either one. `reason` names the trigger that the pass logs.
     """
+    def advance() -> None:
+        if reason is not None:
+            _fold_all(root, freshness_stamp, reason)
+        else:
+            with closing(ContextCatalogue(root)) as catalogue:
+                _advance_by_store_log(root, catalogue, freshness_stamp)
+
     working_set_runtime._schedule_build(
-        root, freshness_stamp=freshness_stamp, job=lambda: _fold_all(root, freshness_stamp), label="context catalogue"
+        root,
+        freshness_stamp=freshness_stamp,
+        job=advance,
+        label="context catalogue",
     )
 
 
-def _fold_all(root: Path, freshness_stamp: str) -> dict[str, Any]:
+def _fold_all(root: Path, freshness_stamp: str, reason: str) -> dict[str, Any]:
     """One signature diff of the whole KB against the stored rows, with blocking graph proofs.
 
-    The freshness checkpoint is taken before the fold, so a write during it is
-    in the next delta. Runs on the scheduled pass, never on a request thread.
+    The freshness checkpoint, or a store-mode vault's audit point, is taken before the fold, so a
+    write during it is in the next delta. Runs on the scheduled pass, never on a request thread.
     """
+    log.info("context catalogue folds the whole vault reason=%s", reason)
     key = root.absolute()
-    checkpoint = freshness.consumer_checkpoint(root, "kb") if freshness.is_live(root, "kb") else None
+    checkpoint = freshness.consumer_checkpoint(root, "kb") if _kb_delta_bridges(root) else None
+    point = _store_point(root)
     with (
         call_spans.span("recall.working_set.catalogue.fold", {}) as measured,
         foreground_priority.recording_waits(measured),
     ):
         result = ContextCatalogue(root).update(freshness_stamp=freshness_stamp or None, fill_tags=True)
         _measure_fold(measured, result)
-    if checkpoint is not None and not result.get("unavailable"):
-        _CHECKPOINTS[key] = checkpoint
+    if not result.get("unavailable"):
+        if checkpoint is not None:
+            _CHECKPOINTS[key] = checkpoint
+        if point is not None:
+            _STORE_POINTS[key] = point
     return result

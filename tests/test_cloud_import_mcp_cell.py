@@ -1,4 +1,4 @@
-"""`exomem cloud import` reaches the cell through the public doors, never through a grouped command name.
+"""`evermatter cloud import` reaches the cell through the public doors, never through a grouped command name.
 
 The cell lists the public tools only, so a call to `adoption_studio` is refused as an unknown tool. The CLI's
 filing, status and acknowledge calls go out as door operations, and a cell whose write door lacks `imports.file`

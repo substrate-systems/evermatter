@@ -230,6 +230,68 @@ def test_history_envelopes_keep_original_json_and_do_not_bless_a_gap(tmp_path, g
                 }
 
 
+def test_a_long_history_imports_at_the_same_cost_into_a_store_that_already_holds_many_rows(
+        tmp_path, record_property):
+    """Defect: an import that wrote its rows before its history searched every stored version for each
+    history event, so a long history into a large store outlasted the writer's lease."""
+    root, path = _items(tmp_path, values={"title": "One"})
+    path.write_text(
+        record_formats.render_manifest_audit_head(
+            path.read_text(), f"{300:024x}", semantic_profile="records", reader_version=1
+        )
+    )
+    manifest = collections.load_manifest(root, path)
+    events = [_event(manifest, number) for number in range(1, 301)]
+    events[-1] = _rewrite(
+        events[-1], after_container_hash=record_formats.load_adapter(root, manifest).read().snapshot
+    )
+    (root / "Knowledge Base/log.md").write_text("\n".join(reversed(events)) + "\n")
+    bulk_path = root / "Knowledge Base/Records/Bulk/_collection.md"
+    (bulk_path.parent / "Items").mkdir(parents=True)
+    bulk_path.write_text(
+        manifest_text().replace(CID, "3c8a4b51-6f2e-4d0a-9b7c-1e2f3a4b5c6d").replace("title: Work", "title: Bulk")
+    )
+    bulk = collections.load_manifest(root, bulk_path)
+    for number in range(600):
+        (bulk_path.parent / "Items" / f"{number}.md").write_text(
+            record_formats.render_markdown_item(
+                bulk, {"title": f"Bulk {number}"}, f"{number:08x}-0000-4000-8000-000000000002", "Body\n"
+            )
+        )
+
+    def work(conn, captured, audit):
+        steps = [0]
+
+        def stepped():
+            steps[0] += 1
+            return 0
+
+        conn.execute("BEGIN")
+        conn.set_progress_handler(stepped, 100)
+        try:
+            legacy_import.import_legacy_collection(conn, captured, audit=audit, context=CONTEXT)
+        finally:
+            conn.set_progress_handler(None, 0)
+            conn.rollback()
+        return steps[0]
+
+    with _connection() as empty, _connection() as large:
+        with _capture(tmp_path, root, bulk_path) as (audit, captured):
+            large.execute("BEGIN")
+            legacy_import.import_legacy_collection(
+                large, captured, audit=audit,
+                context=legacy_import.ImportContext("migration-test", "2026-10-02T10:00:00Z", "attempt-bulk"),
+            )
+            large.commit()
+        assert large.execute("SELECT COUNT(*) FROM item_versions").fetchone()[0] == 600
+        with _capture(tmp_path, root, path) as (audit, captured):
+            small_work = work(empty, captured, audit)
+            large_work = work(large, captured, audit)
+    record_property("empty_store_vm_hundreds", small_work)
+    record_property("large_store_vm_hundreds", large_work)
+    assert large_work <= 2 * small_work + 5, (small_work, large_work)
+
+
 def test_capture_cannot_mix_another_vaults_identical_current_state_with_scanned_history(tmp_path):
     # Equal manifests/rows/head do not authorize substituting another vault's original events.
     inputs = []
