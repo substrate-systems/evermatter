@@ -634,6 +634,43 @@ def test_a_bulk_pass_keeps_progressing_under_overlapping_requests() -> None:
     assert took[0] < foreground_priority.MAX_YIELD_SECONDS + 4 * units * unit_seconds
 
 
+def test_passes_beside_one_long_request_share_one_progress_floor(monkeypatch) -> None:
+    """Defect: each pass took its own floor, so beside one long recall a review pass, a freshness sweep and the
+    other passes each worked half the time and together starved it."""
+    monkeypatch.setattr(foreground_priority, "MAX_YIELD_SECONDS", 0.2)
+    window, unit_seconds = 3.0, 0.01  # a sleep, so the unit costs time but not the GIL
+    request_running, request_over = threading.Event(), threading.Event()
+    worked: list[float] = []
+
+    def request() -> None:
+        with foreground_priority.foreground():
+            request_running.set()
+            time.sleep(window)
+        request_over.set()
+
+    def bulk_pass() -> None:
+        units = 0
+        with foreground_priority.bulk():
+            while not request_over.is_set():
+                foreground_priority.yield_in_bulk()
+                time.sleep(unit_seconds)
+                units += 1
+        worked.append(units * unit_seconds)
+
+    beside = threading.Thread(target=request, daemon=True)
+    beside.start()
+    assert request_running.wait(timeout=5)
+    passes = [threading.Thread(target=bulk_pass, daemon=True) for _ in range(3)]
+    for thread in passes:
+        thread.start()
+    for thread in [beside, *passes]:
+        thread.join(timeout=window + 10)
+
+    # One pass's floor is half the window after its grace; three separate floors would be about three halves.
+    assert len(worked) == 3
+    assert sum(worked) < 0.75 * window, worked
+
+
 def test_overlapping_requests_receive_only_one_bulk_grace_wait(monkeypatch) -> None:
     """Continuous foreground traffic cannot charge the initial grace twice."""
     clock = [0.0]

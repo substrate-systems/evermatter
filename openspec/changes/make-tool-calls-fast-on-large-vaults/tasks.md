@@ -32,6 +32,7 @@
       Media eviction yields between candidates. The sweep's settle step yields between the chunks that it judges, the chunks that it applies and its media-store checks (`test_settling_evicted_originals_gives_way_to_a_request` covers the checks).
       Work outside yield points, now fixed: the first store-mode sweep after a start, and the due-state rebuild. Nothing waits for either. Verify: `test_a_sweep_reads_no_file_while_a_request_runs` and `test_a_background_rebuild_of_the_projection_gives_way_to_a_request` pass.
       Repeated work, now reduced: each media-recovery pass walked past every original to find its place. When a pass stops at its limit, the next one goes on with its walk; a vault with no more media files than one pass takes still walks afresh each time. Verify: `test_bounded_passes_share_one_walk_and_reach_every_file` passes.
+      Passes that meet the same request now divide one progress floor, so together they wait as one pass would. Verify: `test_passes_beside_one_long_request_share_one_progress_floor` passes.
       Left as they are: the semantic step of a store-mode warm-up runs as a request, because writes are refused until it ends. Matrix catch-up refreshes the rows that recall serves, so a delay would make recall staler.
 - [x] 3.5 Reuse the resident corpus's current maps for the writer's shared resolver after a store commit (D2).
       Verify: `test_the_writers_shared_resolver_after_a_commit_reads_no_page_of_the_vault` passes.
