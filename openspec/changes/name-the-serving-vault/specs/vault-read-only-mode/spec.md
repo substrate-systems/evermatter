@@ -36,7 +36,7 @@ A personal, hosted or Cloud vault SHALL serve read-only while its operator confi
 
 ### Requirement: Every writer of a managed install reads the same settings
 
-On a managed install, a process whose environment lacks a serving-vault setting SHALL read it from the install's `service.env`, when the install manifest, or the file's own absolute `EVERMATTER_VAULT_PATH`, names its vault. A process on another named vault SHALL log one warning and use its own environment. When the manifest names no vault, the file's mode SHALL still hold and no other setting SHALL be read. In-process CLI writers SHALL therefore refuse new writes as the service does.
+On a managed install, a process whose environment lacks a serving-vault setting SHALL read it from the install's `service.env`, when the install manifest names its vault, or names another while the file's own absolute `EVERMATTER_VAULT_PATH` names it. A process on another named vault SHALL log one warning and use its environment. When the manifest names no vault, only the file's mode SHALL hold, for every writer. CLI writers SHALL thus refuse writes as the service does.
 
 #### Scenario: A CLI writer honours the service's mode
 
