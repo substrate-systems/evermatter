@@ -42,18 +42,23 @@ Each child request read SHALL be pinned and bounded as the Python read of the sa
 - **WHEN** the reader gate is closed for a truncating copy and the child must read Records
 - **THEN** the request thread waits for a slot as a Python Records read waits, within the request budget
 
-### Requirement: The child loads indexes only under a pinned, bounded read and does no background work
+### Requirement: The child loads indexes only under a pinned, bounded read and runs no sweep
 
-The child SHALL load an index only at start-up and when the index's generation changes. Each load SHALL hold `pinned_read` and SHALL end at `read_core.load_budget_seconds`. The child SHALL run no sweep, catch-up pass or other background read.
+The child SHALL load an index at start-up and when a sidecar moves beyond the catch-up bounds. It SHALL catch a vector matrix up over the changed paths only, within today's catch-up bounds. Each load and catch-up SHALL hold `pinned_read` and SHALL end at `read_core.load_budget_seconds`. A failed or interrupted load SHALL retry with Python's matrix-load backoff, and the lane SHALL report `load_failed` until it succeeds. The child SHALL run no sweep.
 
 #### Scenario: A load that outlasts its budget
 
 - **WHEN** a vector index load is still reading when the load budget runs out
-- **THEN** the child interrupts the load, releases its pin, and the lane stays `cold`
+- **THEN** the child interrupts the load, releases its pin, reports the lane `load_failed` with its next retry time in status, and retries after the backoff
 
-### Requirement: No rust read waits for a load
+#### Scenario: Ingestion during the gate
 
-A vector, unit or CLIP lane on `rust` SHALL be served only when the child holds the exact generation that the request frame names. Otherwise the lane SHALL report `cold` or `lagging` and count as not served, and the child SHALL start a load when none runs. A queued request read SHALL run before a queued load.
+- **WHEN** an embedded commit changes a few paths while the child holds the vault's matrix
+- **THEN** the child catches the matrix up over those paths only, and serves a masked `lagging` view meanwhile
+
+### Requirement: No rust read waits for a load, and vector lanes follow Python's catch-up rule
+
+A vector lane on `rust` SHALL apply Python's rule to the sidecar token that the child reads: exact when the matrix holds it, a masked `lagging` view when the change log names every changed path within the catch-up bounds, and `cold` otherwise. A unit lane SHALL be served only at the exact token. No request SHALL wait for a load. A vector token difference SHALL NOT count as `revision_skew`. A queued request read SHALL run before a queued load.
 
 #### Scenario: A cold vector index on rust
 
@@ -62,12 +67,26 @@ A vector, unit or CLIP lane on `rust` SHALL be served only when the child holds 
 
 ### Requirement: The child never writes, and every write still happens once
 
-The child SHALL open no store file for writing. Its reply SHALL carry write intents as data: the disclosure and refusal receipts, due-state claims, the served-context row, the skills invocation pin, heat and session marks, and build requests. Python SHALL apply every write and request-state entry that a Python activation makes today, once, with identical content.
+The child SHALL open no store file for writing. Its reply SHALL carry write intents as data: the disclosure and refusal receipts, due-state claims, the served-context row, the skills invocation pin, heat and session marks, and build requests. Python SHALL apply every write and request-state entry that a Python activation makes today, once, with identical content, on the served, deadline, abstention and fault paths.
 
 #### Scenario: A rust activation that refuses a unit
 
 - **WHEN** a rust activation refuses a unit and delivers a vocabulary-delta block
 - **THEN** Python writes the refusal receipt, the boundary receipt and the due-state claim once each, with the content that a Python activation writes
+
+### Requirement: Every exit path receipts once
+
+Python SHALL keep the boundary receipt in the `finally` block of activation. An interrupt reply at the deadline SHALL carry the partial packet and the intents decided up to that point, and Python SHALL apply them after the release check. When the child faults with no reply, Python SHALL run the request on its own path, decide and receipt it, and count it as not served.
+
+#### Scenario: The child dies mid-request
+
+- **WHEN** the child exits while it serves an activation
+- **THEN** Python serves the activation on its own path, writes its boundary receipt once, and counts the activation as not served
+
+#### Scenario: The budget runs out inside the child
+
+- **WHEN** the request budget runs out while the child assembles a packet
+- **THEN** the child's interrupt reply carries its intents so far, and Python writes the receipts that a Python activation writes at the same deadline
 
 ### Requirement: Write intents apply after the release check and name no withheld item
 
@@ -80,7 +99,7 @@ Python SHALL install the request state that the release check reads, such as the
 
 ### Requirement: A census compares every write and request state
 
-A test SHALL record every write and every request-scoped state entry that a later step reads during a Python activation, and SHALL compare them with the child's intents across multi-turn sessions. A write or state entry with no intent SHALL fail the test.
+A test SHALL record every write and every request-scoped state entry that a later step reads during a Python activation, and SHALL compare them with the child's intents across multi-turn sessions, on the served, deadline, abstention and fault paths. A write or state entry with no intent SHALL fail the test.
 
 #### Scenario: A new writer on the activation path
 
@@ -193,12 +212,21 @@ The command-driving activation tests that can reach the engine SHALL run on `pyt
 
 ### Requirement: The child reads every input at the generation that the frame names
 
-The request frame SHALL name the canonical store revision, the lexical catalogue's generation, each vector sidecar's token, the context-catalogue and activation-index generations, and the Records store revision. On any mismatch, Python SHALL refresh and send the request once more. A second mismatch SHALL run the request on Python with the reason `revision_skew`, and its fingerprint SHALL name the input that differed.
+The request frame SHALL name the canonical store revision, the lexical catalogue's generation, the context-catalogue and activation-index generations, the Records store revision, the tombstone marker revision and the policy fingerprint. On any mismatch, Python SHALL refresh and send the request once more. A second mismatch SHALL run the request on Python with the reason `revision_skew`, and its fingerprint SHALL name the input that differed.
 
-#### Scenario: A sidecar moves between snapshot and read
+#### Scenario: The canonical store moves between snapshot and read
 
-- **WHEN** the vector sidecar's token that the child reads differs from the frame's token, twice
-- **THEN** the request runs on Python, and one `revision_skew` fingerprint names the vector sidecar
+- **WHEN** the canonical revision that the child reads differs from the frame's `snapshot_identity`, twice
+- **THEN** the request runs on Python, and one `revision_skew` fingerprint names the canonical store
+
+### Requirement: The release check reads the plane state that the child read
+
+Python SHALL run the release check inside the tombstone pin, set to the snapshot it sent to the child, and under the policy whose fingerprint the frame names. Before the release check, Python SHALL recheck the marker revision and the policy fingerprint against the vault, and a mismatch SHALL follow the retry and `revision_skew` rule.
+
+#### Scenario: A tombstone lands between the child's read and the release check
+
+- **WHEN** a page is tombstoned after Python sent the frame and before the release check runs
+- **THEN** the marker revision differs, and Python sends the request once more rather than checking the child's packet against a different tombstone set
 
 ### Requirement: Revision skew is bounded
 
@@ -282,7 +310,12 @@ The machine config SHALL hold the read engine per vault, keyed by the vault's st
 
 ### Requirement: Only the managed service honours a Rust engine
 
-Only the managed serving process SHALL honour `rust`. A one-shot command SHALL read through the Python path and SHALL start no child. Without a child binary at `read_core.child_path`, a rust vault SHALL read on Python with the reason `not_installed`.
+Only the managed serving process SHALL honour `rust`, and in this change only under the `EVERMATTER_READ_ENGINE` override. A one-shot command SHALL read through the Python path and SHALL start no child. Without the override or a binary at `read_core.child_path`, a rust vault SHALL read on Python with the reason `not_installed`. A binary whose sha256 differs from `read_core.child_sha256` SHALL NOT launch, and every vault SHALL read on Python with the reason `child_unverified`.
+
+#### Scenario: An unverified child binary
+
+- **WHEN** the binary at `read_core.child_path` has a sha256 other than `read_core.child_sha256`
+- **THEN** the supervisor launches nothing, and status shows each Rust vault on `python` with the reason `child_unverified`
 
 #### Scenario: A one-shot command on a rust vault
 

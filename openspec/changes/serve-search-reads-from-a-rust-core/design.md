@@ -40,11 +40,11 @@ The trace did not cover `sensed_model`, upkeep, working-set heat, `bootstrap.add
 
 Each invariant applies on every path in this change's scope, not only on the path where it was found.
 
-- **I1. The child never writes.** Every write and every piece of request state that a Python activation leaves today still happens, once, with identical content. Python makes it, after the backstop decides (D17).
+- **I1. The child never writes.** Every write and every piece of request state that a Python activation leaves today still happens, once, with identical content. Python makes it, after the backstop decides. This holds on the served, deadline, fault and abstention paths (D17).
 - **I2. Who decides governance does not change.** The child reads Python's stored scope rows as they are. It ports the read-side decisions exactly, and Python's final release check runs on every packet that the child serves (D5).
-- **I3. Every child read is pinned and bounded.** A request read is pinned as the Python read of the same kind is, within the request budget. A load is pinned within a load budget. The child does no other work (D2, D6).
-- **I4. One input identity.** The child reads every input at the generation that Python's request names, or it reports `revision_skew` and names the input (D13).
-- **I5. The gate measures the same work.** Both engines run warm, under the same background load, with Rust serving at least the lanes that Python serves (D14).
+- **I3. Every child read is pinned and bounded.** A request read is pinned as the Python read of the same kind is, within the request budget. A load or a vector catch-up is pinned within a load budget. The child runs no sweep and no other read (D2, D6).
+- **I4. One input identity.** The child and the backstop read every input at the generation that Python's request names, or the request reports `revision_skew` and names the input. Vector lanes follow Python's catch-up rule instead (D6, D13).
+- **I5. The gate measures the same work.** Both engines run warm, under the same background load, with Rust serving at least the lanes that Python serves. `k` compares request CPU only, so background load sits on neither side of the ratio (D14).
 - **I6. One tokeniser behaviour per process pair.** The child's tokeniser behaviour equals the serving process's (D2, D4).
 - **I7. A release difference is a release diff.** Any difference, inside a stated tolerance or not, that changes which items are released counts as a release diff (D4, D13).
 
@@ -76,7 +76,7 @@ Only the parent holds the pipes, so they need no name and no ACL. End of file te
 
 **What crosses per request.**
 - **In:** the turn, the caller's binding and purpose, the encoder's query vectors, the input generations of D13, and the state that has no store equivalent (D16).
-- **Out:** the packet, the write intents of D17 and the child's per-stage spans.
+- **Out:** the packet, the write intents of D17, and the child's per-stage spans with its thread CPU for the request.
 
 Everything else the child reads from the store (D2).
 
@@ -101,7 +101,7 @@ The child opens the store and every SQLite sidecar that owner activation reads: 
 - **Snapshot reads of the store.** A Python snapshot read takes `connection.pinned_read` (`vault_store/read.py`, `snapshot`), not a reader-gate slot. The store thread's WAL bound names the oldest pin. So the waiting Python request thread holds `pinned_read` for the child's read, under a fixed holder label.
 - **Records reads.** A Python Records read takes a reader-gate slot (`take_store_read`, or `take_reserve` for a short internal reader). So the request thread takes the same slot for the child's Records read.
 - **The bound.** Every request read ends when the request budget runs out. The child then calls `sqlite3_interrupt` on its connections, and the request reports the deadline.
-- **Loads.** Index loads (D6) take `pinned_read` under the holder label `read_core.load`. They end at `read_core.load_budget_seconds` (default 120), with the same interrupt.
+- **Loads.** Index loads and vector catch-ups (D6) take `pinned_read` under the holder label `read_core.load`. They end at `read_core.load_budget_seconds` (default 120), with the same interrupt.
 
 **The earlier D2's four reasons, answered.**
 1. **Checkpoints.** An open reader blocks the `TRUNCATE` checkpoint under `busy_timeout=0` (`collection_store/connection.py`). The pin makes every child read visible to the store thread's WAL bound, as a Python snapshot read is. The reader gate closes to new slots while the truncating copy runs, and a child Records read waits for it as a Python one does.
@@ -171,16 +171,24 @@ Lexical, governance and release results stay exact.
 
 The child reads the vector, unit and CLIP sidecars itself (D2) and holds their matrices.
 
-**Loads, not passes (I3).** The child does no background work: no sweeps, no catch-up passes and no warm-up. It loads an index at start-up and again when the sidecar's generation changes. Each load runs on one loader thread, under the pin and budget of D2.
+**Loads and catch-up (I3).** The child runs no sweep and no warm-up beyond these loads:
+- **A full load** at start-up, and when a sidecar has moved beyond the catch-up bounds.
+- **A catch-up** when a sidecar has moved within the bounds. It ports today's bounded catch-up (`embedding_index`): it reads only the changed paths, within `CATCHUP_MAX_PATHS`, `CATCHUP_MAX_GENERATIONS` and `CATCHUP_MAX_ROUNDS`.
 
-**No request waits for a load.** For each query, the child:
-1. Checks the sidecar token against the one that the request frame names (D13), and checks the policy and space identities.
-2. When it holds that exact token, queries it.
-3. Otherwise reports the lane as `cold` or `lagging`, and starts a load when none runs.
+Each load and catch-up runs on one loader thread, under the pin and budget of D2. A request that finds the matrix behind starts the catch-up or load, and never waits for it.
 
-**Units are served only at the exact token.** Unit coverage and the unproved set must match the read token.
+**A failed load retries with backoff.** A load or catch-up that fails or misses its budget retries after `MATRIX_LOAD_RETRY_SECONDS` (5 s), doubling to at most 64 times that, as Python does. Until a retry succeeds, the lane reports `load_failed`, and status shows the failure and the next retry time.
 
-**A degraded lane is a diff.** A `cold` or `lagging` lane counts as not served. Parity records it as a diff kind named for its reason: `lane_cold` or `lagging`.
+**The vector catch-up rule replaces an exact token (I4).** For each vector query, the child reads the sidecar token in its own transaction and applies Python's rule:
+1. When the matrix holds that token, the child queries it.
+2. When the change log names every changed path within the catch-up bounds, the child serves a masked view, as `_serve_lagging` does: changed paths' rows are masked, and the lane reports `lagging`.
+3. Otherwise the lane reports `cold`, and the child starts a full load.
+
+A vector token difference is therefore never a `revision_skew`.
+
+**Units are served only at the exact token.** Unit coverage and the unproved set must match the read token, as on Python.
+
+**A degraded lane is a diff.** A `cold`, `lagging` or `load_failed` lane counts as not served unless Python reports the same state for the same request. Parity records a difference as a diff kind named for its reason: `lane_cold`, `lagging` or `load_failed`.
 
 ### D7. Request reads run before loads
 
@@ -204,7 +212,7 @@ Only the managed serving process (`readiness.runtime_managed()`) starts or uses 
 
 ### D9. Visible fallback, degradation and status
 
-**Fallback is visible.** Every activation that `rust` should have served, and Python served, names the engine and the reason in its diagnostics part and in its call-ledger entry. The reasons include `tokenizer_mismatch`, `version_mismatch`, `unicode_version`, `revision_skew`, `frame_state_over_cap`, `child_down`, `faults`, `not_installed` and `deadline`.
+**Fallback is visible.** Every activation that `rust` should have served, and Python served, names the engine and the reason in its diagnostics part and in its call-ledger entry. The reasons include `tokenizer_mismatch`, `version_mismatch`, `unicode_version`, `revision_skew`, `frame_state_over_cap`, `child_down`, `child_unverified`, `faults`, `not_installed` and `deadline`.
 
 **Degradation.** A lane that the child cannot serve in time degrades as a budget skip does, with today's statuses and a reason: `cold`, `lagging` or `deadline`.
 
@@ -220,7 +228,7 @@ A value that cannot be read shows as unknown, never as zero.
 The machine config's `read_engine` maps `state_paths.vault_state_key()` to `python`, `rust` or `oracle`, as this branch already ships. In this change, `rust` covers owner `activate_context` only. Every other operation and caller reads on Python.
 - A missing entry means `python`. An invalid value reads as `python`, and status names the reason.
 - The reader memoises the value by the file's signature. A change takes effect without a restart.
-- `EVERMATTER_READ_ENGINE` overrides it, for tests, drills and the both-engine runs of D13.
+- `EVERMATTER_READ_ENGINE` overrides it, for tests, drills and the both-engine runs of D13. In Phase 1, `rust` serves only under this override (D12).
 - Only the managed serving process honours `rust`. A one-shot command reads through Python.
 - Switching back to `python` needs no data conversion, because the child holds only derived state.
 
@@ -230,8 +238,11 @@ The serving process keeps its own index copies, because every other operation st
 
 ### D12. Build and CI
 
-- **Where the child comes from.** In Phase 1 the child is built from the crate under `native/read-core/`. The managed service runs the binary that the machine config names in `read_core.child_path`. Without one, a `rust` vault runs on Python with the reason `not_installed`. No release ships the child in this change.
-- **Rust builds only for crate changes.** CI builds the crate, with a cached cargo build, only when a pull request changes files under `native/`. That run also runs `cargo test`, `cargo clippy` and the both-engine tests of D13. Every push to `main` runs them too, so a Python change that breaks parity shows on `main` and is fixed forward there.
+- **Where the child comes from.** In Phase 1 the child is built from the crate under `native/read-core/`. No release ships it.
+  1. The serving process honours `read_core.child_path` only when `EVERMATTER_READ_ENGINE` is set. Without the override, a `rust` vault runs on Python with the reason `not_installed`.
+  2. Before each launch, the supervisor checks the binary's sha256 against `read_core.child_sha256`. A missing or different digest runs every vault on Python with the reason `child_unverified`, and launches nothing.
+- **Rust builds only for crate changes.** CI builds the crate, with a cached cargo build, only when a pull request changes files under `native/`. That run also runs `cargo test`, `cargo clippy` and the both-engine tests of D13.
+- **Parity runs on this programme's schedule.** A scheduled workflow that this programme owns runs the both-engine tests on `main` nightly. Pushes to `main` do not run them, so the spike adds no load to the shared CI tier.
 - **No wall-clock benchmark.** A CI check that needs a performance signal counts operations, such as statements stepped and rows read, never time.
 
 ### D13. Proof
@@ -240,19 +251,23 @@ The serving process keeps its own index copies, because every other operation st
 1. List the existing tests that drive owner activation through a command and can reach the engine. Tests that import governance modules directly are not on the list.
 2. Run the list on `python` and on `rust`.
 3. Each Rust run asserts, from the client's counts, that the child served every activation. A fallback to Python counts as not served, so a test cannot pass on Python alone.
-4. Each run compares packets, receipts, due-state claims and the other writes of D17 across multi-turn sessions (I1).
+4. Each run compares packets, receipts, due-state claims and the other writes of D17 across multi-turn sessions (I1). The list includes the deadline, refusal and empty-turn tests, and the fault drills below.
 
 **Parity scope.** The owner caller, with every governance input that its path reads: tombstones, the Records that owner activation reads (`activation.subject_records_reserve`) and the caller's purpose.
 
-**One input identity (I4).** The request frame names the generation of every input that the child reads:
+**One input identity (I4).** The request frame names the generation of every input that the child reads, except the vector sidecars (D6):
 - the canonical store revision (`snapshot_identity`, `vault_store/read.py`);
 - the lexical catalogue's generation;
-- each vector sidecar's token;
 - the context catalogue and activation index generations;
-- the Records store revision.
+- the Records store revision;
+- the tombstone snapshot's marker revision (`TombstoneSnapshot.marker_revision`);
+- the policy fingerprint (`Policy.fingerprint`).
 
-The child checks each one when it opens its transactions.
-1. On a mismatch, Python refreshes its snapshot and sends the request once more.
+The child checks the store generations when it opens its transactions. The tombstones and the policy travel in the frame (D16), so the child reads exactly what Python sent.
+
+**The backstop reads the same plane state.** Python runs the backstop inside the tombstone pin (`_PINNED_TOMBSTONES`, `governance/lifecycle.py`), set to the snapshot that it sent to the child. It runs under the policy object whose fingerprint the frame names. Before the backstop, Python rechecks the marker revision and the policy fingerprint against the vault.
+
+1. On any mismatch, Python refreshes its snapshot and sends the request once more.
 2. A second mismatch runs the request on Python with the reason `revision_skew`. The fingerprint names the input that differed.
 
 `revision_skew` is its own diff kind and is not a governance diff. Every parity run and gate run reports its skew rate. A run is invalid when the rate exceeds `read_core.revision_skew_max_share` (default 1%).
@@ -273,7 +288,8 @@ A matching output alone does not pass.
 - A `TRUNCATE` checkpoint while the child reads.
 - A takeover adoption while the child is connected.
 - A lexical sidecar replacement, on Linux and on Windows, by a publisher in the serving process and by a publisher in another process.
-- Child reads and loads during ingestion, to measure WAL growth.
+- Child reads, loads and catch-ups during ingestion, to measure WAL growth and the share of lanes served `lagging`.
+- A child killed mid-request, and a request that runs out of budget inside the child, each compared with Python's receipts for the same request.
 
 **The `oracle` engine** stays for drills and tests.
 
@@ -289,7 +305,8 @@ A matching output alone does not pass.
 - The repeats are paired and alternate their order.
 
 **The figures.**
-- **Process CPU.** `k` = the serving process's CPU per activation on Python ÷ (the serving process's CPU + the child's CPU) per activation on Rust.
+- **Request CPU.** `k` = Python's request-thread CPU per activation on Python ÷ (the child's request CPU + the request-thread CPU that Python still spends) per activation on Rust. Python's remaining request CPU covers framing, the encoder, the backstop, applying intents and the MCP surface. The child reports its request CPU per request in its spans (D1).
+- **Process CPU.** The serving process's CPU plus the child's CPU over the run, divided by the activations served, on each engine. It includes the background load, which is why `k` does not use it.
 - **Latency.** Activation p50 and p95 wall time.
 - **Served share.** For each lane, the share of requests that it served. Requests that ended as `revision_skew` are excluded from both arms.
 - **Skew.** The `revision_skew` rate.
@@ -297,6 +314,7 @@ A matching output alone does not pass.
 
 **The bar.** The follow-up change is written only when:
 - `k` is at least 3;
+- process CPU per activation on Rust is at or below the baseline's, under the same load;
 - activation p95 on Rust is at most 0.7 times the baseline's p95;
 - each lane's served share on Rust is at least Python's;
 - the skew rate is at most 1%;
@@ -326,14 +344,20 @@ Until then, the governance-plane files, the due-state JSON, the time-zone file, 
 - the selection heat for picked anchors (`working_set_heat.note_selection`) and the session's last served thread (`working_set_heat.note_session`);
 - background build requests and warming notes (`working_set_runtime._schedule_build`, `build_record.note_warming`).
 
-The call ledger entry (`query_log.log_activation_call`) stays with the MCP surface, which writes it today.
+The call ledger entry (`query_log.log_activation_call`) stays in Python: `commands.op_activate_context` writes it in its outer `finally`, on every path.
 
 **The order.**
 1. Python installs the in-memory state that the backstop reads, such as the skills pin.
 2. The backstop runs.
 3. Python applies the remaining intents, filtered by what the backstop removed. No release receipt, served-context row, heat mark or session mark names an item that the backstop withheld. The backstop writes its own refusal receipts, as it does today.
 
-**The census is a test, not this list.** A Phase 1 test records every write that a Python activation makes, through the writers' own seams. It also records the request-scoped state that a later step reads, such as `principal.invocation_served()`. It compares both with the child's intents across multi-turn sessions. A write or state entry missing from this list fails that test.
+**Every exit path (I1).** Python emits the boundary receipt in a `finally` block of `commands.op_activate_context`, so it receipts on every exit today. The Rust path keeps that block, and each exit fills it:
+- **Served.** The reply's intents apply in the order above.
+- **Deadline.** The child's interrupt reply carries the partial packet and the intents decided up to that point. Python applies them in the same order, filtered by the backstop.
+- **Abstention.** A refusal, an empty turn or a readiness outcome replies with its intents, which may be only the boundary receipt.
+- **Fault.** When the child faults with no reply, Python discards the request's frame and runs the request on its own path. Python decides and receipts it, and it counts as not served. The child wrote nothing, so no write happens twice.
+
+**The census is a test, not this list.** A Phase 1 test records every write that a Python activation makes, through the writers' own seams. It also records the request-scoped state that a later step reads, such as `principal.invocation_served()`. It compares both with the child's intents across multi-turn sessions, on the served, deadline, abstention and fault paths. A write or state entry missing from this list fails that test.
 
 ## Follow-up change
 

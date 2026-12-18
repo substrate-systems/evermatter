@@ -10,12 +10,12 @@ The owner has decided to move the read path to Rust and to read the single store
 
 - **Owner activation, end to end in Rust.** A supervised Rust child serves owner `activate_context` from turn in to packet out. Every other operation and caller stays on Python.
 - **Python keeps what it does best.** Python keeps the models and the encoder, ingestion and writes, and the MCP surface. It sends the encoder's vectors, the input generations and the state that has no store equivalent in the request frame.
-- **The child reads the store directly, read-only.** Each child read is pinned and bounded as the Python read of the same kind is. Index loads run only at start-up and on a generation change, under a load budget. The child does no background work.
+- **The child reads the store directly, read-only.** Each child read is pinned and bounded as the Python read of the same kind is. Index loads and today's bounded vector catch-up run under a load budget. The child runs no sweep.
 - **Governance authority does not move.** The child reads the stored scope rows that Python's kernel writes today, and ports the read-side decisions exactly. Python's final release check runs on every packet that the child serves.
-- **The child never writes.** Its reply carries write intents: receipts, due-state claims, served-context rows and the skills invocation pin. Python applies them after the release check, filtered by what it removed.
-- **One input identity.** The request frame names the generation of every input that the child reads. A mismatch retries once, then falls back with `revision_skew` and names the input.
+- **The child never writes.** Its reply carries write intents: receipts, due-state claims, served-context rows and the skills invocation pin. Python applies them after the release check, filtered by what it removed. A deadline reply carries the intents so far. On a fault, Python serves and receipts the request itself.
+- **One input identity.** The request frame names the generation of every input that the child reads, the tombstone marker revision and the policy fingerprint among them. The release check runs under the same tombstone snapshot. A mismatch retries once, then falls back with `revision_skew` and names the input. Vector lanes follow Python's catch-up rule instead.
 - **Exact parity.** The command-driving tests run on both engines, and a Rust run fails unless the child served every activation. A synthetic turn set compares packets, receipts and due-state claims over multi-turn sessions. The bar is no governance diff and no release diff.
-- **A gate.** The Rust path must cut process CPU per activation to a third of the best Python path's or less, and p95 to at most 0.7 times. Both engines run warm, under the same background load, and Rust must serve at least the lanes that Python serves. Resident memory is reported, not gated. A miss stops the programme for the owner's decision.
+- **A gate.** The Rust path must cut request CPU per activation to a third of the best Python path's or less, and p95 to at most 0.7 times. Process CPU per activation must not exceed Python's. Both engines run warm, under the same background load, and Rust must serve at least the lanes that Python serves. Resident memory is reported, not gated. A miss stops the programme for the owner's decision.
 
 Soft-fail: a vault on `python` runs today's code unchanged. Any activation that the child cannot serve falls back to Python and says so.
 
@@ -39,6 +39,6 @@ Not in this change:
 
 - **Code.** A new crate under `native/read-core/`. The engine seam in `read_engine.py` gains the Rust engine for owner activation. Python gains the client, the supervisor and the intent applier.
 - **Tests.** The command-driving activation tests gain a second engine, and a census test compares writes and request state. A turn-set parity run compares whole packets.
-- **Build and CI.** Rust builds run only for changes under the crate, and on every push to `main`.
-- **Operations.** One supervised child for each managed serving process, started only when a vault selects `rust`. No release ships the child in this change.
+- **Build and CI.** Rust builds run only for changes under the crate, and on a nightly schedule that this programme owns.
+- **Operations.** One supervised child for each managed serving process, started only when a vault selects `rust` under the test override, from a binary whose sha256 the config names. No release ships the child in this change.
 - **Related changes.** `make-tool-calls-fast-on-large-vaults` carries the caching work. The amendment to `move-store-hot-paths-to-rust` D1 moves to the follow-up change with the kernel.
