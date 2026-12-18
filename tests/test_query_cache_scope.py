@@ -162,6 +162,8 @@ def test_a_new_page_joins_a_cached_answer_that_no_page_held_literally(tmp_path: 
     """The new page holds only some of the question's words, which a literal match never notices."""
     question = "which ferry crosses the fjord in winter?"
     _write_page(tmp_path, "Knowledge Base/Notes/timetable.md", body="The ferry timetable hangs by the door.")
+    for row in range(6):  # BM25 gives no word a useful weight in a corpus of two pages
+        _write_page(tmp_path, f"Knowledge Base/Notes/row-{row}.md", body=f"Orchard row {row} was pruned.")
     _seed(tmp_path)
     assert [hit.path for hit in _query(tmp_path, question)[0]] == ["Knowledge Base/Notes/timetable.md"]
     better = _write_page(tmp_path, "Knowledge Base/Notes/crossing.md", body="A winter ferry crosses the fjord.")
