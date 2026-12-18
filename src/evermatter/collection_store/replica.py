@@ -1776,7 +1776,7 @@ def publish_replica_concurrently(
             raise
         return PublicationResult("retry_pending", reason=error.code, stopped=_stopped(error))
     except (_Retry, TimeoutError, held_fs.HeldFsError, OSError, sqlite3.OperationalError) as error:
-        return PublicationResult("retry_pending", reason=str(error), stopped=_stopped(error))
+        return PublicationResult("retry_pending", reason=_reason(error), stopped=_stopped(error))
     except OpError as error:
         # Either step's authority check: the lease manager fenced this token or could not
         # reach the coordinator. The copy is abandoned like a lost lease; the next window retries.
@@ -1805,6 +1805,16 @@ def _serial(root):
         if serial is None:
             serial = _SERIALS[root] = _Serial()
         return serial
+
+
+def _reason(error):
+    """The error's text, with the system error number of a held refusal's cause when it has one.
+
+    A refusal's text names no path; the number tells a sharing violation from a denied access.
+    """
+    cause = getattr(error, "cause", None) if isinstance(error, held_fs.HeldFsError) else None
+    code = getattr(cause, "winerror", None) or getattr(cause, "errno", None)
+    return f"{error} (system error {code})" if code else str(error)
 
 
 @contextmanager
@@ -1858,4 +1868,4 @@ def _outcome(writer, attempt, *, metadata=None):
     except (_Retry, TimeoutError, held_fs.HeldFsError, OSError, sqlite3.OperationalError) as error:
         if schema.META_REPLICA_DIVERGENCE in (metadata() if metadata else _metadata(writer)):
             return PublicationResult("diverged", reason=f"foreign preservation pending: {error}")
-        return PublicationResult("retry_pending", reason=str(error), stopped=_stopped(error))
+        return PublicationResult("retry_pending", reason=_reason(error), stopped=_stopped(error))

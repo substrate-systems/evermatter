@@ -1996,3 +1996,28 @@ def test_only_the_cached_writers_own_store_gets_its_pool(runtime, tmp_path):
     assert runtime.reader_pool() is runtime._handle.readers
     assert runtime.reader_pool(runtime.path) is runtime._handle.readers
     assert runtime.reader_pool(tmp_path / "another.sqlite") is None
+
+
+def test_the_replica_watch_does_not_open_the_replica_while_publication_holds_it(runtime, monkeypatch):
+    # On Windows the watch's hash open has no share-delete, so publication's delete-access open of
+    # the same file failed with IO_REFUSED whenever the two overlapped.
+    _create(runtime)
+    manager = runtime.manager
+    token = manager._fencing_token
+    assert manager._publish_collection_store(token, deadline=time.monotonic() + 10) is not None
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    runtime.record_admission(token)
+    publisher = runtime._publisher
+    publisher.signature = None
+    hashed = []
+    real_state = runtime.replica_state
+    monkeypatch.setattr(runtime, "replica_state", lambda signature: hashed.append(signature) or real_state(signature))
+
+    with replica._alone(runtime.root, time.monotonic() + 5):
+        publisher.watch()
+    assert hashed == []
+    assert publisher.signature is None
+
+    publisher.watch()
+    assert len(hashed) == 1
+    assert publisher.signature is not None
