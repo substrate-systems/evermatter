@@ -23,7 +23,7 @@ A create, append, update or import that stores a value which does not resolve fo
 
 ### Requirement: A reference can refuse unresolved values
 
-A reference SHALL accept `enforce: true`, and a reference without it SHALL keep committing with a warning. A write by an unrestricted writer that adds a value to an enforced reference SHALL be refused with `REFERENCE_NOT_FOUND` when that value names no stored row. A value that the row already held SHALL NOT be checked. A revival SHALL add all its values.
+A reference SHALL accept `enforce: true`, and a reference without it SHALL keep committing with a warning. A write by a bound writer that adds a value to an enforced reference SHALL be refused with `REFERENCE_NOT_FOUND` when that value names no stored row. A value that the row already held SHALL NOT be checked. A revival SHALL add all its values.
 
 #### Scenario: A loan names a missing book
 
@@ -40,19 +40,29 @@ A reference SHALL accept `enforce: true`, and a reference without it SHALL keep 
 - **WHEN** an owner writes a retracted loan again after its catalogue row was retracted
 - **THEN** the write is refused with `REFERENCE_NOT_FOUND`
 
-### Requirement: A restricted writer is warned and never refused
+### Requirement: Enforcement binds only a writer from whom nothing can be withheld
 
-For a writer from whom anything could be withheld, `enforce` SHALL change nothing: an unresolved value commits with the warning, and a retract passes. No reply SHALL tell such a writer whether a reference that it cannot read is enforced. A revise by such an author that turns `enforce` on, or that changes the target or mapping of an enforced reference, SHALL be refused with `ENFORCE_NEEDS_FULL_ACCESS`.
+Enforcement SHALL bind a writer from whom nothing can be withheld, and SHALL change nothing for any other: an unresolved value commits with the warning, and a retract passes. When an owner's authority cannot be read, a write that touches an enforced reference SHALL be refused as retryable. The manifest description, and the reply to a revise that turns `enforce` on, SHALL say that other writers are only warned. An unbound author SHALL NOT turn `enforce` on, or change its target or mapping.
 
-#### Scenario: A restricted writer adds a loan
+#### Scenario: A limited client adds a loan
 
-- **WHEN** a restricted writer adds one loan that names a withheld book and one that names a missing book
+- **WHEN** a client with denied scopes adds one loan that names a withheld book and one that names a missing book
 - **THEN** both commit with the same warning
 
-#### Scenario: A restricted writer retracts a book
+#### Scenario: A limited client retracts a book
 
-- **WHEN** a restricted writer retracts a catalogue row that a loan names through an enforced reference
+- **WHEN** such a client retracts a catalogue row that a loan names through an enforced reference
 - **THEN** the retract commits, and its reply equals that of a row that nothing names
+
+#### Scenario: The session store cannot be read
+
+- **WHEN** an owner retracts a book that is on loan while the store that proves their authority cannot be read
+- **THEN** the retract is refused as retryable, and the row stays
+
+#### Scenario: A limited client turns enforcement on
+
+- **WHEN** a client with denied scopes creates or revises Loans with `enforce: true` on a reference that did not have it
+- **THEN** the write is refused with `ENFORCE_NEEDS_FULL_ACCESS`
 
 ### Requirement: Validation and commit give one answer on an enforced reference
 
@@ -68,33 +78,32 @@ Validation and preview of a single write SHALL refuse an unresolved enforced val
 - **WHEN** the catalogue row is retracted after a loan was validated and before it commits
 - **THEN** the loan is refused with `REFERENCE_NOT_FOUND`, and nothing is stored
 
-### Requirement: Bulk writes and imports reject the unresolved rows
+### Requirement: A bulk write rejects the unresolved rows
 
-A bulk write and an import SHALL reject a row whose added value enforcement refuses, under their existing rejection rules. In a bulk write a target SHALL be stored or stand anywhere in the request. In an import it SHALL be stored or stand on an earlier row of the file. A row whose only target was itself rejected SHALL be rejected. A rejected row SHALL NOT supersede an earlier row with its key. Import preview SHALL apply the same rules within its stated coverage.
+A bulk write SHALL reject a row whose added value enforcement refuses, under its existing rejection rules. A target SHALL be stored, be the row itself or stand on an earlier accepted row of the request. A rejected row SHALL NOT claim its key.
 
-#### Scenario: An import skips bad rows
+#### Scenario: The target comes first
 
-- **WHEN** an owner's import of loans skips rejected rows and two of its rows name no catalogue row
-- **THEN** the other rows commit, and the two are reported as rejected
+- **WHEN** a bulk write into a collection that enforces a reference to itself holds a parent row and then its child
+- **THEN** both commit, and in the opposite order the child is rejected with a refusal that says to put the target first
 
 #### Scenario: The target's own update is rejected
 
 - **WHEN** a bulk write that skips rejected rows holds a rejected update of a stored row and a new row that names it
 - **THEN** the new row commits, because its target is still stored
 
-#### Scenario: A bad restatement of a good row
+### Requirement: An import does not run into an enforced reference
 
-- **WHEN** an import that skips rejected rows holds a loan with a good book and later the same loan with a missing book
-- **THEN** the first is stored and the second is reported as rejected, in preview and in commit, whatever the batch limits are
+Import preview and start SHALL refuse a collection with an enforced reference with `IMPORT_ENFORCED_REFERENCE`, for every caller. The refusal SHALL name the reference and the steps: turn `enforce` off, import, and turn it on. A job that runs when `enforce` turns on SHALL stop with the same code before its next batch commits.
 
-#### Scenario: A child before its parent in a file
+#### Scenario: An owner loads old loans
 
-- **WHEN** an import into a collection that enforces a reference to itself holds a child row before its parent
-- **THEN** the child is rejected, whatever the batch limits are
+- **WHEN** an owner turns enforcement off, imports loans of which two name no catalogue row, and turns it on again
+- **THEN** the import commits with its warning report, and the revise is refused until those two rows are corrected
 
 ### Requirement: A row that is still named cannot leave
 
-A retract, or an update that changes a natural key, by an unrestricted writer SHALL be refused with `RECORD_STILL_REFERENCED` when, after the write, a stored row still names the old key through an enforced reference. The refusal SHALL list at most 20 referring rows, SHALL say when there are more, and SHALL name the ways to proceed. A key change SHALL NOT be refused for a reference held as a canonical row ref.
+A retract, or an update that changes a natural key, by a bound writer SHALL be refused with `RECORD_STILL_REFERENCED` when, after the write, a stored row still names the old key through an enforced reference. The refusal SHALL list at most 20 referring rows, SHALL say when there are more, and SHALL name the ways to proceed. A key change SHALL NOT be refused for a reference held as a canonical row ref.
 
 #### Scenario: A book that is on loan
 
@@ -108,7 +117,7 @@ A retract, or an update that changes a natural key, by an unrestricted writer SH
 
 ### Requirement: A building index refuses to let a row leave
 
-While the inverse index of an enforced reference builds, a retract or key change of its target by an unrestricted writer SHALL be refused with `REFERENCE_INDEX_WARMING`, which names the reference and the share of rows that is built.
+While the inverse index of an enforced reference builds, a retract or key change of its target by a bound writer SHALL be refused with `REFERENCE_INDEX_WARMING`, which names the reference.
 
 #### Scenario: A restored store
 
