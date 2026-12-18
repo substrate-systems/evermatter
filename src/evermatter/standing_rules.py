@@ -201,12 +201,10 @@ def _compile(
     supersession = CHECKED if admission.replacements == CHECKED else UNCHECKED
     order = {item.ref: index for index, item in enumerate(admission.items)}
     current = session_units.current(admission.items, admission.basis, today=today)
-    # The predecessor is the unit a same-page pair names, taken before `current` retires it.
-    units = {(item.path, item.ref): item for item in admission.items}
+    # A predecessor may be of any category: a rule can replace a requirement or a finding.
     predecessors: dict[tuple[str, str], working_set.LaneItem] = {}
     for path, successor, predecessor in admission.pairs:
-        if (path, predecessor) in units:
-            predecessors.setdefault((path, successor), units[path, predecessor])
+        predecessors.setdefault((path, successor), predecessor)
     # No rule, no read: a turn whose leads hold none costs the policy store nothing.
     page_bounds = {} if full_access or not current.items else egress.page_text_bounds(
         root, {item.path for item, _review_due in current.items}, purpose=caller.purpose,

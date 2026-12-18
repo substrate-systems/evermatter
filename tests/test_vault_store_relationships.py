@@ -16,6 +16,7 @@ from test_vault_store_write_path import served  # noqa: F401
 from evermatter import (
     commands,
     context_refs,
+    context_views,
     find,
     held_operation,
     memory_refs,
@@ -24,6 +25,7 @@ from evermatter import (
     reserved_paths,
     semantic_index,
     semantic_writes,
+    session_units,
     unit_corrections,
     unit_edges,
     vault_portability,
@@ -518,6 +520,32 @@ def test_linking_a_compact_unit_in_store_mode_requires_a_rich_kind(served, write
     assert promoted["unit"]["anchor"] == "tide"
     assert promoted["unit"]["kind"] == "claim"
     assert rows(served, "SELECT relation_type FROM store_relationships") == [("supports",)]
+
+
+def test_a_rule_that_replaced_a_unit_of_another_category_keeps_its_pair(served, writer):  # noqa: F811
+    """The store keeps the replacement only as an edge, so the page's text names neither end. Without the pair,
+    recall shows a changed rule as if it had always held."""
+    page = "Knowledge Base/Notes/Observations/Tide.md"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Record the timetable.", puts=(write.PagePut(page, (
+        b"---\ntitle: Tide\ntype: insight\nstatus: active\nupdated: 2026-07-15\n"
+        b"exomem_id: 03b68654-8da6-433f-82fa-b8239668e43a\n---\n\n# Tide\n\n"
+        b"## Claim\n- category: requirement\n- id: tide\n\nThe ferry arrives at nine.\n"
+    )),)))
+    with library_scope():
+        commands.op_observe_memory(
+            served, path=page, operation="supersede", unit="tide", category="decision",
+            content="The ferry arrives at eleven.", reason="The timetable changed.",
+        )
+        admitted = session_units.admit(
+            served, context_views.CallerView.current(served), {page}, lambda _page: True,
+            units=lambda unit: unit.category == "decision", with_pairs=True,
+        )
+
+    assert rows(served, "SELECT relation_type FROM store_relationships") == [("supersedes",)]
+    assert [item.text for item in admitted.items] == ["The ferry arrives at eleven."]
+    assert [(successor, earlier.text) for _path, successor, earlier in admitted.pairs] == [
+        (admitted.items[0].ref, "The ferry arrives at nine."),
+    ]
 
 
 def test_supersede_refuses_a_relationship_that_lands_after_preflight(

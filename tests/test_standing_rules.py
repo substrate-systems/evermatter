@@ -325,6 +325,23 @@ def test_a_rule_a_finding_replaced_on_its_page_is_not_served_as_in_force(vault: 
     assert block["state"] == "empty"
 
 
+def test_a_rule_names_the_unit_of_another_kind_it_replaced(vault: Path, maps: pytest.MonkeyPatch) -> None:
+    """Without it the agent shows a changed rule as if it had always held. In a chain the rule names the unit it
+    replaced, not the first rule of the chain."""
+    _schedule(vault, (
+        "Glaze firing schedule for the kiln.\n\n"
+        "- [constraint] The kiln rests on Mondays ^mondays\n\n"
+        f"## Requirement\n- id: weekdays\n- relations: supersedes: [[#mondays]]\n\n{EARLIER}\n\n"
+        f"## Decision\n- id: weekends\n- relations: supersedes: [[#weekdays]]\n\n{LATER}\n"
+    ))
+    _ready(vault)
+
+    block = _recall_over_mcp(maps)["standing_rules"]
+
+    assert [item["text"] for item in block["items"]] == [LATER]
+    assert block["items"][0]["replaced"]["text"] == EARLIER
+
+
 def test_a_stored_replacement_spelled_in_the_stored_scheme_retires_its_rule(vault: Path, maps: pytest.MonkeyPatch) -> None:
     """In store mode a replacement lives only as a stored edge whose refs use the stored scheme; matched raw, it never
     retired the old rule, so both rules read as in force."""
@@ -461,6 +478,6 @@ def test_admit_returns_its_pairs_only_to_a_caller_that_asks(vault: Path) -> None
         detailed = session_units.admit(vault, caller, {page}, lambda _page: True, with_pairs=True)
 
     assert isinstance(plain, tuple) and len(plain) == 2
-    assert [(path, successor.rpartition("#")[2], earlier.rpartition("#")[2]) for path, successor, earlier in detailed.pairs] == [
+    assert [(path, successor.rpartition("#")[2], earlier.ref.rpartition("#")[2]) for path, successor, earlier in detailed.pairs] == [
         (page, "weekends", "weekdays"),
     ]

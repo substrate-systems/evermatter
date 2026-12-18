@@ -129,25 +129,30 @@ def _page_names(path: str) -> frozenset[str]:
     return frozenset(names)
 
 
+def target_anchor(target: str) -> tuple[str, str]:
+    """The page and the unit anchor that an authored relation target spells; the anchor is empty when it names no unit."""
+    text = target.strip()
+    if text.startswith("[[") and text.endswith("]]"):
+        text = text[2:-2]
+    page, separator, fragment = text.split("|", 1)[0].strip().rpartition("#")
+    return (page.strip(), fragment.strip()) if separator else (text, "")
+
+
 def _target_fragment(
     target: str, path: str, *, resolve_page: Callable[[str], str] | None = None,
 ) -> str:
     """The unit anchor `target` names ON `path`, or empty when it names another page."""
-    text = target.strip()
-    if text.startswith("[[") and text.endswith("]]"):
-        text = text[2:-2]
-    text = text.split("|", 1)[0].strip()
-    page, separator, fragment = text.rpartition("#")
-    if not separator or not fragment.strip():
+    page, fragment = target_anchor(target)
+    if not fragment:
         return ""
-    encoded = context_refs.parse_ref(page.strip(), context_refs.VAULT)
-    page = unquote(page.strip() if encoded is None else encoded)
+    encoded = context_refs.parse_ref(page, context_refs.VAULT)
+    page = unquote(page if encoded is None else encoded)
     if page and resolve_page is not None:
         if resolve_page(page) != path.removesuffix(".md"):
             return ""
     elif page and page.casefold() not in _page_names(path):
         return ""
-    return fragment.strip()
+    return fragment
 
 
 

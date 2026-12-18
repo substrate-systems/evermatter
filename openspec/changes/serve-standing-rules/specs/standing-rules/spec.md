@@ -56,6 +56,10 @@ An item whose unit replaced a predecessor unit on the same page SHALL carry `rep
 - **WHEN** an earlier `[constraint]` unit was replaced on its page through `supersede_observation`
 - **THEN** the newer unit's item carries the earlier unit's text, date and reference in `replaced`
 
+#### Scenario: A rule shows the unit of another kind it replaced
+- **WHEN** a `[decision]` unit replaced a `[requirement]` unit on its page, and `requirement` does not carry `standing`
+- **THEN** the decision's item carries the earlier unit's text, date and reference in `replaced`
+
 #### Scenario: An answering relation is not a replacement
 - **WHEN** a `[decision]` unit names an open question through an `answers` relation
 - **THEN** the decision's item carries `replaced: null`
