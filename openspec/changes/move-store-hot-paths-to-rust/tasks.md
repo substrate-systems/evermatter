@@ -62,11 +62,11 @@ Spike numbers stay in the owner's private evidence. Each task records its verdic
 This group starts now and does not wait for spike 1.
 
 - [ ] 3.1 Inventory every thread in the serving process other than request threads and the store thread. Record D3's four facts and each thread's treatment, or that it runs none of D3's kinds of background work: yield, wait, or stay with its reason.
-  - Proof: the inventory lists each thread by name with its facts, its treatment and the reason for that treatment.
+  - Proof: the inventory lists each thread by name with its facts, and its treatment with the reason for it, or that it runs none of D3's kinds of background work.
 - [ ] 3.2 Give each thread that runs background work its treatment. Add yield points to threads that have none, run every whole-vault step inside its bulk scope, and split long units, the sweep's known-hash read and its post-walk loop among them. Start waiting threads after a quiet gap or their maximum wait, and bound background native pools. Passes that meet the same request share one progress floor, which the wait share setting sets for every pass without a share of its own.
   - Proof: for each treated thread, a test starts the thread and an activation together. The thread parks at its next yield point or waits to start until the activation ends. Under a continuous request stream, a waiting thread starts by its maximum wait.
 - [ ] 3.3 Decide whether a child process runs the sweep's detection walk (D3, "The child: deferred"). On the releases that carry every treatment of 3.2, count real recalls over seven days as D3 sets out.
-  - Proof: this task records each of D3's three conditions, whether the child is built or closed, and the private report that holds the numbers. A verdict to build names the new change that carries the child's requirements. The same sampling shows that no slow call overlaps a thread without its treatment.
+  - Proof: this task records each of D3's three conditions, whether the child is built or closed, and the private report that holds the numbers. A verdict to build names the new change that carries the child's requirements. The same sampling shows that no slow call overlaps a thread that runs background work without its treatment.
 - [ ] 3.4 Build D3's contention drill on a scratch vault, and add one nightly repeat to `latency-measurements.yml`. Run it on today's code and on the interim, with five repeats each, on manual dispatch.
   - Proof: the drill on the interim meets both of D3's gate results. This task records the verdict and the private report that holds the numbers.
 - [x] 3.5 Run D4's check now: install the service profile on a free-threaded interpreter, import every module and read `sys._is_gil_enabled()`.
