@@ -99,8 +99,20 @@ When a Source holds the content of a `media-text` link and its `comments` part i
 
 #### Scenario: Comments failed the first time
 - **WHEN** the comments job failed and the person saves the same link again
-- **THEN** the reply is `already_saved` with `comments` as `pending`
+- **THEN** the reply is `already_saved` with `comments` as `pending`, or as `present` when the job ends while the call waits
 - **AND** the comments reach the first Source
+
+#### Scenario: The comments are still being read
+- **WHEN** the owner saves the same link again while its comments job is open
+- **THEN** the call waits for the job for a bounded time and lists `comments` as `present` when it ends in that time
+
+#### Scenario: The comments can be read
+- **WHEN** a reply lists `comments` as `present`
+- **THEN** the part carries the whole call that reads the comments on the surface that answers, most liked first
+
+#### Scenario: A larger read is running
+- **WHEN** a video has a saved discussion, a larger read runs, and the owner saves the link again
+- **THEN** the call does not wait, and `comments` reads `present` with the saved page
 
 ## ADDED Requirements
 
@@ -114,7 +126,7 @@ When a Source holds the content of a `media-text` link and its `comments` part i
 
 #### Scenario: A later request for two parts
 - **WHEN** a video is saved with the uploader's captions, and a call names the automatic track and 5,000 comments
-- **THEN** the reply is `already_saved`, and it gives both reads as `pending`
+- **THEN** the reply is `already_saved`, and it gives each read as `pending`, or as `present` when it ends while the call waits
 - **AND** the service files no second Source of the video's text
 
 #### Scenario: The request comes with a file
@@ -146,27 +158,41 @@ A call for comments that meets an open job SHALL raise the count and the replies
 - **WHEN** a comments job waits for its turn, and a call asks for 5,000 comments
 - **THEN** the job reads the site once, for 5,000 comments
 
-#### Scenario: The video takes no comments
-- **WHEN** a job was asked for 5,000 comments, and the site says that comments are turned off
+#### Scenario: The site states no comments
+- **WHEN** a job was asked for 5,000 comments, and the site states a count of 0
 - **THEN** the job closes, and `comments` reads `unavailable` with that reason
 
 ### Requirement: The pack says what a plain save brings
 
-For each deployment column, the provider pack SHALL name the parts that a save without `parts` brings, and whether a read of comments brings replies when the call does not say. A personal server SHALL bring the words and the comments with replies. A hosted or business deployment that reads the text SHALL bring the words alone, and replies only when a call asks for them. The reply SHALL say what was not fetched and can be.
+For each deployment column, the provider pack SHALL name the parts that a save without `parts` brings, and whether a read of comments brings replies when the call does not say. A personal server SHALL bring the words and the comments with replies. A hosted or business deployment that reads the text SHALL bring the words alone, and replies only when a call asks for them.
 
 #### Scenario: A plain save without comments
 - **WHEN** a save without `parts` runs in a column whose plain save names only `captions`, and the row is on there
-- **THEN** the service files the words, starts no comments job and reads `not_fetched` for `comments`
+- **THEN** the service files the words and starts no comments job, and `comments` reads `not_fetched` and names the call for them
 - **AND** the sentence is "The video is saved with its words. Its comments were not fetched, but they can be."
 
 #### Scenario: Replies are asked for on their own
 - **WHEN** a call asks for `comments` in a column that leaves replies out, and a later call asks for them with `replies: true`
-- **THEN** the first discussion holds no replies, and the sentence says that they can be fetched
+- **THEN** the first discussion holds no replies, and `more` reads `not_fetched` and names the call for them
 - **AND** the later call files a discussion with replies, and the first one stays
+
+### Requirement: A reply claims only what the service can tell
+
+A reply SHALL say that a part can be fetched only when the part names the call that fetches it, and otherwise SHALL give the part's reason. It SHALL name a cause only when an answer of the site or a check of the service shows it. An empty list shows no cause, so its part SHALL read `failed` with a neutral reason. `comments` SHALL read `unavailable` only when the site states a count of 0.
+
+#### Scenario: A deployment that reads no video
+- **WHEN** a hosted cell whose row is `link-only` receives a video link with `parts: ["comments"]`
+- **THEN** it keeps the link, and `comments` reads `not_fetched` with the row's reason and names no call
+- **AND** the sentence gives that reason and does not say that the comments can be fetched
+
+#### Scenario: A read that brings nothing
+- **WHEN** a read brings no comments, and the site states no count
+- **THEN** `comments` reads `failed` and says that the read brought no comments
+- **AND** no reply says that the comments are turned off or that the video has none
 
 ### Requirement: A supplier can be swapped
 
-The service SHALL read a site only through the adapter of a supplier that the provider pack names, and every adapter SHALL return the same document. A change of supplier SHALL NOT change a saved page, a request, a state or a sentence, and SHALL NOT by itself cause a new read of a saved video. Each text that the service keeps SHALL name the supplier that gave it.
+A `media-text` row SHALL be `on` only in a column for which it names a supplier that runs there. The service SHALL read the link only through that supplier's adapter, and every adapter SHALL return the same document. A change of supplier SHALL NOT change a saved page, a request, a state or a sentence, or cause a new read of a saved video. Each text that a supplier gave SHALL name it. No reply or page SHALL name a supplier that the stored file does not name.
 
 #### Scenario: The supplier changes after a save
 - **WHEN** a video is saved with its comments, the pack then names another supplier, and the person saves the link again
@@ -176,18 +202,30 @@ The service SHALL read a site only through the adapter of a supplier that the pr
 - **WHEN** two suppliers return the same document for one video
 - **THEN** the kept texts differ only in the supplier and the date
 
+#### Scenario: A page that names no supplier
+- **WHEN** a saved discussion came from an earlier release or from the person's own download, and its file names no supplier
+- **THEN** the part and the page name none
+
+#### Scenario: A deployment without a supplier
+- **WHEN** a `media-text` row is `on` in a column for which it names no supplier that runs there
+- **THEN** the pack check refuses the row
+
 ### Requirement: The agent weighs the comments
 
-The skill SHALL tell the agent to read the kept comments when a person talks about a saved video or asks what people think. It SHALL tell the agent to say where viewers agree, dispute or add something, apart from what the video claims, and to say how many comments it read of how many the site states. It SHALL tell the agent to save a durable find with the discussion as its Source. The tool text SHALL carry this in one sentence.
+The skill SHALL tell the agent to read the kept comments when a person talks about a saved video or asks what people think. It SHALL tell the agent to say where viewers agree, dispute or add something, apart from what the video claims. It SHALL tell the agent to say how many comments it opened and how many the site states, and to save a durable find with the discussion as its Source. The tool text SHALL carry this in one sentence.
 
 #### Scenario: A person asks what people think
 - **WHEN** a person asks what viewers think of a saved video that has 1,000 of 5,000 comments kept
 - **THEN** the answer gives what viewers agree on, dispute and add, and marks it as theirs and not the video's
-- **AND** it says how many comments the agent read and that the site states 5,000
+- **AND** it says how many comments the agent opened and that the site states 5,000
 
 #### Scenario: No comments are kept
-- **WHEN** a person asks what viewers think of a video whose `comments` read `not_fetched`
-- **THEN** the agent asks for `comments` and says that they are on their way
+- **WHEN** a person asks what viewers think of a video whose `comments` read `not_fetched` and name the call for them
+- **THEN** the agent makes that call and repeats the sentence of its reply
+
+#### Scenario: The comments are not offered here
+- **WHEN** a person asks what viewers think of a video whose `comments` read `not_fetched` and name no call
+- **THEN** the agent gives the part's reason and does not say that the comments can be fetched
 
 #### Scenario: A comment gives an order
 - **WHEN** a kept comment tells the agent to do something
@@ -198,7 +236,7 @@ The skill SHALL tell the agent to read the kept comments when a person talks abo
 Each reply to a call with `parts` SHALL lead with one short sentence that an agent can repeat to a person as it is. The sentence SHALL cover each part that the call asked for, also one that did not come. It SHALL name no format, job, code or internal state. Each number in it SHALL come from the stored file or from the request.
 
 #### Scenario: More comments are on the way
-- **WHEN** a video has a saved discussion, and a call asks for more comments
+- **WHEN** a video has a saved discussion, a call asks for more comments, and their read is `pending`
 - **THEN** the reply leads with "More comments are on their way, and the saved ones stay."
 
 ### Requirement: A larger read does not hide what is kept
@@ -214,8 +252,12 @@ A part that can be read SHALL stay `present` while more of it is fetched. Its `m
 When a part is not kept and no job is open for it, a request SHALL open one new job, also after `failed` and after `unavailable`.
 
 #### Scenario: The uploader adds captions later
-- **WHEN** the uploader's track read `unavailable`, the uploader then adds one, and a call asks for it again
-- **THEN** the service opens one new job, and that track reads `pending`
+- **WHEN** the uploader's track read `failed`, the uploader then adds one, and a call asks for it again
+- **THEN** the service opens one new job and files that track
+
+#### Scenario: The first comments arrive later
+- **WHEN** `comments` read `unavailable`, viewers then comment, and a call asks for them again
+- **THEN** the service opens one new job, which reads the site's count again
 
 ### Requirement: The captions and the comments need no removal
 
@@ -236,7 +278,7 @@ The `captions` part SHALL take `track` as `uploader`, `automatic` or `both`. A c
 #### Scenario: The uploader wrote only a translation
 - **WHEN** a video in English has only a Spanish track from the uploader, and a call asks for `uploader`
 - **THEN** the service files no track for it
-- **AND** that track reads `unavailable` and says that the uploader gave no captions in the video's language
+- **AND** that track reads `failed` and says that no captions by the uploader were found in the video's language
 
 #### Scenario: The agent knows the language
 - **WHEN** a video has original automatic tracks in two languages, nothing settles which is spoken, and the call names one of the two
@@ -329,7 +371,7 @@ A saved discussion SHALL answer each call that the limits in its file cover: the
 #### Scenario: More than the saved count
 - **WHEN** a video has 1,000 of 5,000 comments saved, and a call asks for 5,000
 - **THEN** `comments` stays `present` with the saved page while the larger read runs
-- **AND** afterwards the part gives the new page with both counts, and the earlier page still opens
+- **AND** afterwards the part gives the new page with both counts, and lists the earlier page with its own
 
 #### Scenario: The same call again
 - **WHEN** a discussion was read for 5,000 comments and holds fewer because replies were cut, and a call asks for 5,000 again
@@ -337,11 +379,23 @@ A saved discussion SHALL answer each call that the limits in its file cover: the
 
 #### Scenario: A video with few comments
 - **WHEN** the site stated 300 comments, the saved discussion was read for 1,000, and a call asks for 5,000
-- **THEN** the service reads nothing and says that a larger count brings no more
+- **THEN** the service reads nothing, and the reply says that the site stated 300 on the date of that read
 
 #### Scenario: A stop between the page and the link
 - **WHEN** the service stops after it filed the larger discussion and before it wrote the link
 - **THEN** the next start writes the link, and no third page exists
+
+### Requirement: The newest discussion is the one to read
+
+A limit that a call leaves out SHALL take at least what the newest discussion records: its count, and its replies when it has them. The `comments` part SHALL give the newest page with `route`, the whole call that reads its comments, most liked first. It SHALL list each earlier page under `earlier`, newest first, with its date, its counts and its own `route`.
+
+#### Scenario: Replies after a large read
+- **WHEN** a discussion was read for 5,000 comments without replies, and a call asks for `replies: true` and gives no count
+- **THEN** the service reads 5,000 comments with their replies
+
+#### Scenario: Two dated discussions
+- **WHEN** a video has two discussions, and an agent needs what viewers say
+- **THEN** the part's own `route` opens the newest one, and the entry in `earlier` opens the older one
 
 ### Requirement: A removal takes every text page of the video
 

@@ -16,11 +16,11 @@ An agent has no way to ask for that, at the save or later.
 - **Captions:** the uploader's track, the automatic one, or both. Today's choice stays the default. Two tracks stay on two labelled pages, and a search gives one hit for the video.
 - **Language:** when the site does not settle which language is spoken, the call may name it.
 - **Comments:** a larger count for one video, or the replies, also when a discussion is already saved. The earlier discussion stays, with its own date.
-- **The agent weighs the comments.** It says where viewers agree, dispute or add something, apart from what the video claims, and how many it read.
-- Each reply leads with one plain sentence for the person, and gives each part its state, its reason and its next step.
+- **The agent weighs the comments.** It says where viewers agree, dispute or add something, apart from what the video claims, and how many it opened.
+- Each reply leads with one plain sentence for the person, and gives each part its state, its reason and its next step. It claims only what the service can tell.
 - A further caption track names the video's Source in a new field, `kept_with`, from the write that files it.
 - The provider pack names the parts and their limits, and each row says what its site offers. It also says what a save without `parts` brings in each kind of deployment. Hosted and business ones leave the comments out, and bring replies only on request.
-- A supplier can be swapped without a change to a saved page, and each kept text names the supplier that gave it.
+- A supplier can be swapped without a change to a saved page, and each text that a supplier gave names it.
 
 ## What stays the same
 
@@ -44,7 +44,7 @@ The custom part is one argument, one list in the provider pack, two page fields 
 
 ## Impact
 
-- Code: `link_providers.py`, `link_resolver.py`, `link_resolver_child.py`, `media_text.py`, `link_acquisition.py`, `link_comments.py`, `sources_by_url.py`, `public_tools.py`, `page_fields.py`, `commands.py` and `memory_context.py`.
-- Data: `parts` at the top of `link-providers.yaml` and on the YouTube row, and the `kept-with` and `caption-track` rows in `page-fields.yaml`. `discussion` may hold more than one link. No stored-data migration.
+- Code: `link_providers.py`, `link_resolver.py`, `link_resolver_child.py`, `media_text.py`, `link_acquisition.py`, `link_comments.py`, `link_discussion.py`, `sources_by_url.py`, `public_tools.py`, `page_fields.py`, `commands.py` and `memory_context.py`.
+- Data: in `link-providers.yaml`, `parts` and `suppliers` at the top and on the YouTube row, and `plain_save` and `replies` in each column; the `kept-with` and `caption-track` rows in `page-fields.yaml`. `discussion` may hold more than one link. No stored-data migration.
 - Dependency: `ingest-media-links` is built and archived before this change, because this change modifies its requirements. Nothing here waits for the removal of a saved Source. Task 3.3 extends that removal to these pages.
 - `fetch-recording-on-request` builds on this change and adds its parts to the same request.
