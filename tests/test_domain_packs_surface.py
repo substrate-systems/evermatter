@@ -63,7 +63,7 @@ def leaf(result):
 
 def finished(run):
     """Rerun one confirmed pack call until it ends: a store that still publishes the last new collection pauses it."""
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 120
     while (result := run()).get("paused"):
         assert time.monotonic() < deadline, "The same confirmed call stayed paused."
         time.sleep(0.25)

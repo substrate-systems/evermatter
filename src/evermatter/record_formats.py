@@ -31,7 +31,7 @@ from . import (
 from . import structured_collections as collections
 from .collection_profiles import profile_for
 from .governance import egress
-from .query_compat import DEFAULT_DATE_COLUMN, DEFAULT_OP
+from .query_compat import DEFAULT_DATE_COLUMN
 
 _MARKER = re.compile(rb"<!--\s*exomem-record-id:\s*([0-9a-fA-F-]{36})\s*-->")
 _HEADING = re.compile(rb"^(#{1,6})\s+(.+?)\s*(?:\r?\n|$)")
