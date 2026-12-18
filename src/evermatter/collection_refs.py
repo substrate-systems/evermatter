@@ -159,7 +159,7 @@ def _titled(vault_root: Path, title: str, profile: str) -> tuple[list[str], int]
     """The manifest paths of the visible collections of `profile` that carry `title`, and how many more live in a store
     this thread does not serve. Titles compare as the vault compares every title (`vault.title_key`)."""
     key = vault.title_key(title)
-    titles, unread = record_governance.visible_collection_titles(vault_root, semantic_profile=profile)
+    titles, unread = record_governance.visible_collection_titles(vault_root, semantic_profile=profile, title=title)
     return sorted(path for found, path in titles if vault.title_key(found) == key), unread
 
 
