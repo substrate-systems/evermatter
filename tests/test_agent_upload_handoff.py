@@ -1218,7 +1218,10 @@ def test_cli_checks_the_server_receipt_before_returning_a_handle(upload_env, tmp
 def test_unverified_owner_cannot_issue_a_ticket(upload_env):
     from evermatter import upload_handoff
     with principal.request_scope(principal.owner_principal(surface="mcp")):
-        with pytest.raises(ValueError, match="UPLOAD_HANDOFF_UNAVAILABLE:.*personal HTTP MCP"):
+        # A call that is bound to no save names both tools' inline arguments, and never asks for another connection.
+        with pytest.raises(ValueError, match=(
+                "UPLOAD_HANDOFF_UNAVAILABLE: this connection cannot take a file by its path.*"
+                "save_source `content`.*save_evidence `text` and `name`")):
             upload_handoff.prepare_upload(upload_env[0], lane="source", expected_sha256="0" * 64)
 
 

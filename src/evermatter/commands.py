@@ -10539,8 +10539,9 @@ def op_capture_source(
 
     Never retype originals: use files, or transfer_artifact(upload, lane=source,
     hold=true, expected_sha256=...) then evermatter attach --handoff-file or the same
-    POST on HTTP MCP. A Cloud cell without transfer_artifact needs handles; stdio
-    needs HTTP MCP. source_kind is required.
+    POST on HTTP MCP. A Cloud cell without transfer_artifact needs handles. Over stdio,
+    send a text file's whole text in content; a binary file cannot be kept there.
+    source_kind is required.
 
     Args:
         content: Authored text, or supply files or passages.
