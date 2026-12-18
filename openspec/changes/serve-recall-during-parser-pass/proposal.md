@@ -26,4 +26,4 @@ Two further causes make the outage long. Each 32-page batch of the pass rereads 
 
 - Code: `find.py`, `lexstore.py`, `semantic_index.py`, `epistemic_graph.py`, `unit_edges.py`, `unit_embeds.py`, `vocabulary/usage.py`, `vault_store/read.py`, `vault_store/rederive.py`, `vault_store/derive.py`, `vault_store/resident_catalogue.py`, `runtime_readiness.py`, `scripts/_unattended-upgrade.sh`.
 - Behaviour: after a parser bump, recall answers at once with a notice instead of refusing until the pass ends. Write-side checks are unchanged.
-- Existing debt, not changed here: a pass for a newer owner schema still refuses through the same unknown registry state.
+- A release that raises the owner schema together with the parser serves the same way, provided the stored owner objects are at or past a declared floor whose readers can answer. A store older than the floor still refuses.

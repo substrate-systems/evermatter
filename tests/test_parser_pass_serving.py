@@ -40,8 +40,9 @@ from evermatter import (
     viewer_map,
 )
 from evermatter.cli_ops import OpError
-from evermatter.governance import principal
+from evermatter.governance import policy, principal
 from evermatter.governance.principal import request_scope
+from evermatter.governance.store import LineageUnsettled
 from evermatter.local_ingress import LocalIngressMiddleware
 from evermatter.service_ingress import ServiceIngress
 from evermatter.vault_store import mode, read, rederive, write
@@ -213,7 +214,7 @@ def test_the_owner_searches_and_recalls_through_a_pass_and_the_notice_ends_with_
 
     page = commands.read_memory_stored(root, path=LATE, units=True)
     assert page["user_summary"].startswith("These results may be incomplete.")
-    assert page["units"] == {"status": "unavailable"}
+    assert page["units"]["status"] == "unavailable" and "re-reading stored pages" in page["units"]["reason"]
     assert read.PARSER_PASS_LANE in page["degraded"]
     missing = commands.read_memory_stored(root, path=ALPHA, unit_ref="Alpha#absent")
     assert missing["status"] == "unavailable" and read.PARSER_PASS_LANE in missing["degraded"]
@@ -267,14 +268,59 @@ def test_a_restricted_caller_is_served_through_a_pass_without_the_pages_its_poli
         asked = ask(root)
         recalled = commands.op_activate_context(root, turn="the harbour signal")
         page = commands.read_memory_stored(root, path=LATE)
+        graph = viewer_map.op_viewer_map(root)
 
     assert {hit["path"] for hit in found["hits"]} == {LATE}
     assert SECRET not in str(asked["hits"]) and SECRET not in str(recalled)
     assert found["degraded"] == [read.PARSER_PASS_LANE]
     assert "may be incomplete" in asked["user_summary"]
-    for answer in (found, asked, recalled, page):
+    for answer in (found, asked, recalled, page, graph):
         assert "re-reading stored pages" in answer["notice"]
         assert "lag" not in answer, "a restricted caller is shown no figure of the vault's writes or pages"
+
+
+def test_an_upgrade_that_also_builds_owner_objects_keeps_answering_above_the_floor(pass_halfway, monkeypatch):
+    """A release can raise the owner schema together with the parser, as one did on 2026-12-18. Answers must keep
+    serving while the pass builds owner objects whose readers withhold what is not filled yet, and refuse when the
+    stored owner objects are older than the floor, or when the build's owner objects were never checked. A caller
+    under a class policy is refused while the store has no lineage to prove what it may see."""
+    scene = pass_halfway
+    with scene.bound.handle.transaction() as tx:
+        tx.execute(
+            "UPDATE store_meta SET value = ? WHERE key = ?",
+            (str(rederive.SERVING_OWNER_FLOOR), rederive.OWNER_SCHEMA),
+        )
+
+    assert search(scene.root)["degraded"] == [read.PARSER_PASS_LANE]
+    assert mode.status(scene.root)["parser_pass"]["state"] == "running"
+
+    # A store at the floor has no lineage yet, so a caller under a class policy must be refused, never served.
+    governance = policy.governance_root(scene.root)
+    (governance / "scopes" / "health.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC1\nname: Health\nsensitivity: ["health"]\n'
+    )
+    (governance / "rules" / "health-external.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC2\n"
+        'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FC1"]\naudience: external\nceiling: 0\n'
+    )
+    with scene.bound.handle.transaction() as tx:
+        for kind, name in tx.execute("SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'table') "
+                                     "AND name LIKE 'sensitivity_%' ORDER BY type = 'table'").fetchall():
+            tx.execute(f"DROP {kind.upper()} {name}")
+    with request_scope(EXTERNAL), pytest.raises(LineageUnsettled):
+        search(scene.root)
+    assert search(scene.root)["degraded"] == [read.PARSER_PASS_LANE]
+
+    for name, value in (
+        ("SERVING_OWNER_FLOOR", rederive.SERVING_OWNER_FLOOR + 1),
+        ("SERVING_CHECKED_THROUGH", rederive.OWNER_SCHEMA_VERSION - 1),
+    ):
+        with monkeypatch.context() as patched:
+            patched.setattr(rederive, name, value)
+            with pytest.raises(OpError) as refused:
+                search(scene.root)
+            assert refused.value.code == "RETRIEVAL_INDEX_WARMING", name
+            assert mode.status(scene.root)["parser_pass"]["state"] == "unknown", name
 
 
 def test_a_published_collection_manifest_keeps_its_filtered_graph_during_a_pass(stored, monkeypatch):  # noqa: F811

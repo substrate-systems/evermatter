@@ -1301,7 +1301,13 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
     from .vault_store import read as store_read
 
     if store_read.parser_holds_units(vault_root, path):
-        return {"status": "unavailable"}
+        return {
+            "status": "unavailable",
+            "reason": (
+                "Evermatter is re-reading stored pages after an update "
+                "and has not reached this page's units yet"
+            ),
+        }
     selected = semantic_index.selected_parent_index_state(vault_root, path)
     if selected.definitions_unavailable:
         return {

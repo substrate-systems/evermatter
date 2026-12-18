@@ -11,7 +11,11 @@ Every site that checks the parser falls into one of two classes. A comment at ea
 - **Answer reads** return results to a caller: page search, BM25 and FTS, the title-contact and carry lanes, unit search lanes, semantic parent-path seeding, graph reads for display, unit-edge totals, unit embeds and the recall lanes. During a pass they serve the snapshot's rows.
 - **Decision reads** decide a write: the unit reference check that stops an edit from dropping a referenced unit, unit moves and corrections, and vocabulary usage counts that can remove a category. During a pass they refuse as before.
 
-Search, recall, activation and display reads mark the request as an answer read. Every other caller keeps the refusal. The exception requires a known earlier parser and a compatible owner schema. It gives no authority to interpret a newer or unrecognised format.
+Search, recall, activation and display reads mark the request as an answer read. Every other caller keeps the refusal. The exception requires a known earlier parser and stored owner objects that answers can read. It gives no authority to interpret a newer or unrecognised format.
+
+### Owner objects behind the build
+
+A release can raise the owner schema with the parser. On 2026-12-18 a release did both, and every answer refused until the pass ended. The store records its owner version. Answers serve when that version is at or past `SERVING_OWNER_FLOOR` and the lexical catalogue is current. The objects at or below the floor exist, so their readers work unchanged. Each newer object's readers withhold what its unfilled rows cannot prove: sensitivity lineage answers None for an unproven item, and a filtering read refuses until the lineage settles. An owner bump whose readers would answer wrongly from unfilled objects raises the floor to its own version, and that release refuses as before. `SERVING_CHECKED_THROUGH` names the newest owner version whose readers were checked. A build past it refuses during its pass until someone checks the new readers, so a forgotten floor fails closed.
 
 ### Stale parents become page hits
 
