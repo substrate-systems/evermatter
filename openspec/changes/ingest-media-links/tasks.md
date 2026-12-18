@@ -3,14 +3,14 @@
 ## 1. Address and row
 
 - [ ] 1.1 Bring `canonical_url`, `id_from` and `id_shape` into `link_providers.py` from the Cloud captions branch, and use the canonical address for the duplicate lookup, the open-job join and the link record.
-- [ ] 1.2 Add the `media-text` route, the `resolver` attribute and the YouTube row. Refuse a `media-text` row that is `on` outside `personal`.
+- [x] 1.2 Add the `media-text` route, the `resolver` attribute and the YouTube row. Refuse a `media-text` row that is `on` outside `personal`.
 - [ ] 1.3 Make cellctl read the route set from the package instead of its own copy.
 
 ## 2. Resolver
 
-- [ ] 2.1 Move the shared yt-dlp code out of `link_save.py` into `link_resolver.py`, with no change to `evermatter save`.
-- [ ] 2.2 Add the child with its limits, its environment, the caption choice and the two steps.
-- [ ] 2.3 Add the `link` extra to the managed `standard` and `media` profiles.
+- [x] 2.1 Move the shared yt-dlp code out of `link_save.py` into `link_resolver.py`, with no change to `evermatter save`.
+- [x] 2.2 Add the child with its limits, its environment, the caption choice and the two steps.
+- [x] 2.3 Add the `link` extra to the managed `standard` and `media` profiles.
 
 ## 3. Save
 

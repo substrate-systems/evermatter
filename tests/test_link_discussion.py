@@ -94,3 +94,26 @@ def test_long_comments_stop_at_the_bytes_a_query_reads_and_say_so() -> None:
     assert reduced.bounded and 0 < reduced.kept < 100
     assert [c["id"] for c in document["comments"]] == [f"c{n}" for n in range(reduced.kept)]
     assert document["comments_kept"] == reduced.kept and document["stopped_by_size"] is True
+
+
+def test_a_thread_keeps_its_first_replies_and_the_file_states_both_limits() -> None:
+    """A thread of hundreds of replies that fills the file, or a cut that the file does not say it made."""
+    comments = [{"id": "top1", "text": "first", "parent": "root"}]
+    comments += [{"id": f"r{n}", "text": f"reply {n}", "parent": "top1"} for n in range(8)]
+    comments += [{"id": "top2", "text": "second", "parent": "root"}, {"id": "r-late", "text": "late", "parent": "top2"}]
+
+    reduced = link_discussion.reduce(
+        {"comment_count": 40, "comments": comments}, max_comments=500, max_replies=3, now=NOW, **POST
+    )
+    document = json.loads(reduced.to_bytes())
+
+    assert [c["id"] for c in document["comments"]] == ["top1", "r0", "r1", "r2", "top2", "r-late"]
+    assert (document["max_comments"], document["max_replies_per_thread"]) == (500, 3)
+    assert (document["comments_in_metadata"], document["comments_kept"]) == (11, 6)
+
+
+def test_a_file_without_a_reply_limit_states_no_limit() -> None:
+    """`evermatter save --file` output that changes shape because the media-text route needs a limit."""
+    document = _reduce({"comments": [{"id": "c1", "text": "one"}]}).document
+
+    assert "max_comments" not in document and "max_replies_per_thread" not in document
