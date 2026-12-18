@@ -39,7 +39,7 @@ The test must not fail open. `caller_restricted` answers "restricted" when it ca
 
 ### D3. Only a value that the write adds is checked
 
-For each reference, the check takes the values that the row holds after the write, minus those that it held before. A composite value is the whole set of its parts. An insert and a revival hold nothing before. So an edit of another field, a new element in an array, or a changed property beside a reference is never refused because an older value lost its target. The check runs after an update has been placed in time, so a correction that changes only a field's history is not checked. An append to a key that is already stored is not checked, so a replay answers as it does today. `REFERENCE_NOT_FOUND` never creates a held candidate.
+For each reference, the check takes the values that the row holds after the write, minus those that it held before. A composite value is the whole set of its parts. An insert and a revival hold nothing before. So an edit of another field, a new element in an array, or a changed property beside a reference is never refused because an older value lost its target. The check runs after an update has been placed in time, so a correction that changes only a field's history is not checked. An append to a key that is already stored is not checked, so a replay answers as it does today. An append or update that is refused with `REFERENCE_NOT_FOUND` creates no held candidate. A hand edit of a view file runs as the owner, so it is bound, and a refused one is held as a view correction as today, which keeps the person's text.
 
 A value that names no stored row is refused with `REFERENCE_NOT_FOUND`. The refusal names the reference and the value.
 
@@ -50,13 +50,13 @@ One function answers which values name no row. It looks up keys in the stored it
 - **While the candidate is prepared.** Append, update, triage and bulk planning call it, so validation and preview give the commit's answer, and bulk can reject single rows.
 - **In the write transaction, before its row writes.** The write lock is held, so the answer cannot change any more. This is the authority, and it catches a target that left after preparation.
 
-A single write that fails the second check is refused with `REFERENCE_NOT_FOUND`. A bulk write is refused as a moved basis, which plans it again and then rejects the row.
+A single write that fails the second check is refused with `REFERENCE_NOT_FOUND`. A bulk write is refused as a moved basis, which plans it again and then rejects the row. When the request itself removes the key, planning again cannot help, so the bulk write is refused with `REFERENCE_NOT_FOUND` and names the row that removes it.
 
 ### D5. Bulk writes reject rows, and imports are refused
 
 In `bulk_upsert`, a row with an unresolved value is an ordinary rejected row, and `on_reject` decides as for any other rejection. Its target must be stored, be the row itself, or stand on an earlier accepted row of the request. `prepare` looks up which added values are not stored. `acquire` then decides each row in order, before the row claims its key, against the keys of the rows it has accepted. So a rejected row never blocks a later one, and no second pass is needed. The refusal says to put the target first.
 
-An import into a collection with an enforced reference is refused with `IMPORT_ENFORCED_REFERENCE`, by preview and by start. The refusal names the reference and the steps: turn `enforce` off, import, and turn it on, which checks every stored row (D7). Databases load bulk data the same way. The refusal depends only on the manifest, which the caller reads, so it is the same for every writer. A batch checks the manifest that it commits under, so a job that runs while `enforce` turns on stops with the same code.
+An import into a collection with an enforced reference is refused with `IMPORT_ENFORCED_REFERENCE`, by preview and by start. The refusal names the reference and the steps: turn `enforce` off, import, wait until the import's status reads `complete`, and turn it on, which checks every stored row (D7). Databases load bulk data the same way. The refusal depends only on the manifest, which the caller reads, so it is the same for every writer. A job is bound to the manifest that it started under. So any revise during an import pauses the job as it does today, and no batch commits after `enforce` turns on. The steps name the wait for that reason.
 
 *Alternative:* enforce per row in the job. The job runs under a restored principal whose access differs from that of the person who started it. It merges stored values only after it has collapsed repeated keys. Its status, which a limited client can read, would show which targets are missing and which are withheld. Each of these needs its own rule. It can be added later without changing a manifest.
 
@@ -68,7 +68,7 @@ After the row writes of a transaction, the writer looks up each key that the tra
 
 The refusal lists up to 20 referring rows by collection and item key, and says that there are more when a 21st exists. The lookup stops there.
 
-The refusal names the ways out. For a retract: point the referring rows at another row, empty or retract them, or turn `enforce` off. For a rename: hold the reference as a row ref, empty the referring fields first, or turn `enforce` off for the rename. No single write moves a parent and its children, and bulk rows carry no item key, so a key that enforced values name cannot be renamed directly.
+The refusal names the ways out. For a retract: point the referring rows at another row, empty or retract them, or turn `enforce` off. For a rename: hold the reference as a row ref, empty the referring fields first, or turn `enforce` off for the rename. No single write moves a parent and its children, so a key that enforced values name cannot be renamed directly. This holds for a bulk write too, whose rows can rename a row only back to the key that its item key came from.
 
 While the inverse index of such a reference builds, or has no state row after a restore, the retract or key change is refused with `REFERENCE_INDEX_WARMING`. The refusal names the reference and says that a large collection can take minutes.
 

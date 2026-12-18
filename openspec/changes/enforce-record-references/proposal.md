@@ -8,7 +8,7 @@ A Records or Planning field can refer to a row in another collection, but nothin
 - Enforcement binds a writer from whom nothing can be withheld. Without a connector boundary that is the owner on every surface. With one, it is the command line, the local stdio server, and each connected client whose entry denies nothing. A write by a bound writer that adds a value naming no stored row is refused with `REFERENCE_NOT_FOUND`. A retract or key change of a row that another row still names is refused with `RECORD_STILL_REFERENCED`.
 - Every other writer keeps today's behaviour on every reference: the write commits and warns. With a connector boundary this includes the owner's own agents on a limited or unlisted client. `enforce` is therefore a guard on the owner's full-access writers, not a guarantee over every writer.
 - Turning enforcement on is refused while stored values do not resolve. Turning it off always works.
-- An import into a collection with an enforced reference is refused. The owner turns `enforce` off, imports, and turns it on again, which checks every stored row.
+- An import into a collection with an enforced reference is refused. The owner turns `enforce` off, imports, waits until the import is complete, and turns it on again, which checks every stored row.
 
 A reference without `enforce` does not change. There is no cascade, and no write renames a key together with the rows that name it.
 

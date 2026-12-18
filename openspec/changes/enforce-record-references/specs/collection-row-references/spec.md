@@ -92,9 +92,14 @@ A bulk write SHALL reject a row whose added value enforcement refuses, under its
 - **WHEN** a bulk write that skips rejected rows holds a rejected update of a stored row and a new row that names it
 - **THEN** the new row commits, because its target is still stored
 
+#### Scenario: The request removes the target's key
+
+- **WHEN** one row of a bulk write changes the key that another row of the request names
+- **THEN** the request is refused with `REFERENCE_NOT_FOUND`, and not as a write to send again
+
 ### Requirement: An import does not run into an enforced reference
 
-Import preview and start SHALL refuse a collection with an enforced reference with `IMPORT_ENFORCED_REFERENCE`, for every caller. The refusal SHALL name the reference and the steps: turn `enforce` off, import, and turn it on. A job that runs when `enforce` turns on SHALL stop with the same code before its next batch commits.
+Import preview and start SHALL refuse a collection with an enforced reference with `IMPORT_ENFORCED_REFERENCE`, for every caller. The refusal SHALL name the reference and the steps: turn `enforce` off, import, wait until its status reads `complete`, and turn it on. No batch of a job SHALL commit after `enforce` turns on.
 
 #### Scenario: An owner loads old loans
 
