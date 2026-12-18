@@ -12,8 +12,8 @@ from .record import APPLY, HOLD, KEEP, LEAVE_DELETED, REBASE
 
 # Why a part is held after an upgrade, as a part's record and its review item name it. The switch rule's own reason for
 # a mapped collection with blocking differences is ``switch.BLOCKING``.
-EDITED, DELETED, MAPPED_CHANGED, REVISE_REFUSED, NEEDS_NEW_COLLECTION = (
-    "edited_by_you", "deleted_by_you", "mapped_part_changed", "revise_refused", "needs_new_collection")
+EDITED, DELETED, MAPPED_CHANGED, REVISE_REFUSED, NEEDS_NEW_COLLECTION, COLLECTION_HELD = (
+    "edited_by_you", "deleted_by_you", "mapped_part_changed", "revise_refused", "needs_new_collection", "collection_held")
 
 
 def decide(bases: frozenset[str], current: str | None, new: frozenset[str], *, mapped: bool = False) -> str:

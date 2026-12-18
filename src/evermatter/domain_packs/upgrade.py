@@ -17,7 +17,7 @@ from ..structured_collections import CollectionError
 from . import apply, build, canonical, collisions, compare, held, install, switch, vocab
 from . import plan as plan_mod
 from . import record as record_mod
-from .errors import WAY_OUT, PackError, checkpoint
+from .errors import WAY_OUT, PackError, checkpoint, raise_if_busy
 from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY, Pack, Part, is_higher
 from .plan import CREATE, GONE, MAP_ACTION, PRESENT, RESOLVE, SKIP_ACTION, PartPlan, Plan
 from .source import REMOTE, OpenedSource, open_source, read_kept_version
@@ -130,6 +130,7 @@ def _current(root: Path, landed: record_mod.PartRecord, inventory: collisions.In
         _manifest, source = inventory.resolve(str(landed.target), recorded_page=page)
         return canonical.collection(*build.page_parts(source))
     except (OpError, CollectionError) as error:
+        raise_if_busy(error)
         return None if error.code == "COLLECTION_NOT_FOUND" else UNREADABLE
     except (ValueError, OSError, vault.VaultPathError):
         return UNREADABLE
@@ -194,6 +195,7 @@ def build_plan(root: Path, opened: OpenedSource, resolved: dict[str, tuple[str, 
         if landed.in_pack and pack.find(landed.id) is None:
             plan.parts.append(PartPlan(landed.id, landed.kind, GONE, landed.target, pages.get(landed.id),
                                        {"note": f"{pack.version} no longer carries it, so it stays in your vault as your own"}))
+    _hold_dependent_skills(plan, entry)
     plan_mod.assign_symbols(plan)
     # The record's own bindings win: an existing part keeps the identity and page it landed on.
     plan.identities.update(bindings.identities)
@@ -202,7 +204,8 @@ def build_plan(root: Path, opened: OpenedSource, resolved: dict[str, tuple[str, 
     plan_mod.check_needs(plan)
     plan_mod.validate_collections(root, plan)
     plan_mod.validate_skills(root, plan, skills)
-    plan.notes.append("A collection change applies only where the collection accepts it with the rows it holds now; any other change is held for your review.")
+    plan.notes.append("A collection change applies only where the collection accepts it with the rows it holds now; any other change is held for your review. "
+                      "A skill that links a held collection is held with it.")
     plan.notes.append("New skills start off. Collection changes pause managed skills until the upgrade finishes and collection holds clear.")
     plan_mod.digest(root, plan)
     return plan
@@ -235,6 +238,7 @@ def _plan_existing(root: Path, plan: Plan, entry: record_mod.PackRecord, landed:
             plan.mapped_fronts[part.id] = build.page_parts(text)[0]
             found.current = vault.content_hash(text)
         except (OpError, CollectionError) as error:
+            raise_if_busy(error)
             found.current = None if error.code == "COLLECTION_NOT_FOUND" else UNREADABLE
         except (ValueError, OSError, vault.VaultPathError):
             found.current = UNREADABLE
@@ -249,6 +253,31 @@ def _plan_existing(root: Path, plan: Plan, entry: record_mod.PackRecord, landed:
     # without changing the displayed action, so only the action and current target belong here.
     plan.observed[part.id] = {"decision": found.decision, "current": found.current, "target": landed.target, "page": page}
     return PartPlan(part.id, part.kind, found.decision, landed.target, page, _decision_detail(landed, part, found))
+
+
+def dependency_hold(part_id: str, collections: list[str]) -> tuple[str, str]:
+    """The reason and note of a skill held for the collections it links, as the preview and the run both say them."""
+    return compare.COLLECTION_HELD, (f"it links {', '.join(collections)}, which stays held, so its new text is not written; "
+                                     f"resolve {', '.join(collections)}, then take the pack's version of {part_id}")
+
+
+def _hold_dependent_skills(plan: Plan, entry: record_mod.PackRecord) -> None:
+    """Show a skill as held when a collection it links stays held, as the run will hold it."""
+    def stays_held(item: PartPlan) -> bool:
+        landed = entry.parts.get(item.id)
+        # A mapped collection with blocking differences stays held until its owner resolves it, whatever the new version says.
+        persistent = landed is not None and (landed.held or {}).get("reason") == switch.BLOCKING
+        return item.kind == KIND_COLLECTION and item.action not in (RESOLVE, GONE) and (item.action == compare.HOLD or persistent)
+
+    kept = [item.id for item in plan.parts if stays_held(item)]
+    for item in plan.parts:
+        if item.kind != KIND_SKILL or item.action != compare.APPLY:
+            continue
+        blockers = [key for key in plan.pack.part(item.id).depends_on if key in kept]
+        if blockers:
+            reason, note = dependency_hold(item.id, blockers)
+            item.action, item.detail = compare.HOLD, {"reason": reason, "note": note}
+            plan.observed[item.id]["decision"] = compare.HOLD
 
 
 def _refuse_resolution(landed: record_mod.PartRecord, resolution: tuple[str, Any] | None, why: str) -> None:
@@ -376,7 +405,8 @@ class _UpgradeRun(install._Run):
 
     def existing(self) -> None:
         pack = self.pack
-        for item in self.plan.parts:
+        # A held collection holds the skills that link it, so each skill is decided after every collection it links.
+        for item in sorted(self.plan.parts, key=lambda planned: planned.kind == KIND_SKILL):
             if item.id in self.entry.completed or item.action in (CREATE, MAP_ACTION, SKIP_ACTION):
                 continue
             landed = self.entry.parts.get(item.id)
@@ -398,6 +428,11 @@ class _UpgradeRun(install._Run):
         found = assess(self.root, self.entry, landed, part, bindings, self.kept,
                        collisions.Inventory(self.root), self.plan.part(landed.id).page)
         what, why = found.decision, install.why_of(self.plan, f"upgrade {part.id}")
+        blockers = [key for key in part.depends_on if self._is_held_collection(key)] if what == compare.APPLY and landed.kind == KIND_SKILL else []
+        if blockers:
+            reason, note = dependency_hold(part.id, blockers)
+            landed.held = {"reason": reason, "note": note, "differences": [], "blocking": [], "proposed": {}}
+            return f"held: {note}"
         if what == compare.APPLY and self.plan.part(landed.id).action != compare.APPLY:
             # Only a part that the owner saw as an apply is written. One that decides apply now changed after the preview.
             landed.held = {"reason": compare.REVISE_REFUSED, "differences": [], "blocking": [], "proposed": {},
@@ -433,6 +468,10 @@ class _UpgradeRun(install._Run):
         if landed.held is not None and landed.held.get("reason") != switch.BLOCKING:
             landed.held = None
         return what
+
+    def _is_held_collection(self, part_id: str) -> bool:
+        landed = self.entry.parts.get(part_id)
+        return landed is not None and landed.in_pack and landed.kind == KIND_COLLECTION and landed.held is not None
 
     def _apply(self, landed: record_mod.PartRecord, part: Part, bindings: apply.Bindings, why: str,
                expected_content: str | None) -> apply.Refused | None:
