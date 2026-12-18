@@ -25,7 +25,7 @@ References resolve at read time. After a commit, the writer opens a read session
 
 ### D2. Only a value that the write adds is checked
 
-For each reference, the check takes the values that the row holds after the write, minus those that it held before. A composite value is the whole set of its parts. An insert and a revival hold nothing before. So an edit of another field, a new element in an array, or a changed property beside a reference is never refused because an older value lost its target. A correction that changes only a field's history is not checked, because it leaves the current value alone. A request that replays a committed one answers as it does today.
+For each reference, the check takes the values that the row holds after the write, minus those that it held before. A composite value is the whole set of its parts. An insert and a revival hold nothing before. So an edit of another field, a new element in an array, or a changed property beside a reference is never refused because an older value lost its target. A correction that changes only a field's history is not checked, because it leaves the current value alone. The check therefore runs after the update has been placed in time. A request that replays a committed one answers as it does today.
 
 A value that names no row the writer may read is refused with `REFERENCE_NOT_FOUND`. The refusal names the reference and the value that the caller sent.
 
@@ -40,17 +40,19 @@ One function answers which values name no row. It reads on the writer's own conn
 
 A single write that fails the second check is refused with `REFERENCE_NOT_FOUND`. A bulk write is refused as a moved basis, which plans it again and then rejects the row. An import plans its batch again instead of failing the job.
 
+A target row's classes may still wait for their proof, for example just after another writer saved it. To a writer whose access depends on classes, such a row reads as withheld. While any row of a readable target collection waits, a value that does not resolve gets the retry answer that a write to such a collection already gives, not `REFERENCE_NOT_FOUND`. It gets that answer whether it names a waiting row or no row, so the answer reveals no key. An import leaves the batch for a later tick, as it does today for unassessed rows of its own collection.
+
 ### D4. Bulk writes and imports reject rows
 
 A row with an unresolved value is an ordinary rejected row, and `on_reject` decides as for any other rejection. In `bulk_upsert`, a target may stand anywhere in the request. Planning records which added keys each row relies on. At the end of `acquire`, which can still reject rows, a row is rejected too when a key it relies on is not stored and its only source in the request was rejected. This runs in memory and repeats until nothing changes.
 
-In an import, a target must be stored or stand on an earlier row of the file. Batches close by rows, bytes and read time, so a rule that looked at the batch would depend on the speed of the machine. Preview applies the same rule and counts these rows in `would_reject`, within its existing time budget and coverage report.
+In an import, a target must be stored or stand on an earlier row of the file. Batches close by rows, bytes and read time, so a rule that looked at the batch would depend on the speed of the machine. "Earlier" counts every row of the file, also one that a later row with the same key supersedes. An import keeps the last of several rows with one key. A row that enforcement rejects supersedes nothing, so the enforcement check runs before that collapse, and the earlier good row stays. Preview applies the same rule and counts these rows in `would_reject`, within its existing time budget and coverage report.
 
 ### D5. A row that is still named cannot leave
 
 After the row writes of a transaction, the writer looks up each key that the transaction removed: the natural key and the row ref of a retracted row, or the old natural key of a re-keyed one. Row refs survive a key change, because the item key stays. When an enforced reference still names such a key, the transaction is refused with `RECORD_STILL_REFERENCED`. A row that names only itself can be retracted, because its own index entries are gone by then.
 
-A key that enforced values name can therefore not be renamed directly. No single write moves a parent and its children, and bulk rows carry no item key. The refusal names the ways out: hold the reference as a row ref, empty the referring fields first, or turn `enforce` off for the rename.
+A key that enforced values name can therefore not be renamed directly. No single write moves a parent and its children, and bulk rows carry no item key. The refusal of a rename names the ways out: hold the reference as a row ref, empty the referring fields first, or turn `enforce` off for the rename. The refusal of a retract names its own: point the referring rows at another row, empty or retract them, or turn `enforce` off.
 
 Only references that the writer may read in full are consulted: the collection, the declaring field and every mapped field. A referring row that the writer may not read does not block and is not mentioned. The retract then succeeds, and the hidden row reads `unresolved`. Refusing instead would reveal that the row exists, and the writer could not act on the refusal.
 
@@ -76,8 +78,8 @@ D5 must know which references name a collection. The writer caches each manifest
 
 ## Risks / Trade-offs
 
-- **Work under the write lock.** D3 does one indexed lookup per distinct added value, and D5 one per removed key and reference. Both follow the size of the request. Targets and referring collections are admitted without visiting their rows. D7 adds up to one lookup per distinct stored value to a pass that already reads every row.
-- **An enforced reference can still end up unresolved.** A writer who cannot read the referring rows can retract their target. The reference then reads `unresolved`, as any other does.
+- **Work under the write lock.** D3 does one indexed lookup per distinct added value, once in preparation and once under the lock, and D5 one per removed key and reference. Both follow the size of the request. Targets and referring collections are admitted without visiting their rows. D7 adds up to one lookup per distinct stored value to a pass that already reads every row.
+- **An enforced reference can still end up unresolved.** A writer who cannot read the referring rows can retract their target. So can a writer whose readable referring rows stand behind 1,000 hidden ones (D5). The reference then reads `unresolved`, as any other does.
 - **A writer who cannot read the target cannot add to an enforced reference.** That follows from D2. The refusal says that no readable row has the key.
 - **An older release refuses a manifest that holds `enforce`.** The effect is vault-wide, as for `key`. The downgrade section in `docs/release.md` covers both.
 

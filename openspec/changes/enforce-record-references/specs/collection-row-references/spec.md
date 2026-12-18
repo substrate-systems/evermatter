@@ -54,6 +54,15 @@ A refusal SHALL read the same for a withheld and a missing target. When the writ
 - **WHEN** a writer who reads Catalogue but not `shelfmark` adds one loan with an existing shelfmark and one with a missing shelfmark
 - **THEN** both are refused alike
 
+### Requirement: A target that waits for its classes is not reported missing
+
+While a row of a target collection that the writer may read waits for the proof of its classes, an unresolved value SHALL get the retry answer that a write to a collection in that state gives. The answer SHALL be the same for a value that names a waiting row and for one that names no row. An import SHALL keep the batch for a later attempt and SHALL NOT reject its rows.
+
+#### Scenario: A book that was saved a moment ago
+
+- **WHEN** an owner adds a catalogue row, and a writer whose access depends on classes adds a loan that names it before its classes are proven
+- **THEN** the loan is answered with a retry, and the same write commits once the classes are proven
+
 ### Requirement: Validation and commit give one answer on an enforced reference
 
 Validation and preview of a single write SHALL refuse an unresolved enforced value with the code that commit uses. The commit SHALL check again while it holds the write lock. A key that the request adds SHALL count as present, and a key that it removes as absent.
@@ -70,7 +79,7 @@ Validation and preview of a single write SHALL refuse an unresolved enforced val
 
 ### Requirement: Bulk writes and imports reject the unresolved rows
 
-A bulk write and an import SHALL reject a row that adds an unresolved enforced value, with `REFERENCE_NOT_FOUND` and under their existing rejection rules. In a bulk write a target SHALL be stored or stand anywhere in the request. In an import it SHALL be stored or stand on an earlier row of the file. A row whose only target was itself rejected SHALL be rejected. Import preview SHALL apply the same rules within its stated coverage.
+A bulk write and an import SHALL reject a row that adds an unresolved enforced value, with `REFERENCE_NOT_FOUND` and under their existing rejection rules. In a bulk write a target SHALL be stored or stand anywhere in the request. In an import it SHALL be stored or stand on an earlier row of the file. A row whose only target was itself rejected SHALL be rejected. A rejected row SHALL NOT supersede an earlier row with its key. Import preview SHALL apply the same rules within its stated coverage.
 
 #### Scenario: An import skips bad rows
 
@@ -82,6 +91,11 @@ A bulk write and an import SHALL reject a row that adds an unresolved enforced v
 - **WHEN** a bulk write that skips rejected rows holds a rejected update of a stored row and a new row that names it
 - **THEN** the new row commits, because its target is still stored
 
+#### Scenario: A bad restatement of a good row
+
+- **WHEN** an import that skips rejected rows holds a loan with a good book and later the same loan with a missing book
+- **THEN** the first is stored and the second is reported as rejected, in preview and in commit, whatever the batch limits are
+
 #### Scenario: A child before its parent in a file
 
 - **WHEN** an import into a collection that enforces a reference to itself holds a child row before its parent
@@ -89,7 +103,7 @@ A bulk write and an import SHALL reject a row that adds an unresolved enforced v
 
 ### Requirement: A row that is still named cannot leave
 
-A retract, or an update that changes a natural key, SHALL be refused with `RECORD_STILL_REFERENCED` when, after the write, a row that the writer may read still names the old key through an enforced reference. The refusal SHALL list at most 20 referring rows, SHALL say when there are more, and SHALL name the ways to proceed. A key change SHALL NOT be refused for a reference held as a canonical row ref.
+A retract, or an update that changes a natural key, SHALL be refused with `RECORD_STILL_REFERENCED` when, after the write, a row that the writer may read still names the old key through an enforced reference. The decision limit for hidden rows is the only exception. The refusal SHALL list at most 20 referring rows, SHALL say when there are more, and SHALL name the ways to proceed. A key change SHALL NOT be refused for a reference held as a canonical row ref.
 
 #### Scenario: A book that is on loan
 

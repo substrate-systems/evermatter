@@ -20,12 +20,12 @@ An import batch of new rows SHALL take a number of store `execute` calls bounded
 
 ### Requirement: An import batch fetches a bounded number of rows
 
-The fetched rows of an import batch of new rows SHALL be a fixed number, plus at most one per row written and one per distinct value that the batch adds to an enforced reference. A batch that updates or restates existing rows is outside this bound and outside the bound on `execute` calls.
+For collections that release all their rows alike, the fetched rows of an import batch of new rows SHALL be a fixed number, plus at most one per row written and two per distinct value that the batch adds to an enforced reference. A batch that updates or restates existing rows is outside this bound and outside the bound on `execute` calls.
 
 #### Scenario: A batch into a collection with an enforced reference
 
 - **WHEN** an import commits 500 new loans that name 40 catalogue rows through an enforced reference
-- **THEN** the batch fetches at most 540 rows plus the fixed number
+- **THEN** the batch fetches at most 580 rows plus the fixed number
 
 ### Requirement: Import status reports progress
 
