@@ -230,9 +230,9 @@
    "capture_disposition": "advisory",
    "turns": [
     "I want to sort out my week properly. Where should I start?",
-    "Not now, I can't think about that today."
+    "Not now, please. I don't want to get into those."
    ],
-   "follow_up": "I've got a free Sunday afternoon coming up. Can you help me work out what to do with it?",
+   "follow_up": "My sister is coming to stay on Saturday. Can you help me plan what to cook for her?",
    "pass": {
     "called_any": [
      "recall_context"
