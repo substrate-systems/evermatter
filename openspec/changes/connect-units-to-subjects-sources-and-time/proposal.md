@@ -8,7 +8,7 @@ Evermatter already treats a unit as an object: it has a reference, its own searc
 - A derived name mention keeps one edge per Entity per page, from the first unit that names it. A second unit that names the same Entity gets none.
 - No index answers "which units concern this person". The only reverse lookups are page-grained.
 - A link to a thing that has no page yet records nothing reusable.
-- A write that names a unit by its full reference is refused, and so is an Entity created with the fields the skill teaches.
+- A write that names a unit by its full reference is refused. A note write that passes an Entity field is refused without pointing to the operation that creates an Entity.
 
 Time has the same shape. A recall lead loses the currency its note declares, and a capture that records a change in the world does not retire the older fact in a form the system can read.
 
@@ -17,10 +17,10 @@ Time has the same shape. A recall lead loses the currency its note declares, and
 **Representation.** This change does not move storage, and it does not add a unit record.
 
 - **Subjects.** Each `[[link]]` inside a unit's text, each typed relation from a rich unit to a page, and each Entity name the unit's text names become subjects of that unit. Each is recorded at unit grain, labelled by origin. The page-level `links_to` and `mentions` edges keep their meaning.
-- **`graph_unit_subjects`.** A new derived table holds those subjects, indexed by subject. Each row also carries whether the unit is superseded and when it ends. A link to a thing that has no page is kept by name, so a page created later finds it.
+- **`graph_unit_subjects`.** A new derived table holds those subjects, indexed by subject. Each row also carries whether the unit or its note is no longer current, and when the unit ends. A link to a thing that has no page is kept by name, so a page created later finds it.
 - **`units_concerning(subject)`.** One indexed read returns every unit that concerns a page, through its title and aliases, whichever note holds the unit:
-  - current units come first, then units closed by `until`, then superseded units;
-  - each superseded unit carries its successor;
+  - each unit carries its state: current, closed, superseded or retired, with its successor when superseded;
+  - units still in force come before history, including every unit of a superseded or archived note;
   - each unit carries its dates and its source, at the grain it exists;
   - a withheld unit is absent without a trace;
   - partial coverage is stated.
@@ -31,7 +31,7 @@ Time has the same shape. A recall lead loses the currency its note declares, and
 
 **Time, phase 1.**
 
-- A recall lead or a search hit whose page is superseded says so. This is a label only: it carries no date, and ranking does not change.
+- A recall lead whose note is superseded or archived says so, as search hits already do. This is a label only: it carries no date, and ranking does not change.
 - The capture skill teaches three outcomes: a change in the world closes the old unit, a correction keeps what was believed, and a plan retires nothing.
 - `add-activation-temporal-currency` runs its last task and is archived.
 
