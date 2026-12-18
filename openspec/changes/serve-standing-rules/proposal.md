@@ -33,7 +33,7 @@ Recall has no notion of a rule in force today:
 
 - `src/evermatter/semantic_kinds.py` and the core `kinds.yaml` and `categories.yaml` packs.
 - A new `src/evermatter/standing_rules.py`, which reuses `positions`' ranking and fill helpers. `positions` ranks and fills as before.
-- `session_units.py` and `working_set_currency.py`: a unit that another unit replaced on its page is retired whatever the successor's category, and on a store-mode vault too. `positions`, the stance, domain profiles, the task context and the working set therefore stop serving such a unit.
+- `session_units.py` and `working_set_currency.py`: two repairs to same-page replacement. On a store-mode vault, `positions`, the stance, domain profiles, the task context, the working set and the topic brief stop serving a unit that was replaced on its page. In both modes, `positions` stops serving a unit that a unit of another category replaced.
 - `context_views.py` (compile inside the slice's hold, place after `positions`), `commands.py`, `governance/egress.py` (terminal pin and order), `recall_summary.py` (keep sets, every state, `limits` wording) and the retrieve hook's rendering.
 - `activation_conventions.py` gains the budget `standing_rules_max_chars`.
 - Out of scope, each a named follow-up (the design lists them with their reasons): rules on pages that only task discovery reached; units of Entity pages; a per-caller cross-page replacement check for restricted callers; `refines` edges and cross-page predecessors in the trail; `positions` reading the turn slice's leads; rules held only in captured Sources, which capture compiles; facts and requirements that reach the agent only through a page's first paragraph; link text that `egress.without_wikilinks` removes from that paragraph.
