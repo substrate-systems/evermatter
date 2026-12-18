@@ -750,6 +750,8 @@ def _spell_edit(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         wire["preview"] = True
     if operation.get("relation_disposition") == "reviewed_none":
         wire["unlinked_reason"] = operation.get("relation_review_reason")
+    if operation.get("transition_token") is not None:
+        wire["review"] = operation["transition_token"]
     if kind == "replace_string":
         wire.update(_given({"old_text": operation.get("old_string"), "new_text": operation.get("new_string"),
                             "replace_all": operation.get("replace_all")}))
