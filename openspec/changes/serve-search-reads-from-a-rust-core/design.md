@@ -40,7 +40,7 @@ The trace did not cover `sensed_model`, upkeep, working-set heat, `bootstrap.add
 
 Each invariant applies on every path in this change's scope, not only on the path where it was found.
 
-- **I1. The child never writes.** Every write and every piece of request state that a Python activation leaves today still happens, once, with identical content. Python makes it, after the backstop decides. This holds on the served, deadline, late-reply, fault and abstention paths. A receipt is written once, whichever engine serves (D17).
+- **I1. The child never writes.** Every write and every piece of request state that a Python activation leaves today still happens, once, with identical content. Python makes it, after the backstop decides. This holds on the served, deadline, fault, late-reply and abstention paths. No request records both withheld and released for one path, and no outcome is written twice (D17).
 - **I2. Who decides governance does not change.** The child reads Python's stored scope rows as they are. It ports the read-side decisions exactly, and Python's final release check runs on every packet that the child serves (D5).
 - **I3. Every child read is pinned and bounded.** A request read is pinned as the Python read of the same kind is, within the request budget. A load or a vector catch-up is pinned by the parent, through `load_begin` and `load_end`, within a load budget. The child runs no sweep and no other read (D2, D6).
 - **I4. One input identity.** The child and the backstop read every input at the generation that Python's request names, or the request reports `revision_skew` and names the input. Vector lanes follow Python's catch-up rule instead (D6, D13).
@@ -102,7 +102,8 @@ The child opens the store and every SQLite sidecar that owner activation reads: 
 **Pins and bounds (I3).** Each child read is pinned and bounded as the Python read of the same kind is.
 - **Snapshot reads of the store.** A Python snapshot read takes `connection.pinned_read` (`vault_store/read.py`, `snapshot`), not a reader-gate slot. The store thread's WAL bound names the oldest pin. So the waiting Python request thread holds `pinned_read` for the child's read, under a fixed holder label.
 - **Records reads.** A Python Records read takes a reader-gate slot (`take_store_read`, or `take_reserve` for a short internal reader). So the request thread takes the same slot for the child's Records read.
-- **The bound.** Every request read ends when the request budget runs out. The child then calls `sqlite3_interrupt` on its connections, and the request reports the deadline.
+- **The bound.** Every request read ends when the request budget runs out. The child then calls `sqlite3_interrupt` on its connections and sends its interrupt reply (D9).
+- **A pin outlives a missing reply.** When Python falls back without a reply, the request thread hands its pin and slot to the reader thread. The reader thread releases them when the request's reply arrives or the child exits. So no child read runs without its pin.
 - **Loads.** The child starts index loads and vector catch-ups (D6) on its own loader thread, so no request thread holds their pin. The parent holds it instead:
   1. On `load_begin`, the parent's reader thread enters `pinned_read` for the file under the holder label `read_core.load`, then acknowledges. The child reads only after the acknowledgement.
   2. On `load_end`, the parent leaves that `pinned_read`.
@@ -211,18 +212,24 @@ Only the managed serving process (`readiness.runtime_managed()`) starts or uses 
 2. **Liveness.** The parent pings every 5 seconds. The child's frame-reader thread answers, and it never runs a read. A ping with no answer within 10 seconds kills the child.
 3. **Faults.**
    - These count as faults: an exit, a protocol error, a failed handshake, an unanswered ping, an unacknowledged `release_store`, and a stalled pool. The ping reply carries the child's completed-read count and the age of its oldest queued read. When reads are queued and the child reports no completed read for 30 seconds, the pool counts as stalled.
-   - These do not: a `stage_unknown` reply, a missed deadline, and a reply that Python discards. A missed deadline can come from Python's own reader thread waiting for the GIL. Counting it would restart a healthy child.
-4. **Restart.** After a fault, the parent restarts the child after `backoff.capped_doubling(2.0, 300.0, …)`, as the media worker does. While the child is down, activation runs on Python with the reason `child_down`.
+   - A request with no reply by the end of its budget plus `read_core.reply_grace_ms` (default 500) is a fault (D9). The grace absorbs Python's reader thread waiting for the GIL. This fault counts toward the fallback window of step 5, but does not restart the child by itself: the ping decides liveness, and a late reply can still arrive.
+   - These do not count: a `stage_unknown` reply, an interrupt reply within the grace, and a reply that Python discards.
+4. **Restart.** After any other fault, the parent restarts the child after `backoff.capped_doubling(2.0, 300.0, …)`, as the media worker does. While the child is down, activation runs on Python with the reason `child_down`.
 5. **Fallback.** Three faults within 10 minutes switch the affected vaults to `python` until the setting is written again or the service restarts. A fault that one vault's frame caused switches only that vault.
 6. **Stop.** At a managed stop, the parent closes the child's input, then terminates and kills it after a grace period.
 
 ### D9. Visible fallback, degradation and status
 
-**Fallback is visible.** Every activation that `rust` should have served, and Python served, names the engine and the reason in its diagnostics part and in its call-ledger entry. The reasons include `tokenizer_mismatch`, `version_mismatch`, `unicode_version`, `revision_skew`, `frame_state_over_cap`, `child_down`, `child_unverified`, `faults`, `not_installed` and `deadline`.
+**Fallback is visible.** Every activation that `rust` should have served, and Python served, names the engine and the reason in its diagnostics part and in its call-ledger entry. The reasons include `tokenizer_mismatch`, `version_mismatch`, `unicode_version`, `revision_skew`, `frame_state_over_cap`, `child_down`, `child_unverified`, `faults`, `not_installed` and `no_reply`.
 
 **Degradation.** Inside a request, a lane that misses its own lane budget degrades as a budget skip does on Python, with today's statuses and a reason: `cold`, `lagging` or `load_failed`.
 
-**The request deadline.** When the child has not replied when the request budget runs out, Python serves the request on its own path with the reason `deadline`, and the request counts as not served. The child's reply for that request is used only for its receipts (D17).
+**The request deadline keeps today's behaviour.** Python serves a budget-limited partial packet today, and the Rust path does the same.
+1. At the request budget, the child stops its reads and sends its interrupt reply: the partial packet and the intents decided so far.
+2. When the reply arrives within `read_core.reply_grace_ms` (default 500) after the budget, Python runs the backstop and serves the packet as a budget-limited packet. The diagnostics name the degradation `deadline`.
+3. The disclosure receipt comes from that serving, through the request's `finally` block (D17).
+4. Such a request is Rust-served, not a fallback. The gate counts it as degraded, so as not served (D14).
+5. When no reply arrives within the grace, the request is a fault (D8). Python serves it on its own path with the budget that remains, with the fallback reason `no_reply`.
 
 **Status.** `resource_status.collect()` gains `caches.read_core`, which `evermatter status` and the terminal UI show.
 - **Per vault:** the setting, the engine in use, the fallback reason, and the served and fallen-back counts.
@@ -258,8 +265,9 @@ The serving process keeps its own index copies, because every other operation st
 **Both engines on the command-driving tests.**
 1. List the existing tests that drive owner activation through a command and can reach the engine. Tests that import governance modules directly are not on the list.
 2. Run the list on `python` and on `rust`.
-3. Each Rust run asserts, from the client's counts, that the child served every activation. A fallback to Python counts as not served, so a test cannot pass on Python alone.
-4. Each run compares packets, receipts, due-state claims and the other writes of D17 across multi-turn sessions (I1). The list includes the deadline, refusal and empty-turn tests, and the fault drills below.
+3. Each Rust run asserts, from the client's counts, that the child served every activation, a `deadline` degradation included. A fallback to Python counts as not served, so a test cannot pass on Python alone. The fault drills below are the exception: they assert the fallback reason instead.
+4. Each run compares packets, receipts, due-state claims and the other writes of D17 across multi-turn sessions (I1). The list includes the refusal and empty-turn tests.
+5. The deadline tests run on both engines but do not compare whole packets, because the budget cuts each engine at a different point. On Rust each asserts the reason `deadline`, the receipts, and that the served packet is a subset that passed the backstop.
 
 **Parity scope.** The owner caller, with every governance input that its path reads: tombstones, the Records that owner activation reads (`activation.subject_records_reserve`) and the caller's purpose.
 
@@ -299,7 +307,7 @@ A matching output alone does not pass.
 - A takeover adoption while the child is connected.
 - A lexical sidecar replacement, on Linux and on Windows, by a publisher in the serving process and by a publisher in another process.
 - Child reads, loads and catch-ups during ingestion, to measure WAL growth and the share of lanes served `lagging`.
-- A child killed mid-request, and a request that runs out of budget inside the child, each compared with Python's receipts for the same request.
+- A child killed mid-request and a child that never replies, each asserting the fallback reason, Python's receipts, and the late-reply rule of D17.
 
 **The `oracle` engine** stays for drills and tests.
 
@@ -322,7 +330,7 @@ A matching output alone does not pass.
 - **Load CPU.** The child's CPU on loads and catch-ups, reported on its own and not part of `k`.
 - **Process CPU.** The serving process's CPU plus the child's CPU over the run, divided by the activations served, on each engine. It includes the background load, which is why `k` does not use it.
 - **Latency.** Activation p50 and p95 wall time.
-- **Served share.** For each lane, the share of requests that it served. A lane that reports `lagging`, `cold` or `load_failed` counts as not served, in both arms. Requests that ended as `revision_skew` are excluded from both arms.
+- **Served share.** For each lane, the share of requests that it served. A lane that reports `lagging`, `cold` or `load_failed` counts as not served, in both arms, and so does a request degraded by `deadline`. Requests that ended as `revision_skew` are excluded from both arms.
 - **Skew.** The `revision_skew` rate.
 - **Memory.** Resident memory of each process, reported only (D11).
 
@@ -367,14 +375,21 @@ The call ledger entry (`query_log.log_activation_call`) stays in Python: `comman
 
 **Every exit path (I1).** Python emits the boundary receipt in a `finally` block of `commands.op_activate_context`, so it receipts on every exit today. The Rust path keeps that block, and each exit fills it:
 - **Served.** The reply's intents apply in the order above.
-- **Deadline.** Python serves the request on its own path (D9) and writes that path's receipts. The child's interrupt reply carries the intents decided up to that point. Python uses it only for its refusal receipts, and discards its partial packet and every other intent.
-- **Late reply.** A reply that arrives after Python's future has timed out goes to the intent applier from the reader thread. Python applies its refusal receipts as on the deadline path.
-- **Abstention.** A refusal, an empty turn or a readiness outcome replies with its intents, which may be only the boundary receipt.
-- **Fault.** When the child faults with no reply, Python discards the request's frame and runs the request on its own path. Python decides and receipts it, and it counts as not served. The child wrote nothing, so no write happens twice.
+- **Served.** Python adds the child's receipt outcomes to the request's `DisclosureCollector`, after the backstop and filtered by it. The `finally` block emits the one boundary receipt, as today.
+- **Deadline.** The interrupt reply is served as the served path is, with its partial packet and intents (D9).
+- **Abstention.** A refusal, an empty turn or a readiness outcome replies with its intents, which may hold no outcome.
+- **Fault.** When no reply arrives within the grace, or the child faults, Python runs the request on its own path. Python decides and receipts it through the same `finally` block, and it counts as not served. The child wrote nothing, so no write happens twice.
 
-**Receipts are written once.** The frame header's request id names the activation. Python records each `(request id, unit)` pair that its own path receipts, and keeps the record until the child's reply or fault for that request. A child receipt intent whose pair is recorded is dropped. The boundary disclosure receipt always comes from the engine whose packet the caller received.
+**A late reply after a fault.** A reply can arrive after Python has fallen back. Only its refusal outcomes are used.
+1. The reader thread parks the reply in the request's slot. It never applies a reply while Python's path for the request runs.
+2. The request's `finally` block marks the request done after its boundary receipt, and takes any parked reply. A reply that arrives after the mark goes to the intent applier directly.
+3. Python drops each refusal whose `(request id, path, outcome)` its own path already recorded, read from the collector's `path_outcomes`.
+4. Python drops each refusal for a path that its served packet released, so no request records both withheld and released for one path.
+5. Python writes the rest as one receipt event of withheld outcomes only, with an event id derived from the boundary id. A late reply never records a release, and its partial packet and other intents are discarded.
 
-**The census is a test, not this list.** A Phase 1 test records every write that a Python activation makes, through the writers' own seams. It also records the request-scoped state that a later step reads, such as `principal.invocation_served()`. It compares both with the child's intents across multi-turn sessions, on the served, deadline, late-reply, abstention and fault paths. A write or state entry missing from this list fails that test.
+**The read-scope proof.** `op_activate_context` runs inside `ownership.read_scope(vault_root, finalize=True)`, which re-runs the collection `ReadScope` proof at the request's end. Python keeps that scope on both engines, so the proof covers the Rust path as it covers Python's.
+
+**The census is a test, not this list.** A Phase 1 test records every write that a Python activation makes, through the writers' own seams. It also records the request-scoped state that a later step reads, such as `principal.invocation_served()`. It compares both with the child's intents across multi-turn sessions, on the served, deadline, abstention, fault and late-reply paths. A write or state entry missing from this list fails that test.
 
 ## Follow-up change
 

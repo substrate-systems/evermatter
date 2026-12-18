@@ -30,7 +30,7 @@ The child SHALL open each store file with a read-only connection that is also `q
 
 ### Requirement: A child read is pinned and bounded as a Python read
 
-Each child request read SHALL be pinned and bounded as the Python read of the same kind is: a snapshot read under `pinned_read` and a Records read under a reader-gate slot, each within the request budget. When the budget runs out, the child SHALL interrupt its read, and the request SHALL report the deadline.
+Each child request read SHALL be pinned and bounded as the Python read of the same kind is: a snapshot read under `pinned_read` and a Records read under a reader-gate slot, each within the request budget. When the budget runs out, the child SHALL interrupt its read and send its interrupt reply.
 
 #### Scenario: A checkpoint during a child read
 
@@ -71,35 +71,39 @@ A vector lane on `rust` SHALL apply Python's rule to the sidecar token that the 
 
 ### Requirement: The child never writes, and every write still happens once
 
-The child SHALL open no store file for writing. Its reply SHALL carry write intents as data: the disclosure and refusal receipts, due-state claims, the served-context row, the skills invocation pin, heat and session marks, and build requests. Python SHALL apply every write and request-state entry that a Python activation makes today, once, with identical content, on the served, deadline, abstention and fault paths.
+The child SHALL open no store file for writing. Its reply SHALL carry write intents as data: the disclosure and refusal receipts, due-state claims, the served-context row, the skills invocation pin, heat and session marks, and build requests. Python SHALL apply every write and request-state entry that a Python activation makes today, once, with identical content, on the served, deadline, abstention, fault and late-reply paths.
 
 #### Scenario: A rust activation that refuses a unit
 
 - **WHEN** a rust activation refuses a unit and delivers a vocabulary-delta block
 - **THEN** Python writes the refusal receipt, the boundary receipt and the due-state claim once each, with the content that a Python activation writes
 
-### Requirement: Every exit path receipts once
+### Requirement: A Rust deadline serves the child's partial packet
 
-Python SHALL keep the boundary receipt in the `finally` block of activation. When the request budget runs out before the child replies, Python SHALL serve the request on its own path with the reason `deadline`. Python SHALL apply the refusal receipts of the child's reply for that request, even when it arrives late, and SHALL discard the reply's packet and other intents. On a fault with no reply, Python SHALL serve the request on its own path. Each of these SHALL count as not served.
+At the request budget, the child SHALL send an interrupt reply with its partial packet and the intents decided so far. When the reply arrives within `read_core.reply_grace_ms` after the budget, Python SHALL run the release check and serve it as a budget-limited packet with the degradation `deadline`. The boundary receipt SHALL come from that serving. The request SHALL count as Rust-served and degraded, not as a fallback.
+
+#### Scenario: The budget runs out inside the child
+
+- **WHEN** the request budget runs out while the child assembles a packet, and its interrupt reply arrives within the grace
+- **THEN** the caller receives the partial packet that passed the release check, its diagnostics name `deadline`, and the boundary receipt records what it released
+
+### Requirement: A missing reply falls back and receipts once
+
+When no reply arrives within the grace, or the child faults during a request, Python SHALL serve the request on its own path with the budget that remains, name the fallback reason, and receipt it through the same `finally` block. The request SHALL count as not served. The request's store pin and reader-gate slot SHALL stay held until the child's reply arrives or the child exits.
 
 #### Scenario: The child dies mid-request
 
 - **WHEN** the child exits while it serves an activation
-- **THEN** Python serves the activation on its own path, writes its boundary receipt once, and counts the activation as not served
+- **THEN** Python serves the activation on its own path with the reason `child_down`, writes its boundary receipt once, and counts the activation as not served
 
-#### Scenario: The budget runs out inside the child
+### Requirement: A late reply adds only refusals, after the request ends
 
-- **WHEN** the request budget runs out while the child assembles a packet
-- **THEN** Python serves the request with the reason `deadline`, and later applies the child's refusal receipts that its own path did not write
-
-### Requirement: A receipt is written once whichever engine serves
-
-Python SHALL record each `(request id, unit)` pair that its own path receipts, until the child's reply or fault for that request. Python SHALL drop a child receipt intent whose pair is recorded. The boundary disclosure receipt SHALL come only from the engine whose packet the caller received.
+Python SHALL apply a reply that arrives after a fallback only after the request's `finally` block has run. It SHALL use only the reply's refusal outcomes. It SHALL drop each refusal whose `(request id, path, outcome)` its own path recorded, and each refusal for a path that its served packet released. A late reply SHALL NOT record a release.
 
 #### Scenario: A late reply for a request that Python served
 
-- **WHEN** the child's reply arrives after Python served the request and receipted a refused unit
-- **THEN** Python drops the child's receipt for that unit and writes the child's receipts for units that its own path did not receipt
+- **WHEN** the child's reply arrives after Python served the request, released one path and withheld another
+- **THEN** Python drops the child's refusals for both paths, writes the child's other refusals once as withheld outcomes, and records no release
 
 ### Requirement: Write intents apply after the release check and name no withheld item
 
@@ -112,7 +116,7 @@ Python SHALL install the request state that the release check reads, such as the
 
 ### Requirement: A census compares every write and request state
 
-A test SHALL record every write and every request-scoped state entry that a later step reads during a Python activation, and SHALL compare them with the child's intents across multi-turn sessions, on the served, deadline, late-reply, abstention and fault paths. A write or state entry with no intent SHALL fail the test.
+A test SHALL record every write and every request-scoped state entry that a later step reads during a Python activation, and SHALL compare them with the child's intents across multi-turn sessions, on the served, deadline, abstention, fault and late-reply paths. A write or state entry with no intent SHALL fail the test.
 
 #### Scenario: A new writer on the activation path
 
@@ -211,7 +215,7 @@ Python's final release check SHALL run on every packet that the child serves, at
 
 ### Requirement: Parity runs prove that the child served every activation
 
-The command-driving activation tests that can reach the engine SHALL run on `python` and on `rust`. Each rust run SHALL assert, from the client's counts, that the child served every activation. An activation that fell back to Python SHALL count as not served. A synthetic turn set SHALL run on both engines over one store copy, and each diff SHALL be kept only as a fingerprint. The bar SHALL be no governance diff and no release diff.
+The command-driving activation tests that can reach the engine SHALL run on `python` and on `rust`. Each rust run SHALL assert, from the client's counts, that the child served every activation, a `deadline` degradation included. An activation that fell back to Python SHALL count as not served. A synthetic turn set SHALL run on both engines over one store copy, and each diff SHALL be kept only as a fingerprint. The bar SHALL be no governance diff and no release diff.
 
 #### Scenario: A test passes only on the fallback
 
@@ -259,6 +263,15 @@ The both-engine tests and the turn set SHALL run multi-turn sessions, and SHALL 
 - **WHEN** a rust session's second turn delivers no vocabulary-delta claim that the Python session's second turn makes
 - **THEN** the run records a governance diff for the write
 
+### Requirement: Deadline tests assert the release check, not packet equality
+
+The deadline tests SHALL run on both engines. On `rust`, each SHALL assert the degradation `deadline`, the receipts, and that the served packet is a subset that passed the release check. They SHALL NOT compare whole packets.
+
+#### Scenario: A deadline test on rust
+
+- **WHEN** a deadline test cuts a rust activation at its budget
+- **THEN** the test passes when the reason, the receipts and the release check hold, whatever lanes the cut removed
+
 ### Requirement: Page term counts are keyed by path and identity
 
 The child SHALL keep page term counts by page path and identity together, in one term store per child under `read_core.term_store_max_bytes`.
@@ -271,19 +284,20 @@ The child SHALL keep page term counts by page path and identity together, in one
 ### Requirement: Child failures degrade visibly
 
 A lane that misses its lane budget inside the child SHALL degrade as a budget skip does. These SHALL count as faults:
+- no reply within the reply grace;
 - an exit;
 - a protocol error;
 - a failed handshake;
 - an unanswered ping, which the child answers whatever its load;
 - an unacknowledged `release_store`;
-- a pool that, by the child's own report in its ping reply, has completed no read for 30 seconds while reads are queued.
+- a pool that, by its ping reply, has completed no read for 30 seconds while reads are queued.
 
-A missed deadline SHALL NOT count as a fault.
+An interrupt reply within the grace SHALL NOT count as a fault.
 
 #### Scenario: A slow reply under load
 
-- **WHEN** a child reply misses the request deadline because the serving process is busy
-- **THEN** Python serves the request with the reason `deadline`, and no fault is counted
+- **WHEN** the child's interrupt reply arrives after the budget but within the grace, because the serving process is busy
+- **THEN** Python serves the partial packet with the degradation `deadline`, and no fault is counted
 
 ### Requirement: A faulted child restarts while Python serves
 
