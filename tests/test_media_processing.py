@@ -1196,6 +1196,54 @@ def test_rotating_cursor_reaches_later_missing_media_across_bounded_passes(
     )
 
 
+def test_bounded_passes_share_one_walk_and_reach_every_file(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect that this guards: each pass walked every bound original again to find where the last one stopped,
+    so a pass that looks at a few files cost a read of the whole vault."""
+    media_processing = _media_processing()
+    names = [f"recording-{number}.mp3" for number in range(6)]
+    for name in names:
+        media_processing.reconcile_media(vault, _drop_media(vault, name))
+    walks, real_walk = [], media_processing._iter_governed_media
+    monkeypatch.setattr(
+        media_processing, "_iter_governed_media", lambda *roots: walks.append(roots) or real_walk(*roots)
+    )
+    looked_at, real_check = [], media_processing._needs_reconciliation
+    monkeypatch.setattr(
+        media_processing, "_needs_reconciliation",
+        lambda root, binary, *rest, **options: looked_at.append(binary.name) or real_check(root, binary, *rest, **options),
+    )
+
+    for _ in range(3):
+        media_processing.reconcile_all_media(vault, limit=2)
+
+    assert sorted(looked_at) == names
+    assert len(walks) == 1
+
+
+def test_a_paused_walk_whose_files_have_gone_does_not_fail_the_next_pass(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect that this guards: a walk kept between passes lists a page that was deleted since, and its read error
+    would stop the store sweep that runs the pass."""
+    media_processing = _media_processing()
+    for number in range(4):
+        _drop_media(vault, f"recording-{number}.mp3")
+    real_walk, walks = media_processing._iter_governed_media, []
+
+    def stale(*roots: Path):
+        walks.append(roots)
+        for position, binary in enumerate(real_walk(*roots)):
+            if len(walks) == 1 and position == 1:
+                raise media_processing.reserved_paths.ReservedPathLeafError("MISSING")
+            yield binary
+
+    monkeypatch.setattr(media_processing, "_iter_governed_media", stale)
+    assert media_processing.reconcile_all_media(vault, limit=1) == 1
+    assert media_processing.reconcile_all_media(vault, limit=3) == 3
+
+
 def test_a_busy_refusal_does_not_move_the_cursor_past_the_only_media_file(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

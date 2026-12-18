@@ -8,6 +8,7 @@ the files that it does not own. The cost gate is ``test_vault_store_write_cost``
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import os
@@ -511,15 +512,9 @@ def test_a_save_beside_a_readers_short_hold_moves_the_resolver_instead_of_leavin
     assert builds == [], "a reader rebuilt the whole resolver after a save that met a short hold"
 
 
-@pytest.mark.parametrize("switch", [True, False], ids=["worker-writes", "switch-off"])
-def test_a_save_does_not_wait_for_a_thread_that_updates_the_corpus(
-    warm, writer, monkeypatch, switch  # noqa: F811
-):
-    """Defect that this guards: the commit hook waited for the corpus lock, so the save, and each save queued
-    behind it on the store thread, waited for whoever was updating the corpus. The corpus still moves with the
-    save, so a consumer that only borrows it is not refused."""
-    worker_writes(monkeypatch, switch)
-    semantic_contract.build_corpus_context(warm)
+@contextlib.contextmanager
+def corpus_lock_held():
+    """Another thread updates a corpus for the length of the block. Yields the event that its end sets."""
     holding, release, released = threading.Event(), threading.Event(), threading.Event()
 
     def update():  # a reader that publishes a corpus, which holds the lock until it ends
@@ -531,18 +526,43 @@ def test_a_save_does_not_wait_for_a_thread_that_updates_the_corpus(
     reader = threading.Thread(target=update, daemon=True)
     reader.start()
     assert holding.wait(10)
-    page = f"{KB}/Notes/Saved during an update.md"
     try:
-        write.commit(writer, read_write.put(page, b"---\ntitle: Saved during an update\n---\n# Saved\n"))
-        assert not released.is_set(), "the save waited for the thread that held the corpus lock"
-        assert semantic_contract.borrow_published_corpus(warm)._corpus.pages[page].title == "Saved during an update"
+        yield released
     finally:
         release.set()
         reader.join(10)
 
+
+@pytest.mark.parametrize("switch", [True, False], ids=["worker-writes", "switch-off"])
+def test_a_save_does_not_wait_for_a_thread_that_updates_the_corpus(
+    warm, writer, monkeypatch, switch  # noqa: F811
+):
+    """Defect that this guards: the commit hook waited for the corpus lock, so the save, and each save queued
+    behind it on the store thread, waited for whoever was updating the corpus. The corpus still moves with the
+    save, so a consumer that only borrows it is not refused."""
+    worker_writes(monkeypatch, switch)
+    semantic_contract.build_corpus_context(warm)
+    page = f"{KB}/Notes/Saved during an update.md"
+    with corpus_lock_held() as released:
+        write.commit(writer, read_write.put(page, b"---\ntitle: Saved during an update\n---\n# Saved\n"))
+        assert not released.is_set(), "the save waited for the thread that held the corpus lock"
+        assert semantic_contract.borrow_published_corpus(warm)._corpus.pages[page].title == "Saved during an update"
+
     resident = semantic_contract.build_corpus_context(warm)
     assert resident.pages[page].title == "Saved during an update"
     assert resident.as_dict() == full_build(warm, monkeypatch).as_dict()
+
+
+def test_a_worker_promoted_from_standby_looks_names_up_without_the_corpus_lock(warm):
+    """Defect that this guards: a standby's warm-up leaves a live file registry, so once promoted, each lookup on
+    the store thread waited for whoever was updating the corpus, and the saves queued behind it waited too."""
+    semantic_contract.build_corpus_context(warm)
+    freshness.rebaseline(warm)  # as `service_standby.warm` does
+    assert freshness.is_live(warm, "vault")
+    with corpus_lock_held() as released:
+        semantic_contract.current_reference_identity_snapshot(warm)
+        semantic_contract.current_writer_resolver_entries(warm)
+        assert not released.is_set(), "a lookup waited for the thread that held the corpus lock"
 
 
 SAVED_MEANWHILE = f"{KB}/Notes/Saved meanwhile.md"
@@ -622,6 +642,7 @@ def test_a_whole_build_outlives_a_save_during_its_last_census(warm, writer, monk
     """Defect that this guards: a save replaces the old corpus while a whole build confirms itself. The build is
     then dropped, and the next reader reads every page again."""
     worker_writes(monkeypatch)
+    os.chmod(warm / "Reference/Manual.md", 0o644)  # whatever the umask gave it
     semantic_contract.build_corpus_context(warm)
     os.chmod(warm / "Reference/Manual.md", 0o600)  # a mode change is no page delta, so the next reader builds
     builds, build = [], semantic_contract._build_corpus_context_uncached

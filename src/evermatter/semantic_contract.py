@@ -2252,6 +2252,16 @@ CHECKPOINT_DIFFERS = "checkpoint_differs"
 LOCK_BUSY = "lock_busy"
 
 
+def _file_events_serve(root: Path) -> bool:
+    """Whether the registry of file events can prove a resident corpus, asked before the corpus lock.
+
+    Never in store mode, so that no caller there, the store thread among them, waits for that lock.
+    ``is_live`` alone does not say so: a worker promoted from standby has a live registry that nothing
+    maintains.
+    """
+    return not find_corpus.store_serves(root) and freshness.is_live(root, "vault")
+
+
 def current_reference_identity_snapshot(
     vault_root: Path,
     *,
@@ -2278,8 +2288,7 @@ def current_reference_identity_snapshot(
             on_decline(reason)
 
     root = Path(vault_root)
-    # A store-mode vault is never live: its callers, the store thread among them, never wait here.
-    if not freshness.is_live(root, "vault"):
+    if not _file_events_serve(root):
         return decline("events_not_live")
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
         if not tolerate_external_pending and freshness.external_pending(root):
@@ -2325,8 +2334,7 @@ def reference_identity_snapshot_is_current(
     :func:`current_reference_identity_snapshot`.
     """
     root = Path(vault_root)
-    # A store-mode vault is never live: its callers, the store thread among them, never wait here.
-    if not freshness.is_live(root, "vault"):
+    if not _file_events_serve(root):
         return False
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
         if (
@@ -2459,8 +2467,7 @@ def current_writer_resolver_entries(
     except Exception:  # noqa: BLE001 - an unkeyable root has no authority
         return decline("unkeyable")
 
-    # A store-mode vault is never live: its callers, the store thread among them, never wait here.
-    if not freshness.is_live(root, "vault"):
+    if not _file_events_serve(root):
         return decline("events_not_live")
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
         if freshness.external_pending(root):
@@ -5948,8 +5955,8 @@ def _build_corpus_context_with_census(
 ) -> tuple[SemanticCorpusContext, tuple | None]:
     """``build_corpus_context`` plus the exact census that validated it.
 
-    ``lookups`` bounds how often it starts again because another thread replaced the entry that it
-    reconciled while the vault moved too; then it builds.
+    ``lookups`` bounds how often it starts again because the vault moved while it reconciled the
+    resident entry; then it builds.
 
     Identical corpus/cache mechanics to ``build_corpus_context`` (that
     function is a thin wrapper over this one) — the only difference is a
@@ -6106,7 +6113,10 @@ def _build_corpus_context_with_census(
                             # advanced. It is no proof of the files that this walk saw.
                             walk[1] = "patch"
                             return context, census
-                        if current is not None and current is not entry and lookups > 1:
+                        if current is not None and lookups > 1:
+                            # The vault moved, perhaps by a commit whose hook has yet to advance the
+                            # entry. Another lookup reparses a few pages; a build parses them all.
+                            walk[1] = "patch"
                             return _build_corpus_context_with_census(
                                 root,
                                 registry=registry,
