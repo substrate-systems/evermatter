@@ -50,11 +50,15 @@ The pack loader SHALL refuse a source row with `credential: none` that is `on` i
 
 #### Scenario: An existing collection is adopted
 - **WHEN** a collection with the template's title, natural key and mapped field types already exists
-- **THEN** the service adds the saved import and an index on the cursor field to that collection in one revise, and imports into it, without a new collection
+- **THEN** the service adds the saved import and a descending index on the cursor field to that collection in one revise, and imports into it, without a new collection
 
 #### Scenario: The collection changes during adoption
 - **WHEN** another change revises the collection after the refresh read its manifest and before the refresh's revise
-- **THEN** the store refuses the refresh's revise as stale, and the other change is kept
+- **THEN** the store refuses the refresh's revise as stale, the other change is kept, and the reply says to refresh again
+
+#### Scenario: The collection already has a saved import of that name
+- **WHEN** the collection holds the person's own saved import named after the provider
+- **THEN** the refresh refuses with `CONNECTED_SOURCE_IMPORT_TAKEN`, changes nothing, and names the rename that frees the name
 
 ### Requirement: Connecting follows the capture setting
 
@@ -109,8 +113,12 @@ A refresh SHALL stop at a page shorter than the page size, at the row's page cap
 - **THEN** the request is cancelled at the deadline, and the refresh keeps the pages it already fetched
 
 #### Scenario: A page holds a malformed item
-- **WHEN** a page holds an item whose time is text or whose id is a list
+- **WHEN** a page holds an item whose time is text, not finite or outside the calendar, or whose id is a list
 - **THEN** the refresh imports the valid items, and the importer skips and counts the malformed one
+
+#### Scenario: A collection of thousands of items
+- **WHEN** a connected collection holds thousands of items and a new one arrives
+- **THEN** the refresh reads the newest stored item and the stored items of the fetched window on the cursor index, and saves the new item
 
 ### Requirement: A refresh keeps the provider's answer
 

@@ -273,6 +273,47 @@ def test_malformed_listens_on_a_page_do_not_stop_the_valid_ones(service, origin,
     assert "after" in {msid for _at, msid, _artist, _mbid in plays(service.root, created["collection"])}
 
 
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), 1_765_000_000_000, "lone \ud800 surrogate"])
+def test_a_listen_whose_values_the_importer_refuses_leaves_the_rest_saved(service, origin, silent, bad):
+    origin.listens = [listen(T0, "seed")]
+    created = refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+    odd = listen(T0 + 10, "odd")
+    if isinstance(bad, str):
+        odd["track_metadata"]["track_name"] = bad
+    else:
+        odd["listened_at"] = bad  # not finite, or milliseconds sent as seconds: outside the calendar
+    origin.listens += [odd, listen(T0 + 20, "good")]
+
+    reply = refresh(service.root, provider="listenbrainz")
+
+    assert reply["outcome"] == "refreshed", json.dumps(reply["diagnostics"], default=str)[:1500]
+    saved = {msid for _at, msid, _artist, _mbid in plays(service.root, created["collection"])}
+    assert {"seed", "good"} <= saved
+    assert refresh(service.root, provider="listenbrainz")["outcome"] in {"up_to_date", "refreshed"}
+
+
+def test_a_collection_of_thousands_of_listens_keeps_refreshing(service, origin, silent, monkeypatch):
+    # Reads charged by the whole collection stop at a few thousand rows; reads on the cursor index do not.
+    wide = tuple(dataclasses.replace(row, page_size=1000, max_pages=6) if row.role == "source" else row
+                 for row in connected_sources.rows())
+    monkeypatch.setattr(connected_sources, "rows", lambda: wide)
+    origin.listens = [listen(T0, "seed")]
+    created = refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+    origin.listens += [listen(T0 + 10 * n, f"n{n}") for n in range(1, 5001)]
+    for _attempt in range(40):  # each refresh saves up to six pages and waits a bounded time for its import
+        if refresh(service.root, provider="listenbrainz")["outcome"] == "up_to_date":
+            break
+    origin.listens.append(listen(T0 + 60_000, "latest"))
+
+    reply = refresh(service.root, provider="listenbrainz")
+
+    assert reply["outcome"] == "refreshed", reply
+    newest = call(service.root, "record_memory", action="query", collection=created["collection"],
+                  query={"version": 1, "select": ["recording_msid"],
+                         "order_by": [{"field": "listened_at", "direction": "desc"}], "page": {"limit": 1}})
+    assert [row["recording_msid"] for row in newest["rows"]] == ["latest"]
+
+
 def test_a_refresh_with_no_fetch_time_left_sends_no_request(service, origin, silent, monkeypatch):
     from evermatter import source_refresh
 
@@ -335,6 +376,24 @@ def test_an_existing_collection_with_the_template_title_is_adopted(service, orig
     assert [row["listened_at"] for row in newest["rows"]] == ["2025-12-06T05:46:40Z"]
 
 
+def test_a_saved_import_of_the_same_name_is_never_replaced(service, origin, silent):
+    from evermatter import automatic_collection, source_refresh
+
+    row = connected_sources.provider("listenbrainz", "source")
+    own = {key: value for key, value in source_refresh._saved_import(row, ACCOUNT).items() if key != "connection"}
+    front = automatic_collection._minimal_front(
+        row.collection_title, automatic_collection.memory_refs.new_id(), "sqlite",
+        row.item_schema["natural_key"], dict(row.item_schema["fields"]), imports={"listenbrainz": own})
+    path = automatic_collection.manifest_path("Music Plays")
+    existing_plays(service.root, path, front)
+    origin.listens = [listen(T0, "m0")]
+
+    error = refused(refresh, service.root, provider="listenbrainz", account=ACCOUNT)
+
+    assert error.code == "CONNECTED_SOURCE_IMPORT_TAKEN" and "Rename" in error.remediation
+    assert plays(service.root, path) == []
+
+
 def test_an_adoption_drafted_before_another_change_is_refused_as_stale(service, origin, silent, monkeypatch):
     from evermatter import automatic_collection, source_refresh
 
@@ -347,8 +406,13 @@ def test_an_adoption_drafted_before_another_change_is_refused_as_stale(service, 
     origin.listens = [listen(T0, "m0")]
     read = source_refresh._saved
 
+    changed = []
+
     def read_then_change(vault_root, collection):
         drafted = read(vault_root, collection)
+        if changed:
+            return drafted
+        changed.append(True)
         # Another call adds a field after this refresh read the manifest, before its revise.
         current = read(vault_root, collection)[1]
         inspected = call(vault_root, "record_memory", action="inspect", collection=collection)["lifecycle_guards"]
@@ -359,8 +423,9 @@ def test_an_adoption_drafted_before_another_change_is_refused_as_stale(service, 
 
     monkeypatch.setattr(source_refresh, "_saved", read_then_change)
 
-    refused(refresh, service.root, provider="listenbrainz", account=ACCOUNT)
+    error = refused(refresh, service.root, provider="listenbrainz", account=ACCOUNT)
 
+    assert error.code == "CONNECTED_SOURCE_COLLECTION_CHANGED" and "Refresh again" in error.remediation
     kept = read(service.root, path)[0]
     assert "mood" in kept["item_schema"]["fields"]  # the newer change survives
     assert "listenbrainz" not in (kept.get("imports") or {})
