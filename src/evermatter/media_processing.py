@@ -34,6 +34,7 @@ from . import (
     rename_journal,
     reserved_paths,
     sensitivity_classes,
+    serving_vault,
     speech_tracks,
     temporal,
 )
@@ -390,6 +391,11 @@ def reconcile_media(
     sidecar; a plan that writes one still takes `commit_guard`.
     """
     vault = Path(vault_root).resolve()
+    if serving_vault.frozen(vault):
+        # A read-only process queues no new media job (D12); a writable process finds the file on its next pass.
+        if explicit:
+            raise serving_vault.refusal(vault)
+        return None
     binary = Path(binary_path)
     if not binary.is_absolute():
         binary = vault / binary
@@ -834,14 +840,37 @@ def reconcile_all_media(
     if isinstance(limit, bool) or limit <= 0:
         raise ValueError("media reconciliation limit must be a positive integer")
     vault = Path(vault_root).resolve()
+    if serving_vault.frozen(vault):
+        # The pass queues media jobs and offloads, which are new work; a read-only process starts none (D12).
+        return 0
+
+    def deferring_busy(step: str, run: Callable[[], object]) -> None:
+        # Contention defers a whole-vault step to the next pass, as it defers one file below;
+        # raising here would fail every caller's pass, such as the watcher's store sweep.
+        try:
+            run()
+        except BoundaryBusy as busy:
+            if propagate_transient_errors:
+                raise OpError(
+                    "MUTATION_BUSY",
+                    f"another write holds the vault, so the {step} did not run",
+                    "Run this command again once the current write finishes.",
+                    details={"committed": False},
+                ) from busy
+            log.info("%s deferred: the vault is busy", step)
+        except OpError as error:
+            if propagate_transient_errors or error.code not in _TRANSIENT_COORDINATION_CODES:
+                raise
+            log.info("%s deferred (%s)", step, error.code)
+
     try:
-        media_previews.reconcile(vault)
+        deferring_busy("preview reconciliation", lambda: media_previews.reconcile(vault))
     except (OSError, ValueError) as error:
         log.warning("preview reconciliation deferred (%s)", type(error).__name__)
     if originals.binding_for(vault) is not None:
         from . import media_store
 
-        media_store.enqueue_offloads(vault, limit=limit)
+        deferring_busy("media offload scan", lambda: media_store.enqueue_offloads(vault, limit=limit))
     reconcile_one = reconcile_one or (
         lambda binary: reconcile_media(vault, binary, explicit=False, enqueue_preview=False)
     )

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import replace
 from functools import partial
 from itertools import groupby
@@ -16,6 +16,8 @@ from . import (
     edit,
     epistemic_graph,
     markdown_regions,
+    provenance,
+    relocation_proof,
     request_budget,
     semantic_blocks,
     semantic_index,
@@ -25,10 +27,11 @@ from . import (
     vault,
 )
 from .cli_ops import OpError
+from .governance import egress
 from .graph_released import governed_reads
 from .move_file import mover_view
 from .unit_edges import StoredPlan
-from .vault_store import derivation, mode, read, rederive, relationships, unit_anchors
+from .vault_store import batch, derivation, mode, read, rederive, relationships, unit_anchors
 from .vault_store.write import Expect
 
 
@@ -47,7 +50,9 @@ def _referrers(
         # The move holds the request's snapshot, which this joins: a restricted caller's referrers are read
         # from the pages it is released, so a withheld referrer spends none of the move limit.
         with governed_reads(root) as governed:
-            view = epistemic_graph.GraphView(root, conn, keep=scope, check=request_budget.checkpoint, governed=governed)
+            view = epistemic_graph.GraphView(
+                root, conn, keep=scope, check=request_budget.checkpoint, governed=governed,
+            )
             links = view.visible_unit_links(
                 home, incoming=True, bindings={epistemic_graph._unit_candidate_key(home, unit): None},
             )
@@ -181,6 +186,135 @@ def _body_text(raw: str, body: str) -> str:
     return raw[:len(raw) - len(original)] + body.replace("\n", newline)
 
 
+_PREVIEW_INPUT_CHARS = 2 * 1024 * 1024
+_PREVIEW_OUTPUT_CHARS = 64 * 1024
+_REFERRER_BATCH_BYTES = 2 * 1024 * 1024
+
+
+def _preview_lines(text: str) -> list[str]:
+    # CommonMark keeps characters such as U+2028 inside a physical Markdown line.
+    return vault.markdown_lf(text).removesuffix("\n").split("\n") if text else []
+
+
+def _primary_line_change(before: list[str], after: list[str]) -> tuple[list[str], list[str]] | None:
+    start = end = 0
+    shared = min(len(before), len(after))
+    while start < shared and before[start] == after[start]:
+        start += 1
+    while start + end < shared and before[-end - 1] == after[-end - 1]:
+        end += 1
+    removed = before[start:len(before) - end]
+    added = after[start:len(after) - end]
+    # A shared interior line needs alignment. Omitting that row keeps the preview bounded and exact.
+    return (removed, added) if set(removed).isdisjoint(added) else None
+
+
+def _same_page_embed_line_change(
+    before: str, after: str, old_lines: list[str], new_lines: list[str], append_at: int,
+) -> tuple[list[str], list[str]] | None:
+    # Split complete line lists so the newline that ends an unterminated line adds no blank line.
+    old_end = len(_preview_lines(before.rstrip("\r\n")))
+    new_end = len(_preview_lines(after[:append_at]))
+    anchor = _primary_line_change(old_lines[:old_end], new_lines[:new_end])
+    tail = _primary_line_change(old_lines[old_end:], new_lines[new_end:])
+    if anchor is None or tail is None:
+        return None
+    return anchor[0] + tail[0], anchor[1] + tail[1]
+
+
+def changed_lines(
+    pages: Iterable[tuple[str, str, str]], *, referrers: Collection[str] = (),
+    same_page_append_at: int | None = None,
+) -> tuple[list[dict], bool]:
+    """Render exact changed lines where their positions can be proved within the preview allowance."""
+    shown = []
+    complete = True
+    input_remaining, output_remaining = _PREVIEW_INPUT_CHARS, _PREVIEW_OUTPUT_CHARS
+    for path, before, after in pages:
+        request_budget.checkpoint()
+        size = len(before) + len(after)
+        if size > input_remaining:
+            complete = False
+            continue
+        input_remaining -= size
+        if provenance.has_reserved_opener(before) or provenance.has_reserved_opener(after):
+            complete = False
+            continue
+        old_lines, new_lines = _preview_lines(before), _preview_lines(after)
+        if path in referrers:
+            # Referrer rewrites replace link targets in place. A changed line count invalidates that proof.
+            if len(old_lines) != len(new_lines):
+                complete = False
+                continue
+            pairs = [(old, new) for old, new in zip(old_lines, new_lines, strict=True) if old != new]
+            removed, added = [old for old, _ in pairs], [new for _, new in pairs]
+        else:
+            if same_page_append_at is None:
+                change = _primary_line_change(old_lines, new_lines)
+            else:
+                change = _same_page_embed_line_change(before, after, old_lines, new_lines, same_page_append_at)
+            if change is None:
+                complete = False
+                continue
+            removed, added = change
+        if not (removed or added):
+            continue
+        size = len(path) + sum(len(line) + 4 for lines in (removed, added) for line in lines)
+        if size > output_remaining:
+            complete = False
+            continue
+        output_remaining -= size
+        shown.append({"path": path, "removed": removed, "added": added})
+    return shown, complete
+
+
+def relocation_preview(
+    root: Path, reply: dict, preflight: semantic_writes.ExistingPreflight, shown: Iterable[tuple[str, str, str]], *,
+    home: str, referrers: Collection[str] = (), complete: bool = True, same_page_append_at: int | None = None,
+) -> dict:
+    """An embed's or a move's visible edits and a token that binds the full write plan.
+
+    `complete` is False when planning has already omitted a diff row.
+    """
+    from . import capabilities
+
+    preflight.require_contract()
+    # The visible diff may omit referrers. Check every proposed page before offering a token.
+    plan = preflight.relationship_plan
+    assert plan is not None
+    writes = [*plan.writes, preflight.primary_write(root)]
+    try:
+        vault._require_distinct_destinations(writes)
+    except vault.PathGuardError as error:
+        raise OpError(error.code, error.reason, "Give the colliding pages different names, then preview again.") from error
+    try:
+        batch.validate_write_access(root, writes)
+    except (OSError, ValueError) as error:
+        raise OpError(
+            "UNIT_PAGE_NOT_WRITABLE",
+            "The operation needs write access to every page it changes. Check the home and destination.",
+        ) from error
+    # A relocation commits with `transition_token`, never with `review`, and a public caller previews on the read
+    # door, so "the same call" would only preview again: the step names the call that commits.
+    public = capabilities.current_tool_shape() == "public"
+    commit = (
+        "`transition_token` set to this preview's top-level `transition_token`",
+        "the same operation and arguments to manage_memory" if public else "the same call without validate_only",
+    )
+    semantic = preflight.as_dict(
+        profile_step=semantic_writes.profile_preview_next_action(*commit, relocation=True), commit=commit,
+    )
+    # The unsigned inner token is only for semantic preflight. The caller must echo the signed proof below.
+    semantic.pop("transition_token", None)
+    semantic.pop("review_token", None)
+    pages, rendered_all = changed_lines(shown, referrers=referrers, same_page_append_at=same_page_append_at)
+    return egress.RelocationPreview({
+        **reply, "mutated": False, "pages": pages, "pages_complete": complete and rendered_all,
+        "transition_token": relocation_proof.issue(root, reply["operation"], preflight.transition_token),
+        "semantic": semantic,
+    }, (home, reply["path"]))
+
+
 def _revision(
     snapshot: read.StoreSnapshot, path: str, digest: str, wanted: int | None = None,
 ) -> Expect:
@@ -194,9 +328,13 @@ def _revision(
 
 def move(
     root: Path, *, path: str, unit_ref: str, expected_hash: str | None, expected_revision: int | None,
-    expected_fingerprint: str | None, reason: str | None,
+    expected_fingerprint: str | None, reason: str | None, validate_only: bool = False,
+    transition_token: str | None = None,
 ) -> dict:
-    """Relocate the unit, retaining its stable ID and current typed relationships."""
+    """Relocate the unit, retaining its stable ID and current typed relationships.
+
+    `validate_only` previews the move and writes nothing; its `transition_token` commits that exact move.
+    """
     from .observe_memory import (
         _add_compact,
         _append_visible_record,
@@ -206,7 +344,10 @@ def move(
 
     if not mode.store_mode_for_reads(root):
         raise OpError("UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault")
+    transition_token = relocation_proof.open_token(root, "move", transition_token)
     with read.request_snapshot(root), read.snapshot(root) as snapshot:
+        # A move needs all incoming references, even if the old parser indexed none.
+        read.require_current_parser(snapshot.connection, exact=True)
         located = unit_references.locate(root, unit_ref, expected_fingerprint=expected_fingerprint)
         home, unit = located.state.path, located.unit
         if vault.in_append_only_tree(home) is not None:
@@ -263,32 +404,49 @@ def move(
         if result_unit is None or result_unit.form != unit.form or result_unit.kind != unit.kind:
             raise OpError("INVALID_SEMANTIC_UNIT", "the destination does not recognize the moved unit")
         planned = [vault.PlannedWrite(root / destination, new_destination, guard=destination_guard)]
+        preview_edits = {}
+        preview_remaining = _PREVIEW_INPUT_CHARS
+        all_preview_edits = True
         expect = {
             home: _revision(snapshot, home, located.guard.expected_content_hash),
             destination: destination_expect,
         }
         left = [path for path, complete in ((home, home_complete), (destination, destination_complete)) if not complete]
-        for referrer, targets in referrers.items():
-            if vault.in_append_only_tree(referrer) is not None:
-                left.append(referrer)
-                continue
-            try:
-                raw, guard = vault.read_guarded_text(root, root / referrer)
-                original_body = vault.parse_frontmatter(raw)[1]
-                rewritten_body, complete = rewrite(original_body, targets=targets)
-                rewritten = raw[:len(raw) - len(original_body)] + rewritten_body
-                if rewritten == raw:
+        # Preserve the pinned guards while loading referrer bodies in byte-bounded, traversal-ordered batches.
+        with snapshot.prefetch(referrers, max_bytes=_REFERRER_BATCH_BYTES):
+            for referrer, targets in referrers.items():
+                if vault.in_append_only_tree(referrer) is not None:
                     left.append(referrer)
                     continue
-                change = vault.PlannedWrite(root / referrer, rewritten, guard=guard)
-                vault._validate_batch_write_access(root, (change,))
-            except (OSError, ValueError):
-                left.append(referrer)
-                continue
-            if not complete:
-                left.append(referrer)
-            planned.append(change)
-            expect[referrer] = _revision(snapshot, referrer, guard.expected_content_hash)
+                try:
+                    raw, guard = vault.read_guarded_text(root, root / referrer)
+                    original_body = vault.parse_frontmatter(raw)[1]
+                    rewritten_body, complete = rewrite(original_body, targets=targets)
+                    rewritten = raw[:len(raw) - len(original_body)] + rewritten_body
+                    if rewritten == raw:
+                        left.append(referrer)
+                        continue
+                    change = unit_references.plan_reference_edit(root, referrer, rewritten, guard)
+                except (OSError, ValueError):
+                    left.append(referrer)
+                    continue
+                if not complete:
+                    left.append(referrer)
+                planned.append(change)
+                if validate_only:
+                    size = len(raw) + len(rewritten)
+                    if size <= preview_remaining:
+                        preview_edits[referrer] = (raw, rewritten)
+                        preview_remaining -= size
+                    else:
+                        all_preview_edits = False
+                expect[referrer] = _revision(snapshot, referrer, guard.expected_content_hash)
+
+        # A commit reports only unresolved links. A preview also shows each visible rewrite.
+        visible = set(left).union(preview_edits)
+        if visible and view.visible is not None:
+            with snapshot.prefetch(visible, max_bytes=_REFERRER_BATCH_BYTES):
+                visible.intersection_update(egress.admitted(view.visible, visible))
 
         previous = None
         if unit.anchor is not None:
@@ -306,20 +464,36 @@ def move(
         all_old_refs = {semantic_units._anchored_unit_ref(located.state.document.parent_ref, name) for name in names}
         landings = (first, *(replace(first, old_ref=ref, previous=None, legacy_ref=None)
                              for ref in sorted(all_old_refs - {old_ref})))
-        key = hashlib.sha256(json.dumps([old_ref, destination, target.raw_hash, anchor]).encode()).hexdigest()
+        # Two spellings of a link can rewrite to the same bytes but remove different lines.
+        writes = []
+        for change in planned:
+            path_key = change.path.relative_to(root).as_posix()
+            writes.append((path_key, expect[path_key].sha256, vault.content_hash(str(change.content))))
+        key = hashlib.sha256(json.dumps([old_ref, destination, anchor, sorted(writes)]).encode()).hexdigest()
         plan = StoredPlan(key, writes=tuple(planned), anchor_landings=landings, moved_unit_refs=(old_ref,))
     from .observe_memory import profile_preview_step
 
     preflight = semantic_writes.preflight_existing(
         root, path=home, after_source=new_home, operation="edit",
         expected_before_hash=located.guard.expected_content_hash, relationship_plan=plan,
-        # This call takes no preview, so a profile page names the edit_memory preview instead.
-        profile_step=profile_preview_step("move"),
+        transition_token=transition_token, validate_only=validate_only, profile_step=profile_preview_step("move"),
+        # Referrer types can be hidden from the mover. The required proof depends on the named endpoints.
+        profile_pages=(destination,),
     )
+    unchanged = [path for path in left if path in visible]
+    if validate_only:
+        shown = [(home, located.raw, new_home), (destination, target.raw_text, new_destination)]
+        shown.extend((path, before, after) for path, (before, after) in preview_edits.items() if path in visible)
+        return relocation_preview(
+            root,
+            {"operation": "move", "path": destination, "unit_ref": current_ref, "unchanged_referrers": unchanged},
+            preflight, shown, home=home, referrers=preview_edits.keys(),
+            complete=all_preview_edits and visible.issuperset(preview_edits),
+        )
     preflight = replace(preflight, store_expectations=expect, anchor_landings=landings)
     committed = semantic_writes.commit_existing(root, preflight=preflight, history_reason=reason)
     return {
         "operation": "move", "path": destination, "unit_ref": current_ref, "mutated": committed.mutated,
-        "unchanged_referrers": [path for path in left if view.visible is None or view.visible(path)],
+        "unchanged_referrers": unchanged,
         "semantic": committed.as_dict(),
     }

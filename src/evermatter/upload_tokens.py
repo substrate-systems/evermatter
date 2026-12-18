@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -337,6 +338,18 @@ def _artifact_rotation(value: object) -> int | None:
     return value if type(value) is int and value in ROTATIONS else None
 
 
+def _artifact_range(value: object) -> list[float] | None:
+    # A time range of the original as [start, end] in seconds. The cap is the ranged route's, so
+    # `artifact_range_claim` checks it; this checks only the shape.
+    if not isinstance(value, list) or len(value) != 2:
+        return None
+    # JSON parses NaN and Infinity, and `True` is an int in Python: each is refused, never read as a time.
+    if any(type(item) not in (int, float) or not math.isfinite(item) for item in value):
+        return None
+    start, end = float(value[0]), float(value[1])
+    return [start, end] if 0 <= start < end else None
+
+
 def _artifact_tile(value: object) -> dict | None:
     if not isinstance(value, dict) or set(value) != {"side", "col", "row"}:
         return None
@@ -365,7 +378,12 @@ DERIVATIVE_KEYS: dict[str, _DerivativeKey] = {
     "rotation": _DerivativeKey("pixels", _artifact_rotation),
     # A tile is a cell of the whole upright image's grid, so a region beside it has no meaning.
     "tile": _DerivativeKey("pixels", _artifact_tile, excludes=frozenset({"region"})),
+    # Only `artifact_range_claim` serves a time cut; every other route refuses a grant that carries one.
+    "range": _DerivativeKey("time", _artifact_range),
 }
+
+# A minted range is the read's effective range clamped to the cap; this absorbs only float rounding of start + cap.
+_RANGE_CAP_SLACK_SECONDS = 1e-6
 
 
 def _derivative(payload: dict, *, delivery: str) -> dict | None:
@@ -401,12 +419,18 @@ def _signed_artifact(signing_root: str, payload: dict, *, delivery: str, exp: in
 
 def mint_artifact(signing_root: str, principal, descriptor: dict, *,
                   deployment: str, delivery: str, ttl: int = DEFAULT_TTL,
-                  now: int | None = None) -> tuple[str, int]:
-    """Delegate one stored version under the issuing principal, never a path wildcard."""
+                  now: int | None = None, time_range: tuple[float, float] | None = None) -> tuple[str, int]:
+    """Delegate one stored version under the issuing principal, never a path wildcard.
+
+    `time_range` (start, end) in seconds limits the grant to that range of the original; only the ranged fetch
+    serves such a grant, and every whole-file route refuses it.
+    """
     if delivery not in (ARTIFACT_HTTPS, ARTIFACT_NATIVE):
         raise ValueError("invalid artifact delivery audience")
     exp = int(time.time() if now is None else now) + ttl
     payload = {"principal": asdict(principal), "artifact": descriptor, "deployment": deployment}
+    if time_range is not None:
+        payload["range"] = [float(time_range[0]), float(time_range[1])]
     return _signed_artifact(signing_root, payload, delivery=delivery, exp=exp), exp
 
 
@@ -450,3 +474,25 @@ def artifact_claim(presented: str, signing_root: str | None, *, deployment: str,
         return descriptor, who, exp, derivative
     except (ValueError, TypeError, AttributeError, KeyError):
         return None
+
+
+def artifact_range_claim(presented: str, signing_root: str | None, *, deployment: str, delivery: str,
+                         range_cap: float, now: int | None = None,
+                         ) -> tuple[dict, object, int, tuple[float, float] | None] | None:
+    """Verify a grant that may name a time range: (descriptor, principal, expiry, range or None).
+
+    Only the route that decodes a range reads its grant here. It refuses any other derivative, and a range longer
+    than `range_cap` seconds.
+    """
+    found = artifact_claim(presented, signing_root, deployment=deployment, delivery=delivery, now=now)
+    if found is None:
+        return None
+    descriptor, who, exp, derivative = found
+    if not derivative:
+        return descriptor, who, exp, None
+    if set(derivative) != {"range"}:
+        return None
+    start, end = derivative["range"]
+    if end - start > range_cap + _RANGE_CAP_SLACK_SECONDS:
+        return None
+    return descriptor, who, exp, (start, end)

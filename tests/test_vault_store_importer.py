@@ -394,6 +394,41 @@ def test_a_periodic_sweep_reads_no_file_while_a_request_runs(stored, importing, 
     assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", ALPHA) == [(edited_page,)]
 
 
+def test_a_busy_boundary_in_the_sweeps_media_recovery_lets_the_pass_finish_its_follow_up(
+    stored, importing, monkeypatch
+):
+    """A media step that raises when another job holds the vault boundary: the pass then reports a
+    failed sweep and skips its import follow-up, the listing comparison, the census and binding
+    recovery, although its imports committed."""
+    from evermatter import media_bindings, media_processing
+
+    edited_page = (stored / ALPHA).read_bytes() + b"\nA line written in an outside editor.\n"
+    (stored / ALPHA).write_bytes(edited_page)
+    recoveries, bindings = [], []
+
+    def busy(root, **options):
+        recoveries.append(root)
+        raise OpError("MUTATION_BUSY", "another job holds the vault boundary", "Retry later.")
+
+    real_bindings = media_bindings.recover
+
+    def following(root, **options):
+        bindings.append(root)
+        return real_bindings(root, **options)
+
+    monkeypatch.setattr(media_processing, "reconcile_all_media", busy)
+    monkeypatch.setattr(media_bindings, "recover", following)
+    watcher = file_watcher.FileWatcher(stored, importer=importing)
+    watcher._seed_published.set()
+
+    assert watcher._sweep_store(seed=False) is True
+    assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", ALPHA) == [(edited_page,)]
+    assert len(bindings) == 1, "the pass recovered the media bindings after its media step"
+
+    assert watcher._sweep_store(seed=False) is True
+    assert len(recoveries) == 2, "a later pass runs the media recovery again"
+
+
 def test_an_intact_relations_block_allows_an_authored_wikilink_to_its_target(
     stored, projecting, importing, related_pages,
 ):
@@ -1441,43 +1476,144 @@ def test_a_clean_sweep_counts_every_path_it_examined_as_unchanged(stored, import
     assert (report.settled, report.unchanged) == (0, owned + len(unowned))
 
 
-def test_a_sweep_does_not_hash_a_binary_that_shows_the_version_it_hashed_before(
-    stored, importing, monkeypatch
+@pytest.fixture
+def opened(monkeypatch):
+    """The paths that the importer opens and hashes, in order: the sweep's walk and its settle."""
+    paths = []
+    observe = importer.Importer._observe
+
+    def recording(filesystem, rel, report, **options):
+        paths.append(rel)
+        return observe(filesystem, rel, report, **options)
+
+    monkeypatch.setattr(importer.Importer, "_observe", staticmethod(recording))
+    return paths
+
+
+def owned_paths(root):
+    return {found.rel for found in ownership.iter_owned(root, include_relations=True)}
+
+
+@pytest.mark.skipif(not importer.vault.STAT_GENERATION_TRUSTED, reason="the walk cannot witness change time")
+def test_a_sweep_opens_no_file_whose_walk_shows_the_version_it_hashed_before(
+    stored, importing, opened, monkeypatch
 ):
-    """A sweep that reads every binary of the vault each interval, however large, or one that
-    trusts a version so far that it misses an edit that keeps the file's size."""
-    digests = []
-    real = hashlib.file_digest
-
-    def counting(*arguments, **options):
-        digests.append(1)
-        return real(*arguments, **options)
-
-    monkeypatch.setattr(hashlib, "file_digest", counting)
-    binaries = sum(
-        1
-        for found in ownership.iter_owned(stored)
-        if ownership.classify(found.rel) is ownership.Ownership.BINARY
-    )
-    assert binaries >= 1
+    """A sweep that opens and hashes every file of the vault each interval, however large, or one
+    that trusts a version so far that it misses an edit that keeps the file's size."""
+    monkeypatch.setattr(importer.vault, "GENERATION_RACY_WINDOW_NS", 0)
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+    owned = owned_paths(stored)
+    assert {ALPHA, DIAGRAM} <= owned
 
     first = importing.sweep()
-    first_reads = len(digests)
-    digests.clear()
+    assert owned <= set(opened)
+    opened.clear()
     second = importing.sweep()
 
-    assert first_reads - len(digests) == binaries, "the second sweep hashed no unchanged binary"
+    assert owned.isdisjoint(opened), "the second sweep opened no unchanged file"
     assert (first.settled, second.settled) == (0, 0) and second.unchanged == first.unchanged
+    page = (stored / ALPHA).read_bytes().replace(b"logs the tide", b"logs the moon")
+    (stored / ALPHA).write_bytes(page)
     body = bytearray(DIAGRAM_BYTES)
     body[0] ^= 0xFF
     (stored / DIAGRAM).write_bytes(bytes(body))
+    opened.clear()
 
     third = importing.sweep()
 
-    assert third.imported == [DIAGRAM], "an edit that keeps the size changes the version"
+    assert set(opened) & owned == {ALPHA, DIAGRAM}, "an edit that keeps the size changes the version"
+    assert sorted(third.imported) == sorted([ALPHA, DIAGRAM])
+    assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", ALPHA) == [(page,)]
     assert rows(stored, "SELECT sha256 FROM store_binaries WHERE path = ?", DIAGRAM) == [
         (sha(bytes(body)),)
     ]
+
+
+@pytest.mark.skipif(not importer.vault.STAT_GENERATION_TRUSTED, reason="the walk cannot witness change time")
+def test_a_sweep_that_trusts_a_files_version_still_settles_a_lost_page_and_a_held_delete(
+    stored, writer, importing, opened, monkeypatch
+):
+    """A sweep that takes a file whose version it trusts for unchanged without comparing its kept
+    hash with the store's record and held deletes: a page that the store lost is never adopted, and
+    a held delete waits for ever while the file holds the recorded bytes."""
+    monkeypatch.setattr(importer.vault, "GENERATION_RACY_WINDOW_NS", 0)
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+    importing.sweep()
+    with writer.handle.transaction() as tx:
+        tx.execute("DELETE FROM store_pages WHERE path = ?", (ALPHA,))
+    # The hold that an event writes when it finds the file gone, here while the file stays in place.
+    [(base, recorded)] = rows(stored, "SELECT revision, sha256 FROM store_manifest WHERE path = ?", BETA)
+    [(revision_of_beta,)] = rows(stored, "SELECT revision FROM store_pages WHERE path = ?", BETA)
+    with writer.handle.transaction(collection_free=True) as tx:
+        projector.record_held(tx, BETA, projector.HELD_DELETE, base, revision_of_beta, recorded, None)
+    opened.clear()
+
+    report = importing.sweep()
+
+    assert (report.imported, report.cleared) == ([ALPHA], [BETA])
+    assert rows(stored, "SELECT COUNT(*) FROM store_held") == [(0,)]
+    assert set(opened) & owned_paths(stored) == {ALPHA, BETA}, "only the settle opened a file"
+
+
+def test_a_sweep_rereads_files_when_the_walk_cannot_witness_change_time(stored, importing, opened, monkeypatch):
+    """Only the handle can prove a binary unchanged. Reopening it need not stream all its bytes."""
+    monkeypatch.setattr(importer.vault, "STAT_GENERATION_TRUSTED", False)
+    monkeypatch.setattr(importer.vault, "GENERATION_RACY_WINDOW_NS", 0)
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+    binary = stored / DIAGRAM
+    reads = []
+    digest = hashlib.file_digest
+
+    def counting(stream, *args, **kwargs):
+        if os.path.samefile(stream.fileno(), binary):
+            reads.append(1)
+        return digest(stream, *args, **kwargs)
+
+    monkeypatch.setattr(hashlib, "file_digest", counting)
+    importing.sweep()
+    assert reads
+    reads.clear()
+    opened.clear()
+
+    importing.sweep()
+
+    assert owned_paths(stored) <= set(opened)
+    assert not reads
+    original = binary.stat()
+    binary.write_bytes(bytes([DIAGRAM_BYTES[0] ^ 0xFF]) + DIAGRAM_BYTES[1:])
+    os.utime(binary, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert importing.sweep().imported == [DIAGRAM]
+
+
+def test_a_sweep_hashes_again_a_file_written_within_the_settling_window_of_its_hash(
+    stored, importing, opened, monkeypatch
+):
+    """A sweep that trusts a version taken in the same clock tick as a write: a second write in that
+    tick keeps every field of the version, and the sweep would never read its bytes."""
+    monkeypatch.setattr(importer.vault, "GENERATION_RACY_WINDOW_NS", 3600 * 1_000_000_000)
+    owned = owned_paths(stored)
+    importing.sweep()
+    opened.clear()
+
+    importing.sweep()
+
+    assert owned <= set(opened), "no version newer than the settling window is trusted"
+
+
+def test_a_full_hash_pass_opens_every_file_whatever_its_version_shows(
+    stored, importing, opened, monkeypatch
+):
+    """A sweep that never reads a trusted file again, so that an edit that keeps every field of its
+    version (a coarse clock, a tool that restores times) stays unsettled for ever."""
+    monkeypatch.setattr(importer.vault, "GENERATION_RACY_WINDOW_NS", 0)
+    monkeypatch.setattr(importer, "FULL_HASH_SECONDS", 0)
+    owned = owned_paths(stored)
+    importing.sweep()
+    opened.clear()
+
+    importing.sweep()
+
+    assert owned <= set(opened)
 
 
 # -- the watcher -----------------------------------------------------------------------------------

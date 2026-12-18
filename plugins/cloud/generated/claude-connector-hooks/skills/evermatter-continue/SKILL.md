@@ -2,7 +2,7 @@
 name: evermatter-continue
 description: 'Resume earlier work from Evermatter: what was being done, what was decided and what comes next. Use when the user says continue, pick this back up, where were we, or asks what they were doing on a project or topic.'
 metadata:
-  skill_contract: ea08d1278f8572fd5e54515d1e44f6ede5b785066cf8001465779d3fb5c2ae78
+  skill_contract: 5554cfac75d1ba09a22ce06691e932b211c2fb9dd6edd8ffc02133f5b2671950
   version: "0.2.0"
 ---
 
@@ -34,6 +34,13 @@ A short continuation brief that cites the pages it used, with a short list of ne
 
 ## Save rules
 Save only what the resumed work newly settles: a decision, a solved problem, a failure, a pattern or a finding. Resuming reads Planning and never moves it; only the user's explicit intent changes a plan item's status.
+
+## Memory connectors
+Each result's `store` block names the Evermatter that answered. When the user names a different Evermatter, use the connector they named; if it is unavailable, say so plainly and write nothing elsewhere. When you confirm a save, name the vault shown in `user_summary`.
+If the user names no destination, try the default connector first, even if it is read-only. Only a `VAULT_READ_ONLY` refusal with `error.primary` can redirect the save.
+Check `read_instructions` on candidate connectors. Send the refused call once, only where `store.vault_id` matches `error.primary.vault_id` and `store.read_only` is absent or false. Never guess by name. If none matches, tell the user and write nothing elsewhere.
+Report every other failed write, a failure at the primary included. Never send its content through another memory connector.
+Without a choice or default, check each connector's `store`. If writable connectors show different `store.vault_id` values, ask which to use before writing.
 
 ## Mistakes to avoid
 Do not invent prior context. Do not treat a miss in one search as proof of absence. Do not paste long note bodies when a state brief is enough.

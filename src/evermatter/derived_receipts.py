@@ -2785,6 +2785,10 @@ def prove_recovery_batch(
     return "recovered"
 
 
+#: The longest wait between repairs of a batch that recovery keeps finding stranded.
+_STRANDED_MAX_BACKOFF_SECONDS: Final = 3600.0
+
+
 def finish_recovery(
     vault_root: Path,
     batch_id: str,
@@ -2805,10 +2809,12 @@ def finish_recovery(
         if repair["retired"]:
             return True
     if outcome in ("repair", "stranded"):
-        # Failed proof rotates behind later batches with bounded backoff.
+        # Failed proof rotates behind later batches with bounded backoff. Each repair reruns the
+        # writer fan-out and takes the vault boundary, so a batch that keeps failing backs off to
+        # an hour instead of repeating that work every two minutes beside the person's saves.
         _record_recovery_failure(
             vault_root, batch_id, failure_code="generation_changed",
-            failed_at=observed_at,
+            failed_at=observed_at, max_backoff_seconds=_STRANDED_MAX_BACKOFF_SECONDS,
         )
     return outcome == "recovered"
 
@@ -3023,8 +3029,10 @@ def reconcile_stranded_batches(
         ]
         try:
             if not converge(vault_root, paths, created):
+                log.info("stranded batch %s stays: its writer fan-out did not converge", batch_id)
                 continue
         except Exception:  # noqa: BLE001 - one batch's fan-out cannot stop the rest
+            log.warning("stranded batch %s stays: its writer fan-out failed", batch_id, exc_info=True)
             continue
         retired_at = _timestamp(now)
         with active_manager().consistency_guard(
@@ -3047,7 +3055,11 @@ def reconcile_stranded_batches(
                 except OSError:
                     readable = False
                     break
-            if not readable or not pending_recall.recall_lanes_hold(vault_root, expected):
+            if not readable:
+                log.info("stranded batch %s stays: a path is not a readable file", batch_id)
+                continue
+            if not pending_recall.recall_lanes_hold(vault_root, expected):
+                log.info("stranded batch %s stays: the recall lanes do not hold its current bytes", batch_id)
                 continue
             write = deferred_index._connect(vault_root, create=True)
             try:

@@ -25,7 +25,7 @@ from typing import Annotated
 
 from pydantic import BeforeValidator
 
-from . import guards, semantic_writes, temporal
+from . import guards, semantic_writes, temporal, unit_references
 from .edit import (
     EditError,
     _resolve_date_iso,
@@ -67,6 +67,8 @@ class MultiEditResult:
     edits_applied: int
     warnings: list[str]
     semantic: dict | None = None
+    # The pages whose links to the retired lines now point nowhere, as the reply reports them.
+    broken_links: dict | None = None
 
     def as_dict(self) -> dict:
         value = {
@@ -76,6 +78,8 @@ class MultiEditResult:
         }
         if self.semantic is not None:
             value["semantic"] = self.semantic
+        if self.broken_links is not None:
+            value.update(self.broken_links)
         return value
 
 
@@ -87,6 +91,7 @@ class MultiEditValidation:
     validate_only: bool  # always True
     edits: list[dict]    # [{index, match_count, replace_all}] against evolving body
     semantic: dict | None = None
+    broken_links: dict | None = None  # the links the commit's retirements would break
 
     def as_dict(self) -> dict:
         value = {
@@ -96,6 +101,8 @@ class MultiEditValidation:
         }
         if self.semantic is not None:
             value["semantic"] = self.semantic
+        if self.broken_links is not None:
+            value.update(self.broken_links)
         return value
 
 
@@ -188,6 +195,7 @@ def multi_edit(
             if count >= 1 and not found.cuts:
                 work = replace_old_string(work, found, old, new, ra)
         semantic: dict | None = None
+        broken_links: dict | None = None
         if fully_renderable:
             resolver = resolver_of()
             rendered = editable.body
@@ -210,7 +218,7 @@ def multi_edit(
                 if editable.has_frontmatter:
                     fm_text = _set_or_append(fm_text, "updated", date_iso)
                 proposed = render_editable(editable, rendered, fm_text)
-                semantic = semantic_writes.preflight_existing(
+                preview = semantic_writes.preflight_existing(
                     vault_root,
                     path=editable.rel_path,
                     after_source=proposed,
@@ -223,12 +231,20 @@ def multi_edit(
                     stamp=date_iso,
                     validate_only=True,
                     retire_units=retire_units,
-                ).as_dict()
+                )
+                semantic = preview.as_dict()
+                if retire_units:
+                    broken_links = unit_references.retired_links_report(
+                        vault_root, editable.rel_path, preview.before.document,
+                        preview.after.document, retired=retire_units,
+                        after_source=preview.after_source, planned=True,
+                    )
         return MultiEditValidation(
             path=editable.rel_path,
             validate_only=True,
             edits=previews,
             semantic=semantic,
+            broken_links=broken_links,
         )
 
     # ---- apply sequentially in memory; any failure raises before the write ----
@@ -276,4 +292,5 @@ def multi_edit(
         edits_applied=len(edits),
         warnings=committed.warnings,
         semantic=committed.semantic,
+        broken_links=committed.broken_links,
     )

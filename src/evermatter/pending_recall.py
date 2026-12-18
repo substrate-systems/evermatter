@@ -43,6 +43,7 @@ stable reference or query term.
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 import stat
 import threading
 import time
@@ -516,24 +517,39 @@ def _lanes_hold(vault_root: Path, expected: dict[str, str | None]) -> bool:
     """
     if not expected:
         return True
-    from . import lexstore, memory_refs
+    from .vault_store import derivation, mode, read
 
     try:
-        # The identity sidecar answers the whole batch in one query, so it is
-        # asked first and short-circuits the per-path catalogue comparison.
-        return _lane_holds(
-            vault_root,
-            expected,
-            memory_refs.holds_content_identities,
-            memory_refs.owes_custody_row,
-        ) and _lane_holds(
-            vault_root,
-            expected,
-            lexstore.holds_content_identities,
-            lexstore.owes_custody_row,
-        )
-    except (OSError, RuntimeError, TypeError, ValueError):
+        if not mode.store_mode_for_reads(vault_root):
+            return _both_lanes_hold(vault_root, expected)
+        # A request pin can predate the write. Check both lanes at one fresh revision,
+        # where neither a lagging projection nor rows awaiting derivation prove custody.
+        with read.snapshot(vault_root, join_request=False) as view, read.pinned(vault_root, view):
+            if derivation.pending_paths(view.connection, list(expected)):
+                return False
+            # A Markdown path with no stored body still belongs to disk, even inside the managed root.
+            hashes = view.page_hashes(expected)
+            if any(digest != expected[rel] for rel, digest in hashes.items()):
+                return False
+            return _both_lanes_hold(vault_root, expected)
+    except (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
         return False
+
+
+def _both_lanes_hold(vault_root: Path, expected: dict[str, str | None]) -> bool:
+    from . import lexstore, memory_refs
+
+    return _lane_holds(
+        vault_root,
+        expected,
+        memory_refs.holds_content_identities,
+        memory_refs.owes_custody_row,
+    ) and _lane_holds(
+        vault_root,
+        expected,
+        lexstore.holds_content_identities,
+        lexstore.owes_custody_row,
+    )
 
 
 def _lane_holds(

@@ -24,6 +24,7 @@ embedding, no model.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -274,6 +275,12 @@ def bound(raw: Any) -> Conversation:
     after bounding, is `absent`. Deduplicating refs is normalisation, not loss,
     so it does not by itself report `truncated`.
     """
+    if isinstance(raw, str):
+        # A connector can encode the object once more. Plain text must never become the agent's focus.
+        try:
+            raw = json.loads(raw)
+        except (ValueError, RecursionError):
+            return NONE
     if not isinstance(raw, Mapping):
         return NONE
     cut = False

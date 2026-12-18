@@ -3331,6 +3331,8 @@ def test_conditional_mixed_selectors_are_in_the_same_registry() -> None:
     assert commands.invocation_is_read_only(
         product["observe_memory"], {"operation": "supersede", "validate_only": True}
     )
+    # A relocation's preview writes nothing, so a busy store must not queue it as a write.
+    assert commands.invocation_is_read_only(product["observe_memory"], {"operation": "move", "validate_only": True})
 
     assert registry[("schema_memory", "operation")] == {
         "infer": "save-conditional",
@@ -3339,7 +3341,7 @@ def test_conditional_mixed_selectors_are_in_the_same_registry() -> None:
         "inventory": "structure",
         "inspect": "structure",
         "resolve": "structure",
-        "preview": "structure",
+        "preview": "structure-preview",
         "propose": "structure",
         "save": "mutation",
         "refresh": "mutation",
@@ -6046,8 +6048,9 @@ def test_owner_explain_labels_purpose_branches_before_conservative_meet(
     assert result["scope_contributions"][1]["option_values"] == {}
 
 
+@pytest.mark.parametrize("surface", ["listing", "units"])
 def test_each_pass_reads_the_tombstone_set_once_and_sees_a_new_deletion(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
+    vault: Path, monkeypatch: pytest.MonkeyPatch, surface: str
 ) -> None:
     """A long listing rescanned the tombstone tree for every path; a pass now reads it once."""
     from evermatter.governance import lifecycle
@@ -6066,18 +6069,26 @@ def test_each_pass_reads_the_tombstone_set_once_and_sees_a_new_deletion(
         return real(vault_root)
 
     monkeypatch.setattr(lifecycle, "tombstoned_paths", counted)
-    payload = {"items": [{"path": page}, {"path": OPEN_PATH}]}
+    paths = [page, OPEN_PATH]
+
+    def visible():
+        if surface == "listing":
+            payload = {"items": [{"path": path} for path in paths]}
+            return [item["path"] for item in egress.filter_withheld_entries(vault, payload)["items"]]
+        units = [{"ref": path, "provenance": {"path": path}} for path in paths]
+        verdicts = egress.classify_units(vault, units)
+        return [path for path, verdict in zip(paths, verdicts, strict=True) if verdict == egress.UNIT_KEPT]
 
     with request_scope(_external()):
-        before = egress.filter_withheld_entries(vault, payload)
+        before = visible()
     first_pass_sweeps = len(sweeps)
     lifecycle.begin_deletion(vault, source_rel=page, trash_rel="Knowledge Base/_trash/deleted.md")
     sweeps.clear()
     with request_scope(_external()):
-        after = egress.filter_withheld_entries(vault, payload)
+        after = visible()
 
-    assert before["items"] == [{"path": page}, {"path": OPEN_PATH}]
-    assert after["items"] == [{"path": OPEN_PATH}]
+    assert before == paths
+    assert after == [OPEN_PATH]
     # One sweep per pass, however many paths it decides.
     assert (first_pass_sweeps, len(sweeps)) == (1, 1)
 

@@ -169,6 +169,9 @@ class Limits:
     #: The client class's side that its models take without resampling, never above `inline_side`.
     tile_side: int
     client_class: str
+    #: True when a measurement showed this client hands an image within these limits to its model as sent.
+    #: A setting above the measured row's values voids it: the measurement says nothing about larger images.
+    passes_unchanged: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,13 +328,15 @@ def limits() -> Limits:
     from . import image_client_limits
 
     row = image_client_limits.current()
+    inline_bytes = mode.int_setting(INLINE_BYTES_SETTING, row.inline_bytes)
     inline_side = mode.int_setting(INLINE_SIDE_SETTING, row.inline_side)
     return Limits(
-        inline_bytes=mode.int_setting(INLINE_BYTES_SETTING, row.inline_bytes),
+        inline_bytes=inline_bytes,
         inline_side=inline_side,
         call_bytes=mode.int_setting(CALL_BYTES_SETTING, row.call_bytes),
         tile_side=min(row.tile_side, inline_side),
         client_class=row.name,
+        passes_unchanged=row.passes_unchanged and inline_bytes <= row.inline_bytes and inline_side <= row.inline_side,
     )
 
 
@@ -354,9 +359,11 @@ def features() -> dict:
                 "inline_side": row.inline_side, "call_bytes": row.call_bytes}
     # The row's documentation sources only the values a setting left alone.
     overridden = [name for name, value in values.items() if value != from_row[name]]
-    client_class: dict = {"name": bounds.client_class, **values}
+    client_class: dict = {"name": bounds.client_class, **values, "passes_unchanged": bounds.passes_unchanged}
     if len(overridden) < len(values):
         client_class["source"] = {"url": row.source_url, "read": row.source_read}
+        if row.source_measured:
+            client_class["source"]["measured"] = row.source_measured
         if overridden:
             client_class["source"]["covers"] = [name for name in values if name not in overridden]
     if overridden:
@@ -368,8 +375,9 @@ def features() -> dict:
             "max_side": "a JPEG whose long side is at most this many pixels, never above the original's scale; lossy",
             "original": 'max_side "original": the decoded pixels as an exact PNG when they fit one tile, otherwise a '
             "refusal that lists the tile calls; never shrunk",
-            "tile": "[[column, row], ...] of the tile_grid that every reply names, with tile_side its side: exact PNG "
-            "tiles at scale 1. One call decodes once, stops at call_bytes and lists the tiles it did not show",
+            "tile": "[[column, row], ...] of the tile_grid that every reply names, with tile_side its side, which the "
+            "grid sets per image and never above client_class.tile_side: exact, "
+            "lossless PNG tiles at scale 1. One call decodes once, stops at call_bytes and lists the tiles it did not show",
             "region": "[x, y, width, height] as fractions of the upright image",
             "rotate": list(ROTATIONS),
             "rotation_frame": ROTATION_FRAME,
@@ -378,8 +386,27 @@ def features() -> dict:
         "client_class": client_class,
         "deliveries": f"The whole original downloads with {_download_call('<path>')}. Only when the original's tiles "
         "could, at worst, overflow one call does a tile reply say so in whole_original, with original_link when a "
-        "link can be made.",
+        "link can be made; an original-scale refusal then carries the same link in its text.",
     }
+
+
+def delivery_note(bounds: Limits, path: str) -> str:
+    """What an image reply says about the fidelity of what it sends and where the file itself comes from.
+
+    Whether the client passes images unchanged is the client row's measured fact, never assumed: a client
+    without one may re-encode a large image after this server sends it, which no `lossy` flag here can see.
+    """
+    if bounds.passes_unchanged:
+        delivered = ", and a client of this name is measured, over stdio, to pass an image within these limits to the model unchanged"
+    else:
+        delivered = (
+            " as this server sends it, but this client is not measured, and a client may re-encode or shrink a "
+            "large image before the model sees it"
+        )
+    return (
+        "For exact detail, show tiles of tile_grid: each is an exact, lossless PNG of the original's pixels at full "
+        f"scale{delivered}. The stored original is unchanged; for the file itself, use {_download_call(path)}."
+    )
 
 
 def resolve_side(
@@ -1059,19 +1086,34 @@ def tile_call(path: str, tiles: Sequence[tuple[int, int]], side: int, rotate: in
     return _call_text("read_media", arguments)
 
 
-def whole_original_warning(path: str, subject: str, bound: int, call_bytes: int, *, link: bool) -> str:
+def original_link(vault_root: Path, path: str) -> str | None:
+    """The original's short HTTPS download link, or None when none can be minted."""
+    from . import artifact_recovery
+
+    try:
+        https = artifact_recovery.prepare(vault_root, path).get("deliveries", {}).get("https")
+    except ValueError:  # Includes RecoveryUnavailable: a refused or unsigned original gets no link.
+        https = None
+    return https["url"] if https else None
+
+
+def whole_original_warning(path: str, subject: str, bound: int, call_bytes: int, *, link: str | None) -> str:
     """What a tile reply or refusal says when every tile of `subject` may not fit in one call.
 
-    It states the worst case only: tiles that compress well can all come back in one call.
+    It states the worst case only: tiles that compress well can all come back in one call. `link` is where
+    the person's link is: a reply's `original_link` field, or the URL itself in a refusal, which has no fields.
     """
-    where = "give the person original_link, or download the file" if link else "download the file"
+    where = f"give the person {link}, or download the file" if link else "download the file"
     return (
         f"Every tile of {subject} together could take up to {bound} bytes of images at worst, more than one "
         f"call's {call_bytes}. For the whole image, {where} with {_download_call(path)}."
     )
 
 
-def _tiles_instead(path: str, grid: Grid, box: tuple[int, int, int, int], bits: int, extra: int, request: ViewRequest) -> ImageViewError:
+def _tiles_instead(
+    path: str, grid: Grid, box: tuple[int, int, int, int], bits: int, extra: int, request: ViewRequest,
+    vault_root: Path | None,
+) -> ImageViewError:
     """The refusal of an original-scale view larger than one tile, with the tile calls that cover it."""
     calls: list[list[tuple[int, int]]] = [[]]
     held, last = 0, None
@@ -1094,9 +1136,11 @@ def _tiles_instead(path: str, grid: Grid, box: tuple[int, int, int, int], bits: 
         more = f"; continue row by row from tile {list(last)} through tile {list(end)}"
     bound = _box_bound(grid, box, bits, extra)
     if bound > request.call_bytes:
-        # The same warning a tile reply carries: tiling all of it spends several calls of the conversation.
+        # The same warning, and the same link, a tile reply carries: tiling all of it spends several calls of the
+        # conversation. The link is minted only here, as the tile reply mints it only past one call.
         subject = path if box == (0, 0, *grid.image) else "this view"
-        rest = f" {whole_original_warning(path, subject, bound, request.call_bytes, link=False)} Or ask for a max_side in pixels"
+        link = None if vault_root is None else original_link(vault_root, path)
+        rest = f" {whole_original_warning(path, subject, bound, request.call_bytes, link=link)} Or ask for a max_side in pixels"
     else:
         rest = f" Or ask for a max_side in pixels, or download the original with {_download_call(path)}"
     return ImageViewError(
@@ -1256,24 +1300,32 @@ def _grid_of(value: object) -> Grid:
     return Grid(side, columns, rows, image)
 
 
-def _refusal(path: str, frame: dict, request: ViewRequest) -> ImageViewError:
-    """The refusal for a failure frame; an unknown or malformed code is an undecodable image."""
+def _refusal(path: str, frame: dict, request: ViewRequest, vault_root: Path | None = None) -> ImageViewError:
+    """The refusal for a failure frame; an unknown or malformed code is an undecodable image.
+
+    `vault_root` lets a refusal that sends the person to the whole original carry its link.
+    """
     code = frame.get("error")
     if code == "IMAGE_TOO_LARGE":
         return ImageViewError("IMAGE_TOO_LARGE", _download_instead(path, smaller_helps=bool(frame.get("smaller_helps"))))
     if code == "IMAGE_DEPS_MISSING":
-        return ImageViewError("IMAGE_DEPS_MISSING", str(frame.get("reason") or "the image codec is not installed"))
+        # The codec names what is missing; the tool that downloads the original is this surface's to spell.
+        missing = str(frame.get("reason") or "the image codec is not installed")
+        return ImageViewError("IMAGE_DEPS_MISSING", f"{missing}; download the original with {_download_call(path)}")
     try:
         if code == "IMAGE_NEEDS_TILES":
             left, top, width, height = _ints(frame.get("box"), 4)
             bits, extra = _ints([frame.get("bits"), frame.get("extra")], 2)
-            return _tiles_instead(path, _grid_of(frame.get("grid")), (left, top, left + width, top + height), bits, extra, request)
+            return _tiles_instead(
+                path, _grid_of(frame.get("grid")), (left, top, left + width, top + height), bits, extra, request,
+                vault_root,
+            )
         if code == "IMAGE_TILE_INVALID" and "asked_side" in frame:
             grid, (asked,) = _grid_of(frame.get("grid")), _ints([frame.get("asked_side")], 1)
             return ImageViewError(
                 "IMAGE_TILE_INVALID",
-                f"a tile of {asked} px no longer fits one image of {path} for this connection, so its tile_grid "
-                f"changed to {grid.columns} columns by {grid.rows} rows of {grid.side} px; ask again with "
+                f"tiles of {asked} px do not fit one image of {path} for this connection; its tile_grid is "
+                f"{grid.columns} columns by {grid.rows} rows of {grid.side} px; ask again with "
                 f"tile_side {grid.side} and tiles of that grid",
             )
         if code == "IMAGE_TILE_INVALID":
@@ -1346,8 +1398,22 @@ def _skipped_of(item: object) -> SkippedTile:
     return SkippedTile(_ints(item.get("tile"), 2), _ints(item.get("box"), 4), size, item["measured"])
 
 
-def _read_frame(output, path: str, request: ViewRequest) -> Rendered:
-    """The child's bounded, validated answer; a malformed or oversized frame refuses."""
+class _FrameRefused(Exception):
+    """The child's failure frame, handed up so that the caller builds the refusal after it frees the decode slot."""
+
+    def __init__(self, frame: dict) -> None:
+        super().__init__(frame.get("error"))
+        self.frame = frame
+
+
+def _read_frame(
+    output, path: str, request: ViewRequest, vault_root: Path | None = None, *, refuse_later: bool = False,
+) -> Rendered:
+    """The child's bounded, validated answer; a malformed or oversized frame refuses.
+
+    `refuse_later` raises the child's failure frame as `_FrameRefused` instead of its refusal: a refusal can mint
+    a link, which must not happen while the caller holds the decode slot.
+    """
     raw = output.read(4)
     if len(raw) != 4:
         raise _undecodable(path)
@@ -1361,7 +1427,9 @@ def _read_frame(output, path: str, request: ViewRequest) -> Rendered:
     if not isinstance(meta, dict):
         raise _undecodable(path)
     if meta.get("error") is not None:
-        raise _refusal(path, meta, request)
+        if refuse_later:
+            raise _FrameRefused(meta)
+        raise _refusal(path, meta, request, vault_root)
     try:
         items = meta["parts"]
         if not isinstance(items, list) or not items:
@@ -1394,8 +1462,9 @@ def _read_frame(output, path: str, request: ViewRequest) -> Rendered:
 
 def _decode_in_child(
     spool, store: Path, suffix: str, request: ViewRequest, path: str,
+    *, vault_root: Path | None = None,
     # Test seams: no product caller passes them; tests inject the clock and the process starter.
-    *, clock: Callable[[], float] | None = None,
+    clock: Callable[[], float] | None = None,
     start_process: Callable[..., subprocess.Popen] | None = None,
 ) -> Rendered:
     """Decode one spooled image in the bounded child, within the request's remaining budget.
@@ -1476,20 +1545,24 @@ def _decode_in_child(
             if child.returncode != 0:
                 raise _undecodable(path)
             output.seek(0)
-            return _read_frame(output, path, request)
+            return _read_frame(output, path, request, refuse_later=True)
+    except _FrameRefused as refused:
+        frame = refused.frame
     finally:
         # A still-running child is killed before the decode slot releases, or the next
         # decode could run beside it and double the memory the slot exists to bound.
         if child is not None and child.poll() is None:
             _stop_child(child)
         _DECODE.release()
+    # The refusal can mint a download link; the decode slot is free by now, as on the personal path.
+    raise _refusal(path, frame, request, vault_root) from None
 
 
 def _show_one_cloud(vault_root: Path, path: str, who, request: ViewRequest) -> tuple[str, str, str, Rendered]:
     """The Cloud path: stage and spool in the parent, decode in the bounded child."""
     original_path, file_name, suffix, sha256, spool, store = _spool_original(vault_root, path, who)
     try:
-        rendered = _decode_in_child(spool, store, suffix, request, path)
+        rendered = _decode_in_child(spool, store, suffix, request, path, vault_root=vault_root)
     finally:
         spool.close()
     return original_path, file_name, sha256, rendered
@@ -1509,7 +1582,7 @@ def _show_one(vault_root: Path, path: str, who, request: ViewRequest) -> tuple[s
         frame = render_failure(error)
         if frame is None:
             raise
-        raise _refusal(path, frame, request) from error
+        raise _refusal(path, frame, request, vault_root) from error
     finally:
         del data
     return original_path, file_name, sha256, rendered

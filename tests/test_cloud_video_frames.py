@@ -510,6 +510,38 @@ def codec_video(tmp_path):
 
 
 @pytest.mark.frame_codecs
+def test_cloud_frames_report_deferred_custody_only_with_current_access(
+    vault, cloud_frames, monkeypatch, selected_store, codec_video, source_schema,
+):
+    import io
+
+    from test_governance_egress import _external, _reset_governance_caches, write_rule, write_scope
+    from test_media_store import _offload
+
+    from evermatter import add, media_store, writer_lease
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    with request_scope(owner_principal(surface="mcp")):
+        with writer_lease.active_manager().mutation_guard(vault):
+            saved = add.add(vault, source_schema, title="Field video", content="", source_type="session",
+                artifact=add.SourceArtifact(io.BytesIO(codec_video.read_bytes()), "clip.mp4", "video/mp4"),
+                source_identity={"system": "archive", "record_id": "clip", "revision": "one"})
+        path = saved.artifact_path
+        _offload(vault, vault / path)
+        assert media_store.evict(vault, vault / path)
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    with request_scope(_external()), pytest.raises(ValueError, match="MEDIA_RESTORE_READ_ONLY"):
+        commands.op_get_video_frames(vault, path)
+    write_scope(vault, paths=path.removeprefix("Knowledge Base/"))
+    write_rule(vault, ceiling=5)
+    _reset_governance_caches()
+    with request_scope(_external()), pytest.raises(ValueError, match="NOT_FOUND"):
+        commands.op_get_video_frames(vault, path)
+    assert not (vault / path).exists()
+
+
+@pytest.mark.frame_codecs
 def test_registered_cloud_read_hydrates_retained_video_and_returns_native_jpegs(
     vault, cloud_frames, monkeypatch, selected_store, codec_video,
 ):

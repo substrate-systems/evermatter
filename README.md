@@ -246,7 +246,7 @@ same compact operating contract through MCP, including when to search, when to
 save, workflow-skill discovery, upload guidance, and performance profiles. It
 also teaches the authoring loop: search first, draft the typed note, run
 `suggest_links`, write with the right tool, inspect warnings/suggestions, then
-report the path.
+repeat the save's summary, which names the vault.
 
 How eagerly it does that is tunable: four prominence levels (`off` / `light` /
 `balanced` / `maximal`), set with `evermatter prominence <level>` or pasted into a web

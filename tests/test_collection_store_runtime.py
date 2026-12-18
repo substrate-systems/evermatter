@@ -1019,6 +1019,28 @@ def test_unadmitted_runtime_renews_without_replacing_coordinator_evidence(runtim
     )
 
 
+def test_close_can_interrupt_a_replica_step_waiting_for_a_checkout(runtime):
+    """A replica waiting on a reader can otherwise spend the entire shutdown deadline before handoff."""
+    _create(runtime)
+    manager = runtime.manager
+    manager._mutation_timeout_seconds = 60
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with preview_store(runtime.root, runtime):
+            copying = pool.submit(manager._publish_collection_store, manager._fencing_token,
+                                  deadline=time.monotonic() + 60)
+            # Keep the borrower until the copy yields. Releasing it earlier would let either path win.
+            until = time.monotonic() + 5
+            while not manager._store_publishing and time.monotonic() < until:
+                time.sleep(0.01)
+            assert manager._store_publishing
+            closing_store = pool.submit(manager.close, deadline=time.monotonic() + 20)
+            with pytest.raises(connection.CollectionStoreError, match="COLLECTION_STORE_BUSY"):
+                copying.result(timeout=5)
+        closing_store.result(timeout=20)
+    assert manager.client.released.is_set()
+    assert manager.client.release_head == runtime.sample_head()
+
+
 def test_cancelled_close_stops_renewal_and_can_retry_handoff(runtime):
     _create(runtime)
     with pytest.raises(OpError, match="FLUSH_PENDING"):

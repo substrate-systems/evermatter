@@ -512,6 +512,10 @@ class CellManifestSpec:
     media_engines: str = ""
     # acquire-sources-from-links: the cell's link-acquisition setting JSON, or "" to keep the cell's own column.
     link_acquisition: str = ""
+    # name-the-serving-vault D4: the cell's serving-vault settings as (EXOMEM_ name, value) pairs, and the
+    # operator's read-only switch, which holds the cell read-only whatever its desired_state says.
+    serving_vault: tuple[tuple[str, str], ...] = ()
+    operator_read_only: bool = False
     # erase-captured-source: the cell's Source erasure policy JSON, or "" to keep erasure off.
     source_erasure_policy: str = ""
     # add-face-search D9a: whether the operator enabled face search for this cell.
@@ -1135,8 +1139,12 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
                 },
             }
         )
-    if spec.read_only:
+    if spec.read_only or spec.operator_read_only:
+        # The operator's switch renders the setting that every cell image reads: an image older than the
+        # serving-vault settings ignores EXOMEM_VAULT_READ_ONLY and would take writes during a move.
         env.append({"name": spec.env_name("EXOMEM_CLOUD_READ_ONLY"), "value": "1"})
+    for name, value in spec.serving_vault:
+        env.append({"name": spec.env_name(name), "value": value})
     if spec.artifact_broker_url:
         env.append({"name": spec.env_name("EXOMEM_CLOUD_ARTIFACT_BROKER_URL"), "value": spec.artifact_broker_url})
     if spec.media_store:
