@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The hook delivers session context at session start
-For Claude Code in native MCP activation mode with a credentialed lane, the retrieve hook SHALL run on every `SessionStart` source. It SHALL send the session fetch with no continuity token, join it against `SESSION_START_BUDGET_SECONDS` (7 s), and print the capture policy and then the served blocks as `SessionStart` context.
+For Claude Code and Codex in native MCP activation mode with a credentialed lane, the retrieve hook SHALL run on every `SessionStart` source. It SHALL send the session fetch with no continuity token, join it against `SESSION_START_BUDGET_SECONDS` (7 s), and print the capture policy and then the served blocks as `SessionStart` context.
 
 #### Scenario: A session starts with its session context
 - **WHEN** a session starts and the service answers the session fetch within 7 s
