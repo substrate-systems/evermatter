@@ -55,7 +55,7 @@ Every create and revise SHALL refuse a manifest whose `key` names a field that t
 
 ### Requirement: A composite reference resolves by all its parts
 
-The mapped values SHALL together match the target's natural key. A declaring field that holds a value while another mapped field holds none SHALL read `unresolved`. A canonical row ref in the declaring field SHALL resolve by itself. One function SHALL build the matched key for forward resolution and for the inverse index, and a report of an unresolved value SHALL add `key`, the value of each target key field, to the declaring field's value.
+The mapped values SHALL together match the target's natural key. A declaring field that holds a value while another mapped field holds none SHALL read `unresolved`. A canonical row ref in the declaring field SHALL resolve by itself. One function SHALL build the matched key for forward resolution and for the inverse index, and a report of an unresolved composite value SHALL add `key`, the value of each target key field, to the declaring field's value; a row ref has no parts and adds none.
 
 #### Scenario: One part of the key is missing
 
