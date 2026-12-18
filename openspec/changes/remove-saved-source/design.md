@@ -32,15 +32,16 @@ Limit: an agent that controls the person's own signed-in browser can act as the 
 
 ### D2. What one Source is
 
-A Source is its whole correction chain and every copy of those pages, also in Trash, found by reference. Other pages belong to it or hold its content. The page-fields registry says how, through a closed attribute `erase` on the field that links them:
+A Source is its whole correction chain and every copy of those pages, also in Trash, found by reference. Other pages belong to it or hold its content. The page-fields registry says how, through a closed attribute `erase` on each pointer field:
 
 - `with-parent`, on `part_of`, `parent_media`, `container_member` and `kept_with`: the page goes with the page it names. A recording and a further caption track of a video carry `kept_with`. This covers the further parts of a long text, each frame of a video with its own original, and each member of a container. A part is found by its path, as its readers find it.
 - `with-last-owner`, on `discussion`: each page that the field names goes with the Source, unless another Source points to it. A Source can name several, one for each date.
 - `copied-text`, on `text_from`: the recording's page holds a transcript's words. That text is cleared, and the recording stays.
+- `stays`, on every other pointer field, such as `ingested_into` and `transcripts`: no page goes because of it.
 
-The set is the closure over these links, with the retained earlier texts of each page (`compiled_history`). The commit reads it again in its own transaction, Trash included. Code branches on these three values and never on a field name. A page that quotes the Source in its own words belongs to the person. It stays as written and the reply names it.
+The set is the closure over these links, with the retained earlier texts of each page (`compiled_history`). The commit reads it again in its own transaction, Trash included. The schema refuses a pointer field without a value, so `kept_with` gets one when it arrives. Removal reads the shipped entries, also one that a vault has retired. Code branches on these four values and never on a field name. A page that quotes the Source in its own words belongs to the person. It stays as written and the reply names it.
 
-A comments page can be filed and not linked yet. Its job's record names the file before the job files it. So the commit also reads that record while it holds the store.
+A comments page can be filed and not linked yet. Its job's record names the file before the job files it, and is then the only pointer to the page. So the commit also reads that record while it holds the store. Such a record does not expire, also when its job has failed. No sweep deletes it and no later job writes over it until a Source points to the page or the page is gone.
 
 A kept page or a comments page can be removed alone. Its Source stays, so that removal writes no key for the saved address and closes no job of it.
 
@@ -65,20 +66,27 @@ While a governed deletion or recovery is open on one of the paths, the confirmat
 
 An original's bytes go only when no other binary record in the store holds the same digest. The commit reads that from the store's own table, because the derived media ledger can answer "unknown". The file is deleted later, so the work step reads the table again just before it deletes. It holds the guard that a filing of the same bytes also takes from that read until the file is gone. A person who saves the same file again in between keeps it.
 
-**What stays inside the database files.** After an ordinary delete, a full-text index keeps the deleted page's words in its old segments, in order, so the whole text could be rebuilt from them. Later backups copy them. The removal therefore runs the extension's `optimize` command on each full-text index. It is one statement for each index. It writes the index again without deleted entries, and no save can come in between. It holds the store while it runs, for longer on a larger index, and saves wait in the queue for busy stores.
+**What stays inside the database files.** After an ordinary delete, a full-text index keeps the deleted page's words in its old segments, in order, so the whole text could be rebuilt from them. Later backups copy them. The removal therefore runs the extension's `optimize` command on each full-text index. It is one statement for each index. It writes the index again without deleted entries, and no save can come in between. Each removal writes every listed index again as a whole while it holds the store or the sidecar file. Saves wait meanwhile, and the cost at 100,000 pages is not measured.
 
 **When an index is cleaned.** An index is cleaned only after the last write that can still touch a row with the old text. The commit does not delete the store's search rows. The derivation queue does that later, and a failed entry waits for its retry. An `optimize` before that delete keeps the words, because the delete then only marks them.
 
 So step 7 of D4 reads the queue and runs `optimize` in one store transaction. It does nothing while an entry, due or failed, is left for a page that the removal deleted or wrote again. Pages written again are a recording that lost copied text, the activity log and the index page. The item then stays on the work list, also after a restart. While an entry keeps failing, the removal is unfinished.
 
-A sidecar has no such queue. The step deletes the Source's rows there and runs `optimize` in one transaction of that file. Another process may have read the Source before the commit. So each writer of a sidecar notes the latest removal in the snapshot that it reads pages from. It looks again inside its write transaction. When a removal came in between, it writes nothing and reads again.
+A sidecar has no such queue. In one transaction of each sidecar file, the step deletes the rows of every page that the removal deleted or wrote again, and then runs `optimize`. It deletes through the file's own writer, because that writer's connection holds the triggers that also clear the terms. It finds rows that are keyed by an anchor or by an original's path too. It marks the file as behind for each page that stays, and the page's own later update adds the new rows. Another process may have read the Source before the commit. So each writer of a sidecar notes the latest removal in the snapshot that it reads pages from. It looks again inside its write transaction. When a removal came in between, it writes nothing and reads again.
 
 | File | Full-text indexes |
 |---|---|
 | the store | `fts`, `tri`, `title_fts`, `unit_fts`, `name_mention_fts` |
-| the embedding sidecar | `chunk_lexical_terms`, and `chunk_terms` of an earlier release |
+| each embedding sidecar that serves or is being built | `chunk_lexical_terms`, and `chunk_terms` of an earlier release |
 | the working-set sidecar | `anchor_terms` |
 | the dataset-values sidecar | `value_fields`, `value_compact` |
+| `.lexical.sqlite`, which a migration from file mode leaves | all: the file is deleted whole |
+
+**Files that nothing reads any more.** A migration leaves the file-mode search index, with every page's text of that day. The removal deletes that file whole, with its journal files. A rollback builds it again from the vault's files. The same rule covers the other derived files that a migration, an upgrade or a stopped rebuild leaves:
+
+- the file-mode graph and reference indexes, `.graph.sqlite` and `.refs.sqlite`;
+- staged and half-built copies of an index, and the folders of a stopped migration;
+- an embedding sidecar that no longer serves, and index files under names of earlier releases.
 
 From this release on, every connection that writes the store, a sidecar or a state database also overwrites what it deletes (`secure_delete`), through one shared helper, because the setting holds for one connection only.
 
@@ -93,10 +101,10 @@ Each step can repeat, and its result is written to the marker:
 1. Delete the projected files and the previews. A file whose bytes are not those of the confirmed set is left alone and reported as a returned file.
 2. Delete each original from the pool after the second check of D3. This needs a new removal call there, because today only cache eviction deletes a pool file.
 3. Delete each replica version that no other live binding lists, in each store that can delete. Only filings of the same bytes share a stored version, so the digest check of D3 in the store's own table decides this too. The publication guard is held from that read until the version is gone, also when a store comes back later. A read that cannot answer keeps the version. First retire the Source's own replica rows and queued copies, and the damage record of the version that goes. A copy of the original that is still uploading at the commit is deleted when it ends, or listed as remaining. A check then does not take the missing version for damage and does not copy it back. The `filesystem` store gets a removal call for this. A B2 store has a key without a delete right on purpose, so its copy is a kept copy. While a store that can delete is away, the item stays on the work list and the reply says `remaining`.
-4. Clear each other place that the registries of D6 name, in the way that its entry says, then check it. These are the sidecar indexes, the state files and databases, the log directory, which can lie outside the state directory, and what a killed media job left in its temporary folder. A vector, a preview, an encrypted replica object and a packed export hold no readable word, so their check is by key and not by text.
+4. Clear each other place that the registries of D6 name, in the way that its entry says, then check it. These are the files that nothing reads any more (D3), the state files and databases, the log directory, which can lie outside the state directory, and what a killed media job left in its temporary folder. A vector, a preview, an encrypted replica object and a packed export hold no readable word, so their check is by key and not by text.
 5. Close queued, failed and kept saves, upload holds, fetch jobs and comments jobs that carry the Source, and delete their arguments. They are found by reference, by address or by digest, never by words in their text. The record of a link job goes too, because a later job would reuse the page and the bytes that it names. The job's folder is cleared after its child process has ended.
 6. Clear the description of the Source in the activity log and the index page, and delete its held exports.
-7. Clean each full-text index by the rule of D3, then truncate each write-ahead log. Truncation waits for readers, so it has a deadline. When the deadline passes, the item stays on the work list.
+7. Clean each sidecar and each full-text index by the rule of D3, then truncate each write-ahead log. Truncation waits for readers, so it has a deadline. When the deadline passes, the item stays on the work list.
 8. Delete the names and paths from the list of work, which then holds only kinds and states. This is last, because step 7 looks for the paths in the queue.
 
 An item that waits for a replica store which is away does not hold up the other steps. It keeps only the store's name and the version's identifier.
@@ -129,11 +137,11 @@ The reply comes from registries, not from a list in the operation. The store's t
 
 - `clear`: how removal clears the place and how its absence is checked;
 - `empty`: the place holds nothing that comes from a Source, with the reason. A vector, a face row and a preview come from a Source;
-- `kept`: the place is a kept copy, which removal does not rewrite, with how the owner deletes it. Backups, replicas that cannot be deleted, and copies of the store that a migration, a layout change or a rollback left are of this kind.
+- `kept`: the place is a kept copy, which removal does not rewrite, with how the owner deletes it. Backups, replicas that cannot be deleted, and copies of the store that a migration, a takeover, a layout change or a rollback left are of this kind.
 
 The change is not finished while a place has no entry. A test walks a used vault and fails on a table or a state file that no registry names.
 
-The places include the less obvious ones: face rows, media-job results and speech text, claims, entity evidence, read and query logs, replay receipts, held exports, the folders of link jobs, and the search sidecars that a migration left from file mode.
+The places include the less obvious ones: face rows, media-job results and speech text, claims, entity evidence, read and query logs, replay receipts, held exports, the folders of link jobs, the file-mode search index `.lexical.sqlite` and the other files that nothing reads any more (D3). The service cannot see a copy outside these places, such as the folder that a rollback exported to. The documentation says so.
 
 `unknown` therefore has one meaning: a check that should have worked did not.
 
@@ -144,10 +152,10 @@ Each place has one state:
 | State | Meaning |
 |---|---|
 | `removed` | A check found no file, no row and no search result there. |
-| `remaining` | A copy stays. The reply gives the date when it ends, or says that it has none. |
+| `remaining` | A copy stays. The reply gives the date when it ends, or says that it has none or is not known yet. |
 | `unknown` | The service could not check, with the reason. |
 
-The first sentence can be repeated as it is, and it always names what is left. When no place holds anything, it says that the Source is removed. The fragment notice of D3 follows it in every reply. When every `clear` place is proven empty and kept copies exist, it says that the Source is removed from Evermatter and that copies remain in the named places, with their dates. In every other case it says that the Source is gone from reading and search, and which places still hold it or could not be checked. An index that waits for its queue reads `remaining`, and the reply says whether an entry failed. A backup's date is the latest one that its keep rules allow. A backup made between the commit and the cleaning still holds the text. So that date counts from the end of the cleaning. While a kept copy of the store lies where backups read, each new backup holds the Source again, so the reply gives no end date for backups until the owner has deleted that copy.
+The first sentence can be repeated as it is, and it always names what is left. When no place holds anything, it says that the Source is removed. The fragment notice of D3 follows it in every reply. When every `clear` place is proven empty and kept copies exist, it says that the Source is removed from Evermatter and that copies remain in the named places, with their dates. In every other case it says that the Source is gone from reading and search, and which places still hold it or could not be checked. An index that waits for its queue reads `remaining`, and the reply says whether an entry failed. A backup's date is the latest one that its keep rules allow. A backup made between the commit and the cleaning still holds the text. So that date counts from the end of the cleaning, and until then the reply says that it is unknown. While a kept copy of the store lies where backups read, each new backup holds the Source again, so the reply gives no end date for backups until the owner has deleted that copy.
 
 The name of the Source stays in the change history and in the pages that cite it. The reply says so.
 

@@ -77,6 +77,14 @@ Removal SHALL take each page that names the Source as the one it is kept with, s
 - **WHEN** the owner removes the recording of a saved video while its comments load
 - **THEN** the video's Source stays, and its comments still arrive
 
+### Requirement: A filed comments page stays findable
+
+While no Source points to a comments page that a job filed, the record of that job SHALL name the page and SHALL NOT expire. No later job of the address SHALL write over that name.
+
+#### Scenario: A job that failed long ago
+- **WHEN** a job filed a comments page and failed before it linked the page, and the owner removes the Source a year later
+- **THEN** the comments page is removed too
+
 ### Requirement: A removal ends the jobs of a saved link
 
 When the Source of a saved link goes, the service SHALL close each open job of that address. It SHALL refuse what such a job files afterwards. It SHALL clear the job's folder after its child process has ended. It SHALL NOT block the address. A later save of the link SHALL use nothing that the closed job left.
@@ -187,7 +195,7 @@ Each table of the store, each table of a sidecar index and each file in the serv
 
 ### Requirement: The reply claims only what was checked
 
-The reply SHALL give each place one state from `removed`, `remaining` and `unknown`. `removed` SHALL mean that a check found no file, no row and no search result. `remaining` SHALL give the end date or say that there is none. An index that waits for an update SHALL read `remaining`. The first sentence SHALL name every place that still holds a copy or could not be checked. It SHALL say that the Source is removed without naming a place only when none is left.
+The reply SHALL give each place one state from `removed`, `remaining` and `unknown`. `removed` SHALL mean that a check found no file, no row and no search result. `remaining` SHALL give the end date, or say that there is none or that it is unknown. An index that waits for an update SHALL read `remaining`. The first sentence SHALL name every place that still holds a copy or could not be checked. It SHALL say that the Source is removed without naming a place only when none is left.
 
 #### Scenario: A broken index
 - **WHEN** one index cannot be read during a removal
@@ -203,7 +211,7 @@ The reply SHALL give each place one state from `removed`, `remaining` and `unkno
 
 #### Scenario: A backup made during the work
 - **WHEN** a backup is made after the commit and before the indexes are written again
-- **THEN** the reply names it as a copy that still holds the text, with its end date
+- **THEN** the reply names it as a copy that still holds the text, with its end date unknown until the cleaning ends
 
 #### Scenario: A kept copy inside the backups
 - **WHEN** a kept copy of the store lies where new backups read it
@@ -211,7 +219,7 @@ The reply SHALL give each place one state from `removed`, `remaining` and `unkno
 
 ### Requirement: An index is written again after the last old write
 
-A removal SHALL write each full-text index again without the Source. It SHALL do so only when no waiting or failed index update is left for a page that the removal deleted or changed. It SHALL check this in the transaction that writes the index. A process that read pages before the removal SHALL NOT write them to an index afterwards. A removed Source's file on disk SHALL get no search rows. Until every index is written again, the removal SHALL stay unfinished.
+A removal SHALL write each full-text index again without the Source, and without the old text of each page that it changed. It SHALL do so only when no waiting or failed index update is left for a page that it deleted or changed, checked in the same transaction. A process that read pages before the removal SHALL NOT write them to an index afterwards. A removed Source's file on disk SHALL get no search rows. Until every index is written again, the removal SHALL stay unfinished.
 
 #### Scenario: An index update that fails
 - **WHEN** the index update of the removed page keeps failing
@@ -221,6 +229,19 @@ A removal SHALL write each full-text index again without the Source. It SHALL do
 #### Scenario: A slow reader
 - **WHEN** a process read the Source before the removal and is ready to index it afterwards
 - **THEN** it writes nothing and reads the pages again
+
+#### Scenario: A recording that lost copied text
+- **WHEN** a removal took a transcript's text out of a recording's page
+- **THEN** no index holds that text, and search still finds the recording by its own text
+
+### Requirement: An index that nothing reads goes whole
+
+A removal SHALL delete each index file that a migration, an upgrade or a stopped rebuild left and that the service no longer reads, with its journal files. A return to file mode SHALL build the indexes that it needs again from the vault's files.
+
+#### Scenario: A vault that was migrated
+- **WHEN** the owner removes a Source from a vault that came from file mode
+- **THEN** the file-mode search index is gone
+- **AND** after a return to file mode, search works and does not find the Source
 
 ### Requirement: The service says that scraps can remain
 
