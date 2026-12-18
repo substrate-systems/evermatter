@@ -1,8 +1,8 @@
 ## ADDED Requirements
 
-### Requirement: The read core ships in a companion distribution at the release's exact version
+### Requirement: The read child ships in a companion distribution at the release's exact version
 
-The read-core binary SHALL ship in the companion distribution `evermatter-native`, built with maturin as a binary, with wheels for manylinux and musllinux on x86_64 and aarch64, win_amd64 and macOS arm64. The main distribution SHALL stay a pure wheel whose sdist needs no Rust toolchain, and SHALL NOT declare the companion in its lock.
+The read child's binary SHALL ship in the companion distribution `evermatter-native`, built with maturin as a binary, with wheels for manylinux and musllinux on x86_64 and aarch64, win_amd64 and macOS arm64. The main distribution SHALL stay a pure wheel whose sdist needs no Rust toolchain, and SHALL NOT declare the companion in its lock.
 
 #### Scenario: The release builds the companion like the main distribution
 
@@ -23,11 +23,20 @@ The managed install and every image SHALL install `evermatter-native` pinned to 
 - **WHEN** the managed install runs on a platform that has no companion wheel
 - **THEN** it installs the pure distribution, and a vault set to `rust` serves on `python` with the reason `not_installed`
 
-### Requirement: Pull requests that touch the shared read paths prove engine parity
+### Requirement: Rust builds run only for changes under the crates
 
-The pull request tier SHALL build the read core and SHALL run the engine differential test and the `rust` canary run when a pull request touches the read core or the Python read paths that the engines share. Every push to `main` SHALL run them.
+The pull request tier SHALL build the Rust crates, and SHALL run the cargo tests and the both-engine tests, only when a pull request changes files under `native/`. Every push to `main` SHALL build them and run those tests.
 
-#### Scenario: A change to the lexical store alone
+#### Scenario: A pull request that changes no Rust
 
-- **WHEN** a pull request changes `lexstore.py` and nothing under `native/`
-- **THEN** the pull request tier builds the core and runs the differential test
+- **WHEN** a pull request changes Python files only, none of them a ported module
+- **THEN** the pull request tier builds no Rust
+
+### Requirement: A change to a ported module carries its Rust counterpart
+
+A data file SHALL list each ported Python module and its Rust counterpart. A pure-Python test SHALL fail a pull request that changes a listed module without its counterpart. The test SHALL read changed paths only and SHALL build no Rust. Until the cut-over, the test SHALL also run as a merge check.
+
+#### Scenario: A governance change without its Rust pair
+
+- **WHEN** a pull request changes a ported governance module and nothing under its Rust counterpart
+- **THEN** the paired-change test fails the pull request, and no Rust build runs for that check

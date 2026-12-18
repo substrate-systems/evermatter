@@ -1,42 +1,37 @@
-## 1. Seam and gain bound (stop here if the bound misses)
+## 0. Phase 0: trace and baseline
 
-- [ ] 1.1 Add the per-vault `read_engine` setting (D10). Memoise it by the config file's signature, add the `EVERMATTER_READ_ENGINE` override, and honour `rust` only in the managed serving process.
-- [ ] 1.2 Add the engine seam to every reader in the census (D4, D6): find, activation, `domain_profile_selection`, `topic_brief`, `passage_evidence`, `corpus_aware`, warm-up, the derived-drain advisory, and the CLIP-orphan and audit sweeps.
-- [ ] 1.3 Add the `oracle` engine, which answers the index stages from a recorded warm `python` run (D13).
-- [ ] 1.4 Build the contention drill of D13 on manual dispatch, with paired engines on one runner.
-- [ ] 1.5 Run `python` against `oracle`. Record the gain bound in the owner's private evidence. When the oracle's contended activation p95 is not at most 0.7 times `python`'s, stop and report to the owner.
+- [x] 0.1 Trace the filesystem reads on the owner's store-mode activation path, each with its file and line. Record which reads have a store equivalent (design, Context).
+- [ ] 0.2 Build the live-shaped instrument of D14. Check that its thread CPU per activation is within twice the real clients' median. Prepare the synthetic turn set of D13 from the instrument's own titles and topics, plus hostile turns.
+- [ ] 0.3 Measure the Python baseline on the instrument: thread and process CPU, p50 and p95 wall time, and resident memory by owner. Keep the figures in the owner's private evidence.
 
-## 2. The core (Rust)
+## 1. Phase 1: owner activation end to end
 
-- [ ] 2.1 Write `native/read-core/protocol.json` (D1), with byte blocks and staged changes. Add the drift test that loads it from both bindings.
-- [ ] 2.2 Create the crate `native/read-core/`: the frame reader and writer, the handshake, the ping on the frame-reader thread, and the two request classes with the progress floor (D1, D7, D8).
-- [ ] 2.3 Build the lexical index of D3: the term store keyed by path and identity, the statistics entries, `need_rows` and `need_texts`. Add candidate selection, frequencies, Okapi parity with `rank_bm25` 0.2.2 and carry statistics (D4).
-- [ ] 2.4 Build the vector, unit and CLIP indexes of D6: token-checked staged patches, side builds with an atomic swap, masks, every operation listed in D6, and the exact-token rule for units.
-- [ ] 2.5 Add cargo tests for each operation, and `rust-read-core.yml` with `cargo test` and `cargo clippy`.
+- [ ] 1.1 Settle the open questions that block the spike (design, Open Questions 2 and 4). Record each answer in the design before code.
+- [ ] 1.2 Turn the lazy lookups of `membership.evaluate_subject` and `page_admission.subject_scopes` into input data (D5).
+- [ ] 1.3 Create the governance kernel crate and its PyO3 binding (D5): policy compilation, membership, the decision, scope-set levels and purpose narrowing. Catch panics at the boundary, use no `unsafe`, and fuzz policy compilation.
+- [ ] 1.4 Add the kernel differential test of D13, comparing Python's kernel with the Rust kernel across policies, scope sets, audiences and purposes.
+- [ ] 1.5 Write `native/read-core/protocol.json` and its drift test (D1). Create the child: the frame reader and writer, the handshake with the SQLite version and compile options, the ping, the two request classes and `release_store` (D1, D2, D7, D8).
+- [ ] 1.6 Add read-only store access (D2): `mode=ro` and `query_only` pools, one transaction per request, the reader-gate slot held by the request thread, `sqlite3_interrupt` at the slot's deadline, and reopening on identity change. Port `derived_behind`, `rows_behind` and `require_current_parser`, and take `reserved_paths` as data.
+- [ ] 1.7 Port the read parity surface of D4: `bm25.tokenize` with its stemmers, Okapi, the content-addressed lexical statistics of D3, and the Records functions `exomem_native_operand_v1` and `exomem_title_fold_v1` with the Unicode version check.
+- [ ] 1.8 Port owner activation end to end: admission and release, the catalogue, task context, projection, skills, the vocabulary delta, lexical and carry, the vector lanes of D6, fusion and packet assembly. Python sends the encoder's vectors in the request frame.
+- [ ] 1.9 Add the Python client: supervision, faults, restarts and the cold fallback (D8), the visible fallback reasons and `caches.read_core` in status (D9), and the backstop on every Rust-served packet (D5).
+- [ ] 1.10 List the command-driving activation tests that can reach the engine. Run them on `python` and `rust`, and assert in each Rust run that the child served every read (D13).
+- [ ] 1.11 Run the turn set on both engines over one store copy. Fingerprint every diff and group the fingerprints by kind. Fix each kind under D13's fix rule until no governance or release diff remains.
+- [ ] 1.12 Run the store-access drills and the tokeniser test of D13 on Linux and Windows.
+- [ ] 1.13 Run the gate of D14 against the best Python baseline available. A fresh evaluator re-derives `k` and the p95 ratio from the run files. When the gate misses, stop and report to the owner.
 
-## 3. The serving process (Python)
+## 2. Phase 2: the whole read path (only after the gate passes)
 
-- [ ] 3.1 Add the client: supervision, the writer lock, the reader thread, futures with stage deadlines, faults, restarts and the cold fallback (D1, D8).
-- [ ] 3.2 Route the vector, unit and CLIP feed paths of D2 to the core for `rust` vaults. Make the whole-index load seams refuse for them.
-- [ ] 3.3 Route the `rust` engine through the seam of 1.2: the lexical keys and miss replies, with the status column added to `_read_catalogue_rows` (D3, D5), the vector filters and operations (D6), and the second decision with its rejection count.
-- [ ] 3.4 Add the visible degradation of D9, `not_checked` for sweeps that cannot read, and the find trace's engine name.
-- [ ] 3.5 Add `caches.read_core` to status (D9).
+- [ ] 2.1 Port search (`ask_memory`) and the remaining read tools, one stage group at a time, with the both-engine tests and the turn set for each.
+- [ ] 2.2 Extend parity to restricted callers and authorisation sessions, proven as in 1.10 and 1.11. This is a Phase 2 gate.
+- [ ] 2.3 Add `shadow` and per-operation entries to `read_engine` (D10). Add the bounded diff log with its rebuildable `reserved_paths` descriptor (D15).
+- [ ] 2.4 Add the paired-change data file and its pure-Python test, and run the test as a merge check until the cut-over (D12).
+- [ ] 2.5 Build the companion distribution `evermatter-native` on a per-platform `build-artifacts` matrix, and install it pinned in every image and in the managed install where a wheel matches (D12). Ship the kernel module as Open Question 1 decides.
+- [ ] 2.6 With the owner's explicit go, start shadow on the owner's managed service. Work each new diff kind under D13's fix rule.
+- [ ] 2.7 Turn review findings into rules in `AGENTS.md`, lints and drift tests (D15).
+- [ ] 2.8 With the owner's explicit go for each operation, switch it from `shadow` to `rust` when shadow timings and memory beat the baseline (D15). Check that status names the engine.
+- [ ] 2.9 Settle the cut-over criterion (Open Question 3), then remove the backstop for each operation that meets it. Make Python's governance functions wrappers over the kernel once Open Question 1 is settled.
 
-## 4. Proof
+## 3. Closure
 
-- [ ] 4.1 Extend `tests/test_admitted_ranking_equivalence.py` into the differential test of D13: exact lexical parity, vector parity within D6's tolerance, and zero second-decision rejections.
-- [ ] 4.2 Add the unicode61 tokeniser test (D4).
-- [ ] 4.3 Run the governance canary and the read-surface equality checks a second time with `EVERMATTER_READ_ENGINE=rust` in a managed runtime, and assert from the client's per-operation counts that the core served every command read that touches an index (D5).
-- [ ] 4.4 Build the core once per CI run on pull requests that touch the shared read paths, and on `main`. Pass the binary to the jobs that run 4.1 and 4.3 (D12).
-
-## 5. Drill, packaging and switch
-
-- [ ] 5.1 Run the contention drill on CI's core binary to the bar of D13. Keep its figures in the owner's private evidence.
-- [ ] 5.2 Only when the drill meets the bar, build the companion distribution `evermatter-native` with maturin `bindings = "bin"` on a per-platform `build-artifacts` matrix. Cover recovery, attestation, qualification and licence notices.
-- [ ] 5.3 Install `evermatter-native==<release>` in every image through `--find-links`, and in the managed install only where a wheel matches (D12).
-- [ ] 5.4 The owner registers the PyPI trusted publisher for `evermatter-native` before the first release that publishes it.
-- [ ] 5.5 After the release, switch the owner's vault to `rust` on the personal service. Compare its activation spans before and after on the same instrument, and check that status names the engine.
-
-## 6. Closure
-
-- [ ] 6.1 Archive this change with `openspec archive` once groups 1–5 are done. If the bound of 1.5 or the bar of 5.1 misses, record the outcome here, keep `python` as the default, and archive after the owner decides whether to iterate or remove the code. Run the strict gate before and after.
+- [ ] 3.1 Archive this change with `openspec archive` once groups 0–2 are done. If the gate of 1.13 misses, record the outcome here, keep `python` as the default, and archive after the owner decides. Run the strict gate before and after.
