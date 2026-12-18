@@ -7,11 +7,11 @@
 {{- end }}
 {{- if include "exomem.uploadCells" . }}
 {{- if not .Values.cloudGateway.enabled }}
-{{- fail "cloudGateway.uploadCellIds requires cloudGateway.enabled" }}
+{{- fail "cloudGateway.uploadCellIds or cloudGateway.uploadAllCells requires cloudGateway.enabled" }}
 {{- end }}
 {{- /* Without cellctl no cell receives the public key, so the gateway would select cells that cannot verify a handoff. */}}
 {{- if not .Values.cellctl.enabled }}
-{{- fail "cloudGateway.uploadCellIds requires cellctl.enabled, which gives the listed cells their public key" }}
+{{- fail "cloudGateway.uploadCellIds or cloudGateway.uploadAllCells requires cellctl.enabled, which gives the selected cells their public key" }}
 {{- end }}
 {{- end }}
 {{- if .Values.cloudGateway.enabled }}
