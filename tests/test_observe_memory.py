@@ -515,6 +515,47 @@ def test_validate_returns_normalized_unit_without_markdown_or_sidecar_writes(
     assert not (tmp_path / "Knowledge Base" / "_system").exists()
 
 
+def test_a_category_list_files_the_unit_under_each_and_a_bad_list_is_refused_alike_at_validate_and_add(
+    tmp_path: Path,
+) -> None:
+    page = _write_page(tmp_path)
+    before = page.read_bytes()
+
+    refusals = []
+    for operation in ("validate", "add"):
+        with pytest.raises(ValueError) as refused:
+            commands.op_observe_memory(
+                tmp_path, path=PAGE, operation=operation, category=["risk", "Risk"], content="Gate stays shut",
+            )
+        refusals.append(str(refused.value))
+    assert refusals[0] == refusals[1] and "'risk' is listed twice" in refusals[0]
+    assert page.read_bytes() == before
+
+    previewed = commands.op_observe_memory(
+        tmp_path, path=PAGE, operation="validate", category=["Requirement", "constraint"], content="Gate stays shut",
+    )
+    added = commands.op_observe_memory(
+        tmp_path, path=PAGE, operation="add", category=["Requirement", "constraint"], content="Gate stays shut",
+    )
+    assert previewed["unit"]["anchor"] == added["unit"]["anchor"]
+    assert "- [requirement, constraint] Gate stays shut ^" in page.read_text(encoding="utf-8")
+
+
+def test_an_update_without_a_category_keeps_every_category(tmp_path: Path) -> None:
+    page = _write_page(
+        tmp_path,
+        source=_page_source("# Observe\n\n## Observations\n\n- [requirement, constraint] Gate stays shut ^gate\n"),
+    )
+    gate = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[0]
+
+    commands.op_observe_memory(
+        tmp_path, path=PAGE, operation="update", unit_ref=gate.unit_ref, expected_fingerprint=gate.fingerprint,
+        expected_hash=_page_hash(page), content="Gate stays shut at night",
+    )
+
+    assert "- [requirement, constraint] Gate stays shut at night ^gate" in page.read_text(encoding="utf-8")
+
+
 def test_update_and_remove_use_exact_unit_spans_and_preserve_unrelated_markdown(
     tmp_path: Path,
 ) -> None:

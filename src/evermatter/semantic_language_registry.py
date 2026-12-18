@@ -11,7 +11,7 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, replace
 from functools import lru_cache
 from pathlib import Path
@@ -33,7 +33,11 @@ _SEPARATORS_RE = re.compile(r"[\s_-]+")
 _DEFINITION_FIELDS = frozenset(
     {"description", "aliases", "status", "replaced_by", "scope"}
 )
-_CATEGORY_DEFINITION_FIELDS = _DEFINITION_FIELDS | {"traits"}
+_CATEGORY_DEFINITION_FIELDS = _DEFINITION_FIELDS | {"traits", "teach", "skill"}
+#: The longest `teach` line a category entry may carry: one short line that a profile block can afford.
+CATEGORY_TEACH_MAX_CHARS = 160
+#: The longest skill name a category entry may give, the Agent Skills name bound (`vault_skills.NAME_MAX_CHARS`).
+CATEGORY_SKILL_MAX_CHARS = 64
 _KIND_DEFINITION_FIELDS = _DEFINITION_FIELDS | {"heading_aliases", "traits", "labels"}
 # The kind writer's fixed columns; every other kind field is written from the entry's attributes.
 _KIND_ROW_FIXED_FIELDS = frozenset({"description", "aliases", "status", "replaced_by"})
@@ -77,11 +81,20 @@ class CategoryDefinition:
     traits: frozenset[str] = frozenset()
     # Pack-only: spellings a working-set heading may use for this category, never a claim marker.
     heading_labels: tuple[str, ...] = ()
+    # One line that says what the category means, for an agent; `description` stands in when unset.
+    teach: str | None = None
+    # The name of the skill that applies to units of this category. A save checks its shape only; a read
+    # serves it only when it names a skill the caller can see (`skill_names`).
+    skill: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         out = _definition_dict(self)
         if self.traits:
             out["traits"] = sorted(self.traits)
+        if self.teach:
+            out["teach"] = self.teach
+        if self.skill:
+            out["skill"] = self.skill
         return out
 
 
@@ -1880,6 +1893,9 @@ def _parse_definitions(
             "replaced_by": replaced_by,
             "traits": _traits(value.get("traits", []), span, findings),
         }
+        if definition_type is CategoryDefinition:
+            common["teach"] = _category_line(value.get("teach"), f"{span}.teach", CATEGORY_TEACH_MAX_CHARS, findings)
+            common["skill"] = _category_line(value.get("skill"), f"{span}.skill", CATEGORY_SKILL_MAX_CHARS, findings)
         if definition_type is KindDefinition:
             common["traits"] = _without_shipped_only_traits(common["traits"], span, findings)
             common["heading_aliases"] = tuple(
@@ -2105,6 +2121,8 @@ def _definition_proposal(
         out["heading_aliases"] = sorted(definition.heading_aliases)
     if definition.traits:
         out["traits"] = sorted(definition.traits)
+    if isinstance(definition, CategoryDefinition):
+        out.update({name: value for name in ("teach", "skill") if (value := getattr(definition, name))})
     if definition.status != "active":
         out["status"] = definition.status
     if definition.replaced_by is not None:
@@ -2167,6 +2185,16 @@ def _strings(value: Any, path: str, findings: list[RegistryFinding]) -> list[str
     return list(dict.fromkeys(item.strip() for item in value if item.strip()))
 
 
+def _category_line(raw: Any, span: str, limit: int, findings: list[RegistryFinding]) -> str | None:
+    """A category's `teach` or `skill`: one non-empty line of at most `limit` characters, or None when unset."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip() or "\n" in raw.strip() or len(raw.strip()) > limit:
+        findings.append(_finding("invalid_definition", span, f"must be one line of 1 to {limit} characters"))
+        return None
+    return raw.strip()
+
+
 def _optional(value: Any) -> str | None:
     return str(value).strip() if value not in (None, "") else None
 
@@ -2175,6 +2203,20 @@ def _valid_label(label: str) -> bool:
     if not label or len(label) > 64 or not label[0].isalpha():
         return False
     return all(char.isalpha() or char.isdigit() or char == "_" for char in label)
+
+
+#: How a category definition that names a skill the caller cannot see says so, without the name.
+SKILL_UNRESOLVED = "unresolved"
+
+
+def served_skill(skill: str | None, visible: Collection[str] | None) -> dict[str, str]:
+    """What a read serves of a category's `skill`: the name when it is among `visible`, the names of the skills the
+    caller can see (`skills_context.skill_names`), else `skill_state: unresolved` and no name."""
+    if not skill:
+        return {}
+    if visible is not None and skill in visible:
+        return {"skill": skill}
+    return {"skill_state": SKILL_UNRESOLVED}
 
 
 def _core_label_entries() -> dict[str, dict[str, LabelDefinition]]:
@@ -2193,9 +2235,18 @@ def _core_categories() -> dict[str, CategoryDefinition]:
                 semantic_kinds.require_trait(trait) for trait in entry.attributes.get("traits") or ()
             ),
             heading_labels=tuple(entry.attributes.get("heading_labels") or ()),
+            teach=_shipped_teach(entry),
         )
         for entry in vocabulary_registry.pack_entries("categories.yaml")
     }
+
+
+def _shipped_teach(entry: vocabulary_registry.Entry) -> str | None:
+    """A shipped category's `teach` line; one past the vault's own bound is a build defect."""
+    teach = vocabulary_registry.pack_teach("categories", entry.key, entry.attributes.get("teach"))
+    if teach is not None and len(teach) > CATEGORY_TEACH_MAX_CHARS:
+        raise RuntimeError(f"shipped categories pack: {entry.key!r} teach: at most {CATEGORY_TEACH_MAX_CHARS} characters")
+    return teach
 
 
 @lru_cache(maxsize=1)
@@ -2321,6 +2372,7 @@ class _CategoryAdapter:
                 traits = definition.traits | (added.get(key, frozenset()) if origin == "pack" else frozenset())
                 if traits:
                     attributes["traits"] = sorted(traits)
+                attributes.update({name: value for name in ("teach", "skill") if (value := getattr(definition, name))})
                 out[key] = vocabulary_registry.Entry(
                     key=key,
                     description=definition.description,
@@ -2382,6 +2434,10 @@ class _CategoryAdapter:
         if traits:
             # A malformed value is written as given, so the parse names it instead of this writer.
             row["traits"] = sorted(traits) if isinstance(traits, list | tuple) else traits
+        for name in ("teach", "skill"):
+            # Written as given too: the parse checks the shape, and a skill need not exist yet.
+            if entry.attributes.get(name) not in (None, ""):
+                row[name] = entry.attributes[name]
         document["categories"][key] = row
 
     @staticmethod
@@ -2398,6 +2454,8 @@ class _CategoryAdapter:
             or entry.replaced_by != core.replaced_by
             or entry.attributes.get("scope")
             or (isinstance(traits, list | tuple) and not core.traits <= set(traits))
+            or entry.attributes.get("teach") not in (None, core.teach)
+            or entry.attributes.get("skill") is not None
         )
         if fixed:
             raise vocabulary_registry.RegistryError(
@@ -2415,6 +2473,21 @@ class _CategoryAdapter:
 
     def remove(self, document: dict[str, Any], key: str) -> None:
         document["categories"].pop(key, None)
+
+    @staticmethod
+    def served_rows(vault_root: Path, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The inspected rows as this caller may read them: a `skill` stays only when it names a skill they can see."""
+        named = [row for row in rows if (row.get("attributes") or {}).get("skill")]
+        if not named:
+            return rows
+        from . import skills_context
+
+        visible = skills_context.skill_names(vault_root)
+        for row in named:
+            attributes = dict(row["attributes"])
+            attributes.update(served_skill(attributes.pop("skill"), visible))
+            row["attributes"] = attributes
+        return rows
 
     def render(self, document: Mapping[str, Any]) -> str:
         return yaml.safe_dump(dict(document), allow_unicode=True, sort_keys=True)
@@ -2440,7 +2513,7 @@ CATEGORY_SPEC = vocabulary_registry.RegistrySpec(
     overlay=registry_path,
     adapter=_CategoryAdapter(),
     fields=frozenset({"description", "aliases", "status", "replaced_by", "attributes"}),
-    attributes=frozenset({"scope", "traits"}),
+    attributes=frozenset({"scope", "traits", "teach", "skill"}),
     replacement_required=True,
     root_revert=lambda entry: True,  # a category or kind has no parent to fall back on
     cap=512,

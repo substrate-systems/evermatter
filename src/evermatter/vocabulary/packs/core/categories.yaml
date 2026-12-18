@@ -9,7 +9,9 @@
 # with the category, from the closed set in `evermatter.semantic_kinds.KIND_TRAITS`; only
 # `preference` records the person's own view in every vault, so `decision` and `constraint`
 # carry no `position` trait. `question` carries the `question` trait that the `open_question`
-# kind carries, so a question reader finds a unit filed under either.
+# kind carries, so a question reader finds a unit filed under either. `teach` is one line, at most
+# 160 characters, that a profile block serves as the category's meaning; `description` stands in
+# without one.
 schema_version: 1
 registry: categories
 entries:
@@ -57,6 +59,10 @@ entries:
     description: A stated inclination or choice of style.
     aliases: [preferences]
     attributes: {traits: [position]}
+  goal:
+    description: An outcome the person is working toward.
+    aliases: [goals]
+    attributes: {teach: "an outcome the person wants to reach; a plan or design should name the goal it serves"}
   code:
     description: A code snippet or code-level detail.
   design:

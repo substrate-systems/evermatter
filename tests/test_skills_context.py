@@ -876,3 +876,24 @@ def test_a_skill_page_made_unreadable_after_a_held_verdict_is_dropped_on_that_li
     assert block["state"] == "ready" and _names(block) == ["alpha", "zeta"]
     assert block["generation"] != first["generation"]  # a caller holding the old generation is told, not answered "unchanged"
     assert units == {"held": 2, "live": 1}
+
+
+def test_a_category_serves_its_skill_only_when_the_reader_can_open_it(skills_vault):
+    """A category whose `skill` names no skill the reader sees is served as unresolved, never by that name."""
+    before = commands.op_schema_memory(skills_vault, subject="categories", operation="inspect")
+    entries = {
+        "engine_tuning": {"description": "A setting for the engine", "attributes": {"skill": "zeta"}},
+        "passage_plan": {"description": "A planned passage", "attributes": {"skill": "never-written"}},
+    }
+    commands.op_schema_memory(
+        skills_vault, subject="categories", operation="save", proposal={"upsert": entries},
+        expected_hash=before["content_hash"], why="link categories to skills",
+    )
+    _refresh(skills_vault)
+
+    inspected = commands.op_schema_memory(skills_vault, subject="categories", operation="inspect")
+
+    served = {row["key"]: row["attributes"] for row in inspected["entries"] if row["key"] in entries}
+    assert served["engine_tuning"]["skill"] == "zeta"
+    assert served["passage_plan"]["skill_state"] == "unresolved" and "skill" not in served["passage_plan"]
+    assert "never-written" not in json.dumps(inspected["entries"])

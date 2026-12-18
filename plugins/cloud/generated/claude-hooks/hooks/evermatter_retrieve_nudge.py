@@ -3611,9 +3611,14 @@ def _format_domain_profiles_block(block: object) -> str:
         label = str(entry.get("label") or entry.get("domain") or "")
         for item in entry.get("lines") or ():
             text = str(item.get("text") or "")
+            categories = item.get("categories")
+            if isinstance(categories, list) and categories:
+                # The service's `domain_profiles.item_line` writes the same prefix, so its budget counts it.
+                text = f"[{', '.join(str(key) for key in categories)}] {text}"
             if item.get("review_due"):
                 text += f" (review due {item['review_due']})"
             lines.append(_packet_line(f"profile {label}", text, str(item.get("ref") or "")))
+    lines.extend(_profile_definition_lines(block))
     omitted = block.get("omitted")
     for entry in omitted if isinstance(omitted, list) else ():
         if isinstance(entry, dict) and entry.get("ref"):
@@ -3622,6 +3627,26 @@ def _format_domain_profiles_block(block: object) -> str:
     body = [*_whole_lines(lines, _PROFILES_MAX_CHARS), *_whole_lines(left_out, _PROFILES_MAX_CHARS)]
     about = " ".join(str(block.get("about") or "").split())
     return "\n".join([f"- profiles: {about}" if about else "- profiles:", *body]) if body else ""
+
+
+def _profile_definition_lines(block: dict) -> list[str]:
+    """The meaning of each category the profile lines use on one line, then how many the service left out and where to
+    read them. The definitions line is `domain_profiles.DEFINITIONS_FRAME` and `definition_text` in the service."""
+    pieces = []
+    for item in block.get("category_definitions") or ():
+        if isinstance(item, dict) and item.get("category") and item.get("definition"):
+            skill = f" (skill {item['skill']})" if item.get("skill") else ""
+            pieces.append(" ".join(f"{item['category']}: {item['definition']}{skill}".split()))
+    lines = [f"- profile definitions: {'; '.join(pieces)}"] if pieces else []
+    dropped = block.get("definitions_omitted")
+    if type(dropped) is int and dropped > 0:
+        args = json.dumps({"subject": "categories"})
+        noun = "definition" if dropped == 1 else "definitions"
+        lines.append(
+            f"- profile definitions: {dropped} category {noun} not shown. "
+            f'Read them with inspect_memory(operation="schema.inspect", arguments={args})'
+        )
+    return lines
 
 
 # BEGIN GENERATED DOMAIN REGISTER DISPLAY

@@ -171,7 +171,7 @@ def observe_memory(
     *,
     path: str,
     operation: ObserveOperation = "add",
-    category: str | None = None,
+    category: str | list[str] | None = None,
     content: str | None = None,
     kind: str | None = None,
     tags: list[str] | None = None,
@@ -458,7 +458,7 @@ def observe_memory(
                     "observation cannot carry a supersedes relation",
                 )
             normalized_category = (
-                _canonical_category(str(category))
+                _canonical_category(category)
                 if category is not None and str(category).strip()
                 else resolved.category
             )
@@ -624,7 +624,11 @@ def observe_memory(
             projects=page_projects,
             page_type=page_type,
         )
-        normalized_category = _canonical_category(str(category))
+        normalized_category = (
+            _kept_categories(current_unit)
+            if proposal_mode == "update" and _omitted(category)
+            else _canonical_category(category)
+        )
         normalized_content = str(content).strip()
         if "[[" in normalized_content:
             # A link in a unit is stored as the vault stores one in a note body: `[[Title]]` becomes
@@ -1465,6 +1469,21 @@ def _claim_classification(unit: semantic_units.SemanticUnit) -> tuple[str | None
     return kind, category
 
 
+def _omitted(category: object) -> bool:
+    """Whether a call names no category: none passed, or a blank one."""
+    return category is None or (isinstance(category, str) and not category.strip())
+
+
+def _kept_categories(unit: semantic_units.SemanticUnit | None) -> str:
+    """The categories an update that names none keeps: the unit's whole list, in order."""
+    kept = _authored_categories(unit) if unit is not None else None
+    if not kept:
+        raise ObserveMemoryError(
+            "INVALID_OBSERVE_INPUT", "this unit has no category to keep; pass `category` with the update",
+        )
+    return kept
+
+
 def _authored_categories(unit: semantic_units.SemanticUnit) -> str | None:
     """The unit's authored categories as one rendered `category` value."""
     if len(unit.categories) > 1:
@@ -1970,11 +1989,23 @@ def _legacy_edit_resolution(rel_path: str) -> dict[str, Any]:
     return {"action": "use-existing-edit-owner", "path": rel_path}
 
 
-def _canonical_category(value: str) -> str:
-    try:
-        from .semantic_units import canonicalize_category
+def _canonical_category(value: object) -> str:
+    """A `category` argument, one label or a list of labels primary first, as the canonical text a unit carries.
 
-        return canonicalize_category(value)
+    The parser's own list rules decide, so a list that validates is a list that commits and parses back.
+    """
+    from .semantic_units import canonicalize_category, parse_categories, render_categories
+
+    try:
+        if isinstance(value, list | tuple):
+            if not all(isinstance(item, str) for item in value):
+                raise ValueError("category is one label or a list of labels, primary first")
+            # Each element is one label: a comma inside one would split it into two.
+            for item in value:
+                if item.strip():
+                    canonicalize_category(item)
+            value = ", ".join(item.strip() for item in value)
+        return render_categories(key for _raw, key in parse_categories(str(value)))
     except ValueError as error:
         raise ObserveMemoryError("INVALID_SEMANTIC_CATEGORY", str(error)) from error
 
@@ -2177,7 +2208,7 @@ def _require_edit_request(
     unit: str | None,
     unit_ref: str | None,
     span: str | None,
-    category: str | None,
+    category: str | list[str] | None,
     content: str | None,
     kind: str | None,
     tags: list[str] | None,
@@ -2300,7 +2331,8 @@ def _require_edit_request(
     if proposal_mode in {"add", "insert", "update"}:  # nosemgrep: ep-word-membership -- enum.
         # These are the closed required argument fields, spelled by the serving surface.
         missing = {}
-        if category is None or not str(category).strip():
+        # An update that names no category keeps the unit's own list.
+        if proposal_mode != "update" and _omitted(category):
             missing["category"] = "<category>"
         if content is None:
             missing["content"] = "<text>"
@@ -2416,7 +2448,7 @@ def refusal_before_page(
     *,
     page: Callable[[], str | None],
     operation: str,
-    category: str | None,
+    category: str | list[str] | None,
     content: str | None,
     kind: str | None,
     unit: str | None,
@@ -2496,7 +2528,7 @@ def writes_new_unit(
 
 def _canonical_arguments(
     *,
-    category: str | None,
+    category: str | list[str] | None,
     tags: list[str] | None,
     context: str | None,
     relations: list[dict[str, Any]] | None,
@@ -2511,7 +2543,7 @@ def _canonical_arguments(
     the caller. The page's verdict vocabulary, checked between the context and the dates, is left
     to the commit.
     """
-    canonical_category = _canonical_category(str(category))
+    canonical_category = _canonical_category(category)
     canonical_tags = _canonical_tags(tags or [])
     canonical_context = _canonical_context(context)
     dates = {
@@ -2608,7 +2640,7 @@ def _page_kinds_remediation(vault_root: Path, rel_path: str, category: str) -> s
         current = semantic_index.selected_parent_index_state(
             vault_root, editable.rel_path, source=editable.original_text
         )
-        normalized_category = _canonical_category(str(category))
+        normalized_category = _canonical_category(category)
     except (edit.EditError, ObserveMemoryError, OSError, ValueError):
         return None
     frontmatter, _body, _ = vault.parse_frontmatter(editable.original_text)

@@ -329,6 +329,39 @@ def test_relation_filtered_recall_stays_bounded(dense_vault_2k: Path) -> None:
     )
 
 
+#: A category-filtered unit recall over 2000 notes of units; the same catastrophic-blowup backstop as a relation filter.
+CEIL_CATEGORY_FILTER_MS = 5000.0
+
+
+@pytest.mark.timeout(300)
+def test_category_filtered_unit_recall_stays_bounded(tmp_path: Path, model_free) -> None:
+    """A `unit.category` filter reaches a unit by its second category through the catalogue's index, not a scan.
+
+    The synthetic vault files `constraint` only as a second category, on every fourth note, so the filter reads the
+    category side table; a reader that walked every unit to test its list would blow the backstop at 2000 notes.
+    """
+    vault = tmp_path / "vault-categories"
+    gen_dense_vault(vault, N_NOTES, observations=True)
+    _seed_freshness_live(vault)
+    lexstore.ensure_fresh(vault)
+    samples: dict[str, list[float]] = {"requirement": [], "constraint": []}
+    for _ in range(_REPEAT):
+        for category, times in samples.items():
+            t = find_module.FindTimings()
+            hits = find_module.find(
+                vault, query="topic gate", scope="kb-only", filters={"unit.category": {"$eq": category}},
+                result_level="unit", limit=10, timings=t,
+            )
+            # A filter that silently matched nothing would time an empty read.
+            assert hits and all(category in hit.as_dict().get("categories", [hit.as_dict()["category"]]) for hit in hits)
+            times.append(t.as_dict()["total_ms"])
+    medians = {category: statistics.median(times) for category, times in samples.items()}
+    assert max(medians.values()) < CEIL_CATEGORY_FILTER_MS, (
+        f"category-filtered unit recall medians {medians} >= ceiling {CEIL_CATEGORY_FILTER_MS:.0f}ms at "
+        f"{N_NOTES} notes: the second-category arm is likely scanning instead of reading its index."
+    )
+
+
 def test_warm_candidate_admission_reuses_checkpointed_projection(
     tmp_path: Path, model_free, monkeypatch: pytest.MonkeyPatch
 ) -> None:

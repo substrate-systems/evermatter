@@ -17,7 +17,7 @@ from typing import Any
 
 from . import date_precision, note_types, semantic_kinds, semantic_language_registry
 
-AUTHORING_CONTRACT_VERSION = 13
+AUTHORING_CONTRACT_VERSION = 14
 AUTHORING_CONTRACT_ID = "exomem.semantic-authoring"
 
 #: What the compact bootstrap core serves about page status. It leaves out the migration note for a
@@ -175,6 +175,9 @@ def _build_portable_categories() -> dict[str, Any]:
             # rendered contract never emits the same rule twice.
             "Use exactly one primary category; kind is the governed form, tags are "
             "secondary facets, and relations are typed edges.",
+            "Add a second category after the primary, as `- [requirement, constraint] ...` "
+            "or `category: requirement, constraint`, only when the statement must be found "
+            "under both.",
             "The rich form's category defaults to its kind, so `category: decision` is "
             "redundant when the kind is Decision.",
             "Create multiple distinct semantic observations and typed relations when the "

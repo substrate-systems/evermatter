@@ -400,6 +400,8 @@ class LaneItem:
     task_order: int = UNIT_LANE_LIMIT
     #: Sidecar evidence stays private until the packet selects this unit.
     unit_candidate: Any = field(default=None, compare=False, repr=False)
+    #: The unit's categories, primary first, as a session block serves them on its line.
+    categories: tuple[str, ...] = ()
 
 
 class LaneResult(NamedTuple):

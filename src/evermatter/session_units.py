@@ -105,6 +105,7 @@ def admit(
                 provenance=currency_boundary.unit_provenance(
                     unit, registry=page.definitions.snapshots["relations"].typed if page.definitions is not None else None,
                 ),
+                categories=served_categories(unit),
             ))
     admitted = []
     for group_items in candidates.values():
@@ -130,10 +131,21 @@ def admit(
     ), basis
 
 
+def served_categories(unit: semantic_units.SemanticUnit) -> tuple[str, ...]:
+    """A unit's categories as a line names them, primary first: each resolved key, else the key as written."""
+    return tuple(
+        resolved or key for resolved, key in zip(unit.resolved_categories, unit.category_keys, strict=True)
+        if resolved or key
+    )
+
+
 def identity(admitted: Iterable[working_set.LaneItem]) -> list[tuple]:
     """What a cached serve depends on. The source path and anchor join it: terminal egress re-decides the page
     they name, so a rename must not leave a cached entry pointing at whatever page now holds the old path."""
-    return [(item.ref, item.text, item.lifecycle, dict(item.provenance), item.path, item.anchor) for item in admitted]
+    return [
+        (item.ref, item.text, item.lifecycle, dict(item.provenance), item.path, item.anchor, list(item.categories))
+        for item in admitted
+    ]
 
 
 def current(admitted: Iterable[working_set.LaneItem], basis: lifecycle_statuses.Basis, *, today: date) -> Current:
@@ -161,7 +173,9 @@ def serve(
     served = Served(expired=now.expired, boundaries=now.boundaries)
     used = 0
     for item, review_due in now.items:
-        line = {"ref": item.ref, "text": item.text}
+        line: dict[str, Any] = {"ref": item.ref, "text": item.text}
+        if item.categories:
+            line["categories"] = list(item.categories)
         if review_due:
             line["review_due"] = review_due
         line_cost = cost(line) + 1

@@ -50,7 +50,9 @@ from evermatter import (
     readiness,
     recall_policy,
     recall_space,
+    recall_summary,
     request_budget,
+    semantic_language_registry,
     served_context,
     source_taxonomy,
     stance,
@@ -405,6 +407,51 @@ def test_over_budget_keeps_the_strongest_and_lists_the_rest_to_read_on_demand(pr
     assert tight["domain_profiles"]["omitted"] == [
         {"domain": served[2], "label": served[2].title(), "ref": f"{PROFILES}/{served[2]}.md"},
     ]
+
+
+GOAL = "Finish one tactical campaign each season"
+
+
+def _with_a_goal(root: Path) -> None:
+    _profile(root, "games", ["games"], _rule("games") + f"- [goal] {GOAL} ^campaign\n")
+    _refresh(root)
+
+
+def test_a_goal_line_is_served_as_a_goal_with_the_meaning_of_goal(profiles_vault) -> None:
+    _with_a_goal(profiles_vault)
+
+    block = _activate(profiles_vault, GAMES_TURN)["domain_profiles"]
+
+    goal = next(line for entry in block["profiles"] for line in entry["lines"] if line["text"].startswith(GOAL))
+    assert goal["categories"] == ["goal"]
+    # `rule` is a category no registry defines, so only `goal` has a meaning to serve.
+    teach = semantic_language_registry.core_registry().core_categories["goal"].teach
+    assert block["category_definitions"] == [{"category": "goal", "definition": teach}]
+    assert block["definitions_omitted"] == 0
+    rendered = hook._format_domain_profiles_block(block)
+    assert f"[goal] {GOAL}" in rendered and f"- profile definitions: goal: {teach}" in rendered
+    compact = recall_summary.project({"domain_profiles": block})["domain_profiles"]
+    assert compact["category_definitions"] == block["category_definitions"]
+    assert [line.get("categories") for entry in compact["profiles"] for line in entry["lines"]] == [
+        line.get("categories") for entry in block["profiles"] for line in entry["lines"]
+    ]
+
+
+def test_a_definition_that_does_not_fit_is_counted_and_never_pushes_out_a_line(profiles_vault) -> None:
+    _with_a_goal(profiles_vault)
+    roomy = _activate(profiles_vault, GAMES_TURN)
+    served = [entry["domain"] for entry in roomy["domain_profiles"]["profiles"]]
+    _set_budgets(profiles_vault, profiles_max_chars=_cost(roomy, *served))
+
+    tight = _activate(profiles_vault, GAMES_TURN)["domain_profiles"]
+
+    assert _served({"domain_profiles": tight}) == _served(roomy)
+    assert tight["omitted"] == roomy["domain_profiles"]["omitted"]
+    assert tight["category_definitions"] == []
+    assert tight["definitions_omitted"] == 1
+    assert '1 category definition not shown. Read them with inspect_memory(operation="schema.inspect"' in (
+        hook._format_domain_profiles_block(tight)
+    )
 
 
 def test_a_shared_ancestor_cannot_displace_a_directly_touched_profile(profiles_vault) -> None:

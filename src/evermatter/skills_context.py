@@ -146,6 +146,36 @@ def live_skills(caller: Any, catalogue: Any, pending: Collection[str] | None = N
     return sorted(skills, key=lambda entry: (entry.skill, entry.path))
 
 
+def skill_names(root: Path, caller: Any = None, catalogue: Any = None) -> frozenset[str] | None:
+    """The names of the live skills `caller` can see (default: the bound request's view), or None when the catalogue
+    cannot say yet.
+
+    A category definition serves its `skill` only when the name is among these, so a name that no visible skill carries
+    is never served as if it existed.
+    """
+    if not vault_skills.enabled():
+        return frozenset()
+    if caller is None:
+        from .context_views import CallerView  # context_views imports this module
+
+        caller = CallerView.current(root)
+    own_catalogue = catalogue is None
+    if own_catalogue:
+        from .working_set_runtime import READY
+
+        state, catalogue, _stale = context_catalogue.ensure(root)
+        if catalogue is None:
+            return None
+        if state != READY:
+            catalogue.close()
+            return None
+    try:
+        return frozenset(entry.skill for entry in live_skills(caller, catalogue))
+    finally:
+        if own_catalogue:
+            catalogue.close()
+
+
 def _of_the_turn(root: Path, candidates: list[_Candidate], domains: Collection[str], reached: Collection[str]) -> list[_Candidate]:
     """The candidates of the touched domains, then those the turn reached; each tier keeps its order, and the rest are left out.
 

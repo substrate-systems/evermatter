@@ -168,11 +168,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `observations.move` and `observations.embed` joined the read door's enum on 2026-12-15, so an MCP client can preview a
 # move or an embed before it lands a line on a profile (relocation preview), 41 B. Round the total and the
 # inspect_memory ceiling up to the next 10 bytes.
-TOTAL_BUDGET = 39_970
+# `add_observation.category` and `edit_note.category` take one category or a list of them, primary first, and an
+# edit that omits it keeps the unit's categories (type-units-with-several-categories D8). Round the total and the
+# add_observation ceiling up to the next 10 bytes.
+TOTAL_BUDGET = 40_170
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
-    "add_observation": 2040,
+    "add_observation": 2140,
     "add_plan_item": 550,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).

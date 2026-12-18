@@ -500,7 +500,8 @@ def _create_note(wire: dict[str, Any], ctx: Context) -> Translated:
 
 class AddObservation(Wire):
     note: Page
-    category: str = Field(description="Observation category, such as decision or finding.")
+    category: str | list[str] = Field(
+        description="Observation category, such as decision or finding. A list, primary first, files it under each.")
     text: str = Field(description=f"The observation, on one line. {LINK_NAMED_IDENTITIES_GUIDANCE}")
     tags: list[str] | None = None
     context: str | None = None
@@ -597,7 +598,7 @@ class EditNote(Wire):
     check_by: str | None = Field(default=None, description="A date to revisit the claim.")
     kind: str | None = Field(default=None, description="A kind such as hypothesis; needed to turn a plain observation into a claim.")
     as_of: str | None = Field(default=None, description="The date the claim started holding.")
-    category: str | None = None
+    category: str | list[str] | None = Field(default=None, description="Omit to keep the categories.")
     text: str | None = None
     context: str | None = None
     links: list[Link] | None = Field(default=None, description="For edit_observation the full list; otherwise links to add.")

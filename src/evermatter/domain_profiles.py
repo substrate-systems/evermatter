@@ -27,7 +27,9 @@ from . import (
     domain_profile_selection,
     lifecycle_statuses,
     note_types,
+    semantic_language_registry,
     session_units,
+    skills_context,
     source_taxonomy,
     vocabulary_resolution,
     working_set,
@@ -56,9 +58,57 @@ def enabled() -> bool:
 def item_line(label: str, item: Mapping[str, Any]) -> str:
     """One line as the hook renders it (`_packet_line`): the service counts what the hook writes."""
     marker = f" (review due {item['review_due']})" if item.get("review_due") else ""
-    fields = (label, f"{item['text']}{marker}", str(item["ref"]))
+    categories = f"[{', '.join(item['categories'])}] " if item.get("categories") else ""
+    fields = (label, f"{categories}{item['text']}{marker}", str(item["ref"]))
     kind, body, handle = (" ".join(field.split()) for field in fields)
     return f"- profile {kind}: {body} [{handle}]" if handle else f"- profile {kind}: {body}"
+
+
+#: The frame of the one line the hook renders the block's category definitions on.
+DEFINITIONS_FRAME = "- profile definitions: "
+
+
+def definition_text(item: Mapping[str, Any]) -> str:
+    """One category's definition as the hook writes it on the definitions line, which joins them with `; `."""
+    skill = f" (skill {item['skill']})" if item.get("skill") else ""
+    return " ".join(f"{item['category']}: {item['definition']}{skill}".split())
+
+
+def _define(root: Path, caller: Any, block: dict[str, Any], room: int, catalogue: Any) -> None:
+    """Add the meaning of each category the served lines use, within `room`, the profile budget the lines left.
+
+    A definition is the category's `teach` line, else its description, and its skill when the caller can see it. Lines
+    were fitted first, so a definition never pushes one out: one that does not fit counts in `definitions_omitted`.
+    """
+    used = dict.fromkeys(
+        key for entry in block["profiles"] for line in entry["lines"] for key in line.get("categories") or ()
+    )
+    if not used:
+        return
+    # A caller who may not read the vault's category registry learns only the shipped meanings.
+    registry = semantic_language_registry.load_admitted(root) or semantic_language_registry.core_registry()
+    visible: frozenset[str] | None = None
+    definitions: list[dict[str, Any]] = []
+    omitted = 0
+    cost = len(DEFINITIONS_FRAME) + 1
+    for key in used:
+        definition = registry.core_categories.get(key) or registry.categories.get(key)
+        text = (definition.teach or definition.description) if definition is not None else ""
+        if not text:
+            continue
+        item: dict[str, Any] = {"category": key, "definition": text}
+        if definition.skill:
+            if visible is None:
+                visible = skills_context.skill_names(root, caller, catalogue) or frozenset()
+            item.update(semantic_language_registry.served_skill(definition.skill, visible))
+        piece = len(definition_text(item)) + 2
+        if cost + piece > room:
+            omitted += 1
+            continue
+        definitions.append(item)
+        cost += piece
+    block["category_definitions"] = definitions
+    block["definitions_omitted"] = omitted
 
 
 def _empty(state: str = "empty", selection: str = domain_profile_selection.NONE) -> dict[str, Any]:
@@ -288,6 +338,7 @@ def compile_block(
         block["profiles"].append(entry)
         pinned.extend(units)
         used += cost
+    _define(root, caller, block, total - used, catalogue)
     # A turn that touched a profile the budget could not hold is not an empty one: `omitted` names it.
     block["state"] = "ready" if block["profiles"] or block["omitted"] else "empty"
     if block["state"] == "empty" and reading.evidence == domain_profile_selection.NONE and reading.subjects and turn.strip():
