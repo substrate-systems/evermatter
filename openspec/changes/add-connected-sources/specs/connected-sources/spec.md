@@ -32,6 +32,10 @@ The pack loader SHALL refuse a source row with `credential: none` that is `on` i
 
 `refresh_source` and `deliver_list` SHALL take the deployment column from the link acquisition deployment setting. A row that is `off` in that column, or whose host that setting turns off, SHALL refuse with `CONNECTED_SOURCE_OFF` and say that the provider is not available on this service. The call SHALL fetch nothing and write nothing.
 
+#### Scenario: A caller other than the owner
+- **WHEN** a caller who is not the vault's owner calls `refresh_source` or `deliver_list`
+- **THEN** the call refuses with `CONNECTED_SOURCE_OWNER_ONLY`, makes no request and writes nothing
+
 #### Scenario: A Cloud cell is asked to refresh
 - **WHEN** an agent calls `refresh_source` for ListenBrainz on a Cloud cell
 - **THEN** the call refuses with `CONNECTED_SOURCE_OFF` and makes no request
@@ -148,6 +152,10 @@ Each write of a refresh SHALL be keyed by the provider, the account and the kept
 - **WHEN** a refresh kept its file but its import start failed, and the agent refreshes again before any new listen
 - **THEN** the second refresh keeps no second file and imports the items
 
+#### Scenario: The resend comes from another client or a day later
+- **WHEN** a refresh kept its file but its import start was refused, and the resend carries none of the first attempt's receipts
+- **THEN** the resend finds the kept file by its content, keeps no second file and imports the items
+
 #### Scenario: The import failed after it started
 - **WHEN** a refresh's import failed in a batch, and the agent refreshes again before any new listen
 - **THEN** the second refresh starts the import again and saves the items
@@ -217,8 +225,12 @@ A refresh SHALL refuse with `COLLECTION_ITEM_LIMIT` and its next step when the c
 - **THEN** the reply carries the import link and the time it expires, and the vault is unchanged
 
 #### Scenario: The destination returns a link that cannot be opened
-- **WHEN** the destination answers with a link that has no host, or with an expiry in the past
-- **THEN** the reply is `failed`, carries no link, and says that nothing was delivered
+- **WHEN** the destination answers with a link that has no host, is on another host, carries user information or a control character, or has an expiry in the past
+- **THEN** the reply is `failed` and carries no link
+
+#### Scenario: The answer fails after the list went out
+- **WHEN** the destination's answer is too large or a redirect, after it received the request
+- **THEN** the reply is `failed` and says that the destination may have received the list
 
 #### Scenario: Too many tracks
 - **WHEN** an agent sends 250 tracks to a destination whose limit is 200

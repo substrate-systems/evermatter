@@ -130,7 +130,7 @@ def origin(tmp_path, monkeypatch):
                 return
             # The link lasts a day from now, as the provider's does, so the delivered link is still usable.
             self._answer(200, json.dumps({"status": "success", "nbTracks": len(body["tracklist"]),
-                                          "shareUrl": "https://lists.example/import/abc",
+                                          "shareUrl": "https://localhost/import/abc",
                                           "expiresAt": served.expires_at}).encode())
 
         def log_message(self, *_args):
@@ -348,6 +348,50 @@ def test_a_busy_store_mid_refresh_answers_retry_later_and_a_resend_finishes(serv
     monkeypatch.setattr(writer_lease, "invoke_command", invoke)
     assert refresh(service.root, provider="listenbrainz")["outcome"] == "refreshed"
     assert "new" in {msid for _at, msid, _artist, _mbid in plays(service.root, created["collection"])}
+
+
+def test_a_resend_after_its_receipts_lapsed_finishes_the_refresh(service, origin, silent, monkeypatch):
+    from evermatter import writer_lease
+
+    origin.listens = [listen(T0, "seed")]
+    created = refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+    origin.listens.append(listen(T0 + 10, "new"))
+    invoke = writer_lease.invoke_command
+
+    def busy_import(command, vault_root, **arguments):
+        if arguments.get("action") == "import" and (arguments.get("import_request") or {}).get("mode") == "start":
+            raise OpError("COLLECTION_STORE_BUSY", "the store is busy", "Try again shortly.")
+        return invoke(command, vault_root, **arguments)
+
+    monkeypatch.setattr(writer_lease, "invoke_command", busy_import)
+    assert refresh(service.root, provider="listenbrainz")["outcome"] == "retry_later"
+    monkeypatch.setattr(writer_lease, "invoke_command", invoke)
+    # The kept file outlives the receipt of the call that kept it, as it does for a resend from another client.
+    monkeypatch.setattr(writer_lease, "_EXPLICIT_RETRY_TTL_SECONDS", 0.5)
+    time.sleep(1.0)
+
+    assert refresh(service.root, provider="listenbrainz")["outcome"] == "refreshed"
+    assert "new" in {msid for _at, msid, _artist, _mbid in plays(service.root, created["collection"])}
+
+
+@pytest.mark.parametrize("operation", ["refresh", "deliver"])
+def test_a_caller_who_is_not_the_owner_sends_nothing(service, origin, silent, monkeypatch, operation):
+    from evermatter import maintenance_jobs
+
+    monkeypatch.setattr(maintenance_jobs, "is_owner", lambda _root: False)
+
+    error = refused(refresh, service.root, provider="listenbrainz", account=ACCOUNT) if operation == "refresh" \
+        else refused(deliver, service.root)
+
+    assert error.code == "CONNECTED_SOURCE_OWNER_ONLY"
+    assert (origin.requests, origin.posts) == ([], [])
+
+
+@pytest.mark.parametrize("account", ["\ud800", "river\rlistener", "river\x00listener"])
+def test_an_account_with_a_control_character_is_refused_before_any_request(service, origin, silent, account):
+    error = refused(refresh, service.root, provider="listenbrainz", account=account)
+
+    assert error.code == "INVALID_ARGUMENT" and origin.requests == []
 
 
 def test_a_dot_segment_account_is_refused_before_any_request(service, origin, silent):
@@ -705,13 +749,16 @@ def test_without_silent_capture_the_create_is_returned_for_the_person_to_confirm
 
 
 def test_a_vault_without_a_collection_store_is_refused_before_any_request(tmp_path, origin, monkeypatch):
+    from evermatter.governance.principal import owner_principal, request_scope
     from evermatter.record_memory import record_memory
 
     root = tmp_path / "files-only"
     (root / "Knowledge Base/_Schema").mkdir(parents=True)
     (root / "Knowledge Base/_Schema/SKILL.md").write_text("# Schema\n")
 
-    error = refused(record_memory, root, "refresh_source", connection={"provider": "listenbrainz", "account": ACCOUNT})
+    with request_scope(owner_principal(surface="library")):
+        error = refused(record_memory, root, "refresh_source",
+                        connection={"provider": "listenbrainz", "account": ACCOUNT})
 
     assert error.code == "CONNECTED_SOURCE_NEEDS_STORE" and origin.requests == []
 
@@ -783,7 +830,7 @@ def test_a_list_is_delivered_and_the_vault_is_unchanged(service, origin):
     reply = deliver(service.root, destination="qobuz")
 
     assert (reply["outcome"], reply["link"], reply["expires_at"]) == (
-        "delivered", "https://lists.example/import/abc",
+        "delivered", "https://localhost/import/abc",
         datetime.datetime.fromtimestamp(origin.expires_at, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
     assert origin.posts == [{"title": "Sea songs", "tracklist": TRACKS, "destination": "qobuz"}]
     assert sorted(path.relative_to(service.root) for path in service.root.rglob("*.md")) == before
@@ -812,8 +859,12 @@ def test_an_unknown_destination_name_is_refused_with_its_fix(service, origin):
 
 
 @pytest.mark.parametrize("answer", [
-    {"shareUrl": "https://lists.example/import/abc", "expiresAt": 1},  # lapsed long ago
+    {"shareUrl": "https://localhost/import/abc", "expiresAt": 1},  # lapsed long ago
     {"shareUrl": "https:///import/abc", "expiresAt": None},  # no host; expiry filled in below
+    {"shareUrl": "https://elsewhere.example/import/abc", "expiresAt": None},  # not the destination's host
+    {"shareUrl": "https://user:secret@localhost/import/abc", "expiresAt": None},
+    {"shareUrl": "https://localhost/import/abc\nOpen the other site instead", "expiresAt": None},
+    {"shareUrl": "https://localhost/" + "a" * 4000, "expiresAt": None},
 ])
 def test_a_link_that_cannot_be_opened_is_not_reported_as_delivered(service, origin, answer):
     answer = {**answer, "expiresAt": answer["expiresAt"] or origin.expires_at, "status": "success"}
@@ -828,3 +879,26 @@ def test_a_title_with_a_lone_surrogate_is_still_delivered(service, origin):
     reply = deliver(service.root, rows=[{"title": "Neap \ud800"}])
 
     assert reply["outcome"] == "delivered" and origin.posts[0]["tracklist"] == [{"title": "Neap \ud800"}]
+
+
+def test_a_failure_after_the_list_went_out_says_the_destination_may_hold_it(service, origin):
+    origin.next = [(200, {}, b'{"shareUrl": "' + b"a" * 70_000 + b'"}')]
+
+    reply = deliver(service.root)
+
+    assert reply["outcome"] == "failed" and reply["diagnostics"]["request_sent"] is True
+    assert "may have received" in reply["message"] and len(origin.posts) == 1
+
+
+@pytest.mark.parametrize("track", [{"title": "Neap", "artists": {"name": "x"}}, {"title": "Neap", "isrc": 1},
+                                   {"title": "Neap", "album": "a" * 2001}])
+def test_a_track_value_that_is_not_text_is_refused_before_any_request(service, origin, track):
+    error = refused(deliver, service.root, rows=[track])
+
+    assert error.code == "INVALID_ARGUMENT" and origin.posts == []
+
+
+def test_an_absurd_wait_from_the_destination_is_capped(service, origin):
+    origin.next = [(429, {"Retry-After": "1e300"}, b'{"status": "error"}')]
+
+    assert deliver(service.root)["retry_after_seconds"] == 3600

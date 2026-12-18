@@ -31,6 +31,10 @@ class Answer:
     wait_seconds: int | None
 
 
+#: The longest wait a provider's answer can ask for; a larger value is read as this, so a reply never carries an absurd one.
+MAX_WAIT_SECONDS = 3600
+
+
 def _wait(headers: Mapping[str, str], wait_header: str) -> int | None:
     for name in ("retry-after", wait_header.lower()):
         value = headers.get(name) if name else None
@@ -41,7 +45,7 @@ def _wait(headers: Mapping[str, str], wait_header: str) -> int | None:
         except ValueError:
             continue
         if math.isfinite(seconds) and seconds >= 0:
-            return max(1, math.ceil(seconds))
+            return max(1, min(MAX_WAIT_SECONDS, math.ceil(seconds)))
     return None
 
 
@@ -57,6 +61,8 @@ def send(
     deadline: float | None = None,
 ) -> Answer:
     """Send one GET, or one POST of `json_body`, to `url` on exactly `host`:`port`, and read at most `max_bytes`.
+
+    A `SafeFetchError` raised once the request started carries `request_sent = True`: the provider may have taken it.
 
     `deadline` is an absolute time on the fetcher's clock (`client_artifacts._monotonic`) that bounds the whole
     request: address lookup, connection, response headers and body. A deadline already passed sends nothing.
@@ -93,7 +99,11 @@ def send(
         # ASCII escapes keep a lone surrogate in a caller's text valid JSON instead of an encoding error.
         body = json.dumps(json_body, separators=(",", ":")).encode("ascii")
         headers["Content-Type"] = "application/json"
+    started = False
     try:
+        # Connect first, so a failure to reach the provider is known to have sent nothing.
+        bounded(connection.connect)
+        started = True
         bounded(lambda: connection.request("POST" if body is not None else "GET", target, body=body,
                                            headers=headers))
         response = bounded(connection.getresponse)
@@ -106,11 +116,13 @@ def send(
             raise artifacts.SafeFetchError(
                 "SAFE_FETCH_FAILED", "the provider's answer is larger than allowed", cause="too_large")
         return Answer(response.status, data, _wait(names, wait_header))
-    except artifacts.SafeFetchError:
+    except artifacts.SafeFetchError as error:
+        error.request_sent = started
         raise
     except (OSError, http.client.HTTPException) as error:
-        raise artifacts.SafeFetchError(
-            "SAFE_FETCH_FAILED", "the provider could not be reached", cause=artifacts._cause_of(error)  # noqa: SLF001
-        ) from error
+        failure = artifacts.SafeFetchError(
+            "SAFE_FETCH_FAILED", "the provider could not be reached", cause=artifacts._cause_of(error))  # noqa: SLF001
+        failure.request_sent = started
+        raise failure from error
     finally:
         connection.close()

@@ -250,6 +250,17 @@ def available(row: Provider) -> None:
                       details={"committed": False, "provider": row.key})
 
 
+def require_owner(vault_root: Any, row: Provider) -> None:
+    """Refuse every caller but the vault's owner, before any request: each operation sends on the person's behalf."""
+    from . import maintenance_jobs
+    from .cli_ops import OpError
+
+    if not maintenance_jobs.is_owner(vault_root):
+        raise OpError("CONNECTED_SOURCE_OWNER_ONLY", f"Only the owner of this vault can use {row.label}.",
+                      f"Ask the owner to use {row.label} from their own connection; nothing was sent.",
+                      details={"committed": False, "provider": row.key})
+
+
 def contract(role: str) -> dict[str, Any]:
     """The providers of `role` and whether each is on here, for `read_instructions` on the action that uses them."""
     listed = []

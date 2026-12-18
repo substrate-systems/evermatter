@@ -28,6 +28,7 @@ from typing import Any
 from . import (
     automatic_collection,
     connected_sources,
+    preserve,
     provider_request,
     request_budget,
     structured_collections,
@@ -667,10 +668,17 @@ def _preserve(vault_root: Path, row: connected_sources.Provider, account: str, d
     stamp = (dt.datetime.fromtimestamp(newest / row.cursor.per_second, dt.UTC).strftime("%Y-%m-%dT%H%M%SZ")
              if isinstance(newest, (int, float)) else "undated")
     slug = _SLUG.sub("-", account.lower()).strip("-")[:40] or "account"
+    digest = hashlib.sha256(document).hexdigest()
+    filename = f"{stamp}-{slug}-{digest[:8]}.json"
+    # State-derived, as create and revise are: a resend from another client, or after the idempotency receipt lapsed,
+    # finds the file an earlier attempt kept instead of a refusal of its taken name. Other bytes there still refuse.
+    stored = preserve.stored_artifact(vault_root, scope=EVIDENCE_SCOPE, category=row.key, filename=filename,
+                                      sha256=digest)
+    if stored is not None:
+        return stored.path
     kept = _invoke(
         "preserve_evidence", vault_root, f"{key}:preserve", scope=EVIDENCE_SCOPE, category=row.key,
-        filename=f"{stamp}-{slug}-{hashlib.sha256(document).hexdigest()[:8]}.json",
-        content=document.decode("utf-8"),
+        filename=filename, content=document.decode("utf-8"),
         description=f"{row.label} items for the account {account}, oldest first, as a refresh fetched them.")
     return kept["path"]
 
@@ -762,6 +770,7 @@ def refresh(vault_root: Path, connection: Any) -> dict[str, Any]:
 
     row = _row(connection)
     connected_sources.available(row)
+    connected_sources.require_owner(vault_root, row)
     if ownership.file_only(vault_root):
         # The importer runs only on a store collection, so a fetch here would keep pages that nothing can import.
         raise _refuse("CONNECTED_SOURCE_NEEDS_STORE",

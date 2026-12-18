@@ -311,7 +311,7 @@ def record_memory(
     if action == "deliver_list":
         from . import list_delivery
 
-        return list_delivery.deliver(connection, title, rows)
+        return list_delivery.deliver(vault_root, connection, title, rows)
     del values["connection"]
     # A leaf takes only the arguments it declares, and these two are the facade's alone.
     del values["new_collection"], values["new_fields"]

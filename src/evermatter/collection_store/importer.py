@@ -49,6 +49,7 @@ import os
 import re
 import secrets
 import time
+import unicodedata
 import zlib
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
@@ -626,8 +627,11 @@ MAX_CONNECTION_NAME_BYTES = 256
 
 def connection_name_valid(value: Any) -> bool:
     """A connection's provider or account: a non-empty one-line string with no outer space, within the byte bound."""
+    # Control characters (Cc) and lone surrogates (Cs) are closed Unicode categories: neither is part of a name, and a
+    # surrogate cannot be encoded to measure it.
     return (type(value) is str and value.strip() == value and bool(value)
-            and len(value.encode()) <= MAX_CONNECTION_NAME_BYTES and "\n" not in value)
+            and not any(unicodedata.category(char) in {"Cc", "Cs"} for char in value)
+            and len(value.encode()) <= MAX_CONNECTION_NAME_BYTES)
 
 
 def _saved_connection(raw: Any, at: str) -> None:
