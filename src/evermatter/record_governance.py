@@ -2221,13 +2221,15 @@ def _released_page_bytes(manifest: collections.CollectionManifest, candidate: re
     It runs the page through the release that the reply takes (the default-deny envelope and the terminal
     scrubber), so the reader's check and the caller's reply count the same bytes.
     """
-    from . import collection_refs
+    from . import collection_refs, record_currency
 
     reply = project_query_result(candidate, manifest, output_format=None)
     if not isinstance(reply.get("rows"), list):
         # A refusal has no row list. Halve the candidate when retrying its prefix.
         return 2 * record_page.BUDGET_BYTES
     marked = collection_refs.mark_rows(reply, profile="records")
+    if not stored:
+        marked = {**marked, "row_ages": record_currency.UNKNOWN}
     cleaned, _blocked = scrubber.scrub_value(marked)
     # A store row's age goes on after the page is read (`record_currency.mark`): count its widest.
     return record_page.mcp_bytes(cleaned) + (len(reply["rows"]) * _age_bytes(manifest) if stored else 0)

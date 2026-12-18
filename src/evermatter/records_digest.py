@@ -260,9 +260,24 @@ def linked_collections(vault_root: Path, leads: Sequence[Mapping[str, Any]], *,
         root = Path(vault_root)
         index = WorkingSetIndex(root)
         token = index.token()
+        paths = {row.ref: row.path for row in index.anchors() if row.ref}
+        links: list[tuple[str, list[str]]] = []
+        for lead in leads:
+            ref = lead.get("ref")
+            path = lead.get("path") or paths.get(ref)
+            if not isinstance(ref, str) or not isinstance(path, str):
+                continue
+            page = find_corpus.CACHE.get(root / path, root)
+            if page is not None:
+                targets = dict.fromkeys(find_results.wikilink_targets(provenance.without_carriers(page.body)))
+                links.append((ref, [target.split("#", 1)[0] for target in targets]))
+        # Both rules need a link that holds the collection's title or folder name, so no other manifest is judged.
+        spelled = "\n".join(normalize(text) for _, texts in links for text in texts)
         caller = context_views.CallerView.current(root, purpose=purpose)
-        manifests = _readable(root, caller, [manifest for manifest in records_manifests(root, token[1], token=token)
-                                             if manifest.path])
+        manifests = _readable(root, caller, [
+            manifest for manifest in records_manifests(root, token[1], token=token) if manifest.path
+            and any(name and name in spelled for name in (normalize(str(manifest.title or "")),
+                                                        normalize(Path(manifest.path).parent.name)))])
         if not manifests:
             return []
         resolver = obsidian_links.IndexResolver(obsidian_links.build_index(manifests))
@@ -270,18 +285,9 @@ def linked_collections(vault_root: Path, leads: Sequence[Mapping[str, Any]], *,
         for manifest_path, title in manifests.items():
             for name in (title, Path(manifest_path).parent.name):
                 by_name.setdefault(normalize(name), set()).add(manifest_path)
-        paths = {row.ref: row.path for row in index.anchors() if row.ref}
         found: list[tuple[str, str]] = []
-        for lead in leads:
-            ref = lead.get("ref")
-            path = lead.get("path") or paths.get(ref)
-            if not isinstance(ref, str) or not isinstance(path, str):
-                continue
-            page = find_corpus.CACHE.get(root / path, root)
-            if page is None:
-                continue
-            for target in dict.fromkeys(find_results.wikilink_targets(provenance.without_carriers(page.body))):
-                text = target.split("#", 1)[0]
+        for ref, texts in links:
+            for text in texts:
                 manifest = resolver.resolve(text).path
                 if manifest is None and len(named := by_name.get(normalize(text), ())) == 1:
                     manifest = next(iter(named))
@@ -314,12 +320,11 @@ def _readable(root: Path, caller: Any, manifests: Sequence[Any]) -> dict[str, st
                             try:
                                 session.admit_lookup(str(manifest.collection_id), visit_rows=False)
                             except QueryError as error:
-                                if error.code != "COLLECTION_NOT_FOUND":
-                                    raise
-                                continue
-                            admitted.add(str(manifest.path))
+                                log.debug("records digest: a linked collection was not admitted: %s", error)
+                            else:
+                                admitted.add(str(manifest.path))
                 except QueryError as error:
-                    log.debug("records digest: some linked collections could not be judged: %s", error)
+                    log.debug("records digest: linked collections could not be judged: %s", error)
     judged = {str(manifest.path) for manifest in stored}
     return {path: title for path, title in named.items() if (path in admitted if path in judged else caller.sees(path))}
 
