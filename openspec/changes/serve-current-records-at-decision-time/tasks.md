@@ -88,7 +88,7 @@
   - Check: the agent runs the `records_query` call when rows were cut, answers from the rows, and says a passed date without claiming a renewal.
   - Report pass^3 and pass@3 from the runner's per-arm tallies of passed, failed and unknown draws, and gate the claim on pass^3. The runner's `fix` line admits on two of three draws, so pass^3 is read from the counts.
 - [ ] 4.5 Run the recall owner's 40 control queries, base against branch, as confirmation. Check: no page lead is lost. Claim no gain beyond the runner cases.
-- [ ] 4.6 Measure before and after on one instrument. This task takes over `serve-records-in-recall` 2.4.
+- [x] 4.6 Measure before and after on one instrument. This task takes over `serve-records-in-recall` 2.4.
   - Recall p50 and p95 latency, and the records block span.
   - Charged characters per packet on strong and weak routes, and serialized packet bytes reported apart.
   - `query_records` p50 and p95 latency, including the row-age statement.
