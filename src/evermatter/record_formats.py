@@ -4233,7 +4233,8 @@ def _refuse_a_link_path(
     if len(example.encode("utf-8")) > _HAND_OVER_MESSAGE_BYTES:
         example = '{"version": 1, "select": [...], "where": {"field": "<path>", "op": "eq", "value": ...}}'
     message = (f"query field {raw[:64]!r} goes through the link {declaration.dotted!r} to another collection, and {how}. "
-               f"Send the same collection with options={{\"query\": {example}}} instead.")
+               f"Send the same collection with options={{\"query\": {example}}} instead. Columns and paging go inside that "
+               "query, as \"select\": [names] and \"page\": {\"limit\": 50, \"after\": the reply's next_cursor}.")
     if not declaration.key and not declaration.many:
         message += (f" When the path ends in the linked collection's key field, filtering {declaration.dotted!r} "
                     "itself with the same value returns the same rows.")
