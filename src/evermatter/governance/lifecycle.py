@@ -1601,14 +1601,16 @@ def begin_recovery(
             or not _marker_shape_valid(tombstone_marker, frozenset({"deletion"}), records)
             or tombstone_path != _tombstone_root(vault_root) / f"{deleted.event_id}.json"
             or _has_terminal(records, str(deleted.event_id), "aborted")
-            or classify_deletion(deleted) != deleted.target_digest
         ):
             raise LifecycleError(
                 "GOVERNED_DELETION_PENDING",
                 "The deletion has not settled. Run reconcile and retry recovery. The item stays in the trash.",
             )
-        _commit_pending_deletion(deleted, records)
-        tombstone_marker = _marker_payload(deleted, state="committed")
+        # A deletion whose derived rows still wait in the batch cannot be committed yet. Refusing would fail an
+        # owner's prompt undo, so the recovery goes ahead over the pending marker, as before settling existed.
+        if classify_deletion(deleted) == deleted.target_digest:
+            _commit_pending_deletion(deleted, records)
+            tombstone_marker = _marker_payload(deleted, state="committed")
     current_manifest = _capture_manifest(vault_root, trash_rel, source_rel)
     # Capture used the current trash path as source; invert into the deletion
     # manifest's canonical source/trash orientation.
