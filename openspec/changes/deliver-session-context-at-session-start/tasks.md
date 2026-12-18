@@ -9,7 +9,7 @@
 
 - [x] 2.1 Register the Claude `SessionStart` entry (no matcher, `--session-start`, `timeout` 10) in native activation mode, told apart from the other retrieve entries by its flag, and removed by an install of another mode.
 - [x] 2.2 Report the entry in the hook check.
-- [ ] 2.3 Register, report and remove the same entry for Codex, with installer tests and a user note. Count the context cap in UTF-8 bytes on Codex.
+- [x] 2.3 Register, report and remove the same entry for Codex, with installer tests and a user note. Count the context cap in UTF-8 bytes on Codex.
 
 ## 3. Proof
 

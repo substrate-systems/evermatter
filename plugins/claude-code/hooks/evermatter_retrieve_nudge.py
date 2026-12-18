@@ -5153,12 +5153,13 @@ def _fetch_context(
         if isinstance(packet.get("map"), dict):
             render = _format_session_context if session_only else _format_map_with_slice
             if session_only:
-                # The whole hook context stays within the client's cap: the policy text, this block, and on a prompt
-                # the activation text and the lines `main` appends.
+                # The whole hook context stays within the client's cap: the policy text, this block, the vocabulary
+                # delta appended below, and on a prompt the activation text and the lines `main` appends.
                 tail = 0 if start_budget is not None else _client_size(_mcp_activation_context()) + 2 + _HOOK_CONTEXT_EXTRAS_CHARS
                 block, complete, stance_complete, map_shown = _format_session_context(
                     packet, render_cap, last_generation, last_stance,
-                    client_max_chars=HOOK_CONTEXT_MAX_CHARS - (_client_size(policy_text) + 1 if policy_text else 0) - tail,
+                    client_max_chars=HOOK_CONTEXT_MAX_CHARS - tail
+                    - sum(_client_size(text) + 1 for text in (policy_text, delta_text) if text),
                 )
             else:
                 block, complete, stance_complete, map_shown = render(packet, render_cap, last_generation, last_stance)
