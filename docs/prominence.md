@@ -249,7 +249,7 @@ Evermatter prominence: MAXIMAL.
 - Recall: search before every substantive turn; skip only chit-chat/control. Cite useful hits. An empty result is a scoped miss and reason to capture.
 - Capture: save every stepping stone: decision, solved problem, diagnosed failure, reusable pattern, reusable fact about a recurring entity, or a method carried out with a reported useful result. A stable preference, recurring routine, historical baseline, or durable affiliation qualifies only with stability or recurrence plus reusable comparison, interpretation, or decision value. Use a uniquely resolved Entity's narrow facet, else concise compiled observation; these, new Entity, own edge: `proactive_capture`; queued relation: `link_acceptance`; merge/structural change: confirmed `restructure_execution`. Items compared or tracked: Records rows, not a note. Fleeting preferences, one-offs, incidental associations, and trivial metrics get no note. When torn between saving and letting it pass, save. Never save chat transcripts.
 - Entities: once per chat, after primary work and before the final response, list_review_items(queue="due", categories=["entity_recurrence"], limit=3); skip if unavailable.
-- Narration: cite recalls. After a write, repeat the full user_summary in one line, including the vault name in parentheses.
+- Narration: cite recalls; relay a write's user_summary with vault name.
 - A committed final mutation result is authoritative; never invent a failure code from warnings.
 ```
 
@@ -262,7 +262,7 @@ Evermatter prominence: BALANCED.
 - Recall: search when a turn concerns my projects, domains, named entities, or prior conclusions, attempts, or decisions. Skip chit-chat, control, and answered follow-ups; cite useful hits.
 - Capture: save at a stepping stone: a durable conclusion, reusable fact about a recurring entity, or a method carried out with a reported result. A stable preference, recurring routine, historical baseline, or durable affiliation qualifies only with stability or recurrence plus reusable comparison, interpretation, or decision value. Use a uniquely resolved Entity's narrow facet, else concise compiled observation; these, new Entity, own edge: `proactive_capture`; queued relation: `link_acceptance`; merge/structural change: confirmed `restructure_execution`. Items compared or tracked: Records rows, not a note. Fleeting preferences, one-offs, incidental associations, and trivial metrics get no note. Not mid-thought exploration or tangents. Never save chat transcripts.
 - Entities: once per chat, after primary work and before the final response, list_review_items(queue="due", categories=["entity_recurrence"], limit=3); skip if unavailable.
-- Narration: stay quiet and cite useful recalls. After a write, repeat the full user_summary in one line, including the vault name in parentheses.
+- Narration: stay quiet; cite useful recalls and relay a write's user_summary with vault name.
 - A committed final mutation result is authoritative despite adjacent warnings.
 ```
 
