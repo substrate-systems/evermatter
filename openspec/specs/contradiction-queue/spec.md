@@ -9,7 +9,9 @@ cross-family pairs rather than dropped. Ordering is sort-only and
 measurement-only — it never changes which pairs are eligible, never mutates
 notes, and never affects `find` ranking — and the cap on surfaced pairs always
 reports an explicit omitted count.
+
 ## Requirements
+
 ### Requirement: Review-Priority Ordering by Cosine and Dormancy
 
 The system SHALL order the surfaced proximity `corpus_contradictions` pairs by a
@@ -287,8 +289,9 @@ The write-time near-duplicate and overlap draft warnings — the only duplicate
 mechanism in the product — SHALL suppress a candidate when the draft's own page and
 that candidate are a declared pair. A pair SHALL count as declared when the reader has
 recorded a matching `competing` stance, or structurally when the two pages already
-carry an authored `contradicts` edge between them, or when both carry an authored
-`answers` edge into the same target. Suppression SHALL apply to both the
+carry an authored edge between them whose relation carries `opposes` (shipped:
+`contradicts`), or when both carry an authored edge whose relation carries `settles`
+(shipped: `answers`, `resolves`) into the same target. Suppression SHALL apply to both the
 near-duplicate band and the overlap band, because genuine rivals frequently sit above
 the duplicate threshold rather than below it.
 
@@ -313,6 +316,12 @@ surfaces there for review.
 
 - **WHEN** the edited page and the candidate both author an `answers` edge into the
   same question page
+- **THEN** no near-duplicate or overlap warning is emitted for that candidate
+
+#### Scenario: Two resolutions of one target exempt the pair
+
+- **WHEN** the edited page and the candidate both author a `resolves` edge into the same
+  target
 - **THEN** no near-duplicate or overlap warning is emitted for that candidate
 
 #### Scenario: An undeclared pair still warns

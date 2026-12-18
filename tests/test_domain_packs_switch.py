@@ -154,6 +154,46 @@ def test_enable_with_a_held_part_clears_the_mark_and_keeps_the_skill_off(vault, 
     assert "skills stay off" in enabled["outcome"] and "notes" in enabled["outcome"]
 
 
+def test_enable_reports_a_busy_store_as_busy_and_does_not_hold_the_mapped_collection(vault, tmp_path, monkeypatch):
+    mine = my_notes(vault)
+    install(vault, tmp_path, {"notes": {"map": MY_NOTES}})
+    pack_disable.disable(vault, "note-pack")
+    _manifest, text = record_memory.collection_manifest(vault, mine)
+    revised = text.replace("    note_key: {type: string, required: true}\n", "    note_key: {type: string, required: true}\n    mood: {type: string}\n")
+    guards = record_memory.record_memory(vault, action="inspect", collection=mine)["lifecycle_guards"]
+    record_memory.record_memory(vault, action="revise", collection=mine, manifest_text=revised, why="test", **guards)
+
+    def store_busy(*_args, **_kwargs):
+        raise OpError(BUSY_CODE, "collection store handoff is in progress", details={"status": "retryable"})
+
+    with monkeypatch.context() as busy_store:
+        busy_store.setattr(record_memory, "collection_manifest", store_busy)
+        with pytest.raises(OpError) as busy:
+            pack_disable.enable(vault, "note-pack")
+    # The part keeps the difference that install recorded; the busy read added no "could not be verified" hold of its own.
+    assert busy.value.code == BUSY_CODE and record_of(vault).parts["notes"].held["blocking"] == ["mood:missing"]
+
+    enabled = pack_disable.enable(vault, "note-pack")
+
+    assert enabled["held"] == [] and status_of(vault) == "active"
+
+
+def test_mapping_onto_a_collection_while_the_store_is_busy_is_reported_as_busy_not_as_an_invalid_target(vault, tmp_path, monkeypatch):
+    my_notes(vault)
+    source = write_folder(tmp_path, NOTES_PACK)
+
+    def store_busy(*_args, **_kwargs):
+        raise OpError(BUSY_CODE, "collection store handoff is in progress", details={"status": "retryable"})
+
+    with monkeypatch.context() as busy_store:
+        busy_store.setattr(record_memory, "collection_manifest", store_busy)
+        with pytest.raises(OpError) as busy:
+            pack_plan.preview(vault, source, {"notes": {"map": MY_NOTES}}, surface="local")
+
+    assert busy.value.code == BUSY_CODE
+    assert pack_plan.preview(vault, source, {"notes": {"map": MY_NOTES}}, surface="local")["plan_id"]
+
+
 def test_enable_checks_more_mapped_collections_without_more_store_queries(store, tmp_path):  # noqa: F811
     from test_collection_store_writer import CID, OTHER, create, manifest_path, manifest_text
 
@@ -488,6 +528,23 @@ def test_upgrade_binds_its_confirmation_to_a_verified_moved_skill(vault, tmp_pat
     assert "Record the short note" in moved.read_text() and record_of(vault).parts["keeper"].target == path
     manifest, _ = record_memory.collection_manifest(vault, record_of(vault).parts["notes"].target)
     assert capture_method.resolve(vault, manifest.capture_method).path == path
+
+
+@library_scope()
+def test_an_upgrade_preview_reports_a_busy_store_as_busy_not_as_a_collection_that_moved(vault, tmp_path, monkeypatch):
+    install(vault, tmp_path)
+    source = write_folder(tmp_path, {**NOTES_PACK, "pack.yaml": NOTES_PACK["pack.yaml"].replace(b"1.0.0", b"1.1.0")}, "upgrade")
+
+    def store_busy(*_args, **_kwargs):
+        raise OpError(BUSY_CODE, "collection store handoff is in progress", details={"status": "retryable"})
+
+    with monkeypatch.context() as busy_store:
+        busy_store.setattr(record_memory, "collection_manifest", store_busy)
+        with pytest.raises(OpError) as busy:
+            pack_plan.preview(vault, source, surface="local")
+
+    assert busy.value.code == BUSY_CODE
+    assert pack_plan.preview(vault, source, surface="local")["plan_id"]
 
 
 @library_scope()

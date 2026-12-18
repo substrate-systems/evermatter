@@ -1029,7 +1029,7 @@ def _manifest_view(text: str, view_stamp: Mapping[str, str | int]) -> str:
     frontmatter, body, _ = vault.parse_frontmatter(text, strict=True)
     for name in ("record_audit", "plan_audit"):
         frontmatter.pop(name, None)
-    frontmatter["exomem_view"] = dict(view_stamp)
+    frontmatter[record_formats.VIEW_STAMP_FIELD] = dict(view_stamp)
     return (
         "---\n"
         + vault.serialize_frontmatter(frontmatter)
@@ -1314,7 +1314,7 @@ def held_view(held, identity):
         "attempted_action": "view-edit",
         "held_at": held["updated_at"],
         "diagnostics": held["diagnostics_json"],
-        "exomem_view": stamp(identity, 1, _digest(held["held_bytes"])),
+        record_formats.VIEW_STAMP_FIELD: stamp(identity, 1, _digest(held["held_bytes"])),
         **json.loads(held["governance_json"]),
     }
     return (
