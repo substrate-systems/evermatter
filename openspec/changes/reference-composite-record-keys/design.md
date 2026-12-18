@@ -33,21 +33,30 @@ A target with a single-field key keeps the short form, and `key` is refused ther
 
 ### D2. A missing part makes the reference unresolved
 
-If the declaring field is empty, the row has no reference, as today. If the declaring field has a value and another mapped field is empty, the reference reads `unresolved`. SQL's default treats any empty part as "no reference", which would hide a half-filled row. A canonical row ref in the declaring field still names its row by itself, and the other mapped fields are then not read.
+If the declaring field is empty, the row has no reference, as today. If the declaring field has a value and another mapped field is empty, the reference reads `unresolved`. An empty string counts as no value in every mapped field. SQL's default treats any empty part as "no reference", which would hide a half-filled row. A canonical row ref in the declaring field still names its row by itself, and the other mapped fields are then not read.
 
 ### D3. One function builds the matched key
 
-`ReferenceDeclaration.values(row)` returns hashable reference values that carry every part. `BoundReference` and `reference_index.match` hand them to one shared function that returns the canonical key text. Today each builds its own, so the duplicate goes and the two answers cannot drift.
+`ReferenceDeclaration.values(row)` returns hashable reference values that carry every part. A canonical row ref is the exception: its value carries only the ref, so two rows with one ref count as one value. `BoundReference` and `reference_index.match` hand them to one shared function that returns the canonical key text, or nothing when a part is missing, as `complete_natural_key` does. Today each builds its own, so the duplicate goes and the two answers cannot drift.
 
-Reports of unresolved values show every part. Otherwise one shelfmark in two libraries would list as two identical entries.
+Reports of unresolved values keep `value`, the declaring field's text, and add `key`, an object with the value of each target key field. Otherwise one shelfmark in two libraries would list as two identical entries. `record_governance` validates the inspection reply field by field, so it must admit `key`. Single-field references report as today.
 
 ### D4. A changed mapping rebuilds the inverse index
 
 `reference_index.revise` resets a field's index state when the target collection changes. It must also reset when `key` changes. Otherwise the old matches stay marked ready, and inverse reads are wrong.
 
-### D5. Every part must be readable
+### D5. Create and revise check the two sides separately
 
-A query through the reference depends on every mapped source field and on every key field of the target. It is refused with `QUERY_FIELD_UNAVAILABLE` when the caller may not read one of them. `inspect` and the inverse expansion omit the declaration in that case, as they do for a withheld source field.
+- **Source side, on every create and revise:** each mapped field exists, is top-level and single-valued, and the declaring field is one of them. Removing a mapped field is therefore refused, even when the declaration is unchanged.
+- **Target side, when the declaration or the type of a mapped field changes:** the target is admitted, every key field is mapped, and the types match. A target that is later deleted or withheld still never blocks an unrelated revise.
+
+### D6. Every part must be readable
+
+A query through the reference depends on every mapped source field and on every key field of the target. It is refused with `QUERY_FIELD_UNAVAILABLE` when the caller may not read one of them. `inspect` omits the inbound declaration in that case. An inverse expansion that names it is refused with the same code, as for a withheld source field today, because an omission would look like an empty answer.
+
+### D7. Agents can see the mapping
+
+The normalized contract of a collection shows `key` beside the target, so an agent can verify what it declared. The digest that field grants bind includes `key` only when it is declared, so grants on existing collections keep matching.
 
 ## Risks / Trade-offs
 

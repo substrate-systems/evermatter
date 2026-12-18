@@ -27,7 +27,7 @@ For a new or changed declaration, create and revise SHALL refuse a target that i
 
 ### Requirement: A reference to a composite key maps every key field
 
-When the target's natural key has more than one field, a single-valued top-level field SHALL declare `key`, which maps each key field of the target to a top-level, single-valued field of the row. The declaring field SHALL be one of them, and the others SHALL have the type of the key field they supply. Create and revise SHALL refuse a missing, incomplete, unneeded or mistyped `key`, and SHALL name every key field of the target and those without a valid source.
+When the target's natural key has more than one field, a single-valued top-level field SHALL declare `key`, which maps each key field of the target to a top-level, single-valued field of the row. The declaring field SHALL be one of them, and the others SHALL have the type of the key field they supply. A new or changed declaration with a missing, incomplete, unneeded or mistyped `key` SHALL be refused, naming every key field of the target and those without a valid source.
 
 #### Scenario: Loans refer to a catalogue with a two-field key
 
@@ -39,9 +39,23 @@ When the target's natural key has more than one field, a single-valued top-level
 - **WHEN** the same declaration omits `key`
 - **THEN** the revise is refused, and the refusal names `library` and `shelfmark` as the key fields to map
 
+### Requirement: A revise keeps every mapped source field
+
+Every create and revise SHALL refuse a manifest whose `key` names a field that the manifest lacks or that is not top-level and single-valued, also when the declaration is unchanged. A changed type of a mapped field SHALL be checked against the target as a changed declaration is. A target that is later deleted or withheld SHALL NOT block a revise that changes neither.
+
+#### Scenario: A mapped field is removed
+
+- **WHEN** an owner removes `lending_library` from Loans while `item_mark` still maps it
+- **THEN** the revise is refused, and the refusal names the field and the reference that uses it
+
+#### Scenario: The catalogue is gone
+
+- **WHEN** Catalogue was deleted and the owner revises an unrelated field of Loans
+- **THEN** the revise commits
+
 ### Requirement: A composite reference resolves by all its parts
 
-The mapped values SHALL together match the target's natural key. A declaring field that holds a value while another mapped field holds none SHALL read `unresolved`. A canonical row ref in the declaring field SHALL resolve by itself. One function SHALL build the matched key for forward resolution and for the inverse index, and reports of unresolved values SHALL show every part.
+The mapped values SHALL together match the target's natural key. A declaring field that holds a value while another mapped field holds none SHALL read `unresolved`. A canonical row ref in the declaring field SHALL resolve by itself. One function SHALL build the matched key for forward resolution and for the inverse index, and a report of an unresolved value SHALL add `key`, the value of each target key field, to the declaring field's value.
 
 #### Scenario: One part of the key is missing
 
@@ -64,7 +78,7 @@ A revise that changes `key` SHALL reset the inverse index of that reference. An 
 
 ### Requirement: A composite reference needs every part to be readable
 
-A query that depends on a composite reference SHALL be refused with `QUERY_FIELD_UNAVAILABLE` when the caller cannot read a mapped source field or any field of the target's natural key. `inspect` SHALL omit an inbound declaration with a mapped source field that is withheld from the caller.
+A query that depends on a composite reference SHALL be refused with `QUERY_FIELD_UNAVAILABLE` when the caller cannot read a mapped source field or any field of the target's natural key. `inspect` SHALL omit an inbound declaration with a mapped source field that is withheld from the caller, and an inverse expansion that names it SHALL be refused with the same code.
 
 #### Scenario: A withheld library field
 
