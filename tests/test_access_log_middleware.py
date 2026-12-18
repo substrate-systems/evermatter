@@ -66,9 +66,12 @@ def test_mints_and_injects_request_id_when_absent(caplog: pytest.LogCaptureFixtu
     downstream_headers = dict(seen_scopes[0]["headers"])
     minted = downstream_headers[b"x-exomem-request-id"].decode("latin-1")
     assert minted  # a value was minted
+    # Both spellings are stamped with the same value.
+    assert downstream_headers[b"x-evermatter-request-id"].decode("latin-1") == minted
 
     response_headers = _response_headers(sent)
     assert response_headers[b"x-exomem-request-id"].decode("latin-1") == minted
+    assert response_headers[b"x-evermatter-request-id"].decode("latin-1") == minted
 
     record = next(r for r in caplog.records if getattr(r, "event", None) == "http_request")
     assert record.fields["request_id"] == minted
