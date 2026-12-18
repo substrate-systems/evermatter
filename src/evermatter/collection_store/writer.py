@@ -598,6 +598,20 @@ class CollectionWriter:
                                                  min(max_candidates, max_raw_candidates))
             return manifests, len(entries)
 
+    def released_manifest(self, selector):
+        """The manifest that `discover_collections` releases for the one admitted collection ``selector`` names, or None.
+
+        It decides only that collection's visibility, so a caller that needs one collection does not pay for
+        every collection in the store.
+        """
+        with self.read_snapshot():
+            proof = self._ownership_proof()
+            entry = proof.selected(self.root, selector)
+            if entry is None or entry["collection_id"] not in proof.admitted:
+                return None
+            manifests = self._released_manifests([(entry["collection_id"], entry["manifest_path"])], None, 1)
+            return manifests[0] if manifests else None
+
     def _released_manifests(self, entries, authorize_path, limit) -> tuple:
         """The field-planned manifests of those of ``entries`` that the caller may see, at most ``limit`` of them."""
         manifests = []
@@ -652,17 +666,18 @@ class CollectionWriter:
             return tuple(cid for cid in identities
                          if cid in paths and self._shown(cid, paths[cid], authorize_path))
 
-    def released_item_keys(self, collection_id, item_keys):
-        """The item keys of ``item_keys`` that name a Planning row of ``collection_id`` that this caller may read.
+    def released_item_keys(self, collection_id, item_keys, *, facade_profile="planning"):
+        """The item keys of ``item_keys`` that name a row of ``collection_id`` that this caller may read.
 
-        The collection is admitted as a Planning query admits it, so a collection the caller may not read, an
-        unknown one and one of another profile release nothing. The rows are then decided together
-        (`OperationAuthorization.released_rows`): one decision for each set of rows that the policy treats alike.
+        The collection is admitted as a query of ``facade_profile`` admits it, so a collection the caller may not
+        read and an unknown one release nothing; a Planning caller also gets nothing from another profile. The
+        rows are then decided together (`OperationAuthorization.released_rows`): one decision for each set of
+        rows that the policy treats alike, where `_allowed_item_keys` decides each row.
         """
         wanted = json.dumps(sorted(set(item_keys)))
         with self.read_snapshot():
             try:
-                self._collection(collection_id, facade_profile="planning")
+                self._collection(collection_id, facade_profile=facade_profile)
             except collections.CollectionError:
                 return frozenset()
             rows = dict(self.connection.execute(
