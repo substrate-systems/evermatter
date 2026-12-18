@@ -589,3 +589,19 @@ def test_a_read_only_vault_names_the_vault_that_takes_the_save_instead(site, ser
 
     assert code != 0
     assert "Home vault at https://home.example/mcp takes saves instead" in err + out
+
+
+def test_a_refusal_prints_one_line_with_no_terminal_control():
+    """Defect this prevents: a reply from another service cleared the screen or printed a fake second line."""
+    refusal = {
+        "code": "VAULT_READ_ONLY",
+        "user_summary": "Archive\x1b[2J is read-only, so nothing changed.\nFAKE: saved ok",
+        "primary": {"label": "Home\x1b[2Jvault", "address": "https://home.example/mcp", "vault_id": "v"},
+        "retry": {"after_s": "5\x1b[2J"},
+    }
+
+    message = str(link_save._Refused("the save", refusal))
+
+    assert "is read-only" in message
+    assert "\x1b" not in message and "\n" not in message
+    assert "takes saves instead" not in message and "run the command again" not in message

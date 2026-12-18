@@ -192,12 +192,26 @@ def _lookup(name: str, path: Path) -> tuple[str, str]:
     return status, value
 
 
-def _rebound_to(vault: Path, path: Path) -> bool:
-    """Whether the file's own vault path names `vault`: a rebind rewrites the file before the next upgrade
-    rewrites the manifest, so until then the file describes the vault the service serves."""
+def _rebound_to(vault: Path, path: Path) -> bool | None:
+    """Whether the file's own vault path names `vault`, or None when the file cannot say which vault it names.
+
+    A manifest written before a rebind still names the old vault, and the file then describes the one served.
+    """
     status, value = _lookup(VAULT_PATH_ENV, path)
-    # A relative path names no vault: the service never serves one, and it would resolve against this process.
-    return status == "set" and Path(value.strip()).is_absolute() and _resolved(value.strip()) == vault
+    if status in ("unreadable", "conflict"):
+        return None
+    if status != "set":
+        return False
+    # A relative path resolves against each reader's own working directory, so it cannot identify the served vault.
+    if not Path(value.strip()).is_absolute():
+        return None
+    return _resolved(value.strip()) == vault
+
+
+def _clears(status: str, name: str) -> str:
+    """The settings that clear a hold: an unreadable file holds both spellings, and each one clears on its own."""
+    names = READ_ONLY_ENVS if status == "unreadable" else (name,)
+    return " and ".join(f"{each}=0" for each in names)
 
 
 def _read_fallback(vault: Path) -> _Fallback:
@@ -206,7 +220,16 @@ def _read_fallback(vault: Path) -> _Fallback:
 
     # Windows has no `service.env` path: a CLI process there reads its own environment only.
     path = service_env_path()
-    if path is None or not os.path.lexists(path):
+    if path is None:
+        return _NO_FALLBACK
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return _NO_FALLBACK
+    except OSError as error:
+        # A closed config folder hides the manifest as well, so a hold here would freeze every vault; say it instead.
+        _warn_once("service.env", str(path), f"{path} cannot be checked ({error.strerror}); "
+                   f"a read-only mode it sets is not read; give this user search (x) permission on {path.parent}")
         return _NO_FALLBACK
     managed = managed_vault_root()
     if managed is None:
@@ -222,12 +245,17 @@ def _read_fallback(vault: Path) -> _Fallback:
             if status == "set":
                 modes[name] = value
             elif status in ("unreadable", "conflict"):
-                unknown[name] = f"{path} cannot say {name} ({status}); {hold.replace('{name}', name)}"
+                unknown[name] = f"{path} cannot say {name} ({status}); {hold.replace('{name}=0', _clears(status, name))}"
         return _Fallback(modes, unknown, unnamed=hold)
-    if _resolved(managed) != vault and not _rebound_to(vault, path):
+    rebound = _resolved(managed) == vault or _rebound_to(vault, path)
+    if not rebound:
         # The file describes the managed install's default vault, which the manifest names without reading it.
         if not any(os.environ.get(name, "").strip() for name in READ_ONLY_ENVS):
-            _warn_once("service.env", str(path), f"{path} belongs to another vault; this process reads only its own environment")
+            # A file that cannot name its vault is not held either: the manifest is positive evidence that the file
+            # describes another vault, which stays held. The installer keeps that evidence current after each run.
+            why = ("cannot say which vault it serves, and the install manifest names another"
+                   if rebound is None else "belongs to another vault")
+            _warn_once("service.env", str(path), f"{path} {why}; this process reads only its own environment")
         return _NO_FALLBACK
     values: dict[str, str] = {}
     fail_closed: dict[str, str] = {}
@@ -238,7 +266,7 @@ def _read_fallback(vault: Path) -> _Fallback:
         elif status in ("unreadable", "conflict") and name in READ_ONLY_ENVS:
             # A writable vault that refuses one CLI write costs less than a read-only vault that takes one.
             fail_closed[name] = (f"{path} cannot say {name} ({status}); the vault serves read-only; "
-                                 f"repair the file, or set {name}=0 in this process's environment")
+                                 f"repair the file, or set {_clears(status, name)} in this process's environment")
     return _Fallback(values, fail_closed)
 
 
