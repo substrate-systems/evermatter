@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.248.0](https://github.com/substrate-systems/evermatter/compare/v0.247.1...v0.248.0) (2026-12-18)
+
+
+### Features
+
+* name the vault behind every answer and add a vault read-only mode ([#4038](https://github.com/substrate-systems/evermatter/issues/4038)) ([9b7bae6](https://github.com/substrate-systems/evermatter/commit/9b7bae6f14a88be89cb0690c216b42b07a4eeeb5))
+
+
+### Bug Fixes
+
+* say plainly when a read-only memory refuses, and close the read-only mode's remaining gaps ([#4231](https://github.com/substrate-systems/evermatter/issues/4231)) ([ed97ec5](https://github.com/substrate-systems/evermatter/commit/ed97ec5bf5c30089b88f3572ece7e91f63002cef))
+* **search:** keep answering when an update also rebuilds stored notes ([#4224](https://github.com/substrate-systems/evermatter/issues/4224)) ([68a0f5e](https://github.com/substrate-systems/evermatter/commit/68a0f5eafee930cb3e05d6e94681d064d5ff1e0f))
+* **units:** name the linking pages when a text edit drops or retires a linked line ([#4228](https://github.com/substrate-systems/evermatter/issues/4228)) ([9f1950d](https://github.com/substrate-systems/evermatter/commit/9f1950dfb90b019417a7028d78f25b28478546ee))
+* **units:** name the pages whose links a removed line breaks ([#4226](https://github.com/substrate-systems/evermatter/issues/4226)) ([0b6c339](https://github.com/substrate-systems/evermatter/commit/0b6c33982cc6be9a9e9ee61f4a1e7f79bcdba883))
+
 ## [0.247.1](https://github.com/substrate-systems/evermatter/compare/v0.247.0...v0.247.1) (2026-12-18)
 
 
