@@ -118,7 +118,7 @@ The numbers come from the stored file and the request, never from the text of th
 | `pending` | A job is at work on it | the phase |
 | `failed` | It ended without the part, and an action or a later try can change that | the reason and the next step |
 | `unavailable` | None exists | the reason, which says what shows that |
-| `not_fetched` | Nobody asked, it is not offered here, it was removed, or the caller may not read the page | the reason and the call that fetches it, when one exists |
+| `not_fetched` | Nobody asked, it is not offered here, it was removed, or the caller may read no page of it | the reason and the call that fetches it, when one exists |
 
 A part that can be read stays `present` while more of it is fetched. The state of that fetch is under `more` in the same part, with its own reason and next step. When the discussion file records a reply limit of 0, `more` reads `not_fetched` and names the call for the replies. A file without recorded limits does not show whether replies were read, so `more` does not mention them.
 
@@ -161,9 +161,11 @@ Closest existing option: `emitted_parent`, which shows a frame as its video. Gap
 
 **How a page states its track.** Each page that this change files states `uploader` or `automatic` in a new field, `caption_track`. A page from `ingest-media-links` lacks it, and nothing writes to that page. A missing field means "read the header": the `Captions:` line says whose captions they are, in one of two fixed sentences. When the line is neither, the track is listed as unknown, and a request for a named track fetches it. A missing field never means the uploader's track, because that would be a guess.
 
-**Which tracks are translations.** The `Language:` line of each header says so. A track "not the language of the video" lists as a translation and answers no request for `uploader`. Both lines are a stored format from now on, so a new wording must keep a reader for them.
+**Which tracks are translations.** The `Language:` line of each header says so. A track "not the language of the video" lists as a translation and answers no request for `uploader`.
 
-**Which one the agent reads first.** The uploader's, when it is in the video's language, because a person wrote it. Otherwise the automatic one. The part gives that page as `page`, and lists every track in `tracks` with its label, its language, its state and its page. A save that names no track looks for the uploader's first. So when it took the automatic one, the uploader's track reads `failed` with the neutral reason of D3. `not_fetched` would invite a call that repeats the same search.
+**When the uploader's track was not found**, the header of the automatic track gets one more line. It says that the save looked for the uploader's track and found none in the video's language. These lines are a stored format from now on, so a new wording must keep a reader for them.
+
+**Which one the agent reads first.** The uploader's, when it is in the video's language, because a person wrote it. Otherwise the automatic one. The part gives that page as `page`, and lists every track in `tracks` with its label, its language, its state and its page. When the saved header says that the save found no track by the uploader, that track reads `failed` with this reason, until a later call asks for it. `not_fetched` would invite a call that repeats the same search. A page without the line does not show that anyone looked, so there the track reads `not_fetched` and names the call.
 
 **The job.** A further track takes a text job: the comments job of today, with the `text` step in place of the `comments` step and a record of its own. It needs no pointer. It shares the bounds of the comments jobs and the lane of their default reads. A first save with `both` files the first track in its own reply, and the other one follows.
 
@@ -175,7 +177,7 @@ Closest existing option: `emitted_parent`, which shows a frame as its video. Gap
 
 **A limit that the call leaves out** takes the default, or what the newest page records when that is more. So a call for the replies alone, after a large read, reads as many comments as that read. A limit that the call gives is taken as it is, so a read that reached its time limit can be asked again with a smaller count.
 
-**Which page the agent reads.** The part's `page` and `route` are those of the newest discussion. `route` is the whole call that reads the comments, most liked first, as `ingest-media-links` gives it. `earlier` lists the other pages, newest first, each with its date, its counts and its own `route`. It leaves out a page that the caller may not read, and nothing in the reply says so. When an earlier page answers a call, the sentence gives the counts of that page, and the reply names its entry in `earlier`.
+**Which page the agent reads.** The part's `page` and `route` are those of the newest discussion that the caller may read. `route` is the whole call that reads the comments, most liked first, as `ingest-media-links` gives it. `earlier` lists the older ones that the caller may read, newest first, each with its date, its counts and its own `route`. Nothing in the reply says that a page was left out. When the caller may read none, the part gives the neutral answer of `ingest-media-links`. When an earlier page answers a call, the sentence gives the counts of that page, and the reply names its entry in `earlier`.
 
 **Every read that brings comments is filed**, also one that brings fewer than the saved page holds. Otherwise the limit would not be recorded, and the same call would read the site again each time.
 
