@@ -1,34 +1,34 @@
 ## 1. Subjects
 
-- [ ] 1.1 Add `graph_unit_subjects` to `epistemic_graph.create_row_schema` with both indexes. Delete its rows wherever a page's `graph_unit_links` rows are deleted. Register it in the store guard, governed views and the table registry (D2).
-- [ ] 1.2 Derive `wikilink` and `relation:<kind>` subject rows for each unit in both modes. Keep the page-level `links_to` edge unchanged (D1).
-- [ ] 1.3 Make the name-mention walk emit one subject row per unit and Entity. Keep the one-per-page `mentions` edge unchanged. Cap a page at 256 rows and report `subjects_truncated` (D1, D2, D13).
-- [ ] 1.4 Add `units_concerning`: resolve the key set from path, title and aliases; order current units first; label superseded units with their successor; apply egress; report coverage and continuation (D3, D4).
-- [ ] 1.5 Prove an old reference leads to its successor on a read by reference, and add it where it is missing (D6).
+- [ ] 1.1 Add `graph_unit_subjects` with its currency columns and both indexes. Delete its rows wherever a page's `graph_unit_links` rows are deleted. Register it in the store guard, governed views and the table registry (D2).
+- [ ] 1.2 Derive `wikilink` and `relation:<kind>` subject rows for each unit, keyed as D2 says. Keep the page-level `links_to` edge unchanged (D1).
+- [ ] 1.3 Make the name-mention walk emit one subject row per unit and Entity, without the page-level exclusions. Keep the one-per-page `mentions` edge unchanged (D1).
+- [ ] 1.4 Add `units_concerning`: resolve the key set, order the three currency groups, check cross-page supersession on the returned page, apply egress before paging, and report the graph's coverage states (D3, D4).
+- [ ] 1.5 Serve the read as `read_page(part="about")`, including the vault's mode (D4, D7).
 
-## 2. Sources and time on units
+## 2. References and writes
 
-- [ ] 2.1 Keep a compact unit's source citation on the unit. Resolve a passage key against the Source's declared passages, and refuse an unknown key identically at validation and commit (D7).
-- [ ] 2.2 Compute and keep `known_since` with its source, in both the incremental index and a full rebuild (D8).
-- [ ] 2.3 Add `observed_at` with precision as a governed key on rich kinds (D9).
+- [ ] 2.1 Serve `superseded_by` and the successor on a read by a superseded unit's reference (D7).
+- [ ] 2.2 Make `observe_memory` resolve a full unit reference passed in `unit`. Make its refusal name another note when the reference points there (D7).
+- [ ] 2.3 Make `create_note` accept the Entity fields the skill documents. Make an unknown-field refusal name the call that sets that field (D8).
+- [ ] 2.4 Promote a compact unit given a source citation to the dated default kind. Keep its anchor and its citation, and resolve a passage key, refusing an unknown key identically at validation and commit (D6).
 
 ## 3. Time, phase 1
 
-- [ ] 3.1 Label every `task_context` candidate and search hit with status, newest authored date and `history`. Rank a history lead after current material. Name no withheld successor (D10).
-- [ ] 3.2 Teach the three capture outcomes in the capture skill text (D11).
-- [ ] 3.3 Reproduce the review case read-only. Add a Source's publication time only if it fails (D14).
-- [ ] 3.4 Run `add-activation-temporal-currency` task 1.5 through `latency-measurements.yml`, then archive that change (D14).
+- [ ] 3.1 Label every `task_context` candidate and search hit with status, the newest authored date and `history`, from authored fields only. Name no withheld successor (D9).
+- [ ] 3.2 Teach the three capture outcomes in the capture skill text (D10).
+- [ ] 3.3 Run `add-activation-temporal-currency` task 1.5 through `latency-measurements.yml`, then archive that change (D12).
 
 ## 4. Migration and measurement
 
-- [ ] 4.1 Bump `epistemic_graph.SCHEMA_VERSION` to 19. Prove the store-mode rebuild answers `partial` until done, or else use the owner-version mechanism (D12).
-- [ ] 4.2 Measure the rebuild once on a synthetic vault; keep the timing in private evidence (D12).
-- [ ] 4.3 Add the shared-Entity notes and a `units_concerning` case to the latency suite (D13).
+- [ ] 4.1 Take owner version 16 and graph `SCHEMA_VERSION` 19. Prove the read answers `pending` until the rebuild is done, in both modes (D11).
+- [ ] 4.2 Measure the rebuild once on a synthetic vault. Keep the timing in private evidence (D11).
+- [ ] 4.3 Add shared-Entity notes and a `read_page(part="about")` case to the latency suite. Cite the `latency-measurements.yml` run ids after release.
 
 ## 5. Proof and delivery
 
 - [ ] 5.1 Write the handler-level test of the proof plan and the tests named there.
-- [ ] 5.2 Run the real-model check of the proof plan, stated in the ledger first, and record it in the eval-runs collection.
-- [ ] 5.3 Tell the recall-accuracy programme that `units_concerning` has shipped, with its contract.
-- [ ] 5.4 Run the full corpus, add a user note, and open the PR. Get a blind review, then merge and release. Accept the real superseded-fact recall after release.
+- [ ] 5.2 Have a blind evaluator label the capture cases. State the cost in the ledger, then run the paired real-model check and record it in the eval-runs collection.
+- [ ] 5.3 Send the recall-accuracy programme the `units_concerning` contract when it ships.
+- [ ] 5.4 Run the full corpus, add a user note, and open the PR. Get a blind review, then merge after `type-units-with-several-categories`, and release.
 - [ ] 5.5 Sync the specs and archive this change.
