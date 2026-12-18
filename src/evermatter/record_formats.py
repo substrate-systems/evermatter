@@ -74,8 +74,12 @@ _ITEM_PRESENTATION_CLOSE = re.compile(r"(?m)^<!-- /exomem-item-presentation:v1 -
 _VAULT_RELATION_KINDS = frozenset(
     {"memory", "note", "source", "evidence", "entity", "plan", "record", "page"}
 )
+#: The key that ties a stored row to its collection, and the key of the stamp a rendered view carries.
+#: The record format fixes both; other modules read them from here.
+COLLECTION_ID_FIELD = "collection_id"
+VIEW_STAMP_FIELD = "exomem_view"
 _SYSTEM_FIELDS = frozenset(
-    {"collection_id", "record_id", "item_version", "inferred", "ambiguous", "parent_record_id"}
+    {COLLECTION_ID_FIELD, "record_id", "item_version", "inferred", "ambiguous", "parent_record_id"}
 )
 
 
@@ -83,7 +87,7 @@ def _profile_system_fields(manifest: collections.CollectionManifest) -> frozense
     profile = profile_for(manifest.semantic_profile)
     return frozenset(
         {
-            "collection_id",
+            COLLECTION_ID_FIELD,
             profile.item_id_property,
             "item_version",
             "inferred",
@@ -953,13 +957,13 @@ def render_markdown_item(
     profile = profile_for(manifest.semantic_profile)
     frontmatter: dict[str, Any] = {
         "type": profile.item_type,
-        "collection_id": manifest.collection_id,
+        COLLECTION_ID_FIELD: manifest.collection_id,
         profile.item_id_property: collections.ItemIdentity(manifest.collection_id, item_key).key,
         "schema_version": manifest.schema.version,
     }
     frontmatter.update(values)
     if view_stamp is not None:
-        frontmatter["exomem_view"] = dict(view_stamp)
+        frontmatter[VIEW_STAMP_FIELD] = dict(view_stamp)
     audit_line = (
         f"# {profile.item_audit_marker}: {audit_correlation}\n" if audit_correlation else ""
     )

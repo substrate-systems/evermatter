@@ -31,7 +31,7 @@ from ..collection_store import admission, reference_declarations
 from ..structured_collections import CollectionError, parse_manifest_bytes
 from . import apply, build, canonical, collisions, mapped, switch, symbols, vocab, yaml_text
 from . import record as record_mod
-from .errors import WAY_OUT, PackError
+from .errors import WAY_OUT, PackError, raise_if_busy
 from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY, Pack, Part
 from .record import APPLY, CREATE, GONE, MAP_ACTION, PRESENT, RESOLVE, SKIP_ACTION
 from .source import OpenedSource
@@ -276,7 +276,8 @@ def _matches_landed(root: Path, landed: record_mod.PartRecord, page: str) -> boo
             return False
     try:
         manifest, text = record_memory.collection_manifest(root, page)
-    except (CollectionError, OpError):
+    except (CollectionError, OpError) as error:
+        raise_if_busy(error)
         return False
     return manifest.collection_id == landed.target and canonical.collection(*build.page_parts(text)) in (
         landed.base_hash, landed.closing_hash,
@@ -325,6 +326,12 @@ def _creatable(root: Path, plan: Plan, part: Part, page: str, detail: dict[str, 
         vault.PathGuard.capture(root, page, leaf_policy="absent")
     except vault.PathGuardError as error:
         return _collision(plan, part, page, error.reason, {"path": page}, COLLISION_VERBS, detail)
+    # The page writer files a new skill page under the spelling of a folder that looks the same (`Skills/_tra-sh` lands in an
+    # existing `Skills/_trash`), and install then cannot find the page where the plan put it. A collection's create keeps its spelling.
+    landing = vault.respell_new_path(root, page) if part.kind == KIND_SKILL else page
+    if landing != page:
+        return _collision(plan, part, page, f"the vault would file a new page at {page} as {landing}, because a folder with a look-alike name exists",
+                          {"path": landing}, COLLISION_VERBS, detail)
     plan.observed[part.id] = {"page": page, "absent": True}
     return PartPlan(part.id, part.kind, CREATE, page if part.kind == KIND_SKILL else None, page, detail)
 
@@ -402,6 +409,7 @@ def _mapped_manifest(inventory: collisions.Inventory, part: Part, reference: str
     try:
         return inventory.resolve(reference)
     except (CollectionError, OpError) as error:
+        raise_if_busy(error)
         raise PackError("PACK_MAP_TARGET_INVALID", f"preview could not verify {reference} as a collection for {part.id!r}.",
                         "Map using the existing collection's manifest path, or skip the part.", part=part.id) from error
 
@@ -460,8 +468,8 @@ def check_needs(plan: Plan) -> None:
                                    "fix": f"Map {target!r} onto an existing part, or stop skipping it, then preview again."})
 
 
-def _parsed(root: Path, plan: Plan, part: Part, *, strategy: str, relations: Any = None):
-    """The manifest as create would parse it, with the plan's identities and the pack's own relation entries in view."""
+def _parsed(root: Path, plan: Plan, part: Part, *, strategy: str):
+    """The manifest as create would parse it, with the plan's identities in view."""
     leave_out = frozenset()  # a cycle's closing references are valid at preview: every target is a pack part
     text = build.collection_text(root, part, identity=build.placeholder_identity(plan.pack.id, part.id),
                                  identities=plan.identities, methods=plan.methods, links=plan.links,
@@ -532,11 +540,11 @@ def validate_collections(root: Path, plan: Plan) -> None:
         if open_parts.intersection(part.depends_on):
             continue
         try:
-            manifest = _parsed(root, plan, part, strategy=plan.strategy, relations=relations)
+            manifest = _parsed(root, plan, part, strategy=plan.strategy)
             refusal = records.store_only_refusal(manifest) if plan.strategy != "sqlite" else None
             if refusal is not None:
                 _store_precondition(plan, part, refusal)
-                manifest = _parsed(root, plan, part, strategy="sqlite", relations=relations)
+                manifest = _parsed(root, plan, part, strategy="sqlite")
             records.require_valid_manifest(root, manifest, relations=relations)
             if manifest.semantic_profile != RECORDS_PROFILE.name:
                 raise CollectionError("RECORDS_PROFILE_REQUIRED", f"a pack collection is a {RECORDS_PROFILE.name} collection, and this one is {manifest.semantic_profile}")
@@ -567,6 +575,7 @@ def validate_collections(root: Path, plan: Plan) -> None:
                     try:
                         target = inventory.resolve(item_target.target, recorded_page=item_target.page)[0]
                     except (CollectionError, OpError) as error:
+                        raise_if_busy(error)
                         raise PackError(error.code, f"The reference target {target_id!r} of {part.id!r} could not be verified.",
                                         "Restore the referenced collection or remove the reference, then preview again.",
                                         part=part.id, target=target_id) from error
@@ -668,7 +677,8 @@ def resolution_detail(root: Path, plan: Plan, part: Part, landed: record_mod.Par
     if landed.disposition == record_mod.MAPPED and landed.kind == KIND_COLLECTION and landed.target:
         try:
             _manifest, text = inventory.resolve(landed.target, recorded_page=page)
-        except (CollectionError, OpError):
+        except (CollectionError, OpError) as error:
+            raise_if_busy(error)
             before_hash = None
         else:
             before_hash = vault.content_hash(text)

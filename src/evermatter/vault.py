@@ -195,6 +195,8 @@ EXCLUDED_FIELD_CODE = "EXCLUDED_FIELD"
 #: stamps with its instant. The page schema fixes both; they are protocol keys, not vocabulary.
 TYPE_FIELD = "type"
 UPDATED_FIELD = "updated"
+#: The frontmatter key that a new page stamps once with its creation instant.
+CREATED_FIELD = "created"
 
 # The broader `auto_*` exclusion documented in
 # `_scaffold/_Schema/references/frontmatter.md` is deliberately deferred: it is
@@ -570,6 +572,9 @@ def resolve_vault(env_var: str = "EVERMATTER_VAULT_PATH") -> Path:
     not point at a vault, or if the vault cannot say its layout (`layout.LayoutError`, which
     names the record to write). (This is cross-platform: there are no machine-specific
     fallback paths — every host sets the env var to its own vault.)
+
+    The returned root is canonical. Writers compare a page's path with the resolved root, so a root that keeps
+    another spelling of the folder, such as a symlink or a Windows 8.3 short name, refuses every edit.
     """
     override = os.environ.get(env_var)
     if not override:
@@ -579,7 +584,7 @@ def resolve_vault(env_var: str = "EVERMATTER_VAULT_PATH") -> Path:
             f'  macOS/Linux:  export {env_var}="/path/to/your/Obsidian"\n'
             f'  Windows:      setx {env_var} "C:/path/to/your/Obsidian"'
         )
-    path = Path(override)
+    path = Path(override).resolve()
     if not _is_vault(path):
         raise RuntimeError(
             f"{env_var}={override!r} does not look like a vault "

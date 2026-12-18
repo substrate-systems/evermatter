@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .. import request_budget
+from ..save_answer import BUSY_CODE
 
 
 class PackError(ValueError):
@@ -23,6 +24,16 @@ class PackError(ValueError):
             "outcome": f"{self.reason} {self.fix}",
             "diagnostics": {"code": self.code, **self.details},
         }
+
+
+def raise_if_busy(refusal: BaseException) -> None:
+    """Raise a busy refusal from the collection store as it is: the store is only occupied, and the caller retries.
+
+    A part that could not be read because the store was busy is no fault of the part, so no caller records it as
+    unverifiable, moved or held.
+    """
+    if getattr(refusal, "code", None) == BUSY_CODE:
+        raise refusal
 
 
 #: Said by every refusal of an unfinished install or upgrade: a rerun cannot finish what only the commit refuses.
