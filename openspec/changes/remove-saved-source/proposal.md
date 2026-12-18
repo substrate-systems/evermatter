@@ -12,7 +12,7 @@ People need to remove what they saved: their own mistakes, and material that som
 - Removal takes the Source's whole correction chain, its copies in Trash, its original file, the further pages of a long text, the frames of a video, its previews, its comments page and its search rows. A file that another page still uses stays.
 - A citation does not block removal. Citing pages stay as written, and the reply lists them.
 - The old reference answers "removed on this date". A returning file, a late queued save and a running fetch cannot bring the content back. A deliberate new save can.
-- The reply names each place as removed, remaining with an end date, or unknown. It says "removed" only when every place in the service is proven empty.
+- The reply names each place as removed, remaining with an end date, or unknown. Its first sentence always names the copies that are left.
 
 ## What stays the same
 
@@ -22,7 +22,7 @@ People need to remove what they saved: their own mistakes, and material that som
 
 ## Scope of the first version
 
-It serves a personal server in store mode. A file-mode vault and a Cloud cell refuse with a plain reason. Cloud needs a gateway that can confirm the person's decision, and that is a separate change. Saving text from video links on Cloud stays off until a cell can remove it.
+It serves a personal server in store mode that has an owner sign-in. A file-mode vault and a Cloud cell refuse with a plain reason. Cloud needs a gateway that can confirm the person's decision, and that is a separate change. Saving text from video links on Cloud stays off until a cell can remove it.
 
 ## Reuse
 
@@ -39,10 +39,10 @@ The delete path of the vault store already removes a page row, queues the file's
 - `original-replica-custody`: the filesystem store can delete one replica, for a removal only.
 - `busy-write-intake`: a removal deletes the arguments of a failed save that carries the Source.
 
-The store's rule for files that return is in the active change `make-vault-store-canonical`. `source-removal` states the exception, and that change gets a sentence that points to it, agreed with its owner.
+The store's rule for files that return is in the active change `make-vault-store-canonical`. `source-removal` states the exception, and a task here adds a sentence to that change, after its owner has reviewed it.
 
 ## Impact
 
 - Code: the store's commit and schema, the importer, the projector, the original pool, the table and sidecar registries, the queued-save replay, link acquisition, the confirmation page and the command line.
-- Data: two new store tables, in the schema version after the one that adds item dates.
+- Data: two new store tables, in the next free schema version when this change merges.
 - `erase-captured-source-in-store` is withdrawn unbuilt. This change replaces its store work, and the rest of it served only enrolled Sources.

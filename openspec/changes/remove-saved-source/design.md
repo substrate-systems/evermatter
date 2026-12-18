@@ -22,13 +22,13 @@ Load target: a personal vault with 100,000 pages and one removal at a time.
 
 `sources.remove` takes one Source reference. It is a new operation beside `sources.erase`, which stays the service callers' own. The call changes nothing. It returns the plan and a single-use link. The plan says what goes, which shared files stay, which pages hold copied text, which pages cite the Source, and which backups hold it and until when.
 
-The person confirms on the owner's confirmation page. That page needs a fresh sign-in and refuses a request with an `authorization` header, as it does for a kept save. The page itself shows the Source's title and the whole set from the store, so the person does not depend on the agent's account of it. The confirmation carries a digest of that set. When the set has changed since the page was shown, the commit refuses and the page shows the new set.
+The person confirms on the owner's confirmation page. That page needs a fresh sign-in and refuses a request with an `authorization` header, as it does for a kept save. The page itself shows the Source's title and the set from the store, so the person does not depend on the agent's account of it. A long list, such as the frames of a video, shows its first entries and its full count. The confirmation carries a digest of the whole set. When the set has changed since the page was shown, the commit refuses and the page shows the new set.
 
-An install without an owner sign-in has no such page. There, `evermatter sources remove <ref>` at a terminal on the vault's host shows the same set, and the person types the Source's title. It refuses input that does not come from a terminal. An install with an owner sign-in refuses this command and prints the link.
+There is no other way to confirm. An install without an owner sign-in has no such page, so it refuses the removal and names the sign-in as what is missing. A confirmation at a terminal was considered and dropped: a command cannot tell from its own environment whether the service has a sign-in, and an agent with a shell could type the answer.
 
 No argument of the operation confirms it, so neither a model's mistake nor text in a saved page can. The same call with the same reference reports progress at any time.
 
-Limit: an agent that controls the person's own signed-in browser, or a terminal on an install without a sign-in, can act as the person. Nothing in the service can tell them apart.
+Limit: an agent that controls the person's own signed-in browser can act as the person. Nothing in the service can tell them apart.
 
 ### D2. What one Source is
 
@@ -52,7 +52,7 @@ While a governed deletion or recovery is open on one of the paths, the confirmat
 
 An original's bytes go only when no other binary record in the store holds the same digest. The commit reads that from the store's own table, because the derived media ledger can answer "unknown". The file is deleted later, so the work step reads the table again, under the guard that a filing of the same bytes also takes, just before it deletes. A person who saves the same file again in between keeps it.
 
-**Freed space.** Backups copy free pages too, so a deleted row is not enough. Every connection that writes the store, a sidecar or a state database turns on `secure_delete`. That setting does not reach a full-text index: its old segments keep the deleted words. The first removal in a vault therefore sets the `secure-delete` option on each full-text table, optimizes it, and rewrites each database file once with `VACUUM`, which also clears what earlier edits left. Later removals need no rewrite. The rewrite runs on the store thread as part of the work list and needs free disk of about the file's size. Without that space, the place reads `unknown` with this reason.
+**Freed space.** Backups copy free pages too, so a deleted row is not enough. Every connection that writes the store, a sidecar or a state database turns on `secure_delete`, through one shared helper, because the setting holds for one connection only. That setting does not reach a full-text index: its old segments keep the deleted words. The first removal in a vault therefore sets the `secure-delete` option on each full-text table, optimizes it, and rewrites each database file once with `VACUUM`, which also clears what earlier edits left. Later removals need no rewrite. A build of SQLite without that option optimizes the full-text tables after every removal instead. The rewrite runs on the store thread as part of the work list and needs free disk of up to twice the file's size. Without that space, the place reads `unknown` with this reason.
 
 ### D4. The work after the commit finishes by itself
 
@@ -60,8 +60,8 @@ Each step can repeat, and its result is written to the marker:
 
 1. Delete the projected files and the previews. A file whose bytes are not those of the confirmed set is left alone and reported as a returned file.
 2. Delete each original from the pool after the second check of D3. This needs a new removal call there, because today only cache eviction deletes a pool file.
-3. Delete each replica in a `filesystem` store, which gets a removal call for this. When that store is away, the work list keeps the item, the reply says `remaining`, and the replica goes when the store is back. A B2 store has a key without a delete right on purpose, so its copy is recorded as remaining.
-4. Drop the rows in each sidecar index, then look for them.
+3. Delete each replica version that no other live binding lists, in each store that can delete. Filings of the same bytes share one stored version, so the bindings are read under the publication guard just before the delete, also when a store comes back later. First retire the Source's own replica rows, queued copies and damage records. A check then does not take the missing version for damage and does not copy it back. The `filesystem` store gets a removal call for this. A B2 store has a key without a delete right on purpose, so its copy is a kept copy. While a store that can delete is away, the item stays on the work list and the reply says `remaining`.
+4. Clear each other place that the registries of D6 name, in the way that its entry says, then check it. These are the sidecar indexes and the state files and databases.
 5. Close queued, failed and kept saves, upload holds, fetch jobs and comments jobs that carry the Source, and delete their arguments. They are found by reference, by address or by digest, never by words in their text.
 6. Clear the description of the Source in the activity log and the index page, and delete its held exports.
 7. Do the rewrite of D3 when this is the vault's first removal, then truncate each write-ahead log.
@@ -91,9 +91,15 @@ A service that does not know the marker must not write to the store, so the chan
 
 ### D6. The list of places
 
-The reply comes from registries, not from a list in the operation. The store's table registry and the sidecar registry get one more attribute for each table. A third registry covers the files in the state directory. An entry says either that the place holds no text of a Source, with the reason, or how removal clears it and how its absence is checked. There is no third kind of entry, so the change is not finished while a place is undecided. A test walks a used vault and fails on a table or a state file that no registry names.
+The reply comes from registries, not from a list in the operation. The store's table registry and the sidecar registry get one more attribute for each table. A third registry covers the files in the state directory. An entry is one of three kinds, a closed set that the registry's schema fixes:
 
-The places include the less obvious ones: face rows, media-job results and speech text, claims, entity evidence, read and query logs, replay receipts, held exports, and whole copies of the store that a migration, a layout change or a rollback left. Such a whole copy is not rewritten. It is listed as remaining, and the reply says how the owner deletes it.
+- `clear`: how removal clears the place and how its absence is checked;
+- `empty`: the place holds nothing that comes from a Source, with the reason. A vector, a face row and a preview come from a Source;
+- `kept`: the place is a whole copy that removal does not rewrite, with how the owner deletes it. Backups, replicas that cannot be deleted, and copies of the store that a migration, a layout change or a rollback left are of this kind.
+
+The change is not finished while a place has no entry. A test walks a used vault and fails on a table or a state file that no registry names.
+
+The places include the less obvious ones: face rows, media-job results and speech text, claims, entity evidence, read and query logs, replay receipts and held exports.
 
 `unknown` therefore has one meaning: a check that should have worked did not.
 
@@ -107,7 +113,7 @@ Each place has one state:
 | `remaining` | A copy stays. The reply gives the date when it ends, or says that it has none. |
 | `unknown` | The service could not check, with the reason. |
 
-The first sentence can be repeated as it is. It says "removed" only when every place in the service is `removed`. Otherwise it says that the Source is gone from reading and search, and how many places still hold a copy or could not be checked. A backup, a replica that cannot be deleted and a whole copy of the store are outside this sentence, and the reply always lists them after it. A backup's date is the latest one that its keep rules allow.
+The first sentence can be repeated as it is, and it always names what is left. When nothing is left anywhere, it says that the Source is removed. When every `clear` place is proven empty and kept copies exist, it says that the Source is removed from Evermatter and that copies remain in the named places, with their dates. In every other case it says that the Source is gone from reading and search, and which places still hold it or could not be checked. A backup's date is the latest one that its keep rules allow.
 
 The name of the Source stays in the change history and in the pages that cite it. The reply says so.
 
@@ -116,6 +122,7 @@ A caller who is not the owner gets the ordinary not-found answer for the old ref
 ### D8. Left out of the first version
 
 - File-mode vaults and Cloud cells. Saving a recording from a link is therefore offered only where removal works: on a personal server in store mode.
+- An install without an owner sign-in.
 - A delete right for B2.
 - Removing names from the change history.
 - Applying markers again after a backup is restored. The reply says that a restore brings the Source back until that backup ends.
@@ -125,5 +132,7 @@ A caller who is not the owner gets the ordinary not-found answer for the old ref
 
 - **A place nobody listed.** The walk test and a byte scan of the whole state directory in the proof are the guard.
 - **Larger commits.** Each door gets one indexed lookup, only in a vault that has a marker.
+- **A replica store that never comes back.** The removal would stay open. The owner can give that replica up, and it then counts as a kept copy with no end date.
+- **The rewrite changes row numbers.** SQLite may renumber rows in a table without a key. The proof compares search results before and after it.
 - **The first removal is slow.** It rewrites each database file once, and saves wait while the store's own file is rewritten. The plan says so before the person confirms.
 - **A replica store without delete.** The copy stays until the person deletes it there. The reply names it.

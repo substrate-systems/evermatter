@@ -35,13 +35,13 @@ The `filesystem` adapter, which also answers to the name `filesystem-test`, SHAL
 
 #### Scenario: A removed Source's replica
 
-- **WHEN** the owner removes a Source whose original has a replica in an available `filesystem` store
+- **WHEN** the owner removes a Source whose original has a replica in an available `filesystem` store and no other live binding lists that version
 - **THEN** that object is deleted, and no other object in the store changes
 
 #### Scenario: A removal while the store is away
 
 - **WHEN** the owner removes a Source while the `filesystem` store with its replica is unavailable
-- **THEN** the replica is reported as remaining, and the service deletes it when the store is back
+- **THEN** the replica is reported as remaining, and the service asks again for other bindings and then deletes it when the store is back
 
 ## ADDED Requirements
 
