@@ -169,7 +169,7 @@ When no captions could be read, the service SHALL file its details as a `citatio
 
 ### Requirement: A video that the site does not give is reported without a guess
 
-When the resolver reports a 429, a server error or no network as the cause, reaches its time limit or returns a malformed answer, the service SHALL file nothing and report `failed`. On any other resolver error it SHALL keep the link and report `saved_link_only`. The reason SHALL say that the service could not get the video now, and SHALL NOT state why. The resolver's message SHALL appear only in diagnostics.
+When the resolver reports a 429, a server error or no network as the cause, reaches its time limit or returns a malformed answer, the service SHALL file nothing and report `failed`. On any other resolver error it SHALL keep the link and report `saved_link_only`, with a reason that says that the service could not get the video now and SHALL NOT state why. The resolver's message SHALL appear only in diagnostics.
 
 #### Scenario: A rate limit with an HTTP status
 - **WHEN** the resolver fails because the site answered 429
