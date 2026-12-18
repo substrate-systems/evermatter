@@ -2687,7 +2687,7 @@ class CollectionWriter:
         if manifest.view_diagnostics:
             diagnostic = manifest.view_diagnostics[0]
             raise collections.CollectionError(diagnostic.code, diagnostic.reason)
-        reference_declarations.require_targets(self._operation, manifest)
+        reference_declarations.require_declarations(self._operation, manifest)
         link_declarations.require_relations(self.root, manifest)
         return manifest, manifest_text, declared, supplied
 
@@ -3971,7 +3971,7 @@ class CollectionWriter:
             diagnostic = proposed.view_diagnostics[0]
             raise collections.CollectionError(diagnostic.code, diagnostic.reason)
         record_formats.validate_storage_contract(proposed)
-        reference_declarations.require_targets(self._operation, proposed, current)
+        reference_declarations.require_declarations(self._operation, proposed, current)
         link_declarations.require_relations(self.root, proposed, current)
         if declared.kind == "intended":
             planning.require_planning_profile(proposed)

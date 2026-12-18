@@ -34,7 +34,7 @@ from . import (
 )
 from . import structured_collections as collections
 from .collection_profiles import profile_for
-from .collection_store import link_declarations
+from .collection_store import link_declarations, reference_declarations
 from .kbdir import managed_join
 
 log = logging.getLogger(__name__)
@@ -3691,13 +3691,17 @@ def require_valid_manifest(
         diagnostic = manifest.view_diagnostics[0]
         raise collections.CollectionError(diagnostic.code, diagnostic.reason)
     record_formats.validate_storage_contract(manifest)
+    reference_declarations.require_sources(manifest)
     link_declarations.require_relations(root, manifest, current, registry=relations)
 
 
 def _normalized_manifest_contract(
     manifest: collections.CollectionManifest,
 ) -> dict[str, Any]:
-    references = {item.dotted: item.collection for item in collections.declared_references(manifest.schema)}
+    declared = collections.declared_references(manifest.schema)
+    references = {item.dotted: item.collection for item in declared}
+    # Beside the target, so an agent can check what it mapped; absent for every single-field reference.
+    reference_keys = {item.dotted: dict(item.mapping) for item in declared if item.key}
     return {
         "collection_id": manifest.collection_id,
         "title": manifest.title,
@@ -3712,6 +3716,7 @@ def _normalized_manifest_contract(
         },
         "natural_key": list(manifest.schema.natural_key),
         **({"references": references} if references else {}),
+        **({"reference_keys": reference_keys} if reference_keys else {}),
         "fields": {
             name: {
                 "type": spec.type,

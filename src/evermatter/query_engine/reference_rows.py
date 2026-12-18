@@ -23,6 +23,7 @@ import functools
 from collections import Counter
 from dataclasses import asdict, dataclass
 
+from .. import structured_collections as collections
 from ..collection_store import typed_storage
 from . import cursors, ir, reductions, row_predicates, typed_rows
 from .buckets import Accumulator
@@ -124,14 +125,14 @@ class _Execution:
                 if field.alias == name:
                     needed.setdefault(hops[-1], set()).add(field.path)
             if len(hops) == 2:
-                needed.setdefault(hops[0], set()).add(hops[1].declaration.path[0])
+                needed.setdefault(hops[0], set()).update(hops[1].declaration.sources)
         return {bound: sorted(names) for bound, names in needed.items()}
 
     def dependencies(self) -> tuple[str, ...]:
         """The source fields the scan decodes: every base field used plus each hop's source field."""
         deps = {field.path for field in self.fields if field.alias is None and field.path != "item_key"}
         for _, hops in self.chains:
-            deps.add(hops[0].declaration.path[0])
+            deps.update(hops[0].declaration.sources)
         return tuple(sorted(deps))
 
     def names(self) -> list[str]:
@@ -366,8 +367,9 @@ class _Execution:
         for name, hops in self.chains:
             for position, bound in enumerate(hops):
                 entries = []
-                for value, target in sorted(bound._found.items(), key=lambda item: item[0]):
-                    entries.append([value, None if target is None else
+                for value, target in sorted(bound._found.items(), key=lambda item: collections.reference_sort_key(item[0])):
+                    entries.append([value if isinstance(value, str) else [value.text, [list(part) for part in value.parts]],
+                                    None if target is None else
                                     [target.item_key, self.reads.get((bound, target), {}),
                                      self.shown.get((bound, target))]])
                 seen.append([f"{name}#{position}", entries])

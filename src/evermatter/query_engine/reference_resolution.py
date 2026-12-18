@@ -22,7 +22,7 @@ from typing import Any
 
 from .. import state_paths
 from .. import structured_collections as collections
-from ..collection_store import derived_rows, governance
+from ..collection_store import derived_rows, governance, reference_declarations
 from .errors import QueryError
 
 #: Key values matched by one SQL statement, which keeps each statement's parameters few.
@@ -44,8 +44,11 @@ def unresolved_values(pairs: Counter) -> dict:
 
     ``pairs`` counts the rows holding each pair. The result also holds how many pairs there are.
     """
-    entries = [{"reference": name, "value": value, "rows": rows} for (name, value), rows in pairs.items()]
-    entries.sort(key=lambda item: (-item["rows"], item["reference"], item["value"]))
+    ranked = sorted(pairs.items(), key=lambda item: (-item[1], item[0][0], collections.reference_sort_key(item[0][1])))
+    entries = [{"reference": name, "value": collections.reference_text(value), "rows": rows,
+                # A composite value adds what each key field held, so one shelfmark in two libraries lists twice.
+                **({"key": dict(value.parts)} if isinstance(value, collections.ReferenceValue) else {})}
+               for (name, value), rows in ranked]
     return {"values": entries[:MAX_UNRESOLVED_VALUES],
             "truncated": len(entries) > MAX_UNRESOLVED_VALUES, "total": len(entries)}
 
@@ -238,17 +241,20 @@ def bind(session, source_collection_id: str, dotted_path: str) -> BoundReference
     declaration = next((found for found in collections.declared_references(source.manifest.schema)
                         if found.dotted == dotted_path), None)
     # An undeclared path and a withheld one read the same, so the error tells nothing about hidden fields.
-    if declaration is None or not source.plan.admits_member_path(declaration.path):
+    if declaration is None or not source.plan.admits_reference(declaration):
         raise QueryError("QUERY_FIELD_UNAVAILABLE", "this field is not available to resolve")
     target = session.admit_lookup(declaration.collection)
     if target.plan.natural_key_withheld:
         raise QueryError("QUERY_FIELD_UNAVAILABLE", "this field is not available to resolve")
-    key = target.manifest.schema.natural_key
     # A target whose key has changed since the declaration was accepted is no longer one this resolver can match.
-    if (len(key) != 1 or target.manifest.schema.fields[key[0]].type not in collections.REFERENCE_KEY_TYPES
-            or target.source is not derived_rows.STORE):
+    try:
+        reference_declarations.require_target_shape(
+            target.manifest, declaration, derived=False, field=declaration.location)
+    except collections.CollectionError:
+        raise QueryError("QUERY_UNAVAILABLE", "this reference's target can no longer be matched by key") from None
+    if target.source is not derived_rows.STORE:
         raise QueryError("QUERY_UNAVAILABLE", "this reference's target can no longer be matched by key")
-    return BoundReference(session, declaration, target, key[0])
+    return BoundReference(session, declaration, target)
 
 
 class BoundReference:
@@ -258,12 +264,11 @@ class BoundReference:
     declared field holds several values per source row.
     """
 
-    def __init__(self, session, declaration: collections.ReferenceDeclaration, target, key_field: str):
+    def __init__(self, session, declaration: collections.ReferenceDeclaration, target):
         self.session = session
         self.declaration = declaration
         self._target = target
-        self._key_field = key_field
-        self._found: dict[str, Target | None] = {}
+        self._found: dict[str | collections.ReferenceValue, Target | None] = {}
         self._links = None
 
     @property
@@ -283,7 +288,9 @@ class BoundReference:
     def many(self) -> bool:
         return self.declaration.many
 
-    def resolve(self, values: Iterable[str]) -> dict[str, Target | None]:
+    def resolve(
+        self, values: Iterable[str | collections.ReferenceValue],
+    ) -> dict[str | collections.ReferenceValue, Target | None]:
         """Map each distinct value to the target row it names, or None when no row it names is released.
 
         A value matches the target's natural key, exactly: case and spaces count, and text is
@@ -320,22 +327,22 @@ class BoundReference:
             values = self._links(values)
         return values
 
-    def _lookup(self, values: list[str]) -> dict[str, Target | None]:
-        found: dict[str, Target | None] = dict.fromkeys(values)
-        by_item_key: dict[str, list[str]] = {}
-        by_natural_key: dict[str, list[str]] = {}
+    def _lookup(self, values: list[str | collections.ReferenceValue]) -> dict[
+            str | collections.ReferenceValue, Target | None]:
+        found: dict[str | collections.ReferenceValue, Target | None] = dict.fromkeys(values)
+        by_item_key: dict[str, list] = {}
+        by_natural_key: dict[str, list] = {}
         for value in values:
-            ref = collections.parse_row_ref(value)
+            ref = collections.parse_row_ref(value) if isinstance(value, str) else None
             if ref is not None:
                 # A row reference to another collection is not a key that happens to spell like one.
                 if ref[:2] == (self.manifest.semantic_profile, self.collection_id):
                     by_item_key.setdefault(ref[2], []).append(value)
                 continue
-            try:
-                serialized = collections.manifest_natural_key(self.manifest, {self._key_field: value})
-            except (ValueError, collections.CollectionError):
-                continue  # text that cannot be this key's type names no row
-            by_natural_key.setdefault(serialized, []).append(value)
+            # The inverse index builds this key with the same function, so the two cannot name different rows.
+            serialized = collections.reference_natural_key(self.manifest.schema, value)
+            if serialized is not None:  # a value that cannot be this key names no row
+                by_natural_key.setdefault(serialized, []).append(value)
         for column, wanted in (("item_key", by_item_key), ("natural_key", by_natural_key)):
             for matched, row_id, item_key in self._rows(column, list(wanted)):
                 if self._released(item_key):
@@ -371,7 +378,7 @@ def bind_inverse(session, source_id: str, dotted: str, queried_id: str) -> Bound
     declaration = next((found for found in collections.declared_references(source.manifest.schema)
                         if found.dotted == dotted), None)
     if (declaration is None or declaration.collection != queried_id
-            or not source.plan.admits_member_path(declaration.path)):
+            or not source.plan.admits_reference(declaration)):
         raise QueryError("QUERY_FIELD_UNAVAILABLE", "this field is not available to resolve")
     if session._field_plans[queried_id].natural_key_withheld:
         raise QueryError("QUERY_FIELD_UNAVAILABLE", "this field is not available to resolve")
