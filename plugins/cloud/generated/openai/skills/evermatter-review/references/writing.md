@@ -224,7 +224,7 @@ Use this loop whenever a durable conclusion should enter Evermatter.
    pass, so they stay off unless you pass `suggest_links=true` to `create_note`.
 7. If a near-duplicate warning fires, prefer `edit_note` or `supersede_note` over a parallel page.
 8. If the write returned a `structure_suggestion`, answer it as below.
-9. Report one line: `Saved -> <title>`.
+9. Repeat `user_summary` in one line, including the vault name in parentheses.
 
 ## Closing a multi-step workflow
 

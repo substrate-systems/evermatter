@@ -846,7 +846,7 @@ def test_the_openai_actor_plays_the_follow_up_as_a_second_session_and_meters_bot
 ) -> None:
     sessions, spent = [], []
 
-    async def converse(spec, root, instructions, turns, model, max_turns, record, trace):
+    async def converse(spec, root, instructions, turns, model, max_turns, record, trace, *_, **__):
         sessions.append(list(turns))
         record["warm_seconds"] = 1.0 * len(sessions)
         tag = f"s{len(sessions)}"
@@ -896,7 +896,7 @@ def test_a_failed_follow_up_is_a_fault_of_the_unit_and_still_meters_the_main_ses
 ) -> None:
     calls, spent = [], []
 
-    async def converse(spec, root, instructions, turns, model, max_turns, record, trace):
+    async def converse(spec, root, instructions, turns, model, max_turns, record, trace, *_, **__):
         calls.append(turns)
         if len(calls) == 2:
             raise TimeoutError("provider timed out")

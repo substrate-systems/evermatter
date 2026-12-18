@@ -81,3 +81,60 @@ In a vault whose collection store routes at least one path, under an empty polic
 
 - **WHEN** `caller_restricted` reports, for the principal being decided for, that nothing, RAW included, can be withheld from it
 - **THEN** the principal is unrestricted, and any other principal is restricted
+
+## MODIFIED Requirements
+
+### Requirement: Proportional plaintext-free receipts
+
+Governed egress, withhold-token lifecycle, and governed content lifecycle events
+SHALL be recorded as receipts, while ordinary ungoverned L6 recall SHALL produce
+no receipt. A credential block from the always-on scrubber SHALL count as a
+governed decision even without policy files and MAY create only the reserved
+events subtree and sidecar while policy remains disabled.
+
+Every record SHALL use a versioned event-type schema. The common envelope SHALL
+require `schema`, stable `event_id`, `event_type`, `phase`, timestamp, machine
+instance, sequence, `prev`, and `hash`. A critical event id SHALL be
+deterministic from its operation identity. A read boundary SHALL mint a fresh id
+once per top-level invocation and retain it only for internal append retries.
+Required payloads SHALL be:
+
+- disclosure: top-level boundary id/type plus an `outcomes` array whose typed
+  members carry only applicable refs/content hashes/byte sizes, decision or
+  level, redaction/count summaries, principal/audience/purpose, policy
+  fingerprint, confirmation type, and scope ids/keyed label digests;
+- credential block: boundary metadata, principal/audience when known, and
+  redaction/count summaries, with policy/scope fields optional because no policy
+  need exist;
+- token mint/redeem: token-id digest, bounds fingerprint, and causation id, never
+  token bytes;
+- deletion/recovery: manifest digest, affected refs/content hashes, exact-state
+  digest, and causation id; and
+- critical intent/terminal: operation, prior and final-target composite digests,
+  an exact prepared digest when the caller uses staged activation, affected
+  content-free ids, and outcome.
+
+Mixed-level or aggregate responses SHALL use multiple typed `outcomes` in the
+one boundary event, not fabricate a single level. No schema SHALL permit
+released content, credentials, human scope labels, or plaintext logging.
+
+#### Scenario: Ungoverned recall writes nothing
+
+- **WHEN** an unrestricted caller's query runs at L6 on a vault with no policy,
+  releases in full every path that it decides, each a receipt-ordinary path,
+  the credential scrubber does not intervene, and no context-fit or method-fit
+  configuration selects the `api` placement
+- **THEN** no receipt is written
+
+#### Scenario: Governed release is receipted without plaintext
+
+- **WHEN** an item is released below full to an audience
+- **THEN** a receipt records the refs, hashes, sizes, level, audience, and policy
+  fingerprint, and contains neither the released text nor the scope's label text
+
+#### Scenario: Credential blocking is receipted without policy
+
+- **WHEN** the always-on scrubber blocks a credential-shaped value in an
+  otherwise ungoverned vault
+- **THEN** the block is receipted without recording the credential or released
+  plaintext

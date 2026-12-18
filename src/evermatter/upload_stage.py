@@ -30,7 +30,7 @@ from typing import BinaryIO
 
 from filelock import FileLock, Timeout
 
-from . import media_capacity, reserved_paths
+from . import directory_listing, media_capacity, reserved_paths
 from .kbdir import managed_root
 
 log = logging.getLogger(__name__)
@@ -223,7 +223,7 @@ class _StageDirectory:
         return leaf if self.fd is not None else os.fspath(self.path / leaf)
 
     def scan(self) -> contextlib.AbstractContextManager[Iterator[os.DirEntry[str]]]:
-        return os.scandir(self.fd if self.fd is not None else self.path)
+        return directory_listing.scan(self.fd) if self.fd is not None else os.scandir(self.path)
 
     def unlink(self, leaf: str) -> None:
         with contextlib.suppress(FileNotFoundError):

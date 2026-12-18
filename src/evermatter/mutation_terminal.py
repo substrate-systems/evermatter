@@ -13,13 +13,13 @@ from urllib.parse import unquote
 
 from . import (
     capabilities,
-    cloud_cell,
     context_refs,
     document_identity,
     memory_refs,
     operation_entries,
     page_ids,
     relation_registry,
+    serving_vault,
     source_result_attribution,
     write_advice,
 )
@@ -199,8 +199,8 @@ MEDIA_REQUEUE_OPERATIONS = frozenset({"retry", "reprocess"})
 #: `canonical_loop` and by the shipped SKILL.md; `tests/test_plain_write_outcomes.py`
 #: keeps both copies equal to this one.
 NARRATION_RULE = (
-    "Tell the user the user_summary. Give codes, ids, hashes, retries and sync state "
-    "only if asked. State a blocker plainly."
+    "Relay user_summary with the vault name. Give codes, ids, hashes, retries and sync state "
+    "only if asked. Name blockers."
 )
 
 #: Keys a client may branch on. Everything else in a response is advisory.
@@ -279,6 +279,8 @@ _OPERATIONAL_KEYS = frozenset(
         "vocabulary_sync",
         # The paths of the append-only pages a move repointed; the reply names them by title.
         "pointer_repointed_paths",
+        # The pages whose links a remove left pointing nowhere; the reply names them by title.
+        "links_broken_paths",
         # Whether the page files have caught up with the store: sync state, read at render.
         "projection",
     }
@@ -2903,11 +2905,10 @@ def project_terminal(
         user_summary = left_out
     records_routing = _records_routing_projection(leaf)
     if user_summary is not None:
-        # Named at render time from the deployment, so a replay of the stored terminal reads the
-        # same. Two connectors can present one display name; the sentence says which store it was.
+        # Named at render time from the deployment, so a replay of the stored terminal shows the current
+        # label. Two connectors can present one display name; the sentence says which vault it was.
         compact["user_summary"] = (
-            f"{user_summary}{_unfiled_record_clause(records_routing)} "
-            f"({cloud_cell.store_identity()['name']})"
+            f"{user_summary}{_unfiled_record_clause(records_routing)} {serving_vault.summary_suffix()}"
         )
         # An update that dropped relations, a compact observation whose source link went to the page,
         # a dated observation, an entity saved without a refused edge or with an affiliation kept as
@@ -2925,10 +2926,22 @@ def project_terminal(
                 or leaf.get("kind_defaulted")
                 or leaf.get("observation_at_end")
                 or leaf.get("suffix_read")
+                or leaf.get("links_broken")
+                or leaf.get("links_unchecked")
             )
             and isinstance(leaf.get("outcome"), str)
         ):
             compact["user_summary"] += f". {leaf['outcome']}"
+        if isinstance(leaf, Mapping) and isinstance(broken := leaf.get("links_broken"), list):
+            # A remove left these readable pages linking to nothing; the agent tells the person.
+            compact["links_broken"] = [title for title in broken if isinstance(title, str)]
+            compact["links_broken_paths"] = [
+                path for path in leaf.get("links_broken_paths") or () if isinstance(path, str)
+            ]
+            if isinstance(count := leaf.get("links_broken_count"), int):
+                compact["links_broken_count"] = count
+        if isinstance(leaf, Mapping) and leaf.get("links_unchecked") is True:
+            compact["links_unchecked"] = True
         if added := _plan_fields_added(leaf):
             # The person hears of the schema change that the write made to their plan, not only the agent.
             # Plain words, since the agent repeats this to the person; Planning fixes the two window fields.

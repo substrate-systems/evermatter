@@ -5188,6 +5188,28 @@ def test_the_drain_stops_when_an_owners_write_takes_the_room_below_the_growth_th
     assert originals.original_state(vault, second).state == "evicted"
 
 
+def test_read_only_drain_reaches_cache_fills_after_a_page_of_deferred_originals(vault, selected_store, monkeypatch):
+    from evermatter import media_store
+
+    first, second = _stored(vault, "first", 300), _stored(vault, "second", 300)
+    assert media_store.evict(vault, first) and media_store.evict(vault, second)
+    _retained(selected_store, vault)
+    monkeypatch.setattr(shutil, "disk_usage", _volume(10_000, 1_000, first, second))
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    monkeypatch.setattr(media_store, "_EVICTION_BATCH", 1)
+    hydrate = media_store.hydrate_evicted
+
+    def defer_source(root, path):
+        if path == first:
+            raise media_store.MediaStoreError(media_store.RESTORE_READ_ONLY_CODE, "custody must wait")
+        return hydrate(root, path)
+
+    monkeypatch.setattr(media_store, "hydrate_evicted", defer_source)
+    assert media_store.drain_step(vault) == 0
+    assert media_store.drain_step(vault) == 1
+    assert not first.exists() and second.exists()
+
+
 def test_the_drain_leaves_a_busy_hydration_slot_to_the_owner(vault: Path, selected_store, monkeypatch):
     """Catches a drain that waits on, steals or fails over the hydration slot that an owner's read holds."""
     import os

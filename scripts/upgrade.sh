@@ -371,7 +371,11 @@ if evermatter_service_is_managed "$UNIT_FILE"; then
     VENV_PYTHON="$(evermatter_service_python "$UNIT_FILE" || true)"
     [[ -n "$VENV_PYTHON" && -x "$VENV_PYTHON" ]] \
         || die "could not resolve the managed launcher interpreter from $UNIT_FILE"
-    RUNTIME_DIR="$(evermatter_managed_runtime_dir "$UNIT_FILE" "$VENV_PYTHON")"
+    UNATT_HELPER="$VENV_PYTHON"
+    if [[ "$RESUME_STOPPED_TRANSITION" == 1 ]]; then
+        UNATT_HELPER=unattended_bootstrap_python
+    fi
+    RUNTIME_DIR="$(evermatter_managed_runtime_dir "$UNIT_FILE" "$UNATT_HELPER")"
     [[ -n "$RUNTIME_DIR" ]] || die "could not resolve the managed runtime directory from $UNIT_FILE"
     managed_hold_unit_names
     if [[ "$RESUME" == 1 ]]; then

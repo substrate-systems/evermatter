@@ -122,7 +122,10 @@ def main(argv: list[str]) -> int:
                 _print_status(result)
             return 0
         if args.command == "run":
-            result = vault_backup.run_now(vault, init_repository=args.init_repository)
+            result = vault_backup.run_now(
+                vault, init_repository=args.init_repository,
+                waiting=lambda: print("A backup is already running; this one starts when it finishes.", file=sys.stderr),
+            )
             failed = [name for name in result["ran"] if result[name]["state"] in (vault_backup.FAILED, vault_backup.PARTIAL)]
             if args.json:
                 print(json.dumps(result))

@@ -210,7 +210,7 @@ def _lay_instructions(monkeypatch, tmp_path: Path, case: dict, skills: bool = Fa
 
     seen = {}
 
-    async def converse(spec, root, instructions, turns, model, max_turns, record, trace):
+    async def converse(spec, root, instructions, turns, model, max_turns, record, trace, *_, **__):
         seen["instructions"] = instructions
         return ["answer"] * len(turns)
 
@@ -766,7 +766,7 @@ def test_the_openai_mcp_client_is_instructed_by_the_server_alone(monkeypatch, tm
 
     seen = {}
 
-    async def converse(spec, root, instructions, turns, model, max_turns, record, trace):
+    async def converse(spec, root, instructions, turns, model, max_turns, record, trace, *_, **__):
         seen["instructions"] = instructions
         return ["answer"] * len(turns)
 
