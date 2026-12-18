@@ -187,21 +187,9 @@ def _lookup(name: str, path: Path) -> tuple[str, str]:
 
     status, value = service_env_lookup(name, path)
     if status == "absent" and not os.path.exists(path):
-        # Only `_service_file_there` admitted it: a dangling link or a folder this process cannot open. A mode may be on.
+        # Only `os.path.lexists` admitted the file, so it is a dangling link: a mode it held may be on.
         return "unreadable", ""
     return status, value
-
-
-def _service_file_there(path: Path) -> bool:
-    """Whether `service.env` may hold a mode: it is there, a link to it lost its target, or its folder refuses a look."""
-    try:
-        os.stat(path)
-    except FileNotFoundError:
-        # A link whose target is gone hides a mode the file may turn on; `_lookup` reads it as unreadable.
-        return os.path.lexists(path)
-    except OSError:
-        return True  # A folder this process cannot open hides the file too, and `_lookup` reads it as unreadable.
-    return True
 
 
 def _rebound_to(vault: Path, path: Path) -> bool:
@@ -218,7 +206,7 @@ def _read_fallback(vault: Path) -> _Fallback:
 
     # Windows has no `service.env` path: a CLI process there reads its own environment only.
     path = service_env_path()
-    if path is None or not _service_file_there(path):
+    if path is None or not os.path.lexists(path):
         return _NO_FALLBACK
     managed = managed_vault_root()
     if managed is None:

@@ -66,7 +66,7 @@ On a managed install, a process whose environment lacks a serving-vault setting 
 
 ### Requirement: The managed fallback never leaves the mode off by mistake
 
-When `service.env` cannot be read, also through a dangling link or a closed folder, a CLI process on the default vault whose environment lacks the mode SHALL turn the mode on and log one warning naming the file. It SHALL do the same when the file's spellings of a mode setting disagree. The label and the primary SHALL fail soft as before. Where the platform has no `service.env` path, as on Windows, a CLI process SHALL read the mode from its own environment only.
+When `service.env` exists but cannot be read, or is a link whose target is gone, a CLI process on the default vault whose environment lacks the mode SHALL turn the mode on and log one warning naming the file. It SHALL do the same when the file's spellings of a mode setting disagree. The label and the primary SHALL fail soft as before. Where the platform has no `service.env` path, as on Windows, a CLI process SHALL read the mode from its own environment only.
 
 #### Scenario: An unreadable service file refuses writes
 

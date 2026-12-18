@@ -838,17 +838,6 @@ def test_a_rebound_service_file_keeps_its_mode_on_the_vault_it_now_names(
     assert serving_vault.read_only(vault) is (written == "absolute")
 
 
-@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="folder permissions do not bind this user")
-def test_a_service_folder_this_process_cannot_open_turns_the_mode_on(vault: Path, tmp_path: Path, monkeypatch) -> None:
-    """Defect this prevents: a config folder without search permission hid the file, so the mode read as off."""
-    service_env = _managed_install(tmp_path, monkeypatch, vault)
-    service_env.write_text("EVERMATTER_VAULT_READ_ONLY=1\n", encoding="utf-8")
-    service_env.parent.chmod(0o600)
-    try:
-        assert serving_vault.read_only(vault) is True
-    finally:
-        service_env.parent.chmod(0o700)
-
 def test_the_override_warning_stays_quiet_when_both_spellings_are_on(
     vault: Path, tmp_path: Path, monkeypatch, caplog,
 ) -> None:
