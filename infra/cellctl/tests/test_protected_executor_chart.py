@@ -40,6 +40,7 @@ EXECUTOR = (
     "--set-string", "protectedExecutor.substrateOrigin=https://substrate.example",
     "--set-json", f"cellOperations.grantPublicKeys={json.dumps([GRANT_KEY])}",
 )
+SCRAPED = ("--set-string", "protectedExecutor.metricsScrapeNamespace=monitoring")
 CLOSED_TEMPLATES = (
     *ARTIFACT_BROKER_ARGS,
     "--set", "cloudGateway.artifactTransportEnabled=true",
@@ -239,11 +240,14 @@ def test_the_policy_admits_the_export_worker_account_only_for_the_protocols_thre
 
 def test_the_executor_alerts_render_only_where_the_prometheus_rule_api_exists() -> None:
     """Defect: a platform chart that always renders PrometheusRule cannot install on a cluster without the
-    Prometheus operator, because Helm refuses the unknown monitoring.coreos.com kind before anything starts."""
-    without = _helm_template(*EXECUTOR)
+    Prometheus operator, because Helm refuses the unknown monitoring.coreos.com kind before anything starts.
+    Without a scrape namespace no scraper reaches the executor, so the absent alert would fire for ever."""
+    without = _helm_template(*EXECUTOR, *SCRAPED)
     assert not [doc for doc in without if doc["kind"] == "PrometheusRule"]
+    unscraped = _helm_template(*EXECUTOR, "--api-versions", "monitoring.coreos.com/v1/PrometheusRule")
+    assert not [doc for doc in unscraped if doc["kind"] == "PrometheusRule"]
 
-    with_api = _helm_template(*EXECUTOR, "--api-versions", "monitoring.coreos.com/v1/PrometheusRule")
+    with_api = _helm_template(*EXECUTOR, *SCRAPED, "--api-versions", "monitoring.coreos.com/v1/PrometheusRule")
     rule = _find(with_api, "PrometheusRule", "exomem-protected-executor")
     assert rule["apiVersion"] == "monitoring.coreos.com/v1"
     assert {entry["alert"] for group in rule["spec"]["groups"] for entry in group["rules"]} == {
@@ -261,7 +265,8 @@ def test_the_executor_alerts_render_only_where_the_prometheus_rule_api_exists() 
 def test_the_executor_alerts_read_the_series_the_executor_exports() -> None:
     """Defect: the chart's alert expressions hold hand copies of the executor's metric names. A rename on either
     side leaves every alert matching no series, so the alerts stay silent while the routes fail."""
-    documents = _helm_template(*EXECUTOR, *CLOSED_TEMPLATES, "--api-versions", "monitoring.coreos.com/v1/PrometheusRule")
+    documents = _helm_template(
+        *EXECUTOR, *SCRAPED, *CLOSED_TEMPLATES, "--api-versions", "monitoring.coreos.com/v1/PrometheusRule")
     rule = _find(documents, "PrometheusRule", "exomem-protected-executor")
     config = cloud_executor_service.ExecutorConfig.from_env(env_compat.rename_settings({
         **_resolved_env(_find(documents, "Deployment", "exomem-protected-executor")["spec"]["template"]["spec"]["containers"][0]),
@@ -274,11 +279,16 @@ def test_the_executor_alerts_read_the_series_the_executor_exports() -> None:
     # A labelled family exports no sample until first use, so the series names come from each family's type.
     suffixes = {"counter": ("_total",), "histogram": ("_bucket", "_count", "_sum")}
     exported = {family.name + suffix for family in registry.collect() for suffix in suffixes.get(family.type, ())}
-    expressions = "\n".join(entry["expr"] for group in rule["spec"]["groups"] for entry in group["rules"])
-    selected = set(re.findall(r"\bevermatter_executor_[a-z_]+", expressions))
+    expressions = {entry["alert"]: entry["expr"] for group in rule["spec"]["groups"] for entry in group["rules"]}
+    # Any spelling of an executor series, so a selector left on the old exomem_ name is caught too.
+    selected = set(re.findall(r"\b[a-z]+_executor_[a-z_]+", "\n".join(expressions.values())))
 
     assert selected
     assert selected <= exported, sorted(selected - exported)
+    # The absent alert needs a series that exists from process start: an unlabelled one with a sample at once.
+    (watched,) = re.findall(r"absent\(([a-z_]+)\)", expressions["ExomemExecutorMetricsAbsent"])
+    started = {sample.name for family in registry.collect() for sample in family.samples}
+    assert watched in started
 
 
 def test_a_namespace_enrolled_for_protected_exports_refuses_the_legacy_plaintext_export_job() -> None:

@@ -176,12 +176,14 @@ spec:
       port: {{ $metricsPort }}
       targetPort: metrics
       protocol: TCP
-{{- if .Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule" }}
+{{- if and (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule") $executor.metricsScrapeNamespace }}
 ---
 # The executor's Prometheus alerts. Their thresholds come from the observability contract, as the cell and rollout
 # alerts do; the receiver outside the platform decides delivery. The error alert counts only dependency and defect
 # outcomes, never refusals; latency uses the route histograms the process already exports.
-# The rule renders only when the API exists: a missing CRD would fail the whole platform release.
+# The rule renders only when the API exists, because a missing CRD would fail the whole platform release, and
+# only when a scrape namespace is set: without one the NetworkPolicy admits no scraper, and the absent alert
+# below would fire for ever.
 {{- $alertWindow := $contractAlerts.executor_alert_window_seconds | int64 }}
 {{- $errorRatio := $contractAlerts.executor_route_error_ratio }}
 {{- $latencyP95 := $contractAlerts.executor_route_latency_p95_seconds }}
