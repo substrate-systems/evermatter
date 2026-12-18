@@ -6,7 +6,7 @@
 
 ## 1. Phase 1: owner activation end to end
 
-- [ ] 1.1 Settle the open questions that block the spike (design, Open Questions 2 and 4). Record each answer in the design before code.
+- [ ] 1.1 Record the owner's answer on the Phase 0 instrument (design, Open Question 1) before code. Add the per-request state of D16 to the request frame.
 - [ ] 1.2 Turn the lazy lookups of `membership.evaluate_subject` and `page_admission.subject_scopes` into input data (D5).
 - [ ] 1.3 Create the governance kernel crate and its PyO3 binding (D5): policy compilation, membership, the decision, scope-set levels and purpose narrowing. Catch panics at the boundary, use no `unsafe`, and fuzz policy compilation.
 - [ ] 1.4 Add the kernel differential test of D13, comparing Python's kernel with the Rust kernel across policies, scope sets, audiences and purposes.
@@ -26,11 +26,12 @@
 - [ ] 2.2 Extend parity to restricted callers and authorisation sessions, proven as in 1.10 and 1.11. This is a Phase 2 gate.
 - [ ] 2.3 Add `shadow` and per-operation entries to `read_engine` (D10). Add the bounded diff log with its rebuildable `reserved_paths` descriptor (D15).
 - [ ] 2.4 Add the paired-change data file and its pure-Python test, and run the test as a merge check until the cut-over (D12).
-- [ ] 2.5 Build the companion distribution `evermatter-native` on a per-platform `build-artifacts` matrix, and install it pinned in every image and in the managed install where a wheel matches (D12). Ship the kernel module as Open Question 1 decides.
+- [ ] 2.5 Build the companion distribution `evermatter-native` on a per-platform `build-artifacts` matrix, and install it pinned in every image and in the managed install where a wheel matches (D12). Ship the PyO3 kernel module in the same wheel, and prove that one maturin wheel holds both (D5).
 - [ ] 2.6 With the owner's explicit go, start shadow on the owner's managed service. Work each new diff kind under D13's fix rule.
 - [ ] 2.7 Turn review findings into rules in `AGENTS.md`, lints and drift tests (D15).
 - [ ] 2.8 With the owner's explicit go for each operation, switch it from `shadow` to `rust` when shadow timings and memory beat the baseline (D15). Check that status names the engine.
-- [ ] 2.9 Settle the cut-over criterion (Open Question 3), then remove the backstop for each operation that meets it. Make Python's governance functions wrappers over the kernel once Open Question 1 is settled.
+- [ ] 2.9 Route Python's governance functions to the Rust kernel when the companion is installed (D5).
+- [ ] 2.10 With the owner's go for each operation, remove the backstop once D5's cut-over conditions hold.
 
 ## 3. Closure
 

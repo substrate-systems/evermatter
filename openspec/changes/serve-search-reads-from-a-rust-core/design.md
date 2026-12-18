@@ -71,7 +71,7 @@ Only the parent holds the pipes, so they need no name and no ACL. End of file te
 
 **Python side.** One writer lock serialises frames, so a request waits behind at most one frame. One blocking reader thread matches replies to futures by `id`, because Windows cannot select on anonymous pipes. Each future waits at most until its operation's deadline.
 
-**What crosses per request.** The request frame carries the turn, the caller's binding and purpose, and the encoder's query vectors, which Python computes. The reply carries the packet and the child's per-stage spans. Everything else the child reads from the store (D2).
+**What crosses per request.** The request frame carries the turn, the caller's binding and purpose, and the encoder's query vectors, which Python computes. It also carries the state that has no store equivalent yet (D16). The reply carries the packet and the child's per-stage spans. Everything else the child reads from the store (D2).
 
 Alternatives considered:
 - **A Unix socket or a Windows named pipe.** Rejected: a rendezvous name needs an ACL and cleanup, and the parent already holds the child's pipes.
@@ -147,7 +147,15 @@ The child ports exactly what Python does. Where a Python result depends on a lib
 - the scope-set level (`egress.scope_set_level`);
 - purpose narrowing (`egress._declared_purpose`).
 
-The child links the crate. Python calls it through a thin PyO3 module, and Python's governance functions become wrappers over it. When they do depends on how the module ships (Open Question 1). Until then the kernel differential test (D13) holds the two implementations equal. Write-only rules (`connector_boundary.py`, the write path) stay in Python until writes move.
+The child links the crate. Python calls it through a thin PyO3 module, and Python's governance functions become wrappers over it.
+
+**One kernel decides per installation.** The PyO3 module ships in the companion wheel with the child binary (D12).
+- When the companion is installed, the Rust kernel decides for the child and for Python's write-side calls alike.
+- Otherwise Python's own kernel decides for everything.
+
+Scope-pass rows and reads therefore never disagree within one installation. The kernel differential test (D13) holds the two kernels equal. Python's kernel is deleted when the companion becomes a required dependency, in a later change.
+
+Write-only rules (`connector_boundary.py`, the write path) stay in Python until writes move.
 
 **Why one kernel now.** Python's scope pass writes `page_scope_set` from the same evaluation that the read path runs again (`vault_store/scope_pass.py`). Two implementations would disagree on that evaluation. Calling the child over the pipe instead would cost several GIL handoffs for each write check. Write checks run per target, per planned effect and per scope-pass batch, so an import makes many of them. It would also tie saves to the child's health.
 
@@ -161,7 +169,14 @@ The child links the crate. Python calls it through a thin PyO3 module, and Pytho
 
 **The backstop.** Until the cut-over, Python's final release check (the terminal release filter in `governance/egress.py`) runs on every packet that Rust serves. The backstop runs its own fact gathering and packet checks, so it tests the child's reading and assembly, not only the kernel. What the backstop releases is what the caller gets. Any item that the backstop removes counts as a governance diff (D13).
 
-**The end state.** The read governance lives once, in the kernel. Python's writes reach it through the PyO3 module, without a second copy. The cut-over removes the backstop for an operation. The criterion for the cut-over is an open question.
+**The end state.** The read governance lives once, in the kernel. Python's writes reach it through the PyO3 module, without a second copy.
+
+**The cut-over.** The cut-over removes the backstop for one operation. It happens only after all of these hold:
+1. The governance-plane change (D16) has shipped.
+2. Restricted-caller parity has passed (D13).
+3. The operation has served on `rust` for 14 consecutive days, and the backstop removed nothing in that time.
+
+Removing the backstop is a live change, and it needs the owner's go.
 
 Alternatives considered:
 - **Python reaches governance through the child's pipe.** Rejected: GIL handoffs on every write check, and saves tied to the child.
@@ -243,7 +258,7 @@ The release compares the resident memory of the serving process plus the child w
 - **Pinned, not an extra.** The managed install and the images install `evermatter-native==<exomem-release>` only when a published wheel matches the platform, and never from source. The handshake accepts only the exact build. Without the companion, a Rust setting serves on `python` with the reason `not_installed`.
 - **The release.** `build-artifacts` gains a per-platform matrix for the companion, under the release's rules for recovery, attestation, qualification and licence notices.
 
-**The kernel module.** How the PyO3 kernel module ships is an open question. Until it is settled, Python keeps its own kernel, and the main distribution stays a pure wheel.
+**The kernel module.** The PyO3 kernel module ships in the companion wheel, beside the child binary. The main distribution stays a pure wheel and keeps Python's own kernel for installations without the companion (D5).
 
 **CI.**
 - **Rust builds only for crate changes.** CI builds the crates, with a cached cargo build, only when a pull request changes files under `native/`. That run also runs `cargo test`, `cargo clippy` and the both-engine tests of D13. Every push to `main` runs them too.
@@ -320,6 +335,7 @@ A fresh evaluator re-derives both figures from the run files. When the gate miss
 ### D16. What this change leaves to other changes
 
 - **The governance plane in the store.** `_Governance`, `_access.yaml` and the connector-boundary requirement stay files in this change, as `make-vault-store-canonical` D1 keeps them. A separate change moves them into store rows. Phase 2's fully off-filesystem state depends on it. The Phase 1 spike does not.
+- **State with no store equivalent, until then.** The governance-plane files, the due-state JSON, the time-zone file, the store mode manifest and the `ReadScope` proof stay with Python. Python already loads them for each request, and it sends what it loads in the request frame, as input data to the kernel. The child ports no file-reading code that the governance-plane change would delete.
 - **Writes.** A later change moves writes to Rust on the same store layer. The child's store access is designed for both directions, but this change opens nothing for writing.
 - **Caching.** The parallel caching change owns Python caches of repeated work.
 
@@ -330,7 +346,7 @@ A fresh evaluator re-derives both figures from the run files. When the gate miss
 - **A second reader on the store.** → The reader gate counts the child's read, `sqlite3_interrupt` bounds it, and the drills of D13 test checkpoints and adoption.
 - **The child's SQLite differs.** → The handshake falls back visibly, and the tokeniser test runs on the child's SQLite.
 - **A second process.** It adds memory, a supervisor and a failure mode. → The child starts only for Rust vaults in the managed service, and the fallback is cold.
-- **Kernel packaging.** One wheel for the binary and the extension is unverified. → An open question, and Python keeps its own kernel until it is settled.
+- **Kernel packaging.** One maturin wheel that holds both the binary and the extension is unverified. → Task 2.5 proves it before the release. Python's kernel serves every installation without the companion.
 
 ## Migration Plan
 
@@ -343,7 +359,4 @@ A fresh evaluator re-derives both figures from the run files. When the gate miss
 
 ## Open Questions
 
-1. **How the PyO3 kernel module ships.** In the companion wheel, in the main wheel, or in a third distribution. Platforms without a wheel would then need Python's kernel or no install. This decides when Python's own kernel can be deleted.
-2. **How Phase 1 reads the state that has no store equivalent.** The governance-plane files, the due-state JSON, the time-zone file, the store mode manifest and the `ReadScope` proof. Python could send them in the request frame, or the child could read the files read-only.
-3. **The cut-over criterion.** When the backstop leaves an operation's Rust-served packets.
-4. **The Phase 0 instrument.** A copy of a real store, or a generated vault with matching proportions.
+1. **The Phase 0 instrument.** A copy of a real store, or a generated vault with matching proportions. The owner decides.

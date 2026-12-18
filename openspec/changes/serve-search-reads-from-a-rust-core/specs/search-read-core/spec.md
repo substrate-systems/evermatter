@@ -79,12 +79,21 @@ Vector scores on `rust` SHALL agree with Python's within `1e-5` absolute on unit
 
 ### Requirement: One governance kernel decides for both engines
 
-A pure governance kernel with no I/O SHALL compile policies, evaluate membership, decide, compute scope-set levels and narrow by purpose for the child. Python SHALL reach the same kernel through a PyO3 module once its governance functions become wrappers. Until then, a differential test SHALL require that Python's kernel and the Rust kernel return equal outputs on the same inputs. A kernel call SHALL take every fact it needs as input and SHALL make no lookup during the call.
+A pure governance kernel with no I/O SHALL compile policies, evaluate membership, decide, compute scope-set levels and narrow by purpose for the child. A kernel call SHALL take every fact it needs as input and SHALL make no lookup during the call. A differential test SHALL require that Python's kernel and the Rust kernel return equal outputs on the same inputs.
 
 #### Scenario: The kernels agree
 
 - **WHEN** the kernel differential test runs its policies, scope sets, audiences and purposes on both kernels
 - **THEN** every output is equal, and any difference fails the test
+
+### Requirement: Exactly one kernel decides within an installation
+
+When the companion is installed, the Rust kernel SHALL decide for the child and, through a PyO3 module, for Python's write-side calls alike. Otherwise Python's kernel SHALL decide for everything.
+
+#### Scenario: A save on an installation with the companion
+
+- **WHEN** a save runs its scope pass on an installation where the companion is installed
+- **THEN** the Rust kernel computes the scope-set rows, the same kernel that the child's reads use
 
 ### Requirement: Python's release check backstops every Rust-served packet
 

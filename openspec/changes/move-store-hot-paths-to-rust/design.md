@@ -33,7 +33,7 @@ The store thread is one thread among many in the serving process. Moving the sto
 
 ### D1. Native code in the serving process opens no SQLite file
 
-A native stage may run in the serving process as a PyO3 module. It must release the GIL for its whole call and open no SQLite file. Spike 1's native candidate (D2) was such a module, on a diagnostic branch only. This change ships no native module, so it adds no build check for SQLite links.
+A native stage may run in the serving process as a PyO3 module. It must release the GIL for its whole call and open no SQLite file. (`serve-search-reads-from-a-rust-core` D5 amends this: a bounded pure governance-kernel call may hold the GIL.) Spike 1's native candidate (D2) was such a module, on a diagnostic branch only. This change ships no native module, so it adds no build check for SQLite links.
 
 Reasons:
 - **SQLite copies.** CPython reads the store through its built-in `sqlite3` module. A PyO3 module with rusqlite would bring a second SQLite library into the same process, opening the same files. SQLite's "How To Corrupt An SQLite Database File" names multiple copies of SQLite in one application as a cause of lost POSIX locks and corruption.
