@@ -7,7 +7,7 @@
   1. Archive `serve-records-in-recall` with `openspec archive`, after its tasks 3.2 and 3.3 close with release evidence.
   2. Reconcile the vault-skills delta with `keep-found-context-under-budget`: the change that archives second carries the other's wording.
   - Check: every MODIFIED block keeps the requirements and scenarios that later work added.
-- [ ] 1.3 Run the blind plan critic on the proposal, the design and the spec deltas with the code anchors, and fix each finding that changes a decision.
+- [x] 1.3 Run the blind plan critic on the proposal, the design and the spec deltas with the code anchors, and fix each finding that changes a decision.
 
 ## 2. Room and a next step for a strong reach
 
@@ -94,7 +94,7 @@
   - `query_records` p50 and p95 latency, including the row-age statement.
   - The Records fixture at 5,000 and 100,000 rows.
   - Check: a p95 change beyond the larger of 5% or the run's own repeat spread is slower, and a slower path does not ship.
-- [ ] 4.7 Write the pattern-breaking and negative cases that 4.2 left out.
+- [x] 4.7 Write the pattern-breaking and negative cases that 4.2 left out.
   - Pattern-breaking moves: an ambiguous identity that must not be resolved silently, an intended but unconfirmed cancellation, a rumour, and one refused write.
   - Negative cases whose turns do not reach the collection, where the block must not serve rows.
 
