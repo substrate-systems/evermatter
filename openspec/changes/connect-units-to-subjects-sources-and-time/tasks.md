@@ -11,6 +11,7 @@
 - [ ] 2.1 Serve `superseded_by` and the successor on a read by a superseded unit's reference (D7).
 - [ ] 2.2 Confirm that the uploads-and-saves programme's `observe_memory` full-reference fix has merged, and record its PR (dependency, D7).
 - [ ] 2.3 Make the `create_note` refusal of an Entity field name `connections.create_entity` and its fields, read from that operation's declaration (D8).
+- [ ] 2.4 Follow-up of the merged categories batch: where an agent writes a unit's category, serve the registry's category keys and when a unit takes several, so the agent picks registry keys and a second category when a statement needs one. Rerun the two-category capture cases of that batch's real-model check.
 
 ## 3. Time, phase 1
 
