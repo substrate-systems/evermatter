@@ -82,7 +82,8 @@ class Row(NamedTuple):
     """One row as served: its natural key or its record ref, its last write time, its readable values in order.
 
     ``id`` is the row id that `query_records` returns and `edit_record` accepts. ``basis`` is `row_ages.AT_OR_BEFORE`
-    when ``changed`` only bounds the last change from above (a legacy row), else None.
+    when ``changed`` only bounds the last change from above (a legacy row), else None. ``key_values`` holds the key's
+    parts by field, so a date that only the key shows gets its date-passed note; a row shown by its ref holds none.
     """
 
     key: str | None
@@ -91,6 +92,7 @@ class Row(NamedTuple):
     values: tuple[tuple[str, Any], ...]
     id: str | None = None
     basis: str | None = None
+    key_values: tuple[tuple[str, Any], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,13 +168,13 @@ def read_store(session, collection_id: str, *, rows: int, scan_rows: int) -> Rea
     served = _aged(session, lookup, [_row(collection_id, record, key_parts, shown, by_ref) for record in page.rows],
                    page.row_ids)
     read = Read(READY, title, order=order, rows=served, fields_left=fields_left, engine=True,
-                **_age_facts(session, lookup, shown), select=select)
+                **_age_facts(session, lookup), select=select)
     return _totalled(session, lookup, read, has_more=page.has_more, known=known)
 
 
-def _age_facts(session, lookup, shown: tuple[str, ...]) -> dict[str, Any]:
+def _age_facts(session, lookup) -> dict[str, Any]:
     return {"ages": None if _shows_ages(session, lookup) else AGES_WITHHELD,
-            "dates": record_currency.date_fields(lookup.manifest.schema.fields) & frozenset(shown)}
+            "dates": record_currency.date_fields(lookup.manifest.schema.fields)}
 
 
 def _shows_ages(session, lookup) -> bool:
@@ -313,20 +315,21 @@ def _by_last_write(session, lookup, shown, key_parts, by_ref, rows, scan_rows, f
             record["item_key"] = typed_rows.decode_item_key(lookup.layout, raw_key)
         served.append(_row(lookup.collection_id, record, key_parts, shown, by_ref))
     return Read(READY, title, order=LAST_CHANGE, rows=_aged(session, lookup, served, [row_id for row_id, _ in found]),
-                total=total, fields_left=fields_left, **_age_facts(session, lookup, shown))
+                total=total, fields_left=fields_left, **_age_facts(session, lookup))
 
 
 def _row(collection_id: str, record: dict[str, Any], key_parts, shown, by_ref: bool) -> Row:
     """One served row from the values the read selected; a null value is left out, so absence reads as not recorded."""
     key = ref = None
+    parts: tuple[tuple[str, Any], ...] = ()
     if by_ref:
         ref = structured_collections.record_ref(collection_id, record["item_key"])
     else:
-        parts = [record.get(name) for name in key_parts]
-        text = " · ".join(str(part) for part in parts if part is not None)
+        parts = tuple((name, record[name]) for name in key_parts if record.get(name) is not None)
+        text = " · ".join(str(part) for _, part in parts)
         key = bounded_statement(text, KEY_CHARS) if text else None
     values = tuple((name, _value(record[name])) for name in shown if record.get(name) is not None)
-    return Row(key, ref, None, values)
+    return Row(key, ref, None, values, key_values=parts)
 
 
 def _value(value: Any) -> Any:
@@ -385,7 +388,7 @@ def read_file(vault_root: Path, path: str, *, rows: int, scan_rows: int, seconds
             id=collection_refs.row_id("records", record)))
     return Read(READY, title, order=order, rows=tuple(served), total=int(result.total_matched),
                 fields_left=fields_left, ages=AGES_UNKNOWN,
-                dates=record_currency.date_fields(manifest.schema.fields) & frozenset(shown), select=(*key_parts, *shown))
+                dates=record_currency.date_fields(manifest.schema.fields), select=(*key_parts, *shown))
 
 
 def _released_entries_exceed(vault_root: Path, manifest, scan_rows: int, may_read) -> bool:

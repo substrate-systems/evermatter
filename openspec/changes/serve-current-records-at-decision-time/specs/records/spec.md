@@ -21,7 +21,7 @@ Each row of the queried store collection under a `query_records` reply's `rows`,
 
 ### Requirement: Other replies promise no row age
 
-Any other reply that shows row values promises no row age and no date-passed note. Examples are a related row that a reference brings in, a Planning row, an exact-title match, the `subject_records` block, a SQL result and a timeline. An exact-title reply with matches SHALL say in its summary that they show no age, and that a query of the row by its key does.
+Outside recall's `records` block, any other reply that shows row values promises no row age and no date-passed note. Examples are a related row that a reference brings in, a Planning row, an exact-title match, the `subject_records` block, a SQL result and a timeline. An exact-title reply with matches SHALL say in its summary that they show no age, and that a query of the row by its key does.
 
 #### Scenario: An exact-title match shows no age
 

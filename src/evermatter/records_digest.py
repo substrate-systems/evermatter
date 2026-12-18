@@ -653,7 +653,7 @@ def _sentence(item: _Item, now: dt.datetime, count: int, day: record_currency.Da
         lead = f"Showing {count} rows of {item.title}, newest {by}, {when} ({unknown}); {rest}: {call}."
     noted = record_currency.summary(
         (row.key or row.ref or row.id or "a row", row.changed or "",
-         record_currency.notes(row.values, read.dates, row.changed, day))
+         record_currency.notes((*row.key_values, *row.values), read.dates, row.changed, day))
         for row in read.rows[:count])
     return " ".join(part for part in (lead, noted, _AGES.get(read.ages or "")) if part)
 

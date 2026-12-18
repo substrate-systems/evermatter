@@ -925,10 +925,12 @@ def today(monkeypatch, day: str) -> None:
     monkeypatch.setattr(record_currency, "_now", lambda: dt.datetime.fromisoformat(f"{day}T12:00:00+00:00"))
 
 
-def test_a_date_that_passed_after_the_row_last_changed_is_noted_and_no_outcome_is_claimed(store, monkeypatch,
-                                                                                         corpus_cache_on):
+@pytest.mark.parametrize("natural_key, label", [("label", "r1"), ("label, day", "r1 · 2099-02-10")],
+                         ids=["date in a value", "date in the key"])
+def test_a_date_that_passed_after_the_row_last_changed_is_noted_and_no_outcome_is_claimed(
+        store, monkeypatch, corpus_cache_on, natural_key, label):
     """The failure this catches: a row read as current although its date passed since anyone touched it."""
-    build = world(store, monkeypatch, indexes=BY_DAY, rows=())
+    build = world(store, monkeypatch, indexes=BY_DAY, natural_key=natural_key, rows=())
     ledgers.add(build, "r1", ledgers.MARA_REF, 40, "settled", "2099-02-10", "renew")
     ledgers.add(build, "r2", ledgers.MARA_REF, 15, "settled", "2026-01-10", "old")
     ledgers._ready(build, LEDGER)
@@ -936,10 +938,10 @@ def test_a_date_that_passed_after_the_row_last_changed_is_noted_and_no_outcome_i
     entry = tab(served(build.root, packet_of(lead()))[0])
     [first, second] = entry["rows"]
     assert first["changed"].endswith("Z") and "changed_basis" not in first
-    assert "A date passed since the row last changed: r1: day 2099-02-10 has passed since this row last changed (" in (
+    assert f"A date passed since the row last changed: {label}: day 2099-02-10 has passed since this row last changed (" in (
         entry["summary"])
     # The second row's date was already past when it was written, so it carries no note.
-    assert "r2:" not in entry["summary"]
+    assert entry["summary"].count("has passed since") == 1
     lowered = entry["summary"].lower()
     assert not any(word in lowered for word in ("renewed", "ended", "overdue", "expired"))
 

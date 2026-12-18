@@ -85,7 +85,7 @@ When the `records` block serves every row and value of every collection that the
 
 ### Requirement: Served Records rows say how current they are
 
-A row that the `records` block serves SHALL carry `changed` under the row-age rules of the `records` capability, or state that its age is unknown. The entry sentence SHALL name at most the three most recently changed served rows whose date-passed note fires, under the same rules, and SHALL count the rest.
+A row that the `records` block serves SHALL carry `changed` under the row-age rules of the `records` capability, or state that its age is unknown. The entry sentence SHALL name at most the three most recently changed served rows whose date-passed note fires, under the same rules, and SHALL count the rest. A date that the row shows in its key SHALL fire the note as a date value does.
 
 #### Scenario: Many passed dates are capped
 - **WHEN** five served rows carry a date-passed note
