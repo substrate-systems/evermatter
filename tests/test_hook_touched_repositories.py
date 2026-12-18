@@ -127,8 +127,9 @@ def _tool_call_done(
         **fields,
     }
     monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(event)))
-    assert hook.main(["--refresh-event", "PostToolUse"]) == 0
-    return json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+    assert hook.main(["--repository-switch"]) == 0
+    output = capsys.readouterr().out
+    return json.loads(output)["hookSpecificOutput"]["additionalContext"] if output.strip() else ""
 
 
 # --------------------------------------------------------------------------- #

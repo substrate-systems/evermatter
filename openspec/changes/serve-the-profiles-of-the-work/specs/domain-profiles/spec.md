@@ -100,12 +100,12 @@ No remote, path or key SHALL appear in the response or in text the hook adds.
 - **WHEN** the transcript cannot be read
 - **THEN** the hook sends the working folder's key alone
 
-### Requirement: MCP mode delivers a newly touched repository's goals mid-turn
+### Requirement: Claude Code delivers a newly entered repository's goals mid-turn
 
-In MCP activation mode the hook SHALL, after a main-agent tool call that ends in a different repository than it began in, fetch through the existing session path with the session's touched repositories, the new one first, and its continuity token, and add what that path renders to the tool result's context.
+In MCP activation mode the Claude Code installation SHALL run the hook after each Bash call that contains a `cd`, and after no other call for this purpose. When a main-agent call ends in a different repository than it began in, the hook SHALL fetch through the existing session path with the session's touched repositories, the new one first, and its continuity token, and add what that path renders to the tool result's context.
 
 #### Scenario: The first command in another repository brings its goals
-- **WHEN** in MCP mode a tool call runs in the `harbor` worktree for the first time this session
+- **WHEN** in MCP mode a `cd` enters the `harbor` worktree for the first time this session
 - **THEN** the context after that call carries the `harbor` profile lines, and a later call there makes no fetch
 
 #### Scenario: A held profile is not sent twice
@@ -113,5 +113,5 @@ In MCP activation mode the hook SHALL, after a main-agent tool call that ends in
 - **THEN** the fetch serves the profile as `unchanged` and the hook adds no lines
 
 #### Scenario: A lane does not use up the main agent's goals
-- **WHEN** a lane's tool call runs in the `harbor` worktree and the main agent has not been in it
+- **WHEN** a lane's `cd` enters the `harbor` worktree and the main agent has not been in it
 - **THEN** the hook makes no fetch after that call, and the main agent's next prompt serves the `harbor` profile lines

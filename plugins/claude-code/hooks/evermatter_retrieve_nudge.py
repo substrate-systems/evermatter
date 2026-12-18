@@ -5204,9 +5204,6 @@ def _refresh_main(args, data: object, deadline: float) -> bool:
         for extra in (_deferred_capture_reminder(data), _stale_hooks_line(data, deadline)):
             if extra:
                 context += "\n" + extra
-    elif event == "PostToolUse":
-        if switch_context := _repository_switch_context(data):
-            context += "\n" + switch_context
     output = {"hookEventName": event, "additionalContext": context}
     if result["status"] == "exhausted":
         output.update(
@@ -5480,6 +5477,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--session-id")
     parser.add_argument("--actor-id")
     parser.add_argument("--session-start", action="store_true")
+    parser.add_argument("--repository-switch", action="store_true")
     parser.add_argument(
         "--refresh-event",
         choices=tuple(
@@ -5565,6 +5563,12 @@ def main(argv: list[str] | None = None) -> int:
         context = _session_start_context(data) if isinstance(data, dict) else ""
         if context:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
+        return 0
+
+    if args.repository_switch:
+        context = _repository_switch_context(data) if isinstance(data, dict) else ""
+        if context:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": context}}))
         return 0
 
     if (
