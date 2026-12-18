@@ -1579,6 +1579,9 @@ class Drainer:
             with self._condition:
                 if self._stop.is_set():
                     return
+                if self._scope_index_needed and scope_retry == math.inf:
+                    # A reply asked for the index after this pass looked; its notify found nobody waiting.
+                    continue
                 if due_in != math.inf:
                     self._condition.wait(min(due_in, capacity_retry, scope_retry, alias_retry))
                 elif self._open == 0:
