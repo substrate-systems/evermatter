@@ -138,10 +138,10 @@ Agent behavior:
 
 1. Recognize a durable project conclusion.
 2. Save a concise compiled note.
-3. Report the path.
+3. Repeat the save's one-line summary, which names the vault in parentheses.
 
 ```text
-Saved -> Knowledge Base/Notes/Research/Evermatter/<title>.md
+Saved <title>. (<vault name>)
 ```
 
 ### Find what I concluded

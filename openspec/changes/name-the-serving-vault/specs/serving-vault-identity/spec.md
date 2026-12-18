@@ -136,6 +136,11 @@ The block SHALL take no I/O per result. The service SHALL read the settings once
 - **WHEN** the compact bootstrap core of a worst-case vault is measured with the widest block
 - **THEN** the measurement is at most 15,000 bytes
 
+#### Scenario: The size report excludes the block
+
+- **WHEN** `activate_context` answers over MCP
+- **THEN** `budget.serialized_chars` is the length of the packet without `store`
+
 ### Requirement: Recall says which vault answered
 
 The `user_summary` of a `recall_context` reply SHALL end with the vault's label in parentheses, or with its store name when no label is set. A reply from a read-only vault SHALL end with "(<label or name>, read-only; send a save here first; its refusal says where it may go)", so that an agent sends the save here and learns from the refusal whether a primary takes it. The suffix SHALL NOT name the primary. The suffix SHALL NOT add a sentence to the summary.

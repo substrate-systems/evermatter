@@ -1903,8 +1903,9 @@ def with_store_block(result: typing.Any, vault_root: Path | None = None) -> typi
     from .collection_store import governance as canonical_governance
 
     if (evidence := canonical_governance._metadata_evidence(payload)) is not None:  # noqa: SLF001
-        # A plain copy drops the canonical metadata provenance that a later release of this result reads. The
-        # block is the service's own text, so adding it is a trusted terminal transformation, as egress's are.
+        # A plain copy drops the canonical metadata provenance that a release of this result reads after the
+        # seam (the projection-access tests do). The block is the service's own text and grants no owner, so
+        # adding it is a trusted terminal transformation, as egress's are.
         stamped = canonical_governance._seal_metadata_projection(stamped, evidence)  # noqa: SLF001
     if payload is result:
         return stamped
