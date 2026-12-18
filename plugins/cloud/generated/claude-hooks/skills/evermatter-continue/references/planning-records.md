@@ -136,21 +136,21 @@ or default can place the item. An owner value matches the plan's list exactly, s
 `enum` owner field, and write the value as the list spells it.
 
 Raise the served follow-ups once in a conversation with the person, whatever the first topic is. Never raise them in
-a crisis turn, or in an autonomous or agent-only session. When the person says "not now" and gives no date, stop the
+a crisis turn, or in an autonomous or agent-only session. When the person says "not now" and names no date or period, stop the
 reminders for that conversation and write nothing. When the person asks you to stop the reminders, ask whether the
-item is done, dropped, or put off to a date. When they name no date, or it is unclear which they chose, write nothing,
+item is done, dropped, or put off to a date or period. When they name neither, or it is unclear which they chose, write nothing,
 not even a far-off placeholder date, and say that the item may come up in a later conversation. Record what the
 person decides:
 
 - Done or dropped: set a status of the `done` or `dropped` class (shipped: `completed` or `cancelled`).
-- Put off to a date: write the date to the plan's `deferred_until` field, and the person's words to its
-  `deferral_note` field when the plan declares one.
+- Put off to a date or a period: write the date, or the period's first day, to the plan's `deferred_until` field, and
+  the person's words to its `deferral_note` field when the plan declares one. "Next month" is the first of that month.
 - Put off, in a plan with no `deferred_until`: write the plan's start field alone. That is `dated.starts` when the
   plan declares it, else `window_start` when the plan declares no `dated.ends`. Set no end, even for a single day:
   with an end, the item would sit in `ended_open` after that day.
 - No start field, or the product refuses the write: tell the person, and write nothing.
 
-Never invent a date. A date comes from the person.
+Never invent a date. A date or period comes from the person.
 
 Update the item or row in the turn where the person says they did, dropped or moved it. When the agenda lists
 overdue or ended items, ask once per conversation whether they happened. The date prompts the question and the

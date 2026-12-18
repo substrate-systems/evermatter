@@ -168,9 +168,9 @@ Rejected:
 
 Recall reads the part's rows with a statement of its own, as it does for parts 1 to 5. It keeps them in their own
 list, away from the 12-row dated cap and its sort. The statement walks the open rows of the reached plans through
-`item_dates_by_status`, as the count statement does, applies the same classification and returns the ids and
-columns of the rows in part 6. Python orders those rows by the hash of the owner-local ISO day and the row id, with
-the row id as the tie-break, and keeps three. A row's text then comes from the existing `_title` call.
+`item_dates_by_status`, as the count statement does, and applies the same classification. It orders the rows in part
+6 by the hash of the owner-local ISO day and the row id, with the row id as the tie-break, and returns three. The hash
+is a Python function that the read registers on its connection, so no plan's size decides how many rows leave SQLite. A row's text then comes from the existing `_title` call.
 
 The hash is `blake2b` over the day and the id, which is stable across processes (the built-in `hash` is not). It
 writes nothing, so two recalls on one day serve the same rows, and the next day draws again. Every qualifying item
@@ -178,7 +178,7 @@ has a chance on every day, whatever its age.
 
 Rejected:
 - The oldest change first: it serves the same three rows every day until the owner edits them.
-- A hash in SQL: SQLite has no hash function. Integer arithmetic turns REAL on overflow (probe:
+- A hash from SQL's own arithmetic. Integer arithmetic turns REAL on overflow (probe:
   `9223372036854775807*2` is `1.8446744073709552e+19`, a real). A congruence `(a*id + b*day) % p` keeps the cyclic
   order of the ids, so a new day moves only the starting point.
 - A stored "last shown" value: a write on every read.
@@ -270,16 +270,19 @@ With several plans, `"read": {"plans": {"Household": 2, "Garage": 1}}`.
 
 ### 9. Budget and cut order
 
-The part's three rows come on top of the 12 dated rows. Recall reserves a quarter of `limit_chars` for the whole
-agenda, as before: 1,500 characters at the default 6,000. A synthetic block with three rows, a remainder, a
-put-off count, two gaps, a `read` call for one plan and the `move` line serialises to about 830 characters. That is
-a little over half the reserve, so the dated rows keep the rest.
+The part never costs a dated row. Recall fits the dated parts into a quarter of `limit_chars` first, as if the plans
+held no follow-up: 1,500 characters at the default 6,000. The part then takes the room they leave. On a busy day that
+room is too small, so the part gets at least half of the agenda's share on top of it: 750 characters at the default.
+`move` is fixed text of about 400 characters and one row takes about 130, so one follow-up and its rule fit that
+room. A block with three rows, a `read` call and the gaps is about 1,200 characters, and `declare` adds about 400, so
+the full part shows on a quiet day. The body pays for the extra room only on a day that is busy and holds a follow-up.
 
-When the room is short, recall cuts in this order: the names in lists, the third and second rows of the part, then
-`read` (with `read_with`), then dated rows from the end, then `declare`, then the first row of the part. The counts, `more` and `put_off` ride past the cap, and `more`
-always equals the count minus the rows served. The gap counts ride with the counts, and their names go first.
-`move` shows only while a row shows. This keeps one agreed item, and the ask that unlocks a plan's items, visible
-longer than a dated row, because no other agent-facing surface brings them up unasked.
+In short room the part cuts in this order: the names in its lists, its third and second rows, `read` (with
+`read_with`), `declare`, then its first row. The counts, `more` and `put_off` ride past the cap, and `more` always
+equals the count minus the rows served. `move` shows only while a row shows. The hook keeps the same two rooms.
+
+Rejected: one room for both, whichever goes first. Dated rows cut first hid today's items at the default budget. The
+part cut first never showed on the busy days of a person with much agreed work.
 
 ### 10. No cadence state: the agent raises items once, and never in a crisis
 

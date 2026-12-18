@@ -3151,6 +3151,8 @@ def _format_subject_records_block(block: object, max_chars: int) -> str:
 #: The agenda's share of the render ceiling, one part in this many; it mirrors the server's reserve
 #: (`agenda.RESERVE_SHARE`, pinned by a test) so the hook shows what the server held room for and no more.
 _AGENDA_SHARE = 4
+#: The follow-ups' own room on a busy day, one part in this many of the agenda's; it mirrors `agenda.FOLLOW_UP_SHARE`.
+_AGENDA_FOLLOW_UP_SHARE = 2
 #: The agenda block's row parts in their order, and its list of ended titles. This file runs without the package,
 #: so it keeps its own copy of `agenda.PARTS` and `agenda.ENDED`, which a test pins.
 _AGENDA_PARTS = ("today", "waiting", "overdue", "next_days")
@@ -3158,7 +3160,7 @@ _AGENDA_ENDED = "ended_open"
 #: The part of agreed follow-ups with no date, which `agenda.AGREED_UNDATED` names; the same test pins it.
 _AGENDA_AGREED = "agreed_undated"
 #: What each line of the rendered agenda is, so the cut counts row lines only and names follow-ups apart.
-_AGENDA_HEAD, _AGENDA_MOVE, _AGENDA_FOLLOW, _AGENDA_DATED = "head", "move", "follow-up", "dated"
+_AGENDA_HEAD, _AGENDA_PART, _AGENDA_MOVE, _AGENDA_FOLLOW, _AGENDA_DATED = "head", "part", "move", "follow-up", "dated"
 
 
 def _agenda_row_text(row: dict) -> str:
@@ -3250,9 +3252,8 @@ def _agenda_follow_up_header(block: dict, part: dict) -> str:
 def _agenda_lines(block: dict) -> tuple[list[str], list[str], int]:
     """The agenda's lines, what each line is, and the number of dated items the server did not include.
 
-    The lines follow the block's cut order, so the hook's end-first cut drops what the server drops first: the
-    heading, the follow-ups' header and `move`, the first follow-up, the owner ask, the dated lines, then the other
-    follow-ups.
+    The heading leads, then the follow-ups' header, `move`, the first follow-up and the owner ask, then the dated
+    lines, then the other follow-ups. `_format_agenda_block` cuts the dated lines and the follow-ups' lines apart.
     """
     lines, kinds = [_agenda_heading(block)], [_AGENDA_HEAD]
     if block.get("available") is False:
@@ -3263,16 +3264,15 @@ def _agenda_lines(block: dict) -> tuple[list[str], list[str], int]:
     header = _agenda_follow_up_header(block, part)
     if header:
         lines.append(header)
-        kinds.append(_AGENDA_HEAD)
+        kinds.append(_AGENDA_PART)
     if follow_ups and part.get("move"):
         lines.append(_packet_line("agenda follow-up rule", str(part["move"]), ""))
         kinds.append(_AGENDA_MOVE)
     lines += follow_ups[:1]
     kinds += [_AGENDA_FOLLOW] * len(follow_ups[:1])
-    # Beside the first follow-up, as the server cuts it: the end-first cut drops every dated line before the ask.
     if part.get("declare"):
         lines.append(_packet_line("agenda follow-up owners", str(part["declare"]), ""))
-        kinds.append(_AGENDA_HEAD)
+        kinds.append(_AGENDA_PART)
     for name in _AGENDA_PARTS:
         for row in block.get(name) or ():
             if isinstance(row, dict):
@@ -3295,8 +3295,18 @@ def _agenda_not_shown(follow_ups: int, dated: int) -> str:
         for count, noun in ((follow_ups, "follow-up"), (dated, "dated item")) if count)
 
 
-def _format_agenda_block(block: object, max_chars: int) -> str:
+def _agenda_in_room(packet: dict, max_chars: int, room: int) -> str:
+    """The packet's agenda at its share of ``max_chars``, with the follow-ups' own share on top, inside ``room``."""
+    share = max_chars // _AGENDA_SHARE
+    limit = min(share, max(room, 0))
+    return _format_agenda_block(packet.get("agenda"), limit, min(share // _AGENDA_FOLLOW_UP_SHARE, max(room - limit, 0)))
+
+
+def _format_agenda_block(block: object, max_chars: int, follow_up_chars: int = 0) -> str:
     """`_agenda_lines` cut to whole lines under ``max_chars``, with a last line counting the row lines none shows.
+
+    The heading and the dated lines fit first, as if no follow-up existed. The follow-ups' lines then take the room
+    they leave, and at least ``follow_up_chars`` even past ``max_chars``, as the server's block does.
 
     The server has already cut the block to its reserve; this is the hook's own render ceiling. `move` goes with the
     first follow-up, since a rule for rows the reader cannot see is noise. When no whole line fits, one short line
@@ -3311,7 +3321,16 @@ def _format_agenda_block(block: object, max_chars: int) -> str:
                                  kinds.count(_AGENDA_DATED) - kept.count(_AGENDA_DATED) + unlisted)
 
     worst = unseen([])
-    kept = list(zip(lines, kinds, strict=True))[:_whole_lines_kept(lines, max_chars, len(f"- … {worst} not shown.") + 1)]
+    marker = len(f"- … {worst} not shown.") + 1
+    dated = [number for number, kind in enumerate(kinds) if kind in (_AGENDA_HEAD, _AGENDA_DATED)]
+    dated = dated[:_whole_lines_kept([lines[number] for number in dated], max_chars, marker)]
+    chosen = set(dated)
+    if dated:
+        own = [number for number, kind in enumerate(kinds) if kind not in (_AGENDA_HEAD, _AGENDA_DATED)]
+        used = sum(len(lines[number]) + 1 for number in dated)
+        left = max(max_chars - used, follow_up_chars)
+        chosen.update(own[:_whole_lines_kept([lines[number] for number in own], left, marker)])
+    kept = [(lines[number], kinds[number]) for number in sorted(chosen)]
     if _AGENDA_FOLLOW not in [kind for _, kind in kept]:
         kept = [(line, kind) for line, kind in kept if kind != _AGENDA_MOVE]
     if kept:
@@ -3869,7 +3888,7 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     action = action if len(action) <= min(240, max_chars - len(reset) - (1 if reset else 0)) else ""
     room = max_chars - len(action) - (1 if action else 0) - len(reset) - (1 if reset else 0)
     # The agenda is retrieved memory like the map, so its lines come out of the same ceiling, before the map's.
-    agenda_text = _format_agenda_block(packet.get("agenda"), min(max_chars // _AGENDA_SHARE, max(room - 1, 0)))
+    agenda_text = _agenda_in_room(packet, max_chars, room - 1)
     room -= len(agenda_text) + (1 if agenda_text else 0)
     # The service records an upkeep item delivered when it attaches it, so it claims room before the map's floor:
     # a map with no room keeps the old token and arrives on the next prompt, while a dropped item is lost.
@@ -3926,14 +3945,14 @@ def _format_session_context(
     Returns the block, whether the map rendered whole, whether the stance did, and whether the map reached the
     agent in any form. The last decides the token: a token names the map held, and the service then answers it
     `unchanged`, so a changed map must not be acknowledged unseen. Room goes first to an upkeep item, which the
-    service records delivered when it attaches it, then to the owner's agenda (at most a quarter of the ceiling), then
+    service records delivered when it attaches it, then to the owner's agenda (`_agenda_in_room`), then
     to the map. A map with no room keeps the old token and comes back on the next prompt. The stance, the skills and the domain profiles and registers have their own bounds, so none takes this room.
     """
     room = max_chars - len(_SESSION_CONTEXT_HEADER)
     upkeep = "\n".join(_bounded_lines(_upkeep_lines(packet), room, header=""))
     room -= len(upkeep) + (1 if upkeep else 0)
     # The empty-turn packet carries the owner's agenda too; it is the day, so it renders each time, before the map.
-    agenda_text = _format_agenda_block(packet.get("agenda"), min(max_chars // _AGENDA_SHARE, max(room - 1, 0)))
+    agenda_text = _agenda_in_room(packet, max_chars, room - 1)
     room -= len(agenda_text) + (1 if agenda_text else 0)
     block = packet["map"]
     stance = packet.get("stance")
@@ -4093,7 +4112,7 @@ def _format_working_set_block(packet: dict, max_chars: int, last_generation: str
     if isinstance(packet.get("map"), dict):
         return _format_map_with_slice(packet, max_chars, last_generation)[0]
     # A packet with no map still carries the owner's agenda, which leads as it does beside a map.
-    agenda_text = _format_agenda_block(packet.get("agenda"), max_chars // _AGENDA_SHARE)
+    agenda_text = _agenda_in_room(packet, max_chars, max_chars)
     rest = _format_without_map(packet, max_chars - (len(agenda_text) + 1 if agenda_text else 0))
     return "\n".join(part for part in (agenda_text, rest) if part)
 

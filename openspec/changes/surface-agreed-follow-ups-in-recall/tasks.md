@@ -92,8 +92,8 @@ what it exercises.
   four owner lists. Proof: the 1.1 scenario passes, a unit case gives the yields that the design's two tables
   state (undated, past start, future due, no deferral, deferral tomorrow and today), and a probe finds the query
   plan `SEARCH item_dates USING INDEX item_dates_by_status`.
-- [x] 6.3 Add the recall rows statement on the same status index. Order its rows in Python by the hash of the
-  owner-local ISO day and the row id, and keep three. Proof: a test reads the same rows twice on one day, other
+- [x] 6.3 Add the recall rows statement on the same status index. Order its rows by the hash of the
+  owner-local ISO day and the row id, a function the read registers, and keep three. Proof: a test reads the same rows twice on one day, other
   rows on the next day, and finds no write.
 - [x] 6.4 Add `put_off`, `owner_not_declared`, `unknown_commitment` and `follow_ups_in_records`, and read the
   commitment values inside the existing `Unavailable` handler. Proof: one test per gap, and an unreadable registry
@@ -105,7 +105,7 @@ what it exercises.
   collection with `follow_up` and no `dated` appears under `follow_ups_in_records`, has no state row, and costs one
   manifest parse for each manifest hash.
 - [x] 6.6 Add `declare` to the part while `owner_not_declared` holds a count: it names the plans and carries the
-  crisis and agent-only guard, and it is cut after the dated rows, before the part's first row. Add the asking rule
+  crisis and agent-only guard, and it is cut after `read`, before the part's first row. Add the asking rule
   to the scaffold's planning reference. Proof: a plan with no owner keys gets `declare` naming it, also at the
   default budget on a busy day; a store with no such plan gets none.
 - [x] 6.7 Build the part of the dated and ended statements and of the count from one shared string of the dated
@@ -118,7 +118,8 @@ what it exercises.
   deferral's fields. Keep the gaps out of `unchecked`, `counts_line` and `user_summary`. Proof: tests read a
   one-plan block and a two-plan block, and the counts line holds no gap.
 - [x] 7.2 Add the part to the counts line, the budget reserve and its cut order, and the `limits` text. Proof:
-  a test with twelve dated rows and three follow-ups finds the cut order of the spec and an exact `more`.
+  a test with twelve dated rows and three follow-ups finds the dated rows of a vault with no follow-ups at every
+  cap, and an exact `more`.
 
 ## 8. The census
 
@@ -131,8 +132,8 @@ what it exercises.
   the part's header line with the part's count and the gap counts folded in; `move`; the part's first row; the dated
   lines; the part's second and third rows. Drop `move` when no part row is kept. Make the cut's marker line and
   `no_rows_shown` count row lines only, and name follow-ups apart from dated items. Proof: a hook test finds the
-  header, the `move` line and the rows. At every hook ceiling: the rows the hook keeps are a prefix of the block's keep
-  order (first follow-up row, the dated rows in order, then the second and third follow-up rows); `move` shows
+  header, the `move` line and the rows. At every hook ceiling: the dated rows it keeps and the follow-up rows it keeps
+  are each a prefix of their own order, and a follow-up takes no dated row's room; `move` shows
   whenever a follow-up row shows and never alone; the not-shown count equals the row lines dropped plus the server's
   `cut.rows`. The two cuts measure different units, so the test asserts order, not equality. A short ceiling reports
   the dropped rows with follow-ups named apart from dated items.

@@ -259,9 +259,11 @@ def test_a_remainder_in_two_plans_names_each_plan_with_its_count(vault):
     assert found["read"]["plans"] == {plan: 4 - served.get(plan, 0) for plan in ("Loft", "Work")}
 
 
-def test_a_tight_reserve_cuts_follow_ups_then_read_then_dated_rows_and_keeps_more_exact(vault):
-    """One agreed item must outlast the dated rows, since no other surface raises it unasked, and `more` that
-    drifted from the count would make the agent claim items that do not exist."""
+def test_follow_ups_never_cost_a_dated_row_and_keep_more_exact(vault):
+    """Follow-ups that pushed out today's items hid the day itself, and `more` that drifted from the count would make
+    the agent claim items that do not exist."""
+    import copy
+
     root, writer = vault
     follow_work(writer)
     for number in range(1, 13):
@@ -269,21 +271,26 @@ def test_a_tight_reserve_cuts_follow_ups_then_read_then_dated_rows_and_keeps_mor
     for number in range(13, 16):
         item(writer, CID, number, f"Agreed errand {number}", who="me", **AGREED)
     read = reading(root)
+    dated_only = copy.copy(read)
+    dated_only.rows = [row for row in read.rows if row.part != agenda._AGREED_PART]
+    dated_only.counts = {**read.counts, agenda.AGREED_UNDATED: 0}
 
     states = []
     for cap in range(3000, 0, -10):
-        block = agenda.block_for(read, cap)
+        block, alone = agenda.block_for(read, cap), agenda.block_for(dated_only, cap)
         found = block.get(agenda.AGREED_UNDATED, {})
         rows = len(found.get("rows", ()))
+        assert block.get("today") == alone.get("today") and block.get("cut") == alone.get("cut"), cap
         assert found.get("more", 0) == 3 - rows and ("move" in found) == bool(rows)
-        state = (rows, "read" in found, len(block.get("today", ())))
+        # Only the counts may pass the two rooms.
+        assert not rows or agenda.size(block) <= max(cap, agenda.size(alone) + cap // agenda.FOLLOW_UP_SHARE), cap
+        state = (rows, "read" in found)
         if not states or states[-1] != state:
             states.append(state)
 
-    expected = [(3, False, 12), (2, True, 12), (1, True, 12), (1, False, 12),
-                *((1, False, dated) for dated in range(11, -1, -1)), (0, False, 0)]
-    assert states == [state for state in expected if state in states], states
-    assert states[0] == expected[0] and states[-1] == expected[-1]
+    served = agenda.block_for(read, 6000 // agenda.RESERVE_SHARE)  # the default recall budget on a busy day
+    assert len(served[agenda.AGREED_UNDATED]["rows"]) == 1 and served["cut"]["rows"] > 0
+    assert states[0] == (3, False) and states[-1] == (0, False)
 
 
 def test_the_census_serves_the_part_with_owner_values_and_a_put_off_item_in_open(vault):
@@ -327,8 +334,8 @@ def test_a_revise_of_who_the_owner_is_changes_the_next_recall_without_a_rebuild(
 
 
 
-def test_a_busy_day_cuts_dated_rows_before_the_owner_ask(vault):
-    """Cut first, the ask would never show on a busy day, and an undeclared plan's items would never come up."""
+def test_a_busy_day_still_carries_the_owner_ask(vault):
+    """Without room of its own the ask would never show on a busy day, and an undeclared plan's items never come up."""
     root, writer = vault
     other_plan(writer, "5a5a0000-0000-4000-8000-000000000001", "Garage", "{owner: who}")
     item(writer, "5a5a0000-0000-4000-8000-000000000001", 1, "Sort the tools", who="me", **AGREED)
@@ -339,5 +346,16 @@ def test_a_busy_day_cuts_dated_rows_before_the_owner_ask(vault):
 
     block = agenda.prepare(root, 6000)  # the default recall budget; the agenda gets its reserved share
 
-    assert block["cut"]["rows"] > 0, block  # dated rows went first
+    assert block["cut"]["rows"] > 0, block  # the dated rows alone fill the reserve
     assert block[agenda.AGREED_UNDATED]["declare"] == agenda.declare_line(["Garage"])
+
+
+def test_a_plan_that_named_its_owner_is_not_asked_about_again(vault):
+    """One item saved with no owner kept the question in every recall after the person had answered it."""
+    root, writer = vault
+    follow_work(writer)
+    item(writer, CID, 1, "Sort the tools", **AGREED)
+
+    found = part(root)
+
+    assert found["gaps"]["owner_not_declared"] == {"Work": 1} and "declare" not in found

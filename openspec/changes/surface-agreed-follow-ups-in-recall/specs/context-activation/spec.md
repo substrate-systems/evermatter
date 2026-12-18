@@ -208,12 +208,16 @@ line and `user_summary` SHALL NOT carry any of them.
 ### Requirement: The part asks once whose items a plan holds
 When `owner_not_declared` holds a count, the part SHALL carry `declare`: one line that names the plans and tells
 the agent to ask the person once, never in a crisis turn, and to record only their answer in each plan's
-`follow_up`. In an agent-only session the line SHALL keep the question out of the agent's report too. Under a short reserve, `declare` SHALL go after the dated rows and before the part's
-first row, and the gap's count SHALL stay.
+`follow_up`. In an agent-only session the line SHALL keep the question out of the agent's report too. `declare` SHALL NOT name a plan
+that lists a `vault_owner`. When `declare` does not fit, the gap's count SHALL stay.
 
 #### Scenario: A plan that does not say whose items it holds
 - **WHEN** a plan holds agreed, open, undated items, declares no owner keys, and the reserve has room
 - **THEN** the part carries `declare` naming the plan, and the hook renders it right after the part's first row
+
+#### Scenario: A plan that answered holds an item with no owner
+- **WHEN** a plan lists its `vault_owner` and one of its agreed, undated items has no owner value
+- **THEN** the item stays a counted gap, and no `declare` asks about the plan again
 
 #### Scenario: A scheduled session writes a report
 - **WHEN** a session with no person in it reads `declare` and writes a report for later
@@ -278,9 +282,9 @@ Because the agenda shows only a plan's dated and waiting items and up to three a
 
 ### Requirement: Hook sessions carry the agenda
 A client whose hook gives it recall context, and that skips `recall_context`, SHALL still receive the agenda's
-counts line and rows, within the hook's size ceiling. The hook SHALL order its lines so its end-first cut
-equals the block's cut order: heading, part header, `move`, first row, `declare`, dated lines, then the second and
-third rows. `move` SHALL show whenever a part row shows, and not without one. Its
+counts line and rows, within the hook's size ceiling. The hook SHALL order its lines as heading, part header,
+`move`, first row, `declare`, dated lines, then the second and third rows. It SHALL cut the dated lines and the
+part's lines apart, with the block's own rooms. `move` SHALL show whenever a part row shows, and not without one. Its
 part list SHALL name each part that recall names.
 
 #### Scenario: A hook session asks what is on today
@@ -326,10 +330,10 @@ empty list.
 - **THEN** the part's `gaps` names the plan, and the counts line does not
 
 ### Requirement: The agenda takes reserved, bounded room
-Recall SHALL reserve the agenda's serialized size before building the reply, up to a quarter of `limit_chars`.
-The agenda SHALL keep up to 12 dated rows, then up to three `agreed_undated` rows. When short, it SHALL
-cut follow-up rows 3 and 2, `read`, dated rows from the end, `declare`, then the first follow-up row. It SHALL report how
-many rows were cut and from which collections. Names SHALL become counts when needed. Only counts, `more`,
+Recall SHALL reserve the agenda's serialized size before building the reply, and the dated
+parts SHALL fit a quarter of `limit_chars`. `agreed_undated` SHALL NOT cost a dated row: it takes the room they
+leave, and at least an eighth of `limit_chars`. In short room the part SHALL cut its names, its rows 3 and 2, `read`,
+`declare`, then its first row. The agenda SHALL report its cut rows and their collections. Only counts, `more`,
 `put_off` and unchecked coverage MAY exceed the cap.
 
 #### Scenario: A full map still leaves the agenda its room
@@ -342,7 +346,8 @@ many rows were cut and from which collections. Names SHALL become counts when ne
 
 #### Scenario: A tight reserve with many dated rows
 - **WHEN** twelve dated rows and three agreed follow-ups do not fit the reserve
-- **THEN** the third and second follow-ups go first, then `read`, then dated rows from the end
+- **THEN** the agenda keeps the dated rows that it keeps in a vault with no follow-ups
+- **AND** the third and second follow-ups go first, then `read`, then the first follow-up
 - **AND** `more` still equals the count minus the rows served
 
 #### Scenario: The cut keeps the move beside a row

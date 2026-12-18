@@ -513,6 +513,7 @@ def test_the_hook_renders_the_served_agenda_inside_its_own_ceiling(vault):
     assert '- agenda:' in text and "1 today, 1 waiting" in text
     assert '"Paint the fence" in "Work"' in text and '"Wait for the permit"' in text
     assert hook._AGENDA_SHARE == agenda.RESERVE_SHARE
+    assert hook._AGENDA_FOLLOW_UP_SHARE == agenda.FOLLOW_UP_SHARE
     # The hook runs without the package, so it keeps its own copy of the part names; a renamed part would vanish.
     assert hook._AGENDA_PARTS == agenda.PARTS and hook._AGENDA_ENDED == agenda.ENDED
     assert hook._AGENDA_AGREED == agenda.AGREED_UNDATED
@@ -520,9 +521,9 @@ def test_the_hook_renders_the_served_agenda_inside_its_own_ceiling(vault):
     assert len(hook._format_agenda_block(block, 50)) <= 50 and "- agenda" in narrow
 
 
-def test_the_hook_cuts_follow_ups_and_dated_lines_in_the_blocks_order_at_every_ceiling(vault):
-    """A hook client skips `recall_context`, so the hook is its only view: a cut that dropped the one follow-up before
-    the dated lines, kept `move` with no row, or miscounted what it dropped would hide or invent agreed work."""
+def test_the_hook_cuts_follow_ups_and_dated_lines_apart_at_every_ceiling(vault):
+    """A hook client skips `recall_context`, so the hook is its only view: a cut that dropped a dated line for a
+    follow-up, kept `move` with no row, or miscounted what it dropped would hide or invent agreed work."""
     import re
 
     from evermatter._hooks import evermatter_retrieve_nudge as hook
@@ -546,20 +547,27 @@ def test_the_hook_cuts_follow_ups_and_dated_lines_in_the_blocks_order_at_every_c
     # The gap rides in the header only: a separate gap line would be one more line for the cut to drop first.
     assert [line for line in lines if "whose items" in line] == header
     assert lines.index(header[0]) == 1 and lines[2].endswith(agenda.MOVE)
-    # The plan with no owner declaration gets the ask, named, right after the first follow-up: the cut keeps it
-    # until every dated line is gone.
+    # The plan with no owner declaration gets the ask, named, right after the first follow-up.
     assert lines[4].endswith(agenda.declare_line(["Garage"])) and '"Garage"' in lines[4]
     keep_order = [follow_ups[0], *dated, *follow_ups[1:]]
     assert [ref for line in lines for ref in re.findall(r"\[([^\]]+)\]$", line)] == keep_order
 
     named_apart = False
+    dated_only = {name: value for name, value in block.items() if name != agenda.AGREED_UNDATED}
     # The server's own cut adds rows that no line holds; the hook counts them with the dated rows it dropped.
     for unlisted, served in ((0, block), (2, {**block, "cut": {"rows": 2}})):
-        for cap in range(len(hook._format_agenda_block(served, 100000)), -1, -1):
-            text = hook._format_agenda_block(served, cap)
-            assert len(text) <= cap
+        whole = len(hook._format_agenda_block(served, 100000))
+        rooms = [(cap, extra) for cap in range(whole, -1, -1) for extra in (0, cap // hook._AGENDA_FOLLOW_UP_SHARE)]
+        for cap, extra in rooms:
+            text = hook._format_agenda_block(served, cap, extra)
+            assert len(text) <= cap + extra
             kept = [ref for line in text.splitlines() for ref in re.findall(r"\[([^\]]+)\]$", line)]
-            assert kept == keep_order[:len(kept)], (cap, kept)
+            assert [ref for ref in kept if ref in dated] == dated[:len(set(kept) & set(dated))], (cap, kept)
+            assert [ref for ref in kept if ref in follow_ups] == follow_ups[:len(set(kept) & set(follow_ups))], cap
+            assert kept == [ref for ref in keep_order if ref in kept], (cap, kept)
+            # A follow-up line takes only room that no dated line wanted; the longer "not shown" line may cost one.
+            alone = hook._format_agenda_block(dated_only, cap)
+            assert sum(ref in text for ref in dated) >= sum(ref in alone for ref in dated) - 1, (cap, text)
             assert (agenda.MOVE in text) == any(ref in follow_ups for ref in kept), cap
             # Below the shortest count line the hook falls back to the heading alone, which counts nothing.
             phrase = re.search(r"((?:\d+ (?:follow-up|dated item)s?(?: and )?)+) not shown", text)

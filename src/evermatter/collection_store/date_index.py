@@ -312,6 +312,7 @@ def due(conn) -> tuple[str, ...]:
 #: What a manifest asks of the index (`_needs_index`), by its hash. A manifest's text never changes under its hash,
 #: so the agenda, which asks on every recall, parses a collection that declares no dates once and not each time.
 _NEEDS_INDEX: dict[str, str | None] = {}
+_NOT_HELD = object()
 _NEEDS_INDEX_HELD = 4096
 
 
@@ -335,10 +336,10 @@ def _stateless(conn, wanted: tuple[str, ...]) -> list[str]:
             "JOIN collections c ON c.collection_id=m.collection_id AND c.manifest_version=m.manifest_version "
             "WHERE NOT EXISTS(SELECT 1 FROM item_date_state s WHERE s.collection_id=m.collection_id) "
             "ORDER BY m.collection_id").fetchall():
-        # None is a cached answer too (no need), so the cache is read by membership.
-        if digest in _NEEDS_INDEX:
-            needs = _NEEDS_INDEX[digest]
-        else:
+        # One read, not a test and a read: another thread may clear the cache between the two. None is a cached
+        # answer too (no need), so a miss is its own object.
+        needs: Any = _NEEDS_INDEX.get(digest, _NOT_HELD)
+        if needs is _NOT_HELD:
             (text,) = conn.execute(
                 "SELECT m.manifest_text FROM collection_manifests m JOIN collections c ON "
                 "c.collection_id=m.collection_id AND c.manifest_version=m.manifest_version "
