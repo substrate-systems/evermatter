@@ -21,11 +21,11 @@ Under the test override `EVERMATTER_READ_ENGINE` and a harness variable that nam
 
 ### Requirement: A replay child measures Python's remainder before the port
 
-A replay child SHALL speak the read binary's protocol and return recorded packets and intents from a Python run of the same turns. The harness SHALL measure Python's remainder per activation against it, quiet and at each load level, with the store-queue wait that the intents' writes see. When the remainder's quiet p50 reaches the 1 s budget, the programme SHALL stop before the port.
+A replay child SHALL speak the read binary's protocol and return recorded packets and intents from a Python run of the same turns. The harness SHALL measure Python's remainder per activation against it, quiet and at the live write rate, as p50 and p95. With a pre-registered maximum speed-up of 4, the programme SHALL stop before the port when (Python's quiet wall p50 − the remainder's quiet p50) ÷ (the scaled budget − the remainder's quiet p50) exceeds 4.
 
 #### Scenario: The Python half leaves no room
 
-- **WHEN** the remainder's quiet p50 against the replay child reaches 1 s
+- **WHEN** the remainder's quiet p50 leaves so little of the scaled budget that the port would need more than a fourfold speed-up
 - **THEN** the harness reports the stop, and no port work starts until the owner decides
 
 ### Requirement: The binary reads the store read-only and never holds a checkpoint open
@@ -80,7 +80,7 @@ A vector lane SHALL apply Python's rule to the sidecar token that the binary rea
 
 ### Requirement: The binary never writes, and every write still happens once
 
-The binary SHALL open no store file for writing. Its reply SHALL carry write intents as data: the disclosure and refusal receipts, due-state claims, the served-context row, the skills invocation pin, heat and session marks, and build requests. Python SHALL apply every write and request-state entry that a Python activation makes today, once, with identical content, on the served and abstention paths.
+The binary SHALL open no store file for writing. Its reply SHALL carry write intents as data: the disclosure and refusal receipts, due-state claims, the served-context row, the pins of the guarded blocks, heat and session marks, and build requests. Python SHALL apply every write and request-state entry that a Python activation makes today, once, with identical content, on the served and abstention paths.
 
 #### Scenario: A rust activation that refuses a unit
 
@@ -107,7 +107,7 @@ The interrupt point SHALL be the call's request budget minus `ACTIVATION_STAGE_R
 
 ### Requirement: Write intents apply after the release check and name no withheld item
 
-Python SHALL install the request state that the release check reads, such as the skills invocation pin, then run the release check, then apply the remaining intents. It SHALL filter the intents by what the release check removed. No release receipt, served-context row, heat mark or session mark SHALL name an item that the release check withheld.
+Python SHALL install the request state that the release check reads, such as the pins of the guarded blocks, then run the release check, then apply the remaining intents. It SHALL filter the intents by what the release check removed. No release receipt, served-context row, heat mark or session mark SHALL name an item that the release check withheld.
 
 #### Scenario: The release check withholds an item that an intent names
 
@@ -195,14 +195,14 @@ Python's final release check SHALL run on every packet that the binary serves, a
 - **WHEN** the binary returns a packet with an item that Python's final release check withholds
 - **THEN** the caller does not receive the item, and the item is counted as a governance diff
 
-### Requirement: The release check rebuilds the skills block
+### Requirement: The release check rebuilds every pinned block from Python's decision
 
-Python's release check SHALL rebuild the skills block from the units that its own decision kept. Python SHALL NOT serve the binary's rendered skills block. A difference between the two blocks SHALL count as a release diff.
+For each pinned block that terminal egress guards (skills, stance, domain profiles and positions), the release check SHALL decide the pinned units as today. When every unit is kept, Python SHALL render the block from those units. When any unit is withheld, the whole block SHALL be empty with the state `unavailable`. Python SHALL NOT serve a block that the binary rendered, and a difference between the two blocks SHALL count as a release diff.
 
-#### Scenario: The binary renders a unit that the release check withholds
+#### Scenario: The binary's block holds a unit that the release check withholds
 
-- **WHEN** the binary's skills block names a unit that Python's release check withholds
-- **THEN** the caller's skills block omits the unit, and parity records a release diff
+- **WHEN** the binary's stance block holds a unit that Python's release check withholds
+- **THEN** the caller receives an empty stance block with the state `unavailable`, and parity records a release diff
 
 ### Requirement: Parity runs prove that the binary served every activation
 
@@ -263,16 +263,25 @@ The binary SHALL keep page term counts by page path and identity together, in on
 - **WHEN** two pages at different paths have the same content hash
 - **THEN** the binary keeps separate term counts for each path, and each page ranks on its own text
 
-### Requirement: The quiet gate is absolute and the loaded gate compares against decontended Python
+### Requirement: The quiet gate uses a scaled budget
 
-The quiet arm SHALL pass only when the Rust path's activation wall p50 is at most 1 s, and SHALL report intrinsic `k` without gating on it. A loaded arm SHALL compare only against decontended Python on the same build, after the move of background work out of the serving process has shipped. At each load level, Rust's p95 SHALL be at most 0.7 times Python's, and its process CPU per activation SHALL NOT exceed Python's.
+The scaled budget SHALL be 1 s × the smaller of `c` and 1, where `c` is the copy's quiet request-thread CPU per activation ÷ the live median for quiet calls, recomputed on each run. The quiet arm SHALL pass only when the Rust path's activation wall p50 is at most the scaled budget, and SHALL report intrinsic `k` without gating on it.
 
-#### Scenario: A loaded arm before decontention ships
+#### Scenario: A copy that runs heavier than live
 
-- **WHEN** Python's request CPU per activation under load exceeds 1.25 times its quiet value
-- **THEN** the harness does not judge the loaded arm, and reports that decontended Python is missing
+- **WHEN** a run's `c` is above 1
+- **THEN** the scaled budget stays at 1 s, and calibration does not loosen the bar
 
 #### Scenario: A quiet arm over budget
 
-- **WHEN** the Rust path's quiet wall p50 exceeds 1 s
+- **WHEN** the Rust path's quiet wall p50 exceeds the scaled budget
 - **THEN** the gate fails, whatever `k` reports
+
+### Requirement: A loaded arm compares only against decontended Python
+
+At each loaded level, Python SHALL count as decontended when its median request-thread CPU per call ÷ its quiet median, divided by the encoder's CPU inflation at that level, is at most 1.25. A judged loaded arm SHALL pass only when Rust's p95 is at most 0.7 times decontended Python's and its process CPU per activation is no higher. A loaded arm with no decontended Python SHALL be "not judged".
+
+#### Scenario: A loaded arm before decontention ships
+
+- **WHEN** Python's normalised request CPU at a loaded level exceeds 1.25 times its quiet value
+- **THEN** the harness reports the arm as not judged, and the quiet arm answers the gate alone when no loaded arm is judged

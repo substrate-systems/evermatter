@@ -4,8 +4,8 @@
 
 ## 1. The instrument
 
-- [ ] 1.1 Build the gate harness of D10 step 1: the managed service on a store copy with its real background threads, a writer process and a second client. Sweep quiet and at least three load levels.
-- [ ] 1.2 Calibrate the instrument: Python's quiet request-thread CPU per activation within twice the live median for quiet calls.
+- [ ] 1.1 Build the gate harness of D10 step 1: the managed service on a store copy with its real background threads, a writer process and a second client. Set the load levels from the live curve.
+- [ ] 1.2 Compute `c` and the scaled budget on each run, and accept an instrument with `c` between 0.5 and 2.
 - [ ] 1.3 Prepare the synthetic turn set of D11 from the store copy's own titles and topics, plus hostile turns.
 - [ ] 1.4 Measure Python on the instrument at every level: request-thread CPU, process CPU, p50 and p95, served share per lane and resident memory. Keep the figures in the owner's private evidence.
 
@@ -14,8 +14,8 @@
 - [ ] 2.1 Write `native/read-core/protocol.json` and its drift test. Add the Python half of D1: framing, staging, the reader thread, the harness override and lazy start after an exit.
 - [ ] 2.2 Add the pins of D2: `pinned_read` and reader-gate slots held by the waiting thread, the loader thread for loads, the interrupt point of D9, and kill-then-exit on a missing reply.
 - [ ] 2.3 Add state by digest (D12): one sha256 per held identity, `state_missing` and `put_state`, and the input identities of D11 with the plane recheck and its one retry.
-- [ ] 2.4 Add the backstop and intent applier of D5 and D13: install the skills pin, run the release check inside the sent tombstone pin, rebuild the skills block, and apply filtered intents. Discard every reply after a fallback.
-- [ ] 2.5 Build the replay child, which returns recorded packets and intents. Measure `R` and the store-queue wait at every level. Apply the stop rule of D10 and report to the owner when it fires.
+- [ ] 2.4 Add the backstop and intent applier of D5 and D13: install the four block pins, run the release check inside the sent tombstone pin, rebuild each pinned block all or nothing, and apply filtered intents. Discard every reply after a fallback.
+- [ ] 2.5 Build the replay child, which returns recorded packets and intents. Measure `R` quiet and at the live write rate, as p50 and p95, with the span that holds its tail. Apply the stop rule of D10, and report to the owner when it fires.
 
 ## 3. The port
 
@@ -30,7 +30,7 @@
 
 - [ ] 4.1 Add the write-census test of D13 across multi-turn sessions, on the served, abstention and not-served paths.
 - [ ] 4.2 Run the command-driving activation tests on `python` and on `rust` under the harness override, as D11 says.
-- [ ] 4.3 Run the turn set on both engines over identical store copies. Fingerprint every packet and write diff and group them by kind. Fix each kind under D11's fix rule until no governance or release diff remains.
+- [ ] 4.3 Run the turn set on both engines over identical store copies, with background threads quiesced. Fingerprint every packet and write diff and group them by kind. Fix each kind under D11's fix rule until no governance or release diff remains.
 - [ ] 4.4 Run the store-access drills of D11 on Linux.
 
 ## 5. Gate
