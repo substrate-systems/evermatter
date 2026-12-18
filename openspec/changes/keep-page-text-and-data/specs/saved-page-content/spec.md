@@ -46,7 +46,7 @@
 
 ### Requirement: A search combines with few arguments
 
-`search` SHALL go only with `record_path`, `limit` and `offset`. With `record_path`, the search SHALL stay below that path. `limit` and `offset` SHALL count entries. Any other argument beside `search` SHALL be refused by name.
+`search` SHALL go only with `record_path`, `limit` and `offset`. With `record_path`, the search SHALL stay below that path. `limit` and `offset` SHALL count entries. Any other argument beside `search` SHALL be refused by name, and so SHALL `search` on a CSV or TSV file.
 
 #### Scenario: Search with a filter
 - **WHEN** a call has both `search` and `filters`
@@ -62,7 +62,7 @@
 
 ### Requirement: A Source records what data its page carries
 
-A Source whose original is HTML SHALL carry a field that only the service writes, with the number, kind and size of its data blocks and the lengths of the kept and the visible text. A length that is not known SHALL be marked unknown. A repeat save SHALL write the field on a Source that has none.
+A Source whose original is HTML SHALL carry a field that only the service writes, with the number, kind and size of its data blocks and the lengths of the kept and the visible text. A length that is not known SHALL be marked unknown. A repeat save of the link or the same file SHALL write the field on a Source that has none.
 
 #### Scenario: A page that imitates the field
 - **WHEN** a page's own text describes other data blocks or another call

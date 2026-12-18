@@ -38,6 +38,6 @@ trafilatura has the recall mode. `dataset.query` has the paths, filters, limits 
 
 ## Impact
 
-- Code: `acquisition_policy.py`, `link_acquisition.py`, `query_data.py`, `query_compat.py`, `source_inspection.py`, the Source fields, the search reply, the shipped skill and its generated files.
+- Code: `acquisition_policy.py`, `link_acquisition.py`, `query_data.py`, `query_compat.py`, `source_inspection.py`, the Source fields, the upload path (`preserve.py`), the search reply, the shipped skill and its generated files.
 - No stored-data migration and no new dependency.
 - Order: after `acquire-sources-from-links` is archived, whose requirements it modifies, and after `ingest-media-links`, which changes the same files.
