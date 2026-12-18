@@ -2862,7 +2862,14 @@ class OpenReceipt:
         """
         from . import write_intake_kept
         from .mutation_terminal import unapplied_projection
+        from .writer_lease import late_reply
 
+        if error is None:
+            # A worker save's leaf result is the worker's to project, and this caller has left it.
+            result = late_reply(result)
+            if result is None:
+                # No reply to store: the replay settles the save through its claim and never writes it twice.
+                return self._mark_commit_unconfirmed()
         verdict = None if error is None else write_intake_kept.commit_answer(error)
         if error is None and not (isinstance(result, Mapping)
                                   and unapplied_projection(result.get("unapplied")) is not None):
