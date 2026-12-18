@@ -105,7 +105,7 @@
 - [x] 6.1 Add a user note under `user-notes/`.
 - [x] 6.2 Run the OpenSpec strict gate on this change before and after each edit. Proof: the gate passes.
 - [x] 6.3 In task 6.6 of `keep-every-write-attempt`, replace the outcome-unknown sentence with a pointer to this change.
-- [ ] 6.4 Use the released wheel and disposable state seeded as an earlier release leaves it, with no claim key on any row. Seed these five rows:
+- [x] 6.4 Use the released wheel and disposable state seeded as an earlier release leaves it, with no claim key on any row. Seed these five rows:
   - queued, outcome unknown: a Records edit;
   - queued, outcome unknown: an observation add;
   - kept, outcome unknown: an observation edit by unit reference, with its claim left `executing` and its owner released;
@@ -125,4 +125,5 @@
   10. Send each queued row's identical call within and after its window.
 
   Evidence: the replies, the not-confirmed counts before and after, and the release version.
+  Result: passed on the published wheels. v0.234.1 seeded the five rows and v0.235.0 ran the ten steps. The not-confirmed count was 4 before and 0 after.
 - [ ] 6.5 Archive after `scope-queued-write-receipts`, `unify-durable-write-receipts`, `name-every-failed-save` and `keep-every-write-attempt`.
