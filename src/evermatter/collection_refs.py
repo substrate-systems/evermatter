@@ -114,7 +114,7 @@ def resolve_collection(
     if selector is None or names_a_manifest(selector.strip()):
         return selector
     key = vault.title_key(selector)
-    titles, unread = record_governance.visible_collection_titles(vault_root, semantic_profile=profile)
+    titles, unread = record_governance.visible_collection_titles(vault_root, semantic_profile=profile, title=selector)
     matches = sorted(path for title, path in titles if vault.title_key(title) == key)
     if len(matches) > 1:
         # The refusal names these manifests, so each is recorded as released, as the inventory records it.
