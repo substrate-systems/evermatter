@@ -25,5 +25,5 @@ None.
 
 ## Impact
 
-- `structured_collections.py` (declaration and parser), `collection_store/reference_declarations.py`, `collection_store/reference_index.py`, `query_engine/reference_resolution.py`, `query_engine/reference_report.py`, and the callers that pass a row's reference values.
+- `structured_collections.py` (declaration and parser), `collection_store/reference_declarations.py`, `collection_store/reference_index.py`, `query_engine/reference_resolution.py`, `query_engine/reference_report.py`, `record_governance.py` (the inspection reply), `domain_packs/plan.py` (its fix text), and the callers that pass a row's reference values.
 - The manifest description that agents read, `docs/records.md`, and a downgrade section in `docs/release.md`.
