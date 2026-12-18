@@ -179,8 +179,19 @@ def _fallback(vault_root: Path | str | None) -> _Fallback:
         return _FALLBACKS[key]
 
 
+def _lookup(name: str, path: Path) -> tuple[str, str]:
+    """The loader's outcome for one setting; a link whose target is gone is unreadable, never absent."""
+    from ._hooks.evermatter_local_credentials import service_env_lookup
+
+    status, value = service_env_lookup(name, path)
+    if status == "absent" and not os.path.exists(path):
+        # Only `os.path.lexists` admitted the file, so it is a dangling link: a mode it held may be on.
+        return "unreadable", ""
+    return status, value
+
+
 def _read_fallback(vault: Path) -> _Fallback:
-    from ._hooks.evermatter_local_credentials import service_env_lookup, service_env_path
+    from ._hooks.evermatter_local_credentials import service_env_path
     from .install_info import managed_vault_root
 
     # Windows has no `service.env` path: a CLI process there reads its own environment only.
@@ -191,16 +202,17 @@ def _read_fallback(vault: Path) -> _Fallback:
     if managed is None:
         # The manifest names no vault, so the file may describe this one. Only its mode is read, and a mode it turns
         # on, or cannot give, holds: refusing a write on another vault costs less than taking one on a moving vault.
+        # `{name}` stays a placeholder, replaced as text (a path may hold braces): the warning names the setting that clears the hold.
         hold = (f"the install manifest names no vault, so {path} may describe this one and its read-only mode holds; "
-                "restore the manifest's vault_root, or set the mode to 0 in this process's environment")
+                "restore the manifest's vault_root, or set {name}=0 in this process's environment")
         modes: dict[str, str] = {}
         unknown: dict[str, str] = {}
         for name in READ_ONLY_ENVS:
-            status, value = service_env_lookup(name, path)
+            status, value = _lookup(name, path)
             if status == "set":
                 modes[name] = value
             elif status in ("unreadable", "conflict"):
-                unknown[name] = f"{path} cannot say {name} ({status}); {hold}"
+                unknown[name] = f"{path} cannot say {name} ({status}); {hold.replace('{name}', name)}"
         return _Fallback(modes, unknown, unnamed=hold)
     if _resolved(managed) != vault:
         # The file describes the managed install's default vault, which the manifest names without reading it.
@@ -210,7 +222,7 @@ def _read_fallback(vault: Path) -> _Fallback:
     values: dict[str, str] = {}
     fail_closed: dict[str, str] = {}
     for name in SETTINGS:
-        status, value = service_env_lookup(name, path)
+        status, value = _lookup(name, path)
         if status == "set":
             values[name] = value
         elif status in ("unreadable", "conflict") and name in READ_ONLY_ENVS:
@@ -278,7 +290,11 @@ def read_only(vault_root: Path | str | None = None) -> bool:
         elif name in fallback.values:
             held = _mode_value(name, fallback.values[name])
             if held and fallback.unnamed is not None:
-                _warn_once(name, fallback.unnamed, f"{name}: {fallback.unnamed}")
+                _warn_once(name, fallback.unnamed, f"{name}: {fallback.unnamed.replace('{name}', name)}")
+            elif held and any(os.environ.get(other, "").strip() for other in READ_ONLY_ENVS):
+                # This process set the mode's other spelling itself, so say which file setting still turns it on.
+                _warn_once(name, "file-held", f"{name} in the service file turns the read-only mode on; "
+                           f"this process's own setting does not clear it; set {name}=0 to clear it")
             on.append(held)
     return any(on)
 
@@ -595,6 +611,8 @@ def refusal(vault_root: Path | str | None, *, held_here: str | None = None):
     # The message carries rule 1 for an agent; a command that reports to the person prints this sentence instead.
     details: dict[str, Any] = {"committed": False, "user_summary": f"{name} is read-only, so nothing was saved."}
     if held_here:
+        # Nothing new was saved, and the held item is still here: the person hears both.
+        details["user_summary"] = f"{name} is read-only, so nothing changed. {held_here} stays held on this vault."
         message = f"{lead} {held_here} stays held on this vault. Tell the person, and write nothing elsewhere."
     elif found is not None:
         message = (f"{lead} Read each candidate connector's store before writing. "
@@ -607,12 +625,13 @@ def refusal(vault_root: Path | str | None, *, held_here: str | None = None):
     return OpError(VAULT_READ_ONLY, message, "", details=details)
 
 
-def upload_refusal(vault_root: Path | str | None, *, verified: bool = True) -> dict[str, Any]:
+def upload_refusal(vault_root: Path | str | None, *, verified: bool) -> dict[str, Any]:
     """The body of an upload route's read-only answer (status 503), sent before the route takes a ticket or a byte.
 
     An upload whose bytes have not all arrived is not admitted work: its next request gets this answer, and the
     bytes stay with the sender. Only a `verified` caller learns the operator's label and the primary, which takes
-    the file instead; another caller learns only the store's kind.
+    the file instead; another caller learns only the store's default name. `verified` has no default, so a new
+    route says whether it checked the credential.
     """
     name = display_name(vault_root) if verified else cloud_cell.store_identity()["name"]
     body: dict[str, Any] = {"code": VAULT_READ_ONLY, "reason": f"{name} is serving read-only"}

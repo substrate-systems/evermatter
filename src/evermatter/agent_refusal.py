@@ -60,7 +60,9 @@ _SAVE_UNKNOWN = "Whether it was saved is not known."
 _NOTHING_READ = "Nothing was read or changed."
 
 _PENDING_CODE = "MUTATION_ACKNOWLEDGEMENT_PENDING"
-#: The codes whose refusal cannot say whether the write was saved; a caller that counts saves keeps them apart.
+#: The codes whose refusal never says whether the write was saved; a caller that counts saves keeps them apart.
+#: A refusal under another code with `committed: null` is unknown too, and its message says so, but the compact
+#: error carries no field for it, so a caller that reads only the code counts it as refused.
 UNKNOWN_FATE_CODES = frozenset({write_intake_kept.OUTCOME_UNKNOWN, _PENDING_CODE})
 
 #: The refusals the seam renders by code: many producers raise them, so the agent-facing message
