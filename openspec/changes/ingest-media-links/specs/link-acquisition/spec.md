@@ -52,6 +52,26 @@ The service SHALL retry a fetch only after a connection reset, or after a 429 or
 - **WHEN** a site answers 503 with `Retry-After: 5`
 - **THEN** the service waits 5 seconds and fetches again
 
+### Requirement: Failures come from protocol signals
+
+The service SHALL map a failed fetch to an outcome from the HTTP status and the headers `WWW-Authenticate`, `cf-mitigated` and `Retry-After`. On `direct-http` it SHALL also use the agreement of MIME type and magic bytes. It SHALL NOT read page text or error text to decide the outcome. A failure without a known signal SHALL be `unclassified` with diagnostics. On `media-text` such a failure SHALL instead keep the link and report `saved_link_only`.
+
+#### Scenario: A bot check
+- **WHEN** a site answers 403 with `cf-mitigated: challenge`
+- **THEN** the service reports `failed` with the bot-check reason and its next step, and writes nothing
+
+#### Scenario: The site refuses automated access
+- **WHEN** a site answers 403 without `cf-mitigated`
+- **THEN** the service reports `failed` with the refusal reason and its next step, and writes nothing
+
+#### Scenario: The site has an error
+- **WHEN** a site answers 503 without `Retry-After`
+- **THEN** the service reports `failed` with the site-error reason and its next step, and does not retry
+
+#### Scenario: Throttling
+- **WHEN** a site answers 429 with `Retry-After: 120`
+- **THEN** the service reports `failed` with `retry_after_ms` and does not retry
+
 ### Requirement: Fetches are bounded
 
 Each vault SHALL have a small lane for pages and documents up to 25 MiB and a large lane for audio and larger documents, each running one job at a time. A vault SHALL hold at most five open link saves, and a further call SHALL answer busy with a retry hint. The service SHALL enforce the size before and during the transfer. Comments jobs SHALL have their own lane and their own limit.
@@ -120,7 +140,7 @@ The service SHALL file the captions as one text original with timed lines, below
 
 ### Requirement: The captions are in the video's own language when it has them
 
-The service SHALL take the uploader's track in the video's language first, then the automatic track of the video's original language, and only then another track of the uploader. It SHALL NOT ask the site to translate a track, and it SHALL NOT take a live-chat replay for captions. The header SHALL say when the track is not in the video's language and when the video states no language.
+The service SHALL take the uploader's track in the video's language first, then the automatic track of the video's original language, and only then another track of the uploader. It SHALL NOT ask the site to translate a track, and it SHALL NOT take a live-chat replay for captions. The header SHALL say when the track is not in the video's language and when that language is unknown.
 
 #### Scenario: A video dubbed into other languages
 - **WHEN** a video in English lists automatic tracks for its English audio and for its dubbed audio
@@ -130,14 +150,18 @@ The service SHALL take the uploader's track in the video's language first, then 
 - **WHEN** a video in English has a Spanish track from the uploader and an automatic English track
 - **THEN** the service files the automatic English track
 
+#### Scenario: A video whose language is unknown
+- **WHEN** nothing marks the original audio, and the video has several original automatic tracks and no track from the uploader
+- **THEN** the service files no captions and does not pick one of them
+
 ### Requirement: A video without captions keeps its details
 
-When the video has no captions, the service SHALL file its details as a `citation-record` and report `saved_link_only`. That Source SHALL NOT count as holding the content. A later save of the link SHALL read the video again, and SHALL file the captions when they exist by then. When there are still none, the service SHALL return the earlier Source and give the details in the reply.
+When no captions could be read, the service SHALL file its details as a `citation-record` and report `saved_link_only`. That Source SHALL NOT count as holding the content. A later save of the link SHALL read the video again, and SHALL file the captions when they exist by then. When there are still none, the service SHALL return the earlier Source and give the details in the reply.
 
 #### Scenario: A video without captions
 - **WHEN** a video has no caption track
 - **THEN** the Source holds its title, uploader, date and description
-- **AND** the reply says that the video has no captions
+- **AND** the reply says that no captions could be read, not that the video has none
 
 #### Scenario: Captions that arrive later
 - **WHEN** a video was saved without captions and the person saves the link again after the site added them
@@ -145,7 +169,7 @@ When the video has no captions, the service SHALL file its details as a `citatio
 
 ### Requirement: A video that the site does not give is reported without a guess
 
-When the resolver reports a 429, a server error or no network as the cause, the service SHALL file nothing and report `failed`. On any other resolver error it SHALL keep the link and report `saved_link_only`. The reason SHALL say that the site did not give the video, and SHALL NOT state which of private, removed or rate-limited applies. The resolver's message SHALL appear only in diagnostics.
+When the resolver reports a 429, a server error or no network as the cause, the service SHALL file nothing and report `failed`. On any other resolver error it SHALL keep the link and report `saved_link_only`. The reason SHALL say that the service could not get the video now, and SHALL NOT state why. The resolver's message SHALL appear only in diagnostics.
 
 #### Scenario: A rate limit with an HTTP status
 - **WHEN** the resolver fails because the site answered 429
@@ -169,11 +193,19 @@ After a `media-text` read that returned the video's details, the service SHALL r
 
 ### Requirement: A comments job repeats no finished step
 
-The job SHALL keep the comments it read until it has filed them. A restart SHALL continue from the last finished step. It SHALL NOT read the comments again once it holds them, and it SHALL NOT file a second page. When another Source of the same address already has a discussion page, the job SHALL point the new Source to that page.
+The job SHALL keep the comments it read until it has filed them. A restart SHALL continue from the last finished step. It SHALL NOT read the comments again once it holds them, and it SHALL NOT file a second page. One address SHALL have at most one open comments job, whichever app saved it. The job SHALL point every Source of the address that has no discussion to the one page.
 
 #### Scenario: A restart after the read
 - **WHEN** the service restarts after the job read the comments and before it filed them
 - **THEN** the next start files the same comments without another read of the site
+
+#### Scenario: A restart while the index cannot answer
+- **WHEN** the service restarts after it filed the comments, the upload hold has expired and the duplicate check cannot answer yet
+- **THEN** the job waits for that check, and one discussion page exists
+
+#### Scenario: Two apps save one video
+- **WHEN** two of the owner's apps save the same video while its comments load
+- **THEN** both replies list `comments` as `pending`, and one discussion page exists
 
 #### Scenario: A restart before the pointer
 - **WHEN** the service restarts after it filed the discussion page and before it wrote the pointer
@@ -199,7 +231,7 @@ The job SHALL keep at most the owner's comment limit, or 1,000 when the owner se
 
 ### Requirement: A reply states each part of a saved video
 
-The reply of a `media-text` save, its acquisition ref and the `sources.by_url` reply SHALL list the parts `captions` and `comments`. Each SHALL carry one state from `present`, `pending`, `failed`, `unavailable` and `not_fetched`. `present` SHALL mean that the part can be read now. `failed` and `unavailable` SHALL give a reason, and `failed` SHALL name the next call. A stored part SHALL stay `present` after the job record expires. A caller who may not read a part SHALL see it as `not_fetched`.
+The reply of a `media-text` save, its acquisition ref and the `sources.by_url` reply SHALL list the parts `captions` and `comments`. Each SHALL carry one state from `present`, `pending`, `failed`, `unavailable` and `not_fetched`. `present` SHALL mean that the part can be read now. `unavailable` SHALL mean that the site states that there are none. `failed` SHALL give its reason and the next call.
 
 #### Scenario: The first reply
 - **WHEN** a video with captions is saved and its comments are still loading
@@ -209,6 +241,18 @@ The reply of a `media-text` save, its acquisition ref and the `sources.by_url` r
 #### Scenario: Captions above the supplied-text limit
 - **WHEN** the captions are longer than the service accepts as supplied text
 - **THEN** `captions` reads `pending` until the stored file is extracted, and `present` after that
+
+#### Scenario: No comments came back
+- **WHEN** the site states 5,000 comments and the read brings none
+- **THEN** `comments` reads `failed`, and saving the link again asks for them again
+
+### Requirement: A part's state outlives its record and respects access
+
+A stored part SHALL stay `present` after the record of its job expires. A caller who may not read a part SHALL see it as `not_fetched`.
+
+#### Scenario: A caller who may not read the discussion
+- **WHEN** a Source's discussion page is withheld from the caller
+- **THEN** `comments` reads `not_fetched`, and a save by that caller files no second discussion page
 
 #### Scenario: An old record
 - **WHEN** the job record of a save has expired and the Source has a discussion page

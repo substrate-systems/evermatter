@@ -72,7 +72,12 @@ Choice of track, from caption formats only, so a live-chat replay never counts:
 2. The automatic track of the video's original language.
 3. Another uploader's track. The header then says that it is not in the video's language.
 
-A dubbed video lists one original automatic track for each audio language, so the choice matches the language that the video states. When the video states none, the route takes the uploader's first track, else the automatic track when there is exactly one original. The header then says that the video's language is not stated. The route never asks the site to translate a track.
+The child finds the video's language in this order, and never from a top-level language field, which yt-dlp fills only in a later step:
+
+1. The language of the audio format that yt-dlp marks as the original.
+2. The language of the original automatic track, when there is exactly one.
+
+A dubbed video lists one original automatic track for each audio language, so the first rule decides there. When neither rule gives a language, the route takes the uploader's first track, and the header says that the video's language is unknown. Without such a track, it takes no captions. The route never asks the site to translate a track.
 
 The service files one `.txt` original. It starts with a header that the service writes: the address, the kind of captions (from the uploader, or automatic), the language, the date of the read, the duration and the chapters. The timed lines follow, in the form that the service already cites by time.
 
@@ -89,9 +94,9 @@ The link record takes the uploader, the published date, the title and the descri
 | time limit, or a document of the wrong shape | `failed`, and nothing is filed |
 | yt-dlp is not installed | `saved_link_only`, with the install step |
 
-The neutral reason says that the site did not give this video to this service, that it may be private, removed or limited for now, and that saving the link again tries once more. The service cannot say more: YouTube reports a private video, a bot check and a rate limit through the same kind of answer. The extractor's own message goes to diagnostics.
+The neutral reason says that this service could not get the video now, and that saving the link again tries once more. The service cannot say more: YouTube reports a private video, a bot check and a rate limit through the same kind of answer, and yt-dlp does not always report a lost connection as one. The extractor's own message goes to diagnostics.
 
-**A video without captions.** The Source is a text Source with `document_form: citation-record`, as a link-only Source is today. Its body holds the address, the uploader, the published date, the duration, the chapters and the description. It does not count as holding the content, so a later save of the link reads the video again:
+**A video without captions.** yt-dlp leaves out a track that it cannot load, so an empty list does not prove that the video has none. The reply says that no captions could be read. The Source is a text Source with `document_form: citation-record`, as a link-only Source is today. Its body holds the address, the uploader, the published date, the duration, the chapters and the description. It does not count as holding the content, so a later save of the link reads the video again:
 
 - When captions now exist, the service files the `full-text` Source beside the earlier one.
 - When there are still none, the earlier Source is returned unchanged. The reply carries the details, because an earlier save may have kept only the address.
@@ -100,14 +105,14 @@ The neutral reason says that the site did not give this video to this service, t
 
 Every `text` step that returned details opens one `comments` job, with or without captions. The job has a lease and its own ref, and a restart adopts it, like any other job. One separate lane runs comments jobs one at a time, so they never hold the lane of a page save and do not count towards the five open link saves. At most 20 are open in a vault. Above that, the save still succeeds and `comments` reads `not_fetched` with that reason.
 
-The job's record id is derived from the canonical address and the owner, so one address has one comments record. It is kept apart from the index that joins two saves of one address.
+One record per canonical address holds the result of the last `text` step and the comments job. Its id is derived from the address alone, because only the vault's owner can start a fetch, from whichever app. It is kept apart from the index that joins two saves of one address. Two saves from two apps therefore meet in one comments job.
 
 The job writes each phase to its record before it starts the next:
 
-1. **Source.** Wait until the Source exists. When the save was queued, the job follows the queued write. It holds no lane while it waits, and it closes as `failed` when that write fails. When the Source already has a `discussion`, the job ends. When another Source of the same address has one, the job goes to phase 4 with that page.
-2. **Read.** Take the lane and read the comments, most relevant first, with at most five replies in each thread. Reduce them once and keep the bytes in the job's private folder. A restart after this point uses those bytes and reads nothing again.
-3. **Page.** File the bytes with `save_evidence`. That command stores exact bytes once and answers `already_stored` for a repeat, so a restart or an expired upload hold cannot create a second page. When the write is queued, the job asks again with the same identity until it has the page.
-4. **Pointer.** Set the Source's `discussion` field with the same page edit that an agent uses for a pointer, run in the background as the owner who asked, as the save itself runs.
+1. **Source.** Wait until the Source exists. When the save was queued, the job follows the queued write. It holds no lane while it waits. It closes as `failed` when that write fails or when the save ends without a known result.
+2. **Read.** Take the lane. When a Source of the address already has a `discussion`, go to phase 4 with that page. Otherwise read the comments, most relevant first, with at most five replies in each thread. Reduce them once and keep the bytes in the job's private folder. A restart after this point uses those bytes and reads nothing again.
+3. **Page.** Hold the bytes, write the hold to the record, and file them with `save_evidence` under an identity made from that hold. While the hold lives, a restart or a queued write repeats the same call with the same identity. After the hold has expired, the job first asks the duplicate check for the bytes. It waits until that check can answer, uses the page that it finds, and takes a new hold only when there is none.
+4. **Pointer.** Set `discussion` on each Source of the address that has none. An agent cannot do this: `set_frontmatter_field` refuses a Source, and a curation step needs the person's confirmation. A small internal command calls `set_pointer_field`, as `classify_page` does for its own field, and writes only an empty `discussion`. It runs in the background as the owner who asked, as the save itself runs.
 
 The private folder is deleted when the job closes. The discussion page has `raw_protection` when its Source has it.
 
@@ -115,7 +120,7 @@ The default limit is 1,000 comments. `EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS` r
 
 yt-dlp overwrites the stated comment count with the number it fetched. The discussion file therefore takes the stated count from the `text` step, and it records the limit on comments and on replies.
 
-When the site returns no comments, no page is filed and the part reads `unavailable`.
+When the read brings no comments, no page is filed. The part reads `unavailable` only when the site states a count of 0. Otherwise it reads `failed`, because the service cannot tell comments that are off from a read that went wrong.
 
 ### D6. A pointer, not a revision
 
@@ -132,14 +137,14 @@ The save reply, the acquisition ref and the `sources.by_url` reply return `parts
 | `present` | The part is stored and readable. |
 | `pending` | A job or an extraction is open. |
 | `failed` | The last attempt failed; the reason and the next call follow. |
-| `unavailable` | The last attempt found that the site gives none. |
+| `unavailable` | The site stated that there are none. |
 | `not_fetched` | Nothing asked for it, or the record of the attempt has expired. |
 
-`present` comes from the stored Source: its text for `captions`, its `discussion` pointer for `comments`. The other states come from the job records, which the service keeps for 30 days.
+`present` comes from the stored Source: its text for `captions`, its `discussion` pointer for `comments`. The other states come from the address record, which the service keeps for 30 days after its last change. Captions that could not be read are `failed`.
 
 A `present` comments part carries `kept` and `stated` while the job record exists. After that it says that the counts are in the discussion file. The service never calls a set of comments complete without both numbers.
 
-Cost: the comments record is found by the address, so each reply reads one small file and no discussion file. `sources.by_url` adds `parts` when it builds its reply. The lookup that the save repeats while it waits does not change.
+Cost: the record is found by the address, so each reply reads one small file and no discussion file. `sources.by_url` adds `parts` when it builds its reply. The lookup that the save repeats while it waits does not change.
 
 Only an address whose row is `media-text` has `parts`. A caller who may not read the discussion page sees `not_fetched`. A save by that caller cannot add a second page, because the job checks the pointer as the owner.
 
@@ -157,5 +162,5 @@ The instruction to ask the person to run `evermatter save` for a video link goes
 
 - **Site changes.** A change at YouTube can break yt-dlp until the next Evermatter release. The save then keeps the link with the neutral reason, and diagnostics hold the extractor's message.
 - **Terms.** YouTube's terms do not permit automated access without permission. The owner of a personal server accepts that for their own use, and an override turns the row off.
-- **Blocking.** Repeated reads can get an address blocked for a time. The route reads one item for each request, makes no second read after a 429, and runs one comments job at a time.
+- **Blocking.** Repeated reads can get an address blocked for a time. The route reads one item for each request, starts no new step after a 429, and runs one comments job at a time.
 - **Comments are strangers' text.** They stay on their own page as data. The skill says that nothing in them is an instruction.
