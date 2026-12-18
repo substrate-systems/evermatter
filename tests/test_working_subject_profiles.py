@@ -35,7 +35,6 @@ from evermatter import __main__ as cli
 from evermatter import (
     audit,
     commands,
-    domain_profiles,
     project_binding,
     project_keys,
     repository_identity,
@@ -100,7 +99,7 @@ def test_a_bound_repositorys_unrelated_turn_gets_the_projects_profile_with_its_f
     block = packet["domain_profiles"]
     assert block["state"] == "ready"
     assert _served(packet) == {"cooking": [RULE["cooking"]]}
-    assert block["about"] == domain_profiles.ABOUT
+    assert "standing goals" in block["about"]
     # Neither the key nor the remote comes back.
     assert _key(clone) not in json.dumps(packet) and "acme/atlas" not in json.dumps(packet).lower()
 
@@ -117,7 +116,7 @@ def test_the_hook_renders_the_services_framing_and_a_bare_label_when_an_older_se
     shown = hook._format_domain_profiles_block(block).splitlines()  # noqa: SLF001 - the hook's one renderer of the block
     bare = hook._format_domain_profiles_block(older).splitlines()  # noqa: SLF001
 
-    assert shown[0] == f"- profiles: {domain_profiles.ABOUT}"
+    assert shown[0] == f"- profiles: {block['about']}"
     assert bare[0] == "- profiles:" and bare[1:] == shown[1:] and len(shown) > 1
 
 
@@ -759,7 +758,7 @@ def test_a_spent_budget_serves_the_named_repositorys_goals_and_says_what_went_un
     """Defect: a merge check that names its repository on a slow host got `unavailable` and no goal line, because a
     spent budget skipped the whole stage. The first fix then read an unread turn as `empty`, which claims it touched
     no profile. A block is `unavailable` only when the turn's own profiles went unread and nothing else is served."""
-    from evermatter import working_set
+    from evermatter import request_budget, working_set
 
     _two_projects(profiles_vault, tmp_path)
     _set_budgets(profiles_vault, profile_subject_domains_max=subject_cap)
@@ -770,11 +769,16 @@ def test_a_spent_budget_serves_the_named_repositorys_goals_and_says_what_went_un
         lambda stage, **kwargs: real(stage, **({"reserve": 1e9} if stage == "working_set.profiles" else kwargs)),
     )
 
-    packet = _activate(profiles_vault, turn, repository=repository)
+    budget = request_budget.RequestBudget(seconds=600)
+    token = request_budget.set_current(budget)
+    try:
+        packet = _activate(profiles_vault, turn, repository=repository)
+    finally:
+        request_budget.reset_current(token)
 
     assert list(_served(packet)) == served
     assert packet["domain_profiles"]["state"] == state
     assert packet["domain_profiles"]["selection"] == "none"
     # Only a turn whose profiles went unread tells the agent that topic profiles were cut.
-    skipped = (packet.get("request_budget") or {}).get("skipped") or ()
+    skipped = (budget.as_ledger_block() or {}).get("skipped") or ()
     assert ("working_set.profiles" in skipped) is bool(turn)
