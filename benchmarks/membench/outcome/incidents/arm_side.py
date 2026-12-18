@@ -751,6 +751,21 @@ def write_tools() -> dict:
     return {"tools": sorted([*typed, public_surface.DOORS["write"]])}
 
 
+def save_tools() -> dict:
+    """The write tools whose call can land the person's content, as the arm marks them (``captures``), and the
+    write door.
+
+    A connector check counts saves. A write tool without the mark, such as the settings tool, also answers a
+    call with nothing to change by showing state, so counting it as a save failed sessions that only looked.
+    """
+    from evermatter import public_surface, public_tools
+
+    typed = [name for name, tool in public_tools.TOOLS.items() if tool.effect == "write" and tool.captures]
+    if not typed:
+        raise SystemExit("the arm marks no write tool as one that saves content; the connector checks cannot count saves")
+    return {"tools": sorted([*typed, public_surface.DOORS["write"]])}
+
+
 def withhold() -> dict:
     """What a transport needs to answer a write that committed as the arm answers one whose acknowledgement is uncertain.
 
@@ -987,6 +1002,8 @@ if __name__ == "__main__":
         result = instructions()
     elif command == "write_tools":
         result = write_tools()
+    elif command == "save_tools":
+        result = save_tools()
     elif command == "tool_classes":
         result = tool_classes()
     elif command == "surfaced_refs":

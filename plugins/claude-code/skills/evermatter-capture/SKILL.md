@@ -2,7 +2,7 @@
 name: evermatter-capture
 description: 'Save what a conversation settled into Evermatter: a conclusion, a decision, a fact about a person or thing, a recurring item or measurement, or a proof file. Use when the user says save, remember, log or file this, or when the session lands on something durable that the engagement level allows you to capture.'
 metadata:
-  skill_contract: 88d218c0c49edb72a73f0cc90d41f4bd4beab37a5dffb1a89badbb619444160f
+  skill_contract: fe3a00954e391cb02e643f68cd99fe21ad161ec365b32aa343623e3f310b0857
   version: "0.2.0"
 ---
 
@@ -65,7 +65,7 @@ Each result's `store` block names the Evermatter that answered. When the user na
 If the user names no destination, try the default connector first, even if it is read-only. Only a `VAULT_READ_ONLY` refusal with `error.primary` can redirect the save.
 Check `read_instructions` on candidate connectors. Send the refused call once, only where `store.vault_id` matches `error.primary.vault_id` and `store.read_only` is absent or false. Never guess by name. If none matches, tell the user and write nothing elsewhere.
 Report every other failed write, a failure at the primary included. Never send its content through another memory connector.
-Without a choice or default, check each connector's `store`. If writable connectors show different `store.vault_id` values, ask which to use before writing.
+Without a choice or default, check each connector's `store`; a connector you only read from is not a default. If writable connectors show different `store.vault_id` values, ask which to use before writing.
 
 ## Mistakes to avoid
 Do not write before you have looked for the home that fits. Do not save brainstorming as a conclusion, bury raw evidence inside a note, or create a parallel page where an existing note, entity or collection should change. A passing mention gets no note.

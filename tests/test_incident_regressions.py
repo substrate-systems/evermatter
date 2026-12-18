@@ -115,6 +115,17 @@ def test_the_judge_sees_a_write_through_the_door_when_a_case_asks_for_every_writ
     assert "octopus fact" in shown
 
 
+def test_the_judge_reads_where_a_save_landed_and_what_a_refusal_said():
+    """A judge that sees only each write's input must guess the vault behind an answer such as "saved it there".
+    It reads the outcome line that names the vault, and the code a refused write got."""
+    saved = {"name": "create_note", "server": "exomem", "input": {"title": "Orchard"}, "is_error": False,
+             "result": json.dumps({"user_summary": "Saved -> Orchard (Home notes)"})}
+    refused = {**saved, "server": "archive", "result": json.dumps({"error": {"code": "VAULT_READ_ONLY"}})}
+    shown = incidents.judge_context({"include_calls": "writes"}, None, calls=[refused, saved], writers=["create_note"])
+    assert "Saved -> Orchard (Home notes)" in shown
+    assert "VAULT_READ_ONLY" in shown
+
+
 def test_a_list_seed_writes_every_page_the_case_names(tmp_path):
     """A case that needs a vault of linked pages must find each of them there, not only the first or last."""
     # The writer asks a later page for a qualifying link, so each page after the first links back, or
