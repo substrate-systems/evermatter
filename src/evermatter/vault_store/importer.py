@@ -332,6 +332,11 @@ class Importer:
         self._hashed: dict[str, tuple[held_fs.FileVersion, str]] = {}
         #: When the last sweep that trusted no kept version began (``time.monotonic``), None before the first.
         self._full_hash_at: float | None = None
+        #: Each stored path that the media store keeps as an evicted or pooled original, with the
+        #: hashes that the store recorded for it when a sweep found it missing and the media store
+        #: answered SUPPRESS. A later sweep that is not full does not settle it again until its
+        #: hashes change or a file with one of them arrives.
+        self._evicted: dict[str, frozenset[str]] = {}
         self._rename_cursor = 0
         self._name_advice_cursor = ""
 
@@ -382,6 +387,7 @@ class Importer:
             seen: set[str] = set()
             hashed: dict[str, tuple[held_fs.FileVersion, str]] = {}
             differing: list[str] = []
+            arrived: set[str] = set()
             owned_files = ownership.iter_owned(
                 self._root, on_skip=skipped.append, include_relations=True, on_listing=on_listing
             )
@@ -413,11 +419,27 @@ class Importer:
                         hashed[rel] = kept
                 else:
                     differing.append(rel)
+                    arrived.add(sha256)
             self._hashed = hashed
             if full:
                 self._full_hash_at = began
-            missing = [rel for rel in known if rel not in seen and not _below_any(rel, skipped)]
+                self._evicted = {}
+            # An evicted original has no file, so without this memo every sweep re-settles it; the
+            # removal of a row whose binding vanished while its file stays absent waits for the
+            # next full pass. A file that arrived with its bytes may be its rename, which pairs
+            # only inside the settle, so that sweep settles it again.
+            carried: dict[str, frozenset[str]] = {}
+            missing: list[str] = []
+            for rel, hashes in known.items():
+                if rel in seen:
+                    continue
+                if self._evicted.get(rel) == hashes and not hashes & arrived:
+                    carried[rel] = hashes
+                elif not _below_any(rel, skipped):
+                    missing.append(rel)
             self._settle(filesystem, sorted({*differing, *missing}), {}, report)
+            suppressed = set(report.managed)
+            self._evicted = {**carried, **{rel: known[rel] for rel in missing if rel in suppressed}}
             unowned_from = datetime.now(UTC).isoformat(timespec="seconds")
             left_before = set(report.unjudged)
             self._sweep_unowned(filesystem, report)
