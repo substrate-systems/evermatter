@@ -394,6 +394,7 @@ def resolve_page(
     field: str = "path",
     serve_stale: bool = False,
     resolver_for: Callable[[], Any | None] | None = None,
+    by_stem: bool = False,
 ) -> str:
     """The path of the page `value` names, as a title or a short id when it is neither a ref nor a path.
 
@@ -409,6 +410,9 @@ def resolve_page(
     `_default_resolver`, which a cold process without a request budget builds in full, as a write may, and
     which under a budget waits briefly for a background build, then refuses with `PageTitlesWarming`.
     A caller that passes a lookup which returns None leaves the title unresolved, as one that names nothing.
+    `by_stem` adds one step after the title: a bare file name (no folder) that no title carries names the page
+    whose file has that stem, as a wikilink to it resolves. Only a caller that never creates the page it names
+    may ask for it, because a create would otherwise land on the page that holds the stem.
     """
     root = Path(root)
     raw = str(value or "").strip()
@@ -465,12 +469,19 @@ def resolve_page(
     paths = [
         match.path for match in matches if not reserved_paths.classify_logical(match.path).blocked
     ]
+    named = f"are titled \u201c{raw}\u201d"
+    stem = vault.wikilink_page_key(raw)
+    if not paths and by_stem and stem and "/" not in stem:
+        with egress.decide_without_receipt(root):
+            matches = vault.wikilink_candidates(resolver.candidates_by_key, resolver.stems.get(stem, ()), visible=visible)
+        paths = [match.path for match in matches if not reserved_paths.classify_logical(match.path).blocked]
+        named = f"have the file name \u201c{raw}\u201d"
     if len(paths) > 1 and prefer is not None:
         paths = [path for path in paths if prefer(path)] or paths
     if 1 < len(paths) <= _MAX_CANDIDATES_READ:
         paths = _current(root, paths) or paths
     if len(paths) > 1:
-        raise _ambiguous(root, paths, field, named=f"are titled \u201c{raw}\u201d")
+        raise _ambiguous(root, paths, field, named=named)
     return resolve_reference(root, paths[0] if paths else raw)
 
 

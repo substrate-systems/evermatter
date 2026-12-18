@@ -10194,8 +10194,9 @@ def op_observe_memory(
     if early is not None:
         raise early.leaf_error()
     if not memory_refs_module.names_reference(raw_path):
+        # An observation never creates its page, so a bare file name may name the page that holds that stem.
         path = page_names_module.resolve_page(
-            vault_root, path, prefer=page_names_module.prefer_editable, field="path"
+            vault_root, path, prefer=page_names_module.prefer_editable, field="path", by_stem=True
         )
     try:
         if memory_refs_module.has_ref_prefix(raw_path) and egress_module.caller_restricted(vault_root):
@@ -18591,6 +18592,7 @@ def _unreviewed_profile_observation_refusal(
                 return None
             resolved = page_names_module.resolve_page(
                 vault_root, raw, prefer=page_names_module.prefer_editable, field="path", resolver_for=lambda: resolver,
+                by_stem=True,
             )
             source, _guard = vault.read_guarded_text(vault_root, vault_root / edit_module.admitted_target(vault_root, resolved))
             semantic_writes_module.require_profile_preview(
@@ -18718,6 +18720,7 @@ def _unknown_target_page_refusal(
     field: str,
     open_target: Callable[[Path, str], object],
     refusal_for: Callable[[Exception, str], Exception],
+    by_stem: bool = False,
 ) -> Exception | None:
     """The refusal that a commit gives a target page that the vault does not hold, or None.
 
@@ -18733,6 +18736,7 @@ def _unknown_target_page_refusal(
     error and that remediation.
     """
     from . import write_intake
+    from .cli_ops import find_or_create_note_steps
 
     if not raw or memory_refs_module.names_reference(raw) or page_names_module.names_file(vault_root, raw):
         return None
@@ -18753,6 +18757,7 @@ def _unknown_target_page_refusal(
                 return None
             resolved = page_names_module.resolve_page(
                 vault_root, raw, prefer=page_names_module.prefer_editable, field=field, resolver_for=lambda: resolver,
+                by_stem=by_stem,
             )
             try:
                 open_target(vault_root, resolved)
@@ -18782,9 +18787,7 @@ def _unknown_target_page_refusal(
         remediation = (
             "No note has that title or path, and no close title was found"
             + ("" if scanned_all else " among the titles checked in time")
-            + ". Find the note with "
-            f"{capabilities_module.active_tools_text('find')}, or create it with "
-            f"{capabilities_module.active_tools_text('remember')}, then send the call again."
+            + f". {find_or_create_note_steps()}"
         )
     return refusal_for(missing, remediation)
 
@@ -18800,6 +18803,7 @@ def _unknown_observed_page_refusal(vault_root: Path, arguments: Mapping[str, Any
     return _unknown_target_page_refusal(
         vault_root, str(arguments.get("path") or "").strip(), budget, field="path",
         open_target=edit_module.admitted_target, refusal_for=refusal_for,
+        by_stem=True,  # the commit's own resolution of an observation's page (`op_observe_memory`)
     )
 
 

@@ -8626,7 +8626,7 @@ def test_a_reclaimed_refusal_does_not_wait_on_the_queue_while_it_holds_the_idemp
 @pytest.mark.parametrize(("typed", "says"), [
     ("Gradual percentage rollouts beat big-bang feature release",
      ["Gradual percentage rollout beats big-bang feature releases", _FLAG_PAGE, "Send the call again with one of them"]),
-    ("Zebra migration ledger", ["no close title was found", capabilities.active_tools_text("find"),
+    ("Zebra migration ledger", ["no close title was found", capabilities.active_tools_text("ask_memory"),
                                 capabilities.active_tools_text("remember")]),
 ], ids=["a-near-title", "no-near-title"])
 def test_an_observation_of_an_unknown_note_behind_the_queue_is_refused_naming_what_to_change(

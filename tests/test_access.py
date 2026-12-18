@@ -344,3 +344,57 @@ def test_policy_deleted_before_stat_becomes_the_missing_identity(vault: Path) ->
 
     assert access.policy_fingerprint(vault) == access.MISSING_POLICY_FINGERPRINT
     assert access.access_tier(vault, secret) == access.TIER_READ_WRITE
+
+
+_STABLE_ID_PAGE = "Knowledge Base/Notes/Insights/protected-round.md"
+_STABLE_ID_SOURCE = (
+    "---\ntype: insight\ntitle: Protected round\nstatus: active\n"
+    "exomem_id: 22222222-2222-4222-8222-222222222222\nproject: sample-project\n---\n"
+    "# Protected round\n\n## Observations\n- [planning] An earlier round.\n\n"
+    "## Relations\n- relates_to [[Knowledge Base/Entities/Organizations/Sample Org.md]]\n"
+)
+
+
+def _stable_id_page_in_a_readonly_tree(vault: Path) -> None:
+    for rel, text in (
+        (_STABLE_ID_PAGE, _STABLE_ID_SOURCE),
+        ("Knowledge Base/Entities/Organizations/Sample Org.md",
+         "---\ntype: entity\nentity_type: organization\ntitle: Sample Org\nstatus: active\n"
+         "project: sample-project\n---\n# Sample Org\n"),
+    ):
+        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+        (vault / rel).write_text(text, encoding="utf-8")
+    _write_cfg(vault, "readonly:\n  - Notes/Insights\n")
+
+
+def test_the_owner_is_told_why_a_page_in_a_readonly_tree_cannot_be_edited(vault: Path) -> None:
+    """Defect: an edit of a page in a `readonly` tree was refused as "target is unavailable", which names neither
+    the tree nor anything to change."""
+    from evermatter import cli_ops, commands
+
+    _stable_id_page_in_a_readonly_tree(vault)
+
+    with pytest.raises((ValueError, cli_ops.OpError)) as refused:
+        commands.op_edit_memory(vault, path=_STABLE_ID_PAGE, why="Record the round", operation={
+            "kind": "replace_string", "old_string": "An earlier round.", "new_string": "The completed round.",
+        })
+
+    answer = cli_ops.error_dict(refused.value)
+    assert answer["code"] == "WRITE_REFUSED"
+    assert "`readonly` tree (_access.yaml)" in answer["message"]
+    assert "Edit the page in the vault directly" in answer["remediation"]
+    assert "The completed round." not in (vault / _STABLE_ID_PAGE).read_text(encoding="utf-8")
+
+
+def test_a_restricted_caller_gets_the_one_opaque_refusal_for_a_write_protected_page(vault: Path) -> None:
+    from evermatter import vocabulary_auxiliaries
+    from evermatter.governance.principal import RequestPrincipal, request_scope
+
+    _stable_id_page_in_a_readonly_tree(vault)
+    reason = access.writable_reason(vault, _STABLE_ID_PAGE)
+    assert reason is not None
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp", resolved=True)):
+        refusal = vocabulary_auxiliaries.protected_target_refusal(vault, _STABLE_ID_PAGE, reason)
+
+    assert str(refusal) == "WRITE_REFUSED: target is unavailable"

@@ -41,7 +41,7 @@ from . import (
     vault,
     working_set_currency,
 )
-from .cli_ops import OpError
+from .cli_ops import OpError, find_or_create_note_steps
 from .governance import egress
 from .kbdir import managed_form
 from .mutation_timings import MutationTimings, write_timings_enabled
@@ -158,7 +158,9 @@ def page_refusal(error: edit.EditError) -> ObserveMemoryError:
     An example is a page under Sources/.
     """
     code = "STALE_PARENT_HASH" if error.code == "STALE_EDIT" else error.code
-    return ObserveMemoryError(code, error.reason)
+    # An observation never creates its page, so a page that is missing has to be found or created first.
+    remediation = f"No note has that title or path. {find_or_create_note_steps()}" if code == "NOT_FOUND" else None
+    return ObserveMemoryError(code, error.reason, remediation)
 
 
 def _legacy_routing_remediation(resolution: dict[str, Any]) -> str:
