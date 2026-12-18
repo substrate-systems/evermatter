@@ -72,7 +72,7 @@ Every deployment kind reads the same five operator settings. Each `EXOMEM_` spel
 |---|---|---|
 | `EVERMATTER_VAULT_LABEL` | The name this vault shows | One line of 1 to 40 characters, with no control or format character |
 | `EVERMATTER_PRIMARY_VAULT_LABEL` | The label of the vault that takes writes | Same rule as the label |
-| `EVERMATTER_PRIMARY_VAULT_ADDRESS` | The MCP address of that vault | An absolute `http` or `https` URL of at most 200 printable ASCII bytes, with no space, quote or backslash |
+| `EVERMATTER_PRIMARY_VAULT_ADDRESS` | The MCP address of that vault | An absolute `http` or `https` URL of at most 200 printable ASCII bytes, with no space, quote, backslash, user information, query or fragment |
 | `EVERMATTER_PRIMARY_VAULT_ID` | The `store.vault_id` of that vault | A UUID or a cell id |
 | `EVERMATTER_VAULT_READ_ONLY` | The mode, beside the older `EVERMATTER_CLOUD_READ_ONLY` | D9 |
 

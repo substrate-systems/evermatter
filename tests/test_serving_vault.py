@@ -330,6 +330,49 @@ def test_a_cli_writer_on_another_vault_ignores_the_service_file(vault: Path, tmp
     assert "belongs to another vault" in caplog.text
 
 
+@pytest.mark.parametrize("manifest_text", [None, "{not json"])
+def test_a_cli_writer_keeps_the_services_mode_when_the_manifest_cannot_name_the_vault(
+    vault: Path, tmp_path: Path, monkeypatch, caplog, manifest_text: str | None,
+) -> None:
+    """Defect this prevents: a missing or broken install manifest let a CLI write land in a vault the service froze."""
+    service_env = _managed_install(tmp_path, monkeypatch, vault)
+    service_env.write_text("EVERMATTER_VAULT_READ_ONLY=1\nEVERMATTER_VAULT_LABEL=Home notes\n", encoding="utf-8")
+    manifest = tmp_path / "managed-install.json"
+    if manifest_text is None:
+        manifest.unlink()
+    else:
+        manifest.write_text(manifest_text, encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="evermatter.serving_vault"), pytest.raises(OpError) as refused:
+        _invoke(vault, "remember", {"title": "Field notes", "content": "# Field notes\n\nA note."})
+
+    assert refused.value.code == "VAULT_READ_ONLY"
+    assert str(service_env) in caplog.text
+    assert serving_vault.label(vault) is None  # only the mode holds; the file's other settings stay unread
+
+
+def test_a_mode_setting_in_the_environment_never_hides_the_service_files_other_one(
+    vault: Path, tmp_path: Path, monkeypatch,
+) -> None:
+    """Defect this prevents: an environment that turned one spelling off let a write past the file's other spelling."""
+    _managed_install(tmp_path, monkeypatch, vault).write_text("EVERMATTER_VAULT_READ_ONLY=1\n", encoding="utf-8")
+    monkeypatch.setenv("EVERMATTER_CLOUD_READ_ONLY", "0")
+
+    with pytest.raises(OpError) as refused:
+        _invoke(vault, "remember", {"title": "Field notes", "content": "# Field notes\n\nA note."})
+
+    assert refused.value.code == "VAULT_READ_ONLY"
+
+
+@pytest.mark.parametrize("address", [
+    "https://user:secret@memory.example.org/mcp", "https://memory.example.org/mcp?key=secret",
+    "https://memory.example.org/mcp#secret",
+])
+def test_a_primary_address_that_could_carry_a_secret_is_refused(address: str) -> None:
+    """Every refused caller sees the primary's address, so a key written into it would reach them all."""
+    assert serving_vault.valid_address(address) is None
+
+
 # --------------------------------------------------------------------------- admitted work drains
 
 
@@ -684,6 +727,7 @@ def test_a_write_summary_names_the_vault_by_its_label(vault: Path, monkeypatch) 
     "\u202eseton emoH", "Home\u200bnotes",
     "https://memory.example.org/mcp", "http://localhost:8765/mcp", "ftp://example.org", "memory.example.org/mcp",
     "https://example.org/a b", 'https://example.org/"', "https://" + "a" * 200,
+    "https://user:secret@example.org/mcp", "https://example.org/mcp?key=x", "https://example.org/mcp#x",
     PRIMARY_ID, PRIMARY_ID.upper(), "abcdefghijklmnop", "ABCDEFGHIJKLMNOP", "not-an-id",
 ])
 def test_cellctl_refuses_exactly_the_values_that_the_runtime_ignores(monkeypatch, value: str) -> None:

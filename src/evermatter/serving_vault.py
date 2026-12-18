@@ -92,7 +92,10 @@ def valid_label(raw: str | None) -> str | None:
 
 
 def valid_address(raw: str | None) -> str | None:
-    """An absolute http or https URL of at most 200 printable ASCII bytes with no space, quote or backslash."""
+    """An absolute http or https URL of at most 200 printable ASCII bytes with no space, quote or backslash.
+
+    It carries no user information, query or fragment: every refused caller sees the address, so it holds no secret.
+    """
     if raw is None:
         return None
     address = raw.strip()
@@ -104,7 +107,9 @@ def valid_address(raw: str | None) -> str | None:
         parts = urlsplit(address)
     except ValueError:
         return None
-    return address if parts.scheme in _ADDRESS_SCHEMES and parts.netloc else None
+    if parts.scheme not in _ADDRESS_SCHEMES or not parts.hostname or "@" in parts.netloc or parts.query or parts.fragment:
+        return None
+    return address
 
 
 def valid_vault_id(raw: str | None) -> str | None:
@@ -137,15 +142,16 @@ class _Fallback:
 
     __slots__ = ("values", "fail_closed")
 
-    def __init__(self, values: Mapping[str, str], fail_closed: bool) -> None:
+    def __init__(self, values: Mapping[str, str], fail_closed: frozenset[str]) -> None:
         self.values = dict(values)
+        # The mode settings whose value the file cannot give, or whose vault it cannot name; each turns the mode on.
         self.fail_closed = fail_closed
 
 
 #: Keyed by the vault as the caller spelled it, so a call reads the cache without resolving a path.
 _FALLBACKS: dict[str, _Fallback] = {}
 _FALLBACK_LOCK = threading.Lock()
-_NO_FALLBACK = _Fallback({}, False)
+_NO_FALLBACK = _Fallback({}, frozenset())
 
 
 def _resolved(path: Path | str) -> Path | None:
@@ -180,22 +186,33 @@ def _read_fallback(vault: Path) -> _Fallback:
     if path is None or not os.path.lexists(path):
         return _NO_FALLBACK
     managed = managed_vault_root()
-    if managed is None or _resolved(managed) != vault:
+    if managed is None:
+        # The manifest cannot name the vault the file describes, so it may be this one. A mode that the file turns
+        # on, or cannot give, holds: refusing a write on another vault costs less than taking one on a moving vault.
+        held = frozenset(
+            name for name in READ_ONLY_ENVS
+            if (found := service_env_lookup(name, path))[0] in ("unreadable", "conflict")
+            or (found[0] == "set" and _mode_value(name, found[1]))
+        )
+        if held:
+            _warn_once("manifest", str(path), f"the install manifest cannot say which vault {path} describes; its read-only mode holds here")
+        return _Fallback({}, held)
+    if _resolved(managed) != vault:
         # The file describes the managed install's default vault, which the manifest names without reading it.
         if not any(os.environ.get(name, "").strip() for name in READ_ONLY_ENVS):
             _warn_once("service.env", str(path), f"{path} belongs to another vault; this process reads only its own environment")
         return _NO_FALLBACK
     values: dict[str, str] = {}
-    fail_closed = False
+    fail_closed: set[str] = set()
     for name in SETTINGS:
         status, value = service_env_lookup(name, path)
         if status == "set":
             values[name] = value
         elif status in ("unreadable", "conflict") and name in READ_ONLY_ENVS:
             # A writable vault that refuses one CLI write costs less than a read-only vault that takes one.
-            fail_closed = True
+            fail_closed.add(name)
             _warn_once(name, status, f"{path} cannot say {name} ({status}); the vault serves read-only")
-    return _Fallback(values, fail_closed)
+    return _Fallback(values, frozenset(fail_closed))
 
 
 def _setting(name: str, vault_root: Path | str | None) -> str | None:
@@ -242,14 +259,19 @@ def primary(vault_root: Path | str | None = None) -> dict[str, str] | None:
 
 def read_only(vault_root: Path | str | None = None) -> bool:
     """Whether this vault serves read-only: either mode setting on, or a `service.env` that cannot say."""
-    raws = {name: os.environ.get(name) for name in READ_ONLY_ENVS}
-    present = {name: raw for name, raw in raws.items() if raw is not None and raw.strip()}
-    if present:
-        return any([_mode_value(name, raw) for name, raw in present.items()])
-    fallback = _fallback(vault_root)
-    if fallback.fail_closed:
-        return True
-    return any([_mode_value(name, fallback.values[name]) for name in READ_ONLY_ENVS if name in fallback.values])
+    # Each setting falls back on its own, so an environment that sets one name never hides the file's other one.
+    on = []
+    for name in READ_ONLY_ENVS:
+        raw = os.environ.get(name)
+        if raw is not None and raw.strip():
+            on.append(_mode_value(name, raw))
+            continue
+        fallback = _fallback(vault_root)
+        if name in fallback.fail_closed:
+            on.append(True)
+        elif name in fallback.values:
+            on.append(_mode_value(name, fallback.values[name]))
+    return any(on)
 
 
 def display_name(vault_root: Path | str | None = None) -> str:
@@ -576,14 +598,16 @@ def refusal(vault_root: Path | str | None, *, held_here: str | None = None):
     return OpError(VAULT_READ_ONLY, message, "", details=details)
 
 
-def upload_refusal(vault_root: Path | str | None, *, name_primary: bool = True) -> dict[str, Any]:
+def upload_refusal(vault_root: Path | str | None, *, verified: bool = True) -> dict[str, Any]:
     """The body of an upload route's read-only answer (status 503), sent before the route takes a ticket or a byte.
 
     An upload whose bytes have not all arrived is not admitted work: its next request gets this answer, and the
-    bytes stay with the sender. The answer names the primary, which takes the file instead, when `name_primary`.
+    bytes stay with the sender. Only a `verified` caller learns the operator's label and the primary, which takes
+    the file instead; another caller learns only the store's kind.
     """
-    body: dict[str, Any] = {"code": VAULT_READ_ONLY, "reason": f"{display_name(vault_root)} is serving read-only"}
-    if name_primary and (found := primary(vault_root)) is not None:
+    name = display_name(vault_root) if verified else cloud_cell.store_identity()["name"]
+    body: dict[str, Any] = {"code": VAULT_READ_ONLY, "reason": f"{name} is serving read-only"}
+    if verified and (found := primary(vault_root)) is not None:
         body["reason"] += f"; send the file to {found['label']} at {found['address']}"
         body["primary"] = found
     return body

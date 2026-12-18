@@ -2165,13 +2165,13 @@ def _read_only_answer(vault_root: Path, *, verified: bool = True) -> JSONRespons
 
     An upload whose bytes have not all arrived is not admitted work (D12), so a request to its session is refused
     too and the bytes stay with the sender. A session whose bytes all arrived is admitted work, so it answers its
-    state and receipt instead. Only a `verified` caller learns the primary: a ticket's shape is checked before its
-    claim, its proof only by the claim.
+    state and receipt instead. Only a `verified` caller learns the vault's label and the primary: a ticket's shape is
+    checked before its claim, its proof only by the claim.
     """
     from . import serving_vault
 
     if serving_vault.frozen(vault_root):
-        body = serving_vault.upload_refusal(vault_root, name_primary=verified)
+        body = serving_vault.upload_refusal(vault_root, verified=verified)
         sentence = f"Not sent: {body['reason']}. Nothing was kept and this upload still works."
         return _upload_response({"outcome": upload_handoff.outcome_sentence(sentence), **body}, status=503)
     return None
