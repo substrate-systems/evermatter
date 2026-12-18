@@ -54,7 +54,7 @@ The service SHALL retry a fetch only after a connection reset, or after a 429 or
 
 ### Requirement: Failures come from protocol signals
 
-The service SHALL map a failed fetch to an outcome from the HTTP status and the headers `WWW-Authenticate`, `cf-mitigated` and `Retry-After`. On `direct-http` it SHALL also use the agreement of MIME type and magic bytes. It SHALL NOT read page text or error text to decide the outcome. A failure without a known signal SHALL be `unclassified` with diagnostics. On `media-text` only a 429, a 5xx and no network are known signals, and any other failure SHALL keep the link.
+The service SHALL map a failed fetch to an outcome from the HTTP status and the headers `WWW-Authenticate`, `cf-mitigated` and `Retry-After`. On `direct-http` it SHALL also use the agreement of MIME type and magic bytes. It SHALL NOT read page text or error text to decide the outcome. A failure without a known signal SHALL be `unclassified` with diagnostics. A failed `media-text` read follows the rule for a video that cannot be read.
 
 #### Scenario: A bot check
 - **WHEN** a site answers 403 with `cf-mitigated: challenge`
@@ -169,7 +169,7 @@ When no captions could be read, the service SHALL file its details as a `citatio
 
 ### Requirement: A video that the site does not give is reported without a guess
 
-When the resolver reports a 429, a server error or no network as the cause, the service SHALL file nothing and report `failed`. On any other resolver error it SHALL keep the link and report `saved_link_only`. The reason SHALL say that the service could not get the video now, and SHALL NOT state why. The resolver's message SHALL appear only in diagnostics.
+When the resolver reports a 429, a server error or no network as the cause, reaches its time limit or returns a malformed answer, the service SHALL file nothing and report `failed`. On any other resolver error it SHALL keep the link and report `saved_link_only`. The reason SHALL say that the service could not get the video now, and SHALL NOT state why. The resolver's message SHALL appear only in diagnostics.
 
 #### Scenario: A rate limit with an HTTP status
 - **WHEN** the resolver fails because the site answered 429
@@ -181,7 +181,7 @@ When the resolver reports a 429, a server error or no network as the cause, the 
 
 ### Requirement: Comments follow the save as their own job
 
-After a `media-text` read that returned the video's details, the service SHALL read the comments in a separate job with its own ref. The job SHALL NOT delay the first reply or a page save. It SHALL file the comments as a discussion page and then write the Source's `discussion` pointer. When the Source's save was queued, the job SHALL wait until that write lands.
+After a `media-text` read that returned the video's details, the service SHALL read the comments in a separate job. The job SHALL NOT delay the first reply or a page save. It SHALL file the comments as a discussion page and then write the Source's `discussion` pointer. When the Source's save was queued, the job SHALL wait until that write lands.
 
 #### Scenario: A page save while comments load
 - **WHEN** a comments job is running and a person saves a web page
@@ -213,7 +213,7 @@ The job SHALL keep the comments it read until it has filed them. A restart SHALL
 
 ### Requirement: Comments jobs are bounded
 
-Each vault SHALL run one comments job at a time, for at most 10 minutes, and SHALL hold at most 20 open. A save above that limit SHALL still succeed and SHALL list `comments` as `not_fetched` with that reason.
+Each vault SHALL read the comments of one video at a time, for at most 11 minutes, and SHALL hold at most 20 comments jobs open. A save above that limit SHALL still succeed and SHALL list `comments` as `not_fetched` with that reason.
 
 #### Scenario: Many links at once
 - **WHEN** 20 comments jobs are open and a person saves another video

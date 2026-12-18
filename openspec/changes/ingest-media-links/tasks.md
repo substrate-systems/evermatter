@@ -28,6 +28,6 @@
 
 - [x] 5.1 Test through the MCP tools with a fake resolver: captions, a dubbed video whose audio and caption codes differ (`en-US` and `en`), only a foreign uploader track, captions over the supplied-text limit, no captions and then captions, an extractor error, a 429, the time limit, missing yt-dlp, two share links, a queued save, a restart in each phase of the comments job, a repeat save after failed comments, and a page save while comments load.
 - [x] 5.2 Test that a hostile link cannot change the child's address, extractor or environment.
-- [x] 5.3 Run the real resolver once against a public dubbed video before release.
+- [x] 5.3 Run the real resolver once against a public dubbed video before release. Done on 2026-12-18 with one automatic track and one uploader's track: both came in the video's language, with no repeated line.
 - [ ] 5.4 After release, save the acceptance video on the live service from its link, its title and a screenshot, and have a fresh agent session answer questions about it, with off-script turns.
 - [x] 5.5 Test the save, the comments job, a restart in two phases, a repeat save after failed comments, and a busy or queued store on a served store-mode vault (`tests/test_link_acquisition_media_text_store.py`).

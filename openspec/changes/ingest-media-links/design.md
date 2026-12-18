@@ -48,7 +48,7 @@ The parent starts `python -m evermatter.link_resolver_child` for each read:
 - The child writes one JSON document to the job's scratch folder. The parent checks its size and its shape before it uses it.
 - The child's own caption download accepts only an `https` address on one of the row's hosts.
 
-The time limit is 60 seconds for `text` and 10 minutes for `comments`.
+The time limit is 60 seconds for `text` and 10 minutes for `comments`. A comments job whose record holds no stated count runs a `text` step first.
 
 Remaining risk: yt-dlp opens its own connections, so the fetcher's public-address check does not cover it, and the extractor may follow an address that the site's own response names. The fixed start address, the single extractor and the caption-host check bound where it can go. No sandbox is added, because the other media children have none.
 
@@ -107,15 +107,15 @@ The neutral reason says that this service could not get the video now, and that 
 
 ### D5. Comments are a second job
 
-Every `text` step that returned details opens one `comments` job, with or without captions. The job has a lease and its own ref, and a restart adopts it, like any other job. One separate lane runs comments jobs one at a time, so they never hold the lane of a page save and do not count towards the five open link saves. At most 20 are open in a vault. Above that, the save still succeeds and `comments` reads `not_fetched` with that reason.
+Every `text` step that returned details opens one `comments` job, with or without captions. The job has a lease, and a restart adopts it, like any other job. It has no ref of its own: `parts` gives its state (D7). One separate lane runs comments jobs one at a time, so they never hold the lane of a page save and do not count towards the five open link saves. At most 20 are open in a vault. Above that, the save still succeeds and `comments` reads `not_fetched` with that reason.
 
-One record per canonical address holds the result of the last `text` step and the comments job. Its id is derived from the address alone, because only the vault's owner can start a fetch, from whichever app. It is kept apart from the index that joins two saves of one address. Two saves from two apps therefore meet in one comments job. A ref stays readable only to the app that got it, so the second app's reply names its own save ref.
+One record per canonical address holds the result of the last `text` step and the comments job. Its id is derived from the address alone, because only the vault's owner can start a fetch, from whichever app. It is kept apart from the index that joins two saves of one address. Two saves from two apps therefore meet in one comments job. Each app reads the state through `parts` of its own save, or through `sources.by_url`.
 
 The job writes each phase to its record before it starts the next:
 
 1. **Source.** Wait until the Source exists. When the save was queued, the job follows the queued write. It holds no lane while it waits. It closes as `failed` when that write fails or when the save ends without a known result.
 2. **Read.** Take the lane. When a Source of the address already has a `discussion`, go to phase 4 with that page. Otherwise read the comments, most relevant first, with at most five replies in each thread. Reduce them once and keep the bytes in the job's private folder. A restart after this point uses those bytes and reads nothing again.
-3. **Page.** Hold the bytes, write the hold to the record, and file them with the command behind `save_evidence` (`preserve_artifacts`) under an identity made from that hold. While the hold lives, a restart repeats the same call with the same identity. When the write is queued, the job follows it to its end, also past the hold's expiry. When the store refuses the page or the pointer because it is busy, the job asks again under the same identity, so that each write lands once. Only when no write is open and the hold has expired does the job ask the duplicate check for the bytes. It uses the page that it finds, and takes a new hold when there is none. When that check cannot answer, the job gives up the lane and asks again later. It closes as `failed` after one hour of this, and it keeps the bytes for the next save of the link.
+3. **Page.** Hold the bytes, write the hold to the record, and file them with the command behind `save_evidence` (`preserve_artifacts`) under an identity made from that hold. While the hold lives, a restart repeats the same call with the same identity. This write never queues. When the store refuses the page or the pointer because it is busy, the job asks again under the same identity, so that each write lands once. When the hold has expired after such a call, the job first asks the duplicate check for the bytes. It uses the page that it finds, and takes a new hold when there is none. When that check cannot answer, the job gives up the lane and asks again later. It closes as `failed` after one hour of this, counted anew after a restart, and it keeps the bytes for the next save of the link.
 4. **Pointer.** Set `discussion` on each Source of the address that has none. An agent cannot do this: `set_frontmatter_field` refuses a Source, and a curation step needs the person's confirmation. A small internal command calls `set_pointer_field`, as `classify_page` does for its own field, and writes only an empty `discussion`. It runs in the background as the owner who asked, as the save itself runs.
 
 The private folder is deleted when the job has its page, and otherwise with the record. The discussion page has `raw_protection` when its Source has it.
@@ -144,7 +144,7 @@ The save reply, the acquisition ref and the `sources.by_url` reply return `parts
 | `unavailable` | The site stated that there are none. |
 | `not_fetched` | Nothing asked for it, or the record of the attempt has expired. |
 
-`present` comes from the stored Source: its text for `captions`, its `discussion` pointer for `comments`. The other states come from the address record, which the service keeps for 30 days after its last change. Captions that could not be read are `failed`.
+`present` comes from the stored Source: its text for `captions`, its `discussion` pointer for `comments`. The other states come from the address record, which the service keeps for 30 days after its last change. Captions that could not be read are `failed`, also when the whole read failed: the service then writes the reason to the address record and opens no comments job.
 
 A `present` comments part carries `kept` and `stated` while the job record exists. After that it says that the counts are in the discussion file. The service never calls a set of comments complete without both numbers.
 
