@@ -6,7 +6,7 @@
 - [ ] 1.4 Require every mapped source field and every target key field to be readable
 - [ ] 1.5 Reset the inverse index when the mapping changes
 - [ ] 1.6 Show `key` in the normalized contract, and leave the field-grant digest of existing collections unchanged
-- [ ] 1.7 Update the manifest description that agents read, `docs/records.md` the fix text of pack preview, and the downgrade section of `docs/release.md`
+- [ ] 1.7 Update the manifest description that agents read, `docs/records.md`, the fix text of pack preview, and the downgrade section of `docs/release.md`
 
 ## 2. Proof
 
