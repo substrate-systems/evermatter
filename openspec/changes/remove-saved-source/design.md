@@ -42,7 +42,7 @@ The set is the closure over these links. Code branches on these three values and
 
 ### D3. One commit is the point of no return
 
-The marker and the keys are tables in the store's own file, so one commit covers the deletion and its record. There is no state in between. They are created by the store's idempotent statements, as `store_path_keys` is, so the schema version does not change. They are not listed among the objects that a return to file mode drops, so they outlive it, as the audit rows do, and the next migration finds them in the same file. A backup copies them together with the pages that they speak about.
+The marker and the keys are tables in the store's own file, so one commit covers the deletion and its record. There is no state in between. They are created by the store's idempotent statements, as `store_path_keys` is, so the schema version does not change. They are not listed among the objects that a return to file mode drops, so they outlive it, as the audit rows do, and the next migration finds them in the same file. A backup copies them together with the pages that they speak about. The copy of the Records part of the store leaves them empty, like the other store-mode tables. A store that is rebuilt from that copy alone has therefore lost its keys, and a file that returns after that is adopted. The documentation of that repair says so.
 
 The commit:
 
