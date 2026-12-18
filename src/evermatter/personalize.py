@@ -203,7 +203,7 @@ def _vault_default() -> str | None:
 def scan_and_classify(vault: str | Path, *, overview_fn=overview_module.overview) -> PersonalizeReport:
     """Scan and classify — never writes. Requires an initialized managed root
     (that's where ``_access.yaml`` lives), else raises ``PersonalizeError('NO_KB')``."""
-    vault_path = Path(vault).expanduser()
+    vault_path = Path(vault).expanduser().resolve()
     if not managed_root(vault_path).is_dir():
         raise PersonalizeError("NO_KB", f"no {managed_root_label()} under {vault_path} - run `evermatter init` first")
     scan = overview_fn(vault_path)
@@ -368,7 +368,7 @@ def personalize_main(argv: list[str]) -> int:
     vault = args.vault or _vault_default()
     if not vault:
         parser.error("set --vault or $EVERMATTER_VAULT_PATH")
-    cli_fence.require("personalize", Path(vault).expanduser())
+    cli_fence.require("personalize", Path(vault).expanduser().resolve())
 
     from .cli_ops import OpError
     from .governance.principal import library_scope
