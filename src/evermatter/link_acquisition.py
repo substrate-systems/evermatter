@@ -13,6 +13,7 @@ lane and a large lane, each with one running job, and at most `MAX_OPEN_JOBS` op
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import datetime as dt
 import hashlib
 import json
@@ -735,17 +736,29 @@ def _ask_again(
 
 def _with_parts(vault_root: Path, canonical: str, answer: dict[str, Any]) -> dict[str, Any]:
     """Add the state of the video's captions and comments to the answer of a save that stored, or found, its Source."""
-    from . import link_comments
-
     if answer["outcome"] not in _STATES_A_VIDEO:
         return answer
     source = answer.get("source")
     # The index may not hold the Source of this very save yet, so the answer names it itself.
     held = [{"path": source["path"], "holds_content": answer["outcome"] != SAVED_LINK_ONLY}] if source else []
-    found = link_comments.parts(vault_root, canonical, held)
+    found = contextvars.copy_context().run(_parts_now, vault_root, canonical, held)
     if found is not None:
         answer["parts"] = found
     return answer
+
+
+def _parts_now(vault_root: Path, canonical: str, held: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The parts at the store's latest revision, read in a copied context that the caller throws away.
+
+    The call reads one revision, and it opened that one before it waited for the job. In it, what the job
+    filed does not exist, so the reply would ask for comments that are there.
+    """
+    from . import link_comments
+    from .vault_store import read as store_read
+
+    store_read.leave_request_scope()
+    with store_read.request_snapshot(vault_root, catch_up=True, holder="save_source/parts"):
+        return link_comments.parts(vault_root, canonical, held)
 
 
 def _busy(why: str) -> dict[str, Any]:

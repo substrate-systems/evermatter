@@ -192,7 +192,8 @@ def test_a_repeat_save_after_failed_comments_attaches_them_to_the_same_source_on
     repeat = served.save()
 
     assert repeat["outcome"] == "already_saved"
-    assert repeat["parts"]["comments"]["state"] == "pending"
+    # The call reads the store as it was before its wait, so the reply must look again once the job has ended.
+    assert repeat["parts"]["comments"]["state"] == "present"
     comments = served.wait_for_comments()
     assert "comment 0" in served.read(comments["page"].removesuffix(".md"))["body"]
     assert served.by_url()["count"] == 1 and len(served.discussion_pages()) == 1
