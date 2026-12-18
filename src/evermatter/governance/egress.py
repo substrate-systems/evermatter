@@ -2390,6 +2390,7 @@ def _registry_bytes_permitted(vault_root: Path, path: str, who: RequestPrincipal
     """Whether `who` may read a cross-registry table's raw bytes at `path`; a read request decides each table once."""
     if not path.casefold().endswith(".yaml"):
         return True
+    state_paths.note_live_read()  # the registry binding is read from the vault, which no request scope pins
     from ..vocabulary import instances
 
     spec = instances.cross_registry_storage(Path(vault_root), path)
@@ -2404,7 +2405,10 @@ def _pack_state_permitted(vault_root: Path, path: str, who: RequestPrincipal) ->
     """Whether `who` may read the files a domain pack operation keeps; only whole-corpus access may (design D11)."""
     from ..domain_packs import record as pack_record
 
-    return not pack_record.is_pack_state_path(path) or unrestricted_content_access(vault_root, who)
+    if not pack_record.is_pack_state_path(path):
+        return True
+    state_paths.note_live_read()  # the whole-corpus check reads the live authorization session, which expires and is revoked
+    return unrestricted_content_access(vault_root, who)
 
 
 @dataclass(slots=True)
@@ -2413,8 +2417,8 @@ class _GuardPass:
 
     vault_root: Path
     pins: tuple[object, ...]
+    live: list[int]
     passed: set[tuple[str, RequestPrincipal]]
-    unrestricted: dict[RequestPrincipal, bool]
 
 
 _GUARD_PASS: ContextVar[_GuardPass | None] = ContextVar("exomem_guard_pass", default=None)
@@ -2436,20 +2440,27 @@ def one_guard_pass(vault_root: Path) -> Iterator[None]:
     costs as much as the first answer. The pass belongs to this call alone: it ends with the call, and nothing else
     reads it (not the listing, not another request). The guard still decides every page itself.
 
-    A kept answer rests on exactly these inputs: the page's path, the whole principal (the key), the stored page and its
-    claim metadata (the request's store snapshot), and the connector ceiling (the host-state scope). Both scopes pin
-    their state for the request, so a repeat reads what the first answer read; the pass applies only while both are the
-    scopes it opened under. Everything else a floor can read changes during a call, so `_passable_once` keeps an
-    answer only where none of it is read, and only a `True` that came up with no unavailable read (a refusal is asked
-    again, so a retry can lift it).
+    A kept answer is the page's path and the whole principal (the key) with these inputs: the stored page and its
+    claim metadata (the request's store snapshot) and the connector ceiling (the host-state scope). Both scopes pin
+    their state for the request, so a repeat reads what the first answer read; the pass applies only while both are
+    the scopes it opened under. A floor that reads anything else (the live authorization session, a RAW page's
+    binding, the policy a restricted caller meets, a container parent on disk, held report evidence, a registry
+    file, a connector read outside the host-state scope) calls `state_paths.note_live_read`. The pass keeps an
+    answer only when it was `True` and no floor made such a read while it was decided, so an unavailable read
+    (also a mark) and a refusal are asked again and a retry can lift them. Correctness rests on those marks, not
+    on a list of pages.
     """
     root = Path(vault_root)
     pins = _request_pins(root)
-    token = _GUARD_PASS.set(None if pins is None else _GuardPass(root, pins, set(), {}))
-    try:
+    if pins is None:
         yield
-    finally:
-        _GUARD_PASS.reset(token)
+        return
+    with state_paths.counting_live_reads() as live:
+        token = _GUARD_PASS.set(_GuardPass(root, pins, live, set()))
+        try:
+            yield
+        finally:
+            _GUARD_PASS.reset(token)
 
 
 def _guard_pass_for(vault_root: Path) -> _GuardPass | None:
@@ -2461,21 +2472,6 @@ def _guard_pass_for(vault_root: Path) -> _GuardPass | None:
     if pins is None or any(now is not then for now, then in zip(pins, current.pins, strict=True)):
         return None
     return current
-
-
-def _passable_once(current: _GuardPass, path: str, who: RequestPrincipal) -> bool:
-    """Whether a `True` floor answer for `path` rests only on state that the request pins.
-
-    The page is a stored Markdown page, not RAW-marked, that makes no container claim: a parent's original and a RAW
-    page's authority live on disk, which no scope pins. The caller is bound by no connector ceiling and no read view:
-    a restricted caller's membership check reads the live policy, which a governance edit changes mid-call.
-    """
-    from .. import document_containers
-
-    if who not in current.unrestricted:
-        current.unrestricted[who] = who.read_view is None and connector_boundary.unrestricted(current.vault_root, who)
-    return (current.unrestricted[who] and _is_markdown_path(path) and not raw_protection.marked(path)
-            and document_containers.proven_unclaimed(current.vault_root, path))
 
 
 def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
@@ -2492,16 +2488,15 @@ def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
     key = (path, who)
     if key in current.passed:
         return True
-    unavailable = False
 
     def note_unavailable() -> None:
-        nonlocal unavailable
-        unavailable = True
+        state_paths.note_live_read()
         if on_unavailable is not None:
             on_unavailable()
 
+    before = current.live[0]
     permitted = _content_permits(vault_root, path, who, on_unavailable=note_unavailable)
-    if permitted and not unavailable and _passable_once(current, path, who):
+    if permitted and current.live[0] == before:
         current.passed.add(key)
     return permitted
 
@@ -7458,6 +7453,7 @@ def _held_fast_evidence(vault_root: Path, rel_path: str) -> Any | None:
         scope = _HELD_REPORT_EVIDENCE.get()
         if scope is None or rel_path not in _EXACT_REPORT_PATHS.get():
             return None
+        state_paths.note_live_read()  # the held proof is replayed against the file's stat, the tombstones and the live policy
         held = scope.evidence.get(rel_path)
         if held is None or receipts._is_windows() or len(held.scopes) != 1:
             return None

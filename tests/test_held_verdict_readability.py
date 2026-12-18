@@ -241,6 +241,7 @@ def test_the_batched_stat_gives_each_page_the_stat_that_it_gives_alone(governed,
 def test_a_page_in_a_collection_layer_is_never_held_so_a_held_verdict_never_skips_a_store_decision(tmp_path):
     """The collection store decides the pages that its placement layers hold (`projection_route`), and a held verdict
     is reused only for a page that `_page_local_path` accepts. Both test the placement alone, so no page is both."""
+    # The batched readability proof reads no store decision for a held page because of this; if it fails, that proof is unsound.
     for folder in ownership.layer_folders():
         for name in ("SKILL.md", "_collection.md"):
             path = f"{folder}/Example/{name}"

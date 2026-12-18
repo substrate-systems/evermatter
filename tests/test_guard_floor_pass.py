@@ -1,13 +1,15 @@
 """One terminal guard call asks a page's content floors once, and that never changes a verdict or a receipt.
 
 `egress.one_guard_pass` keeps a `True` answer of `content_permits` for the rest of one guard call, where the answer
-rests only on state that the request pins. Each case runs the same vault, units and caller with the pass and
-without it and requires the same verdicts and the same receipts, and it also requires that the pass saved
-evaluations exactly where it may (an unrestricted caller's stored, claim-free pages) and nowhere else.
+rests only on state that the request pins. Each floor that reads anything else says so with
+`state_paths.note_live_read`, and an answer that met such a read is asked again. The differential cases run the same
+vault, units and caller with the pass and without it, and require the same verdicts and receipts; the rest prove, floor
+by floor, that a change of live state between two asks is honoured and that the pass is inert outside its scopes.
 """
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import io
 import json
@@ -19,16 +21,18 @@ from test_document_containers import container_bytes
 from test_governance_egress import EXTERNAL, SCOPE_ID, _reset_caches
 from test_held_verdict_readability import MID_TEXT, _commit, build_store_skills_vault
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_skills_context import ALPHA, MID, ZETA
+from test_skills_context import ALPHA, KB, MID, ZETA
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 
-from evermatter import preserve, state_paths
-from evermatter.governance import connector_boundary, egress, lifecycle
+from evermatter import document_containers, preserve, state_paths
+from evermatter import vault as vault_module
+from evermatter.governance import connector_boundary, egress, lifecycle, raw_protection
 from evermatter.governance.principal import (
     OWNER_AUDIENCE,
     ClientBinding,
     OriginSessionBinding,
     RequestPrincipal,
+    ViewedPrincipal,
     request_scope,
 )
 from evermatter.vault_store import read, write
@@ -186,3 +190,124 @@ def test_a_floor_that_met_an_unavailable_read_is_asked_again_and_reports_it_agai
             assert egress.content_permits(root, ALPHA, OWNER, on_unavailable=lambda: reports.append(1))
 
     assert reports == [1, 1]
+
+
+def _floors_asked(monkeypatch) -> Counter:
+    """How often `_content_permits` runs for each path from here on."""
+    asked: Counter = Counter()
+    counted = egress._content_permits
+
+    def count(vault_root, path, *args, **kwargs):
+        asked[path] += 1
+        return counted(vault_root, path, *args, **kwargs)
+
+    monkeypatch.setattr(egress, "_content_permits", count)
+    return asked
+
+
+def _two_asks(root, path, *, once: bool) -> tuple[bool, bool]:
+    with request_scope(OWNER), read.request_snapshot(root), state_paths.resolution_scope(), \
+            egress.one_guard_pass(root) if once else nullcontext():
+        return egress.content_permits(root, path, OWNER), egress.content_permits(root, path, OWNER)
+
+
+@pytest.mark.parametrize("kind", ["pack-state", "raw-marked"])
+def test_an_authority_that_lapses_between_two_asks_withholds_the_second(pass_vault, monkeypatch, kind):
+    """The whole-corpus and RAW floors read the live authorization session, which expires and is revoked mid-call."""
+    root, _ = pass_vault
+    page = f"{KB}/_Packs/installed/probe.md" if kind == "pack-state" else f"{KB}/Notes/{raw_protection.PREFIX}probe.md"
+    _commit(root, puts=(write.PagePut(page, b"---\ntitle: probe\n---\n\nbody\n"),))
+
+    def asks(*, once: bool) -> tuple[bool, bool]:
+        answers = iter([True])
+        if kind == "pack-state":
+            monkeypatch.setattr(egress, "unrestricted_content_access", lambda *_: next(answers, False))
+        else:
+            monkeypatch.setattr(raw_protection, "_authority", lambda *_, **__: (next(answers, False), None))
+        return _two_asks(root, page, once=once)
+
+    assert asks(once=False) == (True, False)
+    assert asks(once=True) == (True, False)
+
+
+@pytest.mark.parametrize("scope", ["host state", "store request"])
+def test_a_fresh_scope_opened_inside_the_pass_is_never_answered_from_it(pass_vault, monkeypatch, scope):
+    """A terminal filter reads host configuration afresh in a scope of its own; what the outer scopes kept says nothing there."""
+    root, _ = pass_vault
+    answers = iter([True])
+    monkeypatch.setattr(egress, "_content_permits", lambda *_, **__: next(answers, False))
+
+    def ask_in_a_fresh_scope() -> bool:
+        with state_paths.outside_resolution_scope(), state_paths.resolution_scope():
+            return egress.content_permits(root, ALPHA, OWNER)
+
+    def ask_in_a_fresh_store_request() -> bool:
+        def fresh() -> bool:
+            read.leave_request_scope()
+            with read.request_snapshot(root):
+                return egress.content_permits(root, ALPHA, OWNER)
+
+        return contextvars.copy_context().run(fresh)
+
+    with request_scope(OWNER), read.request_snapshot(root), state_paths.resolution_scope(), egress.one_guard_pass(root):
+        assert egress.content_permits(root, ALPHA, OWNER)
+        assert egress.content_permits(root, ALPHA, OWNER)  # kept: the pinned scopes are still the ones in force
+        assert not (ask_in_a_fresh_scope() if scope == "host state" else ask_in_a_fresh_store_request())
+
+
+def test_a_connector_read_that_falls_back_to_the_live_host_state_keeps_nothing(pass_vault, monkeypatch):
+    """When the pinned host-state read fails, the connector reads the host configuration live; that answer has no pin."""
+    root, _ = pass_vault
+    asked = _floors_asked(monkeypatch)
+
+    def failing(*_args):
+        raise OSError("host configuration unreadable")
+
+    monkeypatch.setattr(connector_boundary, "_current_snapshot", failing)
+    assert _two_asks(root, ALPHA, once=True) == (True, True)
+
+    assert asked[ALPHA] == 2
+
+
+def test_a_page_the_store_does_not_own_is_asked_every_time(pass_vault, monkeypatch):
+    """A file outside the store has only its stat to prove it makes no container claim, and a stat is not a pin."""
+    root, _ = pass_vault
+    page = "Inbox/note.md"
+    (root / "Inbox").mkdir()
+    (root / page).write_text("---\ntitle: note\n---\n\nbody\n", encoding="utf-8")
+    assert not read.serves(root, page)
+    monkeypatch.setattr(vault_module, "GENERATION_RACY_WINDOW_NS", -1)  # a page just written is otherwise too new to remember
+    document_containers.parent_binding_for_path(root, page)
+    assert document_containers._remembered_unclaimed(root, page)  # the proof that each ask below reaches first
+    asked = _floors_asked(monkeypatch)
+
+    assert _two_asks(root, page, once=True) == (True, True)
+
+    assert asked[page] == 2
+
+
+@pytest.mark.parametrize("floor", ["registry file", "held report evidence", "connector read view"])
+def test_a_floor_that_reads_the_live_world_says_so(pass_vault, floor):
+    """The floors whose live read no scenario above reaches still mark the ask that read."""
+    root, _ = pass_vault
+    reads = {
+        "registry file": lambda: egress._registry_bytes_permitted(root, f"{KB}/Notes/probe.yaml", OWNER),
+        "held report evidence": lambda: egress._held_fast_evidence(root, ALPHA),
+        "connector read view": lambda: connector_boundary.ceiling(root, ViewedPrincipal(OWNER_AUDIENCE, view="any")),
+    }
+    with state_paths.counting_live_reads() as live:
+        with egress.held_report_evidence({ALPHA: object()}), egress.exact_report_paths(frozenset({ALPHA})):
+            try:
+                reads[floor]()
+            except connector_boundary.BoundaryUnavailable:
+                pass  # the view names no scope here; the mark comes before the refusal
+
+    assert live[0] == 1
+
+
+def test_a_refusal_is_never_kept_as_a_permit(pass_vault, monkeypatch):
+    """A refused page stays refused on every ask; only a `True` that rested on pinned state is kept."""
+    root, _ = pass_vault
+    monkeypatch.setattr(egress, "_content_permits", lambda *_, **__: False)
+
+    assert _two_asks(root, ALPHA, once=True) == (False, False)
