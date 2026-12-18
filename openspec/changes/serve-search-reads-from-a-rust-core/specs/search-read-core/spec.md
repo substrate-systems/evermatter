@@ -80,12 +80,30 @@ The child SHALL open no store file for writing. Its reply SHALL carry write inte
 
 ### Requirement: A Rust deadline serves the child's partial packet
 
-At the request budget, the child SHALL send an interrupt reply with its partial packet and the intents decided so far. When the reply arrives within `read_core.reply_grace_ms` after the budget, Python SHALL run the release check and serve it as a budget-limited packet with the degradation `deadline`. The boundary receipt SHALL come from that serving. The request SHALL count as Rust-served and degraded, not as a fallback.
+At its interrupt point, the child SHALL send an interrupt reply with its partial packet and the intents decided so far. When the reply arrives within `read_core.reply_grace_ms`, Python SHALL run the release check and serve it as a budget-limited packet with the degradation `deadline`. The boundary receipt SHALL come from that serving. The request SHALL count as Rust-served and degraded, not as a fallback.
 
 #### Scenario: The budget runs out inside the child
 
 - **WHEN** the request budget runs out while the child assembles a packet, and its interrupt reply arrives within the grace
 - **THEN** the caller receives the partial packet that passed the release check, its diagnostics name `deadline`, and the boundary receipt records what it released
+
+### Requirement: The child leaves the final guard its reserve
+
+The frame SHALL carry the inputs of Python's guard reserve. The child SHALL compute the reserve over the items it will serve as Python's stages do. Its interrupt point SHALL be the request budget minus that reserve minus `read_core.reply_grace_ms`. No Rust-path response SHALL outlast the call deadline by more than one stage reserve, the bound that Python's guard keeps today.
+
+#### Scenario: A slow activation near the call deadline
+
+- **WHEN** the child's stages run until its interrupt point
+- **THEN** Python's release check runs with at least the reserve that Python's own stages leave it, and the response ends within the call's bound
+
+### Requirement: A plane mismatch at the deadline is skew, not a served packet
+
+When Python's plane recheck fails on an interrupt reply, or no time remains to retry a mismatch, Python SHALL NOT serve the child's packet. It SHALL serve the request on its own path with the reason `revision_skew`.
+
+#### Scenario: A policy change lands during a deadline reply
+
+- **WHEN** the policy fingerprint changes before Python checks an interrupt reply
+- **THEN** the caller receives Python's own packet, and the request counts as `revision_skew`
 
 ### Requirement: A missing reply falls back and receipts once
 
@@ -95,6 +113,15 @@ When no reply arrives within the grace, or the child faults during a request, Py
 
 - **WHEN** the child exits while it serves an activation
 - **THEN** Python serves the activation on its own path with the reason `child_down`, writes its boundary receipt once, and counts the activation as not served
+
+### Requirement: A request with no reply is bounded
+
+When a `no_reply` request has no reply at its request budget plus `read_core.load_budget_seconds`, the supervisor SHALL kill the child, whether or not it answers pings. The reader thread SHALL then release the request's pin and Records slot, and Python SHALL drop the request's kept `path_outcomes` and released set.
+
+#### Scenario: A child that answers pings but never replies
+
+- **WHEN** the child keeps answering pings but sends no reply for a `no_reply` request past the bound
+- **THEN** the supervisor kills and restarts the child, and the request's pin, slot and kept outcomes are released
 
 ### Requirement: A late reply adds only refusals, after the request ends
 
