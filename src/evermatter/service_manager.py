@@ -3566,7 +3566,8 @@ def main(argv: list[str] | None = None) -> int:
                     )
             # One proof per manager process; it never leaves this process
             # except in the environment of the workers it spawns.
-            ingress_key = secrets.token_urlsafe(32) if local_socket is not None else None
+            # A loopback readiness probe on the public port also needs proof when proxied over Unix.
+            ingress_key = secrets.token_urlsafe(32)
             runtime = WorkerRuntime(
                 directory / managed_stop.WORKER_SOCKET_NAME,
                 host=host,

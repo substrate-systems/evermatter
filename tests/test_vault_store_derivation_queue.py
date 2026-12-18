@@ -452,7 +452,7 @@ def test_slow_name_selection_yields_on_stop_but_advances_on_the_next_turn(stored
         clock[0] += 2 * derivation.SLICE_SECONDS
         return select(*args, **kwargs)
 
-    monkeypatch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0], thread_time=time.thread_time))
     monkeypatch.setattr(name_mention_pass, "due_keys", slow)
     derivation.drain(stored, writer, deadline=clock[0] + derivation.SLICE_SECONDS, stopping=True)
     assert store_rows(stored, MENTIONS) == [(20,)]
@@ -1171,7 +1171,7 @@ def test_a_failed_batch_is_not_taken_whole_again_on_each_turn_of_the_store_threa
     bad = "Knowledge Base/Notes/Zzz Bad.md"
     good = [f"Knowledge Base/Notes/Good {number}.md" for number in range(5)]
     clock = [0.0]
-    monkeypatch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0], thread_time=time.thread_time))
     real = derive.derive_paths
     failed_batches = []
 
@@ -1255,7 +1255,7 @@ def test_a_turn_after_a_start_derives_one_slice_of_a_bulk_save_and_later_turns_d
         return derivation.drain(root, writer, deadline=clock[0] + derivation.SLICE_SECONDS)
 
     with monkeypatch.context() as patch:
-        patch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        patch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0], thread_time=time.thread_time))
         patch.setattr(derive, "derive_paths", derive_paths)
         commit(bulk)
         commit([failing])
@@ -1300,7 +1300,7 @@ def test_one_turn_never_leaves_half_a_two_path_move(served, writer, monkeypatch,
     def turn():
         derivation.drain(root, writer, deadline=clock[0] + derivation.SLICE_SECONDS)
 
-    monkeypatch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0], thread_time=time.thread_time))
     monkeypatch.setattr(derive, "derive_paths", slow)
     with monkeypatch.context() as patch:
         patch.setattr(derivation, "drain", lambda *_arguments, **_keywords: None)
@@ -1338,7 +1338,7 @@ def test_a_turn_leaves_a_save_that_fits_a_slice_whole_for_the_next_turn(served, 
         return derivation.drain(root, writer, deadline=clock[0] + derivation.SLICE_SECONDS)
 
     with monkeypatch.context() as patch:
-        patch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        patch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0], thread_time=time.thread_time))
         patch.setattr(derive, "derive_paths", derive_paths)
         commit_pending_pages(served, writer, monkeypatch, 1, "Measure")
         turn()  # measures a page
@@ -1445,7 +1445,7 @@ def test_a_drain_that_keeps_its_own_revision_whole_splits_a_later_large_revision
         return real(tx, vault_root, written=written, **keywords)
 
     with monkeypatch.context() as patch:
-        patch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        patch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0], thread_time=time.thread_time))
         patch.setattr(derive, "derive_paths", derive_paths)
         derivation.drain(
             root, writer, deadline=clock[0] + derivation.SLICE_SECONDS, from_revision=own, whole_through=own,

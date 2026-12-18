@@ -2512,9 +2512,9 @@ def test_video_frames_hides_private_hardlink_before_media_probe(
     except OSError:
         pytest.skip("hard links are unavailable")
     monkeypatch.setattr(
-        video_frames,
-        "_probe_duration",
-        lambda _source: pytest.fail("private aliases must be refused before media probing"),
+        video_frames.frame_decode,
+        "open_timeline",
+        lambda *_args, **_kwargs: pytest.fail("private aliases must be refused before media probing"),
     )
 
     with pytest.raises(video_frames.VideoFramesError) as error:

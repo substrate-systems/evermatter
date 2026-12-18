@@ -370,7 +370,8 @@ def play(
             if http:
                 served = stack.enter_context(
                     loopback_mcp(
-                        root, arm, mint, remote_owner=case.get("remote_owner", False), arm_env=arm_env
+                        root, arm, mint, remote_owner=case.get("remote_owner", False), arm_env=arm_env,
+                        https_origin=case.get("https_origin", False),
                     )
                 )
                 if withhold:

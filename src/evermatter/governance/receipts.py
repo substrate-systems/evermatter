@@ -2010,6 +2010,7 @@ def label_digest(vault_root: Path, label: str) -> str:
 
 
 _HEADING_PREVIEW_SECRET = "heading_preview_hmac"
+_RELOCATION_PREVIEW_SECRET = "relocation_preview_hmac"
 
 
 def heading_preview_digest(vault_root: Path, binding: bytes) -> str:
@@ -2034,6 +2035,60 @@ def heading_preview_matches(vault_root: Path, binding: bytes, digest: str) -> bo
     )
 
 
+def _insert_receipt_secret(connection: sqlite3.Connection, name: str) -> None:
+    connection.execute(
+        "INSERT INTO receipt_secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO NOTHING",
+        (name, os.urandom(32)),
+    )
+    connection.commit()
+
+
+def _relocation_credentials(connection: sqlite3.Connection) -> tuple[bytes, str] | None:
+    row = connection.execute(
+        "SELECT value, (SELECT instance_id FROM receipt_instance WHERE singleton=1) "
+        "FROM receipt_secrets WHERE name=?", (_RELOCATION_PREVIEW_SECRET,),
+    ).fetchone()
+    if row is None:
+        return None
+    key, instance_id = row
+    if not isinstance(key, bytes) or len(key) != 32 or not _hex32(instance_id):
+        raise ReceiptError("relocation preview signing identity is damaged")
+    return key, instance_id
+
+
+def relocation_preview_digest(vault_root: Path, binding: bytes, *, issue: bool) -> str | None:
+    """Authenticate a relocation proof without waiting for the receipt writer once its key exists."""
+    check = _disclosure_checkpoint()
+    assert check is not None
+    try:
+        with closing(store.open_receipt_read_connection(vault_root, deadline=check.budget.deadline)) as connection:
+            credentials = _relocation_credentials(connection)
+    except FileNotFoundError:
+        # A store being created also reports FileNotFoundError. Only an absent path permits initialization.
+        try:
+            store.sidecar_path(vault_root).lstat()
+        except FileNotFoundError:
+            credentials = None
+        else:
+            raise ReceiptError("receipt store is not ready") from None
+
+    if credentials is None and issue:
+        with _admitted_receipt_writer(vault_root, durable=True, check=check) as connection:
+            credentials = _relocation_credentials(connection)
+            if credentials is None:
+                _instance_id(connection)
+                # First-use instance creation commits its bootstrap transaction.
+                _admit_disclosure_write(connection, check)
+                _insert_receipt_secret(connection, _RELOCATION_PREVIEW_SECRET)
+                credentials = _relocation_credentials(connection)
+                if credentials is None:
+                    raise ReceiptError("relocation preview signing key initialization failed")
+    if credentials is None:
+        return None
+    key, instance_id = credentials
+    return hmac.new(key, binding + b"\0" + instance_id.encode("ascii"), hashlib.sha256).hexdigest()
+
+
 def _local_receipt_mac(vault_root: Path, name: str, message: bytes) -> str:
     check = _disclosure_checkpoint()
     with _receipt_lock(vault_root):
@@ -2045,12 +2100,7 @@ def _local_receipt_mac(vault_root: Path, name: str, message: bytes) -> str:
                 if row is None:
                     if check is not None:
                         _admit_disclosure_write(conn, check)
-                    conn.execute(
-                        "INSERT INTO receipt_secrets (name, value) VALUES (?, ?) "
-                        "ON CONFLICT(name) DO NOTHING",
-                        (name, os.urandom(32)),
-                    )
-                    conn.commit()
+                    _insert_receipt_secret(conn, name)
                     row = conn.execute(
                         "SELECT value FROM receipt_secrets WHERE name = ?", (name,),
                     ).fetchone()

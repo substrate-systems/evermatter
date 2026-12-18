@@ -110,6 +110,34 @@ def _spend_until(clock: _Clock, room: float) -> None:
     clock.ahead += max(0.0, deadline - room - clock.monotonic())
 
 
+def test_a_paused_review_logs_each_step_once_across_calls(
+    served, clock, monkeypatch, caplog  # noqa: F811
+) -> None:
+    """A call total hides which step overran, and counting a kept prefix twice inflates the cost."""
+    ref, _ = _pier_batch(served, monkeypatch, 3)
+    caplog.set_level("INFO", logger="exomem.calls")
+
+    # The first short call keeps the selection. The second keeps its first prepared step.
+    for prepared in (0, 1):
+        paused = _relocate(served, clock, review_ref=ref, ahead=100.0)
+        assert paused["progress"]["prepared"] == prepared
+    sealed = _relocate(served, clock, review_ref=ref)
+    assert sealed["sealed"]
+
+    rows = [
+        dict(field.split("=", 1) for field in message.split() if "=" in field)
+        for message in caplog.messages if "phase=relocate_" in message
+    ]
+    assert {row["phase"] for row in rows} >= {
+        "relocate_scan", "relocate_select", "relocate_fit", "relocate_derive",
+        "relocate_step", "relocate_pause", "relocate_seal",
+    }
+    assert len({row["request_id"] for row in rows}) == 3
+    assert all(float(row["elapsed_ms"]) >= 0 for row in rows)
+    steps = [int(row["ordinal"]) for row in rows if row["phase"] == "relocate_step"]
+    assert steps == list(range(sealed["steps"]))
+
+
 def test_a_relocation_that_spent_the_window_answers_preparing_and_the_next_call_goes_on(
     served, pier_pages, clock, monkeypatch  # noqa: F811
 ) -> None:

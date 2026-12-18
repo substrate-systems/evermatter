@@ -949,11 +949,14 @@ def audit(
             metadata.setdefault("coverage", {})["owner_identity"] = owner_coverage
     with stage('skill_findings') as run:
         if run:
-            from . import skill_findings
+            from . import claude_skill_limits, skill_findings
 
             found, coverage, switched_off = skill_findings.check(vault_root)
             findings.extend(found)
             metadata.setdefault("coverage", {})[skill_findings.CATEGORY] = coverage
+            if coverage != "unknown":
+                # Exempt files can leave no finding on which to explain the estimate.
+                metadata["skill_scan_estimate"] = claude_skill_limits.load().lock_file_estimate
             if switched_off is not None:
                 metadata[skill_findings.SWITCHED_OFF] = switched_off
     duplicate_categories = selected & set(DUPLICATE_CATEGORIES)
@@ -2936,7 +2939,7 @@ def _custody_marked(content: bytes) -> bool:
         return vault_module.opens_frontmatter_fence(text)
     try:
         frontmatter = vault_module.yaml_safe_load(fm_match.group(1)) or {}
-    except vault_module.MALFORMED_FRONTMATTER_ERRORS + (yaml.YAMLError,):
+    except vault_module.FRONTMATTER_PARSE_ERRORS:
         return True
     return isinstance(frontmatter, dict) and frontmatter.get("custody_only") is True
 

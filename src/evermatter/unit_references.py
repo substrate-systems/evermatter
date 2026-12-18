@@ -9,10 +9,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from sqlite3 import Connection
 
-from . import context_refs, epistemic_graph, memory_refs, semantic_index, semantic_units, vault
+from . import (
+    context_refs,
+    epistemic_graph,
+    memory_refs,
+    semantic_index,
+    semantic_units,
+    vault,
+)
 from .cli_ops import OpError
 from .governance import egress, trusted_views
-from .vault_store import mode, read, relationships, unit_anchors
+from .vault_store import batch, mode, read, relationships, unit_anchors
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +74,15 @@ def locate(root: Path, reference: str, *, expected_fingerprint: str | None = Non
             raise OpError(code, "the unit reference needs to be read again")
         raise _missing(reference)
     return LocatedUnit(raw, guard, state, resolved.unit)
+
+
+def plan_reference_edit(
+    root: Path, path: str, source: str, guard: vault.PathGuard,
+) -> vault.PlannedWrite:
+    """Check a stored page that needs a block ID or a rewritten link."""
+    write = vault.PlannedWrite(root / path, source, guard=guard)
+    batch.validate_write_access(root, [write])
+    return write
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +168,72 @@ def _stored_referrer(
             if reference := next((by_id[key] for referrer, key in batch if referrer in visible), None):
                 return reference
     return None
+
+
+def visible_referrers(
+    root: Path,
+    path: str,
+    home: semantic_units.SemanticUnitDocument,
+    unit: semantic_units.SemanticUnit,
+    *,
+    home_text: str,
+    limit: int,
+) -> tuple[list[dict[str, str]], int] | None:
+    """The readable pages linking to `unit` on `path`: up to `limit` of them, and their count.
+
+    Other pages come from the vault's inbound-link index, which answers in file and store mode.
+    That index skips a page's links to itself, so the home page's own links come from its text:
+    a link with no page part, or one that spells a form of this page's name, as the index would
+    match it. Links inside the unit itself leave with it. Each fragment resolves through the
+    page's own `resolve_fragment`, so every form that addresses the unit counts. None when the
+    read fails.
+    """
+    if not unit.unit_ref:
+        return [], 0
+    resolved: dict[str, bool] = {}
+
+    def addresses(fragment: str) -> bool:
+        if fragment not in resolved:
+            found = home.resolve_fragment(fragment).unit if fragment else None
+            resolved[fragment] = found is not None and found.unit_ref == unit.unit_ref
+        return resolved[fragment]
+
+    keep = egress.restricted_release_filter(root)
+    try:
+        inbound = vault.find_inbound_wikilinks_many(
+            root, [path], visible=keep, governed=keep is not None,
+        )
+        sources = {
+            hit.path for hits in inbound.values() for hit in hits
+            if addresses(vault.split_wikilink_target(hit.raw_target)[1].removeprefix("#"))
+        }
+        own_names = set(vault._inbound_target_forms(path)[1:])
+        normalized = home_text.replace("\r\n", "\n").replace("\r", "\n")
+        body = vault.parse_frontmatter(normalized)[1]
+        for start, stop in vault.rewritable_link_ranges(body):
+            if unit.span.start_offset <= start < unit.span.end_offset:
+                continue
+            page, fragment = vault.split_wikilink_target(body[start + 2:stop - 2])
+            names_home = not page or page.removesuffix(".md") in own_names
+            if names_home and addresses(fragment.removeprefix("#")):
+                sources.add(path)
+                break
+        ordered = sorted(sources)
+        pages = [_titled(root, source) for source in ordered[:limit]]
+    # The read only reports on a remove: a failure (a parser pass, a busy index) must not stop it.
+    except Exception:  # noqa: BLE001
+        return None
+    return pages, len(ordered)
+
+
+def _titled(root: Path, path: str) -> dict[str, str]:
+    """A page as a reply names it: its title, or its file name when the page cannot be read."""
+    try:
+        text, _guard = vault.read_guarded_text(root, root / path)
+    except (OSError, UnicodeError, ValueError):
+        return {"title": Path(path).stem, "path": path}
+    front, body, _block = vault.parse_frontmatter(text)
+    return {"title": vault.resolve_display_title(front, body, path), "path": path}
 
 
 def require_kept(

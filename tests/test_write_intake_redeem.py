@@ -644,6 +644,74 @@ def _kept_remember(vault: Path, number: int) -> str:
     return refused.value.kept["ref"]
 
 
+def test_an_unconfirmed_kept_save_does_not_advise_a_redeem_that_will_be_refused(vault: Path, monkeypatch) -> None:
+    mcp = _mcp(monkeypatch)
+    ref = _kept_remember(vault, 90)
+    request = _redeem(ref, {"note_type": None})
+    invoke = writer_lease.invoke_command
+
+    def interrupted(command, *args, **kwargs):
+        if command.name == "remember":
+            raise OpError(
+                "MUTATION_ACKNOWLEDGEMENT_PENDING", "The save has not answered.",
+                details={"status": "uncertain", "committed": None, "retry_after_ms": 500},
+            )
+        return invoke(command, *args, **kwargs)
+
+    with monkeypatch.context() as paused:
+        paused.setattr(writer_lease, "invoke_command", interrupted)
+        first = _mcp_call(mcp, "manage_memory", request)["error"]
+    repeated = _mcp_call(mcp, "manage_memory", request)["error"]
+    assert first["code"] == "MUTATION_ACKNOWLEDGEMENT_PENDING", first
+    assert repeated["code"] == "KEPT_SAVE_NEEDS_OWNER", repeated
+    assert "retry" not in first and "retry" not in repeated, (first, repeated)
+    assert "decide_review_item" in first["message"] and "same call again" not in first["message"], first
+    # A save whose target cannot have changed ends on the redeem that the settled row accepts, not on a resend.
+    step = write_intake_settle.unknown_step("Note", read_first=False, redeemed=True)
+    assert "redeem the kept save" in step and "same call again" not in step
+
+
+def test_a_redeem_that_committed_part_of_its_save_keeps_its_own_next_step(vault: Path, monkeypatch) -> None:
+    """A committed partial result is not an unknown outcome: the redeem must not tell the agent to resend it whole."""
+    mcp = _mcp(monkeypatch)
+    ref = _kept_remember(vault, 88)
+    invoke = writer_lease.invoke_command
+
+    def partly_applied(command, *args, **kwargs):
+        if command.name == "remember":
+            raise writer_lease._PartialResultLost(None)  # noqa: SLF001
+        return invoke(command, *args, **kwargs)
+
+    monkeypatch.setattr(writer_lease, "invoke_command", partly_applied)
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, {"note_type": None}))["error"]
+    assert "send only what it lacks" in error["message"], error
+    assert "Whether it was saved is not known" not in error["message"], error
+    assert "redeem the kept save" not in error["message"], error
+
+
+def test_a_redeem_whose_head_report_is_owed_does_not_advise_the_refused_retry(vault: Path, monkeypatch) -> None:
+    """A head report still owed asks for a same-identity retry, which a second redeem refuses."""
+    mcp = _mcp(monkeypatch)
+    ref = _kept_remember(vault, 87)
+    invoke = writer_lease.invoke_command
+    owed = writer_lease.head_unreported(
+        message="The save committed, and its head is not recorded yet.",
+        remediation="Send the same call again shortly with the same request identity.",
+        fate="Its save is held until the head is recorded.",
+        binding={"store_id": "s", "commit_seq": 1, "head_hash": "0" * 64},
+    )
+
+    def unreported(command, *args, **kwargs):
+        if command.name == "remember":
+            raise owed
+        return invoke(command, *args, **kwargs)
+
+    monkeypatch.setattr(writer_lease, "invoke_command", unreported)
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, {"note_type": None}))["error"]
+    assert "same request identity" not in error["message"], error
+    assert "decide_review_item" in error["message"], error
+
+
 def test_a_refused_note_type_is_not_kept_in_the_validation_message(vault: Path, monkeypatch) -> None:
     mcp = _mcp(monkeypatch)
     ref = _kept_remember(vault, 89)

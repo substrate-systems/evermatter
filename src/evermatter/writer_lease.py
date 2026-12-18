@@ -6827,6 +6827,8 @@ class LeaseManager:
         self._store_lease_moving = False
         # A coalesced replica publication holds the handoff; arrivals wait for it instead.
         self._store_publishing = False
+        # Counts releases waiting for a publication step, which then cancels instead of holding their deadline.
+        self._store_release_waiting = 0
         self._store_closed = False
         self._store_released = False
         self._store_condition = threading.Condition(self._lock)
@@ -10134,9 +10136,13 @@ class LeaseManager:
             return False
         started = time.monotonic()
         with self._store_condition:
-            # A coalesced publication finishes within its own deadline.
-            while self._store_publishing and (remaining := deadline - time.monotonic()) > 0:
-                self._store_condition.wait(min(0.05, remaining))
+            # A coalesced publication sees this wait through its `cancelled` and ends its step early.
+            self._store_release_waiting += 1
+            try:
+                while self._store_publishing and (remaining := deadline - time.monotonic()) > 0:
+                    self._store_condition.wait(min(0.05, remaining))
+            finally:
+                self._store_release_waiting -= 1
             if self._store_closed:
                 return True
             if self._store_handoff:
