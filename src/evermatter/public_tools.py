@@ -875,7 +875,9 @@ class SaveSource(Wire):
     why: str | None = None
     document_form: str | None = Field(default=None, description="The form of this record of the work, as an open slug such as abstract.")
     sensitivity: list[str] | None = _SENSITIVITY
-    options: dict[str, Any] | None = Field(default=None, description="Rare settings: raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity, link (the post's provider record).")
+    options: dict[str, Any] | None = Field(default=None, description=(
+        "raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity, "
+        "link (post record), derivative (from read_media)."))
     detail: Detail | None = _DETAIL
 
 
@@ -910,7 +912,15 @@ def _save_source(wire: dict[str, Any], ctx: Context) -> Translated:
         if wire.get("detail") is not None:
             raise Refusal("INVALID_ARGUMENT", "a link fetch takes no detail; drop detail and call again.")
         leaf["content"] = leaf["files"] = None  # blank content and an empty list are not part of a fetch call
-    return "capture_source", _leaf_call(wire, "options", ctx, "capture_source", "save_source", leaf)
+    arguments = _leaf_call(wire, "options", ctx, "capture_source", "save_source", leaf)
+    if arguments.get("derivative") is not None:
+        from . import image_lineage
+
+        try:
+            arguments["derivative"] = image_lineage.validate(arguments)
+        except ValueError as error:
+            raise Refusal("INVALID_ARGUMENT", str(error)) from error
+    return "capture_source", arguments
 
 
 class SaveEvidence(Wire):
