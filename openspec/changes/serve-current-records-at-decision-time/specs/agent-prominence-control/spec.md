@@ -2,7 +2,7 @@
 
 ### Requirement: A Records row shown out of date is a corrected claim
 
-The always-loaded capture rules SHALL state, in a sentence of their own after the correction sentence, that a Records row which a newer saved note or the person shows is out of date is a corrected claim. The agent SHALL revise it with `edit_record` under `proactive_capture`, citing the source in `why`. No word list or detector SHALL decide that a row is out of date.
+The always-loaded capture rules SHALL state, in a sentence of their own after the correction sentence, that the agent fixes a Records row when the person, or a note that it already read, shows the row is out of date. The agent SHALL revise it with `edit_record` under `proactive_capture`, citing the source in `why`. The sentence SHALL tell the agent not to search for such a note. No word list or detector SHALL decide that a row is out of date.
 
 #### Scenario: A newer note corrects a tracked row
 

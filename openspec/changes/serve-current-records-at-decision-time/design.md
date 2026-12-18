@@ -90,12 +90,12 @@ A new module, `record_currency`, holds one pure function over a row's values, th
 
 ### 7. The agent writes a correction back to the row
 
-When the agent sees a newer note, or hears from the person, that a Records row is out of date, it fixes the row. One clause says so: such a row is a corrected claim, fixed with `edit_record`, citing the source in `why`. The agent judges what is out of date; no word list or detector decides it.
+When a note that the agent already read, or the person, shows that a Records row is out of date, the agent fixes the row. One clause says so: fix it with `edit_record`, citing the source in `why`, and do not search for such a note. Without the last part, an agent that already held every row read page after page for a newer note. The agent judges what is out of date; no word list or detector decides it.
 
 The clause rides in the bootstrap core after the correction rule and in the activation block's `rules`, not `say`, so a hook installed before `rules` existed still renders `say` within 1,600 characters.
 
 - Proof owed: the paid `fix` admissions in task 4.8 must prove the clause on real models; until they do, it is unproven. A base-to-branch `fix` proves that the branch fixes `two-corrections-in-one-note` and `correction-in-a-crowded-vault`. It does not prove that the clause alone did, because the branch also carries the row block and row ages.
-- Cost: the clause adds 132 bytes. The bootstrap core ceiling grows by exactly that amount. Every other capture rule keeps its wording.
+- Cost: the clause adds 148 bytes. The bootstrap core ceiling grows by exactly that amount. Every other capture rule keeps its wording.
 
 ### 8. Vocabulary
 

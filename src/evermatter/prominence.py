@@ -269,10 +269,11 @@ _CORRECTION_CAPTURE = (
 
 #: A stale Records row is such a claim: an agent that only says a row is stale leaves it wrong for the next
 #: reader. The core carries it after `_CORRECTION_CAPTURE`; the activation block carries it in `rules`, not
-#: `say`, because a hook installed before `rules` existed renders `say` within 1,600 characters.
+#: `say`, because a hook installed before `rules` existed renders `say` within 1,600 characters. It says not to
+#: search: without that, an agent holding every row read page after page for a newer note.
 _STALE_ROW_CAPTURE = (
-    "A Records row a newer note or the person shows out of date is a corrected claim: fix it with edit_record, "
-    "citing the source in why."
+    "If the person or a note you already read shows a Records row out of date, fix it with edit_record, "
+    "citing the source in why; do not search for one."
 )
 
 #: The durable-baseline doctrine that `balanced` and `maximal` share word for word, and the

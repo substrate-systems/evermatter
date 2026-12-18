@@ -23,7 +23,7 @@ Two constraints shape the fix. Room in recall alone does not deliver the rows a 
 - `context-activation`: a strongly reached collection's records block has its own bound, an Entity page's link is a strong route, served rows carry their id and currency, and a cut read gives a `records_query` next step.
 - `vault-skills`: a cut Records read outranks the catalogue's `skill_check`.
 - `records`: rows carry `changed` and a date-passed note.
-- `agent-prominence-control`: the shared correction rule says that a Records row a newer note or the person shows out of date is a corrected claim, which the agent fixes with `edit_record`.
+- `agent-prominence-control`: the shared correction rule says that the agent fixes a Records row with `edit_record` when the person, or a note that it already read, shows the row is out of date. It does not search for such a note.
 
 ## Impact
 
