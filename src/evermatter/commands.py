@@ -17769,7 +17769,10 @@ def invocation_held_here(command: Command, kwargs: dict[str, Any]) -> str | None
 
     A redeem's kept save and a cancel's upload ids exist only here, so a read-only refusal names no primary for them.
     """
-    if invocation_dispatches_write(command, kwargs):
+    from . import write_intake_redeem
+
+    # Only a redeem holds a kept save here; a refresh holds nothing, so its refusal names the primary as a write does.
+    if command.name == "triage_memory" and kwargs.get("action") == write_intake_redeem.ACTION:
         return "A kept save"
     if command.name == "transfer_artifact" and kwargs.get("operation") == "cancel":
         return "A held upload"

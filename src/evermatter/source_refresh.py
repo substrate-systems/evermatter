@@ -12,6 +12,7 @@ connects the collection, the Evidence preserve and the import start (design D1).
 
 from __future__ import annotations
 
+import contextvars
 import datetime as dt
 import hashlib
 import json
@@ -52,6 +53,8 @@ MAX_IMPORT_RESTARTS = 10
 SERVED_WAIT_SECONDS = 15.0
 #: The time a call keeps for its writes after the fetch.
 WRITE_RESERVE_SECONDS = 15.0
+#: The time a call keeps after its waits to answer within the request budget.
+REPLY_RESERVE_SECONDS = 2.0
 _SLUG = re.compile(r"[^a-z0-9]+")
 
 
@@ -214,15 +217,19 @@ def _newest(vault_root: Path, collection_id: str, row: connected_sources.Provide
     """
     field = row.cursor.field
     try:
-        reply = _query(vault_root, collection_id, {"select": [field], "order_by": [{"field": field, "direction": "desc"}],
-                                                   "page": {"limit": 1}})
+        # A stored listen stamped far ahead never becomes the cursor (FUTURE_SKEW_SECONDS); the filter stays on the index.
+        reply = _query(vault_root, collection_id, {
+            "where": {"field": field, "op": "lte", "value": _instant(int(time.time()) + FUTURE_SKEW_SECONDS)},
+            "select": [field], "order_by": [{"field": field, "direction": "desc"}], "page": {"limit": 1}})
         rows = reply.get("rows") or [{}]
         return _seconds(rows[0].get(field))
     except OpError as refusal:
         if refusal.code not in _NOT_INDEXED:
             raise
     try:
-        reply = _query(vault_root, collection_id, {"aggregates": {"newest": {"op": "max", "field": field}}})
+        reply = _query(vault_root, collection_id, {
+            "where": {"field": field, "op": "lte", "value": _instant(int(time.time()) + FUTURE_SKEW_SECONDS)},
+            "aggregates": {"newest": {"op": "max", "field": field}}})
     except OpError as refusal:
         if refusal.code not in _NOT_INDEXED:
             raise
@@ -336,7 +343,8 @@ def _instant(seconds: int) -> str:
 
 @dataclass
 class _Fetched:
-    pages: list[bytes]
+    #: Pages read; their bodies are parsed into `items` and not kept.
+    pages: int
     items: list[Mapping[str, Any]]
     #: Why paging stopped: `end` (a short page), `cap`, `time`, `rate_limited` or `stuck`.
     stopped: str
@@ -373,7 +381,7 @@ def _fetch(row: connected_sources.Provider, account: str, lower: int | None) -> 
     except ValueError as error:
         raise _refuse("INVALID_ARGUMENT", f"That {row.account} cannot be used.",
                       f"Send the {row.account} exactly as the person spells it on {row.label}.") from error
-    fetched = _Fetched([], [], "end")
+    fetched = _Fetched(0, [], "end")
     # One absolute deadline on the fetcher's clock bounds every request and the pauses between them, so a slow answer
     # cannot spend the time held back for the writes.
     deadline = artifacts._monotonic() + _budget_seconds()  # noqa: SLF001 - the clock provider_request reads
@@ -414,7 +422,7 @@ def _fetch(row: connected_sources.Provider, account: str, lower: int | None) -> 
         items = _items(answer.body, row.items)
         if items is None:
             raise _unreadable(row, "shape", status=answer.status)
-        fetched.pages.append(answer.body)
+        fetched.pages += 1
         fetched.items.extend(items)
         if len(items) < row.page_size:
             return fetched
@@ -423,13 +431,14 @@ def _fetch(row: connected_sources.Provider, account: str, lower: int | None) -> 
             fetched.stopped = "history"
             return fetched
         values = [number for item in items
-                  if (number := _cursor_value(item.get(row.cursor.item), row.cursor.per_second)) is not None]
+                  if (number := _cursor_value(item.get(row.cursor.item), row.cursor.per_second)) is not None
+                  and _not_future(number, row)]
         newest = max(values) if values else None
         if newest is None or newest - 1 <= bound:
             fetched.stopped, fetched.stuck_at = "stuck", newest
             return fetched
         bound = int(newest) - 1
-        if len(fetched.pages) >= row.max_pages:
+        if fetched.pages >= row.max_pages:
             fetched.stopped = "cap"
             return fetched
 
@@ -446,9 +455,13 @@ def _invoke(name: str, vault_root: Path, key: str, **arguments: Any) -> Any:
     command = write_intake.command_named(name)
     scope = getattr(current_principal(), "audience_id", None)
     # `legacy` hands back the leaf's own reply: the ids and paths the next step needs, not the person's summary.
-    with ownership.outside_read_scope():
-        return writer_lease.invoke_command(command, vault_root, idempotency_key=key,
-                                           idempotency_principal_scope=scope, response_detail="legacy", **arguments)
+    # Never queued: the next step needs this step's reply, so a busy boundary refuses at once (`refresh` answers
+    # retry_later) instead of a queued receipt that carries none of it.
+    with ownership.outside_read_scope(), write_intake.never_queued():
+        reply = writer_lease.invoke_command(command, vault_root, idempotency_key=key,
+                                            idempotency_principal_scope=scope, response_detail="legacy", **arguments)
+    _WROTE.set(True)
+    return reply
 
 
 def _saved_import(row: connected_sources.Provider, account: str) -> dict[str, Any]:
@@ -528,6 +541,12 @@ def _adopt(vault_root: Path, row: connected_sources.Provider, account: str, entr
     return _Connected(entry["collection_id"], entry["manifest_path"], account)
 
 
+def _account_changed(row: connected_sources.Provider, collection_id: str) -> OpError:
+    return _refuse("CONNECTED_SOURCE_ACCOUNT_CHANGED", f"This vault is connected to another {row.label} account.",
+                   f"To change it, revise the collection's saved import imports.{row.key}.connection; to refresh the "
+                   "connected account, leave account out.", collection=collection_id)
+
+
 def _claimed(row: connected_sources.Provider, account: str, front: Mapping[str, Any],
              entry: Mapping[str, Any]) -> _Connected | None:
     """The connection that another call saved after this one looked, or None when the import name is free.
@@ -541,9 +560,7 @@ def _claimed(row: connected_sources.Provider, account: str, front: Mapping[str, 
     connection = spec.get("connection") if isinstance(spec, Mapping) else None
     if isinstance(connection, Mapping) and connection.get("provider") == row.key:
         if connection.get("account") != account:
-            raise _refuse("CONNECTED_SOURCE_ACCOUNT_CHANGED", f"This vault is connected to another {row.label} account.",
-                          f"To change it, revise the collection's saved import imports.{row.key}.connection; to "
-                          "refresh the connected account, leave account out.", collection=entry["collection_id"])
+            raise _account_changed(row, entry["collection_id"])
         return _Connected(entry["collection_id"], entry["manifest_path"], account, _cursor_index(front, row) is not None)
     raise _refuse("CONNECTED_SOURCE_IMPORT_TAKEN",
                   f"The {entry.get('title')} collection already has its own saved import named {row.key}.",
@@ -588,13 +605,25 @@ def _cursor_value(value: Any, per_second: int) -> int | float | None:
     The importer refuses the others (a bool, text, NaN, an infinity, a time outside the calendar), so they are left
     for its skip policy and never compared, hashed or converted here.
     """
-    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    # Every int is finite; math.isfinite would convert one beyond a float and raise (as the importer's `_finite`).
+    if type(value) is float and not math.isfinite(value):
         return None
     try:
         dt.datetime.fromtimestamp(value / per_second, dt.UTC)
     except (OverflowError, ValueError, OSError):
         return None
     return value
+
+
+#: How far past now a listen's own time may be and still move the cursor: a device clock a little fast is common.
+#: A time further ahead (a clock set years off) would pass every real listen, so it never bounds a fetch or the cursor.
+FUTURE_SKEW_SECONDS = 86_400
+
+
+def _not_future(value: int | float, row: connected_sources.Provider) -> bool:
+    return value / row.cursor.per_second <= time.time() + FUTURE_SKEW_SECONDS
 
 
 def _order(value: Any, per_second: int) -> tuple[int, int | float]:
@@ -672,9 +701,17 @@ def _current(vault_root: Path, connected: _Connected, job: Mapping[str, Any]) ->
                  import_request={"mode": "status", "continuation": job["continuation"]})
 
 
+def _wait_until(seconds: float) -> float:
+    """A wait's deadline: `seconds` from now, cut to what the call's request budget leaves for the reply."""
+    budget = request_budget.current()
+    if budget is not None:
+        seconds = min(seconds, max(0.0, budget.remaining() - REPLY_RESERVE_SECONDS))
+    return time.monotonic() + seconds
+
+
 def _start_once(vault_root: Path, connected: _Connected, row: connected_sources.Provider, source_ref: str,
                 key: str) -> Mapping[str, Any]:
-    deadline = time.monotonic() + SERVED_WAIT_SECONDS
+    deadline = _wait_until(SERVED_WAIT_SECONDS)
     for attempt in range(1_000):
         try:
             # Each attempt has its own key, so a refused attempt and a later one are never confused in the receipts.
@@ -701,7 +738,7 @@ def _read(vault_root: Path, **arguments: Any) -> Any:
 
 
 def _settled(vault_root: Path, connected: _Connected, job: Mapping[str, Any]) -> Mapping[str, Any]:
-    deadline = time.monotonic() + IMPORT_WAIT_SECONDS
+    deadline = _wait_until(IMPORT_WAIT_SECONDS)
     status = job
     while status.get("state") == "running" and time.monotonic() < deadline:
         time.sleep(0.25)
@@ -713,8 +750,13 @@ def _settled(vault_root: Path, connected: _Connected, job: Mapping[str, Any]) ->
 # --- The call -------------------------------------------------------------------------------------------------------
 
 
+#: Whether a write of this refresh committed, so a reply after a busy refusal says truly whether anything was saved.
+_WROTE: contextvars.ContextVar[bool] = contextvars.ContextVar("source_refresh_wrote", default=False)
+
+
 def refresh(vault_root: Path, connection: Any) -> dict[str, Any]:
     """Fetch the connected source's new items into its collection; see the module docstring."""
+    from . import write_intake
     from .collection_store import ownership
     from .governance.principal import effective_principal, request_scope
 
@@ -729,8 +771,21 @@ def refresh(vault_root: Path, connection: Any) -> dict[str, Any]:
     # took before the body: each read proves ownership itself, as a direct call does, and the reply is released on a
     # proof taken after the writes.
     # Bind the same caller to every nested dispatch, including the restrictive default for an unbound call.
-    with request_scope(effective_principal()), ownership.outside_read_scope():
-        return _refresh(vault_root, row, connection)
+    token = _WROTE.set(False)
+    try:
+        with request_scope(effective_principal()), ownership.outside_read_scope():
+            return _refresh(vault_root, row, connection)
+    except OpError as refusal:
+        if refusal.code not in write_intake.ACCEPTED_REFUSALS:
+            raise
+        # A busy store refused a step with nothing of that step committed; a resend repeats the steps by their keys.
+        return {"outcome": RETRY_LATER, "saved_to_vault": _WROTE.get(), "more_available": True,
+                "retry_after_seconds": 30,
+                "message": "Evermatter was busy saving, so this refresh stopped part-way. Refresh again in a minute to "
+                           "finish; steps already done are kept.",
+                "diagnostics": {"provider": row.key, "cause": refusal.code}}
+    finally:
+        _WROTE.reset(token)
 
 
 def _refresh(vault_root: Path, row: connected_sources.Provider, connection: Mapping[str, Any]) -> dict[str, Any]:
@@ -739,11 +794,7 @@ def _refresh(vault_root: Path, row: connected_sources.Provider, connection: Mapp
     account = connection.get("account")
     if connected is not None:
         if account is not None and account != connected.account:
-            raise _refuse(
-                "CONNECTED_SOURCE_ACCOUNT_CHANGED",
-                f"This vault is connected to another {row.label} account.",
-                f"To change it, revise the collection's saved import imports.{row.key}.connection; to refresh the "
-                "connected account, leave account out.", collection=connected.collection_id)
+            raise _account_changed(row, connected.collection_id)
         account, target = connected.account, {"collection_id": connected.collection_id}
     else:
         if account is None:
@@ -772,7 +823,7 @@ def _refresh(vault_root: Path, row: connected_sources.Provider, connection: Mapp
         # An item without a valid key stays new: the importer applies the collection's skip policy and counts it.
         valid = {key for key in keys if key is not None}
         new = _unstored(vault_root, target["collection_id"], row, paths, valid) | (keys - valid)
-    diagnostics: dict[str, Any] = {"provider": row.key, "requests": fetched.requests, "pages": len(fetched.pages),
+    diagnostics: dict[str, Any] = {"provider": row.key, "requests": fetched.requests, "pages": fetched.pages,
                                    "items": len(fetched.items), "stopped": fetched.stopped,
                                    **({"unkept": unkept} if unkept else {})}
     if not fetched.pages and fetched.stopped in {"rate_limited", "time"}:

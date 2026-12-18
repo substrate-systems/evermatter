@@ -85,8 +85,9 @@ class Provider:
         built = self.url.replace("{account}", quote(account, safe=""))
         parts, template = urlsplit(built), urlsplit(self.url)
         prefix = template.path.split("{account}", 1)[0]
-        if (parts.hostname, parts.port) != (template.hostname, template.port) or not parts.path.startswith(prefix) \
-                or parts.query or parts.fragment:
+        # "." and ".." are the URI dot segments (RFC 3986 5.2.4): a server that normalises the path drops or climbs them.
+        if account in {".", ".."} or (parts.hostname, parts.port) != (template.hostname, template.port) \
+                or not parts.path.startswith(prefix) or parts.query or parts.fragment:
             raise ValueError("the account does not fit the provider's address")
         return built
 

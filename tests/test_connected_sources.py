@@ -273,7 +273,7 @@ def test_malformed_listens_on_a_page_do_not_stop_the_valid_ones(service, origin,
     assert "after" in {msid for _at, msid, _artist, _mbid in plays(service.root, created["collection"])}
 
 
-@pytest.mark.parametrize("bad", [float("nan"), float("inf"), 1_765_000_000_000, "lone \ud800 surrogate"])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), 1_765_000_000_000, 10**400, "lone \ud800 surrogate"])
 def test_a_listen_whose_values_the_importer_refuses_leaves_the_rest_saved(service, origin, silent, bad):
     origin.listens = [listen(T0, "seed")]
     created = refresh(service.root, provider="listenbrainz", account=ACCOUNT)
@@ -312,6 +312,57 @@ def test_a_collection_of_thousands_of_listens_keeps_refreshing(service, origin, 
                   query={"version": 1, "select": ["recording_msid"],
                          "order_by": [{"field": "listened_at", "direction": "desc"}], "page": {"limit": 1}})
     assert [row["recording_msid"] for row in newest["rows"]] == ["latest"]
+
+
+def test_a_listen_stamped_far_ahead_does_not_hide_later_listens(service, origin, silent):
+    origin.listens = [listen(T0, "seed")]
+    created = refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+    origin.listens += [listen(int(time.time()) + 10 * 365 * 86_400, "wrong-clock"), listen(T0 + 10, "early")]
+    refresh(service.root, provider="listenbrainz")
+    origin.listens.append(listen(T0 + 20, "later"))
+
+    reply = refresh(service.root, provider="listenbrainz")
+
+    assert reply["outcome"] == "refreshed", reply
+    assert "later" in {msid for _at, msid, _artist, _mbid in plays(service.root, created["collection"])}
+
+
+def test_a_busy_store_mid_refresh_answers_retry_later_and_a_resend_finishes(service, origin, silent, monkeypatch):
+    from evermatter import writer_lease
+
+    origin.listens = [listen(T0, "seed")]
+    created = refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+    origin.listens.append(listen(T0 + 10, "new"))
+    invoke = writer_lease.invoke_command
+
+    def busy_import(command, vault_root, **arguments):
+        if arguments.get("action") == "import" and (arguments.get("import_request") or {}).get("mode") == "start":
+            raise OpError("COLLECTION_STORE_BUSY", "the store is busy", "Try again shortly.")
+        return invoke(command, vault_root, **arguments)
+
+    monkeypatch.setattr(writer_lease, "invoke_command", busy_import)
+    reply = refresh(service.root, provider="listenbrainz")
+
+    # The Evidence file was kept before the import start was refused, so something was saved.
+    assert (reply["outcome"], reply["saved_to_vault"], reply["more_available"]) == ("retry_later", True, True), reply
+    monkeypatch.setattr(writer_lease, "invoke_command", invoke)
+    assert refresh(service.root, provider="listenbrainz")["outcome"] == "refreshed"
+    assert "new" in {msid for _at, msid, _artist, _mbid in plays(service.root, created["collection"])}
+
+
+def test_a_dot_segment_account_is_refused_before_any_request(service, origin, silent):
+    for account in (".", ".."):
+        error = refused(refresh, service.root, provider="listenbrainz", account=account)
+
+        assert error.code == "INVALID_ARGUMENT"
+    assert origin.requests == []
+
+
+def test_a_refresh_holds_no_kept_save_on_a_read_only_vault():
+    from evermatter import commands, write_intake
+
+    command = write_intake.command_named("record_memory")
+    assert commands.invocation_held_here(command, {"action": "refresh_source"}) is None
 
 
 def test_a_refresh_with_no_fetch_time_left_sends_no_request(service, origin, silent, monkeypatch):
@@ -771,3 +822,9 @@ def test_a_link_that_cannot_be_opened_is_not_reported_as_delivered(service, orig
     reply = deliver(service.root)
 
     assert reply["outcome"] == "failed" and "link" not in reply
+
+
+def test_a_title_with_a_lone_surrogate_is_still_delivered(service, origin):
+    reply = deliver(service.root, rows=[{"title": "Neap \ud800"}])
+
+    assert reply["outcome"] == "delivered" and origin.posts[0]["tracklist"] == [{"title": "Neap \ud800"}]

@@ -90,7 +90,8 @@ def send(
     }
     body = None
     if json_body is not None:
-        body = json.dumps(json_body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        # ASCII escapes keep a lone surrogate in a caller's text valid JSON instead of an encoding error.
+        body = json.dumps(json_body, separators=(",", ":")).encode("ascii")
         headers["Content-Type"] = "application/json"
     try:
         bounded(lambda: connection.request("POST" if body is not None else "GET", target, body=body,
