@@ -756,9 +756,11 @@ def _refresh(vault_root: Path, row: connected_sources.Provider, connection: Mapp
     newest = _newest(vault_root, target["collection_id"], row) if target is not None else None
     if newest is NOT_READY and connected is not None:
         return {"outcome": RETRY_LATER, "saved_to_vault": False, "account": account, "more_available": True,
-                "message": "Evermatter is still indexing this collection; refresh again in a minute. Nothing was "
-                           "fetched or saved.", "retry_after_seconds": 60,
-                "diagnostics": {"provider": row.key, "collection": connected.collection_id, "index": "building"}}
+                # The refusal can mean an index still being built or a busy store, so the sentence names no cause.
+                "message": "Evermatter could not read this collection quickly enough just now; refresh again in a "
+                           "minute. Nothing was fetched or saved.", "retry_after_seconds": 60,
+                "diagnostics": {"provider": row.key, "collection": connected.collection_id,
+                                "newest_read": "not_served"}}
     lower = None if newest in (None, NOT_READY) else (newest - row.overlap_seconds) * row.cursor.per_second
     fetched = _fetch(row, account, lower)
     storable = [item for item in fetched.items if _storable(item)]
