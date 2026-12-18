@@ -167,6 +167,24 @@ The older release prepares its own manifest on the first write that needs one,
 and writes stop refusing. The new manifest takes the corpus at that moment as
 its activation baseline.
 
+### Composite record references: downgrading below this release
+
+The release that adds composite record references lets a collection manifest
+hold `key` in a field's `references` declaration. An older release accepts only
+`collection` there, so it refuses a manifest that holds `key`. Several readers
+parse every manifest of the vault, so one such manifest affects page citations,
+inspection and index seeding across the vault, not only the one collection.
+
+Before you downgrade the service below this release:
+
+1. Find each collection whose item schema has a field with `references` that holds `key`.
+2. Revise each of those collections so that the field no longer holds `references`, or points at a target with one natural-key field and no `key`.
+3. Downgrade the service to the older release.
+
+The older release then reads every manifest. A collection that you revised
+loses its composite reference, and its field keeps the text it held. After the
+upgrade, declare the reference again.
+
 ### Parts in projected search: downgrading below this release
 
 The release that adds the parts of a long Source to projected search refreshes
