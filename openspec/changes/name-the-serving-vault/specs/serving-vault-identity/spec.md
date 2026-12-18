@@ -25,6 +25,12 @@ Every MCP tool result that is a JSON object, from a public or an internal tool, 
 - **WHEN** a `read_page` call is refused because the page does not exist
 - **THEN** the refusal carries the same `store` block beside its `error`
 
+#### Scenario: The block sits outside a reply's closed fields
+
+- **WHEN** a rule makes a reply hold exactly its closed fields, such as a guarded note write's reply or a compact `recall_context` reply
+- **THEN** the rule applies to the reply without `store`
+- **AND** over MCP the reply carries `store` after those fields
+
 ### Requirement: A result that cannot take the block passes unchanged
 
 A result that is not a JSON object, and a result whose declared output schema refuses another key, SHALL pass unchanged. Every published public tool SHALL return a JSON object that accepts the block.
