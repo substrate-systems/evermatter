@@ -616,20 +616,48 @@ def resolve_ref(root: Path, value: str, *, field: str = "ref") -> str:
     return memory_refs.memory_ref(owner) if owner else value
 
 
-def resolve_hint(root: Path, value: str) -> str:
-    """The path of the one page `value` names as a title or short id, else `value` unchanged.
+def _hint(root: Path, value: str, *, titles_stopped: bool) -> str:
+    """One hint as `resolve_hints` answers it.
 
-    For a value that only hints (a read page the conversation held): a hint that half-missed is
-    still a hint, so nothing refuses and nothing is said about why it matched no page. A request
-    with too little time left to look a title up leaves the hint unresolved the same way.
+    A title lookup that answers warming or deadline propagates.
+
+    With `titles_stopped` the title step finds no resolver, so a ref, a path or an id still resolves
+    and a title stays as given, without the wait that the build costs.
     """
     raw = str(value or "").strip()
     if memory_refs.names_reference(raw):
         return value
     try:
-        return resolve_page(Path(root), raw)
-    except (AmbiguousTitle, PageTitlesWarming, PageLookupDeadline, ValueError):
+        return resolve_page(
+            Path(root), raw, resolver_for=(lambda: None) if titles_stopped else None
+        )
+    except (AmbiguousTitle, ValueError):
         return value
+
+
+def resolve_hints(root: Path, values: Iterable[str]) -> tuple[str, ...]:
+    """For each value, the path of the one page it names as a title or short id, else the value.
+
+    For values that only hint (the pages a conversation held): a hint that half-missed is still a
+    hint, so nothing refuses and nothing is said about why it matched no page. A request with too
+    little time left to look a title up leaves the hint unresolved the same way. Within one call,
+    once a title lookup answers warming or deadline, no later hint waits on the title build again:
+    a title stays unresolved, so a dozen hints cost the request one wait, not a dozen.
+    """
+    titles_stopped = False
+    resolved: list[str] = []
+    for value in values:
+        try:
+            resolved.append(_hint(root, value, titles_stopped=titles_stopped))
+        except (PageTitlesWarming, PageLookupDeadline):
+            titles_stopped = True
+            resolved.append(value)
+    return tuple(resolved)
+
+
+def resolve_hint(root: Path, value: str) -> str:
+    """The path of the one page `value` names, else `value` unchanged (see `resolve_hints`)."""
+    return resolve_hints(root, (value,))[0]
 
 
 def stale_edit(

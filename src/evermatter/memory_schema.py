@@ -400,6 +400,7 @@ def infer_relation_registry(
     """Profile explicit relation observations without assigning new semantics."""
     if recurrence_threshold < 1:
         raise ValueError("recurrence_threshold must be at least 1")
+    project = _optional_scope_string(project, "scope.project", read=project_membership.project_name)
     registry = relation_registry.load_registry(vault_root)
     pages, observations = _scan_relation_observations(
         vault_root, project=project, page_type=page_type, registry=registry
@@ -1098,6 +1099,7 @@ def infer_category_registry(
     page_type: str | None = None,
 ) -> dict[str, Any]:
     """Profile authored category identity without proposing semantic equivalence."""
+    project = _optional_scope_string(project, "scope.project", read=project_membership.project_name)
     registry = semantic_language_registry.load_registry(vault_root)
     pages, observations = _scan_category_observations(
         vault_root,

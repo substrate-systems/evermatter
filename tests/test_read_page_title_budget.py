@@ -137,6 +137,34 @@ def test_a_late_recall_returns_its_packet_when_a_conversation_hint_cannot_be_res
     assert builds == []
 
 
+def test_a_recall_with_twelve_unresolved_hints_waits_once_for_the_title_build(
+    vault, builds, held, monkeypatch  # noqa: F811
+):
+    """Defect this guards: each unresolved conversation hint waited again on the same title
+    build, so twelve hints held a recall for twelve waits. The first answer of warming ends the
+    waiting for the rest of the request, which still returns its packet."""
+    monkeypatch.setattr(page_names, "_TITLES_BUILD_WAIT_SECONDS", 0.2)
+    held.clear()
+    waits: list[float] = []
+    wait_for_build = find.await_query_resolver_build
+
+    def counting(root, seconds):
+        waits.append(seconds)
+        return wait_for_build(root, seconds)
+
+    monkeypatch.setattr(find, "await_query_resolver_build", counting)
+
+    with under_budget():
+        packet = commands.op_activate_context(
+            vault,
+            turn="What do I know about the lighthouse?",
+            conversation={"refs": [f"Unnamed title {number}" for number in range(12)]},
+        )
+
+    assert "error" not in packet
+    assert len(waits) == 1, "a hint waited on the title build after the first answered warming"
+
+
 def test_a_cold_store_title_read_joins_the_existing_corpus_warm(stored, builds, held, monkeypatch):
     monkeypatch.setattr(semantic_contract, "corpus_context_cache_enabled", lambda: True)
     entered = threading.Event()
