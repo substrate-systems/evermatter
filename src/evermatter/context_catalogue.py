@@ -1924,11 +1924,9 @@ def _fold_delta(
 def _kb_delta_bridges(root: Path) -> bool:
     """Whether the `kb` freshness registry names every change, so a fold may bridge its delta.
 
-    In store mode the importer settles a write and nothing maintains that registry, yet a promoted
-    standby's rebaseline seeds it live: its delta then reads empty for ever, and only the signature
-    diff of `_fold_all` sees a store write.
+    Otherwise only the signature diff of `_fold_all` sees a store write.
     """
-    return freshness.is_live(root, "kb") and not find_corpus.store_serves(root)
+    return find_corpus.file_events_serve(root, "kb")
 
 
 def _measure_fold(measured: dict[str, Any], result: Mapping[str, Any]) -> None:

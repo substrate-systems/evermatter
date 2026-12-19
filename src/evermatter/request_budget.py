@@ -686,22 +686,6 @@ def checking(check: ReadCheckpoint | None) -> Iterator[None]:
         _READ_CHECKPOINT.reset(token)
 
 
-_lock_waits = threading.local()
-
-
-def lock_wait_seconds() -> float:
-    """This thread's total time spent acquiring locks through `locked`, for a caller that keeps lock waits out of a cost."""
-    return getattr(_lock_waits, "seconds", 0.0)
-
-
-def _acquire(lock, timeout: float = -1) -> bool:
-    began = time.monotonic()
-    try:
-        return lock.acquire(timeout=timeout)
-    finally:
-        _lock_waits.seconds = lock_wait_seconds() + time.monotonic() - began
-
-
 @contextmanager
 def optional_read(stage: str, *, reserve: float = 0.0) -> Iterator[bool]:
     """Keep the caller's reserve through an optional read, including its store waits.
@@ -737,17 +721,14 @@ def locked(lock) -> Iterator[None]:
     """Bound audited lock acquisition without cancelling a foreign owner."""
     check = current_checkpoint()
     if check is None:
-        _acquire(lock)
-        try:
+        with lock:
             yield
-        finally:
-            lock.release()
         return
     check()
     from . import foreground_priority
 
     with foreground_priority.awaiting_bulk():
-        acquired = _acquire(lock, check.remaining())
+        acquired = lock.acquire(timeout=check.remaining())
     if not acquired:
         raise ReadBudgetExhausted()
     try:

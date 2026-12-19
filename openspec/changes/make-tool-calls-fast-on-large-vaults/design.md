@@ -31,7 +31,7 @@ The ledger's `thread_waits` field shows short waits on reads and longer waits on
 - A save waits at most one bounded store-thread unit.
 - Background passes stop redoing work that nothing changed.
 
-This change reaches these goals in slices. The first slice ships the sweep (D4, D5), the contract data (D1's budgets), the store thread off the resolver lock (D2) and the catalogue fold (D3). It does not by itself reach the read bar or the save bound. The read spans (tasks 2.2 to 2.6), the corpus lock on the store thread (task 3.3), background work whose yields do not hold (task 3.4), the other hot activation spans (task 2.7) and the process split (D6) remain open in this change.
+This change reaches these goals in slices. The first slice ships the sweep (D4, D5), the contract data (D1's budgets), the store thread off the resolver lock (D2) and the catalogue fold (D3). It does not by itself reach the read bar or the save bound. The read spans (tasks 2.2 to 2.6), background work whose yields do not hold (task 3.4), the other hot activation spans (task 2.7) and the process split (D6) remain open in this change.
 
 **Non-Goals:**
 - A second writer, or serving requests from a second process.
@@ -56,9 +56,11 @@ Rust is not the first lever. Native code can release the interpreter lock. But t
 
 The store thread's commit hooks wait for `_RESOLVER_LOCK` no longer than `_STORE_HOOK_RESOLVER_WAIT_SECONDS`, a bound longer than a reader's short hold and far shorter than a whole-vault build. Skipping on a short hold would leave the next reader a whole-vault rebuild, because in store mode nothing else patches a skipped resolver. These are `find.on_store_commit`, which is called from `_advance` and from `_derive` after their transactions. When another thread holds the lock, the hook leaves the recall resolver to its next reader, as the docstring of `on_store_commit` already allows. That reader rebuilds or patches it.
 
-The derivation's cost-per-page estimate leaves out the time that the hook spends acquiring a lock through `request_budget.locked`, which the corpus path uses. A wait there no longer shrinks later batches. A bare acquire elsewhere still counts as cost, which keeps batches smaller, not larger. Other time off the thread's CPU, such as a wait for the interpreter lock or a busy core, stays in the cost: it is real cost of the store thread's work.
+The corpus advance has its own span. A commit's hook takes no corpus lock. With the write worker on, nor does any other advance on the store thread. An advance derives from an immutable entry and replaces it only while that entry is still the cached one. A thread that loses the entry derives again from the newer one, up to a fixed number of attempts, then declines as for any other change that no page delta covers. Readers off the store thread still take the lock, so that they do not derive one delta twice. A build or a reconcile never replaces an entry at a newer store point than its own, such as one that a commit moved past the request's pinned snapshot. After a build publishes, it advances the corpus by what committed meanwhile, because a hook that found no corpus has already returned. With the write worker off, the next reader's reconcile does that. A reader that reconciles never answers from an entry that another thread put in its place, unless it proves that entry first. With the write worker off, a census reconcile and a whole build on the store thread still take the lock.
 
-The corpus advance has its own span. It still waits on the corpus lock during a build. Task 3.3 lets it leave a busy corpus to the next reader.
+The hook does not skip a busy corpus. The audit log does not name a refreshed file that the store does not own, so a skipped hook would leave it out of the corpus that the link snapshot lends. A consumer that only borrows the corpus would also go without it until the next build. The resolver differs: its patch is not a compare-and-swap, so its hook waits for a short bound.
+
+The derivation's cost-per-page estimate counts all of a batch's time, the bounded resolver wait included.
 
 A save changes the writer's shared resolver key. On a store-mode miss without a required checkpoint, `find._get_query_resolver` calls `semantic_contract.current_store_writer_resolver`. It takes a detached copy when the corpus matches the inputs in the resolver requirement. The proof takes the corpus lock, so the reader requests the copy outside `_RESOLVER_LOCK`. Under `_RESOLVER_LOCK`, the reader checks the cache again before publishing the copy or rebuilding. Callers that require a checkpoint still check it.
 
@@ -108,6 +110,7 @@ The first slice builds no such process, because the attribution that names the j
 
 - **The sweep version test trusts a file system's timestamps.** The racy-clean rule keeps a coarse clock from hiding a write made in the same tick as the hash. A change that keeps every field waits for the daily pass. The importer still hashes on file events.
 - **A commit hook that skips the busy resolver lock leaves the recall resolver stale until its next reader.** That reader rebuilds or patches it, which the docstring of `on_store_commit` already allows.
+- **A commit hook that loses the corpus on each of its attempts leaves a refreshed file out of the lent link snapshot.** The builder that the hook wakes, or the next reader that builds, walks those files and adds it.
 - **The read bar is a target, not a guarantee.** On a host that is short of memory, page faults can outweigh CPU, and the observed reference does not exclude such samples. The release report names memory pressure beside the bar.
 
 ## Migration Plan

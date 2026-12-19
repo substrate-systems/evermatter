@@ -9658,7 +9658,7 @@ def _schedule_query_resolver_rebuild(
     """Share one background resolver build among all readers waiting for this vault."""
     def build(root: Path):
         # A cache that predates the watcher can match its digest but lacks its checkpoint.
-        watched = not find_corpus.store_serves(root) and freshness.is_live(root, "vault")
+        watched = find_corpus.file_events_serve(root, "vault")
         started = time.monotonic()
         resolver = _get_query_resolver(root, require_checkpoint=require_checkpoint or watched)
         if resolver is None:
