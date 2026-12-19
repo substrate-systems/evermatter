@@ -921,6 +921,16 @@ def parser_withheld(conn: Connection, *, exact: bool = False) -> bool:
     )
 
 
+def membership_withheld(conn: Connection) -> bool:
+    """Whether the snapshot's stored project membership is older than this build's membership rule.
+
+    Only the admission generation records that rule (`page_admission.FACTS_VERSION`). A parser pass leaves the
+    stored membership valid, so a project-filtered read answers through it and reports it like any other read.
+    """
+    registry = derived_registry(conn)
+    return registry is not None and registry.admission_behind
+
+
 def require_current_parser(conn: Connection, *, exact: bool = False) -> None:
     """Withhold dependent answers until every stored page has current parser inputs.
 

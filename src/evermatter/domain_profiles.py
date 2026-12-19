@@ -27,6 +27,7 @@ from . import (
     domain_profile_selection,
     lifecycle_statuses,
     note_types,
+    request_budget,
     session_units,
     source_taxonomy,
     vocabulary_resolution,
@@ -118,6 +119,7 @@ def profile_pages(root: Path, caller: Any, catalogue: Any, taxonomy: source_taxo
     pending = set(catalogue.pending())
     pages = []
     for entry in catalogue.entries_by_id(catalogue.profile_ids()):
+        request_budget.checkpoint()
         if not entry.path or entry.path in pending or not caller.sees(entry.path):
             continue
         scope = vocabulary_resolution.profile_scope(taxonomy, entry.topics)
@@ -174,6 +176,7 @@ def read(
     catalogue = catalogue or context_catalogue.ContextCatalogue(root)
     try:
         taxonomy = source_taxonomy.load_taxonomy(root)
+        request_budget.checkpoint()
         pages = profile_pages(root, caller, catalogue, taxonomy)
     finally:
         if own_catalogue:
@@ -183,6 +186,7 @@ def read(
     # broken install selects and serves nothing.
     semantic_floor = conventions.budget("profile_semantic_floor")
     lexical_floor = conventions.budget("profile_lexical_floor")
+    request_budget.checkpoint()
     selection = domain_profile_selection.select(
         root, [page.path for page in pages], turn, turn_vector, restricted=caller.restricted, lexical=lexical,
         semantic_floor=float("inf") if semantic_floor is None else semantic_floor,
@@ -265,6 +269,7 @@ def compile_block(
     used = 0
     stopped = False
     for domain in order:
+        request_budget.checkpoint()
         entry, units = _profile(root, caller, taxonomy, domain, admitted_by_domain.get(domain, ()), status_basis, each, today)
         if entry is None:
             continue

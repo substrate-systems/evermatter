@@ -35,7 +35,7 @@ from pathlib import Path
 from sqlite3 import Connection, OperationalError
 from typing import TYPE_CHECKING, TypeVar
 
-from .. import find, foreground_priority, media_capacity, request_budget, writer_lease
+from .. import find, foreground_priority, media_capacity, writer_lease
 from ..cli_ops import OpError
 from ..collection_store import connection
 from ..governance import trusted_views
@@ -420,21 +420,14 @@ def _advance(root: Path, writer: CollectionWriter) -> None:
 
 def _advance_caches(
     root: Path, before: tuple, after: tuple, entries: tuple = (), deleted: tuple = (),
-    paths: tuple[str, ...] = (), result: Drained | None = None,
+    paths: tuple[str, ...] = (),
 ) -> None:
-    """Move the resolver and corpus contexts across a commit (``find.on_store_commit``).
-
-    The hook can wait on a lock that another thread holds, such as the corpus lock during a reader's
-    whole-vault build. ``result.lock_waits`` keeps only that acquire time out of the cost per page, so
-    that one reader's build does not shrink the batches after it. Other time off this thread's CPU (the
-    interpreter lock, a busy core) stays in the cost: it is real cost of this thread's work.
-    """
-    began, waited = time.monotonic(), request_budget.lock_wait_seconds()
+    """Move the resolver and corpus contexts across a commit (``find.on_store_commit``)."""
+    began = time.monotonic()
     find.on_store_commit(root, before, after, entries, deleted, paths)
-    seconds = time.monotonic() - began
-    if result is not None:
-        result.lock_waits += request_budget.lock_wait_seconds() - waited
-    _note_long("cache advance", len(paths) + len(entries) + len(deleted), "pages", seconds)
+    _note_long(
+        "cache advance", len(paths) + len(entries) + len(deleted), "pages", time.monotonic() - began
+    )
 
 
 _DUE = "(retry_at IS NULL OR retry_at <= ?)"
@@ -784,8 +777,6 @@ class Drained:
     dependency_batches: int = 0
     name_lookup_work: bool = False
     catalogue_seconds: float = 0.0
-    #: Seconds that the commit hooks waited on a lock, which the cost per page leaves out (``_advance_caches``).
-    lock_waits: float = 0.0
 
 
 def drain(
@@ -841,7 +832,7 @@ def drain(
                 # A turn that would yield before its first page would let a slow page starve.
                 limit = 1
             try:
-                began, waited = time.monotonic(), result.lock_waits
+                began = time.monotonic()
                 batch = _next_batch(writer, from_revision, limit, whole_through=kept, wait=taken)
                 if batch is None:
                     # The next revision fits a slice but not what is left of this one.
@@ -861,7 +852,7 @@ def drain(
                         yielded = True
                         break
                     continue
-                completed = _derive_measured(root, writer, batch, result, began, waited, deadline)
+                completed = _derive_measured(root, writer, batch, result, began, deadline)
                 taken = True
                 if deadline is not None and result.name_lookup_work:
                     # The next name batch may have more expensive pages than this one.
@@ -873,7 +864,7 @@ def drain(
                 for intent in batch:
                     if result.stopped or not _batch_limit(writer, deadline):
                         break
-                    _derive_measured(root, writer, [intent], result, time.monotonic(), result.lock_waits, deadline)
+                    _derive_measured(root, writer, [intent], result, time.monotonic(), deadline)
             except connection.CollectionStoreError:
                 result.stopped = True
     due_now = _owe_remaining(root, writer, stopped=result.stopped)
@@ -908,24 +899,20 @@ def _derive_measured(
     batch: list[_Intent],
     result: Drained,
     began: float,
-    waited: float,
     deadline: float | None,
 ) -> bool:
-    """``_derive``, measured from ``began`` (when the lock waits stood at ``waited``), less its catalogue fold and
-    lock waits: the fold's cost tracks the vault's size and a wait tracks other writers, not the batch's pages."""
+    """``_derive``, measured from ``began``, less its catalogue fold, whose cost tracks the vault's size and not
+    the batch's pages."""
     folding = result.catalogue_seconds
     completed = _derive(root, writer, batch, result)
-    seconds = time.monotonic() - began - (result.catalogue_seconds - folding)
-    _measured(writer, len(batch), seconds, result.lock_waits - waited, deadline)
+    _measured(writer, len(batch), time.monotonic() - began - (result.catalogue_seconds - folding), deadline)
     return completed
 
 
-def _measured(
-    writer: CollectionWriter, pages: int, seconds: float, waits: float, deadline: float | None,
-) -> None:
-    """Size the next batch from selection and derivation time per page in this one, less its lock ``waits``."""
+def _measured(writer: CollectionWriter, pages: int, seconds: float, deadline: float | None) -> None:
+    """Size the next batch from selection and derivation time per page in this one."""
     if deadline is not None:
-        writer.handle.derivation_page_seconds = max(0.0, seconds - waits) / max(pages, 1)
+        writer.handle.derivation_page_seconds = seconds / max(pages, 1)
     _note_long("batch", pages, "pages", seconds)
 
 
@@ -1111,7 +1098,7 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
     _forget([intent.path for intent in batch])
     # After the transaction: a reader that meets the advanced catalogue must see this revision.
     resident_catalogue.remember(root, after, delta.catalogue)
-    _advance_caches(root, before, after, delta.entries, delta.deleted, result=result)
+    _advance_caches(root, before, after, delta.entries, delta.deleted)
     _signal()
     return True
 
@@ -1177,7 +1164,7 @@ def _derive_dependency_pass(
         return False
     result.batches += 1
     resident_catalogue.advance(root, before, after)
-    _advance_caches(root, before, after, result=result)
+    _advance_caches(root, before, after)
     result.dependency_batches += 1
     _signal()
     return True
@@ -1237,7 +1224,7 @@ def _step_name_walks(root: Path, writer: CollectionWriter, result: Drained, keys
         return True
     result.batches += 1
     resident_catalogue.advance(root, before, after)
-    _advance_caches(root, before, after, result=result)
+    _advance_caches(root, before, after)
     _signal()
     return True
 
