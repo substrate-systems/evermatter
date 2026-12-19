@@ -121,6 +121,9 @@ def test_a_box_link_returns_the_exact_pixels_of_its_box(served, view):
     assert response.headers["x-exomem-scale"] == "1" and response.headers["x-exomem-lossy"] == "false"
     assert response.headers["x-exomem-encoder"].endswith(" PNG")
     assert response.headers["x-exomem-decoder"] == entry["decoder"]
+    # A client that reads the renamed spelling gets the same identity.
+    assert response.headers["x-evermatter-original-sha256"] == response.headers["x-exomem-original-sha256"]
+    assert response.headers["x-evermatter-source-box"] == response.headers["x-exomem-source-box"]
     assert response.headers["content-disposition"].startswith("inline;")
     # A view of the whole image keeps the original's own link: no box link names it.
     [whole] = _call(mcp, {"kind": "image", "path": path}).structured_content["images"]

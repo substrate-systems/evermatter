@@ -1245,14 +1245,16 @@ def _derivative_headers(descriptor: dict, part, decoder: str, rotation: int, dig
     }
     if part.lossy_reason:
         identity["x-exomem-lossy-reason"] = part.lossy_reason
-    return {
+    headers = {
         **_RECOVERY_HEADERS,
-        # Codec names and reasons are ASCII today; a header must never fail on one that is not.
-        **{key: value.encode("ascii", "replace").decode("ascii") for key, value in identity.items()},
         "content-disposition": "inline; filename*=utf-8''" + quote(name, safe=""),
         "content-length": str(len(part.data)),
         "repr-digest": repr_digest(digest),
     }
+    for key, value in identity.items():
+        # Codec names and reasons are ASCII today; a header must never fail on one that is not.
+        wire_headers.write(headers, key, value.encode("ascii", "replace").decode("ascii"))
+    return headers
 
 
 async def _send_derivative(vault_root: Path, capability: str, found: tuple, scope, receive, send) -> None:
