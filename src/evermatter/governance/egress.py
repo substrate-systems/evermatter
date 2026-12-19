@@ -2391,6 +2391,7 @@ def _registry_bytes_permitted(vault_root: Path, path: str, who: RequestPrincipal
     """Whether `who` may read a cross-registry table's raw bytes at `path`; a read request decides each table once."""
     if not path.casefold().endswith(".yaml"):
         return True
+    state_paths.note_live_read()  # the registry binding is read from the vault, which no request scope pins
     from ..vocabulary import instances
 
     spec = instances.cross_registry_storage(Path(vault_root), path)
@@ -2405,7 +2406,73 @@ def _pack_state_permitted(vault_root: Path, path: str, who: RequestPrincipal) ->
     """Whether `who` may read the files a domain pack operation keeps; only whole-corpus access may (design D11)."""
     from ..domain_packs import record as pack_record
 
-    return not pack_record.is_pack_state_path(path) or unrestricted_content_access(vault_root, who)
+    if not pack_record.is_pack_state_path(path):
+        return True
+    state_paths.note_live_read()  # the whole-corpus check reads the live authorization session, which expires and is revoked
+    return unrestricted_content_access(vault_root, who)
+
+
+@dataclass(slots=True)
+class _GuardPass:
+    """The pages whose content floors one terminal guard call has passed, for the callers it passed them for."""
+
+    vault_root: Path
+    pins: tuple[object, ...]
+    live: list[int]
+    passed: set[tuple[str, RequestPrincipal]]
+
+
+_GUARD_PASS: ContextVar[_GuardPass | None] = ContextVar("exomem_guard_pass", default=None)
+
+
+def _request_pins(vault_root: Path) -> tuple[object, ...] | None:
+    """The two scopes that pin the state a content floor reads (the store snapshot, the host state), or None unless both are open."""
+    from ..vault_store import read as store_read
+
+    pins = (store_read.request_memo(vault_root), state_paths.request_memo_scope())
+    return None if any(pin is None for pin in pins) else pins
+
+
+@contextmanager
+def one_guard_pass(vault_root: Path) -> Iterator[None]:
+    """Within one terminal guard call, a content floor that a page passed for a caller is not asked again for that page.
+
+    `content_permits` is asked twice per page there (the floor check, then the page's own decision), and the repeat
+    costs as much as the first answer. The pass belongs to this call alone: it ends with the call, and nothing else
+    reads it (not the listing, not another request). The guard still decides every page itself.
+
+    A kept answer is the page's path and the whole principal (the key) with these inputs: the stored page and its
+    claim metadata (the request's store snapshot) and the connector ceiling (the host-state scope). Both scopes pin
+    their state for the request, so a repeat reads what the first answer read; the pass applies only while both are
+    the scopes it opened under. A floor that reads anything else (the live authorization session, a RAW page's
+    binding, the policy a restricted caller meets, a container parent on disk, held report evidence, a registry
+    file, a connector read outside the host-state scope) calls `state_paths.note_live_read`. The pass keeps an
+    answer only when it was `True` and no floor made such a read while it was decided, so an unavailable read
+    (also a mark) and a refusal are asked again and a retry can lift them. Correctness rests on those marks, not
+    on a list of pages.
+    """
+    root = Path(vault_root)
+    pins = _request_pins(root)
+    if pins is None:
+        yield
+        return
+    with state_paths.counting_live_reads() as live:
+        token = _GUARD_PASS.set(_GuardPass(root, pins, live, set()))
+        try:
+            yield
+        finally:
+            _GUARD_PASS.reset(token)
+
+
+def _guard_pass_for(vault_root: Path) -> _GuardPass | None:
+    """This guard call's pass, while the request scopes it opened under are still the ones in force."""
+    current = _GUARD_PASS.get()
+    if current is None or current.vault_root != Path(vault_root):
+        return None
+    pins = _request_pins(current.vault_root)
+    if pins is None or any(now is not then for now, then in zip(pins, current.pins, strict=True)):
+        return None
+    return current
 
 
 def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
@@ -2414,6 +2481,32 @@ def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     on_unavailable: Callable[[], None] | None = None,
                     _registry_projection: bool = False) -> bool:
     """Apply current container dependencies and independent content floors to a real path."""
+    current = None if snapshot is not None or derived or artifact_copy is not None or _registry_projection else _guard_pass_for(vault_root)
+    if current is None:
+        return _content_permits(vault_root, path, who, snapshot=snapshot, derived=derived, artifact_copy=artifact_copy,
+                                on_unavailable=on_unavailable, _registry_projection=_registry_projection)
+    # Inputs of a floor answer: page path, whole principal (this key), stored page + claim (store snapshot), connector ceiling (host scope).
+    key = (path, who)
+    if key in current.passed:
+        return True
+
+    def note_unavailable() -> None:
+        state_paths.note_live_read()
+        if on_unavailable is not None:
+            on_unavailable()
+
+    before = current.live[0]
+    permitted = _content_permits(vault_root, path, who, on_unavailable=note_unavailable)
+    if permitted and current.live[0] == before:
+        current.passed.add(key)
+    return permitted
+
+
+def _content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
+                     snapshot: bytes | None = None, derived: bool = False,
+                     artifact_copy: reserved_paths.GenericFileCopy | None = None,
+                     on_unavailable: Callable[[], None] | None = None,
+                     _registry_projection: bool = False) -> bool:
     if not _registry_projection and not _registry_bytes_permitted(vault_root, path, who):
         return False
     if not _pack_state_permitted(vault_root, path, who):
@@ -2507,6 +2600,47 @@ def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool
         except OSError:
             return False
     return True
+
+
+def _readable_pages(vault_root: Path, rel_paths: Iterable[str]) -> set[str]:
+    """The paths of `rel_paths` that `_page_local_path(..., withheld=True)` accepts, decided together.
+
+    The caller has already passed each path through `_page_local_path(..., withheld=False)`, the path-only
+    tests. What remains of the withheld branch is two conditions, kept here in its order:
+    a path that this request's pinned promotion read marked unavailable is refused; and a page
+    must be readable, which is the store holding a row for a path that it serves (`read.owned_meta`:
+    no row refuses), or the file opening for any other path. The store's pages are proved from one
+    batched metadata read in the request's snapshot, where the unbatched proof asks once per page.
+    A store that cannot be reached refuses its pages: a wrong refusal costs one unit decided live, a
+    wrong acceptance would be a held verdict that outlives a refusal. `tests/test_held_verdict_readability.py`
+    keeps this equal to `_page_local_path` page by page.
+    """
+    from ..vault_store import read
+
+    root = Path(vault_root)
+    memo = read.request_memo(root)
+    refused = () if memo is None else memo.get(_PROMOTION_UNAVAILABLE_PATHS, ())
+    wanted = [path for path in dict.fromkeys(rel_paths) if path not in refused]
+    served = read.serves_many(root, wanted)
+    readable: set[str] = set()
+    stored = [path for path in wanted if served[path]]
+    if stored:
+        try:
+            with read.snapshot(root) as view:
+                readable.update(view.page_metas(stored))
+        except OSError:
+            pass
+    for path in wanted:
+        if served[path]:
+            continue
+        # A page outside the store has only its file to prove it readable, and only an open does: the open stays.
+        try:
+            with open(root / path, "rb"):
+                pass
+        except OSError:
+            continue
+        readable.add(path)
+    return readable
 
 
 def _decision_is_page_local(decision: Decision) -> bool:
@@ -4685,26 +4819,27 @@ class _HeldRead:
 
         named = [(index, _unit_page_path(unit)) for index, unit in enumerate(self.units) if self.held.versions[index]]
         named = [(index, path) for index, path in named if path]
-        # One batched read of the store's page metadata, so no unit's stat below asks the store a query of its own.
+        # One batched read of the store's page metadata, so no later live decision's stat asks the store a query of its own.
         read.prime_page_metadata(self.root, [path for _, path in named])
-        reused = set()
-        for index, path in named:
-            if not _page_local_path(self.root, path, withheld=False):
-                continue
-            try:
-                stat = find_corpus.page_stat(self.root / path, self.root)
-            except OSError:
+        ordinary = [(index, path) for index, path in named if _page_local_path(self.root, path, withheld=False)]
+        # One batched stat for the units about to be probed; a page with no stat is decided live, as one whose stat raised was.
+        stats = find_corpus.page_stats([self.root / path for _, path in ordinary], self.root)
+        reusable = []
+        for index, path in ordinary:
+            stat = stats.get(self.root / path)
+            if stat is None:
                 continue
             unit_key = hashlib.sha256(json.dumps(self.units[index], sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
             inputs = (self.subject, unit_key, stat.st_mtime_ns, stat.st_size, self.held.versions[index])
             self.probes[index] = (path, (self.identity, path), inputs)
-            # `withheld=True` is the readable-page proof a refusal uses: an unreadable page moves neither its stat nor
-            # its signature, and a held kept verdict would outlive the live refusal that `guard_block` then reaches.
-            # It opens the page, so it runs only for a unit about to be reused; a cold listing opens nothing here.
-            # A wrong refusal of the proof costs one unit decided live: latency, never a different verdict.
-            if self.held.verdicts.reuses(self.probes[index][1], inputs) and _page_local_path(self.root, path, withheld=True):
-                reused.add(index)
-        return reused
+            if self.held.verdicts.reuses(self.probes[index][1], inputs):
+                reusable.append(index)
+        # The readable-page proof a refusal uses (`_page_local_path(withheld=True)`): an unreadable page moves neither
+        # its stat nor its signature, and a held kept verdict would outlive the live refusal that `guard_block` then
+        # reaches. It runs once, for the units about to be reused; a cold listing proves nothing here.
+        # A wrong refusal of the proof costs one unit decided live: latency, never a different verdict.
+        readable = _readable_pages(self.root, [self.probes[index][0] for index in reusable])
+        return {index for index in reusable if self.probes[index][0] in readable}
 
     def remember(self, decided: Sequence[int], verdicts: Sequence[str], ctx: _PacketRelease | None) -> None:
         """Hold each unit of `decided` that was kept on a decision that read its page alone. A unit that names
@@ -7345,6 +7480,7 @@ def _held_fast_evidence(vault_root: Path, rel_path: str) -> Any | None:
         scope = _HELD_REPORT_EVIDENCE.get()
         if scope is None or rel_path not in _EXACT_REPORT_PATHS.get():
             return None
+        state_paths.note_live_read()  # the held proof is replayed against the file's stat, the tombstones and the live policy
         held = scope.evidence.get(rel_path)
         if held is None or receipts._is_windows() or len(held.scopes) != 1:
             return None

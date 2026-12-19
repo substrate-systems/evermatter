@@ -1234,7 +1234,8 @@ export async function main(
 if (import.meta.main) {
   try {
     process.exitCode = await main()
-  } catch {
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
     process.exitCode = 3
   }
 }

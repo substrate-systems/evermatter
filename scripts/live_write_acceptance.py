@@ -428,7 +428,7 @@ class _ConnectorTransport:
             "params": {"name": name, "arguments": arguments},
         }).encode("utf-8")
         headers = {"content-type": "application/json", "accept": "application/json, text/event-stream",
-                   "x-exomem-request-id": request_id}
+                   "x-exomem-request-id": request_id, "x-evermatter-request-id": request_id}
         if self.token:
             headers["authorization"] = f"Bearer {self.token}"
         request = Request(self.url, data=payload, headers=headers, method="POST")
