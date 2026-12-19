@@ -222,6 +222,10 @@ def comparable_graph(root, value):
     return compare(value)
 
 
+#: The freshness module's functions that only fold a number, reading neither the registry nor the disk, so a
+#: store-mode read that calls one consults no file-mode witness.
+FRESHNESS_ARITHMETIC = frozenset({"stored_file_number"})
+
 #: The seams through which a reader asks for a file-mode repair, lexical or graph, beyond the
 #: `machinery` seams that `record_store_reads` stubs; each still runs into those stubs.
 REPAIR_REQUESTS = (
@@ -477,6 +481,8 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
         # Every entry into the file-mode freshness witnesses, and every repair request, with the
         # source frame that asked; each still answers (3.2).
         for name, function in vars(freshness).items():
+            if name in FRESHNESS_ARITHMETIC:
+                continue
             if inspect.isfunction(function) and function.__module__ == freshness.__name__:
                 patch.setattr(freshness, name, census_call(events["witnesses"], name, function))
         for owner_module, name in REPAIR_REQUESTS:
