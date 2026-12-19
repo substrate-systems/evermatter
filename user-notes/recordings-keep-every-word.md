@@ -1,4 +1,4 @@
 ---
 title: Transcripts keep words they used to lose
 ---
-Transcripts made on a computer with an NVIDIA GPU no longer lose words when the speech model stops early, and speech that gives no text is marked at its time.
+When the speech model stops early on a computer with an NVIDIA GPU, the transcript now keeps the words that it used to lose, or marks the time where words are missing.

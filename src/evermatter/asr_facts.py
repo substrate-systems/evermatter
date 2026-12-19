@@ -7,7 +7,6 @@ sidecar records it, so a wrong-language transcript can be diagnosed from the pag
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 
 from . import language_runs
@@ -27,12 +26,6 @@ LANGUAGE_MODES = frozenset({LANGUAGE_MODE_SINGLE, LANGUAGE_MODE_MULTILINGUAL})
 DECODING_BATCHED = "batched"
 DECODING_SEQUENTIAL = "sequential"
 DECODING_PATHS = frozenset({DECODING_BATCHED, DECODING_SEQUENTIAL})
-
-
-def summed_count(counts: Iterable[int | None]) -> int | None:
-    """The sum of the counts that were measured; None when none was, because an unknown count is not zero."""
-    known = [count for count in counts if count is not None]
-    return sum(known) if known else None
 
 
 @dataclass
@@ -55,7 +48,7 @@ class AsrFacts:
     voting_windows: int | None = None
     #: The decoding path the backend ran; None when the backend does not say.
     decoding: str | None = None
-    #: How many stretches of detected speech gave no text and carry a mark in the transcript, summed across tracks;
+    #: How many stretches of detected speech carry a mark in the transcript because no sure text came of them;
     #: None when the engine did not measure it.
     unread_stretches: int | None = None
     #: Seconds of audio that held speech, after the engine removed silence.

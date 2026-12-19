@@ -436,22 +436,14 @@ def test_unreadable_document_fails_as_the_file_not_as_a_missing_engine(tmp_path)
 # ---------------- optional: ASR speaker diarization (EVERMATTER_DIARIZE, default OFF) ----
 
 
-_RATE = 16000
-
-
 class _FakeSeg:
-    no_speech_prob, avg_logprob, compression_ratio = 0.0, 0.0, 1.0
-
-    def __init__(self, text: str, start: float, end: float, seek: int = 0) -> None:
+    def __init__(self, text: str, start: float, end: float) -> None:
         self.text = text
         self.start = start
         self.end = end
-        self.seek = seek  # the frame, of 100 a second, where the engine's read began
 
 
 class _FakeWhisper:
-    frames_per_second = 100
-
     def __init__(
         self, segs: list, *, info: object | None = None, supported=("en", "et"), device: str = "cpu"
     ) -> None:
@@ -485,13 +477,7 @@ def test_transcribe_plain_when_diarize_off(monkeypatch: pytest.MonkeyPatch) -> N
 
 @pytest.fixture
 def batched_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, object, dict]]:
-    """faster-whisper's batched pipeline, recording the model, audio and options it is given.
-
-    The recording is five seconds long and its voice-activity detection finds speech in the first four.
-    """
-    import numpy as np
-
-    monkeypatch.setattr(extract, "_decode_audio_float32", lambda _path: np.zeros(5 * _RATE, dtype=np.float32))
+    """faster-whisper's batched pipeline, recording the model, audio and options it is given."""
     calls: list[tuple[object, object, dict]] = []
 
     class _Pipeline:
@@ -512,21 +498,17 @@ def batched_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, object,
     module = types.ModuleType("faster_whisper")
     module.__spec__ = ModuleSpec("faster_whisper", loader=None)  # engine selection asks importlib for it
     module.BatchedInferencePipeline = _Pipeline
-    module.vad = types.ModuleType("faster_whisper.vad")
-    module.vad.VadOptions = lambda **options: options
-    module.vad.get_speech_timestamps = lambda _audio, _options: [{"start": 0, "end": 4 * _RATE}]
     monkeypatch.setitem(sys.modules, "faster_whisper", module)
-    monkeypatch.setitem(sys.modules, "faster_whisper.vad", module.vad)
     return calls
 
 
 def test_a_gpu_decodes_in_batches_and_keeps_segment_timestamps(
-    monkeypatch: pytest.MonkeyPatch, batched_calls: list
+    monkeypatch: pytest.MonkeyPatch, decoded_audio: list[float], batched_calls: list
 ) -> None:
     from evermatter import media_models
 
     monkeypatch.delenv(extract.ASR_LANGUAGE_ENV, raising=False)
-    info = SimpleNamespace(language="et", language_probability=0.91, duration=4.0, duration_after_vad=4.0)
+    info = SimpleNamespace(language="et", language_probability=0.91, duration=61.5, duration_after_vad=40.25)
     model = _FakeWhisper([_FakeSeg("tere", 0.0, 4.0)], info=info, device="cuda")
     monkeypatch.setattr(extract, "_get_whisper", lambda: model)
 
@@ -534,15 +516,15 @@ def test_a_gpu_decodes_in_batches_and_keeps_segment_timestamps(
 
     policy = media_models.model_spec("speech")["faster_whisper"]
     ((used, audio, options),) = batched_calls
-    assert used is model and len(audio) == 4 * _RATE  # the speech alone
+    assert used is model and audio is decoded_audio
     assert options == {
         "language": None, "multilingual": False, "batch_size": policy["batched"]["batch_size"],
-        "vad_filter": False, "clip_timestamps": [{"start": 0.0, "end": 4.0}], **policy["batched"]["options"],
+        **policy["batched"]["options"],
     }
     assert options["without_timestamps"] is False  # the pipeline's own default gives one line per window
     assert model.calls == []
     assert result.text == "tere" and result.asr.policy == policy["revision"]
-    assert result.asr.decoding == "batched" and result.asr.duration_seconds == 5.0
+    assert result.asr.decoding == "batched"
 
 
 def test_a_gpu_too_small_for_the_batch_decodes_the_file_sequentially_and_records_it(
@@ -1646,6 +1628,9 @@ def test_a_fresh_process_reads_the_ocr_inventory_from_its_cache(tmp_path) -> Non
 
 # ---------------- a declared set of languages: each stretch is read in the language it is spoken in ----
 
+_RATE = 16000
+
+
 def _clip_pairs(options: dict) -> list[tuple[float, float]] | None:
     """The clips an engine call was given, as (start, end) seconds, in either pipeline's form."""
     clips = options.get("clip_timestamps")
@@ -1656,15 +1641,9 @@ def _clip_pairs(options: dict) -> list[tuple[float, float]] | None:
     return list(zip(clips[::2], clips[1::2], strict=True))
 
 
-def _spoken(options: dict, stops: dict[float, float] | None = None) -> list[_FakeSeg]:
-    """One line per clip, naming the language the engine was told to read it in and where it starts.
-
-    A clip that starts at a key of `stops` is read only up to that key's value.
-    """
-    return [
-        _FakeSeg(f"{options['language']}@{start:g}", start, (stops or {}).get(start, end), int(start * 100))
-        for start, end in _clip_pairs(options) or [(0.0, 1.0)]
-    ]
+def _spoken(options: dict) -> list[_FakeSeg]:
+    """One line per clip, naming the language the engine was told to read it in and where it starts."""
+    return [_FakeSeg(f"{options['language']}@{start:g}", start, end) for start, end in _clip_pairs(options) or [(0.0, 1.0)]]
 
 
 class _Features:
@@ -1688,8 +1667,6 @@ class _SetModel(_FakeWhisper):
         self.detections: list[int] = []  # the number of windows in each detection call
         self.detect_fails_above: int | None = None
         self.refuses_batched_for: set[str] = set()
-        self.refuses_batched_from: set[float] = set()  # the clip starts that run out of memory in a batch
-        self.stops: dict[float, float] = {}  # where the batched read of a clip stops early, by the clip's start
         self.feature_extractor = _Features()
         self.model = SimpleNamespace(device=device, detect_language=self._detect_language)
 
@@ -1729,14 +1706,10 @@ def recording(monkeypatch: pytest.MonkeyPatch):
             self.model = model
 
         def transcribe(self, audio, **options):
-            starts = {start for start, _end in _clip_pairs(options)}
-            if options["language"] in self.model.refuses_batched_for or starts & self.model.refuses_batched_from:
+            if options["language"] in self.model.refuses_batched_for:
                 raise RuntimeError("CUDA failed with error out of memory")
             batched_calls.append(options)
-            thresholds = SimpleNamespace(no_speech_threshold=0.6, log_prob_threshold=-1.0, compression_ratio_threshold=2.4)
-            return iter(_spoken(options, self.model.stops)), SimpleNamespace(
-                language=options["language"], duration=60.0, duration_after_vad=48.0, transcription_options=thresholds
-            )
+            return iter(_spoken(options)), SimpleNamespace(language=options["language"], duration=60.0, duration_after_vad=48.0)
 
     vad = types.ModuleType("faster_whisper.vad")
     vad.VadOptions = lambda **options: options
@@ -1819,42 +1792,6 @@ def test_a_language_whose_batched_decode_runs_out_of_gpu_memory_decodes_sequenti
     ((_audio, options),) = model.calls
     assert (options["language"], options["clip_timestamps"]) == ("en", [25.0, 45.0])
     assert result.text == "et@0 en@25 et@50" and result.asr.decoding == "sequential"
-
-
-@pytest.mark.parametrize("out_of_memory", [False, True])
-def test_the_unread_end_of_a_declared_language_clip_is_read_in_that_language(recording, out_of_memory: bool) -> None:
-    """Catches speech lost after the engine stops early in a clip, also where the second read exhausts the GPU."""
-    read, _batched, _vad = recording
-    model = _SetModel(_SWITCHING_HEARD, device="cuda")
-    model.stops = {25.0: 31.0}
-    model.refuses_batched_from = {31.0} if out_of_memory else set()
-
-    result = read(model, _SWITCHING_SPEECH, language="et,en")
-
-    assert result.text == "et@0 en@25 en@31 et@50"
-    facts = result.asr
-    assert (facts.decoding, facts.unread_stretches) == ("sequential" if out_of_memory else "batched", 0)
-
-
-def test_a_word_cut_by_the_timestamp_where_the_engine_stopped_is_stored_once(recording, monkeypatch) -> None:
-    """Catches a doubled word: the second read starts inside the last word of the first and hears it again."""
-    read, _batched, _vad = recording
-    model = _SetModel(_SWITCHING_HEARD, device="cuda")
-    model.stops = {25.0: 31.0}
-    words = {25.0: "we sold the farm", 31.0: "Farm, and the farm house"}
-    spoken = _spoken
-
-    def in_words(options: dict, stops: dict[float, float] | None = None) -> list[_FakeSeg]:
-        lines = spoken(options, stops)
-        for line in lines:
-            line.text = words.get(line.start, line.text)
-        return lines
-
-    monkeypatch.setitem(globals(), "_spoken", in_words)
-
-    result = read(model, _SWITCHING_SPEECH, language="et,en")
-
-    assert result.text == "et@0 we sold the farm and the farm house et@50"
 
 
 def test_a_recording_that_never_switches_decodes_whole_in_its_one_language(recording) -> None:

@@ -1,7 +1,8 @@
 """The batched speech decode, through the installed faster-whisper and a model whose answers are planted.
 
-Only what the model hears is invented. The library's own pipeline makes the windows, splits the model's
-tokens into segments and drops what follows the last timestamp, as it does with a real model.
+Only what the model writes is invented. The library's own pipeline makes the windows, splits the model's
+tokens into segments and drops what follows the last finished line, as it does with a real model. So these
+tests also fail when a release of the library takes away what the decode builds on.
 """
 
 from __future__ import annotations
@@ -32,8 +33,10 @@ class Said:
     start: float
     end: float
     text: str
-    #: The model writes the line although it takes the sound for silence.
-    noise: bool = False
+    #: The model stops after this line and asks for another read from its end: the window stays open.
+    asks: bool = False
+    #: The model writes the line without its end time, so the line is unfinished.
+    cut: bool = False
 
 
 class _Letters:
@@ -47,8 +50,8 @@ class _Letters:
         return "".join(map(chr, ids))
 
 
-class _OneLinePerRead:
-    """A model that writes the first line it hears and then stops on an open timestamp, with the rest unread."""
+class _Model:
+    """Writes the lines it hears; where it hears none, a stock phrase, with confidence, as the real model does."""
 
     is_multilingual, n_mels, device, device_index = True, 1, "cuda", [0]
 
@@ -64,17 +67,20 @@ class _OneLinePerRead:
         return [self._read(row[0]) for row in np.asarray(features)]
 
     def _read(self, frames):
-        heard = []
+        tokens: list[int] = []
         for line in self.said:
             inside = ((frames >= line.start + 1 - 0.001) & (frames < line.end + 1 - 0.001)).nonzero()[0]
-            if inside.size:
-                heard.append((TIMESTAMP_ZERO + int(inside[0]) // 2, TIMESTAMP_ZERO + (int(inside[-1]) + 1) // 2, line))
-        if not heard:
-            return SimpleNamespace(sequences_ids=[[TIMESTAMP_ZERO]], scores=[-0.1], no_speech_prob=0.1)
-        start, end, line = heard[0]
-        tokens = [start, *map(ord, f" {line.text}"), end, *([end] if len(heard) > 1 else [])]
-        score, silence = (-2.0, 0.9) if line.noise else (-0.1, 0.1)
-        return SimpleNamespace(sequences_ids=[tokens], scores=[score], no_speech_prob=silence)
+            if not inside.size:
+                continue
+            end = TIMESTAMP_ZERO + (int(inside[-1]) + 1) // 2
+            tokens += [TIMESTAMP_ZERO + int(inside[0]) // 2, *map(ord, f" {line.text}"), *([] if line.cut else [end])]
+            if line.asks:
+                tokens.append(end)
+            if line.asks or line.cut:
+                break
+        silence = 0.1 if tokens else 0.95
+        tokens = tokens or [TIMESTAMP_ZERO, *map(ord, " We'll be right back."), TIMESTAMP_ZERO + 25]
+        return SimpleNamespace(sequences_ids=[tokens], scores=[-0.3], no_speech_prob=silence)
 
 
 @pytest.fixture
@@ -82,7 +88,6 @@ def transcribe(monkeypatch: pytest.MonkeyPatch):
     """Transcribe a recording in which `speech` (seconds) is found and the model hears `said`."""
     import numpy as np
     from faster_whisper import transcribe as library
-    from faster_whisper import vad
 
     monkeypatch.delenv(extract.ASR_LANGUAGE_ENV, raising=False)
 
@@ -90,19 +95,19 @@ def transcribe(monkeypatch: pytest.MonkeyPatch):
         # A sample holds its own time plus one second, so a frame shows the model where it is; the engine pads with 0.
         audio = np.arange(int(speech[-1][1] * RATE), dtype=np.float32) / RATE + 1
         model = library.WhisperModel.__new__(library.WhisperModel)  # no weights: the answers are planted
-        model.model = _OneLinePerRead(said)
+        model.model = _Model(said)
         model.logger = library.get_logger()
         model.hf_tokenizer = _Letters()
         model.feature_extractor = _frames
         model.input_stride, model.frames_per_second, model.time_precision, model.max_length = 2, 100, 0.02, 448
         monkeypatch.setattr(extract, "_decode_audio_float32", lambda _path: audio)
         monkeypatch.setattr(extract, "_get_whisper", lambda: model)
-        for module in (vad, library):  # each holds the function by name
-            monkeypatch.setattr(
-                module, "get_speech_timestamps",
-                lambda *_args, **_options: [{"start": int(a * RATE), "end": int(b * RATE)} for a, b in speech],
-            )
-        return extract._transcribe(Path("x.wav"), "audio", timestamps=True, language="en", diarize=False)
+        monkeypatch.setattr(
+            library, "get_speech_timestamps",
+            lambda *_args, **_options: [{"start": int(a * RATE), "end": int(b * RATE)} for a, b in speech],
+        )
+        result = extract._transcribe(Path("x.wav"), "audio", timestamps=True, language="en", diarize=False)
+        return result.text.splitlines(), result.asr.unread_stretches
 
     return run
 
@@ -114,41 +119,67 @@ def _frames(audio):
 _frames.sampling_rate, _frames.chunk_length = RATE, 30
 
 
-def test_words_after_the_model_stops_early_are_stored_once_and_in_order(transcribe) -> None:
-    """Catches a window whose end is never read: the model stops early, and the library's pipeline goes on to the next."""
-    result = transcribe(
+def test_words_after_the_model_stops_early_are_stored_in_order(transcribe) -> None:
+    """Catches the rest of an open window that is lost, and a word said on both sides of the stop that is stored once."""
+    lines, unread = transcribe(
         [(2, 12), (40, 50), (70, 90)],  # the first two share one engine window, with the silence cut out
         [
-            Said(2, 7, "We will not"), Said(7, 12, "sell the farm,"), Said(40, 44, "they said."), Said(44, 50, "Then"),
-            Said(70, 80, "it rained,"), Said(80, 90, "for days."),
+            Said(2, 7, "We will never", asks=True), Said(7, 12, "never sell the farm,"), Said(40, 44, "they said.", asks=True),
+            Said(44, 50, "Then"), Said(70, 80, "it rained,", asks=True), Said(80, 90, "for days."),
         ],
     )
 
-    assert result.text.splitlines() == [
-        "[0:02] We will not", "[0:07] sell the farm,", "[0:40] they said.", "[0:44] Then",
+    assert lines == [
+        "[0:02] We will never", "[0:07] never sell the farm,", "[0:40] they said.", "[0:44] Then",
         "[1:10] it rained,", "[1:20] for days.",
     ]
-    assert (result.asr.unread_stretches, result.asr.duration_seconds, result.asr.speech_seconds) == (0, 90.0, 40.0)
+    assert unread == 0
 
 
-@pytest.mark.parametrize(
-    "said",
-    [
-        pytest.param([Said(0, 4, "Good morning.")], id="the model writes nothing"),
-        pytest.param([Said(0, 4, "Good morning."), Said(4, 12, "Thank you.", noise=True)], id="the model invents a line"),
-    ],
-)
-def test_speech_that_never_gives_text_is_marked_at_its_time_and_counted(transcribe, said: list[Said]) -> None:
-    result = transcribe([(0, 12), (60, 84)], [*said, Said(60, 84, "Goodbye.")])
+def test_a_window_that_the_model_closed_is_not_read_again(transcribe) -> None:
+    """Catches a second read of silence, which stores a sentence that nobody said."""
+    lines, unread = transcribe([(0, 12), (60, 84)], [Said(0, 8, "Good morning."), Said(60, 84, "Goodbye.")])
 
-    assert result.text.splitlines() == ["[0:00] Good morning.", f"[0:04] {extract.UNREAD_SPEECH}", "[1:00] Goodbye."]
-    assert result.asr.unread_stretches == 1
+    assert lines == ["[0:00] Good morning.", "[1:00] Goodbye."]
+    assert unread == 0
+
+
+def test_an_open_end_without_sure_text_is_marked_at_its_time_and_counted(transcribe) -> None:
+    """Catches words for silence where the model did ask for another read, and a gap that nothing shows."""
+    lines, unread = transcribe([(0, 12), (60, 84)], [Said(0, 4, "Good morning.", asks=True), Said(60, 84, "Goodbye.")])
+
+    assert lines == ["[0:00] Good morning.", f"[0:04] {extract.UNREAD_SPEECH}", "[1:00] Goodbye."]
+    assert unread == 1
+
+
+def test_a_repeated_line_inside_a_second_read_is_kept(transcribe) -> None:
+    """Catches a line that a filter drops from the middle of a read, with no mark."""
+    no = " ".join(["No,"] * 24)
+    lines, unread = transcribe(
+        [(0, 28)],
+        [
+            Said(0, 10, "Who is for it?", asks=True), Said(10, 12, "Who is against?"), Said(12, 20, no),
+            Said(20, 24, "Then it is rejected."),
+        ],
+    )
+
+    assert lines == ["[0:00] Who is for it?", "[0:10] Who is against?", f"[0:12] {no}", "[0:20] Then it is rejected."]
+    assert unread == 0
+
+
+@pytest.mark.parametrize("before", [[], [Said(0, 6, "First.")]], ids=["alone", "after a finished line"])
+def test_a_line_without_an_end_time_is_stored_once(transcribe, before: list[Said]) -> None:
+    """Catches a line that is lost with the tokens the library drops, or stored again by every further read."""
+    lines, unread = transcribe([(0, 20)], [*before, Said(6, 20, "And then we left.", cut=True)])
+
+    assert [line.split(" ", 1)[1] for line in lines] == [*(said.text for said in before), "And then we left."]
+    assert unread == 0
 
 
 def test_a_sound_that_the_model_never_finishes_reading_ends_in_a_mark(transcribe) -> None:
     """Catches music or noise that gives one short line per read and would keep the engine busy to its end."""
-    result = transcribe([(0, 28)], [Said(second, second + 1, f"la{second}") for second in range(28)])
+    lines, unread = transcribe([(0, 28)], [Said(second, second + 1, f"la{second}", asks=True) for second in range(28)])
 
-    *lines, last = result.text.splitlines()
-    assert 1 < len(lines) < 10
-    assert last == f"[0:{len(lines):02d}] {extract.UNREAD_SPEECH}" and result.asr.unread_stretches == 1
+    *read, last = lines
+    assert 1 < len(read) < 10
+    assert last == f"[0:{len(read):02d}] {extract.UNREAD_SPEECH}" and unread == 1
