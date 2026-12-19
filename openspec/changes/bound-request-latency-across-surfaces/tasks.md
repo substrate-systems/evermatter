@@ -156,7 +156,7 @@
 - [x] 3.21 End a derived-drain turn when a request is in flight, as for a waiting writer, and wait for it between turns outside the boundary.
   - Verify: `tests/test_derived_drain_turns.py` ends a turn beside a request and keeps a loan to one unit.
   - Evidence: merged in #2970 (25739fc93).
-- [x] 3.22 Make the bulk-pass wait share the setting `EXOMEM_BULK_WAIT_SHARE`, with 0.5 unchanged as the default.
+- [x] 3.22 Make the bulk-pass wait share the setting `EVERMATTER_BULK_WAIT_SHARE`, with 0.5 unchanged as the default.
   - Verify: `tests/test_foreground_priority.py` reads the setting, and an unset or invalid value keeps the default allowance.
   - Evidence: merged in #2970 (25739fc93); `tests/test_foreground_priority.py::test_the_wait_share_is_a_setting_that_keeps_its_default`.
 - [x] 3.23 After installation, compare canary recalls with nothing else in flight on the release with incremental corpus statistics (design decision 11) and on the release before it. Result (installed, 2026-11-24): no measurable gain. Extra request-thread CPU after a write, canary recalls alone: +2.52 s [+1.96, +3.10] before, +2.13 s [+1.83, +2.43] after; difference -0.39 s [-1.04, +0.23].
