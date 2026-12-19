@@ -272,10 +272,18 @@ Before it stages, the retry closes every other staged recovery of the item, or o
 The decision is by intent, not by destination: an intent that already ended is never reused, so its marker is closed too.
 Closing aborts the intent if it is still open and removes the marker and its own guard, as reconcile's abort does.
 Without that, the retry settles and the interrupted recovery stays staged, which hides its paths for good.
+Another overlapping recovery may have left the trash and still wait for its indexes, or only reconcile can judge it.
+Then the new recovery refuses with `GOVERNED_RECOVERY_PENDING` and changes nothing; a retry after that recovery settles goes ahead.
+Otherwise it would stand on that recovery's live guard, and whichever settled first would remove the guard from under the other.
 
 The vector drain settles only a page whose guard is a committed deletion or the recovery's own guard.
 A recovery that stands on another recovery's guard is left to reconcile, which finds that guard through the naming rule.
-That happens when a process dies between writing a guard and writing its marker, or when an earlier recovery's placement is ambiguous and so was not closed.
+That happens only when a process dies between writing a guard and writing its marker, so no marker names the guard.
+
+A page recovered out of a folder that a governed deletion trashed stands on the folder's deletion marker.
+Finishing that recovery removes the whole marker, while the folder's other items stay in the trash.
+A recovery of a sibling page that stands on the same marker at that moment then loses its guard and stays staged.
+This is older behaviour, outside this change, and recorded as debt for its own change.
 
 In store mode, a recovery can start before the deletion that trashed the item has settled.
 Restoring the item destroys the trash placement that proves the deletion.

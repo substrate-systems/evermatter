@@ -1616,17 +1616,28 @@ def begin_recovery(
     # holds it or that it holds, whose item never left the trash; keep only the one whose intent this request
     # reuses. A retry that stood on a closed one's guard would leave it staged, and its paths hidden, for good.
     # The decision is by intent, not by destination: a marker whose intent already ended is never reused.
+    settling = False
     for path, marker in overlapping:
         if unresolved is not None and marker.get("event_id") == unresolved[0]:
             continue
         records = _records(vault_root)
-        if not _marker_shape_valid(marker, frozenset({"recovery"}), records):
-            continue
-        earlier = _operation_from_marker(
-            vault_root, path, marker, guard_path=_staged_guard_path(_tombstone_root(vault_root), marker),
+        earlier = (
+            _operation_from_marker(
+                vault_root, path, marker, guard_path=_staged_guard_path(_tombstone_root(vault_root), marker),
+            )
+            if _marker_shape_valid(marker, frozenset({"recovery"}), records) else None
         )
         if earlier is not None and classify_recovery(earlier) == earlier.prior_digest:
             _abort_staged_recovery(earlier, path, records)
+        else:
+            settling = True
+    if settling:
+        # The other recovery left the trash and waits for its indexes, or only reconcile can judge it. This one
+        # would stand on that recovery's guard, and whichever settled first would remove it from under the other.
+        raise LifecycleError(
+            "GOVERNED_RECOVERY_PENDING",
+            "Another recovery of this item is still settling. Retry in a moment; if it persists, run reconcile.",
+        )
     tombstone_path = None
     tombstone_marker = None
     for path, marker in _iter_tombstones(vault_root):
