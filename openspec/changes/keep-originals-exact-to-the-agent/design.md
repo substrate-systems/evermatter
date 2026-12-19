@@ -96,9 +96,9 @@ The first OCR write with word boxes or the first attached reading registers `med
 
 The derivative route is a sibling of the whole-file and excerpt download routes, and its skill text sits in the shared, stamped scaffold skills. A merge of `main` can change either without a conflict that shows it.
 
-1. Merge `main` only when the change's turn in the merge order comes, and not between reviews.
+1. Merge `main` once, just before enabling auto-merge. Do not merge it while a review is open.
 2. Follow "Merging main into a task branch" in `docs/agent-guidance/worktrees.md`, every step, including the remerge-diff of step 6.
-3. In that remerge-diff, confirm that `workflow-skills/evermatter-media/SKILL.md` keeps this change's `box_link` and `options.derivative` sentence.
+3. Confirm that the remerge-diff removes no line of this change's `box_link` and `options.derivative` sentence in `workflow-skills/evermatter-media/SKILL.md`, and that `git grep box_link` still finds it there.
 4. List `main`'s changes to `server_transfer.py`, `artifact_recovery.py`, `image_view.py`, `commands.py`, `upload_tokens.py` and `download_links.py`.
 5. For each new refusal, header or admission check on the whole-file or excerpt route, apply the same rule to `_send_derivative` and `box_links`, with a test.
 6. Run `tests/test_tool_schema_budget.py`. If a tool is over its ceiling, shorten this change's text before raising a budget.
