@@ -346,6 +346,40 @@ further append for that key refuses: update one of the named items to a distinct
 natural key, or delete/archive one, then retry. An update that leaves the key
 unchanged is never refused, so the corrective edit itself always goes through.
 
+### Row references and composite natural keys
+
+A string field can refer to a row of another collection with
+`references: {collection: <collection id>}`. The field holds the target row's
+natural key, and a read follows it with `related` or a path such as `item.title`.
+A row that matches nothing reads `unresolved`, and the write is not refused.
+
+When the target's natural key has more than one field, the declaring field adds
+`key`, which maps each key field of the target to a top-level, single-valued
+field of the row that holds the reference:
+
+```yaml
+item_mark:
+  type: string
+  references:
+    collection: <the Catalogue collection id>
+    key: {library: lending_library, shelfmark: item_mark}
+```
+
+The declaring field is one of the mapped fields, and each other mapped field has
+the type of the key field it supplies. A missing, incomplete, unneeded or
+mistyped `key` is refused when you create or revise the collection, and the
+refusal names every key field of the target. A reference whose target keeps one
+natural-key field takes no `key`.
+
+The mapped values together are the key. A row whose declaring field holds a
+value while another mapped field holds none reads `unresolved`, and an
+unresolved report adds `key`, the value of each key field, beside `value`. A
+canonical row ref in the declaring field names its row by itself. A reader needs
+every mapped field and every key field of the target, and a caller who lacks one
+of them gets `QUERY_FIELD_UNAVAILABLE` for the reference. Revising the
+declaration, including the mapping, rebuilds the inverse index; an inverse read
+reports `warming` until it is rebuilt.
+
 Agent writes use stable item identity, stale-write guards, bounded edits, durable
 commits, same-vault mutation serialisation, auditable reasons, and receipts.
 They refuse ambiguous or stale targets rather than replacing a whole large file.

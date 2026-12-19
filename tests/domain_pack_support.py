@@ -12,6 +12,7 @@ import json
 import time
 import zipfile
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, TypeVar
@@ -20,7 +21,7 @@ import pytest
 from test_collection_store_service import OWNER, store_meta
 
 from evermatter import commands, writer_lease
-from evermatter.collection_store import schema
+from evermatter.collection_store import connection, schema
 from evermatter.governance.principal import request_scope
 
 FIXTURES = Path(__file__).parent / "pack_fixtures/reading-list"
@@ -87,6 +88,34 @@ def rendered(service: Any, *pages: str) -> None:
         time.sleep(0.1)
 
 
+def replica_published(service: Any) -> bool:
+    meta = store_meta(service.root)
+    head = json.loads(meta.get(schema.META_PUBLISHED_REPLICA_HEAD) or "null")
+    return (schema.META_PENDING_REPLICA_PUBLICATION not in meta and head is not None
+            and str(head["commit_seq"]) == meta[schema.META_COMMIT_SEQ])
+
+
+def wait_steady(done: Callable[[], bool]) -> None:
+    deadline, steady = time.monotonic() + 90, 0
+    while steady < 3 and time.monotonic() < deadline:
+        steady = steady + 1 if done() else 0
+        time.sleep(0.5)
+
+
+def wait_for_files_at_rest(service: Any) -> None:
+    """Wait until the setup's last write has its pages and its replica, for a test that compares the vault's files.
+
+    Not for every test: the store publishes a replica once a minute at most, so a test that writes after this wait
+    pays for the next one at its end.
+    """
+    def at_rest() -> bool:
+        with closing(connection.open_reader(connection.store_path(service.root))) as reader:
+            pending = reader.execute("SELECT 1 FROM projection_state WHERE state='pending' LIMIT 1").fetchone()
+        return pending is None and replica_published(service)
+
+    wait_steady(at_rest)
+
+
 @pytest.fixture(autouse=True)
 def settled(request):
     """After a test, wait until the store has published its last write; a service stop that races it fails the teardown."""
@@ -95,13 +124,4 @@ def settled(request):
         return
     service = request.getfixturevalue("service")
     yield
-
-    def published() -> bool:
-        meta = store_meta(service.root)
-        head = json.loads(meta.get(schema.META_PUBLISHED_REPLICA_HEAD) or "null")
-        return schema.META_PENDING_REPLICA_PUBLICATION not in meta and head is not None and str(head["commit_seq"]) == meta[schema.META_COMMIT_SEQ]
-
-    deadline, steady = time.monotonic() + 90, 0
-    while steady < 3 and time.monotonic() < deadline:
-        steady = steady + 1 if published() else 0
-        time.sleep(0.5)
+    wait_steady(lambda: replica_published(service))

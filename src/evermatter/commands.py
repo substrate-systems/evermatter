@@ -10542,6 +10542,10 @@ def validate_fetched_source_admission(arguments: Mapping[str, Any]) -> None:
     if custody_only is not None and type(custody_only) is not bool:
         raise ValueError("INVALID_CUSTODY_ONLY: custody_only must be true or false")
     _validate_capture_file_digest(arguments["files"], arguments.get("expected_sha256"))
+    if arguments.get("derivative") is not None:
+        from . import image_lineage
+
+        image_lineage.validate(arguments)
 
 
 #: The stand-in the `upload` declaration validates against; the save's own checks see a declared file.
@@ -10622,6 +10626,7 @@ def op_capture_source(
     sensitivity: list[str] | None = None,
     link: dict[str, Any] | None = None,
     discussion: str | None = None,
+    derivative: dict | None = None,
     transcriptions: _OptionalClientTranscriptions = (),  # noqa: B006 - read-only
     upload: dict | None = None,
     fetch_link: bool = False,
@@ -10662,6 +10667,7 @@ def op_capture_source(
             description is kept as inert text.
         discussion: With files, the vault path of the Evidence page that keeps the post's comments, as `evermatter save`
             files it. The Source records it as its `discussion` pointer.
+        derivative: With one attached image, copy the derivative that an image view returned for a region or tile.
         transcriptions: With files, {file_id, text} for a file whose text you already hold.
         upload: Keep one file on your disk in one call: {path[, filename]}, path absolute. The reply's send line
             moves it once; the file is saved with these arguments as it arrives. Excludes files, content,
@@ -10670,6 +10676,10 @@ def op_capture_source(
     """
     from . import link_record, source_imports
 
+    if derivative is not None:
+        from . import image_lineage
+
+        derivative = image_lineage.validate(locals())
     if fetch_link:
         from . import link_acquisition
 
@@ -10843,6 +10853,7 @@ def op_capture_source(
             "custody_only": custody_only, "sensitivity": sensitivity,
             **({"link": link} if link else {}),
             **({"discussion": discussion_page} if discussion_page else {}),
+            **({"derivative": derivative} if derivative is not None else {}),
         }
         if metadata_only:
             captured = client_artifacts.capture_source_correction(
@@ -12719,11 +12730,17 @@ def _show_images(
         # The custody refusal stays content-free: missing, changed and withheld look the same.
         raise ValueError(f"ORIGINAL_UNAVAILABLE: {selected[0] if len(selected) == 1 else 'an image'} cannot be shown; check the path, or retry if the server was busy") from error
     pages: dict[str, media_readings.PageReadings | None] = {}
-    result, images = _fit_reply_text(
-        result, [_shown_image_entry(vault_root, item, pages) for item in result.images], image_view.limits().call_bytes,
-    )
+    images = [_shown_image_entry(vault_root, item, pages) for item in result.images]
+    if region is not None or tile is not None:
+        _link_boxes(vault_root, result.images, images, image_view.resolve_region(region))
+    result, images = _fit_reply_text(result, images, image_view.limits().call_bytes)
     shown = result.images
-    cause = "ran out of request time" if result.not_shown_reason == "time" else "did not fit in this call"
+    if result.not_shown_reason == "time":
+        cause = "ran out of request time"
+    elif result.not_shown_reason == "size_and_time":
+        cause = "were left out because the call reached both its size and time limits"
+    else:
+        cause = "did not fit in this call"
     # A tile call names one image; the time can run out before its first tile, so name it from the request.
     shown_path = shown[0].path if shown else selected[0]
     if tile is not None:
@@ -12762,7 +12779,7 @@ def _show_images(
             link=None if link is None else "original_link",
         )
         if link is not None:
-            meta["original_link"] = link
+            meta.update(link)
     return fastmcp_types.ToolResult(
         content=[fastmcp_types.TextContent(type="text", text=json.dumps(meta, ensure_ascii=False))]
         + [fastmcp_types.Image(data=item.data, format=item.part.format).to_image_content() for item in shown],
@@ -12781,18 +12798,20 @@ def _fit_reply_text(result, images: list[dict], call_bytes: int):
     from . import image_view, record_page
 
     call_bytes -= record_page.wrapper_reserve()
-    kept = len(images)
-    wire = [image_view.wire_bytes(item.data) for item in result.images]
-    # The structured copy is the readings' JSON; the text block holds that JSON as a string, which the wire escapes again.
-    text = [
-        len((once := json.dumps(entry.get("readings", []), ensure_ascii=False)).encode())
-        + len(json.dumps(once, ensure_ascii=False).encode())
-        for entry in images
-    ]
-    while kept > 1 and sum(wire[:kept]) + sum(text[:kept]) > call_bytes:
-        kept -= 1
-    if kept == len(images):
+    used = 0
+    for kept, (item, entry) in enumerate(zip(result.images, images, strict=True)):
+        used += image_view.wire_bytes(item.data)
+        # A long path in a repeated recipe or a signed URL can cost more than a small tile.
+        for value in (entry.get("readings"), entry.get("derivative"), entry.get("box_link")):
+            if not value:
+                continue
+            once = json.dumps(value, ensure_ascii=False)
+            used += len(once.encode()) + len(json.dumps(once, ensure_ascii=False).encode())
+        if kept and used > call_bytes:
+            break
+    else:
         return result, images
+    reason = "size_and_time" if result.not_shown_reason == "time" else "size"
     left = result.images[kept:]
     if left[0].part.tile is not None:
         skipped = tuple(
@@ -12800,11 +12819,11 @@ def _fit_reply_text(result, images: list[dict], call_bytes: int):
         )
         return replace(
             result, images=result.images[:kept], tiles_not_shown=skipped + result.tiles_not_shown,
-            not_shown_reason=result.not_shown_reason or "size",
+            not_shown_reason=reason,
         ), images[:kept]
     return replace(
         result, images=result.images[:kept], not_shown=[item.path for item in left] + result.not_shown,
-        not_shown_reason=result.not_shown_reason or "size",
+        not_shown_reason=reason,
     ), images[:kept]
 
 
@@ -12843,7 +12862,7 @@ def _shown_image_entry(vault_root: Path, item, pages: dict[str, media_readings.P
         entry["shrunk_to_fit"] = True
         link = image_view.original_link(vault_root, item.path)
         if link is not None:
-            entry["original_link"] = link
+            entry.update(link)
     entry.update(_shown_readings(vault_root, item, pages))
     return entry
 
@@ -12883,6 +12902,30 @@ def _tile_left_out(item) -> dict:
     entry = {"tile": list(item.tile), "source_box": list(item.box)}
     entry["measured_wire_bytes" if item.measured else "bound_wire_bytes"] = item.wire_bytes
     return entry
+
+
+def _link_boxes(vault_root: Path, shown, images: list[dict], region) -> None:
+    """Return each box's recipe even when this deployment cannot issue a download link."""
+    from . import artifact_recovery, image_lineage, image_view
+
+    by_original: dict[tuple[str, str], list[tuple[dict, dict]]] = {}
+    for item, entry in zip(shown, images, strict=True):
+        derivative = image_view.box_derivative(item, region)
+        if derivative is not None:
+            entry["derivative"] = image_lineage.rendered(
+                vault_root, item.path, item.original_sha256, derivative, item.part, item.decoder,
+            )
+            if image_view.box_fits(item, region):
+                by_original.setdefault((item.path, item.original_sha256), []).append((entry, derivative))
+    # One record read per original, however many of its tiles the call showed.
+    for (path, sha256), views in by_original.items():
+        try:
+            links = artifact_recovery.box_links(vault_root, path, sha256, [derivative for _, derivative in views])
+        except ValueError:  # Includes RecoveryUnavailable: a refused or unsigned original gets no link.
+            continue
+        for (entry, _), (link, valid_for_seconds) in zip(views, links, strict=True):
+            entry["box_link"] = link
+            entry["box_link_valid_for_seconds"] = valid_for_seconds
 
 
 def _review_question_submission(path: Any, query: Any, family: Any) -> bool:
