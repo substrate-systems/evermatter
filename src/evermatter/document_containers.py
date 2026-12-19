@@ -22,7 +22,7 @@ from typing import BinaryIO
 
 import yaml
 
-from . import archive_members, originals, reserved_paths, state_paths, vault
+from . import archive_members, originals, recall_scope, reserved_paths, state_paths, vault
 from .vault import (
     MISSING_CONTENT_HASH,
     FrontmatterError,
@@ -527,6 +527,16 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
     # stored bytes: a memo that a file-mode read filled before the vault moved to the store is stale.
     from .vault_store import read as vault_store_read
 
+    # A recall asks again about the spellings it already decided. A spelling that this request's stored
+    # metadata proved unclaimed stays so for the request's snapshot, which the memo lives and ends with.
+    proven: set[str] | None = None
+    if content is None and artifact_copy is None and not _OVERLAY.get() and recall_scope.active():
+        request_memo = vault_store_read.request_memo(root)
+        if request_memo is not None:
+            proven = request_memo.setdefault("container-unclaimed-spellings", set())
+            if path in proven:
+                return None
+
     if (
         content is None
         and not _OVERLAY.get()
@@ -561,6 +571,8 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
     in_subtree = in_payload_tree(path)
     # Store metadata proves only absence of this schema key; claims and unknown metadata still parse.
     if not _OVERLAY.get() and artifact_copy is None and _stored_unclaimed(root, page_path, supplied_digest, content):
+        if proven is not None:
+            proven.add(spelling)
         return None
     state_paths.note_live_read()  # only the request's stored claim metadata is pinned; the rest reads files, originals and overlays
     remembered_read = None

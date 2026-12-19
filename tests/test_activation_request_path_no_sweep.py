@@ -685,6 +685,50 @@ def test_added_collection_is_visible_only_after_the_next_index_update(
     assert [entry["statement"] for entry in entries] == ["state: at the northern depot"]
 
 
+@pytest.mark.usefixtures("anchors_packet")  # `_records_state` reads the rollback packet's current state
+def test_an_unpublished_discovery_serves_one_activation_and_never_the_next(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where the store cannot answer, discovery is never published, so each ask of one activation discovered again.
+
+    An activation keeps its first answer for the rest of its request. The next request asks anew under the same
+    key, so it finds a collection added in between.
+    """
+    from evermatter import recall_scope
+    from evermatter.collection_store import connection
+    from evermatter.collection_store import runtime as store_runtime
+
+    def busy(vault_root, work, **_options):
+        raise connection.CollectionStoreError("COLLECTION_STORE_BUSY", "no admitted writer is open")
+
+    _seed_without_collection(vault)
+    _warm_activation(vault, warm_managed_cell)
+    monkeypatch.setattr(store_runtime, "read_served", busy)
+    working_set_index.reset_collection_manifests_for_tests()
+    discovered: list[set[str]] = []
+    real = structured_collections.discover_collections
+
+    def discover(root, *args, **kwargs):
+        manifests = real(root, *args, **kwargs)
+        if threading.current_thread() is threading.main_thread():
+            discovered.append({str(manifest.path) for manifest in manifests})
+        return manifests
+
+    monkeypatch.setattr(structured_collections, "discover_collections", discover)
+
+    commands.op_activate_context(vault, turn=TURN)
+    assert len(discovered) == 1, "the routing and current-state stages share the activation's one discovery"
+
+    def manifests_of_one_request() -> set[str]:
+        with recall_scope.request():
+            working_set_index.collection_manifests(vault, 1)
+            return {str(manifest.path) for manifest in working_set_index.collection_manifests(vault, 1)}
+
+    before = manifests_of_one_request()
+    added = _write_collection(vault).relative_to(vault).as_posix()
+    after = manifests_of_one_request()
+    assert len(discovered) == 3, "each request discovers once"
+    assert added not in before and added in after
 def test_removed_collection_yields_no_rows_rather_than_raising(vault: Path) -> None:
     """T4: a manifest that vanished fails closed for its own collection only.
 
