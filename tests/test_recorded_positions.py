@@ -762,6 +762,22 @@ def test_a_count_of_units_left_out_of_a_page_the_policy_then_withholds_is_not_se
     assert packet["positions"]["omitted"] == 0
 
 
+def test_a_unit_that_replaces_one_on_a_missing_page_costs_no_position(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One finding whose `supersedes` names a page that is not there made every position of the turn unavailable."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    _lead_linking_to_a_long_page(vault, (
+        "- [preference] I prefer a slow cool below 600 degrees for celadon ^slow-cool\n\n"
+        "## Finding\n- id: sitter-log\n- relations: supersedes: [[shelf-plan#^slow-cool]]\n\nThe sitter log moved.\n"
+    ))
+    _ready(vault)
+
+    block = _activate(vault, turn=TURN, max_chars=8000)["positions"]
+
+    assert (block["state"], [item["text"] for item in block["items"]]) == (
+        "ready", ["I prefer a slow cool below 600 degrees for celadon"],
+    )
+
+
 def test_the_positions_block_leads_the_maps_response_and_opens_with_its_framing(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A later refactor that puts the block back at the end or mid-packet loses the first-answer effect measured in replays."""
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")

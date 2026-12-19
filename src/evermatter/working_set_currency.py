@@ -168,7 +168,7 @@ def annotate(
     `(path, successor ref, predecessor ref)` among `items`, in the order found.
     """
     from . import find, freshness, unit_edges
-    from .vault_store import mode
+    from .vault_store import mode, read
 
     status_basis = status_basis or lifecycle_statuses.Basis(None)
     resolver = None
@@ -178,6 +178,7 @@ def annotate(
         nonlocal resolver, checkpoint, visible
         root = status_basis.root
         if checkpoint is None:
+            # The resident resolver of a store-mode vault is keyed by the store's checkpoint, never by a live one.
             checkpoint = freshness.live_recall_checkpoint(root, "vault")
             if checkpoint is None:
                 raise CurrencyUnavailable("current page resolution is unavailable")
@@ -191,7 +192,9 @@ def annotate(
             raise CurrencyUnavailable("current page resolution changed")
         try:
             canonical, _ = vault.normalize_wikilink(page, root, strict=True, resolver=resolver, visible=visible)
-        except ValueError:
+        except (ValueError, vault.WikilinkError):
+            # A name that resolves to no page, or to no single one, is not this page's. A withheld target answers as a
+            # missing one does, so it costs only its own relation and never the whole block.
             return ""
         return canonical
 

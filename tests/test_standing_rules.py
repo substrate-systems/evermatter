@@ -309,6 +309,29 @@ def test_a_page_bound_tightened_after_compile_fails_the_guard(
     assert rule.strip() not in json.dumps(block)
 
 
+def test_the_page_a_rule_names_as_replaced_changes_nothing_of_the_block(vault: Path, maps: pytest.MonkeyPatch) -> None:
+    """One `supersedes` target on a missing or withheld page emptied the block, so a guest lost every rule and could
+    tell a withheld page from a released one."""
+    _schedule(vault, (
+        "Glaze firing schedule for the kiln.\n\n"
+        f"- [constraint] {EARLIER} ^weekdays\n\n"
+        f"## Decision\n- id: weekends\n- relations: supersedes: [[shelf-plan#^shelves]]\n\n{LATER}\n"
+    ))
+
+    def block() -> dict[str, Any]:
+        _ready(vault)
+        return _activate(vault, _external(), turn=TURN, max_chars=8000)["standing_rules"]
+
+    missing = block()
+    shelf = _page(vault, "shelf-plan", body="Shelf plan.\n\n- [decision] Shelves are washed before loading ^shelves\n")
+    released = block()
+    _withhold(vault, shelf, ceiling=0)
+    withheld = block()
+
+    assert sorted(item["text"] for item in missing["items"]) == sorted([EARLIER, LATER])
+    assert missing == released == withheld
+
+
 def test_a_rule_a_finding_replaced_on_its_page_is_not_served_as_in_force(vault: Path, maps: pytest.MonkeyPatch) -> None:
     """A successor of another kind must still retire the rule it replaced, or the agent applies a dead rule."""
     finding = "The kiln now fires glaze loads on Saturdays as well."
