@@ -130,11 +130,15 @@ def test_span_separates_memory_reclaim_from_cpu_oversubscription(token) -> None:
 
     fields = call_spans.pop_call_spans(token)[0]["fields"]
     assert fields["thread_minor_faults"] > 0
-    assert {"thread_user_us", "thread_system_us", "thread_major_faults", "thread_preemptions"} <= set(fields)
+    usage = {"thread_user_us", "thread_system_us", "thread_major_faults", "thread_preemptions"}
+    assert usage <= set(fields)
 
 
 def test_a_platform_without_thread_usage_times_spans_by_cpu_alone(token, monkeypatch) -> None:
-    """macOS and Windows count no usage per thread: a span there still records instead of failing."""
+    """macOS and Windows count no usage per thread.
+
+    A span there still records instead of failing.
+    """
     monkeypatch.setattr(call_spans, "_RUSAGE_THREAD", None)
     with call_spans.span("phase.elsewhere"):
         pass

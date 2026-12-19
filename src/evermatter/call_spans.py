@@ -105,8 +105,8 @@ THREAD_MINOR_FAULTS = "thread_minor_faults"
 #: context switches): many of them say the host has more runnable threads than CPUs.
 THREAD_PREEMPTIONS = "thread_preemptions"
 CPU_FIELDS = frozenset({
-    THREAD_CPU_US, PROCESS_CPU_US, THREAD_WAITS, THREAD_USER_US, THREAD_SYSTEM_US, THREAD_MAJOR_FAULTS,
-    THREAD_MINOR_FAULTS, THREAD_PREEMPTIONS,
+    THREAD_CPU_US, PROCESS_CPU_US, THREAD_WAITS, THREAD_USER_US, THREAD_SYSTEM_US,
+    THREAD_MAJOR_FAULTS, THREAD_MINOR_FAULTS, THREAD_PREEMPTIONS,
 })
 #: Milliseconds of the span that ran after its call's request deadline had passed. Only spans timed
 #: by `span()`, recall stage spans and intervals closed by `record_span_since` measure it; on those,
@@ -115,7 +115,8 @@ CPU_FIELDS = frozenset({
 PAST_DEADLINE_MS = "past_deadline_ms"
 #: Fixed fields every timed span may carry, outside the caller's five measurements.
 METADATA_FIELDS = CPU_FIELDS | {PAST_DEADLINE_MS}
-# RUSAGE_THREAD is Linux only; elsewhere the thread's waits and the other usage fields are not counted.
+# RUSAGE_THREAD is Linux only; elsewhere the thread's waits and the other usage fields are not
+# counted.
 _RUSAGE_THREAD = getattr(resource, "RUSAGE_THREAD", None)
 # These fixed measurements describe projection I/O as integer counts and byte totals.
 PROJECTION_SAVE_ATTEMPTS = "save_attempts"
@@ -314,12 +315,16 @@ def thread_waits() -> int | None:
 
 
 def _thread_usage() -> Any:
-    """The executing thread's resource usage so far; None where the platform does not count it per thread."""
+    """The executing thread's resource usage so far.
+
+    None where the platform does not count it per thread.
+    """
     return None if _RUSAGE_THREAD is None else resource.getrusage(_RUSAGE_THREAD)
 
 
 def cpu_started() -> tuple[int, int, Any, float] | None:
-    """The thread and process CPU clocks, the thread's resource usage and the monotonic time at span start.
+    """The thread and process CPU clocks, the thread's resource usage and the monotonic time at
+    span start.
 
     None outside an MCP call.
     """
@@ -329,7 +334,10 @@ def cpu_started() -> tuple[int, int, Any, float] | None:
 
 
 def cpu_fields(started: tuple[int, int, Any, float]) -> dict[str, int]:
-    """The metadata fields for a span that began at `started`: CPU, the thread's usage, past deadline."""
+    """The metadata fields for a span that began at `started`.
+
+    They are CPU, the thread's usage and the time past the deadline.
+    """
     thread_ns, process_ns, usage, began = started
     fields = {
         THREAD_CPU_US: (time.thread_time_ns() - thread_ns) // 1000,
