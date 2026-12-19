@@ -572,21 +572,26 @@ def corpus_paths(
     whose walk admits pages by another rule: it takes a stored page's vault-relative path. Give it
     the path form of that walk's own rule, so a stored page is listed as its file would be.
     """
-    from .vault_store import ownership, read
+    from .vault_store import read
 
     if not store_serves(vault_root):
         return disk_walk()
     with read.snapshot(vault_root) as view:
-        # Only a path the store owns: the walk lists a stored page's file whenever the store does
-        # not own its path, so listing both would count the page twice.
-        members = tuple(
-            meta
-            for meta in view.pages()
-            if (member(meta.path) if member is not None else read.corpus_member(meta.path, scope))
-            and ownership.classify(meta.path) is ownership.Ownership.PAGE
-        )
+        members = tuple(meta for meta in view.pages() if lists_stored_page(meta.path, scope, member))
     return StoreCorpus(
         vault_root=Path(vault_root), revision=view.revision, pages=members, disk=disk_walk
+    )
+
+
+def lists_stored_page(rel: str, scope: str, member: Callable[[str], bool] | None = None) -> bool:
+    """Whether the store-mode corpus of ``scope`` lists the stored page at ``rel`` (``corpus_paths``)."""
+    from .vault_store import ownership, read
+
+    # Only a path the store owns: the walk lists a stored page's file whenever the store does
+    # not own its path, so listing both would count the page twice.
+    return (
+        (member(rel) if member is not None else read.corpus_member(rel, scope))
+        and ownership.classify(rel) is ownership.Ownership.PAGE
     )
 
 
