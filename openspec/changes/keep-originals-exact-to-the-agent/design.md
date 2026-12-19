@@ -94,16 +94,15 @@ The first OCR write with word boxes or the first attached reading registers `med
 
 ## D8. Merging main into this change
 
-This change edits the shipped skill text and the wire headers, and both have generated or duplicated copies. A merge of `main` resolves every generated file to `main`'s side and then rebuilds each copy from its source.
+The derivative route is a sibling of the whole-file and excerpt download routes, and its skill text sits in the shared, stamped scaffold skills. A merge of `main` can change either without a conflict that shows it.
 
-1. Run `scripts/refresh-skill-contract.py`. It stamps the scaffold skills.
-2. Run `scripts/dump-tool-schemas.py`. It writes the tool schema fixture, fingerprint and pending digest.
-3. Run `scripts/cloud-plugin.py build`. It writes the Cloud plugins and `src/evermatter/_plugins/claude-server.zip`.
-4. Run `evermatter package-skills --plugin-root plugins/claude-code`. It writes the Claude Code plugin skills.
-5. Run `refresh-skill-contract.py --check`, `cloud-plugin.py check` and `generate-capabilities.py --check`. Each reports current.
-6. Confirm that every `skill_contract` line in the scaffold and in both plugin trees has one value.
-7. Search the merged tree for each `x-exomem-*` header that this change writes. Confirm that `wire_headers.write` writes it under both spellings.
-8. Run `tests/test_plugin_sync.py` and `tests/test_tool_schema_budget.py`. Both pass.
+1. Merge `main` only when the change's turn in the merge order comes, and not between reviews.
+2. Follow "Merging main into a task branch" in `docs/agent-guidance/worktrees.md`, every step, including the remerge-diff of step 6.
+3. In that remerge-diff, confirm that `workflow-skills/evermatter-media/SKILL.md` keeps this change's `box_link` and `options.derivative` sentence.
+4. List `main`'s changes to `server_transfer.py`, `artifact_recovery.py`, `image_view.py`, `commands.py`, `upload_tokens.py` and `download_links.py`.
+5. For each new refusal, header or admission check on the whole-file or excerpt route, apply the same rule to `_send_derivative` and `box_links`, with a test.
+6. Run `tests/test_tool_schema_budget.py`. If a tool is over its ceiling, shorten this change's text before raising a budget.
+7. Ask for review only after the hosted "package build" and "capabilities doc" jobs pass on the merged head.
 
 ## Not verified
 
