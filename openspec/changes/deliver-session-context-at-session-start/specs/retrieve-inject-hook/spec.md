@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The hook delivers session context at session start
-For Claude Code in native MCP activation mode with a credentialed lane, the retrieve hook SHALL run on every `SessionStart` source. It SHALL send the session fetch with no continuity token, join it against `SESSION_START_BUDGET_SECONDS` (7 s), and print the capture policy and then the served blocks as `SessionStart` context.
+For Claude Code and Codex in native MCP activation mode with a credentialed lane, the retrieve hook SHALL run on every `SessionStart` source. It SHALL send the session fetch with no continuity token, join it against `SESSION_START_BUDGET_SECONDS` (7 s), and print the capture policy and then the served blocks as `SessionStart` context.
 
 #### Scenario: A session starts with its session context
 - **WHEN** a session starts and the service answers the session fetch within 7 s
@@ -24,24 +24,20 @@ For Claude Code in native MCP activation mode with a credentialed lane, the retr
 - **WHEN** no credentialed lane exists
 - **THEN** the hook sends no request, prints nothing, and exits without waiting for the budget
 
-### Requirement: The installer registers the session-start entry for Claude
-In native activation mode for Claude, the installer SHALL register the retrieve hook on `SessionStart` with no matcher, the `--session-start` flag in `command` and `commandWindows`, and a `timeout` of 10 s. The installer SHALL tell this entry apart from the other retrieve entries by that flag, and it SHALL remove the entry when it installs another mode.
+### Requirement: The installer registers the session-start entry
+In native activation mode, for Claude and for Codex, the installer SHALL register the retrieve hook on `SessionStart` with no matcher, the `--session-start` flag in `command` and `commandWindows`, and a `timeout` of 10 s. The installer SHALL tell this entry apart from the other retrieve entries by that flag, and it SHALL remove the entry when it installs another mode.
 
-#### Scenario: Claude gets one session-start entry
-- **WHEN** the installer runs twice for Claude in native activation mode
+#### Scenario: Each client gets one session-start entry
+- **WHEN** the installer runs twice for Claude or for Codex in native activation mode
 - **THEN** settings hold exactly one retrieve-hook `SessionStart` entry with `--session-start`, beside the refresh and checkpoint entries
 - **AND** the hook check reports the entry as configured
 
 #### Scenario: Another mode removes the entry
-- **WHEN** the installer runs for Claude in working-set mode after a native activation install
-- **THEN** settings hold no `--session-start` entry
-
-#### Scenario: Codex gets no entry
-- **WHEN** the installer runs for Codex in native activation mode
+- **WHEN** the installer runs for the same client in working-set mode after a native activation install
 - **THEN** settings hold no `--session-start` entry
 
 ### Requirement: Session context fits the client's limit with the goals first
-The retrieve hook SHALL render session context with the goals first and the skills last. For a session fetch it SHALL keep its whole `additionalContext` within `HOOK_CONTEXT_MAX_CHARS` (10,000 characters), cutting the parts in a fixed order and closing with one line when any part was cut.
+The retrieve hook SHALL render session context with the goals first and the skills last. For a session fetch it SHALL keep its whole `additionalContext` within `HOOK_CONTEXT_MAX_CHARS` (10,000, counted in characters on Claude Code and in UTF-8 bytes on Codex), cutting the parts in a fixed order and closing with one line when any part was cut.
 
 #### Scenario: Parts give way in a fixed order
 - **WHEN** the session context would exceed the cap
