@@ -462,9 +462,6 @@ def asr_prewarm_enabled() -> bool:
     override = os.environ.get("EVERMATTER_ASR_PREWARM")
     if override is not None:
         return _env_flag("EVERMATTER_ASR_PREWARM")
-    legacy_enable = os.environ.get("EVERMATTER_ENABLE_ASR_PREWARM")
-    if legacy_enable is not None:
-        return _env_flag("EVERMATTER_ENABLE_ASR_PREWARM")
     return False
 
 
