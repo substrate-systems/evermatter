@@ -1,4 +1,4 @@
 ---
 title: Goals you mention are offered as profile lines
 ---
-When you state a lasting goal in a chat, your assistant is asked to offer it for that subject's profile. Where your save settings allow, a goal you leave unanswered is kept for a later review.
+Your assistant gets a reminder to offer a profile line for a goal you mention and keep it for review if you move on without answering and allow saving.
