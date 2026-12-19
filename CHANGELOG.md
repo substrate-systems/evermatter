@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.252.0](https://github.com/substrate-systems/evermatter/compare/v0.251.0...v0.252.0) (2026-12-19)
+
+
+### Features
+
+* **capture:** let the owner lower saving without asking for one subject ([#4227](https://github.com/substrate-systems/evermatter/issues/4227)) ([4734af8](https://github.com/substrate-systems/evermatter/commit/4734af838fecad010a0546fd425455ccf7d4729c))
+* **install:** give Codex the session-start fetch ([#4260](https://github.com/substrate-systems/evermatter/issues/4260)) ([d9de3eb](https://github.com/substrate-systems/evermatter/commit/d9de3ebf24d1bb5a04fe1b47baf3cb8e8e185336))
+* **media:** download and save an exact crop of a picture ([#4210](https://github.com/substrate-systems/evermatter/issues/4210)) ([bd0e31c](https://github.com/substrate-systems/evermatter/commit/bd0e31c53d9279ed91015ec6bf575d1794d4eb02))
+* **recall:** serve the rules in force on the turn's leads ([#4194](https://github.com/substrate-systems/evermatter/issues/4194)) ([90529fe](https://github.com/substrate-systems/evermatter/commit/90529fe809992b631e058a65815fdf6d5d6499ae))
+* **records:** refer to a row by a composite natural key and answer questions through a link ([#4262](https://github.com/substrate-systems/evermatter/issues/4262)) ([915cb9f](https://github.com/substrate-systems/evermatter/commit/915cb9fef08c184e0b066ab249e1267fe47e7465))
+
+
+### Bug Fixes
+
+* **incidents:** play five capability journeys, and let an undo drop a linked line ([#4258](https://github.com/substrate-systems/evermatter/issues/4258)) ([01e4e04](https://github.com/substrate-systems/evermatter/commit/01e4e04f6ebd1eb282803db62edc9a3dcafae1dd))
+* **search:** answer plain questions and lead old pages to their successor ([#4271](https://github.com/substrate-systems/evermatter/issues/4271)) ([88e2b91](https://github.com/substrate-systems/evermatter/commit/88e2b91f49f6adafbaeca3541b051f87a3b193f9))
+
+
+### Performance
+
+* **activation-index:** apply saves incrementally instead of rereading the catalogue ([#4284](https://github.com/substrate-systems/evermatter/issues/4284)) ([7113c72](https://github.com/substrate-systems/evermatter/commit/7113c728f353b678ee28026ca4b688454ded8b5c))
+
 ## [0.251.0](https://github.com/substrate-systems/evermatter/compare/v0.250.0...v0.251.0) (2026-12-19)
 
 
