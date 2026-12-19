@@ -229,6 +229,33 @@ def request_memo_scope() -> object | None:
     return _RESOLUTION_MEMO.get()
 
 
+#: The tally of live reads that the open `counting_live_reads` keeps, or None.
+_LIVE_READS: ContextVar[list[int] | None] = ContextVar("exomem_state_live_reads", default=None)
+
+
+def note_live_read() -> None:
+    """Say that the answer being decided read state which no request scope pins (see `resolution_scope`).
+
+    A reader that keeps an answer for later asks (`counting_live_reads`) keeps it only if no such read happened
+    while it was decided. The floors that read evidence from the live world call this where they read it, so
+    that the reader never has to know which floors those are.
+    """
+    tally = _LIVE_READS.get()
+    if tally is not None:
+        tally[0] += 1
+
+
+@contextmanager
+def counting_live_reads() -> Iterator[list[int]]:
+    """Count the `note_live_read` calls made inside this block, in the one-item list it yields."""
+    tally = [0]
+    token = _LIVE_READS.set(tally)
+    try:
+        yield tally
+    finally:
+        _LIVE_READS.reset(token)
+
+
 def _placement_environment() -> tuple[str, ...]:
     """The environment values that can change where state is placed.
 

@@ -204,14 +204,35 @@ def test_installing_the_installed_version_again_changes_nothing(service, tmp_pat
     assert titles(service) == sorted(THE_TITLES)
 
 
+def test_a_preview_after_a_pause_reports_a_busy_store_as_busy_not_as_a_changed_part(service, tmp_path):  # noqa: F811
+    # The pause sends the agent back to preview; a store still busy there is no edit of the part that already landed.
+    source = write_folder(tmp_path, files_of("v1"))
+    plan_id = preview(service, source)["plan_id"]
+    with second_create_refused():
+        paused = paused_install(service, source, plan_id)
+    # One collection landed before the pause, so the re-preview below reads a part the run already created.
+    assert "1 of 3 new collections are set up" in paused["outcome"]
+
+    def busy(*_args, **_kwargs):
+        raise OpError(BUSY_CODE, "collection store handoff is in progress")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(record_memory, "collection_manifest", busy)
+        with pytest.raises(OpError) as refusal:
+            preview(service, source)
+
+    assert refusal.value.code == BUSY_CODE
+    assert preview(service, source)["plan_id"] == plan_id
+
+
 def test_a_stop_between_two_collections_leaves_the_skill_off_and_a_rerun_creates_no_duplicate(service, tmp_path):  # noqa: F811
     source = write_folder(tmp_path, files_of("v1"))
     plan_id = preview(service, source)["plan_id"]
     with second_create_refused():
         paused = paused_install(service, source, plan_id)
 
-    # A store sets up one new collection at a time, so the pause shows how far the reruns have got.
-    assert "1 of 3 new collections are set up" in paused["outcome"]
+    # A store sets up one new collection at a time, so the pause shows how far the reruns have got. This store names no wait.
+    assert "1 of 3 new collections are set up" in paused["outcome"] and "again with the same source and plan_id" in paused["outcome"]
     unfinished = pack_record.read(service.root, "reading-list").entry
     assert unfinished.state == "installing" and unfinished.plan_id == plan_id
     assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()

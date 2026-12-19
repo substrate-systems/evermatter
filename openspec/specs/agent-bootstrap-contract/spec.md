@@ -925,7 +925,7 @@ follow its own landing rule.
 
 #### Scenario: A file the reply hands over is nudged
 
-- **WHEN** a turn at `balanced` writes a file with a file-writing tool, names that file in its reply, runs no landing command and wrote nothing to the knowledge base
+- **WHEN** a turn at `balanced` writes a file with Claude's `Write` tool, names that file in its reply, runs no landing command and wrote nothing to the knowledge base
 - **THEN** the capture nudge fires
 
 #### Scenario: A file the reply does not name is not nudged
