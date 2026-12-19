@@ -5680,9 +5680,11 @@ def test_a_store_row_edit_the_row_itself_refuses_still_queues_behind_an_open_sav
         write_intake.stop(root)
 
 
-def test_a_plan_item_edit_with_a_value_its_declaration_refuses_is_refused_behind_an_open_save(service, monkeypatch):
-    """Defect: the same hiding for Planning, where a horizon the declaration does not allow queued behind any open save
-    and failed at its replay."""
+@pytest.mark.parametrize("changes", [{"horizon": "day"}, {"priority": "urgent-ish"}], ids=["horizon", "priority"])
+def test_a_plan_item_edit_with_a_value_its_declaration_refuses_is_refused_behind_an_open_save(
+        service, monkeypatch, changes):
+    """Defect: the same hiding for Planning, where a horizon or a priority the declaration does not allow queued behind
+    any open save and failed at its replay."""
     from evermatter import write_intake
 
     root = service.root
@@ -5690,8 +5692,7 @@ def test_a_plan_item_edit_with_a_value_its_declaration_refuses_is_refused_behind
     call(root, "plan_memory", action="add", collection=RELEASE_PLAN, why="plan the release",
          item={"title": "Ship it", "kind": "outcome", "status": "active", "commitment": "committed", "horizon": "week"})
     (row,) = call(root, "plan_memory", action="query", collection=RELEASE_PLAN)["rows"]
-    update = dict(action="update", collection=RELEASE_PLAN, item_id=row["id"], changes={"horizon": "day"},
-                  why="shorten the horizon")
+    update = dict(action="update", collection=RELEASE_PLAN, item_id=row["id"], changes=changes, why="change the item")
     with pytest.raises(OpError) as direct:
         call(root, "plan_memory", **update)
     assert direct.value.code == "INVALID_PLAN"
@@ -5961,6 +5962,40 @@ def test_an_add_with_two_bad_values_and_no_parent_is_refused_at_once_while_the_s
         assert "status must be one of" in message and "priority must be one of" in message
         assert "once committed, kind work-item takes an active parent" in message
         assert _queue_listing(root) == []
+    finally:
+        write_intake.stop(root)
+
+
+def test_a_committed_active_add_without_the_parent_its_kind_requires_is_refused_at_once_while_the_store_is_busy(
+        service, monkeypatch):
+    """Defect (2026-12-18): a committed, active item of a kind that takes a parent, sent with no parent while another
+    save was open, came back "Queued, not saved yet" and failed at its replay with INVALID_PLAN_RELATION. The kind's
+    parent rule and the add's own values decide that, so it is refused at once; the same add that names a parent
+    still queues, because a save already open may create that parent."""
+    from evermatter import write_intake
+
+    root = service.root
+    _create_release_plan_with_effort(root)
+    add = dict(action="add", collection=RELEASE_PLAN, why="plan it",
+               item={"title": "Ship it", "kind": "work-item", "status": "active", "commitment": "committed",
+                     "horizon": "week"})
+    with pytest.raises(OpError) as direct:
+        call(root, "plan_memory", **add)
+    assert direct.value.code == "INVALID_PLAN_RELATION"
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            first = _busy_call(root, "plan_memory", "principal:session-a", action="add", collection=RELEASE_PLAN,
+                               why="plan another", item={"title": "Platform", "kind": "area"})
+            assert first["state"] == "queued"
+            with pytest.raises(OpError) as refused:
+                _busy_call(root, "plan_memory", "principal:session-b", **add)
+            assert (refused.value.code, refused.value.message) == (direct.value.code, direct.value.message)
+            assert "takes an active parent of kind" in refused.value.message
+            assert [item["ref"] for item in _queue_listing(root)] == [first["queued_write"]["ref"]]
+
+            named = _busy_call(root, "plan_memory", "principal:session-b",
+                               **{**add, "item": {**add["item"], "parent": "platform"}})
+            assert named["state"] == "queued"
     finally:
         write_intake.stop(root)
 

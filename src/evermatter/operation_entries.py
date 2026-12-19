@@ -1039,7 +1039,7 @@ _REMAINING = {
         _row("inbound-links", "read_connections", ("target", "path", "continuation", "limit")),
         _row("resolve-entity", "read_connections", ("name", "entity_type", "entity_family", "limit"), ("name",)),
         _row("resolve-relation", "read_connections", ("path", "target", "query", "requested_relation", "limit", "continuation")),
-        _row("create-entity", "change_connections", ("entity_type", "entity_family", "registry_scope", "name", "slug", "summary", "why_in_kb", "tags", "connections", "affiliation", "relationship", "domain", "language", "repo", "license", "used_in", "decided", "project", "decision_status", "aliases", "identity_decision", "facets", "relations", "ref"), ("name",), verb="saved", custody=_custody("create", "entity_type", "name")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb and the `ref` field changed.
+        _row("create-entity", "change_connections", ("entity_type", "entity_family", "registry_scope", "name", "slug", "summary", "why_in_kb", "tags", "connections", "affiliation", "relationship", "domain", "language", "repo", "license", "used_in", "decided", "project", "decision_status", "aliases", "identity_decision", "facets", "relations", "ref"), ("entity_type", "name", "summary"), verb="saved", custody=_custody("create", "entity_type", "name")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb and the `ref` field changed.
         _row("accept-relation", "change_connections", ("path", "requested_relation", "ref", "expected_hash", "expected_fingerprint", "why", "vocabulary_ref", "vocabulary_fingerprint", "item_id"), ("why",), verb="updated", custody=_custody("update", "path", "ref", binding="relation_review", guard=(
             _guard("expected_hash", "content_hash", replaces=("item_id",)),
             _guard("expected_fingerprint", "as_sent", unsent="item_ref", replaces=("item_id",)),
@@ -1435,6 +1435,14 @@ def register_operations(command: str, parameters: Iterable[Any] | None = None) -
     if retain:
         _OPERATION_TABLE[command] = result
     return result
+
+
+def operation_required_fields(command: str, action: str) -> frozenset[str]:
+    """The fields that one operation of a grouped command declares required: the one place its callers read them."""
+    operations = register_operations(command)
+    if operations is None:
+        raise KeyError(command)
+    return operations.required_fields()[action]
 
 
 def converted_commands() -> tuple[str, ...]:

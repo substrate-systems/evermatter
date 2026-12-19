@@ -498,7 +498,9 @@ def value_refusal(
     without the item it names and again with that item as the store holds it, read by its key at the caller's
     version (`row_binding.edited_row_values`): the commit finds that item before it judges a value, and a
     store's commit checks its version first too. File-backed saves queue for their own checks at replay.
-    A value's refusal is given only where the store route is open and it is the commit's first refusal.
+    A value's refusal is given only where the store route is open and it is the commit's first refusal. An add of a
+    committed active item that names no parent and no area gets its kind's parent rule too
+    (`planning.new_item_parent_refusal`).
 
     Where the snapshot checks run (`write_intake_kept.person_parts_on`), the save also gets the
     writer's own first refusal for an undeclared or missing required field, and an edit by `item_id`
@@ -553,10 +555,18 @@ def value_refusal(
             stored = _edited_item(writer, manifest, call)
             refusal = None if stored is None else planning.supplied_value_refusal(
                 root, manifest, values, stored=stored)
-        if refusal is None and not snapshot_checks:
+        parent_rule = planning.new_item_parent_refusal(root, manifest, values) if refusal is None and action == "add" else None
+        if refusal is None and parent_rule is None and not snapshot_checks:
             return None
         call["collection"] = selector
         first = preview.row_save_refusal(root, "planning", action, call, released_manifest=manifest)
+        if parent_rule is not None and (
+            first is None or (first.code, first.details) == (parent_rule.code, parent_rule.details)
+        ):
+            # The hierarchy rule comes after every refusal of the writer's own, so it stands only where none
+            # came first; the snapshot's own refusal of the same rule is the same refusal.
+            by_declaration = True
+            return parent_rule
         if first is not None and snapshot_checks and first.code in records.DECLARATION_FIELD_CODES:
             by_declaration = first.code in records.DECLARED_NAME_CODES
             return first
@@ -573,7 +583,8 @@ def value_refusal(
         return refusal
     code = _public_error_code(refusal)
     remediation = (
-        collection_remediation(refusal) if refusal.code in records.DECLARATION_FIELD_CODES
+        collection_remediation(refusal)
+        if refusal.code in records.DECLARATION_FIELD_CODES or refusal.code == "INVALID_PLAN_RELATION"
         else collection_refs.RESEND_WITH_A_DECLARED_VALUE
     )
     kind = collection_refs.DeclaredValueError if by_declaration else OpError

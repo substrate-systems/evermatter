@@ -14264,11 +14264,10 @@ def op_connect_memory(
             limit=limit,
         )
     if operation == "create-entity":
-        missing = [
-            field
-            for field, value in (("entity_type", entity_type), ("name", name), ("summary", summary))
-            if not value
-        ]
+        # The operation entry declares which fields a creation needs (`operation_entries`); an empty one counts as missing.
+        required = operation_entries.operation_required_fields("connect_memory", "create-entity")
+        given = locals()
+        missing = [field for field in sorted(required) if not given[field]]
         if missing:
             named = ", ".join(missing)
             message = f"create-entity requires {named}."
@@ -18602,6 +18601,31 @@ def _source_kind_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exce
     return None
 
 
+def _missing_required_refusal(command_name: str) -> Callable[[Path, Mapping[str, Any]], Exception | None]:
+    """The request-only check of a grouped command whose operations declare required fields.
+
+    It judges only a field that every matching operation entry declares required and the call leaves null, with the
+    text the tool boundary gives the same call (`_validate_rendered_arguments`). It never judges an unexpected field:
+    a queued call carries its unset arguments as null.
+    """
+
+    def refusal_of(_vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+        from .cli_ops import INVALID_OPERATION_ARGUMENTS, OpError, argument_misfit_text
+
+        operations = operation_entries.OPERATIONS[command_name]
+        action = arguments.get(operations.selector)
+        matching = [entry for entry in operations.entries if entry.matches(action, arguments)]
+        misfits = [(sorted(key for key in entry.required if arguments.get(key) is None), entry) for entry in matching]
+        if not misfits or any(not missing for missing, _ in misfits):
+            return None
+        missing, entry = min(misfits, key=lambda item: len(item[0]))
+        return OpError(
+            INVALID_OPERATION_ARGUMENTS, argument_misfit_text(str(action), (), missing, entry.fields, entry.required)
+        )
+
+    return refusal_of
+
+
 #: The request-only check of each command whose own arguments can condemn a save before it waits. The keys
 #: are the registry's own command names. A check decides from the arguments alone, except the one cached read of
 #: an insert's vault mode; a refusal may read the vault only to list the caller's choices.
@@ -18613,6 +18637,7 @@ _ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception |
     operation_entries.PLANS.command: lambda _vault, arguments: plan_memory_module.reference_refusal(arguments),
     "capture_source": _source_kind_refusal,
     "add": _source_kind_refusal,
+    "connect_memory": _missing_required_refusal("connect_memory"),  # nosemgrep: ep-word-dict -- a registered command name.
 })
 
 
@@ -18729,9 +18754,21 @@ def _unreviewed_profile_observation_refusal(
     return refusal if changed is False else None
 
 
+def _episode_value_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
+    """The refusal that a recap's sensitivity class gets from the vault's registry, or None."""
+    try:
+        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+            return episode_memory_module.sensitivity_refusal(vault_root, dict(arguments))
+    except request_budget_module.ReadBudgetExhausted:
+        return None
+    except Exception:  # noqa: BLE001 - a registry that cannot be read is the commit's to judge
+        return None
+
+
 #: The busy check of each command whose saves carry values that a collection declares: each reads the
 #: declaration within the budget it is given and answers the refusal its own commit would give, or None.
 _DECLARED_VALUE_REFUSALS = MappingProxyType({
+    "episode_memory": _episode_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
     operation_entries.RECORDS.command: record_memory_module.value_refusal,
     operation_entries.PLANS.command: plan_memory_module.value_refusal,
     # The registry's own command names whose `note_type` argument the declared check resolves.

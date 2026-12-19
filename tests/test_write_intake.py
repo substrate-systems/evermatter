@@ -3076,6 +3076,56 @@ def test_a_busy_add_record_refuses_a_short_held_id_now_and_queues_a_full_one(
     assert _wait_for_state(vault, queued["queued_write"]["ref"], "failed")["error"]["code"] == "HELD_NOT_FOUND"
 
 
+def test_a_busy_episode_save_with_an_unregistered_sensitivity_class_is_refused_now_and_a_registered_one_queues(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect (2026-12-18): a recap that named a sensitivity class the registry does not hold, such as a near
+    spelling of a registered one, came back queued while another save was open and failed only at its replay."""
+    _writer, holder = managers
+    schema = (schema_module.load_source_schema(vault),)
+    episode = _command("episode_memory")
+    call = {"action": "record", "subject": "Harbour review", "summary": "A synthetic recap.",
+            "decided": ["Keep the schedule."], "sensitivity": ["financ"]}
+    with pytest.raises((ValueError, OpError)) as committed:
+        _send(episode, vault, call, injected=schema)
+    assert "SENSITIVITY_CLASS_UNKNOWN" in str(committed.value)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises((ValueError, OpError)) as refused:
+            _send(episode, vault, call, scope="principal:session-b", injected=schema)
+        assert str(refused.value) == str(committed.value)
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
+
+        queued = _send(episode, vault, {**call, "sensitivity": ["financial"]}, scope="principal:session-b",
+                       injected=schema)
+        assert queued["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_busy_create_entity_without_a_field_its_operation_requires_is_refused_before_queueing(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect (2026-12-18): an entity creation that left out its type queued while another save was open, because the
+    operation declared only its name as required, and the replay refused it for the missing type."""
+    _writer, holder = managers
+    connect = _command("connect_memory")
+    call = {"operation": "create-entity", "name": "Kestrel", "summary": "A synthetic concept named Kestrel."}
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as refused:
+            _send(connect, vault, call, scope="principal:session-b")
+        assert "entity_type" in refused.value.message
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
+
+        queued = _send(connect, vault, {**call, "entity_type": "concept"}, scope="principal:session-b")
+        assert queued["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
 def test_a_malformed_record_key_keeps_the_missing_collection_refusal(vault: Path, managers):
     record = _command("record_memory")
     call = {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item_key": "not-a-uuid",

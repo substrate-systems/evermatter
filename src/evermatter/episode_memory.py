@@ -482,6 +482,24 @@ def argument_refusal(arguments: dict[str, Any]) -> EpisodeError | None:
     return None
 
 
+def sensitivity_refusal(vault_root: Path, arguments: dict[str, Any]) -> sensitivity_classes.SensitivityError | None:
+    """The refusal that a `record` call's sensitivity gets from the vault's registry, or None.
+
+    It runs the check that `record` runs first, so a class the registry never held is refused with the same
+    error and the registered classes named. The registry is vault data, so the busy intake reads it only for
+    a save about to queue (`commands.declared_refusal_before_queueing`).
+    """
+    if arguments.get("action") != "record" or arguments.get("sensitivity") is None:
+        return None
+    try:
+        sensitivity_classes.validated(
+            vault_root, arguments["sensitivity"], sensitivity_classes.held_keys(vault_root)
+        )
+    except sensitivity_classes.SensitivityError as error:
+        return error
+    return None
+
+
 def record(
     vault_root: Path,
     source_schema: Any,

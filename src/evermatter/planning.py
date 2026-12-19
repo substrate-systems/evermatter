@@ -387,6 +387,35 @@ def supplied_value_refusal(
     return records.supplied_value_refusal(manifest, supplied)
 
 
+def new_item_parent_refusal(
+    vault_root: Path, manifest: collections.CollectionManifest, supplied: Mapping[str, Any]
+) -> CollectionError | None:
+    """The `INVALID_PLAN_RELATION` that an add of a committed active item gets for naming no parent, or None.
+
+    It is the one case of the hierarchy rule that the add's own values and the kind's registry `parents` decide
+    (`validate_hierarchy`): no parent and no area, so no other item is read. The commit judges the item's own values
+    before its hierarchy, so an item that they refuse is left to the commit. An add that names a parent or an area
+    is left to its commit too, as an earlier queued save may still create the item it names. An edit is never judged
+    here, as its stored item decides the rule.
+    """
+    try:
+        values, _ = _checked_new_item(vault_root, manifest, supplied)
+    except CollectionError:
+        return None
+    if (
+        _is_area(values) or not _committed(values) or values["lifecycle"] != "active"
+        or values.get("parent") is not None or values.get("area") is not None
+    ):
+        return None
+    planning_values = PlanningValues(vault_root)
+    try:
+        definition = planning_values.find("kind", values["kind"])
+    except Unavailable:
+        return None
+    parents = () if definition is None else tuple(definition.attributes.get("parents") or ())
+    return _rule_refusal(True, _parent_rule(values["kind"], parents, True, planning_values)) if parents else None
+
+
 def _governed_refusal(
     planning_values: PlanningValues, values: Mapping[str, Any], stored: Mapping[str, Any] | None, name: str
 ) -> CollectionError | None:
@@ -2450,7 +2479,11 @@ def _rule_error(own: bool, rule: str) -> Never:
     target all refuse with one text. A stored item keeps the plain refusal: its rule is not
     the caller's to fix, and a read must not blame the caller for a stored item.
     """
-    raise CollectionError("INVALID_PLAN_RELATION", _RELATION_REFUSAL, {"rule": rule} if own else {})
+    raise _rule_refusal(own, rule)
+
+
+def _rule_refusal(own: bool, rule: str) -> CollectionError:
+    return CollectionError("INVALID_PLAN_RELATION", _RELATION_REFUSAL, {"rule": rule} if own else {})
 
 
 def relation_refusal_message(error: CollectionError) -> str:
