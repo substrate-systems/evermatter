@@ -1136,8 +1136,6 @@ def test_collection_row_at_least_counts_a_turn_that_fixes_no_count() -> None:
     assert not incidents.collection_row(listed, before, {"collection": name})
 
 
-# Seeding and querying every distinct seed stack through the arm outlasts the default timeout.
-@pytest.mark.timeout(240)
 def _seed_stacks() -> list[tuple[str, ...]]:
     return sorted(
         {
