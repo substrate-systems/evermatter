@@ -2444,7 +2444,7 @@ def _curation_candidates(
     candidates = sorted(path for path in pages if path != subject and path not in profiles and _visible(keep, path))
     plan = semantic_language_registry.unit_query_plan(ctx.registry(), categories=sorted(categories))
     graph = ctx.graph()
-    labels, params = plan.predicate("u.unit_category", "u.unit_kind", epistemic_graph.extra_category_arm(graph, "u.node_key"))
+    labels, params = plan.predicate("u.unit_category", "u.unit_kind", epistemic_graph.extra_category_arm(graph, by_page=True))
     # A day early, so a page whose written day is earlier than the profile's only by its UTC offset still reaches `_not_before`.
     bound = temporal.parse(since)
     floor = (bound.day - timedelta(days=1)).isoformat() if bound is not None else since[:10]

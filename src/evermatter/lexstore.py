@@ -1415,7 +1415,7 @@ def _holds_extra_categories(conn: sqlite3.Connection) -> bool:
     ).fetchone() is not None
 
 
-def _extra_category_arm(conn: sqlite3.Connection) -> str | None:
+def _extra_category_arm(conn: sqlite3.Connection, *, parents_first: bool = False) -> str | None:
     """SQL that proposes `semantic_units u` rows by categories 2 and later, with `{labels}` for the bound labels.
 
     It is the second index arm of a category proposal (OpenSpec type-units-with-several-categories D5): an
@@ -1426,6 +1426,12 @@ def _extra_category_arm(conn: sqlite3.Connection) -> str | None:
     """
     if not _holds_extra_categories(conn):
         return None
+    if parents_first:
+        # A parent-index walk should only probe the selected units, even for a common category.
+        return (
+            f"EXISTS (SELECT 1 FROM {lexical_source(conn, UNIT_CATEGORIES)} c "
+            "WHERE c.parent_path = u.parent_path AND c.occurrence_key = u.unit_ref AND c.category_key IN ({labels}))"
+        )
     return (
         f"u.rowid IN (SELECT su.rowid FROM {lexical_source(conn, UNIT_CATEGORIES)} c "
         f"JOIN {lexical_source(conn, 'semantic_units')} su "
@@ -2169,11 +2175,11 @@ class _SelectedUnits:
             return [plan(clause.category_seeds, clause.kind_seeds) for clause in clauses]
         return [plan(categories or None, kinds or None)]
 
-    def predicate(self, plans: list[Any] | None) -> tuple[str, list[str]]:
+    def predicate(self, plans: list[Any] | None, *, parents_first: bool = False) -> tuple[str, list[str]]:
         """Conservative candidate SQL over `semantic_units u` for any of `plans`."""
         if plans is None:
             return "1", []
-        extra = _extra_category_arm(self.conn)
+        extra = _extra_category_arm(self.conn, parents_first=parents_first)
         parts = [plan.predicate("u.category", "u.kind", extra) for plan in plans]
         if not parts:
             return "0", []
@@ -16255,7 +16261,10 @@ class LexicalStore:
         plans = view.plans(
             categories=categories, kinds=kinds, clauses=dnf_clauses, registry_scope=registry_scope
         )
-        predicate, predicate_params = view.predicate(plans)
+        # Literal selection never ranks and needs no FTS5.
+        ranked = bool(tokens) and not literal_tokens
+        by_parent = parents_first and allowed_parent_paths is not None and not ranked
+        predicate, predicate_params = view.predicate(plans, parents_first=by_parent)
         params = list(predicate_params)
         clauses = [f"u.{col} = 1", predicate]
         page_join = ""
@@ -16311,8 +16320,6 @@ class LexicalStore:
             return stopped
 
         hits: list[SemanticUnitLexicalHit] = []
-        # Literal selection is exact metadata: it never ranks and needs no FTS5.
-        ranked = bool(tokens) and not literal_tokens
         if ranked and admitted_parent_paths is not None:
             # Statistics over the admitted parents' selected units, keyed and
             # tie-broken by public identity as the ranked hits are.
@@ -16428,7 +16435,7 @@ class LexicalStore:
                     [match, *params],
                 )
             else:
-                units = "semantic_units_by_parent" if parents_first and allowed_parent_paths is not None else "semantic_units"
+                units = "semantic_units_by_parent" if by_parent else "semantic_units"
                 rows = conn.execute(
                     f"SELECT {_OCCURRENCE_COLUMNS}, NULL AS lexical_score FROM {lexical_source(conn, units)} u{page_join} "
                     f"WHERE {where} ORDER BY u.updated DESC, u.parent_path DESC, u.source_order",

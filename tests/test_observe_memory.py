@@ -541,6 +541,19 @@ def test_a_category_list_files_the_unit_under_each_and_a_bad_list_is_refused_ali
     assert "- [requirement, constraint] Gate stays shut ^" in page.read_text(encoding="utf-8")
 
 
+def test_changing_only_a_compact_units_categories_keeps_its_context_and_tags(tmp_path: Path) -> None:
+    page = _write_page(tmp_path, source=_page_source(
+        "# Observe\n\n## Observations\n\n- [requirement] Close the gate #safety (at night) ^gate\n"
+    ))
+    gate = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[0]
+    commands.op_observe_memory(
+        tmp_path, path=PAGE, operation="update", unit_ref=gate.unit_ref, expected_fingerprint=gate.fingerprint,
+        expected_hash=_page_hash(page), category=["requirement", "constraint"], content=gate.content,
+    )
+    after = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[0]
+    assert (after.context, after.tags, after.unit_ref) == ("at night", ("safety",), gate.unit_ref)
+
+
 def test_an_update_without_a_category_keeps_every_category(tmp_path: Path) -> None:
     page = _write_page(
         tmp_path,
@@ -2062,6 +2075,24 @@ def _write_belief_page(root: Path) -> Path:
 def _belief_unit(root: Path):
     state = semantic_index.current_parent_index_state(root, PAGE)
     return next(unit for unit in state.document.units if unit.kind == "belief")
+
+
+def test_recategorising_a_belief_keeps_its_assessed_claim(tmp_path: Path) -> None:
+    page = _write_belief_page(tmp_path)
+    before = _belief_unit(tmp_path)
+    change = dict(
+        path=PAGE, unit_ref=before.unit_ref, expected_fingerprint=before.fingerprint,
+        expected_hash=_page_hash(page), category=["belief", "risk"], content=before.content,
+    )
+    with request_scope(owner_principal(surface="cli")):
+        for operation in ("validate", "update"):
+            result = commands.op_observe_memory(tmp_path, operation=operation, **change)
+            assert "relations_dropped" not in result
+
+    after = _belief_unit(tmp_path)
+    assert after.category_keys == ("belief", "risk")
+    assert (after.credence_holder, after.credence) == (before.credence_holder, before.credence)
+    assert [(edge.kind, edge.target) for edge in after.relations] == [("assesses", "[[Observe]]")]
 
 
 def test_a_prose_only_belief_update_refuses_to_drop_its_assessed_claim(tmp_path: Path) -> None:

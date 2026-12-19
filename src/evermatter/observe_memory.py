@@ -642,15 +642,25 @@ def observe_memory(
             else _canonical_category(category)
         )
         normalized_content = str(content).strip()
-        if "[[" in normalized_content:
+        base_unit = current_unit if proposal_mode == "update" else None
+        # A category edit reclassifies the same claim. A new text or kind must not inherit its evidence.
+        reclassified = (
+            base_unit if base_unit is not None and selected_kind == base_unit.kind
+            and normalized_content == base_unit.content and normalized_category != _authored_categories(base_unit)
+            else None
+        )
+        if "[[" in normalized_content and reclassified is None:
             # A link in a unit is stored as the vault stores one in a note body: `[[Title]]` becomes
             # the page's path form. A forward reference stays as written.
             normalized_content, link_warnings = vault.normalize_body_wikilinks(
                 normalized_content, vault_root, resolver=find.writer_resolver_snapshot(vault_root)
             )
-        normalized_tags = _canonical_tags(tags or [])
-        normalized_context = _canonical_context(context)
-        base_unit = current_unit if proposal_mode == "update" else None
+        normalized_tags = (
+            tuple(reclassified.tags) if reclassified is not None and tags is None else _canonical_tags(tags or [])
+        )
+        normalized_context = (
+            reclassified.context if reclassified is not None and context is None else _canonical_context(context)
+        )
         normalized_verdict = _resolve_verdict(
             verdict, base_unit, language,
         )
@@ -729,7 +739,9 @@ def observe_memory(
             # Every relation is a provenance link to captured material, so the unit commits
             # compact and each target lands in its page field in the same atomic write.
             normalized_relations = ()
-        if base_unit is not None and relations is None and base_unit.relations:
+        if reclassified is not None and relations is None:
+            normalized_relations = tuple((edge.kind, edge.target) for edge in reclassified.relations)
+        elif base_unit is not None and relations is None and base_unit.relations:
             # `relations` replaces on update, so a call that omits it removes every relation the
             # unit had. A list the caller sent, even an empty one, is its stated intent.
             dropped_relations = tuple((item.kind, item.target) for item in base_unit.relations)

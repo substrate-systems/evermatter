@@ -19,7 +19,7 @@ An inventory of `src/evermatter` at this change's base found 76 places that read
 **Non-goals**
 - No change to `kind`: a unit still has exactly one kind.
 - Pack changes are limited to two: shipped category `question` gains the existing `question` trait, and shipped category `goal` is added with no trait. No other shipped entry changes.
-- Goal capture and goal enforcement are outside this change. So are the `standing` trait and its readers, which change `serve-standing-rules` adds.
+- Goal capture and enforcement stay separate. This change adapts the reader that `serve-standing-rules` shipped.
 
 ## Decisions
 
@@ -64,9 +64,9 @@ An anonymous unit's reference is its fingerprint: `parent#unit-<fingerprint>` (`
 
 ### D4. Traits
 
-`language.unit_has(unit, trait)` is true when the unit's kind or any of its categories carries the trait. Every trait reader in this change goes through it, and `categories_with(trait)` stays for building candidate SQL.
+`language.unit_has(unit, trait)` is true when the unit's kind or any of its categories carries the trait. Retrieval, routing and review classify units through it. Candidate SQL uses `categories_with(trait)`. The kind alone governs structure and metadata. A category with `credence` cannot make a unit a belief or permit a credence field.
 
-**Positions and standing rules.** `serve-standing-rules` leaves a unit that carries `position` out of the standing-rules block. Under the union, a `[preference, constraint]` unit is a position and is served as one, not as a standing rule. Its standing-rules reader tests `unit.category in categories` today, so this change switches that test to `unit_has` once that change has merged, or in the same pull request if it merges first.
+**Positions and standing rules.** `serve-standing-rules` leaves a unit that carries `position` out of the standing-rules block. Under the union, a `[preference, constraint]` unit is a position and is served as one, not as a standing rule. The standing reader uses `unit_has` for both inclusion and position exclusion.
 
 ### D5. Filters
 
@@ -76,7 +76,11 @@ An anonymous unit's reference is its fingerprint: `parent#unit-<fingerprint>` (`
 - `$contains` keeps its substring meaning, and matches when any category contains the operand.
 - `$exists` is unchanged. `$all` stays refused, as for every string field.
 
-For a single-category unit, every existing filter keeps its result. The candidate SQL is a `UNION` of two arms, each read through an index. The first arm reads `semantic_units` by `category`, as today. The second reads `unit_categories` by `category_key`, then fetches each unit by its key. A correlated `EXISTS` inside an `OR` would stop SQLite from planning the OR as an index union, and every category-seeded read would scan `semantic_units`. The union proposes each unit once. `$ne` is decided on the interpreted unit, never by a row for another category. The exact check runs on the interpreted unit, as today.
+A positive `unit.category` equality or inclusion can seed a search. SQL joins the primary category and kind fallback to a secondary lookup with `OR`. The independent `IN` subquery seeks matching keys in `unit_categories` and finds occurrences by parent and unit reference. The graph uses node keys. SQLite can use an index for each arm. A match in both arms proposes the unit once.
+
+When a parent index drives the read, each selected unit probes its own secondary rows with `EXISTS`. Profile curation uses the same approach within each page. This avoids collecting every matching unit in the vault for each chunk.
+
+`unit.category_key` compares authored keys. It supplies no category seed. Eligibility checks the primary column for a single category. A lookup by parent and occurrence leaves a unit with extra rows undecided until the exact check. Existence keeps its scalar test. No negative, substring or arbitrary Boolean filter promises an indexed seed. The exact check evaluates the predicate on the interpreted unit.
 
 ### D6. Definitions and skills on demand
 
@@ -87,7 +91,8 @@ For a single-category unit, every existing filter keeps its result. The candidat
   Kinds and relations keep their own `teach` rule, and no other registry changes.
 - `schema.inspect` with subject `categories` returns each entry's `description`, `teach` and `skill`, with the same resolution rule.
 - The shipped `goal` entry carries a `teach` line.
-- The shipped context-roles registry (`_scaffold/_Schema/context-roles.yaml`) adds `goal` to the `preferences` role's `categories`. Profile curation reads only categories of roles with `projection: curation`, so without the mapping a `[goal]` unit would never be proposed as a profile line.
+- The shipped context-roles registry (`_scaffold/_Schema/context-roles.yaml`) adds `goal` to the `preferences` role's `categories`. This role also selects ordinary working-set items. Goals share its existing budget and can displace preferences. They keep their category in provenance. The mapping adds no cue or position trait.
+- Curation reads roles with `projection: curation`. A visible, live page outside the profiles must belong to the domain or have a link from the profile. The page and the current unit must pass the profile's freshness checks. Within the existing limits, the unit supplies evidence for review. Only an explicit edit changes the profile.
 - Bootstrap does not change.
 
 ### D7. Profiles
@@ -105,7 +110,8 @@ Profile lines are budgeted first. Definitions fill what is left of `budgets.prof
 - `add_observation` and `observe_memory` accept `category` as a string or a list of strings.
 - Validation runs the parser's list rules, so validate and commit agree.
 - An update with a new list replaces the whole list, and an update without `category` keeps it.
-- `show-existing-observations-before-append`: an append that names several categories needs a current read of each named category that already holds an observation.
+- With the same kind and text, a category change keeps omitted context, tags, attribution, dates and relations. This applies to authored links and stored relationships. An explicit replacement still takes effect. Rewriting the text or changing the kind retains the existing update rules. Assessment and supersession keep their own rules.
+- `show-existing-observations-before-append` owns read proofs. When that change adds the check, it must cover every populated category in the list.
 
 ### D9. Migration through the parser pass
 
@@ -127,7 +133,7 @@ Profile lines are budgeted first. Definitions fill what is left of `budgets.prof
 ### D10. Measurement
 
 - **Pass duration.** Run the parser pass and re-embed once on a synthetic vault at realistic counts, on a local machine after `harness resources admit`. The figure goes to the programme's private evidence. This design records only whether the release note must warn about a long pass.
-- **Filter latency.** The latency suite's synthetic vault gains multi-category units, and its cases gain a `unit.category` filter. Then `latency-measurements.yml` measures the change before and after merge, and the release evidence cites the run ids.
+- **Filter latency.** The latency suite's synthetic vault gains multi-category units, and its cases gain a `unit.category` filter. Each arm records its p95 in the JUnit results from `latency-measurements.yml`. Release evidence cites the runs before and after merge.
 
 ### D11. Category readers (76 sites)
 
@@ -139,7 +145,7 @@ Profile lines are budgeted first. Definitions fill what is left of `budgets.prof
 | `semantic_units.py` | `SemanticUnit` fields and `to_dict` | PRIMARY plus list (D2) |
 | `semantic_units.py` | `_semantic_unit_signature` | D3 |
 | `unit_rows.py` | `build`, `lexical_columns` | SET, DS: emits `unit_categories` rows |
-| `lexstore.py` | `_UNIT_AXIS_COLUMNS`, `_selected_axis_labels`, `_SelectedUnits.predicate` | SET, DS: two-arm `UNION` (D5). Inside an `$or` or `$not` filter tree, the second arm is an index-served `IN` subquery. |
+| `lexstore.py` | `_UNIT_AXIS_COLUMNS`, `_selected_axis_labels`, `_SelectedUnits.predicate` | SET, DS. D5 distinguishes resolved category seeds, parent probes and authored-key checks. |
 | `lexstore.py` | `_SelectedUnits.matches`, eligibility unit dicts | SET |
 | `lexstore.py` | `excluded_categories_by_parent` | SET: a unit is excluded when any category is excluded |
 | `lexstore.py` | `unit_categories_of`, `units_of` | SET: return the category set per unit |

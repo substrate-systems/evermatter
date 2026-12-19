@@ -1561,6 +1561,18 @@ def test_single_category_units_keep_the_references_they_had_before_category_list
     ]
 
 
+def test_a_category_trait_cannot_turn_a_claim_into_a_belief() -> None:
+    registry = semantic_language_registry.load_registry(proposal={
+        "schema_version": 1, "kinds": {},
+        "categories": {"estimate": {"description": "An estimate", "traits": ["credence"]}},
+    })
+    document = parse_semantic_units(
+        "## Claim\n- category: fact, estimate\n- credence: likely\n\nThe ferry arrives at eleven.\n",
+        language_registry=registry,
+    )
+    assert [error.code for error in document.errors] == ["misplaced_rich_credence"]
+
+
 def test_each_category_of_an_anonymous_unit_is_part_of_its_reference() -> None:
     def reference(label: str) -> str:
         return parse_semantic_units(f"- [{label}] The gate stays shut\n", path="page.md").units[0].unit_ref

@@ -67,7 +67,7 @@ roles:
     cues: ["who is", "what is", "remind me about"]
 
   preferences:
-    description: Stated inclinations that should shape a recommendation.
+    description: Preferences and goals that should shape a recommendation.
     lane: units
     # Profile curation reads new units of these categories (a vault adds its own through its overlay).
     projection: curation

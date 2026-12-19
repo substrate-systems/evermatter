@@ -522,6 +522,33 @@ def test_linking_a_compact_unit_in_store_mode_requires_a_rich_kind(served, write
     assert rows(served, "SELECT relation_type FROM store_relationships") == [("supports",)]
 
 
+def test_reclassifying_a_claim_preserves_authored_and_stored_links(served, writer):  # noqa: F811
+    page = "Knowledge Base/Notes/Observations/Tide.md"
+    original = (
+        b"---\ntitle: Tide\ntype: insight\nstatus: active\n"
+        b"exomem_id: 03b68654-8da6-433f-82fa-b8239668e43a\n---\n\n# Tide\n\n"
+        b"## Claim\n- id: tide\n- category: rule\n- relations: evidenced_by: [[Knowledge Base/Notes/Alpha]]\n\nCheck the tide.\n\n"
+        b"## Claim\n- id: schedule\n\nRead the schedule.\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the schedule.", puts=(write.PagePut(page, original),),
+    ))
+    with library_scope():
+        commands.op_observe_memory(
+            served, path=page, operation="assess", unit="tide", reason="Record support.",
+            relations=[{"kind": "supports", "target": "[[#^schedule]]"}],
+        )
+        claim = commands.op_read_memory(served, path=page, units=True)["units"][0]
+        result = commands.op_observe_memory(
+            served, path=page, operation="update", unit=claim["id"], content="Check the tide.",
+            category=["rule", "constraint"], reason="Classify the constraint.",
+        )
+    assert "relations_dropped" not in result
+    assert result["unit"]["categories"] == ["rule", "constraint"]
+    assert b"evidenced_by: [[Knowledge Base/Notes/Alpha]]" in stored_body(served, page)
+    assert rows(served, "SELECT relation_type FROM store_relationships WHERE retired_revision IS NULL") == [("supports",)]
+
+
 def test_a_rule_that_replaced_a_unit_of_another_category_keeps_its_pair(served, writer):  # noqa: F811
     """The store keeps the replacement only as an edge, so the page's text names neither end. Without the pair,
     recall shows a changed rule as if it had always held."""

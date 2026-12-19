@@ -15,9 +15,13 @@
 - **WHEN** a caller updates the content of a `[requirement, constraint]` unit without naming `category`
 - **THEN** the unit keeps both categories in their order
 
-### Requirement: A Multi-Category Append Reads Each Populated Category
-An append that names several categories SHALL need a current read of each named category that already holds an observation.
+### Requirement: Category Edits Preserve Omitted Evidence
+When an update changes categories but keeps the text and kind, validation and commit SHALL preserve omitted metadata, authored links and stored relationships. The writer SHALL apply explicit replacements under the existing update rules. A change to text or kind SHALL retain its existing relation rules.
 
-#### Scenario: Both populated categories must be read
-- **WHEN** a caller appends `[requirement, constraint]` to a page whose `requirement` and `constraint` categories both hold observations, with a read of `requirement` only
-- **THEN** nothing is saved, and the response names `constraint` as the category to read first
+#### Scenario: Reclassify a claim without resending its links
+- **WHEN** an author adds a category to an unchanged claim without supplying `relations`
+- **THEN** the claim keeps its `evidenced_by` link and its stored relationships
+
+#### Scenario: Replace links explicitly
+- **WHEN** an author changes the categories of an unchanged claim and sends an empty `relations` list
+- **THEN** the writer removes optional relations under the same rules as any explicit replacement

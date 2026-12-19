@@ -19,16 +19,20 @@ While the parser pass has not read a page under the parser that accepts several 
 - **WHEN** a constraint-category query runs before the rederive pass has reached a page
 - **THEN** the result carries the parser-pass warning and does not claim that the page holds no constraint unit
 
-### Requirement: Traits Are The Union Over A Unit's Kind And Categories
-A unit SHALL have a trait when its kind or any of its categories carries that trait in the registry. Every reader that decides behaviour from a trait SHALL use that union. Any remaining reader that branches on a category key SHALL be named as debt.
+### Requirement: Classification Uses Traits From The Kind And All Categories
+Retrieval, routing and review SHALL classify a unit using the union of traits on its kind and all its categories. The parser and writer SHALL use the kind alone to determine permitted metadata and required evidence. Any remaining reader that branches on a category key SHALL be named as debt.
 
 #### Scenario: A second category confers a position
 - **WHEN** a unit carries categories `fact` and `preference`, and only `preference` carries the `position` trait
 - **THEN** the unit is served as the person's own position
 
-#### Scenario: A vault category's trait reaches every reader
-- **WHEN** a vault adds category `house_rule` with a trait, and a unit carries `[decision, house_rule]`
-- **THEN** every reader of that trait treats the unit as having it, with no code change
+#### Scenario: A vault category can supply a routing trait
+- **WHEN** a vault adds category `house_rule` with the `standing` trait, and a unit carries `[decision, house_rule]`
+- **THEN** the standing reader considers the unit under the same rules as any other standing unit
+
+#### Scenario: A category cannot grant belief semantics
+- **WHEN** a claim has a category with the `credence` trait
+- **THEN** the claim remains a claim and its author cannot add belief metadata to it
 
 ### Requirement: Category Definitions Are Served On Demand
 A category entry MAY set `teach`, at most 160 characters, and `skill`, the name of a skill that applies to units of the category. `schema.inspect` with subject `categories` SHALL return each entry's `description`, `teach` and `skill`. A read SHALL serve a `skill` only when it names a skill the caller can see, and SHALL otherwise mark it unresolved without the name. Bootstrap SHALL NOT carry category definitions. The shipped pack SHALL include category `goal` with a `teach` line and no trait.
@@ -46,14 +50,15 @@ A category entry MAY set `teach`, at most 160 characters, and `skill`, the name 
 - **THEN** it carries no category definitions
 
 ### Requirement: Shipped Goal Units Reach Profile Curation
-The shipped context roles SHALL map `goal` to a role that profile curation reads.
+The shipped `preferences` role SHALL include `goal` for working-set selection and profile curation. Goals and preferences SHALL share the role's budget and retain their category labels.
 
-#### Scenario: A goal is proposed as a profile line
-- **WHEN** a person saves `- [goal] Run a half marathon this spring` in a domain with a profile
-- **THEN** profile curation proposes it as a candidate profile line
+#### Scenario: A fresh goal prompts review
+- **GIVEN** a dated domain profile and a visible active note in its domain, outside the profile pages
+- **WHEN** the newer note contains a current `[fact, goal]` unit newer than the profile and within the curation limits
+- **THEN** the `profile.curation` item includes the unit reference as evidence and leaves the profile unchanged
 
 ### Requirement: Categories Preserve The Separate Epistemic State
-A change to a unit's categories SHALL keep its provenance, evidence, `asserted_by`, `modality`, `as_of`, `until`, `credence`, `credence_holder` and `credence_basis` as they were. A category SHALL NOT derive any of those fields, turn a view into a fact, or add credence to a claim.
+Changing only a unit's categories SHALL keep its provenance, evidence, `asserted_by`, `modality`, `as_of`, `until`, `credence`, `credence_holder` and `credence_basis` as they were. A category SHALL NOT derive any of those fields, turn a view into a fact, or add credence to a claim.
 
 #### Scenario: A view stays attributed after it gains a category
 - **WHEN** a rich unit holding the owner's view that backups must be encrypted gains category `goal`

@@ -14467,10 +14467,10 @@ def unit_node_categories(metadata: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(str(category or "") for category in (metadata.get("categories") or (metadata.get("category"),)))
 
 
-def extra_category_arm(conn: sqlite3.Connection, node_key: str = "graph_nodes.node_key") -> str | None:
+def extra_category_arm(conn: sqlite3.Connection, *, by_page: bool = False) -> str | None:
     """SQL that proposes unit rows by categories 2 and later, with `{labels}` for the bound labels.
 
-    `node_key` names the outer query's node key column.
+    A page walk binds the outer unit as `u`. Global searches use `graph_nodes`.
 
     The second index arm of a category proposal (D5): an uncorrelated `node_key IN` subquery, so SQLite plans
     `primary OR extra` as a multi-index OR; a correlated `EXISTS` would scan every node. None while the graph has
@@ -14480,8 +14480,14 @@ def extra_category_arm(conn: sqlite3.Connection, node_key: str = "graph_nodes.no
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (UNIT_CATEGORIES,)
     ).fetchone() is None:
         return None
+    if by_page:
+        # Curation already bounds the pages. Building a vault-wide list for each chunk wastes that bound.
+        return (
+            f"EXISTS (SELECT 1 FROM {trusted_source(conn, UNIT_CATEGORIES)} c "
+            "WHERE c.path = u.path AND c.node_key = u.node_key AND c.category_key IN ({labels}))"
+        )
     return (
-        f"{node_key} IN (SELECT c.node_key FROM {trusted_source(conn, UNIT_CATEGORIES)} c "
+        f"graph_nodes.node_key IN (SELECT c.node_key FROM {trusted_source(conn, UNIT_CATEGORIES)} c "
         "WHERE c.category_key IN ({labels}))"
     )
 
