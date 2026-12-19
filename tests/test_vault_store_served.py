@@ -3526,6 +3526,41 @@ def test_a_governed_trash_and_its_recovery_settle_exactly_behind_a_derivation_ba
     assert call(stored, "read_memory", path=BETA)["path"] == BETA
 
 
+def test_a_recovery_before_its_deletion_settles_is_refused_and_a_retry_returns_the_page(stored, service, monkeypatch):
+    """A recovery staged over a deletion that had not settled named the deletion's pending marker as its guard.
+    The vector drain accepts only a settled guard, so the recovered page stayed hidden for good."""
+    from test_vault_store_embeddings import catch_up, install_encoder
+
+    install_encoder(monkeypatch)
+    govern(stored, BETA)
+    derived(stored)
+    catch_up(stored)
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(lifecycle, "finish_deletion", lambda *args, **kwargs: False)
+        call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True, force_orphan=True)
+    [deletion] = tombstones(stored)
+    assert deletion["state"] == "pending"
+    [item] = deletion["manifest"]
+    with monkeypatch.context() as lagging:
+        # The deletion's derived rows still wait in the batch when the owner recovers.
+        lagging.setattr(lifecycle, "classify_deletion", lambda operation: None)
+        with pytest.raises(ValueError, match="GOVERNED_DELETION_PENDING"):
+            call(stored, "manage_memory_file", operation="recover", trash_path=item["trash_path"])
+    assert not list(lifecycle._recovery_root(stored).glob("*.json"))
+    call(stored, "manage_memory_file", operation="recover", trash_path=item["trash_path"])
+    catch_up(stored)
+    worker = semantic_drain.StoreVectorDrain(stored).start()
+    try:
+        deadline = time.monotonic() + 30
+        while lifecycle.is_tombstoned(stored, BETA):
+            assert time.monotonic() < deadline, "the recovered page stayed hidden"
+            time.sleep(0.05)
+    finally:
+        worker.stop()
+    assert call(stored, "read_memory", path=BETA)["path"] == BETA
+    assert lifecycle.reconcile(stored, dry_run=True)["repairs"] == []
+
+
 @pytest.mark.parametrize("pending", [False, True], ids=["committed_deletion", "pending_deletion"])
 def test_a_recovered_page_returns_when_the_vector_drain_catches_up(stored, service, monkeypatch, pending):
     """The vectors came back but the recovery stayed staged until the owner ran reconcile."""

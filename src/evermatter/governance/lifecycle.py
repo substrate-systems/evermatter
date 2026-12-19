@@ -2532,6 +2532,18 @@ def _recovery_guard_path(tombstones: Path, event_id: str, guard_id: str) -> Path
     return tombstones / (f"recovery-{event_id}.json" if guard_id == event_id else f"{guard_id}.json")
 
 
+def _staged_guard_path(vault_root: Path, marker: Mapping[str, Any]) -> Path | None:
+    """The guard a staged recovery names, or None for an older marker that names none.
+
+    Reconcile and the intent resolver take the guard from here: a lookup by trash path takes the first
+    marker that covers the item, which need not be this recovery's guard.
+    """
+    event_id, guard_id = marker.get("event_id"), marker.get("guard_id")
+    if not (receipts._hex(event_id) and receipts._hex(guard_id)):
+        return None
+    return _recovery_guard_path(_tombstone_root(vault_root), str(event_id), str(guard_id))
+
+
 def recovery_signature(vault_root: Path, path: Path, marker: Mapping[str, Any]) -> tuple[Any, Any]:
     """What must change before a staged recovery that its proof left to reconcile is worth proving again.
 
@@ -2640,7 +2652,9 @@ def reconcile(vault_root: Path, *, dry_run: bool = False) -> dict[str, Any]:
         for path, marker in recovery_markers:
             if not _marker_shape_valid(marker, frozenset({"recovery"}), records):
                 continue
-            operation = _operation_from_marker(vault_root, path, marker)
+            operation = _operation_from_marker(
+                vault_root, path, marker, guard_path=_staged_guard_path(vault_root, marker),
+            )
             if operation is None:
                 continue
             current = classify_recovery(operation)
@@ -2696,7 +2710,10 @@ def _resolve_intent(vault_root: Path, intent: Mapping[str, Any]) -> str | None:
             return str(intent.get("prior"))
         if not _marker_shape_valid(marker, allowed, records):
             return None
-        lifecycle = _operation_from_marker(vault_root, path, marker)
+        lifecycle = _operation_from_marker(
+            vault_root, path, marker,
+            guard_path=_staged_guard_path(vault_root, marker) if operation_name == "governed_recovery" else None,
+        )
         if lifecycle is None:
             return None
         current = (
