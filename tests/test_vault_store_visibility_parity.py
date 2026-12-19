@@ -90,6 +90,7 @@ LINEAGE_REFUSALS: dict[str, str] = {
         "record_memory:inspect", "record_memory:query", "record_memory:validate",
     ), "COLLECTION_NOT_FOUND"),
     **dict.fromkeys(("adoption_studio:status", "adoption_studio:work-item"), "RUN_NOT_FOUND"),
+    "remove_source": "OWNER_ONLY",
     **dict.fromkeys((
         "audit", "connect_memory:suggest-relations", "maintain_memory:audit", "maintain_memory:backfill-ids",
         "maintain_memory:fix", "maintain_memory:path-variants", "maintain_memory:reconcile",
@@ -144,7 +145,6 @@ LINEAGE_NO_PAGE: dict[str, str] = {
     "govern_memory:simulate": "the counts of the simulated paths",
     "inspect_source_url": "the state of a URL that no Source holds",
     "list_trash": "the trash, which holds nothing",
-    "remove_source": "the refusal of an install without an owner sign-in",
     "manage_memory_file:trash-list": "the trash, which holds nothing",
     "memory_settings": "the settings",
     "plan_memory:inspect": "the planning inventory",
