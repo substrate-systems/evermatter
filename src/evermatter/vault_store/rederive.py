@@ -23,6 +23,7 @@ import functools
 import json
 import logging
 import sqlite3
+import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -107,7 +108,8 @@ CURRENT = "current"
 REBUILDING = "rebuilding"
 
 #: What ``pending`` and one ``settle`` call report. A batch is bounded so that a request waits for
-#: at most one. ``READY`` is only ``pending``'s answer: a batch can run.
+#: at most one, and the store thread's batch also by time (``settle``'s ``deadline``). ``READY`` is
+#: only ``pending``'s answer: a batch can run.
 IDLE = "idle"
 WAITING = "waiting"
 READY = "ready"
@@ -416,13 +418,20 @@ def waiting_on(conn: Connection, root: Path) -> int:
     return sum(is_overlay_source(root, rel, overlays=overlays) for rel in named)
 
 
-def settle(root: Path, writer) -> str:
+def settle(
+    root: Path, writer, *, deadline: float | None = None, stop: Callable[[], bool] | None = None,
+) -> str:
     """Derive one batch of pages again toward the overlay revision, or say why none can run.
 
     A page's rows are derived from the disk's registries, so the batch waits until the projector has
     put every overlay file on disk. Each batch derives the stored pages after the cursor in path
     order, so a kill-free run and a resumed run write the same rows. The last batch records the
     revision that the rows now reflect.
+
+    With a ``deadline``, as the store thread runs it, the batch derives its pages in pieces sized to
+    the time left (``_derive_pieces``) and ends at the first piece boundary where the deadline has
+    passed or ``stop`` is true, such as when a request waits. It commits the pages derived so far and
+    saves the cursor at the last of them, so the next batch starts at the page after it.
     """
     conn = writer.connection
     due, registry = _due(conn, root)
@@ -450,11 +459,12 @@ def settle(root: Path, writer) -> str:
         # The batch starts from the catalogue resolver that the last batch or commit left (one per pass,
         # not one per batch) while the store still stands at that triple, and builds one when it does not.
         before = resident_catalogue.batch_start(root, tx, revision)
-        delta = derive.rederive_pages(tx, root, paths, before=before) if paths else None
+        derived, delta = _derive_pieces(tx, root, writer, paths, before, deadline=deadline, stop=stop)
         # A batch changes derived rows, and the last one the registry state, with no page commit.
         # Moving the store revision makes every cache keyed on it see that change (task 3.3).
         tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision + 1,))
-        if len(paths) < BATCH_PAGES:
+        # Only a batch that found fewer pages than its ceiling and derived them all reached the end.
+        if derived == len(paths) < BATCH_PAGES:
             _set(tx, REGISTRY_REVISION, str(target))
             overlay = tx.execute(
                 "SELECT value FROM store_meta WHERE key = ?", (OVERLAY_REVISION,)
@@ -477,21 +487,23 @@ def settle(root: Path, writer) -> str:
             tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
             outcome = DONE
         else:
-            following = {"target": target, "after": paths[-1], **_generation()}
+            # A batch that stopped early resumes after the last page it derived and counts only those.
+            last = paths[derived - 1]
+            following = {"target": target, "after": last, **_generation()}
             if registry.parser_behind:
                 if cursor is None:
                     # Measure once. A concurrent write can invalidate the figures but must not force another scan.
                     done, total = tx.execute(
                         f"SELECT SUM(path <= ?), COUNT(*) FROM ({_page_domain(tx)})",
-                        (paths[-1],),
+                        (last,),
                     ).fetchone()
                 elif done is not None:
                     # A batch can drop its own unowned files. Check its bounded set after derivation.
                     remaining = tx.execute(
                         f"SELECT COUNT(*) FROM ({_page_domain(tx, 'WHERE path IN (SELECT value FROM json_each(?1))')})",
-                        (json.dumps(paths),),
+                        (json.dumps(paths[:derived]),),
                     ).fetchone()[0]
-                    done = done + remaining if remaining == len(paths) else None
+                    done = done + remaining if remaining == derived else None
                 if done is not None:
                     following.update(revision=revision + 1, lexical_revision=lexical_revision(tx),
                                      pages_done=done, pages_total=total)
@@ -534,6 +546,51 @@ def _counts(cursor: dict | None, revision: int, stamp: str | None) -> tuple[int 
 def progress(conn: Connection, revision: int) -> tuple[int | None, int | None]:
     """Read the last committed batch's figures, unknown once the page domain may have changed."""
     return _counts(_cursor(conn), revision, lexical_revision(conn))
+
+
+def _derive_pieces(
+    tx: Connection, root: Path, writer, paths: list[str], before: tuple, *,
+    deadline: float | None, stop: Callable[[], bool] | None,
+) -> tuple[int, derive.ResolverDelta | None]:
+    """Derive the first pages of ``paths`` in path order from the catalogue at ``before``.
+
+    Return how many it derived and the last derivation's delta, whose catalogue covers every page
+    derived, or None when there was no page. Without a deadline it derives them all in one derivation.
+    With one, each piece takes the pages that fit in the time left at the cost per page of the last
+    piece on this writer, one page while it has none, and the pieces stop once not one more page fits
+    or ``stop`` is true. The first piece always derives a page, so that a busy store still moves the pass.
+    """
+    if not paths:
+        return 0, None
+    if deadline is None:
+        return len(paths), derive.rederive_pages(tx, root, paths, before=before)
+    derived, delta = 0, None
+    while derived < len(paths):
+        fit = _pages_that_fit(writer, deadline - time.monotonic())
+        if derived and (not fit or (stop is not None and stop())):
+            break
+        # One derivation per piece, not per page: each derivation loads again the registries and claim
+        # rules that it derives under, so pieces of one page would repeat that work for every page.
+        piece = paths[derived:derived + max(fit, 1)]
+        began = time.monotonic()
+        # The resident catalogue stands at ``before`` until the batch commits, so a later piece starts
+        # from the catalogue that the piece before it left, never from the resident one.
+        delta = derive.rederive_pages(
+            tx, root, piece, before=before, catalogue=None if delta is None else delta.catalogue,
+        )
+        writer.handle.registry_page_seconds = (time.monotonic() - began) / len(piece)
+        derived += len(piece)
+    return derived, delta
+
+
+def _pages_that_fit(writer, seconds: float) -> int:
+    """How many pages of a batch fit in ``seconds`` at the cost per page measured on this writer."""
+    if seconds <= 0:
+        return 0
+    page = writer.handle.registry_page_seconds
+    if page is None:
+        return 1
+    return min(BATCH_PAGES, int(seconds / page)) if page else BATCH_PAGES
 
 
 def _create_owner_objects(tx: Connection, root: Path) -> None:
