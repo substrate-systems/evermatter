@@ -330,15 +330,10 @@ def _past_deadline() -> RequestBudget | None:
     return budget if budget is not None and budget.remaining() <= 0 else None
 
 
-def skipped_at_deadline(stage: str) -> bool:
-    """Whether the call's deadline has passed, so `stage` must not start; records it as skipped when so.
-
-    For a stage whose cost is reads that can each wait on a cold disk: once the client has stopped
-    listening, starting one serves nobody. With time left, or no budget bound, it answers False and
-    records nothing, so a call inside its budget runs every stage it ran before.
-    """
-    budget = _past_deadline()
-    if budget is None:
+def skipped_at_deadline(stage: str, *, reserve: float = 0.0) -> bool:
+    """Record a skip if the stage cannot start before the deadline and leave its reserve."""
+    budget = current()
+    if budget is None or budget.remaining() > reserve:
         return False
     budget.note_skipped(stage)
     return True
@@ -705,6 +700,36 @@ def _acquire(lock, timeout: float = -1) -> bool:
         return lock.acquire(timeout=timeout)
     finally:
         _lock_waits.seconds = lock_wait_seconds() + time.monotonic() - began
+
+
+@contextmanager
+def optional_read(stage: str, *, reserve: float = 0.0) -> Iterator[bool]:
+    """Keep the caller's reserve through an optional read, including its store waits.
+
+    `reserve` is held back for the caller after the read. A caller that already holds its time back,
+    such as an activation stage inside the task context's hold, passes none. Start with the unavailable
+    result and replace it only after the read succeeds.
+    """
+    if skipped_at_deadline(stage, reserve=reserve):
+        yield False
+        return
+    with leaving(reserve):
+        budget = current()
+        check = current_checkpoint()
+        if budget is not None:
+            # A store reader opens with a brief lock wait, which `_budgeted_reader` bounds by this
+            # checkpoint's remaining time (the reserve already taken): a lock held a moment must not
+            # turn the optional block unavailable while time is left.
+            check = ReadCheckpoint(
+                budget, parent=check, bound_store_reads=True, waits_for_store_locks=True,
+            )
+        with checking(check):
+            try:
+                yield True
+            except ReadBudgetExhausted:
+                if budget is None:
+                    raise
+                budget.note_truncated(stage)
 
 
 @contextmanager

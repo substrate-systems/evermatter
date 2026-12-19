@@ -19,6 +19,7 @@ from . import (
     epistemic_dimensions,
     epistemic_graph,
     lifecycle_statuses,
+    project_membership,
     relation_registry,
     relation_vocabulary,
     semantic_labels,
@@ -92,6 +93,12 @@ _SPECIFICITY_LABELS = {
 class ContractScope:
     project: str | None = None
     page_type: str | None = None
+
+    def __post_init__(self) -> None:
+        # Pages declare names that are read without surrounding whitespace (`project_membership`);
+        # an untrimmed scope would select nothing a padded page names.
+        if isinstance(self.project, str):
+            object.__setattr__(self, "project", project_membership.project_name(self.project))
 
     def as_dict(self) -> dict[str, str | None]:
         return {"project": self.project, "page_type": self.page_type}
@@ -240,6 +247,9 @@ def infer_contract(
     page_type: str | None = None,
 ) -> dict[str, Any]:
     name = _validate_name(name)
+    # The save path's rule: a blank project would profile the whole vault into a contract that
+    # saving rejects.
+    project = _optional_scope_string(project, "scope.project", read=project_membership.project_name)
     pages = _select_pages(vault_root, ContractScope(project=project, page_type=page_type))
     sample_size = len(pages)
     field_counts: Counter[str] = Counter()
@@ -260,7 +270,7 @@ def infer_contract(
             field_types.setdefault(key, Counter())[_value_type(value)] += 1
             if isinstance(value, (str, bool, int, float, dt.date)):
                 field_values.setdefault(key, Counter())[str(value)] += 1
-        projects = tuple(sorted(_page_projects(page.frontmatter)))
+        projects = tuple(sorted(project_membership.all_projects(page.frontmatter)))
         document = semantic_units.parse_semantic_units(
             page.body,
             path=page.rel_path,
@@ -938,7 +948,7 @@ def _scan_relation_observations(
     pages = _select_pages(vault_root, ContractScope(project, page_type))
     out: list[dict[str, Any]] = []
     for page in pages:
-        page_project = next(iter(sorted(_page_projects(page.frontmatter))), None)
+        page_project = next(iter(sorted(project_membership.all_projects(page.frontmatter))), None)
         document = semantic_units.parse_semantic_units(
             page.body,
             path=page.rel_path,
@@ -1368,7 +1378,7 @@ def _scan_category_observations(
     pages = _select_pages(vault_root, ContractScope(project, page_type))
     observations: list[dict[str, Any]] = []
     for page in pages:
-        projects = tuple(sorted(_page_projects(page.frontmatter)))
+        projects = tuple(sorted(project_membership.all_projects(page.frontmatter)))
         instance = _page_instance(vault_root, page)
         document = semantic_units.parse_semantic_units(
             page.body,
@@ -2410,7 +2420,7 @@ def validate_contract(vault_root: Path, contract: MemoryContract, *, strict: boo
     relations_registry = relation_registry.load_registry(vault_root)
     language_registry = semantic_language_registry.load_registry(vault_root)
     for page in pages:
-        projects = tuple(sorted(_page_projects(page.frontmatter)))
+        projects = tuple(sorted(project_membership.all_projects(page.frontmatter)))
         document = semantic_units.parse_semantic_units(
             page.body,
             path=page.rel_path,
@@ -2764,7 +2774,9 @@ def contract_from_dict(data: dict[str, Any]) -> MemoryContract:
     return MemoryContract(
         name=name,
         scope=ContractScope(
-            project=_optional_scope_string(scope_data.get("project"), "scope.project"),
+            project=_optional_scope_string(
+                scope_data.get("project"), "scope.project", read=project_membership.project_name
+            ),
             page_type=_optional_scope_string(
                 scope_data.get("page_type"), "scope.page_type"
             ),
@@ -2802,22 +2814,10 @@ def _select_pages(vault_root: Path, scope: ContractScope):
     ):
         if scope.page_type and page.page_type != scope.page_type:
             continue
-        if scope.project and scope.project not in _page_projects(page.frontmatter):
+        if scope.project and scope.project not in project_membership.all_projects(page.frontmatter):
             continue
         pages.append(page)
     return sorted(pages, key=lambda page: page.rel_path)
-
-
-def _page_projects(frontmatter: dict[str, Any]) -> set[str]:
-    out: set[str] = set()
-    if value := frontmatter.get("project"):
-        out.add(str(value))
-    projects = frontmatter.get("projects") or []
-    if isinstance(projects, list):
-        out.update(str(value) for value in projects)
-    elif projects:
-        out.add(str(projects))
-    return out
 
 
 def _page_instance(vault_root: Path, page) -> str | None:
@@ -3061,12 +3061,15 @@ def _validate_name(name: Any) -> str:
     return name
 
 
-def _optional_scope_string(value: Any, label: str) -> str | None:
+def _optional_scope_string(
+    value: Any, label: str, *, read: Callable[[str], str] = lambda text: text
+) -> str | None:
     if value is None:
         return None
-    if not isinstance(value, str) or not value:
+    key = read(value) if isinstance(value, str) else value
+    if not isinstance(key, str) or not key:
         raise ValueError(f"INVALID_CONTRACT: {label} must be a nonempty string or null")
-    return value
+    return key
 
 
 def _unknown_policy(data: dict[str, Any], key: str) -> str:
