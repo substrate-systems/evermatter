@@ -1,6 +1,6 @@
 ## 1. The rule
 
-- [x] 1.1 Split `route` into `route_page` (a whole declaration, or a part with silence about the rest) and `route_turn` (words, as today). Move each caller to the one that fits. Remove what no caller needs: the key values and types of a target, the form check, the part step's check on distinctive words. Leave step 1 with its matched words as it is. Proof: the scenario table of the specification, recall's routing tests unchanged, and one page with the same `signal_version` before and after.
+- [x] 1.1 Split `route` into `route_page` (a whole declaration, or a part with silence about the rest) and `route_turn` (words, as today). Move each caller to the one that fits. Remove the part step's check on distinctive words. The key values and types of a target and the form check stay, because `route_turn` reads them as a subject signal. Leave step 1 with its matched words as it is. Proof: the scenario table of the specification, recall's routing tests unchanged, and one page with the same `signal_version` before and after.
 - [x] 1.2 Carry an action only with `matched_predicates`, and remove the failure-shaped gate. Proof: a failure note with a date tag that holds part of a declaration carries no action at any prominence.
 
 ## 2. Old entries and coverage
