@@ -3015,8 +3015,9 @@ def _schedule_build(
     holding the slot with its window, one build of each other job, its own
     window and its own build. A `cold` build that finds the slot free starts at once, because its
     requests have nothing to serve: an index without anchors, a catalogue never
-    built, or a map never published. A stop ends the wait at once and drops the
-    queue.
+    built, or a map never published. A queued cold build waits for the build
+    holding the slot, with its window, and for cold builds queued ahead of it. A
+    stop ends the wait at once and drops the queue.
 
     `job` replaces the activation index pass with a sibling sidecar's own; the
     context catalogue passes its fold here so both share one slot per vault, one
