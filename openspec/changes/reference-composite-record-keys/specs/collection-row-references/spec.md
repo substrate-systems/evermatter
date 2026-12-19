@@ -102,7 +102,7 @@ A plain query, a timeline and the read of one row SHALL refuse a path through a 
 #### Scenario: A timeline through a reference
 
 - **WHEN** a timeline filters on a path through a reference
-- **THEN** the message names the linked collection as the place to read, and shows no typed query
+- **THEN** the message says to read the linked row in its own collection, and shows no typed query
 
 #### Scenario: A withheld field stays hidden
 
