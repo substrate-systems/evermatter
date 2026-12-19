@@ -950,9 +950,12 @@ def test_a_hostile_link_cannot_change_the_childs_address_extractor_or_environmen
     assert started and {start["request"]["address"] for start in started} == {ADDRESS}
     for start in started:
         assert start["request"]["extractor"] == "Youtube"
+        assert start["request"]["item_id"] == ID
         assert start["argv"] == [start["argv"][0]] and start["argv"][0].endswith("answer.json")
         assert not any(marker in json.dumps(start["environ"]) for marker in ("pwned", "internal.example.test", "EXTRACTOR"))
-        assert set(start["request"]) <= {"step", "address", "extractor", "hosts", "max_bytes", "max_comments", "max_replies"}
+        assert set(start["request"]) <= {
+            "step", "address", "item_id", "extractor", "hosts", "max_bytes", "max_comments", "max_replies",
+        }
 
 
 def test_a_share_link_finds_the_video_that_another_link_saved(saves, video):
