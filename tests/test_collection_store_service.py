@@ -50,6 +50,7 @@ from test_collection_store_s1_gate import (
 from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_media_store import selected_store as selected_store
+from test_record_memory_query_route import _stored
 from test_typed_history_generations import previous_release
 from test_write_intake import _queue_listing
 
@@ -819,7 +820,7 @@ def test_records_summary_v1_gates_summary_create_import_and_query_until_released
                 why="summary write")["outcome"] == "committed"
     assert titles(root, DAILY) == ["Daily row"]
     typed = call(root, "record_memory", action="query", collection=DAILY, query={"version": 1, "select": ["title"]})
-    assert typed["rows"] == [{"title": "Daily row"}]
+    assert _stored(typed["rows"]) == [{"title": "Daily row"}]
     preview = imported(root, DAILY, mode="preview", source_ref=SOURCE, format="ndjson", mapping=MAPPING)
     assert preview["rows"]["valid"] == 3
     monkeypatch.setattr(capability, "RELEASED", frozenset())

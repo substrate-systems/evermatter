@@ -10,6 +10,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from membench.outcome.incidents import __main__ as incidents
@@ -20,6 +21,7 @@ from membench.outcome.isolation import (
     lay_instruction_block,
     mcp_server,
 )
+from membench.outcome.judging import Judge, JudgeSpec
 
 # Each test starts the product in several fresh interpreters, which takes about a minute on a busy machine.
 pytestmark = pytest.mark.timeout(180)
@@ -226,6 +228,55 @@ def test_the_instruction_block_is_read_from_the_arm_checkout(tmp_path):
 )
 def test_an_unknown_check_is_not_a_failure(checks, passed):
     assert incidents.settle(checks) is passed
+
+
+def _signed_out_judge(tmp_path: Path) -> Path:
+    """A Claude CLI that answers every judgement as an unattended CLI without a sign-in does: exit 1."""
+    cli = tmp_path / "claude"
+    cli.write_text(
+        "#!/bin/sh\ncat >/dev/null\n"
+        "echo '{\"type\": \"result\", \"is_error\": true, \"result\": \"Not signed in\"}'\nexit 1\n"
+    )
+    cli.chmod(0o755)
+    return cli
+
+
+def test_a_judge_that_exits_1_on_a_multi_session_case_leaves_its_check_unknown(tmp_path, monkeypatch):
+    """A failed vault check fails the unit whatever the judge says; the record names that check, not the judge."""
+    (case,) = incidents.load_cases(["recurring-plans-five-sessions"])
+    name = case["pass"]["collection_row"]["collection"]
+    record = {"rows_before": {name: ["seeded"]}, "transport": "stdio"}
+    monkeypatch.setattr(incidents, "seed_unit", lambda *args, **kwargs: (None, dict(record), tmp_path))
+    session = {"answer": "Two plans are paid now.", "tools": [], "calls": []}
+    played = {"fault": None, "extra": {}, **session, "follow_up": session}
+    monkeypatch.setitem(incidents.PLAYERS, "openai", lambda *args, **kwargs: played)
+    # The sessions added the plan the case asks for and corrected no seeded row, so there is no history to read.
+    rows = [{"record_id": "seeded", "provider": "other"}, {"record_id": "added", "provider": "quillbox"}]
+    monkeypatch.setattr(incidents, "run_arm_side", lambda *args, **kwargs: {name: {"rows": rows}})
+    judge = Judge(JudgeSpec.of("claude", executable=str(_signed_out_judge(tmp_path))), tmp_path / "judge")
+    (tmp_path / "unit").mkdir()
+    result = incidents.play_unit(
+        case, tmp_path, tmp_path / "unit", None, judge=judge, actor="openai", arm_env={}, model="m", max_turns=1
+    )
+    assert result["checks"] == {"collection_row": True, "row_history": False, "follow_up_judge": None}
+    assert result["passed"] is False
+    assert "failed: row_history" in result["reason"] and "judge error: judge exited with 1" in result["reason"]
+
+
+def test_a_run_refuses_before_any_session_when_its_judge_cannot_answer(tmp_path, monkeypatch):
+    """A judge that cannot answer leaves every judged unit unknown after its sessions are paid for."""
+    cli = _signed_out_judge(tmp_path)
+    monkeypatch.setattr(incidents, "discover_agent_envelope", lambda: SimpleNamespace(executable=cli, version="x"))
+    monkeypatch.setattr(incidents, "run_unit", lambda *args, **kwargs: pytest.fail("a session ran"))
+    arm = tmp_path / "arm"
+    (arm / "src" / "evermatter").mkdir(parents=True)
+    (arm / "plugins" / "claude-code").mkdir(parents=True)
+    (arm / "pyproject.toml").write_text("[project]\ndependencies = []\n", encoding="utf-8")
+    argv = ["--admit", "state", "--arm", f"main={arm}", "--case", "refused-write-surfaces",
+            "--run-root", str(tmp_path / "run")]
+    with pytest.raises(SystemExit, match="judge cannot answer, so no session ran: judge exited with 1"):
+        incidents.main(argv)
+    assert not (tmp_path / "run").exists()
 
 
 def test_a_case_that_would_pass_every_run_is_refused(tmp_path, monkeypatch):

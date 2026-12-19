@@ -40,7 +40,7 @@ from ..isolation import mcp_server
 from . import connectors, save_fault, warmup
 from . import withhold as withholding
 from .server import loopback_mcp
-from .turns import user_turns
+from .turns import later_label, later_sessions, user_turns
 
 #: The default actor model; ``--model`` overrides it.
 OPENAI_MODEL = "gpt-6.1-sol"
@@ -289,8 +289,9 @@ def keep_run(
     """What a run leaves whether it finished or stopped part-way: its tokens metered over every session, its tool
     calls written down. Returns each session's calls, the main session's first.
 
-    ``traces`` holds one ``{"responses", "items"}`` per session (``run_turns``): the main session, then the
-    follow-up's when the case has one. ``servers`` names every attached server of a ``connectors`` case.
+    ``traces`` holds one ``{"responses", "items"}`` per session (``run_turns``): the main session, then each
+    later session's, in play order. A later session's calls carry its ``later_label`` as their turn. ``servers``
+    names every attached server of a ``connectors`` case.
     """
     usage = usage_of([response for trace in traces for response in trace["responses"]])
     main_items = traces[0].get("turn_items") or [(None, traces[0]["items"])]
@@ -302,7 +303,8 @@ def keep_run(
         ]
     ]
     sessions += [
-        tool_calls(trace["items"], turn="follow_up", servers=servers) for trace in traces[1:]
+        tool_calls(trace["items"], turn=later_label(number, len(traces) - 1), servers=servers)
+        for number, trace in enumerate(traces[1:], 1)
     ]
     record |= {
         "seconds": round(time.monotonic() - started, 1),
@@ -312,7 +314,8 @@ def keep_run(
     }
     (root / "calls.json").write_text(json.dumps(sessions[0], indent=1, default=str))
     if len(sessions) > 1:
-        (root / "calls-follow-up.json").write_text(json.dumps(sessions[1], indent=1, default=str))
+        later = [call for session in sessions[1:] for call in session]
+        (root / "calls-follow-up.json").write_text(json.dumps(later, indent=1, default=str))
     return sessions
 
 
@@ -338,8 +341,8 @@ def play(
 ) -> dict:
     """Run the case's session on the seeded vault; returns it as ``__main__.play_claude`` documents.
 
-    The turns are one session. A ``follow_up`` is a second session on the same vault: a fresh agent and
-    conversation, as a later day's client would have, on a fresh stdio server or, for an http case, a new
+    The turns are one session. Each ``follow_up`` session (``later_sessions``) is a new one on the same vault, in
+    order: a fresh agent and conversation, as a later day's client would have, on a fresh stdio server or, for an http case, a new
     connection to the unit's one loopback server. ``mint`` (``arm_side.py mint``) signs that server's owner in and
     is required for an http case. With ``withhold`` (``arm_side.py withhold``) the main session's server runs
     behind the withholding transport (``withhold.py``): the relay of a stdio server, or the loopback proxy of an
@@ -406,9 +409,10 @@ def play(
     if fault is not None and not http:
         raise ValueError("the fault hooks ride the loopback server's launch, so only an http case arms one")
     servers = (connectors.OWN, *others) if others else ()
-    sessions = [user_turns(case)] + ([[case["follow_up"]]] if "follow_up" in case else [])
+    sessions = [user_turns(case), *later_sessions(case)]
     traces: list[dict] = []
     answers: list[list[str]] = []
+    later_warm: list[float | None] = []
     started = time.monotonic()
     try:
         with ExitStack() as stack:
@@ -431,7 +435,7 @@ def play(
                     served = stack.enter_context(withholding.proxied(served, withholder))
             for number, session_turns in enumerate(sessions):
                 traces.append({"responses": [], "items": []})
-                # The follow-up's own wait would overwrite the main session's `warm_seconds`.
+                # A later session's own wait would overwrite the main session's `warm_seconds`.
                 warm: dict = record if number == 0 else {}
                 if number and withholder:
                     withholder.disarm()
@@ -462,7 +466,9 @@ def play(
                     )
                 )
                 if number:
-                    record["follow_up_warm_seconds"] = warm.get("warm_seconds")
+                    later_warm.append(warm.get("warm_seconds"))
+                    # One later session keeps the one number it always recorded; several keep one each.
+                    record["follow_up_warm_seconds"] = later_warm[0] if len(later_warm) == 1 else later_warm
     except Exception as error:  # noqa: BLE001 - a provider error, a timeout or a server fault is unknown, never a product failure
         # The SDK attaches what a run that stopped part-way (the turn limit, a bad model output) had done by then,
         # and its tokens were spent; any other fault leaves only the turns that had already finished.
@@ -501,14 +507,23 @@ def play(
     if len(sessions) > 1 or len(main) > 1:
         (root / "answers.json").write_text(
             json.dumps(
-                {"turns": main, "follow_up": answers[1][0] if len(answers) > 1 else None}, indent=1
+                {
+                    "turns": main,
+                    "follow_up": answers[-1][-1] if len(answers) > 1 else None,
+                    # Every later session's answers, when there is more than the one that `follow_up` holds.
+                    **({"later_sessions": answers[1:]} if sum(map(len, answers[1:])) > 1 else {}),
+                },
+                indent=1,
             )
         )
+    # The last later session's answers are the ones `follow_up_judge` reads; the calls are every later session's.
+    later_calls = [call for session in calls_by_session[1:] for call in session]
     follow_up = (
         {
-            "answer": answers[1][0],
-            "tools": [call["name"] for call in calls_by_session[1]],
-            "calls": calls_by_session[1],
+            "answer": answers[-1][-1],
+            "answers": answers[-1],
+            "tools": [call["name"] for call in later_calls],
+            "calls": later_calls,
         }
         if len(answers) > 1
         else None

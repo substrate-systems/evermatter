@@ -2187,7 +2187,8 @@ def query_collection_and_links(
                 kwargs["page"] = replace(
                     page, reserve=record_page.wrapper_reserve(),
                     rows_reserve=2 * reserve,
-                    measure=lambda candidate: _released_page_bytes(manifest, annotated(candidate)),
+                    measure=lambda candidate: _released_page_bytes(manifest, annotated(candidate),
+                                                                   stored=writer is not None),
                 )
             try:
                 result = record_formats.query_collection(
@@ -2235,21 +2236,33 @@ LINKS_WITHOUT_PAGE_MAX_BYTES = (
     + _LISTED_TEXT_BYTES + record_formats._MAX_OBSERVED_VALUES - 1)
 
 
-def _released_page_bytes(manifest: collections.CollectionManifest, candidate: record_formats.RecordQueryResult) -> int:
+def _released_page_bytes(manifest: collections.CollectionManifest, candidate: record_formats.RecordQueryResult, *,
+                         stored: bool = True) -> int:
     """The bytes of the MCP result that a flat page `candidate` releases, with the row ids that a reply adds.
 
     It runs the page through the release that the reply takes (the default-deny envelope and the terminal
     scrubber), so the reader's check and the caller's reply count the same bytes.
     """
-    from . import collection_refs
+    from . import collection_refs, record_currency
 
     reply = project_query_result(candidate, manifest, output_format=None)
     if not isinstance(reply.get("rows"), list):
         # A refusal has no row list. Halve the candidate when retrying its prefix.
         return 2 * record_page.BUDGET_BYTES
     marked = collection_refs.mark_rows(reply, profile="records")
+    if not stored:
+        marked = {**marked, "row_ages": record_currency.UNKNOWN}
     cleaned, _blocked = scrubber.scrub_value(marked)
-    return record_page.mcp_bytes(cleaned)
+    # A store row's age goes on after the page is read (`record_currency.mark`): count its widest.
+    return record_page.mcp_bytes(cleaned) + (len(reply["rows"]) * _age_bytes(manifest) if stored else 0)
+
+
+def _age_bytes(manifest: collections.CollectionManifest) -> int:
+    """The most bytes that a row's age adds to one row of ``manifest``'s flat page, a comma per member included."""
+    from . import record_currency
+
+    added = record_currency.widest(manifest.schema.fields)
+    return record_page.copy_cost(added) - record_page.copy_cost({}) + 2 * len(added)
 
 
 def links_without_page(values: Sequence[str]) -> dict[str, Any]:

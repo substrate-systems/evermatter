@@ -541,6 +541,26 @@ class CommandOperations:
         """Accepted fields per selector value; its alternatives share one set."""
         return self._per_action("fields")
 
+    def takers_text(self, action: str, refused: Iterable[str]) -> str | None:
+        """Name, for each refused field, the other operations of `action`'s effect that accept it.
+
+        An agent that sends an argument to the wrong operation learns from the refusal which one takes it, so a
+        read is never sent to a write. None when no refused field has another taker, or when more fields than
+        `_TAKERS_FOR_AT_MOST` were refused: so many means the wrong operation, which the refusal's own list of what
+        `action` accepts already shows, and naming each field's takers would push the refusal past its size cap.
+        """
+        refused = sorted(refused)
+        if len(refused) > _TAKERS_FOR_AT_MOST:
+            return None
+        effects = {entry.effect for entry in self.entries if entry.action == action}
+        parts = []
+        for name in refused:
+            takers = dict.fromkeys(entry.action for entry in self.entries
+                                   if entry.effect in effects and entry.action != action and name in entry.fields)
+            if takers:
+                parts.append(f"{name} is taken by: {', '.join(takers)}")
+        return "; ".join(parts) or None
+
     def required_fields(self) -> dict[str, frozenset[str]]:
         """Required fields per selector value; its alternatives share one set."""
         return self._per_action("required")
@@ -642,6 +662,9 @@ _REBASELINE_FIELDS = (
     "collection", "expected_manifest_hash", "expected_container_hash",
     "acknowledged_gap_codes", "why",
 )
+
+#: A refusal names the other operations that take a refused field only for this many refused fields.
+_TAKERS_FOR_AT_MOST = 2
 
 RECORDS = CommandOperations(
     command="record_memory",

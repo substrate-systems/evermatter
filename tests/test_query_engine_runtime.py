@@ -236,7 +236,9 @@ def test_timeout_observer_retains_setup_dependency_and_preserves_reader_cleanup(
     log = tmp_path / "query-timeout.jsonl"
     with observe_query_timeouts(log):
         before = route.run(store, CID, query, facade_profile="records")
-    assert before["rows"] == [{"title": "Private fixture title"}]
+    (row,) = before["rows"]
+    # The row also says when it last changed: its commit time, which the fixture does not fix.
+    assert row == {"title": "Private fixture title", "changed": row["changed"]}
     assert not log.exists()
 
     real_clock = runtime.time.thread_time
