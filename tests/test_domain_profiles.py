@@ -931,6 +931,51 @@ def test_the_profile_keyword_query_does_not_start_with_less_than_a_stage_reserve
     assert "working_set.profiles" in budget.truncated
 
 
+def test_expiry_during_profile_selection_keeps_the_packet_and_stops_before_page_admission(
+    profiles_vault, monkeypatch,
+) -> None:
+    """A slow profile selection must leave the task's positions complete and stop before profile admission."""
+    from evermatter import positions
+
+    compile_positions = positions.compile_block
+    select = domain_profile_selection.select
+    completed_positions = []
+
+    def read_positions(*args, **kwargs):
+        block = compile_positions(*args, **kwargs)
+        completed_positions.append(block["state"])
+        return block
+
+    def finish_late(*args, **kwargs):
+        chosen = select(*args, **kwargs)
+        assert chosen.pages
+        assert completed_positions
+        request_budget.current().deadline = 0.0
+        return chosen
+
+    monkeypatch.setattr(positions, "compile_block", read_positions)
+    monkeypatch.setattr(domain_profile_selection, "select", finish_late)
+    with request_budget.bound_to(50) as budget:
+        packet = _activate(profiles_vault, GAMES_TURN)
+
+    assert packet["domain_profiles"]["state"] == "unavailable"
+    assert packet["domain_profiles"]["omitted"] is None
+    assert domain_profile_selection.BUDGET_STAGE in budget.truncated
+    assert not packet["abstained"]
+
+
+def test_recurrence_cannot_spend_the_time_to_serve_standing_profiles(profiles_vault, monkeypatch) -> None:
+    def slow_recurrence(*args, **kwargs):
+        request_budget.current().deadline = 0.0
+
+    monkeypatch.setattr(context_views, "_recurrence_block", slow_recurrence)
+    with request_budget.bound_to(50) as budget:
+        packet = _activate(profiles_vault, GAMES_TURN)
+
+    assert "games" in _served(packet)
+    assert "working_set.recurrence" in budget.truncated
+
+
 def test_a_follow_up_without_content_words_still_needs_a_snapshot_to_read_profiles(profiles_vault) -> None:
     packet = context_views.activation_packet(profiles_vault, 2000, generation={}, turn="What is it?")
 

@@ -316,6 +316,8 @@ def valid_case() -> dict:
     ("edit", "message"),
     [
         (lambda c: c.update(prominence="loud"), "prominence"),
+        (lambda c: c.update(domain_capture={"health": "quiet"}), "domain_capture"),
+        (lambda c: c.update(domain_capture=["health"]), "domain_capture"),
         (lambda c: c.update(remote_owner="yes"), "remote_owner"),
         (lambda c: c.update(transport="stdio"), "remote_owner"),
         (

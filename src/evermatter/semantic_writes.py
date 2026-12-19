@@ -25,6 +25,7 @@ from . import (
     activation_manifest,
     call_spans,
     capabilities,
+    find_corpus,
     freshness,
     lifecycle_statuses,
     memory_schema,
@@ -34,6 +35,7 @@ from . import (
     origin_bindings,
     page_lineage,
     prior_claims,
+    project_membership,
     promotions,
     provenance,
     relation_barrier,
@@ -1097,6 +1099,8 @@ class CreationCommit:
     # page or entity answers to (`undeclared_referents`), the 0 -> 1 step before
     # `entity_candidate`'s 1 -> 2.
     undeclared_referents: dict[str, Any] | None = None
+    # Diagnostics only: the owner's saving setting for this page's domains is below the vault-wide one.
+    capture_scope: dict[str, Any] | None = None
     # Server-internal point-lookup context. The mutation terminal consumes and
     # strips it; no response detail exposes a local vault path.
     relation_advisory_context: dict[str, Any] | None = None
@@ -1138,6 +1142,8 @@ class CreationCommit:
             value["entity_candidate"] = self.entity_candidate
         if self.undeclared_referents is not None:
             value["undeclared_referents"] = self.undeclared_referents
+        if self.capture_scope is not None:
+            value["capture_scope"] = self.capture_scope
         if self.relation_advisory_context is not None:
             value["_relation_advisory_context"] = self.relation_advisory_context
         if self.vocabulary_resolution is not None:
@@ -1274,6 +1280,7 @@ class ExistingCommit:
     entity_candidate: dict[str, Any] | None = None
     # A FIFTH kind, as in `CreationResult`: the names this write newly links with no page behind them.
     undeclared_referents: dict[str, Any] | None = None
+    capture_scope: dict[str, Any] | None = None
     relation_advisory_context: dict[str, Any] | None = None
     # Exact canonical write bytes, not the normalized semantic source hash.
     # Absent on legacy/replay results without an exact byte proof.
@@ -1314,6 +1321,8 @@ class ExistingCommit:
             value["entity_candidate"] = self.entity_candidate
         if self.undeclared_referents is not None:
             value["undeclared_referents"] = self.undeclared_referents
+        if self.capture_scope is not None:
+            value["capture_scope"] = self.capture_scope
         if self.relation_advisory_context is not None:
             value["_relation_advisory_context"] = self.relation_advisory_context
         if self.after_hash is not None:
@@ -2357,6 +2366,42 @@ def _check_unit_names(
             )
 
 
+#: The namespace of the id a governed write gives a skill page that has none. The id is derived from the page's
+#: path and exact prior bytes, so a preview and its commit name the same id without a token carrying it.
+_SKILL_ID_NAMESPACE = uuid.UUID("6f1f5a2e-6d0c-4c55-9a43-6b8f0c1d2e7a")
+
+
+def _skill_page_source(
+    root: Path, path: str, before_source: str, after_source: str, before_hash: str, status_basis: lifecycle_statuses.Basis,
+) -> str:
+    """The page a governed write commits to a skill's Markdown: its invocation keys checked, and a stable id added
+    when the page has none, so the write and every later one are recorded in its history and can be reverted.
+
+    A skill page written before ids were given to skills, or a reference copied in by hand, gets one on its first
+    governed edit. Any other page is returned unchanged.
+    """
+    after_frontmatter = vault.parse_frontmatter(after_source)[0]
+    if vault_skills.is_skill_file(path):
+        before_frontmatter = vault.parse_frontmatter(before_source)[0]
+        refusal = vault_skills.policy_refusal(after_frontmatter, before_frontmatter)
+        if refusal is not None:
+            raise SemanticWriteError("INVALID_SKILL_KEYS", refusal)
+        refusal = vault_skills.status_refusal(status_basis, path, after_frontmatter, before_frontmatter)
+        if refusal is not None:
+            raise SemanticWriteError("INVALID_SKILL_STATUS", refusal)
+    if not vault_skills.tracked_page(root, path, after_frontmatter):
+        return after_source
+    from . import memory_refs  # deferred: memory_refs imports the writers
+
+    if memory_refs.read_identity(after_frontmatter).present:
+        return after_source
+    identity = str(uuid.uuid5(_SKILL_ID_NAMESPACE, f"{path}\0{before_hash}"))
+    try:
+        return memory_refs.add_id_to_markdown(vault_skills.with_frontmatter(after_source), identity)[0]
+    except memory_refs.ReferenceError as error:
+        raise SemanticWriteError(error.code, error.reason) from error
+
+
 def _preflight_existing(
     vault_root: Path,
     *,
@@ -2426,6 +2471,8 @@ def _preflight_existing(
         raise SemanticWriteError(
             page_lineage.PROTECTED_CODE, page_lineage.protected_reason(lineage_change)
         )
+    # After the lineage check, which refuses a caller's id change: this id is the server's own, for a page that has none.
+    after_source = _skill_page_source(root, path, before_source, after_source, raw_before_hash, status_basis)
     with mutation_timing_span(timings, "preflight.origin_inputs"):
         after_source = _place_origin_source(path, after_source, before_source=before_source)
         origin_inputs = _prepare_origin_inputs(root, path, after_source, before_source=before_source)
@@ -2466,8 +2513,11 @@ def _preflight_existing(
         corpus_registry, corpus_language = semantic_contract.corpus_registry_overrides(
             root, registry, language
         )
+    # A store-mode commit moves the revision, so no pre-commit corpus can prime the resolver after it,
+    # and the file registry's triple names no store revision (D3).
+    registry_keyed = not find_corpus.store_serves(root)
     with mutation_timing_span(timings, "preflight.resolver_freshness"):
-        resolver_freshness_before = freshness.triple(root, "vault")
+        resolver_freshness_before = freshness.triple(root, "vault") if registry_keyed else None
     with (
         _write_metric("evermatter_write_corpus_context_ms", str(operation)),
         mutation_timing_span(timings, "preflight.corpus_context"),
@@ -2479,7 +2529,7 @@ def _preflight_existing(
             status_basis=status_basis,
             writer_preflight=True,
         )
-    resolver_freshness_after = freshness.triple(root, "vault")
+    resolver_freshness_after = freshness.triple(root, "vault") if registry_keyed else None
     resolver_freshness = (
         resolver_freshness_before if resolver_freshness_before == resolver_freshness_after else None
     )
@@ -3410,7 +3460,7 @@ def _records_routing_facets(state: Any) -> dict[str, list[str]]:
     facets = {
         "type": _frontmatter_strings(frontmatter, "type"),
         "category": [*_frontmatter_strings(frontmatter, "category"), *unit_categories],
-        "project": _frontmatter_strings(frontmatter, "project", "projects"),
+        "project": sorted(project_membership.all_projects(frontmatter)),
         "tags": _frontmatter_strings(frontmatter, "tags"),
     }
     return {key: list(dict.fromkeys(values)) for key, values in facets.items() if values}
@@ -3578,6 +3628,18 @@ def _capture_sweep_block(
         return None
 
 
+@call_spans.timed("post_commit.capture_scope")
+def _capture_scope_block(vault_root: Path, state: Any) -> dict[str, Any] | None:
+    """The diagnostics line for a save into a domain the owner lowered, or None. Never changes the save."""
+    try:
+        from . import capture_scopes
+
+        return capture_scopes.diagnostic(vault_root, getattr(state, "frontmatter", None) or {})
+    except Exception:  # noqa: BLE001 - a diagnostics line never breaks a commit
+        log.debug("capture-scope diagnostics failed (non-fatal)", exc_info=True)
+        return None
+
+
 @call_spans.timed("post_commit.entity_candidate")
 def _entity_candidate_block(
     vault_root: Path,
@@ -3736,6 +3798,7 @@ class _PageAdvice:
             "undeclared_referents": _undeclared_referents_block(
                 root, state, corpus, previous_state=self.referent_previous, candidate=candidate
             ),
+            "capture_scope": _capture_scope_block(root, state),
         }
 
     def due(self) -> dict[str, Any]:
@@ -3857,6 +3920,7 @@ def commit_existing(
         capture_sweep=sweep,
         entity_candidate=candidate,
         undeclared_referents=referents,
+        capture_scope=_capture_scope_block(vault_root, preflight.after),
         relation_advisory_context=context,
     )
 
@@ -6516,6 +6580,7 @@ def _creation_post_commit(
         capture_sweep=sweep,
         entity_candidate=candidate,
         undeclared_referents=referents,
+        capture_scope=_capture_scope_block(vault_root, preflight.semantic_state),
         relation_advisory_context=context,
         vocabulary_resolution=(
             preflight.vocabulary_binding.as_dict()

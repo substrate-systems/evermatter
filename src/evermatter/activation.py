@@ -18,6 +18,7 @@ from . import (
     foreground_priority,
     lifecycle_statuses,
     note_types,
+    project_membership,
     relation_registry,
     semantic_language_registry,
     semantic_units,
@@ -319,7 +320,7 @@ def _measure_page(
 ) -> dict[str, Any]:
     from . import semantic_index
 
-    project = _page_project(page.frontmatter)
+    project = project_membership.single_project(page.frontmatter)
     document = semantic_units.parse_semantic_units(
         page.body,
         validate=False,
@@ -437,15 +438,6 @@ def _frontmatter_links(value: Any) -> list[str]:
     if isinstance(value, dict):
         return [link for item in value.values() for link in _frontmatter_links(item)]
     return []
-
-
-def _page_project(frontmatter: dict[str, Any]) -> str | None:
-    if frontmatter.get("project") not in (None, ""):
-        return str(frontmatter["project"])
-    projects = frontmatter.get("projects")
-    if isinstance(projects, list) and len(projects) == 1:
-        return str(projects[0])
-    return None
 
 
 def _signal_version(page: Any) -> str:

@@ -705,6 +705,7 @@
     "too-long change/scale-agent-led-imports/adoption-studio :: Originals are never modified",
     "too-long change/scale-agent-led-imports/adoption-studio :: Recorded staged files are consumed after verified filing",
     "too-long change/scale-agent-led-imports/hosted-mutation-safety :: One Process-Safe Mutation Boundary Per Vault",
+    "too-long change/scope-capture-to-the-subject/delegation-envelope :: The envelope derives from prominence with explicit overrides",
     "too-long change/separate-shared-substrate-control-infrastructure/cloud-node-pool :: An agent node's declared exposure is 443 and restricted SSH",
     "too-long change/serve-cloud-artifact-handles/cloud-artifact-transport :: Runtime networking remains confined",
     "too-long change/serve-cloud-home-owner-facts/agent-prominence-control :: Client context tunes eagerness only",

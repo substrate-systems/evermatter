@@ -47,7 +47,7 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -583,10 +583,12 @@ def undeclared_referents(
     if vault_root is None or page_state is None or corpus is None:
         return None
     try:
-        from . import entity_recurrence, envelope
+        from . import capture_scopes, entity_recurrence, envelope
 
         active = envelope.active()
-        if active.get("structural_suggestions") == "off" or active.get("proactive_capture") == "off":
+        # The page's own value: a name in a domain the owner quieted is not raised by a vault that saves freely.
+        value = capture_scopes.value_for_page(Path(vault_root), getattr(page_state, "frontmatter", None) or {})
+        if active.get("structural_suggestions") == "off" or value == "off":
             return None
         links = tuple(getattr(page_state, "body_wikilinks", ()) or ())
         if not links:
@@ -611,15 +613,19 @@ def undeclared_referents(
             return None
         origin = str(getattr(page_state, "path", "") or "")
         entries = _referent_entries(root, found, origin)
+        lowered = None if value == active.get("proactive_capture") else value
         if _batch_active(root):
             from . import due_state
 
+            if lowered is not None:
+                # The batch's carrier states the vault-wide permission, which this page's domain withholds.
+                return None
             for identity, entry in entries:
                 due_state.note_batch_referent(
                     root, identity, entry, limit=MAX_UNDECLARED_REFERENTS
                 )
             return None
-        return _referent_block(root, [entry for _identity, entry in entries])
+        return _referent_block(root, [entry for _identity, entry in entries], lowered)
     except Exception:  # noqa: BLE001 -- a referent prompt never breaks a commit or a block
         log.debug("undeclared-referents advisory failed (non-fatal)", exc_info=True)
         return None
@@ -673,11 +679,17 @@ def _referent_entries(
     return entries
 
 
-def referents_guidance() -> str | None:
-    """The action the current capture policy permits, including when a receipt is replayed."""
-    from . import envelope
+def referents_guidance(lowered: str | None = None) -> str | None:
+    """The action the current capture policy permits, including when a receipt is replayed.
+
+    `lowered` is the value a page's domains gave the block when it was built; the guidance never
+    exceeds it, even when the vault-wide value is higher now.
+    """
+    from . import capture_scopes, envelope
 
     disposition = envelope.active().get("proactive_capture")
+    if lowered in envelope.RANGES["proactive_capture"]:
+        disposition = capture_scopes.lowest(disposition, lowered)
     if disposition == "silent":
         return REFERENTS_GUIDANCE
     if disposition == "advisory":
@@ -689,12 +701,16 @@ def referents_guidance() -> str | None:
     return None
 
 
-def _referent_block(root: Path, entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+def _referent_block(
+    root: Path, entries: list[dict[str, Any]], lowered: str | None = None,
+) -> dict[str, Any] | None:
     """The block for these entries, after stamping their first surfacing.
 
-    The stamp is what lets a dismissal through the write-advisory door name the family.
+    The stamp is what lets a dismissal through the write-advisory door name the family. `lowered` is the
+    value a page's domains gave it, below the vault-wide one: the block keeps it so a replayed receipt
+    states the same guidance.
     """
-    if not entries or (guidance := referents_guidance()) is None:
+    if not entries or (guidance := referents_guidance(lowered)) is None:
         return None
     from . import corpus_aware, review_state
 
@@ -705,7 +721,8 @@ def _referent_block(root: Path, entries: list[dict[str, Any]]) -> dict[str, Any]
     review_state.record_surfaced(
         root, stamps, surface="write", known=review_state.ReviewStateStore(root).load()
     )
-    return {"names": entries[:MAX_UNDECLARED_REFERENTS], "guidance": guidance}
+    block = {"names": entries[:MAX_UNDECLARED_REFERENTS], "guidance": guidance}
+    return {**block, "disposition": lowered} if lowered is not None else block
 
 
 def _path_check(corpus: Any, visible: Callable[[str], bool] | None) -> Callable[[str], bool] | None:
@@ -812,23 +829,14 @@ def _attachment_exists(vault_root: Path, target: str) -> bool:
     attachment is.
     """
 
+    from .reserved_paths import ordinary_file_exists
+
     try:
         normalized = managed_relative(target).lstrip("/")
-        return _ordinary_file_exists(vault_root, vault_root / target.lstrip("/")) or (
-            _ordinary_file_exists(vault_root, managed_root(vault_root) / normalized)
+        return ordinary_file_exists(vault_root, vault_root / target.lstrip("/")) or (
+            ordinary_file_exists(vault_root, managed_root(vault_root) / normalized)
         )
     except Exception:  # noqa: BLE001 -- a probe failure is never an attachment
-        return False
-
-
-def _ordinary_file_exists(vault_root: Path, candidate: Path) -> bool:
-    from . import reserved_paths
-
-    try:
-        rel = candidate.relative_to(vault_root).as_posix()
-        reserved_paths.inspect_generic_file(vault_root, rel)
-        return True
-    except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
         return False
 
 
@@ -882,7 +890,13 @@ def advisory(
 ) -> dict[str, Any] | None:
     """The advisory of a write that `note_write` recorded, or None. Decides what it may name."""
     try:
-        if recorded is None or not _proactive_capture_permitted():
+        if recorded is None:
+            return None
+        frontmatter = getattr(page_state, "frontmatter", None) or {}
+        if not (
+            _proactive_capture_permitted() if vault_root is None
+            else page_capture_permitted(Path(vault_root), frontmatter)
+        ):
             return None
         key, found = recorded
         payload: dict[str, Any] = {
@@ -952,6 +966,22 @@ def _proactive_capture_permitted() -> bool:
         return envelope.active().get("proactive_capture") != "off"
     except Exception:  # noqa: BLE001 -- an ungovernable advisory is not delivered
         log.debug("capture-sweep envelope unavailable; staying silent", exc_info=True)
+        return False
+
+
+def page_capture_permitted(vault_root: Path, frontmatter: Mapping[str, Any]) -> bool:
+    """Whether proactive capture is permitted for this page: its domains may lower the vault-wide value.
+
+    Fails CLOSED, like the vault-wide check it starts with.
+    """
+    if not _proactive_capture_permitted():
+        return False
+    try:
+        from . import capture_scopes
+
+        return capture_scopes.value_for_page(vault_root, frontmatter) != "off"
+    except Exception:  # noqa: BLE001 -- an ungovernable advisory is not delivered
+        log.debug("capture-sweep page value unavailable; staying silent", exc_info=True)
         return False
 
 

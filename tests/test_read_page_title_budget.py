@@ -1,9 +1,4 @@
-"""A read that names its page by title never builds the vault's title resolver inside its request.
-
-The vault is the migration suite's generated vault in store mode, read through the command that
-`read_page` calls, under the request budget that an MCP call binds. A build of the title resolver
-reads every page of the vault under the lock that every other title lookup waits on.
-"""
+"""A title read under the connector budget uses the existing resolver or its publisher."""
 
 from __future__ import annotations
 
@@ -17,8 +12,9 @@ from test_vault_store_migration import (
     migrate_apply,
     vault,  # noqa: F401  (the fixture that `stored` builds on)
 )
+from test_vault_store_served import store_thread
 
-from evermatter import commands, find, page_names, request_budget
+from evermatter import commands, find, page_names, request_budget, semantic_contract
 from evermatter import vault as vault_module
 
 #: The thread that `find` runs its one background build of the shared title resolver on.
@@ -70,21 +66,21 @@ def under_budget(seconds: float = request_budget.MCP_REQUEST_BUDGET_SECONDS):
 
 
 def test_a_cold_title_read_under_a_budget_waits_for_the_background_build_and_builds_none(
-    stored, builds
+    vault, builds  # noqa: F811
 ):
     """Defect this guards: a read that named its page by title built the whole-vault title resolver
     inside the request, so it and the reads queued behind it ran far past their budget. The request
     waits briefly for the one background build instead, which runs although the suite turns the
     optional warm threads off."""
     with under_budget():
-        read = commands.op_read_memory(stored, path="Alpha")
+        read = commands.op_read_memory(vault, path="Alpha")
 
     assert read["path"] == ALPHA
     assert builds == [BACKGROUND_BUILD], "the request built the titles on its own thread"
 
 
 def test_a_title_read_refuses_with_a_retry_when_the_build_outlasts_its_wait(
-    stored, builds, held, monkeypatch
+    vault, builds, held, monkeypatch  # noqa: F811
 ):
     """Defect this guards: a request that waited out a long build answered nothing within its budget.
     It refuses with a retry instead, and the retry after the build reads the page."""
@@ -92,7 +88,7 @@ def test_a_title_read_refuses_with_a_retry_when_the_build_outlasts_its_wait(
     held.clear()
 
     with under_budget() as budget, pytest.raises(page_names.PageTitlesWarming) as refused:
-        commands.op_read_memory(stored, path="Alpha")
+        commands.op_read_memory(vault, path="Alpha")
 
     assert refused.value.code == "RETRIEVAL_INDEX_WARMING"
     assert refused.value.details["site"] == "page_names"
@@ -104,7 +100,7 @@ def test_a_title_read_refuses_with_a_retry_when_the_build_outlasts_its_wait(
     assert find.await_recall_resolver_warm()
 
     with under_budget():
-        retried = commands.op_read_memory(stored, path="Alpha")
+        retried = commands.op_read_memory(vault, path="Alpha")
 
     assert retried["path"] == ALPHA
     assert builds == [BACKGROUND_BUILD], "the request built the titles, or the retry built them again"
@@ -125,3 +121,64 @@ def test_a_title_read_whose_deadline_passes_in_the_lookup_refuses_and_names_the_
     assert refused.value.details["retry_after_ms"] > 0
     assert "read_memory.page_lookup" in budget.truncated
     assert builds == []
+
+
+def test_a_late_recall_returns_its_packet_when_a_conversation_hint_cannot_be_resolved(
+    vault, builds  # noqa: F811
+):
+    """Defect this guards: a hint the lookup had no time left to resolve refused the whole recall with
+    RETRIEVAL_INDEX_WARMING. A hint that does not resolve is still a hint: recall answers without it."""
+    with under_budget(request_budget.DELIVERY_RESERVE_SECONDS - 1):
+        packet = commands.op_activate_context(
+            vault, turn="What do I know about the lighthouse?", conversation={"refs": ["Alpha"]}
+        )
+
+    assert "error" not in packet
+    assert builds == []
+
+
+def test_a_cold_store_title_read_joins_the_existing_corpus_warm(stored, builds, held, monkeypatch):
+    monkeypatch.setattr(semantic_contract, "corpus_context_cache_enabled", lambda: True)
+    entered = threading.Event()
+    collect = semantic_contract.collect_store_corpus
+
+    def blocked_collect(root):
+        entered.set()
+        assert held.wait(30)
+        return collect(root)
+
+    monkeypatch.setattr(semantic_contract, "collect_store_corpus", blocked_collect)
+    monkeypatch.setattr(page_names, "_TITLES_BUILD_WAIT_SECONDS", 0.2)
+    held.clear()
+    with store_thread(stored):
+        try:
+            assert entered.wait(10)
+            with under_budget(), pytest.raises(page_names.PageTitlesWarming):
+                commands.op_read_memory(stored, path="Alpha")
+            assert builds == []
+        finally:
+            held.set()
+        assert find.await_recall_resolver_warm()
+        with under_budget():
+            assert commands.op_read_memory(stored, path="Alpha")["path"] == ALPHA
+
+
+def test_a_store_without_corpus_caching_can_still_warm_its_titles(stored, builds, monkeypatch):
+    monkeypatch.setattr(semantic_contract, "corpus_context_cache_enabled", lambda: False)
+    with under_budget():
+        assert commands.op_read_memory(stored, path="Alpha")["path"] == ALPHA
+    assert builds == [BACKGROUND_BUILD]
+
+
+def test_repeated_title_build_errors_name_the_worker_in_the_log(vault, monkeypatch, caplog):  # noqa: F811
+    def broken(*args, **kwargs):
+        raise OSError("private file details")
+
+    monkeypatch.setattr(find, "_get_query_resolver", broken)
+    for _ in range(2):
+        with under_budget(), pytest.raises(page_names.PageTitlesWarming):
+            commands.op_read_memory(vault, path="Alpha")
+
+    named = [m for m in caplog.messages if BACKGROUND_BUILD in m and "OSError" in m]
+    assert len(named) == 2
+    assert "private file details" not in caplog.text

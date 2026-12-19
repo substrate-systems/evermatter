@@ -510,7 +510,7 @@ def save_contract(spec: RegistrySpec) -> dict[str, Any]:
         # key out and deprecates a used one; one without deprecates every key it names.
         "verbs": list(registry.delta_schema()["properties"]),
         "fields": sorted(spec.fields),
-        "attributes": sorted(spec.attributes),
+        "attributes": sorted(spec.attributes - spec.owner_attributes),
         "fixed_once_saved": sorted(spec.immutable),
         "replacement_required": spec.replacement_required,
         "promotion": spec.promotion,
@@ -728,8 +728,30 @@ def _removal_report(
     return report
 
 
+def _refuse_owner_attributes(spec: RegistrySpec, delta: object) -> None:
+    """Refuse a delta that sets an attribute only the owner's settings tool may set.
+
+    One check in `_candidate`, which `propose` and `save` share, so a proposal never validates what the
+    save then refuses.
+    """
+    upserts = delta.get("upsert") if isinstance(delta, Mapping) else None
+    if not isinstance(upserts, Mapping):
+        return
+    for key, row in upserts.items():
+        attributes = row.get("attributes") if isinstance(row, Mapping) else None
+        if not isinstance(attributes, Mapping):
+            continue
+        named = sorted(set(attributes) & spec.owner_attributes)
+        if named:
+            raise RegistryError(
+                f"OWNER_SETTING_ONLY: upsert.{key}.attributes.{', '.join(named)} is the owner's setting; "
+                "remove it from this save and change it with memory_settings "
+                '(change {"saving_without_asking": {"value": "off|advisory|silent", "domain": "<domain>"}})'
+            )
+
+
 def _candidate(
-    vault_root: Path, spec: RegistrySpec, snapshot: Snapshot, delta: object
+    vault_root: Path, spec: RegistrySpec, snapshot: Snapshot, delta: object, *, owner_setting: bool = False
 ) -> tuple[
     dict[str, Any], dict[str, Entry], Any, list[dict[str, Any]], dict[str, dict[str, Any]],
     list[dict[str, Any]],
@@ -739,6 +761,8 @@ def _candidate(
     The adapter's optional `save_findings` reads the vault for the entries this delta touched: an
     error among them refuses the save, and any other is a notice that the save reports.
     """
+    if not owner_setting:
+        _refuse_owner_attributes(spec, delta)
     removing = isinstance(delta, Mapping) and bool(delta.get("remove"))
     usage = _usage(vault_root, spec, snapshot, for_removal=True) if removing else None
     document, touched, reverted = registry.apply_delta(spec, snapshot, delta, usage=usage)
@@ -778,7 +802,10 @@ def _candidate(
 
 
 def propose(vault_root: Path, spec: RegistrySpec, delta: object) -> dict[str, Any]:
-    """Read-only: what a save of `delta` would register, and what it resembles."""
+    """Read-only: what a save of `delta` would register, and what it resembles.
+
+    It never takes `owner_setting`: the owner's settings tool saves without proposing first.
+    """
     if spec.binding_revision is None:
         spec = instances.select(vault_root, spec, authoring=True)
     refusal = raw_registry_refusal(vault_root, spec) or admission_refusal(vault_root, spec)
@@ -851,25 +878,45 @@ def _restore_route(spec: RegistrySpec, version: str) -> str:
     })
 
 
-def _removal_line(spec: RegistrySpec, key: str, outcome: Mapping[str, Any], route: str) -> str:
-    """The receipt line for a removed or deprecated key; a pages list that is too long drops."""
+def _restore_line(spec: RegistrySpec, what: str, route: str, owner_notes: list[str]) -> str:
+    """The receipt line for a restore: the longest owner-value sentence that keeps it within the terminal's bound."""
+    from .. import mutation_terminal
+
+    bound = mutation_terminal._VOCABULARY_RECEIPT_CHARS  # a line past it would drop the whole receipt
+    head = f"{spec.name}: {what}. Pages keep their bytes; a page using a removed key is now unregistered debt. "
+    for note in [*(f"{note} " for note in owner_notes), ""]:
+        line = f"{head}{note}Undo: {route}"
+        if len(line) <= bound:
+            return line
+    return line
+
+
+def _removal_line(
+    spec: RegistrySpec, key: str, outcome: Mapping[str, Any], route: str, carried: str | None = None
+) -> str:
+    """The receipt line for a removed or deprecated key; a pages list that is too long drops.
+
+    `carried` says where an owner's value on the key went; it comes before the revert route and stays
+    when the pages list drops.
+    """
+    tail = f"{carried} Revert: {route}" if carried else f"Revert: {route}"
     if outcome["action"] == "removed":
-        return f"{spec.name}: removed {key}, which nothing used. Revert: {route}"
+        return f"{spec.name}: removed {key}, which nothing used. {tail}"
     successor = f" in favour of {outcome['replaced_by']}" if outcome["replaced_by"] else ""
     dependants = outcome.get("dependants")
     if dependants is None:
-        return f"{spec.name}: deprecated {key}{successor}. Revert: {route}"
+        return f"{spec.name}: deprecated {key}{successor}. {tail}"
     pages = dependants["pages"] or []
     shown = ", ".join(pages[:_RECEIPT_PAGES])
     more = f" and {len(pages) - _RECEIPT_PAGES} more" if len(pages) > _RECEIPT_PAGES else ""
     uses = f"; {dependants['count']} {dependants['source']} still use it"
     line = f"{spec.name}: deprecated {key}{successor}{uses}"
-    full = f"{line}: {shown}{more}. Revert: {route}" if shown else f"{line}. Revert: {route}"
+    full = f"{line}: {shown}{more}. {tail}" if shown else f"{line}. {tail}"
     from .. import mutation_terminal
 
     # A receipt line past the terminal's bound would drop the whole receipt.
     bound = mutation_terminal._VOCABULARY_RECEIPT_CHARS
-    return full if len(full) <= bound else f"{line}. Revert: {route}"
+    return full if len(full) <= bound else f"{line}. {tail}"
 
 
 def receipt_lines(
@@ -882,14 +929,18 @@ def receipt_lines(
 ) -> list[str]:
     """One line per key a write registered or changed, with its revert route."""
     lines: list[str] = []
+    owner_note = getattr(spec.adapter, "owner_note", None)
     for key in touched:
-        if removal and key in removal:
-            lines.append(_removal_line(spec, key, removal[key], _restore_route(spec, version)))
-            continue
         entry = after_entries.get(key)
+        previous = before.entries.get(key)
+        # A key that left service while it carried an owner's value says where the value went.
+        left_service = entry is None or (entry.status == "deprecated" and (previous is None or previous.status != "deprecated"))
+        carried = owner_note(previous, entry) if owner_note is not None and previous is not None and left_service else None
+        if removal and key in removal:
+            lines.append(_removal_line(spec, key, removal[key], _restore_route(spec, version), carried))
+            continue
         if entry is None:
             continue
-        previous = before.entries.get(key)
         if previous is None:
             verb = "registered"
         elif entry.status == "deprecated" and previous.status != "deprecated":
@@ -903,7 +954,7 @@ def receipt_lines(
         parent = f"parent {entry.parent}" if entry.parent else "no parent"
         lines.append(
             f"{spec.name}: {verb} {key} ({parent}); in effect now for every agent. "
-            f"Revert: {_restore_route(spec, version)}"
+            f"{carried + ' ' if carried else ''}Revert: {_restore_route(spec, version)}"
         )
     return lines
 
@@ -1053,8 +1104,11 @@ def save(
     expected_hash: str | None,
     why: str | None,
     review: str | None = None,
+    owner_setting: bool = False,
 ) -> dict[str, Any]:
     """Apply one hash-guarded delta with its reason, keeping history.
+
+    `owner_setting` is passed only by the owner's settings tool, which may set `spec.owner_attributes`.
 
     An adapter that declares `takeover` has a save that adds heading spellings return a preview
     first; the save commits only when `review` is that preview's `review_token`.
@@ -1078,7 +1132,9 @@ def save(
             f"STALE_REGISTRY: {spec.name} changed since expected_hash was read; inspect again"
         )
     delta, proof_guards = _promotion_removal(root, spec, delta)
-    document, touched, candidate, blocking, removal, notices = _candidate(root, spec, snapshot, delta)
+    document, touched, candidate, blocking, removal, notices = _candidate(
+        root, spec, snapshot, delta, owner_setting=owner_setting
+    )
     if blocking:
         return {"subject": spec.name, "valid": False, "findings": [*blocking, *notices], "saved": None}
     if reason is not None:
@@ -1232,6 +1288,9 @@ def restore(
             if preview is not None:
                 return preview
     removed = sorted(set(snapshot.entries) - set(after_entries))
+    # A restore can set, change or drop an owner's value on a domain: the receipt says so.
+    owner_changes = getattr(spec.adapter, "owner_changes", None)
+    owner_notes = owner_changes(snapshot.typed, restored) if owner_changes is not None else []
     # Taxonomy subjects share one overlay; an exact restore can remove keys on both axes.
     from . import registry_specs
 
@@ -1276,11 +1335,13 @@ def restore(
         "removed_by_registry": removed_by_registry,
         "findings": [*(dict(item) for item in after.findings), *notices],
         "vocabulary_receipt": [
-            f"{spec.name}: restored version {version}"
-            # Registries that share this overlay lose keys too: name each one only when several do.
-            + _removed_clause(removed_by_registry, removed)
-            + ". Pages keep their bytes; a page using a removed key is now unregistered debt. "
-            f"Undo: {_restore_route(spec, history['version'])}"
+            _restore_line(
+                spec,
+                # Registries that share this overlay lose keys too: name each one only when several do.
+                f"restored version {version}{_removed_clause(removed_by_registry, removed)}",
+                _restore_route(spec, history["version"]),
+                owner_notes,
+            )
         ],
         "saved": {
             "path": spec.overlay(root).relative_to(root).as_posix(),

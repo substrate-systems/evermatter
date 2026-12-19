@@ -94,6 +94,7 @@ from . import (
     reserved_paths,
     state_paths,
 )
+from .find_results import literal_needles
 from .find_types import ParsedPage, RankingInputs, RankingPage
 from .find_types import emitted_parent as page_emitted_parent
 from .kbdir import managed_join, managed_root, managed_root_rel, managed_split_parts
@@ -1495,6 +1496,8 @@ def _selected_axis_labels(vault_root: Path, conn: sqlite3.Connection) -> Selecte
 #: 22: `name_mention_fts` indexes the name-mention terms of each page's prose. A v21 catalogue is rebuilt from
 #: canonical pages, which also derives the terms of every page that exists.
 #: 23: the capture day and source can come from the original's saved day. Rebuild those projections on either version change.
+#: Raise `semantic_index.PARSER_VERSION`, not this, when only derived values change: an upgrade that finds both
+#: versions behind refuses every search until its pass ends (`rederive.Registry.serving_upgrade`).
 SCHEMA_VERSION = 23
 
 #: FTS5 tokenizer for every pre-stemmed full-text column. Tokens arrive
@@ -2332,12 +2335,13 @@ class CatalogQueryResult(Generic[_CatalogValue]):
 
 @dataclass(frozen=True, slots=True)
 class KeywordGroup:
-    """A selected emitted page and its possible excerpt and frame sources."""
+    """A selected emitted page, its possible excerpt and frame sources, and the links to its successor."""
 
     path: str
     source_path: str
     frame_path: str | None
     hashes: Mapping[str, str]
+    superseded_by: tuple[str, ...] = ()
 
 
 class CatalogUnavailable(RuntimeError):
@@ -5612,7 +5616,7 @@ def search_substring(
     k: int | None = None,
     allowed_paths: set[str] | None = None,
 ) -> list[str] | None:
-    """The keyword lane's match set (every whitespace token a substring of
+    """The keyword lane's match set (every literal needle a substring of
     title or body), ordered `updated` desc then path desc, navigation files
     excluded — exactly `_keyword_match_paths`' contract. None → fall back.
     """
@@ -5620,7 +5624,7 @@ def search_substring(
         return None
     if not query_norm:
         return []
-    tokens = query_norm.split()
+    tokens = literal_needles(query_norm)
     if not tokens:
         return []
     store = get_store(vault_root)
@@ -5644,7 +5648,7 @@ def search_substring_result(
         return CatalogQueryResult(None, CatalogReadiness("unsupported", False, backend()))
     if not query_norm:
         return CatalogQueryResult([], CatalogReadiness("available", True, backend()))
-    tokens = query_norm.split()
+    tokens = literal_needles(query_norm)
     if not tokens:
         return CatalogQueryResult([], CatalogReadiness("available", True, backend()))
     return get_store(vault_root).search_substring_result(
@@ -5665,7 +5669,7 @@ def search_substrings_result(
     """
     if not _usable():
         return CatalogQueryResult(None, CatalogReadiness("unsupported", False, backend()))
-    tokens = {query: query.split() for query in queries}
+    tokens = {query: literal_needles(query) for query in queries}
     empty = {query: [] for query, words in tokens.items() if not words}
     asked = {query: words for query, words in tokens.items() if words}
     if not asked:
@@ -5727,7 +5731,7 @@ def search_keyword_groups_result(
     return store._serve_from_ready_catalog_result(
         scope, freshness,
         lambda conn: store._keyword_groups_query(
-            conn, query_norm.split(), scope, limit, allowed_paths, pending_rows,
+            conn, literal_needles(query_norm), scope, limit, allowed_paths, pending_rows,
         ),
         "lexical keyword group query failed (%s)",
     )
@@ -5823,7 +5827,7 @@ def search_semantic_units(
     if not _catalog_usable():
         return None
     tokens = bm25_module.tokenize(query, query=True) if query.strip() else []
-    literal_tokens = tuple(query.lower().split()) if literal_all else ()
+    literal_tokens = tuple(literal_needles(query.lower())) if literal_all else ()
     if query.strip() and not tokens and not literal_tokens:
         return []
     if tokens and not literal_tokens and not fts5_available():
@@ -5978,7 +5982,7 @@ def search_semantic_units_result(
     # filtering uses normal-table `instr`, while hybrid/vector callers rank the
     # returned exact candidate set independently.
     tokens: list[str] = []
-    literal_tokens = tuple(query.lower().split()) if literal_all else ()
+    literal_tokens = tuple(literal_needles(query.lower())) if literal_all else ()
     if rank_query and query.strip() and not literal_tokens:
         from . import bm25 as bm25_module
 
@@ -15266,6 +15270,31 @@ class LexicalStore:
                 out.append((str(path), [item for item in decoded if isinstance(item, str)]))
         return out
 
+    def _probe_checkpoint(self, scope: str):
+        """The recall checkpoint that a counting probe reads at, or None when none is current.
+
+        A store-mode vault's is its snapshot revision: the file registry never names a store
+        revision, and a store-mode watcher seeds no registry, so asking it declines every count (D9).
+        """
+        if self._reads_store():
+            return self.published_recall_checkpoint(scope)
+        from . import freshness as freshness_module
+
+        return freshness_module.live_recall_checkpoint(self.vault_root, scope)
+
+    def _store_rows_lag(self, conn: sqlite3.Connection) -> bool:
+        """Whether a store-mode count would miss pages whose derived rows are still queued at ``conn``'s revision.
+
+        A usage zero must be a counted zero: a key whose only page still derives would read as unused,
+        and a registry edit would act on that (`vocabulary.usage`). File mode's checkpoint already proves this.
+        """
+        if not self._reads_store():
+            return False
+        from .vault_store import derivation
+
+        row = conn.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()
+        return row is None or derivation.holds_back(conn, int(row[0]))
+
     def page_axis_counts(self, column: str) -> dict[str, int] | None:
         """Managed pages per stored value of one scalar page axis.
 
@@ -15276,13 +15305,16 @@ class LexicalStore:
         """
         if column not in {"source_kind", "domain"}:
             raise ValueError(f"page_axis_counts: unsupported column {column!r}")
-        from . import freshness as freshness_module
-
-        checkpoint = freshness_module.live_recall_checkpoint(self.vault_root, "kb")
+        checkpoint = self._probe_checkpoint("kb")
         if checkpoint is None:
             return None
 
+        lagging: list[bool] = []
+
         def read(conn: sqlite3.Connection) -> dict[str, int]:
+            if self._store_rows_lag(conn):
+                lagging.append(True)
+                return {}
             rows = conn.execute(
                 f"SELECT {column}, COUNT(*) FROM {lexical_source(conn, 'pages')} "  # noqa: S608 — closed column set above
                 f"WHERE in_kb = 1 AND {column} IS NOT NULL GROUP BY {column}"
@@ -15293,7 +15325,7 @@ class LexicalStore:
             "kb", checkpoint.triple, read, "lexical axis-count probe declined (%s)",
             recall_checkpoint=checkpoint, allow_delta=False,
         )
-        return result.value if result.readiness.complete else None
+        return result.value if result.readiness.complete and not lagging else None
 
     def heading_unit_counts(
         self, forms: Iterable[str], *, example_limit: int = 0,
@@ -15308,14 +15340,17 @@ class LexicalStore:
         wanted = sorted({str(form) for form in forms if str(form)})
         if not wanted:
             return {}
-        from . import freshness as freshness_module
-
-        checkpoint = freshness_module.live_recall_checkpoint(self.vault_root, "vault")
+        checkpoint = self._probe_checkpoint("vault")
         if checkpoint is None:
             return None
         encoded = json.dumps(wanted, ensure_ascii=False)
 
+        lagging: list[bool] = []
+
         def read(conn: sqlite3.Connection) -> dict[str, HeadingUnitCount]:
+            if self._store_rows_lag(conn):
+                lagging.append(True)
+                return {}
             # Counts read as exact: a page the pass has not reached could change them, so they report unknown.
             _require_current_parser(conn, exact=True)
             selection = (
@@ -15349,7 +15384,7 @@ class LexicalStore:
             "vault", checkpoint.triple, read, "lexical heading-count probe declined (%s)",
             recall_checkpoint=checkpoint, allow_delta=False,
         )
-        return result.value if result.readiness.complete else None
+        return result.value if result.readiness.complete and not lagging else None
 
     def tag_usage_aggregate(
         self, excluded_dirs: Iterable[str], whitespace: str
@@ -16804,7 +16839,7 @@ class LexicalStore:
                     if stored != checkpoint_state(target):
                         return stale
                 with call_spans.span(call_spans.LEXICAL_QUERY):
-                    tokens = {query: query.split() for query in queries}
+                    tokens = {query: literal_needles(query) for query in queries}
                     # One extra row establishes overflow. All terms share
                     # the allowance, including pages that match several terms.
                     remaining = None if candidate_limit is None else max(0, candidate_limit) + 1
@@ -16896,7 +16931,8 @@ class LexicalStore:
             return self._pool_substring_query(conn, tokens, scope, k, allowed_paths, pages)
         if allowed_paths is None:
             clauses, params = self._substring_predicate(tokens, scope)
-            source = f"FROM tri JOIN {lexical_source(conn, 'pages')} p ON p.rowid = tri.rowid WHERE " + " AND ".join(clauses)
+            # With a plain JOIN, SQLite can read the scope's page index first and run the MATCH again for each page.
+            source = f"FROM tri CROSS JOIN {lexical_source(conn, 'pages')} p ON p.rowid = tri.rowid WHERE " + " AND ".join(clauses)
         else:
             # The surrounding catalogue callback pins both statements to one proven snapshot.
             matched = self._matched_substring_paths(conn, tokens, scope, allowed_paths)
@@ -16962,7 +16998,7 @@ class LexicalStore:
             params = [json.dumps(matched, ensure_ascii=False)]
         clauses.extend((
             "p.eligibility_view_json IS NOT NULL", "p.content_hash IS NOT NULL",
-            "p.ranking_json IS NOT NULL", "NOT EXISTS (SELECT 1 FROM pending WHERE path = p.path)",
+            "p.ranking_json IS NOT NULL", "p.path NOT IN (SELECT path FROM pending WHERE path IS NOT NULL)",
         ))
         # Keep MATCH first: older SQLite otherwise probes tri once per admitted page.
         # JSON keys are the private transport of frozen pending parser facts.
@@ -16998,15 +17034,19 @@ class LexicalStore:
             "annotation AS (PARTITION BY emitted_path ORDER BY "
             "CASE WHEN path <> emitted_path AND NULLIF(media_file, '') IS NOT NULL THEN 0 ELSE 1 END, "
             "priority, ordinal, updated DESC, path DESC)) "
-            "SELECT emitted_path, emitted_hash, path, hash, frame_path, frame_hash FROM ranked "
-            "WHERE source_rank = 1 ORDER BY COALESCE(NULLIF(emitted_updated, ''), '0000-00-00') DESC, "
-            "emitted_path DESC LIMIT ?",
+            # The outer read joins only the selected groups, so a wide match decodes no successor link it drops.
+            "SELECT g.emitted_path, g.emitted_hash, g.path, g.hash, g.frame_path, g.frame_hash, "
+            "json_extract(page.ranking_json, '$.superseded_by') FROM ("
+            "SELECT *, COALESCE(NULLIF(emitted_updated, ''), '0000-00-00') AS recency FROM ranked "
+            "WHERE source_rank = 1 ORDER BY recency DESC, emitted_path DESC LIMIT ?) g "
+            f"LEFT JOIN {lexical_source(conn, 'pages')} page ON page.path = g.emitted_path "
+            "ORDER BY g.recency DESC, g.emitted_path DESC",
             [json.dumps(pending_rows, ensure_ascii=False), *params, max(0, int(limit))],
         )
         groups = []
-        for path, parent_hash, source, source_hash, frame, frame_hash in rows:
+        for path, parent_hash, source, source_hash, frame, frame_hash, superseded_by in rows:
             hashes = {path: parent_hash, source: source_hash}
             if frame is not None:
                 hashes[frame] = frame_hash
-            groups.append(KeywordGroup(path, source, frame, hashes))
+            groups.append(KeywordGroup(path, source, frame, hashes, tuple(json.loads(superseded_by or "[]"))))
         return groups

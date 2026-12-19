@@ -471,7 +471,7 @@ def test_the_shipped_traits_sit_on_the_kinds_the_replaced_kind_sets_named() -> N
         "dated_event": {"timeline_event"},
     }
     assert registry.traits_of("result") == {"assertion", "outcome"}
-    assert registry.traits_of("decision") == frozenset()
+    assert registry.traits_of("decision") == {"standing"}
     assert registry.traits_of("not_a_kind") == frozenset()
 
 

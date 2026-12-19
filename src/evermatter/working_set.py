@@ -3442,12 +3442,13 @@ def budget_exhausted(stage: str, *, reserve: float | None = None) -> bool:
     later lanes each skip and continue, so one request can record up to one
     skip per lane name.
     """
-    budget = request_budget.current()
     needed = (
         request_budget.ACTIVATION_STAGE_RESERVE_SECONDS
         if reserve is None
         else max(request_budget.ACTIVATION_STAGE_RESERVE_SECONDS, float(reserve))
     )
+    budget = request_budget.current()
+    # A stage that exactly fits starts (`can_afford`); `skipped_at_deadline` needs time beyond its reserve.
     if budget is None or budget.can_afford(needed):
         return False
     budget.note_skipped(stage)

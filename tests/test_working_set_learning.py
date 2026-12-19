@@ -153,6 +153,23 @@ def test_an_advisory_refuses_a_page_swapped_to_an_external_link(
     assert outside.read_text(encoding="utf-8").find("secret-outside-alias") > 0
 
 
+def test_no_advisory_is_offered_for_a_page_in_a_domain_the_owner_quieted(learning_vault: Path) -> None:
+    """An advisory to save aliases for a page in a subject the owner set to `off` would ask the person about what they banned."""
+    from test_capture_scopes import write_domains
+
+    writer_lease.invoke_command(
+        _command("edit_memory"), learning_vault, path=SLED, why="learning test",
+        operation={"kind": "patch_frontmatter", "field": "topics", "value": ["finance"]},
+    )
+    write_domains(learning_vault, finance={"label": "Finance", "proactive_capture": "off"})
+    quieted = _pick(learning_vault, NAMELESS, SLED)
+    write_domains(learning_vault)  # the same page and turn once the owner lifts it: the advisory was held back by the domain alone
+    offered = _pick(learning_vault, NAMELESS, SLED)
+
+    assert "learning" not in quieted
+    assert offered["learning"]["observed"]["class"] == "naming"
+
+
 def test_a_pick_that_disambiguates_is_not_a_miss(learning_vault: Path) -> None:
     packet = _pick(learning_vault, "what are the constraints of the Cargo Sled", SLED)
 

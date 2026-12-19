@@ -105,9 +105,10 @@ def test_full_bootstrap_exposes_public_references_without_growing_compact(monkey
     assert "references" not in _bootstrap(monkeypatch, "balanced", None)
 
 
-def test_bootstrap_reports_due_state_skipped_when_no_time_remains(monkeypatch) -> None:
+@pytest.mark.parametrize("seconds", [0, request_budget.DELIVERY_RESERVE_SECONDS])
+def test_bootstrap_keeps_the_delivery_reserve_when_the_due_list_would_spend_it(monkeypatch, seconds) -> None:
     complete = _bootstrap(monkeypatch, "balanced", None, populated=True)
-    with request_budget.bound_to(0):
+    with request_budget.bound_to(seconds):
         limited = _bootstrap(monkeypatch, "balanced", None, populated=True)
 
     assert complete["due_state"]
@@ -149,7 +150,8 @@ def test_bootstrap_says_the_due_list_is_unavailable_when_its_read_fails(monkeypa
 
     assert "due_state" not in limited
     assert limited["due_state_unavailable"] == "read_failed"
-    assert "bootstrap.due_state" not in limited.get("budget", {}).get("truncated", [])
+    truncated = limited.get("budget", {}).get("truncated", [])
+    assert ("bootstrap.due_state" in truncated) == after_the_deadline
 
 
 def _root() -> pathlib.Path:

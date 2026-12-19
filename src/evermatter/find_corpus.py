@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from . import freshness, install_names, privacy_log, request_budget
 from .find_types import ParsedPage
 from .kbdir import managed_root, managed_split, outside_managed_root
+from .project_membership import all_projects as all_projects
 from .vault import _FM_PATTERN as FRONTMATTER_PATTERN
 from .vault import (
     CORPUS_EXCLUDED_DIR_NAMES,
@@ -542,6 +543,16 @@ def store_serves(vault_root: Path) -> bool:
     return mode.store_mode_for_reads(vault_root)
 
 
+def file_events_serve(vault_root: Path, scope: str) -> bool:
+    """Whether ``scope``'s registry of file events names every change to this vault's pages.
+
+    Never in store mode: the importer settles writes there and nothing maintains the registry, yet a
+    worker promoted from standby rebaselines it live, so ``freshness.is_live`` alone says yes for ever.
+    Every check of "do file events prove this" asks here, not ``is_live``.
+    """
+    return not store_serves(vault_root) and freshness.is_live(vault_root, scope)
+
+
 def corpus_paths(
     vault_root: Path,
     scope: str,
@@ -561,22 +572,32 @@ def corpus_paths(
     whose walk admits pages by another rule: it takes a stored page's vault-relative path. Give it
     the path form of that walk's own rule, so a stored page is listed as its file would be.
     """
-    from .vault_store import ownership, read
+    from .vault_store import read
 
     if not store_serves(vault_root):
         return disk_walk()
     with read.snapshot(vault_root) as view:
-        # Only a path the store owns: the walk lists a stored page's file whenever the store does
-        # not own its path, so listing both would count the page twice.
-        members = tuple(
-            meta
-            for meta in view.pages()
-            if (member(meta.path) if member is not None else read.corpus_member(meta.path, scope))
-            and ownership.classify(meta.path) is ownership.Ownership.PAGE
-        )
+        listed = stored_page_lister(scope, member)
+        members = tuple(meta for meta in view.pages() if listed(meta.path))
     return StoreCorpus(
         vault_root=Path(vault_root), revision=view.revision, pages=members, disk=disk_walk
     )
+
+
+def stored_page_lister(scope: str, member: Callable[[str], bool] | None = None) -> Callable[[str], bool]:
+    """The test of whether the store-mode corpus of ``scope`` lists the stored page at a
+    vault-relative path (``corpus_paths``)."""
+    from .vault_store import ownership, read
+
+    admitted = member if member is not None else (lambda rel: read.corpus_member(rel, scope))
+    page = ownership.Ownership.PAGE
+
+    def listed(rel: str) -> bool:
+        # Only a path the store owns: the walk lists a stored page's file whenever the store does
+        # not own its path, so listing both would count the page twice.
+        return admitted(rel) and ownership.classify(rel) is page
+
+    return listed
 
 
 def _corpus_read_ran(vault_root: Path) -> None:
@@ -1379,8 +1400,9 @@ def _parse_page_after_checkpoint(
         display_title = provenance.withheld_prose(str(authored_title), owner_path=rel_path)
         if display_title != str(authored_title):
             display_frontmatter = {**frontmatter, "title": display_title}
+    # The vault-relative path, so a skill's name titles it only where `vault_skills.recognise` admits the path.
     title = resolve_display_title(
-        display_frontmatter, provenance.withheld_prose(body, owner_path=rel_path), path
+        display_frontmatter, provenance.withheld_prose(body, owner_path=rel_path), rel_path
     )
 
     return ParsedPage(
@@ -1417,7 +1439,7 @@ def passes_filters(
 
         if not access.is_indexable(vault_root, page.rel_path):
             return False
-    if types and page.page_type not in types:
+    if types and page.listed_type not in types:
         return False
     if projects:
         page_projects = all_projects(page.frontmatter)
@@ -1444,35 +1466,3 @@ def passes_filters(
         if exclude_file_types and kind in {ft.lower() for ft in exclude_file_types}:
             return False
     return True
-
-
-def all_projects(fm: dict) -> set[str]:
-    """Every project a page's `project` and `projects` keys name.
-
-    Frozen frontmatter holds a YAML list as a tuple (`semantic_contract`), and an unquoted
-    wikilink (`[[travel]]`) parses as a nested list, so sequences and sets are read item by
-    item at any depth: `str()` of a container is one wrong key that no page names. A mapping
-    names no project, and neither does a boolean (YAML reads `project: no` or `yes` as one) or
-    another false value, which the rule before item-by-item reading skipped too. A YAML alias
-    cycle (`&p [*p]`) is skipped.
-    """
-    out: set[str] = set()
-    reading: set[int] = set()
-
-    def add(value: object) -> None:
-        if isinstance(value, str):  # the common case first: one plain project name
-            if value:
-                out.add(value)
-        elif isinstance(value, (list, tuple, set, frozenset)):
-            if id(value) in reading:
-                return
-            reading.add(id(value))
-            for item in value:
-                add(item)
-            reading.discard(id(value))
-        elif value and not isinstance(value, (bool, Mapping)):
-            out.add(str(value))
-
-    add(fm.get("project"))
-    add(fm.get("projects"))
-    return out

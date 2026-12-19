@@ -319,10 +319,10 @@ Conditions where it is a regression.
 **Location:** `Procedures/`
 **Naming:** `<procedure-name>.md`
 
-A procedure is a reusable way of working that you write once and follow again. Fields: `summary`
-(recommended, one line that says when to use it), `sources` and `projects` (both optional). Put each
-distinct way of working in its own `## Procedure` block so that the block reads on its own, and
-state in a "Not for" section when the procedure does not apply.
+A procedure is a way of working that the owner endorses by approval; a method agents follow is a skill, not a
+procedure ([skill authoring](skill-authoring.md)). Fields: `summary` (recommended, one line that says when to
+use it), `sources` and `projects` (both optional). Put each distinct way of working in its own `## Procedure`
+block so that the block reads on its own, and state in a "Not for" section when the procedure does not apply.
 
 **Content shape:**
 

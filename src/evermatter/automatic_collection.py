@@ -534,32 +534,42 @@ def with_added_fields(manifest_text: str, added: Mapping[str, str | Mapping[str,
 
 
 def with_saved_import(manifest_text: str, name: str, spec: Mapping[str, Any]) -> str:
-    """`manifest_text` with one more saved import under `imports`, every byte outside that key's value kept.
+    """`manifest_text` with one more saved import under `imports`, every byte outside that key's value kept."""
+    return _with_entry(manifest_text, IMPORTS_KEY, name, spec, "a saved import")
+
+
+def with_index(manifest_text: str, name: str, spec: Mapping[str, Any]) -> str:
+    """`manifest_text` with one more declared index under `indexes`, every byte outside that key's value kept."""
+    return _with_entry(manifest_text, "indexes", name, spec, "an index")
+
+
+def _with_entry(manifest_text: str, key: str, name: str, spec: Mapping[str, Any], what: str) -> str:
+    """`manifest_text` with `<key>.<name>` set to `spec`, every byte outside the value of `key` kept.
 
     The value is written again as one JSON flow mapping, which YAML reads as it reads the block form, and a manifest
-    without `imports` gains the key at the end of its frontmatter. The edit is checked against the document it edits.
+    without `key` gains it at the end of its frontmatter. The edit is checked against the document it edits.
     """
     _front, _body, front_text = vault.parse_frontmatter(manifest_text, strict=True)
     document = yaml.compose(front_text or "")
     current = yaml.safe_load(front_text) or {}
-    merged = {**(current.get(IMPORTS_KEY) or {}), name: dict(spec)}
+    merged = {**(current.get(key) or {}), name: dict(spec)}
     value = json.dumps(merged, ensure_ascii=False)
     node = next((value_node for key_node, value_node in document.value
-                 if getattr(key_node, "value", None) == IMPORTS_KEY), None) if isinstance(document, yaml.MappingNode) else None
+                 if getattr(key_node, "value", None) == key), None) if isinstance(document, yaml.MappingNode) else None
     newline = "\r\n" if "\r\n" in front_text else "\n"
     if node is None:
-        revised = (front_text if front_text.endswith("\n") else front_text + newline) + f"{IMPORTS_KEY}: {value}{newline}"
+        revised = (front_text if front_text.endswith("\n") else front_text + newline) + f"{key}: {value}{newline}"
     else:
         start, end = node.start_mark.index, node.end_mark.index
         # A block mapping ends where the next key starts, so its own trailing line break stays in place.
         tail = front_text[start:end]
         kept = tail[len(tail.rstrip()):]
         revised = front_text[:start] + value + kept + front_text[end:]
-    expected = {**current, IMPORTS_KEY: merged}
+    expected = {**current, key: merged}
     try:
         intact = yaml.safe_load(revised) == expected
     except yaml.YAMLError:
         intact = False
     if not intact:
-        _refuse_fields("layout", "a saved import cannot be added in place to this collection's manifest")
+        _refuse_fields("layout", f"{what} cannot be added in place to this collection's manifest")
     return manifest_text.replace(front_text, revised, 1)
