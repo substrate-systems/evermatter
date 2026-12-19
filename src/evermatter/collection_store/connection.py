@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .. import request_budget, stack_sites
+from .. import request_budget, sidecar_store, stack_sites
 from . import schema
 
 if TYPE_CHECKING:
@@ -255,6 +255,7 @@ def _connect(
 
 
 def _apply_writer_pragmas(conn: sqlite3.Connection) -> None:
+    sidecar_store.overwrite_deleted(conn)
     conn.execute("PRAGMA recursive_triggers=ON")
     conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
     mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()

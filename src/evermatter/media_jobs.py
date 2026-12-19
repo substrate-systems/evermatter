@@ -24,7 +24,15 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from . import cloud_cell, held_fs, media_brakes, media_engines, reserved_paths, speech_tracks
+from . import (
+    cloud_cell,
+    held_fs,
+    media_brakes,
+    media_engines,
+    reserved_paths,
+    sidecar_store,
+    speech_tracks,
+)
 from .asr_facts import AsrFacts
 from .asr_runtime import COMPUTE_RUNTIME_MARKERS, is_compute_runtime_failure
 from .capture_metadata import CaptureFacts
@@ -1036,6 +1044,7 @@ class MediaJobStore:
         conn.execute("PRAGMA foreign_keys=ON")
         if not readonly:
             try:
+                sidecar_store.overwrite_deleted(conn)
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA synchronous=NORMAL")
                 # Make the complete WAL family reachable while the private-owner coordination boundary is held.

@@ -1598,6 +1598,7 @@ class EmbeddingIndex:
                     # BEFORE the blob delete — the subquery needs the old rowids.
                     self._vec.dual_delete(conn, "file_path = ?", (rel_path,))
                 conn.execute("DELETE FROM chunks WHERE file_path = ?", (rel_path,))
+                sidecar_store.require_unchanged()
                 if chunks:
                     rows = [
                         (rel_path, i, chunks[i], vectors[i].astype(np.float32).tobytes(), mtime)
@@ -1718,6 +1719,7 @@ class EmbeddingIndex:
         try:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                sidecar_store.require_unchanged()
                 if validate is not None and not validate():
                     raise ValueError("embedding input drifted before publication")
                 stored = recall_space.read_identity(conn, tables=_VECTOR_TABLES)
@@ -2308,6 +2310,7 @@ class EmbeddingIndex:
                 self._admit(conn, np.asarray(vectors).shape[1])
             with conn:
                 self._replace_occurrences(conn, state, rows)
+                sidecar_store.require_unchanged()
                 sidecar_store.bump_generation_for_paths(conn, UNIT_PATH_LOG, [state.path])
         finally:
             conn.close()
@@ -4679,6 +4682,9 @@ class EmbeddingIndex:
         A serving publication or source/policy change during encoding refuses this
         candidate. Staging is invisible to readers and cleanup touches this run only.
         """
+        return sidecar_store.indexing(self.vault_root, lambda: self._rebuild_all(batch_size=batch_size))
+
+    def _rebuild_all(self, *, batch_size: int) -> int:
         from . import access
         from . import embeddings as embeddings_module
         from . import find as find_module
@@ -4771,6 +4777,7 @@ class EmbeddingIndex:
                         "UPDATE embedding_build_runs SET space_identity = ? WHERE run_key = ?",
                         (json.dumps([producer.model, producer.fingerprint, producer.dim]), run_key),
                     )
+                    sidecar_store.require_unchanged()
                     if units:
                         conn.executemany(
                             "INSERT INTO embedding_build_units VALUES "
@@ -4823,6 +4830,7 @@ class EmbeddingIndex:
                 return 0
             conn.execute("BEGIN IMMEDIATE")
             try:
+                sidecar_store.require_unchanged()
                 if (
                     self._build_token(conn) != captured_token
                     or self._projected_source_snapshot() != source_snapshot

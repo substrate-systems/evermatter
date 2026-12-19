@@ -45,6 +45,7 @@ from . import (
     originals,
     private_state,
     reserved_paths,
+    sidecar_store,
     state_paths,
     trash_metadata,
 )
@@ -218,6 +219,7 @@ def _connect(vault: Path) -> sqlite3.Connection:
     new = not path.exists()
     connection = sqlite3.connect(path, timeout=_SQLITE_TIMEOUT_SECONDS)
     try:
+        sidecar_store.overwrite_deleted(connection)
         if new:
             connection.execute("PRAGMA journal_mode=WAL")
         # A power loss can drop the last verification times, which costs one more hash and no wrong answer.

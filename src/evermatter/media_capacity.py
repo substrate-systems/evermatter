@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
+from . import sidecar_store
+
 log = logging.getLogger(__name__)
 
 # These three classes are the closed set that design D12 fixes; no caller extends them.
@@ -346,6 +348,7 @@ def _allocation_lock(directory: Path) -> Iterator[None]:
 
 def _open_credits(path: Path, *, create: bool = False) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=5)
+    sidecar_store.overwrite_deleted(conn)
     if create or path.stat().st_size == 0:
         try:
             with conn:

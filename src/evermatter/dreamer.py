@@ -72,6 +72,7 @@ from . import (
     freshness,
     sensed_model,
     sensor_worker,
+    sidecar_store,
 )
 from . import dreamer_policy as policy
 
@@ -433,7 +434,10 @@ def _loop_once(vault_root: Path, clock: Clock, stop_event: threading.Event | Non
                 _STATE.waiting_reason = None
                 _STATE.waiting_since = None
         should_stop = stop_event.is_set if stop_event is not None else None
-        result = run_once(vault_root, clock=clock, should_stop=should_stop)
+        # A removal of a Source during the tick ends it as a failed one, and the next tick reads the pages again.
+        result = sidecar_store.indexing(
+            vault_root, lambda: run_once(vault_root, clock=clock, should_stop=should_stop)
+        )
         # A tick that moved nothing forward (nothing to do, or only pages that
         # cannot run yet) waits a full poll, not a duty cycle.
         sleep = policy.sleep_after_tick(result.wall) if result.processed else policy.POLL_SECONDS

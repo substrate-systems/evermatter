@@ -43,6 +43,7 @@ from . import (
     query_data,
     request_budget,
     reserved_paths,
+    sidecar_store,
     source_inspection,
     state_paths,
 )
@@ -219,6 +220,7 @@ def _open(path: Path) -> sqlite3.Connection:
     schema = tuple(statement.replace("{tokenize}", _FTS_TOKENIZE) for statement in _SCHEMA)
     conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
     try:
+        sidecar_store.overwrite_deleted(conn)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute(_META_TABLE)
@@ -275,6 +277,7 @@ def _store(conn: sqlite3.Connection, card: Card, rendering: source_inspection.Va
     """Replace one dataset's rows. A dataset with no rendering keeps a row so it is not retried."""
     conn.execute("BEGIN IMMEDIATE")
     try:
+        sidecar_store.require_unchanged()
         _delete_dataset(conn, card.original)
         conn.execute(
             "INSERT INTO datasets VALUES (?, ?, ?)", (card.original, card.card_path, card.card_hash)
@@ -929,15 +932,19 @@ def search(
         with find_module._optional_lane(LANE):
             # Read once, before any read: an inventory that finishes during the reads explains them.
             settled = reserved_paths.identity_catalogue_ready(vault_root)
-            cards, projected, prefix, unread = _cards_in_scope(vault_root, scope, admit_path, settled=settled)
-            missed = False
-            if cards:
+
+            def look():
+                cards, projected, prefix, unread = _cards_in_scope(vault_root, scope, admit_path, settled=settled)
+                if not cards:
+                    return cards, unread, {}, False, False
                 conn = _connect(vault_root)
                 try:
                     indexed, unindexed, missed = _reconcile(conn, vault_root, cards, projected, prefix)
-                    matches = _match(conn, groups, needles, indexed)
+                    return cards, unread, _match(conn, groups, needles, indexed), unindexed, missed
                 finally:
                     conn.close()
+
+            cards, unread, matches, unindexed, missed = sidecar_store.indexing(vault_root, look)
             if not cards:
                 return Lane(warming=() if _cut_at_deadline() else _loading(settled, unread))
     except find_module.SearchDeadlineReached:

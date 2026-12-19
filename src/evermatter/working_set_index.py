@@ -3124,7 +3124,8 @@ class WorkingSetIndex:
         per pass (`INLINE_VECTOR_ENCODE_LIMIT`), so a request thread never loads
         a model and never pays for a whole catalogue.
         """
-        return self._write(full=True, freshness_stamp=freshness_stamp, load_encoder=load_encoder)
+        return sidecar_store.indexing(self.vault_root, lambda: self._write(
+            full=True, freshness_stamp=freshness_stamp, load_encoder=load_encoder))
 
     def update(self, *, freshness_stamp: str | None = None, load_encoder: bool = False) -> dict[str, Any]:
         """Bring the catalogue to the current vault state, bumping only on change.
@@ -3135,7 +3136,8 @@ class WorkingSetIndex:
         Also brings the signature vectors up to date, re-embedding only the
         anchors whose signature changed (see `rebuild` for `load_encoder`).
         """
-        return self._write(full=False, freshness_stamp=freshness_stamp, load_encoder=load_encoder)
+        return sidecar_store.indexing(self.vault_root, lambda: self._write(
+            full=False, freshness_stamp=freshness_stamp, load_encoder=load_encoder))
 
     def _write(
         self, *, full: bool, freshness_stamp: str | None = None, load_encoder: bool = False
@@ -3186,6 +3188,7 @@ class WorkingSetIndex:
             # resident, changed, or caught up on a bounded inline pass.
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                sidecar_store.require_unchanged()
                 current = sidecar_store.read_meta_token(conn) == stored.token
                 self._apply_vectors(conn, plan, base=plan.stored if current else None)
                 if freshness_stamp is not None:
@@ -3201,6 +3204,9 @@ class WorkingSetIndex:
                 conn.rollback()
                 log.warning("activation index vector write failed", exc_info=True)
                 return {"anchors": anchors_held, "generation": 0, "unavailable": True}
+            except BaseException:
+                conn.rollback()
+                raise
             _publish_pending_manifests(self.vault_root, generation, token=vector_token)
             return {"anchors": anchors_held, "generation": generation, "vectors": len(plan.rows)}
         if not changed:
@@ -3221,6 +3227,7 @@ class WorkingSetIndex:
             }
         try:
             conn.execute("BEGIN IMMEDIATE")
+            sidecar_store.require_unchanged()
             current = sidecar_store.read_meta_token(conn) == stored.token
             if not current:
                 # Another writer committed since the rows were read: diff
@@ -3284,6 +3291,9 @@ class WorkingSetIndex:
             conn.rollback()
             log.warning("activation index write failed", exc_info=True)
             return {"anchors": 0, "generation": 0, "unavailable": True}
+        except BaseException:
+            conn.rollback()
+            raise
         with _CACHE_LOCK:
             _ROW_CACHE.pop(self.path, None)
         _publish_pending_manifests(self.vault_root, generation, token=written_token)

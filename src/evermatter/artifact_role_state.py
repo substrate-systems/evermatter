@@ -25,6 +25,7 @@ from . import (
     request_budget,
     semantic_kinds,
     semantic_language_registry,
+    sidecar_store,
 )
 from . import artifact_role_review as sensor
 from .find_types import ParsedPage
@@ -735,6 +736,7 @@ def persist(root: Path, index: Mapping[str, Any]) -> dict[str, Any]:
 
     state_paths.ensure_vault_state_dir(root)
     with sqlite3.connect(store_path(root), timeout=0.1) as connection:
+        sidecar_store.overwrite_deleted(connection)
         connection.executescript("""
             CREATE TABLE IF NOT EXISTS rows (section TEXT, key TEXT, payload TEXT,
                 PRIMARY KEY(section,key));
@@ -898,6 +900,7 @@ def apply_delta(root: Path, path: str, parsed: Any, *, families: set[str]) -> No
     if not store_path(root).is_file():
         return
     with sqlite3.connect(store_path(root), timeout=0.05) as connection:
+        sidecar_store.overwrite_deleted(connection)
         index = _stored_index(connection)
         index["_deadline"] = time.monotonic() + 0.2
         try:

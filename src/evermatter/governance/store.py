@@ -237,6 +237,7 @@ def open_authorization_session_connection(
                         raise UnsupportedGovernanceSchema(
                             "authorization sessions require an existing exact-v4 store"
                         )
+                    sidecar_store.overwrite_deleted(connection)
                     connection.execute("PRAGMA synchronous=FULL")
                     connection.execute("PRAGMA busy_timeout=5000")
                     reserved_paths._publish_sqlite_owner_family(
@@ -735,6 +736,7 @@ def _commit_enrolled_v3_store(
                     uri=True,
                 )
                 try:
+                    sidecar_store.overwrite_deleted(connection)
                     connection.execute("PRAGMA synchronous=FULL")
                     connection.execute("PRAGMA busy_timeout=0")
                     reserved_paths._publish_sqlite_owner_family(
@@ -955,6 +957,7 @@ def _open_connection_retained(
             if cached == state:
                 # WAL mode persists. Apply handle-local settings without
                 # repeating journal negotiation or DDL on each receipt.
+                sidecar_store.overwrite_deleted(conn)
                 conn.execute("PRAGMA synchronous=FULL")
                 _INITIALIZED_SIDECARS.move_to_end(path)
             else:

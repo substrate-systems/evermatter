@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import context_refs, sensing, sensing_ledger
+from . import context_refs, sensing, sensing_ledger, sidecar_store
 from .kbdir import managed_split
 from .state_paths import vault_state_dir
 
@@ -253,6 +253,7 @@ class ProjectionStore:
     def _open(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.path), timeout=5.0, isolation_level=None)
         try:
+            sidecar_store.overwrite_deleted(conn)
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
         except sqlite3.Error:
@@ -270,6 +271,7 @@ class ProjectionStore:
     def write(self, conn: sqlite3.Connection):
         conn.execute("BEGIN IMMEDIATE")
         try:
+            sidecar_store.require_unchanged()
             yield conn
             conn.execute(
                 "UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) "
@@ -1606,6 +1608,7 @@ def _producer_connection(vault_root: Path) -> sqlite3.Connection:
         conn = sqlite3.connect(
             f"{path.as_uri()}?mode=rw", uri=True, timeout=0, isolation_level=None
         )
+        sidecar_store.overwrite_deleted(conn)
         row = conn.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
         if row is None or row[0] != str(SCHEMA_VERSION):
             raise QueueUnavailable("incompatible")

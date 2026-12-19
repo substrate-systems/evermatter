@@ -46,6 +46,7 @@ from . import (
     recall_policy,
     recall_space,
     runtime_resources,
+    sidecar_store,
     vecstore,
 )
 from .clip_index import CLIP_DIM as CLIP_DIM
@@ -3164,6 +3165,12 @@ def index_incremental(
     selection `rebuild_all` uses — so the two agree on WHICH files belong in the index.
     Returns a small stats dict (also the CLI's machine-readable output).
     """
+    return sidecar_store.indexing(
+        vault_root, lambda: _index_incremental(vault_root, batch_size=batch_size, dry_run=dry_run, log_fn=log_fn),
+    )
+
+
+def _index_incremental(vault_root: Path, *, batch_size: int, dry_run: bool, log_fn) -> dict:
     from . import access, picture_terms, semantic_index, transcript_passages
     from . import find as find_module
 

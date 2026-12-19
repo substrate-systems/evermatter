@@ -69,7 +69,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import index_paths, recall_space
+from . import index_paths, recall_space, sidecar_store
 
 log = logging.getLogger(__name__)
 
@@ -344,6 +344,15 @@ def _pass(
     should_stop: Callable[[], bool],
 ) -> tuple[bool, int]:
     """One pass over the vault into the new sidecar: `(finished, paths encoded)`."""
+    return sidecar_store.indexing(vault_root, lambda: _walk_once(vault_root, plan_, should_stop=should_stop))
+
+
+def _walk_once(
+    vault_root: Path,
+    plan_: MigrationPlan,
+    *,
+    should_stop: Callable[[], bool],
+) -> tuple[bool, int]:
     from . import access, embeddings, semantic_index
     from . import find as find_module
     from .embedding_index import expected_parent_state

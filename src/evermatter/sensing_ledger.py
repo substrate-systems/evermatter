@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import sensing
+from . import sensing, sidecar_store
 from .state_paths import ensure_vault_state_dir, vault_state_dir
 
 SCHEMA_VERSION = 1
@@ -200,6 +200,7 @@ class Ledger:
         private_file(self.path)
         conn = sqlite3.connect(str(self.path), timeout=busy_ms / 1000.0, isolation_level=None)
         try:
+            sidecar_store.overwrite_deleted(conn)
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("BEGIN IMMEDIATE")

@@ -1131,6 +1131,7 @@ def _connect(vault_root: Path, *, rebuilt: bool = False) -> sqlite3.Connection |
         log.debug("heat sidecar unavailable", exc_info=True)
         return None
     try:
+        sidecar_store.overwrite_deleted(conn)
         conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
         # Per connection, not stored in the file: set only where the schema is
         # created, every later connection committed at FULL and fsynced its WAL

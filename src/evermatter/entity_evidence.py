@@ -51,6 +51,7 @@ from . import (
     find_corpus,
     freshness,
     request_budget,
+    sidecar_store,
     state_paths,
     vault,
 )
@@ -212,6 +213,7 @@ def _connect(vault_root: Path, meta: Mapping[str, str]) -> sqlite3.Connection:
 def _open(path: Path, meta: Mapping[str, str]) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
     try:
+        sidecar_store.overwrite_deleted(conn)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.executescript(_SCHEMA)

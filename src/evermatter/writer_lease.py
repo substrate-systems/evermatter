@@ -4363,6 +4363,7 @@ class IdempotencyStore:
             sqlite3.connect(self.path, timeout=timeout, factory=_ClosingConnection), self.path,
         )
         try:
+            sidecar_store.overwrite_deleted(conn)
             conn.execute("PRAGMA journal_mode=WAL")
             if os.name == "nt":
                 self._ensure_private_runtime_state()

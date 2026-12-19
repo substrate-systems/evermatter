@@ -41,6 +41,7 @@ from .. import (
     recall_policy,
     reserved_paths,
     runtime_resources,
+    sidecar_store,
     vault,
 )
 from ..embedding_index import EmbeddingIndex, StoreRecord, StoreStamp, stamp_basis
@@ -312,12 +313,16 @@ def drain(
         if blocked is not None:
             return Drained(blocked=blocked)
         index = embeddings.get_embedding_index(vault_root)
-        plan = _plan(vault_root, index, audit_rows)
-        # The model loads only for pages to embed: an idle poll must not reload one that the reaper unloaded.
-        blocked = embeddings.backend_unavailable() if plan.work else None
-        if blocked is not None:
-            return Drained(blocked=blocked)
-        return _carry_out(vault_root, index, plan, stop, pages, publication)
+
+        def turn() -> Drained:
+            plan = _plan(vault_root, index, audit_rows)
+            # The model loads only for pages to embed: an idle poll must not reload one that the reaper unloaded.
+            blocked = embeddings.backend_unavailable() if plan.work else None
+            if blocked is not None:
+                return Drained(blocked=blocked)
+            return _carry_out(vault_root, index, plan, stop, pages, publication)
+
+        return sidecar_store.indexing(vault_root, turn)
 
 
 def _plan(vault_root: Path, index: EmbeddingIndex, audit_rows: int) -> _Plan:
@@ -414,6 +419,8 @@ def _carry_out(
                 store_stamps={rel: stamp for rel, stamp, _rows in batch},
             )
             embedded += len(batch)
+        except sidecar_store.ReadBeforeRemoval:
+            raise
         except Exception as error:  # noqa: BLE001 - a failed batch is owed, not lost
             log.warning("store-mode vector batch failed: %s", error)
             index.record_store_stamps(

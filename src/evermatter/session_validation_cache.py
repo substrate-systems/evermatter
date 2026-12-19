@@ -15,6 +15,8 @@ from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from . import sidecar_store
+
 logger = logging.getLogger(__name__)
 
 
@@ -41,7 +43,9 @@ class SessionValidationCache:
         return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
     def _connect(self, *, wait: bool = True) -> sqlite3.Connection:
-        return sqlite3.connect(self.path, timeout=5.0 if wait else 0.0)
+        connection = sqlite3.connect(self.path, timeout=5.0 if wait else 0.0)
+        sidecar_store.overwrite_deleted(connection)
+        return connection
 
     def _initialize(self) -> None:
         with self._lock, self._connect() as connection:

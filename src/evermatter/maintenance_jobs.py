@@ -45,7 +45,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
-from . import foreground_priority, request_budget, reserved_paths, state_paths
+from . import foreground_priority, request_budget, reserved_paths, sidecar_store, state_paths
 from .cli_ops import OpError
 
 #: A job's state is one of these; a job is terminal once it leaves ``RUNNING``.
@@ -291,6 +291,7 @@ def _open(
     if create:
         retained.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(retained, timeout=timeout)
+        sidecar_store.overwrite_deleted(conn)
     else:
         conn = sqlite3.connect(f"{retained.as_uri()}?mode=ro", uri=True, timeout=timeout)
     try:

@@ -21,6 +21,7 @@ from . import (
     foreground_priority,
     request_budget,
     reserved_paths,
+    sidecar_store,
     state_paths,
 )
 from . import vault as vault_module
@@ -560,6 +561,7 @@ class ReferenceIndex:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             conn = _sqlite_connect_owned(retained_path)
             try:
+                sidecar_store.overwrite_deleted(conn)
                 create_identity_schema(conn)
                 conn.execute(
                     "CREATE TABLE IF NOT EXISTS ref_meta "

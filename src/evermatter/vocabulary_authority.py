@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from . import mutation_lock
+from . import mutation_lock, sidecar_store
 from .cli_ops import OpError
 from .governance import authorization_custody
 from .governance.principal import RequestPrincipal
@@ -649,6 +649,7 @@ class VocabularyAuthority:
                     connection.execute("PRAGMA query_only = ON")
                 else:
                     connection = sqlite3.connect(path, timeout=5, isolation_level=None)
+                    sidecar_store.overwrite_deleted(connection)
                     connection.execute("PRAGMA journal_mode = DELETE")
                     connection.execute("PRAGMA synchronous = FULL")
                 connection.execute("PRAGMA foreign_keys = ON")

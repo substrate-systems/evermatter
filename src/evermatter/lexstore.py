@@ -92,6 +92,7 @@ from . import (
     mutation_lock,
     request_budget,
     reserved_paths,
+    sidecar_store,
     state_paths,
 )
 from .find_types import ParsedPage, RankingInputs, RankingPage
@@ -8187,6 +8188,7 @@ class LexicalStore:
         with call_spans.span("lexical.connect.sqlite"):
             conn = _sqlite_connect_owned(target)
             try:
+                sidecar_store.overwrite_deleted(conn)
                 conn.execute("PRAGMA busy_timeout=5000")
                 conn.execute("PRAGMA synchronous=NORMAL")
             except BaseException:
