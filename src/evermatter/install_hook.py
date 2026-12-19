@@ -77,8 +77,8 @@ _CONTINUATION_PREVIOUS = (
     "exomem-continuation-checkpoint.sh",
 )
 # The (script, wrapper) pairs the retrieve hook shipped under before the rename, in
-# newest-first order. `_is_refresh_entry` matches the whole argv, so pruning a prior
-# mode's refresh entries takes items rendered under each name they were wired with.
+# newest-first order. Pruning matches the installed script path, so render an
+# expected entry for each name a prior release used.
 _RETRIEVE_PREVIOUS_NAMES = (
     ("exomem_retrieve_nudge.py", "exomem-retrieve-nudge.sh"),
 )
@@ -93,10 +93,10 @@ _CONTINUATION_EVENTS = {
         ("SessionStart", "compact|resume"),
     ),
 }
-# The retrieve hook's session-start entry (`_session_start_item`). Only Claude gets it: Claude Code sends the first
-# prompt once synchronous SessionStart hooks end. Codex gets it once a test on the real client shows the same.
+# The retrieve hook's session-start entry (`_session_start_item`). Claude Code sends the first
+# prompt once synchronous SessionStart hooks end. Codex runs them after the prompt is submitted and waits for them.
 SESSION_START_FLAG = "--session-start"
-_SESSION_START_CLIENTS = ("claude",)
+_SESSION_START_CLIENTS = ("claude", "codex")
 # Above the hook's 7 s session-start budget, with room for the interpreter start.
 SESSION_START_TIMEOUT = 10
 DEFAULT_CLIENT = "claude"
@@ -831,14 +831,13 @@ def _same_command(command: object, item: dict) -> bool:
     expected = item.get("command")
     if command == expected:
         return True
-    if not (item.get("implicit_home") and isinstance(command, str) and isinstance(expected, str)):
+    if not item.get("implicit_home"):
         return False
-    try:
-        tokens = shlex.split(expected)
-        at = tokens.index("--hook-home")
-        return shlex.split(command) == tokens[:at] + tokens[at + 2 :]
-    except ValueError:
+    found, rendered = _hook_argv(command), _hook_argv(expected)
+    if found is None or rendered is None:
         return False
+    launch, arguments = rendered
+    return "--hook-home" in arguments and found == (launch, _without_home(arguments))
 
 
 def _holds_one_exact_entry(groups: list, item: dict) -> bool:
@@ -2738,8 +2737,8 @@ def _is_evermatter_entry(hook: dict) -> bool:
 def _runs_as(command: object, item: dict, field: str) -> bool:
     """True when *command* runs the item's hook with the item's arguments, as any release wrote it.
 
-    Releases differ in the interpreter flags they write, and an owner's entry may leave out a default
-    `--hook-home`, so the interpreter, the script and the arguments define ownership.
+    Releases differ in interpreter flags. An entry without `--hook-home` still belongs to this script
+    when the current install shell selects a shared home. An explicit home must match.
     """
     found, expected = _hook_argv(command), _hook_argv(item.get(field))
     if found is None or expected is None:
@@ -2747,7 +2746,7 @@ def _runs_as(command: object, item: dict, field: str) -> bool:
     (launch, arguments), (want_launch, want_arguments) = found, expected
     if (launch[0], launch[-1]) != (want_launch[0], want_launch[-1]):
         return False
-    return arguments == want_arguments or bool(item.get("implicit_home")) and arguments == _without_home(want_arguments)
+    return arguments == want_arguments or arguments == _without_home(want_arguments)
 
 
 def _is_refresh_entry(hook: dict, expected: list[dict]) -> bool:
