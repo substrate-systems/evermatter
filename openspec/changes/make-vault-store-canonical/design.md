@@ -271,11 +271,11 @@ A retry reuses an interrupted recovery's intent when that intent is still open a
 Before it stages, the retry closes every other staged recovery of the item, or of a folder that holds it or that it holds, whose item never left the trash.
 This repairs an interrupted recovery. It does not make two live recoveries safe, as the last paragraph of this section says.
 The decision is by intent, not by destination: an intent that already ended is never reused, so its marker is closed too.
-Closing aborts the intent if it is still open and removes the marker and its own guard, as reconcile's abort does.
+Closing aborts the intent if it is still open and removes the marker and the recovery guard it stands on, as reconcile's abort does.
 Without that, the retry settles and the interrupted recovery stays staged, which hides its paths for good.
 
 The vector drain settles only a single page whose guard holds that one item and is a committed deletion or the recovery's own guard.
-Reconcile settles the rest, and finds a recovery's guard through the naming rule.
+Reconcile judges the rest and finds a recovery's guard through the naming rule. It cannot settle a recovery whose guard is gone, whose placement is ambiguous or whose marker is damaged.
 
 In store mode, a recovery can start before the deletion that trashed the item has settled.
 Restoring the item destroys the trash placement that proves the deletion.
@@ -295,6 +295,8 @@ A recovery of a folder can stand on the guard of a recovery of one of its pages 
 Two pages recovered out of one folder that a governed deletion trashed both stand on the folder's deletion marker.
 Whichever recovery settles first removes the shared guard, and the other then stays staged, so its page stays hidden.
 For sibling pages of a governed trashed folder this is the normal outcome, not a race: the drain leaves both to reconcile, which settles one.
+Every abort path also removes the recovery guard a closed marker stands on, even when another live recovery shares it.
+Finishing a page recovered out of a governed trashed folder removes the folder's whole deletion marker while its other items stay in the trash.
 Folder recovery that keeps one guard per live recovery needs its own design, together with undo-after-delete.
 
 #### D7b. Measure ordinary vector lag independently of the recovery

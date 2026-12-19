@@ -2652,7 +2652,10 @@ def pending_recoveries(
 
 
 def _abort_staged_recovery(operation: LifecycleOperation, path: Path, records: list[dict[str, Any]]) -> None:
-    """Close a staged recovery whose item never left the trash: its intent, its marker and its own guard."""
+    """Close a staged recovery whose item never left the trash.
+
+    It ends the intent and removes the marker and the recovery guard the marker stands on.
+    """
     vault_root = operation.vault_root
     if not _has_terminal(records, str(operation.event_id)):
         receipts.abort_event(vault_root, str(operation.event_id), outcome="not_restored")
