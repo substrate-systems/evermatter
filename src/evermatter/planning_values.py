@@ -298,26 +298,38 @@ class PlanningValues:
             return None
         return None if entry is None else str(entry.attributes["class"])
 
-    def status_values(self, *, planning_class: str | None = None, awaits: bool | None = None) -> tuple[str, ...]:
-        """The registered status values, narrowed by their `class` and `awaits` attributes.
+    def _registered(self, name: str) -> Mapping[str, registry.Entry]:
+        """Every registered value, deprecated ones too; raises `Unavailable` when the overlay cannot be read.
 
-        An unavailable overlay can override a shipped status, so no status class is safe to infer.
+        An unavailable overlay can override a shipped value's attributes, so none of them is safe to infer.
         """
-        entries: Mapping[str, registry.Entry] = _pack()
-        if self.root is not None:
-            try:
-                snapshot = self._overlay()
-            except (OSError, UnicodeError) as error:
-                raise Unavailable("status") from error
-            if snapshot is None:
-                raise Unavailable("status")
-            entries = snapshot.entries
+        if self.root is None:
+            return _pack()
+        try:
+            snapshot = self._overlay()
+        except (OSError, UnicodeError) as error:
+            raise Unavailable(name) from error
+        if snapshot is None:
+            raise Unavailable(name)
+        return snapshot.entries
+
+    def status_values(self, *, planning_class: str | None = None, awaits: bool | None = None) -> tuple[str, ...]:
+        """The registered status values, narrowed by their `class` and `awaits` attributes."""
         return tuple(
             key.removeprefix("status.")
-            for key, entry in entries.items()
+            for key, entry in self._registered("status").items()
             if key.startswith("status.")
             and (planning_class is None or entry.attributes.get("class") == planning_class)
             and (awaits is None or bool(entry.attributes.get("awaits", False)) == awaits)
+        )
+
+    def commitment_values(self, *, agreed: bool | None = None) -> tuple[str, ...]:
+        """The registered commitment values, narrowed by their `agreed` attribute, as `status_values` reads statuses."""
+        return tuple(
+            key.removeprefix("commitment.")
+            for key, entry in self._registered("commitment").items()
+            if key.startswith("commitment.")
+            and (agreed is None or bool(entry.attributes.get("agreed", False)) == agreed)
         )
 
     def values(self, name: str) -> tuple[str, ...]:

@@ -14,13 +14,18 @@ never an empty list.
 Planning and Records are fixed row profiles, and a status is read by its registry attributes (`class`, `awaits`),
 never by its key. The owner alone receives the block; a connector ceiling or an unreadable boundary says so.
 
+Part `agreed_undated` holds the owner's agreed plan items with no date from today on, as each plan's `follow_up`
+says who the owner is and the registry says which commitment values are agreed. Recall serves three of them, drawn
+by a hash of the day, and names what it could not decide in the part's `gaps`.
+
 The census (`agenda_census`) reads the same parts through `read`, with part `open` for the open plan items that
-no dated part holds, slice by slice up to its own cap.
+no other part holds, slice by slice up to its own cap.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import logging
 import sqlite3
@@ -43,6 +48,10 @@ KEY = "agenda"
 MAX_ROWS = 12
 #: The block's share of the packet's `limit_chars`: one quarter.
 RESERVE_SHARE = 4
+#: The undated part never takes a dated row's room. When the dated rows leave less than these tenths of the agenda's
+#: reserve, the part gets them on top of it, so a busy day neither hides its rows nor drops every follow-up. They
+#: hold `move`, one row and the owner ask for one plan at the default budget, in the block and in the hook's lines.
+FOLLOW_UP_TENTHS = 7
 #: The days after today that `next_days` covers.
 HORIZON_DAYS = 7
 #: The titles `ended_open` lists before it is only a count.
@@ -50,8 +59,35 @@ ENDED_TITLES = 3
 #: The parts in the order a row meets them. These are this block's own fixed output keys, not a vault vocabulary.
 PARTS = ("today", "waiting", "overdue", "next_days")  # nosemgrep: ep-word-set -- the block's own closed part names
 ENDED = "ended_open"
-#: Open plan items that no dated part holds. Only the census read (`read`'s `census_cap`) counts them.
+#: The owner's agreed plan items that hold no date from today on. Recall and the census both count it.
+AGREED_UNDATED = "agreed_undated"
+#: The rows `agreed_undated` serves in recall, drawn in the day's hash order.
+AGREED_ROWS = 3
+#: Open plan items that no other part holds. Only the census read (`read`'s `census_cap`) counts them.
 OPEN = "open"
+#: What the part tells the agent to do with its rows; it rides only while a row shows.
+MOVE = ("Raise these once with the person, never in a crisis turn and never in an autonomous or agent-only "
+        "session. Record what they decide: done, dropped, or put off to a date or period they name. If they ask you "
+        "to stop reminding them, ask which of the three it is. If they say not now, name no date, or leave it "
+        "unclear, write nothing, not even a placeholder date, and do not raise it again in this conversation.")
+#: At most this many plan titles name themselves in `declare`; the rest are counted.
+DECLARE_TITLES = 5
+
+
+def declare_line(titles: list[str]) -> str:
+    """What the part tells the agent when plans do not say whose agreed items are the owner's.
+
+    Without an answer those plans' items never come up, and only the person can say which owner values mean them.
+    The guard rides in the line itself: a hook client or a session that never opens the skill reference still
+    reads it. Titles are the owner's own text, so each is JSON-quoted and cannot read as part of the rule.
+    """
+    named = ", ".join(json.dumps(title, ensure_ascii=False) for title in titles[:DECLARE_TITLES])
+    more = len(titles) - DECLARE_TITLES
+    plans = named + (f" and {more} more plan{'s' if more > 1 else ''}" if more > 0 else "")
+    return (f"Ask the person once whether the agreed items in {plans} are theirs and which owner values mean them, "
+            "never in a crisis turn. In an autonomous or agent-only session do not ask, not even in your report. "
+            "Record only their answer, in "
+            "each plan's follow_up with plans.revise; never decide it yourself.")
 #: Why the reading did not read a collection's rows. These are this module's own closed output keys.
 WARMING = "warming"
 BUSY = "busy"
@@ -169,11 +205,47 @@ _DEADLINE_TODAY = f"({_DEADLINE} AND {_between('finishes', 'finishes_kind', '0',
 _DEADLINE_PAST = f"({_DEADLINE} AND {_before('finishes', 'finishes_kind', '0')})"
 _DEADLINE_NEXT = f"({_DEADLINE} AND {_between('finishes', 'finishes_kind', '1', '8')})"
 
+#: The numbers of the parts after the four dated row parts (1 to 4), in the agenda's order.
+_ENDED_PART = 5
+_AGREED_PART = 6
+_OPEN_PART = 7
+
+# --- agreed_undated: what `follow` says of a row that no dated part holds. These are this module's own tokens.
+_LISTED = "listed"
+_PUT_OFF = "put_off"
+_UNDECLARED = "undeclared"
+_UNKNOWN = "unknown"
+# `_from` is NULL for a role with no date kind, and NOT NULL is NULL, so COALESCE reads "no date" as no date.
+_NO_DATE_AHEAD = (f"NOT COALESCE({_from('starts', 'starts_kind', '0')} OR {_from('finishes', 'finishes_kind', '0')} "
+                  f"OR {_from('due', 'due_kind', '0')}, 0)")
+# A deferral holds the row back until its day: in force when its day is tomorrow or later.
+_DEFERRED = f"COALESCE({_from('deferred', 'deferred_kind', '1')}, 0)"
+# The plan's stance on the row's owner (`follow_up.vault_owner`, `vault_owner_default`): 1 the owner's, 0 someone
+# else's, NULL when the plan does not say. The lists are bound flat, so SQLite builds each one once per statement.
+_STANCE = ("(CASE WHEN collection_id IN (SELECT value FROM json_each(:nobody)) THEN 0 "
+           "WHEN follow_owner IS NULL THEN "
+           "CASE WHEN collection_id IN (SELECT value FROM json_each(:defaulted)) THEN 1 END "
+           "WHEN (collection_id,follow_owner) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') "
+           "FROM json_each(:owned)) THEN 1 "
+           "WHEN collection_id IN (SELECT value FROM json_each(:listing)) THEN 0 END)")
+# Someone else's row comes before an unknown commitment, so a legacy value on another's row names no gap. The
+# stance is the CASE operand (2 for "the plan does not say"), so SQLite evaluates it once per row, not once per test.
+_COMMITMENT = ("WHEN commitment NOT IN (SELECT value FROM json_each(:known)) THEN '" + _UNKNOWN + "' "
+               "WHEN commitment NOT IN (SELECT value FROM json_each(:agreed)) THEN NULL ")
+_FOLLOW = (f"CASE WHEN commitment IS NOT NULL AND {_NO_DATE_AHEAD} THEN CASE COALESCE({_STANCE},2) WHEN 0 THEN NULL "
+           f"WHEN 2 THEN CASE {_COMMITMENT}ELSE '{_UNDECLARED}' END "
+           f"ELSE CASE {_COMMITMENT}WHEN {_DEFERRED} THEN '{_PUT_OFF}' ELSE '{_LISTED}' END END END")
+
 _COLUMNS = "row_id,collection_id,status,starts,starts_kind,finishes,finishes_kind,due,due_kind"
-_PLAN_PART = (f"CASE WHEN {_ON_TODAY} OR {_DEADLINE_TODAY} THEN 1 "
-              "WHEN status IN (SELECT value FROM json_each(:awaits)) THEN 2 "
-              f"WHEN {_OVERDUE} OR {_DEADLINE_PAST} THEN 3 WHEN {_IN_NEXT_DAYS} OR {_DEADLINE_NEXT} THEN 4 "
-              f"WHEN {_ENDED} THEN 5 WHEN :rest THEN 6 END")
+# Parts 1 to 5, shared by both part expressions so the dated statements and the count can never disagree.
+_DATED_BRANCHES = (f"WHEN {_ON_TODAY} OR {_DEADLINE_TODAY} THEN 1 "
+                   "WHEN status IN (SELECT value FROM json_each(:awaits)) THEN 2 "
+                   f"WHEN {_OVERDUE} OR {_DEADLINE_PAST} THEN 3 WHEN {_IN_NEXT_DAYS} OR {_DEADLINE_NEXT} THEN 4 "
+                   f"WHEN {_ENDED} THEN {_ENDED_PART}")
+_PLAN_PART = (f"CASE {_DATED_BRANCHES} WHEN ({_FOLLOW})='{_LISTED}' THEN {_AGREED_PART} "
+              f"WHEN :rest THEN {_OPEN_PART} END")
+# Parts 1 to 5 only: the dated and ended statements keep no other part, so classifying follow-ups there is waste.
+_DATED_PART = f"CASE {_DATED_BRANCHES} END"
 _RECORDS_PART = f"CASE WHEN {_ON_TODAY} THEN 1 WHEN {_IN_NEXT_DAYS} THEN 4 END"
 # Point dates can qualify only within the agenda horizon. A window that began earlier can still cover today,
 # even when its finish is beyond the horizon. Keep separate index seeks so neither case scans unrelated points.
@@ -210,7 +282,8 @@ def _record_pivots(params: dict[str, Any]) -> dict[str, str]:
         ranges[f"starts_{bound}_pivots"] = json.dumps([pivot for pivot in pivots if pivot > day])
     return ranges
 #: Each part by the number the part rules give it; the numbers are the agenda's order.
-PART_NAMES = {1: "today", 2: "waiting", 3: "overdue", 4: "next_days", 5: ENDED, 6: OPEN}
+PART_NAMES = {1: "today", 2: "waiting", 3: "overdue", 4: "next_days", _ENDED_PART: ENDED,
+              _AGREED_PART: AGREED_UNDATED, _OPEN_PART: OPEN}
 # A date and a datetime of one day sort together as text; ties fall to the row.
 _ORDER = "COALESCE(starts,due,finishes),row_id"
 
@@ -238,6 +311,10 @@ class _Row:
     facts: dict[str, Any] = field(default_factory=dict)
     #: The commit instant of the row's last write, read only with `facts`.
     changed_at: str | None = None
+    #: An `agreed_undated` row's indexed deferral, which has passed; None when it holds none.
+    deferred: str | None = None
+    #: The passed deferral's day and words as the row holds them, served when the plan declares both fields.
+    deferral: tuple[Any, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,7 +335,7 @@ class Gap:
 @dataclass(slots=True)
 class Reading:
     day: _Day
-    counts: dict[str, int] = field(default_factory=lambda: dict.fromkeys((*PARTS, ENDED), 0))
+    counts: dict[str, int] = field(default_factory=lambda: dict.fromkeys((*PARTS, ENDED, AGREED_UNDATED), 0))
     rows: list[_Row] = field(default_factory=list)
     ended: list[str] = field(default_factory=list)
     #: The rows in a Records window left out as closed, by collection id.
@@ -287,6 +364,20 @@ class Reading:
     untitled: list[tuple[int, str]] = field(default_factory=list)
     #: Each family's statement parameters, for a read by slice to reuse per slice.
     binds: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: The owner's agreed items with no date whose deferral is in force: counted, never listed.
+    put_off: int = 0
+    #: The agreed items with no date whose plan does not say whether they are the owner's, by plan title.
+    undeclared: dict[str, int] = field(default_factory=dict)
+    #: The plans among them that declare neither owner key, which `declare` asks about. A plan that declares one has
+    #: its answer: its other items stay a counted gap, so the person does not get the same question again.
+    unanswered: set[str] = field(default_factory=set)
+    #: The items with no date whose commitment value the registry does not hold and that could be the owner's.
+    unknown_commitment: int = 0
+    #: The titles of the Records collections that declare `follow_up`, whose rows no part reads.
+    in_records: list[str] = field(default_factory=list)
+    #: The agreed commitment values and the open statuses that await no one, for the part's ready `read` call.
+    agreed_values: list[str] = field(default_factory=list)
+    open_statuses: list[str] = field(default_factory=list)
 
     @property
     def closed(self) -> int:
@@ -325,20 +416,16 @@ def read(session, vault_root: Path, day: _Day, *, census_cap: int | None = None,
     plans: dict[str, Any] = {}
     records: dict[str, Any] = {}
     for collection_id, ready, cause in states:
-        try:
-            lookup = session.admit_lookup(collection_id, visit_rows=False)
-        except QueryError as error:
-            if census and error.code in STOPS:
-                # The session stopped, not this collection: the census never calls it busy.
-                raise
-            if error.code != "COLLECTION_NOT_FOUND":
-                reading.gaps.append(Gap(_refusal_bucket(error), collection_id))
+        lookup = _admit(session, reading, collection_id, census=census)
+        if lookup is None:
             continue
         title = lookup.manifest.title
+        is_plan = date_index.family(lookup.manifest) == date_index.PLANNING
+        if not is_plan and _declares_follow_up(lookup.manifest):
+            reading.in_records.append(title)
         declaration = date_index.effective(lookup.manifest)
         if declaration is None:
             continue
-        is_plan = date_index.family(lookup.manifest) == date_index.PLANNING
         # Date index entries hold raw fields, so the collection proof must cover the whole row and schema.
         if not lookup.uniform or not lookup.plan.owner:
             route = "query_plan_items" if is_plan else "query_records"
@@ -357,12 +444,45 @@ def read(session, vault_root: Path, day: _Day, *, census_cap: int | None = None,
     if census:
         _walk(session, reading, census_cap, facts)
         return reading
+    # A Records collection with `follow_up` and no `dated` has no state row; recall names it all the same.
+    for collection_id in date_index.follow_ups_in_records(session.connection):
+        lookup = _admit(session, reading, collection_id, census=census)
+        if lookup is not None and _declares_follow_up(lookup.manifest):
+            reading.in_records.append(lookup.manifest.title)
     # The order `_ORDER` reads in: the start, else the due date, else the end.
     reading.rows.sort(key=row_order)
-    live = [row for row in reading.rows if row.part != 5][:MAX_ROWS]
-    reading.rows = live + [row for row in reading.rows if row.part == 5][:ENDED_TITLES]
+    live = [row for row in reading.rows if row.part < _ENDED_PART][:MAX_ROWS]
+    ended = [row for row in reading.rows if row.part == _ENDED_PART][:ENDED_TITLES]
+    # The part keeps its own rows, apart from the dated cap: a new day draws a new three, and nothing is stored.
+    agreed = sorted((row for row in reading.rows if row.part == _AGREED_PART),
+                    key=lambda row: (_draw(reading.day.today.isoformat(), row.row_id), row.row_id))
+    reading.rows = live + ended + agreed
     _titles(session, reading, facts)
     return reading
+
+
+def _admit(session, reading: Reading, collection_id: str, *, census: bool):
+    """The collection's admission, or None when it is gone or refused; a refusal is named as a gap."""
+    try:
+        return session.admit_lookup(collection_id, visit_rows=False)
+    except QueryError as error:
+        if census and error.code in STOPS:
+            # The session stopped, not this collection: the census never calls it busy.
+            raise
+        if error.code != "COLLECTION_NOT_FOUND":
+            reading.gaps.append(Gap(_refusal_bucket(error), collection_id))
+        return None
+
+
+def _declares_follow_up(manifest) -> bool:
+    """Whether a manifest declares `follow_up`, valid or not, as `date_index` finds it from the frontmatter."""
+    return manifest.follow_up is not None or manifest.follow_up_refusal is not None
+
+
+def _draw(day: str, row_id: int) -> bytes:
+    """A row's place in the day's draw: the hash of the owner-local day and the row id; equal hashes go by row id."""
+    # blake2b, not the built-in hash, which is salted per process: two recalls on one day must serve the same rows.
+    return hashlib.blake2b(f"{day}:{row_id}".encode(), digest_size=8).digest()
 
 
 def row_order(row: _Row) -> tuple:
@@ -395,6 +515,8 @@ def _read_plans(session, vault_root: Path, plans: dict[str, Any], reading: Readi
     values = PlanningValues(vault_root)
     try:
         opened = values.status_values(planning_class="open")
+        agreed = values.commitment_values(agreed=True)
+        known = values.commitment_values()
     except Unavailable:
         reading.gaps.extend(Gap(UNAVAILABLE, collection_id, lookup.manifest.title, "could not read plan statuses")
                             for collection_id, (lookup, _) in plans.items())
@@ -405,24 +527,52 @@ def _read_plans(session, vault_root: Path, plans: dict[str, Any], reading: Readi
     reading.undated.extend(lookup.manifest.title for lookup, declaration in plans.values() if undated(declaration))
     conn = session.connection
     ids = json.dumps(list(plans))
-    shared = _bind(reading.day, ids=ids, opened=json.dumps(list(opened)),
-                   awaits=json.dumps(list(values.status_values(awaits=True))), rest=int(census))
+    awaits = values.status_values(awaits=True)
+    reading.agreed_values = list(agreed)
+    reading.open_statuses = [status for status in opened if status not in awaits]
+    shared = _bind(reading.day, ids=ids, opened=json.dumps(list(opened)), awaits=json.dumps(list(awaits)),
+                   rest=int(census),
+                   agreed=json.dumps(list(agreed)), known=json.dumps(list(known)), **_owner_binds(plans))
     reading.binds[date_index.PLANNING] = shared
+    # `follow` rides the count as a group column, so the part's put-off rows and gaps cost no second pass.
+    # MATERIALIZED keeps SQLite from inlining `follow` into the part as well, which would classify each row twice.
     with closing(conn.execute(
-            f"SELECT part,collection_id,COUNT(*) FROM (SELECT {_PLAN_PART} AS part,collection_id {_PLAN_BASE}) "
-            "WHERE part IS NOT NULL GROUP BY part,collection_id", shared)) as cursor:
-        for part, collection_id, count in cursor.fetchall():
-            _count(reading, part, collection_id, plans[collection_id][0].manifest.title, count)
+            f"WITH classed AS MATERIALIZED (SELECT collection_id,{_DATED_PART} AS dated,{_FOLLOW} AS follow "
+            f"{_PLAN_BASE}) SELECT COALESCE(dated,CASE WHEN follow='{_LISTED}' THEN {_AGREED_PART} "
+            f"WHEN :rest THEN {_OPEN_PART} END) AS part,collection_id,follow,COUNT(*) FROM classed "
+            "WHERE dated IS NOT NULL OR follow IS NOT NULL OR :rest GROUP BY 1,2,3", shared)) as cursor:
+        for part, collection_id, follow, count in cursor.fetchall():
+            title = plans[collection_id][0].manifest.title
+            if part is not None:
+                _count(reading, part, collection_id, title, count)
+            # An earlier part's claim wins: only a row in no part, or in the census's `open`, is put off or a gap.
+            if part is None or part == _OPEN_PART:
+                _follow_gap(reading, follow, title, count)
+                follow_up = plans[collection_id][0].manifest.follow_up
+                if follow == _UNDECLARED and (follow_up is None or (
+                        follow_up.vault_owner is None and not follow_up.vault_owner_default)):
+                    reading.unanswered.add(title)
     if not census:
         # Recall reads its capped rows here; the census titles its slices after every count (`_walk`).
         with closing(conn.execute(
-                f"SELECT part,{_COLUMNS} FROM (SELECT {_PLAN_PART} AS part,{_COLUMNS} {_PLAN_BASE}) "
+                f"SELECT part,{_COLUMNS} FROM (SELECT {_DATED_PART} AS part,{_COLUMNS} {_PLAN_BASE}) "
                 f"WHERE part BETWEEN 1 AND 4 ORDER BY part,{_ORDER} LIMIT {MAX_ROWS}", shared)) as cursor:
             reading.rows += [_row(found) for found in cursor.fetchall()]
         with closing(conn.execute(
-                f"SELECT part,{_COLUMNS} FROM (SELECT {_PLAN_PART} AS part,{_COLUMNS} {_PLAN_BASE}) "
-                f"WHERE part=5 ORDER BY {_ORDER} LIMIT {ENDED_TITLES}", shared)) as cursor:
+                f"SELECT part,{_COLUMNS} FROM (SELECT {_DATED_PART} AS part,{_COLUMNS} {_PLAN_BASE}) "
+                f"WHERE part={_ENDED_PART} ORDER BY {_ORDER} LIMIT {ENDED_TITLES}", shared)) as cursor:
             reading.rows += [_row(found) for found in cursor.fetchall()]
+        # SQLite keeps three by the day's draw, so a plan of any size hands Python three rows and no more.
+        conn.create_function("evermatter_agenda_draw", 2, _draw, deterministic=True)
+        with closing(conn.execute(
+                f"SELECT part,{_COLUMNS},deferred FROM (SELECT {_PLAN_PART} AS part,{_COLUMNS},deferred "
+                f"{_PLAN_BASE}) WHERE part={_AGREED_PART} "
+                f"ORDER BY evermatter_agenda_draw(:draw_day,row_id),row_id LIMIT {AGREED_ROWS}",
+                {**shared, "draw_day": reading.day.today.isoformat()})) as cursor:
+            for *found, deferred in cursor.fetchall():
+                row = _row(found)
+                row.deferred = deferred
+                reading.rows.append(row)
     # The statuses the registry could not give a class, each with its plan: every value it knows is read above
     # or closed. Each step of the walk seeks the next distinct status on the status index, so settled rows are
     # never visited one by one.
@@ -444,6 +594,40 @@ def _read_plans(session, vault_root: Path, plans: dict[str, Any], reading: Readi
             "AND collection_id IN (SELECT value FROM json_each(:ids)) AND status IS NULL GROUP BY collection_id",
             {"ids": ids})) as cursor:
         reading.no_status.update(cursor.fetchall())
+
+
+def _owner_binds(plans: dict[str, Any]) -> dict[str, str]:
+    """Each plan's `vault_owner` and `vault_owner_default` as the flat lists `_STANCE` reads.
+
+    They come from the manifests at each read, so a revise of either key needs no index rebuild.
+    """
+    owned: list[list[str]] = []
+    listing: list[str] = []
+    nobody: list[str] = []
+    defaulted: list[str] = []
+    for collection_id, (lookup, _) in plans.items():
+        follow_up = lookup.manifest.follow_up
+        if follow_up is None:
+            continue
+        if follow_up.vault_owner == ():
+            nobody.append(collection_id)
+        elif follow_up.vault_owner:
+            listing.append(collection_id)
+            owned += [[collection_id, value] for value in follow_up.vault_owner]
+        if follow_up.vault_owner_default:
+            defaulted.append(collection_id)
+    return {"owned": json.dumps(owned), "listing": json.dumps(listing), "nobody": json.dumps(nobody),
+            "defaulted": json.dumps(defaulted)}
+
+
+def _follow_gap(reading: Reading, follow: str | None, title: str, count: int) -> None:
+    """Count a slice that `follow` holds back from `agreed_undated`: put off, or a gap the part names."""
+    if follow == _PUT_OFF:
+        reading.put_off += count
+    elif follow == _UNDECLARED:
+        reading.undeclared[title] = reading.undeclared.get(title, 0) + count
+    elif follow == _UNKNOWN:
+        reading.unknown_commitment += count
 
 
 def _read_records(session, records: dict[str, Any], reading: Reading, *, rows: bool) -> None:
@@ -534,15 +718,34 @@ def _titles(session, reading: Reading, facts) -> None:
     for row in reading.rows:
         by_collection.setdefault(row.collection_id, []).append(row)
     for collection_id, rows in by_collection.items():
-        _title(session, reading.day, collection_id, rows, facts)
+        _title(session, reading.day, collection_id, rows, facts if facts is not None else _deferral_fields,
+               changed=facts is not None)
     session.charge_visits(len(reading.rows))
     # The titles of the ended-but-open rows ride the block as a list; they are not rows of it.
-    reading.ended = [row.title for row in reading.rows if row.part == 5 and row.title]
-    reading.rows = [row for row in reading.rows if row.part != 5]
+    reading.ended = [row.title for row in reading.rows if row.part == _ENDED_PART and row.title]
+    reading.rows = [row for row in reading.rows if row.part != _ENDED_PART]
+    for row in reading.rows:
+        names = _deferral_fields(reading.sources[row.collection_id][0].manifest)
+        # A served row's deferral has passed; its day and the person's words ride only when the row holds both.
+        if row.part == _AGREED_PART and row.deferred is not None and names:
+            until, words = (row.facts.get(name) for name in names)
+            if until not in (None, "") and words not in (None, ""):
+                row.deferral = (until, words)
 
 
-def _title(session, day: _Day, collection_id: str, rows: list[_Row], facts) -> None:
-    """Read the rows' metadata, their admitted title fields and the fields `facts` names, in one statement."""
+def _deferral_fields(manifest) -> tuple[str, ...]:
+    """A plan's deferral day and words fields, when its `follow_up` declares both; else none."""
+    follow_up = manifest.follow_up
+    if follow_up is None or not follow_up.deferred_until or not follow_up.deferral_note:
+        return ()
+    return follow_up.deferred_until, follow_up.deferral_note
+
+
+def _title(session, day: _Day, collection_id: str, rows: list[_Row], facts, *, changed: bool = True) -> None:
+    """Read the rows' metadata, their admitted title fields and the fields `facts` names, in one statement.
+
+    `changed` reads each row's last write time too, when `facts` names fields.
+    """
     lookup = session.admit_lookup(collection_id, visit_rows=False)
     manifest = lookup.manifest
     profile = date_index.effective(manifest)
@@ -553,9 +756,9 @@ def _title(session, day: _Day, collection_id: str, rows: list[_Row], facts) -> N
     title_names = tuple(name for name in labels if name in names)
     columns, source, decode, _ = reductions.scan_parts(session, collection_id, lookup.layout, names)
     # The row's last write of any kind, imports included: its transaction's commit instant.
-    changed = "(SELECT committed_at FROM txns WHERE txn_id=i.updated_txn)" if facts is not None else "NULL"
+    stamp = "(SELECT committed_at FROM txns WHERE txn_id=i.updated_txn)" if facts is not None and changed else "NULL"
     with closing(session.connection.execute(
-            f"SELECT i.row_id,i.item_key,i.row_version,i.payload_hash,i.natural_key,{changed},{','.join(columns)} "
+            f"SELECT i.row_id,i.item_key,i.row_version,i.payload_hash,i.natural_key,{stamp},{','.join(columns)} "
             f"FROM {source} WHERE i.collection_id=? AND i.row_id IN (SELECT value FROM json_each(?))",
             (collection_id, json.dumps([row.row_id for row in rows])),)) as cursor:
         stored = {row_id: (key, version, payload, natural, changed_at, decode(selected) if names else {})
@@ -590,13 +793,18 @@ def size(block: dict[str, Any]) -> int:
 
 
 def counts_line(block: dict[str, Any]) -> str:
-    """One plain sentence of the agenda's counts, for `user_summary` and the hook; the unknowns ride with it."""
+    """One plain sentence of the agenda's counts, for `user_summary` and the hook; the unknowns ride with it.
+
+    The gaps of `agreed_undated` stay in its part: the sentence is a plain count for the person.
+    """
     if not block.get("available", True):
         return "The agenda could not be read: " + str(block.get("reason") or "it is unavailable")
     counts = block.get("counts") or {}
     moving = [f"{counts.get(part, 0)} {label}" for part, label in (
         ("today", "today"), ("waiting", "waiting on someone"), ("overdue", "overdue"),
-        ("next_days", f"in the next {HORIZON_DAYS} days"), (ENDED, "ended but still open")) if counts.get(part)]
+        ("next_days", f"in the next {HORIZON_DAYS} days"), (ENDED, "ended but still open"),
+        (AGREED_UNDATED, "agreed follow-up" + ("" if counts.get(AGREED_UNDATED) == 1 else "s")
+         + " for you with no date")) if counts.get(part)]
     # A tiny cap drops the day's label first, so the sentence goes on without it rather than saying "None".
     heading = "Agenda for " + str(block["day"]) if block.get("day") else "Agenda"
     unchecked = block.get("unchecked") or {}
@@ -619,17 +827,100 @@ def _row_body(row: _Row) -> dict[str, Any]:
     return {name: value for name, value in body.items() if value is not None and value != ""}
 
 
+def _agreed_body(row: _Row) -> dict[str, Any]:
+    """An `agreed_undated` row: its title, plan, status and id, and a passed deferral's day and words."""
+    body = {"title": row.title, "in": row.label, "state": row.state, "id": row.id}
+    if row.deferral is not None:
+        body["deferred_until"], body["deferral_note"] = row.deferral
+    return {name: value for name, value in body.items() if value is not None and value != ""}
+
+
+def _ready_read(reading: Reading, collection_id: str) -> dict[str, Any]:
+    """A ready call that reads one plan's agreed items for the owner, open and awaiting no one."""
+    from . import capabilities, planning
+
+    manifest = reading.sources[collection_id][0].manifest
+    follow_up = manifest.follow_up
+    filters = []
+    note = "The call may also return dated or put-off items."
+    # `in` cannot also match an empty owner value, so a plan that counts those as the owner's drops the owner filter.
+    if follow_up is not None and follow_up.vault_owner and not follow_up.vault_owner_default:
+        filters.append({"column": follow_up.owner, "op": "in", "value": list(follow_up.vault_owner)})
+    elif follow_up is not None and follow_up.owner:
+        # Without the filter the call also returns other people's items, which the agent must not raise as the owner's.
+        owners = ", ".join(json.dumps(value, ensure_ascii=False) for value in follow_up.vault_owner or ())
+        note += (f" It also returns other people's items: raise only those whose {follow_up.owner} is empty"
+                 + (f" or one of {owners}." if owners else "."))
+    filters += [{"column": planning.COMMITMENT_FIELD, "op": "in", "value": reading.agreed_values},
+                {"column": planning.STATUS_FIELD, "op": "in", "value": reading.open_statuses}]
+    # The collection id, not the title: the call resolves a title only through a catalogue that may not be there.
+    route = capabilities.active_call_route("plan_memory", {"action": "query", "collection": manifest.collection_id,
+                                                           "filters": filters})
+    return {"route": route, "note": note}
+
+
 def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
-    """The block, cut to ``cap`` serialized characters; its counts are a floor that rides past the cap."""
+    """The block; its counts are a floor that rides past the cap.
+
+    The dated parts fit ``cap`` serialized characters first, as if the plans held no follow-up. `agreed_undated` then
+    takes the room they leave, and at least its own share (`FOLLOW_UP_TENTHS`), so neither costs the other a row.
+    """
     def named(reason: str) -> list[str]:
         return [gap.phrase() for gap in reading.gaps if gap.reason == reason]
 
     unchecked = {name: sorted(set(found)) for name, found in (
         (WARMING, named(WARMING)), (BUSY, named(BUSY)), (UNAVAILABLE, named(UNAVAILABLE)),
         ("no_dates", reading.undated), ("unchecked_statuses", [name for name, _ in reading.statuses])) if found}
-    rows = [row for row in reading.rows if row.part != 5]
+    rows = [row for row in reading.rows if row.part < _ENDED_PART]
+    agreed = [row for row in reading.rows if row.part == _AGREED_PART]
     cut: dict[str, Any] = {}
-    shown = {"names": True, "zeros": True, "flag": True, "day": True}
+    shown = dict.fromkeys(("names", "zeros", "flag", "day", "plans", "cut_names"), True)
+    part_shown = {"part": False, "names": True, "read": True, "declare": True}
+
+    def agreed_part() -> dict[str, Any]:
+        """The part's object: its rows, what it did not serve, and what it could not decide."""
+        part: dict[str, Any] = {}
+        if not part_shown["part"]:
+            return part
+        if agreed:
+            part["rows"] = [_agreed_body(row) for row in agreed]
+        more = reading.counts[AGREED_UNDATED] - len(agreed)
+        if more:
+            part["more"] = more
+            served: dict[str, int] = {}
+            for row in agreed:
+                served[row.collection_id] = served.get(row.collection_id, 0) + 1
+            left = {cid: held - served.get(cid, 0) for (number, cid), held in reading.slices.items()
+                    if number == _AGREED_PART and held > served.get(cid, 0)}
+            if part_shown["read"] and len(left) == 1:
+                part["read"] = _ready_read(reading, next(iter(left)))
+            elif part_shown["read"] and left:
+                part["read"] = {"plans": {reading.sources[cid][0].manifest.title: count
+                                          for cid, count in sorted(left.items())}}
+        if reading.put_off:
+            part["put_off"] = reading.put_off
+        gaps: dict[str, Any] = {}
+        if reading.undeclared:
+            gaps["owner_not_declared"] = (dict(sorted(reading.undeclared.items())) if part_shown["names"]
+                                          else sum(reading.undeclared.values()))
+        if reading.unknown_commitment:
+            gaps["unknown_commitment"] = reading.unknown_commitment
+        if reading.in_records:
+            from . import capabilities
+
+            found = sorted(set(reading.in_records))
+            gaps["follow_ups_in_records"] = {"collections": found if part_shown["names"] else len(found)}
+            # A route is not a count: it leaves with `read`, so only counts ride past the cap.
+            if part_shown["read"]:
+                gaps["follow_ups_in_records"]["read_with"] = capabilities.active_call_route(
+                    "record_memory", {"action": "query"})
+        if gaps:
+            part["gaps"] = gaps
+        if reading.unanswered and part_shown["declare"]:
+            part["declare"] = declare_line(sorted(reading.unanswered))
+        if agreed:
+            part["move"] = MOVE
+        return part
 
     def cut_rows() -> dict[str, Any]:
         """Rows the counts hold that the block does not show, and the collections they belong to."""
@@ -645,8 +936,10 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
             block["available"] = True
         if shown["day"]:
             block["day"] = reading.day.label()
-        block["counts"] = {part: count for part, count in reading.counts.items() if count or shown["zeros"]}
-        if reading.plans:
+        block["counts"] = {name: count for name, count in (
+            (name, 0 if name == AGREED_UNDATED and not part_shown["part"] else count)
+            for name, count in reading.counts.items()) if count or shown["zeros"]}
+        if reading.plans and shown["plans"]:
             # The count keeps the number checked without claiming which plans those were.
             block["plans"] = sorted(reading.plans) if shown["names"] else len(reading.plans)
         if reading.closed:
@@ -657,6 +950,9 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
                 block[part] = body
         if reading.ended and shown["names"]:
             block[ENDED] = reading.ended[:ENDED_TITLES]
+        part = agreed_part()
+        if part:
+            block[AGREED_UNDATED] = part
         if unchecked:
             block["unchecked"] = ({name: found for name, found in unchecked.items()} if shown["names"]
                                   else {name: len(found) for name, found in unchecked.items()})
@@ -664,7 +960,9 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
         cut.update(cut_rows())
         if cut:
             block["cut"] = dict(cut)
-            if not shown["names"]:
+            if not shown["cut_names"]:
+                del block["cut"]["collections"]
+            elif not shown["names"]:
                 block["cut"]["collections"] = len(cut["collections"])
         return block
 
@@ -681,13 +979,32 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
     for flag in ("day", "zeros", "flag"):
         if size(block) <= cap:
             break
-        shown[flag] = False
+        shown[flag], shown["cut_names"] = False, True
         block = build()
-        if "cut" in block and size(block) > cap:
-            block["cut"] = {"rows": block["cut"]["rows"]}
+        if size(block) > cap:
+            shown["cut_names"] = False
+            block = build()
     if size(block) > cap:
-        block.pop("plans", None)  # Keep the counts, omitted rows and coverage before optional plan metadata.
-    # The floor: counts and what went unchecked ride even past the cap, since a missing block reads as an empty day.
+        shown["plans"] = False  # Keep the counts, omitted rows and coverage before optional plan metadata.
+        block = build()
+    # The part's turn. Its first row goes last: no other surface brings an agreed item up unasked. The counts, `more`
+    # and `put_off` ride past the cap, since a missing block or part reads as nothing to do.
+    limit = max(cap, size(block) + cap * FOLLOW_UP_TENTHS // 10)
+    part_shown["part"] = True
+    block = build()
+    if size(block) > limit:
+        part_shown["names"] = False
+        block = build()
+    while size(block) > limit and len(agreed) > 1:
+        agreed.pop()
+        block = build()
+    for flag in ("read", "declare"):
+        if size(block) > limit:
+            part_shown[flag] = False
+            block = build()
+    if size(block) > limit and agreed:
+        agreed.pop()
+        block = build()
     return block
 
 
