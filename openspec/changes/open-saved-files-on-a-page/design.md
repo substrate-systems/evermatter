@@ -86,9 +86,9 @@ An unknown id, a removed file, an id on two memory pages and a file that the che
 
 **The one limit.** The page opens a file only when its path alone settles the release. Without access rules, that is every file except a document that the server unpacked from a signed container. A rule that needs more than the path, such as a rule by tag, shuts out every file that its paths do not exclude. A file with raw protection has no page either (`raw_protection.marked`). An agent can still fetch such a file as today.
 
-Before the page shows a file as ready, the server asks the decision that `/download` asks today, with the file that it has proven. Only then does this pass or session get bytes. So one opening leaves the same log entry as one download, and a seek leaves none.
+Before the page shows a file as ready, the server asks the decision that `/download` asks today, with the file that it has proven. Only then does this pass or session get bytes. So one opening leaves the same receipt as one download, and a seek leaves none. `disclosure-evidence` gains this rule.
 
-Rejected: the decision of `/download` at each request, which can write a log entry for each seek.
+Rejected: the decision of `/download` at each request, which can write a receipt for each seek.
 
 ### D7. The page proves a file once
 
@@ -173,15 +173,16 @@ No test engine here is a phone. So task 1.1 runs a probe with the real mechanism
 
 **How a phone reaches it.** The probe is a small server outside the repository, with made-up files and its own port. A temporary HTTPS tunnel gives it an address. A second temporary address, on another site, stands in for GitHub. The live service, its tunnel and its GitHub app do not change.
 
-**What the person does.** The person taps one link in a chat app, on an iPhone and on an Android phone. The probe page then runs each step by itself, with a long muted video:
+**What the person does.** The person taps one link in a chat app, on an iPhone and on an Android phone. The probe page then runs its steps by itself:
 
-1. Exchange the grant from the fragment for the cookie.
-2. Play, seek, and read ranges that need the cookie.
-3. Pause until the server cuts the unread reply, and resume. The probe cuts after seconds, so that the person need not wait.
-4. Lose the pass, follow the sign-in link to the other site and back, and play again.
-5. Open a PDF at page 5. The person says which page number is on the screen.
+1. Exchange the grant from the fragment for the cookie. Play and seek in a short muted video with that cookie.
+2. Follow the sign-in link to the other site and back, and play with the session alone.
+3. After one tap on `Start`, play a long recording that says its own time, and seek. The person hears whether the time is right.
+4. Pause until the server cuts the unread reply after seconds, and resume.
+5. Ask the person to lock the phone and to come back after the real limit, and resume.
+6. Open a PDF at page 5. The person taps the number on the screen, and the server records which page it was.
 
-The probe also runs the fallbacks below in the same visit, so one tap decides each row. Its server records every step.
+The probe also runs the fallbacks below in the same visit, so one visit decides each row. Its server records every step.
 
 | The phone shows | Then |
 |---|---|
@@ -216,6 +217,7 @@ The address and the agent's call do not change. The app's own sign-in replaces t
 - [Chat apps open links in their own browser] → Each app needs its own sign-in later. The first click does not.
 - [A phone differs from the tested engines] → The probe of D13 comes before the build, and each result has an answer. The WebKit build downloaded the PDF instead of showing it.
 - [A very large file on a slow disk] → As today, `download_files` refuses a file that it cannot read in 50 seconds. So it gives no link. The audio reply still gives one, because its link needs no read.
+- [An evicted file takes long to come back] → `download_files` waits for it outside the 50 seconds, as today. The agent's client can give up first, and then nobody gets a link. A later call gives it, once the file is back.
 - [A file changes after the reply, or had the recorded size but changed bytes in an audio reply] → The proof sees this. The page says that the file changed, and sends no byte.
 - [A restore fails while the page waits] → The page says that the file could not be read. `Try again` starts a new restore.
 

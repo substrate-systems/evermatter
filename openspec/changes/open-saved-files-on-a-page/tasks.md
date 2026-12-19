@@ -1,6 +1,6 @@
 ## 1. The phone probe, before the build
 
-- [ ] 1.1 Build the probe of D13 outside the repository. Give it the real cookie, byte ranges, timed cut, sign-in link and headers, and each fallback. Give it its own port and temporary tunnel. Ask the person for one tap on each phone. Failure it catches: a phone's player leaves out the cookie, and the first click plays nothing.
+- [ ] 1.1 Build the probe of D13 outside the repository. Give it the real cookie, byte ranges, timed cut, sign-in link and headers, and each fallback. Give it its own port and temporary tunnel. Ask each person for one visit, as D13 says. Failure it catches: a phone's player leaves out the cookie, and the first click plays nothing.
 - [ ] 1.2 Write what each phone showed into D13. Where a row applies, correct the design and each requirement that it changes; the rows on the fragment and the cookie change `specs/saved-file-page/spec.md`. Stop the probe and its tunnel. Start the build only when at least one phone has finished the probe. Expected result: each row of D13 has an answer, or names the phone that nobody could test.
 
 ## 2. The agent's call
@@ -13,11 +13,12 @@
 - [ ] 3.1 Add the static page, and the routes for the grant, the state, the bytes and the download. Add the pass with its bounds, and the limits for open replies.
 - [ ] 3.2 Add the proof of D7 for these routes only, with its one reader, its turns, its limits and its progress. Let the read of `download_files` count.
 - [ ] 3.3 Open a long recording in many tabs after a restart, and a picture beside it. Seek, and count the bytes read. Failures it catches: each tab or seek reads the whole recording again, or the picture waits for the recording.
-- [ ] 3.4 Test a proof that fails, a disk that stops answering, and a restore that fails. Failure it catches: the page says `Opening the file…` for ever, or sends bytes before the proof.
-- [ ] 3.5 Compare the answers for an unknown id, a removed file and a doubled id, with a pass and a session. Remove one file during play. Add a file that only a rule by tag can decide, and also ask `download_files` for it. Failures it catches: the page confirms that a file exists, or plays on, or the agent loses the raw link.
-- [ ] 3.6 Test a stored HTML file, an SVG, and a PNG name with HTML bytes. Failure it catches: a saved web page runs a script with the owner's session.
-- [ ] 3.7 Test a kept address after a rename, a removal, and a restore from the trash. Failure it catches: a reorganised folder breaks the links in old notes.
-- [ ] 3.8 Test paused players up to the limits, beside an agent's download. Failure it catches: forgotten tabs hold files open or block every download.
+- [ ] 3.4 Test a proof that fails, a disk that stops answering, a restore that fails, and files that hold every turn until the wait limit. Failure it catches: the page says `Opening the file…` for ever instead of the reason, such as a busy server.
+- [ ] 3.5 Under a rule by path, ask for bytes before the page says that the file is ready. Then open the file and seek ten times. Failure it catches: bytes leave before the proof and the decision of `/download`, or the log holds no receipt, or one for each seek.
+- [ ] 3.6 Compare the answers for an unknown id, a removed file and a doubled id, with a pass and a session. Remove one file during play. Add a file that only a rule by tag can decide, and also ask `download_files` for it. Failures it catches: the page confirms that a file exists, or plays on, or the agent loses the raw link.
+- [ ] 3.7 Test a stored HTML file, an SVG, and a PNG name with HTML bytes. Failure it catches: a saved web page runs a script with the owner's session.
+- [ ] 3.8 Test a kept address after a rename, a removal, and a restore from the trash. Failure it catches: a reorganised folder breaks the links in old notes.
+- [ ] 3.9 Test paused players up to the limits, beside an agent's download. Failure it catches: forgotten tabs hold files open or block every download.
 
 ## 4. The remembered browser
 
@@ -38,7 +39,7 @@
 
 ## 6. Ship
 
-- [ ] 6.1 Update the docs that the proposal names, the purpose text of `audio-moments` and the generated capability list. Say how to end a remembered browser.
+- [ ] 6.1 Update the docs that the proposal names, the purpose text of `audio-moments` and the generated capability list. Name both limits in the download guide. Say how to end a remembered browser.
 - [ ] 6.2 Add the user note: "Links to saved recordings, videos, pictures and PDFs now open at the quoted moment, on your phone or computer."
 - [ ] 6.3 Release. Refresh the tool list in clients that cache it.
 - [ ] 6.4 Send the person one real link to a recording, in a chat app on each phone. Ask the person to tap it, press play, and pause for more than 2 minutes before playing on. Then ask for a tap on the kept address and the sign-in. Read the rest from the server's log. Failure it catches: the released page fails on a phone although the probe passed. The change is not done before this step.

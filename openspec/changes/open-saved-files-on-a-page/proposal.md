@@ -14,7 +14,10 @@ An agent quotes a moment in a saved recording, video, image or PDF and wants to 
 
 The rest of both calls stays as it is, with the raw download link for an agent that fetches the bytes itself.
 
-**One limit.** A file has no page when the server cannot settle its release from the path alone. The design names these files. An agent can still fetch them as today.
+**Two limits.**
+
+- A file has no page when the server cannot settle its release from the path alone. The design names these files. An agent can still fetch them as today.
+- `download_files` still has to read the whole file within 50 seconds. A file that needs longer gets no link from this call. Its refusal says only that the file is unavailable, so the download guide names this limit.
 
 ## Capabilities
 
@@ -25,6 +28,7 @@ The rest of both calls stays as it is, with the raw download link for an agent t
 ### Modified Capabilities
 
 - `audio-moments`: the audio excerpt is for the agent. The person gets the page link.
+- `disclosure-evidence`: one opening on the page leaves one receipt, and a seek leaves none.
 
 ## Impact
 
