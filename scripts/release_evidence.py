@@ -497,7 +497,9 @@ def settle_journeys(plays: list[dict]) -> list[dict]:
         else:
             status = next((s for s in reversed(statuses) if s != "unavailable"), "unavailable")
         missed = dict.fromkeys(step for entry in played for step in entry.get("failed_steps") or ())
-        settled.append({"id": id_, "status": status, "failed_steps": list(missed)})
+        settled.append({
+            "id": id_, "status": status, "failed_steps": list(missed), "timed_out": "timed-out" in statuses,
+        })
     return settled
 
 
@@ -539,6 +541,9 @@ def acceptance_decision(plays: list[dict], *, enabled: bool) -> dict:
         )
         outcome, proceed, final = "verified", True, True
         said += f"; passed after one failed play: {once}" if once else ""
+        # A hang can be the product's, so a later pass never hides it.
+        hung = ", ".join(entry["id"] for entry in settled if entry["timed_out"])
+        said += f"; ran out of time at least once: {hung}" if hung else ""
     elif not enabled:
         return acceptance_unavailable("it is turned off" + (f"; its last runs {unsettled}" if unsettled else ""))
     elif unsettled:

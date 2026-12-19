@@ -16,6 +16,22 @@ EXCERPT_MAX_LEN = 220
 #: found headings and stubs under this length as 51% of the excerpts that agents had to choose pages by.
 MIN_CHUNK_EXCERPT_CHARS = 40
 
+#: Reads quote syntax, not words. A phrase opens only where a word starts, so a quote inside a word
+#: (`7"`, `key="value"`) stays a character and a query of one such word keeps its match.
+_NEEDLE_RE = re.compile(r'(?<!\S)"\s*([^\s"][^"]*)"|\S+')
+
+
+def literal_needles(query: str) -> list[str]:
+    """The texts that a literal match of `query` must hold: each quoted phrase whole, then each other word.
+
+    Every literal match and its excerpt split the query here, so they agree on what was asked for. The
+    caller folds case. A query without a quoted phrase gives exactly its whitespace words.
+    """
+    return [
+        match.group(0) if match.group(1) is None else match.group(1).rstrip()
+        for match in _NEEDLE_RE.finditer(query)
+    ]
+
 
 def prose_units(
     vault_root: Path, page: ParsedPage, units: tuple[SemanticUnit, ...]
@@ -52,7 +68,7 @@ def transcript_ts_for_hit(
     (`find_parts.passage_in`), and wins: the reported time is then one the passage shows.
     Without it, vector lane: the matched chunk is a semantic segment whose first timed line
     carries the segment start. BM25/keyword (no chunk, or a chunk without
-    markers): anchor on the first query token's position in the body and take
+    markers): anchor on the first query needle's position in the body and take
     the nearest PRECEDING timestamp marker. Only timed audio/video sidecars
     ever return a value; flat pages cost one media_type check.
     """
@@ -67,13 +83,13 @@ def transcript_ts_for_hit(
             m = ss.TIMED_LINE_RE.match(line)
             if m and m.group(2) is not None:
                 return ss.ts_from_match(m)
-    tokens = query_norm.split() if query_norm else []
-    if not tokens:
+    needles = literal_needles(query_norm or "")
+    if not needles:
         return None
     body = page.body or ""
     if "[" not in body:
         return None
-    pos = body.lower().find(tokens[0])
+    pos = body.lower().find(needles[0])
     if pos == -1:
         return None
     offset = 0
@@ -205,7 +221,7 @@ def semantic_excerpt(
 
 def literal_tokens_present(page: ParsedPage | RankingInputs, query_norm: str) -> bool:
     """The exact substring predicate shared by excerpts and catalogue graph seeds."""
-    return all(tok in page.title_norm or tok in page.body_norm for tok in query_norm.split())
+    return all(needle in page.title_norm or needle in page.body_norm for needle in literal_needles(query_norm))
 
 
 def wikilink_targets(body: str) -> tuple[str, ...]:
@@ -250,25 +266,25 @@ def wikilink_references(body: str) -> tuple[WikilinkReference, ...]:
 
 
 def make_excerpt(page: ParsedPage, query_norm: str) -> str | None:
-    """Return a short snippet anchored to the query, or None when no token matches."""
+    """Return a short snippet anchored to the query, or None when the page lacks a needle of it."""
     body = page.body_stripped
     if not query_norm:
         snippet = body[:EXCERPT_MAX_LEN]
         return collapse(snippet)
     body_norm = page.body_norm
-    tokens = query_norm.split()
-    if not tokens:
+    needles = literal_needles(query_norm)
+    if not needles:
         snippet = body[:EXCERPT_MAX_LEN]
         return collapse(snippet)
     if not literal_tokens_present(page, query_norm):
         return None
     anchor_idx = -1
     anchor_len = 0
-    for tok in tokens:
-        idx = body_norm.find(tok)
+    for needle in needles:
+        idx = body_norm.find(needle)
         if idx != -1:
             anchor_idx = idx
-            anchor_len = len(tok)
+            anchor_len = len(needle)
             break
     if anchor_idx == -1:
         snippet = body[:EXCERPT_MAX_LEN]
@@ -284,17 +300,17 @@ def make_excerpt(page: ParsedPage, query_norm: str) -> str | None:
 
 
 def anchor_in(text: str, query_norm: str) -> tuple[int, int] | None:
-    """Where the query first matches `text`: the first literal token, else the first stem match.
+    """Where the query first matches `text`: the first literal needle, else the first stem match.
 
     Returns `(start, length)`, or None when nothing in the text carries the query.
     """
     from . import bm25 as bm25_module
 
     lowered = text.lower()
-    for token in query_norm.split():
-        index = lowered.find(token)
+    for needle in literal_needles(query_norm):
+        index = lowered.find(needle)
         if index != -1:
-            return index, len(token)
+            return index, len(needle)
     stems = _query_stems_for_anchor(query_norm)
     return bm25_module.first_stem_span(text, stems) if stems else None
 

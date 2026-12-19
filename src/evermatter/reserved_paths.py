@@ -2542,6 +2542,21 @@ def revalidate_held_binary(copied: GenericFileCopy) -> Iterator[GenericFileCopy]
         raise ReservedPathLeafError("IO_REFUSED") from error
 
 
+def ordinary_file_exists(vault_root: Path, candidate: Path) -> bool:
+    """Whether a direct attachment link names a retained ordinary file."""
+    try:
+        rel = candidate.relative_to(vault_root).as_posix()
+        # A compatibility fold can introduce a forbidden character. Only a unique physical spelling may open then.
+        if kept_as_written(rel):
+            rel = resolve_physical_relative(vault_root, rel)
+            inspect_generic_file(vault_root, rel, physical=True)
+        else:
+            inspect_generic_file(vault_root, rel)
+        return True
+    except (OSError, ValueError, ReservedPathLeafError):
+        return False
+
+
 def inspect_generic_file(
     vault_root: Path,
     value: object,

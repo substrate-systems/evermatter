@@ -393,6 +393,6 @@ def guard_block(root: Path, caller: Any, block: dict[str, Any]) -> tuple[dict[st
         return _empty("unavailable"), False
     block, served, requires_full_source = pinned
     # A bare {ref, text} line lacks the page path a release-gated vault needs for an identified page's unit refs.
-    if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, copy.deepcopy(served), purpose=caller.purpose)):
+    if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, copy.deepcopy(served), purpose=caller.purpose, whole_pages=True)):
         return _empty("unavailable"), requires_full_source
     return copy.deepcopy(block), requires_full_source

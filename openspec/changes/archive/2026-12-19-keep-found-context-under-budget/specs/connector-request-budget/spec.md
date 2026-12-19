@@ -16,7 +16,7 @@ When the call deadline stops the final egress guard's recheck of task context, r
 
 ### Requirement: A cut recall names its follow-up call
 
-When the request budget cut task context, positions or topic profiles, `next_action` SHALL be `task_refresh` unless a warming index or a method reset outranks it. It SHALL name the cut blocks and up to three resolved subjects and give a `trigger: task_refresh` call focused on them. A cut refresh SHALL point at `search_memory`, and a character-allowance cut SHALL NOT give `task_refresh`.
+When the request budget cut task context, positions or topic profiles, `next_action` SHALL be `task_refresh` unless a warming index or a method reset outranks it, or the recall found no lead and kept nothing earlier: then it SHALL point at `search_memory`. A `task_refresh` SHALL name the cut blocks and up to three resolved subjects and give a `trigger: task_refresh` call focused on them. A cut refresh SHALL point at `search_memory`, and a character-allowance cut SHALL NOT give `task_refresh`.
 
 #### Scenario: Task context was cut
 

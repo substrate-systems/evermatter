@@ -1099,6 +1099,8 @@ class CreationCommit:
     # page or entity answers to (`undeclared_referents`), the 0 -> 1 step before
     # `entity_candidate`'s 1 -> 2.
     undeclared_referents: dict[str, Any] | None = None
+    # Diagnostics only: the owner's saving setting for this page's domains is below the vault-wide one.
+    capture_scope: dict[str, Any] | None = None
     # Server-internal point-lookup context. The mutation terminal consumes and
     # strips it; no response detail exposes a local vault path.
     relation_advisory_context: dict[str, Any] | None = None
@@ -1140,6 +1142,8 @@ class CreationCommit:
             value["entity_candidate"] = self.entity_candidate
         if self.undeclared_referents is not None:
             value["undeclared_referents"] = self.undeclared_referents
+        if self.capture_scope is not None:
+            value["capture_scope"] = self.capture_scope
         if self.relation_advisory_context is not None:
             value["_relation_advisory_context"] = self.relation_advisory_context
         if self.vocabulary_resolution is not None:
@@ -1276,6 +1280,7 @@ class ExistingCommit:
     entity_candidate: dict[str, Any] | None = None
     # A FIFTH kind, as in `CreationResult`: the names this write newly links with no page behind them.
     undeclared_referents: dict[str, Any] | None = None
+    capture_scope: dict[str, Any] | None = None
     relation_advisory_context: dict[str, Any] | None = None
     # Exact canonical write bytes, not the normalized semantic source hash.
     # Absent on legacy/replay results without an exact byte proof.
@@ -1316,6 +1321,8 @@ class ExistingCommit:
             value["entity_candidate"] = self.entity_candidate
         if self.undeclared_referents is not None:
             value["undeclared_referents"] = self.undeclared_referents
+        if self.capture_scope is not None:
+            value["capture_scope"] = self.capture_scope
         if self.relation_advisory_context is not None:
             value["_relation_advisory_context"] = self.relation_advisory_context
         if self.after_hash is not None:
@@ -3620,6 +3627,18 @@ def _capture_sweep_block(
         return None
 
 
+@call_spans.timed("post_commit.capture_scope")
+def _capture_scope_block(vault_root: Path, state: Any) -> dict[str, Any] | None:
+    """The diagnostics line for a save into a domain the owner lowered, or None. Never changes the save."""
+    try:
+        from . import capture_scopes
+
+        return capture_scopes.diagnostic(vault_root, getattr(state, "frontmatter", None) or {})
+    except Exception:  # noqa: BLE001 - a diagnostics line never breaks a commit
+        log.debug("capture-scope diagnostics failed (non-fatal)", exc_info=True)
+        return None
+
+
 @call_spans.timed("post_commit.entity_candidate")
 def _entity_candidate_block(
     vault_root: Path,
@@ -3778,6 +3797,7 @@ class _PageAdvice:
             "undeclared_referents": _undeclared_referents_block(
                 root, state, corpus, previous_state=self.referent_previous, candidate=candidate
             ),
+            "capture_scope": _capture_scope_block(root, state),
         }
 
     def due(self) -> dict[str, Any]:
@@ -3899,6 +3919,7 @@ def commit_existing(
         capture_sweep=sweep,
         entity_candidate=candidate,
         undeclared_referents=referents,
+        capture_scope=_capture_scope_block(vault_root, preflight.after),
         relation_advisory_context=context,
     )
 
@@ -6558,6 +6579,7 @@ def _creation_post_commit(
         capture_sweep=sweep,
         entity_candidate=candidate,
         undeclared_referents=referents,
+        capture_scope=_capture_scope_block(vault_root, preflight.semantic_state),
         relation_advisory_context=context,
         vocabulary_resolution=(
             preflight.vocabulary_binding.as_dict()
