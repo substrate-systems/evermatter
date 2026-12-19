@@ -2,20 +2,20 @@
 
 ## 1. Store
 
-- [ ] 1.1 Add the marker and key tables to the idempotent statements, among the store-mode tables that a return to file mode keeps, and the removal member of a store commit.
-- [ ] 1.2 Check the keys at all six doors, by origin and by whether a save or a job was accepted before the removal. Order them by store revision where one is recorded.
-- [ ] 1.3 Make the importer leave a returned file alone, record it and offer the person's two choices.
-- [ ] 1.4 Run and resume the work list on the store thread. Turn on overwriting for every writing connection. Clean each sidecar and each full-text index by the rule of D3: delete the rows of every page that the removal deleted or wrote again through the file's own writer, and mark the file as behind for the pages that stay. Make each sidecar writer look for a removal inside its write transaction.
-- [ ] 1.5 Prove that the two tables outlive a return to file mode, that the next migration asks them, and that the index repair of file mode never replaces the store's file.
+- [x] 1.1 Add the marker and key tables to the idempotent statements, among the store-mode tables that a return to file mode keeps, and the removal member of a store commit.
+- [x] 1.2 Check the keys at all six doors, by origin and by whether a save or a job was accepted before the removal. Order them by store revision where one is recorded.
+- [x] 1.3 Make the importer leave a returned file alone, record it and offer the person's two choices.
+- [x] 1.4 Run and resume the work list on the store thread. Turn on overwriting for every writing connection. Clean each sidecar and each full-text index by the rule of D3: delete the rows of every page that the removal deleted or wrote again through the file's own writer, and mark the file as behind for the pages that stay. Make each sidecar writer look for a removal inside its write transaction.
+- [x] 1.5 Prove that the two tables outlive a return to file mode, that the next migration asks them, and that the index repair of file mode never replaces the store's file.
 - [ ] 1.6 After `make-vault-store-canonical` is archived, write the `canonical-vault-store` delta: the exception for outside pages and binaries, and the named exclusion from the bar for write holds.
 
 ## 2. Places
 
-- [ ] 2.1 Add the removal attribute to the table and sidecar registries, the registry of state files and the walk test. Empty the three files of file mode by the steps of D3 and keep them. Delete whole each file that no check asks for, and look again for a staged copy at the end of the work.
-- [ ] 2.2 Remove an original from the pool under the filing guard. Remove a replica version that no live binding lists, after its own rows are retired, settle a copy that was still uploading, and let the owner give up a replica whose store never returns.
+- [x] 2.1 Add the removal attribute to the table and sidecar registries, the registry of state files and the walk test. Empty the three files of file mode by the steps of D3 and keep them. Delete whole each file that no check asks for, and look again for a staged copy at the end of the work.
+- [x] 2.2 Remove an original from the pool under the filing guard. Remove a replica version that no live binding lists, after its own rows are retired, settle a copy that was still uploading, and let the owner give up a replica whose store never returns.
 - [ ] 2.3 After `ingest-media-links` is merged: close queued, failed and kept saves, upload holds, fetch jobs and comments jobs of a removed Source. Delete the records and folders of its link jobs, and leave the address open for a new save. Keep the record of a job that filed a page while no Source points to that page: no expiry and no sweep. Make the next comments job of the address link that page first.
 - [ ] 2.4 After `ingest-media-links` is merged: add the `erase` attribute to the page-fields registry with its four values, and refuse a pointer field without one, `kept_with` included. Find each discussion page, a comments page that is filed and not linked, and the retained earlier texts.
-- [ ] 2.5 Clear the Source's description from the activity log and the index page, and delete its held exports.
+- [x] 2.5 Clear the Source's description from the activity log and the index page, and delete its held exports.
 
 ## 3. Operation
 
