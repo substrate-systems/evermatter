@@ -117,6 +117,11 @@ after activation, use `search_memory` and then `read_page` on selected refs.
 - **Recorded positions.** A `positions` block holds the person's own recorded positions on the pages
   in reach. When the turn bears on one, follow the block's `about` passage. An empty or unavailable
   block does not mean that the person holds no position.
+- **Rules in force.** A `standing_rules` block holds the decisions, constraints and other rules recorded
+  on the pages the turn's leads reached, each with its page and, when it replaced an earlier entry there,
+  that entry as `replaced`. Follow the block's `about` passage. Apply a rule that settles the turn and
+  name its title and date; do not ask the question again. When `supersession` is `unchecked`, a later
+  change may not be shown. A `partial` or `unavailable` block means rules may exist that are not shown.
 - **Recent context.** `recent_context` leads every packet, abstained ones too. It is chosen by
   recency, not by the turn. Its date marks the last contact, not the event. A recap entry carries its
   `episode` key; open it with `read_page`. Pass `session` or `workspace` so that this conversation's

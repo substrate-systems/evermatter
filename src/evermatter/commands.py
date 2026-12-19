@@ -9015,6 +9015,13 @@ def _op_activate_context_body(
                 discovery_gap=reach.gap(),
             )
 
+        def standing_rules_in_force(caller, slice_block):
+            from . import standing_rules
+
+            return standing_rules.compile_block(
+                vault_root, caller, slice_block=slice_block, turn=turn, focus=task_conversation.focus, snapshot=snapshot,
+            )
+
         try:
             # This leaf guards the map it compiled, so a direct library call is an invocation of its own.
             with principal_module.invocation_scope():
@@ -9036,6 +9043,7 @@ def _op_activate_context_body(
                         repository=repository, workspace=workspace,
                         task_context=task_context,
                         positions=recorded_positions,
+                        standing_rules=standing_rules_in_force,
                         reached=lambda: reach.paths,
                         packet_limit=working_set_module.clamp_budget(max_chars),
                         spent_after=reserved_chars,

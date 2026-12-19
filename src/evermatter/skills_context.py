@@ -130,6 +130,12 @@ class _Candidate:
     topics: tuple[str, ...]
     #: The catalogue's signature of the page the entry was read from: one input of a held release verdict.
     signature: str = ""
+    #: The authored description that the summary was cut from. Egress reads it for a released bridge's page.
+    uncut: str = ""
+
+    def unit(self) -> dict[str, Any]:
+        """The unit shape that admission and terminal egress decide for this item."""
+        return {**served_unit(self.item, self.path), "uncut": self.uncut}
 
 
 def _records_manifest_paths(root: Path) -> list[str]:
@@ -259,15 +265,22 @@ def compile_listing(
     finally:
         if own_catalogue:
             catalogue.close()
+
+    def candidate_of(item: dict[str, Any], entry: Any) -> _Candidate:
+        # Egress reads the whole authored text that any served field is cut from, `when` included.
+        authored = f"{entry.description} {entry.skill_when}" if item.get("when") else entry.description
+        return _Candidate(item, entry.path, entry.topics, entry.source_signature, uncut=" ".join(authored.split()))
+
     # Native omission is the caller's own listing, so it follows the visibility test and counts nowhere.
     candidates = [
-        _Candidate(_skill_item(entry, summary_chars), entry.path, entry.topics, entry.source_signature)
-        for entry in skills
-        if entry.skill not in native
+        candidate_of(_skill_item(entry, summary_chars), entry) for entry in skills if entry.skill not in native
     ] + [
-        _Candidate(
-            {"kind": vault_skills.KIND_COLLECTION, "name": entry.title, "summary": vault_skills.summary(entry.description, summary_chars), "ref": entry.ref or entry.path},
-            entry.path, entry.topics, entry.source_signature,
+        candidate_of(
+            {
+                "kind": vault_skills.KIND_COLLECTION, "name": entry.title,
+                "summary": vault_skills.summary(entry.description, summary_chars), "ref": entry.ref or entry.path,
+            },
+            entry,
         )
         for entry in sorted(collections, key=lambda entry: (entry.title, entry.path))
     ]
@@ -276,7 +289,7 @@ def compile_listing(
     # never opts in: the guard decides the served units afresh, and a Records manifest or a unit that links another
     # page is never held, because its verdict reads more than its own page.
     held = None if caller.restricted else egress.HeldUnits(_HELD, [c.signature for c in candidates])
-    verdicts = egress.classify_units(root, [served_unit(c.item, c.path) for c in candidates], purpose=caller.purpose, held=held)
+    verdicts = egress.classify_units(root, [candidate.unit() for candidate in candidates], purpose=caller.purpose, held=held)
     admitted = [candidate for candidate, verdict in zip(candidates, verdicts, strict=True) if verdict == egress.UNIT_KEPT]
     block = _empty()
     served: list[dict[str, Any]] = []
@@ -291,7 +304,7 @@ def compile_listing(
             continue
         block["items"].append(candidate.item)
         listed.append(candidate)
-        served.append(served_unit(candidate.item, candidate.path))
+        served.append(candidate.unit())
         used += cost
     # Each item left without a line is still named while its name fits, so the agent sees every collection and
     # skill it may choose from and decides itself; `omitted` then counts only the items not even named.
@@ -317,7 +330,7 @@ def compile_listing(
         if named:
             block["names_advice"] = _names_advice()
         # Terminal egress decides the whole unit each name comes from, so a name never outlives its page's release.
-        served.extend(served_unit(candidate.item, candidate.path) for candidate in named)
+        served.extend(candidate.unit() for candidate in named)
     return Listing(root, caller, block, served, offered, unlisted, turn_chars)
 
 
@@ -335,7 +348,7 @@ def finish(listing: Listing, *, domains: Collection[str] = (), reached: Collecti
         if turn_used + cost > listing.turn_chars:
             continue
         turn_items.append(candidate.item)
-        served.append(served_unit(candidate.item, candidate.path))
+        served.append(candidate.unit())
         turn_used += cost
     if turn_items:
         block["turn_items"] = turn_items
