@@ -1535,7 +1535,10 @@ def test_a_save_whose_advice_outruns_its_allowance_replies_with_its_outcome_and_
     later: list[str] = []
 
     def slow_structure(*args, **keywords):
-        time.sleep(0.2)
+        # A read that works, as an aggregate walk on a large memory does: the allowance counts CPU time.
+        spent = time.thread_time() + 0.2
+        while time.thread_time() < spent:
+            pass
         return structure(*args, **keywords)
 
     def advice_routing(*args, require_visible_claims=False, **keywords):

@@ -52,13 +52,19 @@ ROUTING_UNVERIFIED = "records_routing_unverified"
 ROUTING_UNVERIFIED_KEY = "_routing_unverified"
 
 
-#: How long the reads of one save's advice may run in the reply's snapshot before the rest is left out.
-#: Meanwhile the reply waits, holds a read beside the store (or the store thread itself on the fallback)
-#: and takes the interpreter lock from the store thread, for advice that cannot change the committed
-#: outcome. An allowance, not a measurement: four times the design's worker-side share of a save.
+#: How much CPU time of its own thread one save's advice may spend in the reply's snapshot before
+#: the rest is left out. Meanwhile the reply waits, holds a read beside the store (or the store
+#: thread itself on the fallback) and takes the interpreter lock from the store thread, for advice
+#: that cannot change the committed outcome. An allowance, not a measurement: four times the
+#: design's worker-side share of a save. CPU time, not wall time: a busy store thread that holds
+#: the interpreter lock stretches the wall time of ordinary advice, and the reply beside it must
+#: stay whole. The call's own deadline still bounds a read that waits.
 ADVICE_SECONDS = 1.0
 
-_ADVICE_DEADLINE: ContextVar[float | None] = ContextVar("exomem_write_advice_deadline", default=None)
+#: The advising thread and the reading of its CPU clock at which its advice runs out.
+_ADVICE_DEADLINE: ContextVar[tuple[int, float] | None] = ContextVar(
+    "exomem_write_advice_deadline", default=None
+)
 
 
 class AdviceSkipped(Exception):
@@ -73,7 +79,9 @@ def out_of_time() -> bool:
     would cut its read and leave advice that looks whole.
     """
     deadline = _ADVICE_DEADLINE.get()
-    if deadline is not None and time.monotonic() >= deadline:
+    # The CPU clock is per thread, so only the thread that set the allowance can read it against it.
+    if (deadline is not None and deadline[0] == threading.get_ident()
+            and time.thread_time() >= deadline[1]):
         if (budget := request_budget.current()) is not None:
             budget.note_skipped("write_advice")
         return True
@@ -313,7 +321,7 @@ class Run:
         """Run in the served snapshot, or on the store thread when none opens."""
         from . import capture_sweep
 
-        token = _ADVICE_DEADLINE.set(time.monotonic() + ADVICE_SECONDS)
+        token = _ADVICE_DEADLINE.set((threading.get_ident(), time.thread_time() + ADVICE_SECONDS))
         try:
             with self._leaf_context(), capture_sweep.one_registry_index():
                 self._inside()
