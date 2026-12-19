@@ -277,7 +277,7 @@ def state(packet: Mapping[str, Any], *, search: bool = False, trigger: str | Non
     if any(item.get("selection") == METHOD_FIT for item in (task.get("methods") or {}).get("items", ())):
         return "method_selected"
     catalogue = packet.get("skills") or {}
-    if catalogue.get("state") == "ready" and catalogue.get("items"):
+    if catalogue.get("state") in ("ready", "behind") and catalogue.get("items"):
         # The catalogue is served once per conversation; on that turn the agent checks it before reading leads.
         return "skill_check"
     if task.get("candidates") or (task.get("methods") or {}).get("items"):

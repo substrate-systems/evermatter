@@ -1459,6 +1459,8 @@ def _selected_axis_labels(vault_root: Path, conn: sqlite3.Connection) -> Selecte
 #: 22: `name_mention_fts` indexes the name-mention terms of each page's prose. A v21 catalogue is rebuilt from
 #: canonical pages, which also derives the terms of every page that exists.
 #: 23: the capture day and source can come from the original's saved day. Rebuild those projections on either version change.
+#: Raise `semantic_index.PARSER_VERSION`, not this, when only derived values change: an upgrade that finds both
+#: versions behind refuses every search until its pass ends (`rederive.Registry.serving_upgrade`).
 SCHEMA_VERSION = 23
 
 #: FTS5 tokenizer for every pre-stemmed full-text column. Tokens arrive
@@ -15183,6 +15185,31 @@ class LexicalStore:
                 out.append((str(path), [item for item in decoded if isinstance(item, str)]))
         return out
 
+    def _probe_checkpoint(self, scope: str):
+        """The recall checkpoint that a counting probe reads at, or None when none is current.
+
+        A store-mode vault's is its snapshot revision: the file registry never names a store
+        revision, and a store-mode watcher seeds no registry, so asking it declines every count (D9).
+        """
+        if self._reads_store():
+            return self.published_recall_checkpoint(scope)
+        from . import freshness as freshness_module
+
+        return freshness_module.live_recall_checkpoint(self.vault_root, scope)
+
+    def _store_rows_lag(self, conn: sqlite3.Connection) -> bool:
+        """Whether a store-mode count would miss pages whose derived rows are still queued at ``conn``'s revision.
+
+        A usage zero must be a counted zero: a key whose only page still derives would read as unused,
+        and a registry edit would act on that (`vocabulary.usage`). File mode's checkpoint already proves this.
+        """
+        if not self._reads_store():
+            return False
+        from .vault_store import derivation
+
+        row = conn.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()
+        return row is None or derivation.holds_back(conn, int(row[0]))
+
     def page_axis_counts(self, column: str) -> dict[str, int] | None:
         """Managed pages per stored value of one scalar page axis.
 
@@ -15193,13 +15220,16 @@ class LexicalStore:
         """
         if column not in {"source_kind", "domain"}:
             raise ValueError(f"page_axis_counts: unsupported column {column!r}")
-        from . import freshness as freshness_module
-
-        checkpoint = freshness_module.live_recall_checkpoint(self.vault_root, "kb")
+        checkpoint = self._probe_checkpoint("kb")
         if checkpoint is None:
             return None
 
+        lagging: list[bool] = []
+
         def read(conn: sqlite3.Connection) -> dict[str, int]:
+            if self._store_rows_lag(conn):
+                lagging.append(True)
+                return {}
             rows = conn.execute(
                 f"SELECT {column}, COUNT(*) FROM {lexical_source(conn, 'pages')} "  # noqa: S608 — closed column set above
                 f"WHERE in_kb = 1 AND {column} IS NOT NULL GROUP BY {column}"
@@ -15210,7 +15240,7 @@ class LexicalStore:
             "kb", checkpoint.triple, read, "lexical axis-count probe declined (%s)",
             recall_checkpoint=checkpoint, allow_delta=False,
         )
-        return result.value if result.readiness.complete else None
+        return result.value if result.readiness.complete and not lagging else None
 
     def heading_unit_counts(
         self, forms: Iterable[str], *, example_limit: int = 0,
@@ -15225,14 +15255,17 @@ class LexicalStore:
         wanted = sorted({str(form) for form in forms if str(form)})
         if not wanted:
             return {}
-        from . import freshness as freshness_module
-
-        checkpoint = freshness_module.live_recall_checkpoint(self.vault_root, "vault")
+        checkpoint = self._probe_checkpoint("vault")
         if checkpoint is None:
             return None
         encoded = json.dumps(wanted, ensure_ascii=False)
 
+        lagging: list[bool] = []
+
         def read(conn: sqlite3.Connection) -> dict[str, HeadingUnitCount]:
+            if self._store_rows_lag(conn):
+                lagging.append(True)
+                return {}
             # Counts read as exact: a page the pass has not reached could change them, so they report unknown.
             _require_current_parser(conn, exact=True)
             selection = (
@@ -15266,7 +15299,7 @@ class LexicalStore:
             "vault", checkpoint.triple, read, "lexical heading-count probe declined (%s)",
             recall_checkpoint=checkpoint, allow_delta=False,
         )
-        return result.value if result.readiness.complete else None
+        return result.value if result.readiness.complete and not lagging else None
 
     def tag_usage_aggregate(
         self, excluded_dirs: Iterable[str], whitespace: str

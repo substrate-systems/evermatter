@@ -37,6 +37,7 @@ from . import (
     reserved_paths,
     semantic_contract,
     vault,
+    vault_skills,
     writer_lease,
 )
 from .cli_ops import OpError
@@ -65,6 +66,13 @@ class PageIdentity:
     date: str | None
     id: str
     content_hash: str
+    #: The skill's `name` when the page is a vault skill, whose file name is always `SKILL.md`.
+    skill_name: str | None = None
+
+    @property
+    def write_title(self) -> str:
+        """The name a write receipt gives the page: a skill's own name, since every skill's file title is `SKILL`."""
+        return self.skill_name or self.title
 
     def row(self) -> dict[str, Any]:
         return {"title": self.title, "type": self.type, "date": self.date, "id": self.id}
@@ -93,6 +101,7 @@ def read_identity(root: Path, rel_path: str) -> PageIdentity | None:
         date=str(date) if date else None,
         id=page_ids.page_id(exomem_id, rel_path, digest),
         content_hash=digest,
+        skill_name=skill.name if (skill := vault_skills.recognise(rel_path, frontmatter)) else None,
     )
 
 
@@ -814,13 +823,13 @@ def _name_write(root: Path, reply: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(path, str) and isinstance(paths, list) and paths:
         produced = paths[-1]
     if isinstance(path, str) and path in named:
-        swaps["path"] = {"title": named[path].title, "id": _id_as_written(named[path], after_hash)}
+        swaps["path"] = {"title": named[path].write_title, "id": _id_as_written(named[path], after_hash)}
         moved["path"] = path
     if isinstance(paths, list) and len(named) and all(item in named for item in paths):
         swaps["paths"] = {
             "pages": [
                 {
-                    "title": named[item].title,
+                    "title": named[item].write_title,
                     "id": _id_as_written(named[item], after_hash if item == produced else None),
                 }
                 for item in paths
@@ -829,7 +838,7 @@ def _name_write(root: Path, reply: dict[str, Any]) -> dict[str, Any]:
         moved["paths"] = paths
     if isinstance(source, Mapping) and source.get("path") in named:
         picked = named[source["path"]]
-        swaps["source"] = {"source": {"title": picked.title, "id": picked.id}}
+        swaps["source"] = {"source": {"title": picked.write_title, "id": picked.id}}
         moved["source_path"] = source["path"]
     out = _renamed(reply, swaps)
     summary = out.get("user_summary")
@@ -837,7 +846,7 @@ def _name_write(root: Path, reply: dict[str, Any]) -> dict[str, Any]:
         # The summary names each page once, by the exact path `_user_summary` was given; the longest
         # goes first so that no path is cut by another that is part of it.
         for item in sorted(named, key=len, reverse=True):
-            summary = summary.replace(item, named[item].title)
+            summary = summary.replace(item, named[item].write_title)
         out["user_summary"] = summary
     diagnostics = out.get("diagnostics")
     if moved and isinstance(diagnostics, Mapping):

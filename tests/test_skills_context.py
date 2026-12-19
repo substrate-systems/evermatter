@@ -347,6 +347,24 @@ def test_an_invalid_skill_bound_keeps_the_shipped_one_and_is_reported(skills_vau
     assert [(finding["code"], finding["field"]) for finding in findings] == [("invalid_budget", "budgets.skills_max_chars")]
 
 
+def test_the_shipped_bound_lists_a_vault_of_25_skills_whole_before_collections(skills_vault):
+    # An ordinary vault of skills with full-length summaries: under the shipped bound none is cut to a name.
+    for index in range(25):
+        _skill(
+            skills_vault, f"{KB}/Skills/craft-{index:02d}/SKILL.md", f"craft-{index:02d}",
+            f"Use when the harbour crew plans craft job {index:02d}, then " + "check the tide table, the mooring lines and the crane log, " * 4,
+        )
+    _collection(skills_vault, "Depot Stock", "Depot stock", DEPOT_BODY)
+    _collection(skills_vault, "Crane Log", "Crane log", "Lifts by the harbour crane.")
+    _refresh(skills_vault)
+
+    block = _activate(skills_vault)["skills"]
+    skills = [item for item in block["items"] if item["kind"] == "skill"]
+
+    assert len(skills) == 28 and all(len(item["summary"]) >= 190 for item in skills if item["name"].startswith("craft-"))
+    assert block["items"][: len(skills)] == skills
+    assert "skill" not in block.get("names", {})
+
 # --------------------------------------------------------------------------- #
 # Records collections beside the skills
 # --------------------------------------------------------------------------- #

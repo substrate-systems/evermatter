@@ -8586,6 +8586,9 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         # and cancel write (import_modes.READ_ONLY_MODES).
         "import": "import-conditional",
         "history": "structure",
+        # A refresh writes through its own keyed calls; a delivery writes to the provider, not the vault.
+        "refresh_source": "mutation",
+        "deliver_list": "mutation",
     },
     ("episode_memory", "action"): {
         "record": "mutation",

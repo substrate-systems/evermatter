@@ -1390,8 +1390,9 @@ def _parse_page_after_checkpoint(
         display_title = provenance.withheld_prose(str(authored_title), owner_path=rel_path)
         if display_title != str(authored_title):
             display_frontmatter = {**frontmatter, "title": display_title}
+    # The vault-relative path, so a skill's name titles it only where `vault_skills.recognise` admits the path.
     title = resolve_display_title(
-        display_frontmatter, provenance.withheld_prose(body, owner_path=rel_path), path
+        display_frontmatter, provenance.withheld_prose(body, owner_path=rel_path), rel_path
     )
 
     return ParsedPage(
@@ -1428,7 +1429,7 @@ def passes_filters(
 
         if not access.is_indexable(vault_root, page.rel_path):
             return False
-    if types and page.page_type not in types:
+    if types and page.listed_type not in types:
         return False
     if projects:
         page_projects = all_projects(page.frontmatter)

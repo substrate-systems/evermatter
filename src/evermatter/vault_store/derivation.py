@@ -546,6 +546,22 @@ def holds_back(conn: Connection, revision: int) -> bool:
     return bool(rows)
 
 
+def holds_back_file(conn: Connection, revision: int, file_name: str) -> bool:
+    """Whether an intent at or below ``revision`` for a page named ``file_name`` is still pending, failed or not.
+
+    A failed one counts: its page's rows are as missing as a waiting one's. The queue is scanned, which a reader
+    pays only after it stopped waiting for derivation (``read.request_held_back_file``); a request that waited for
+    nothing never runs it, so a failed derivation alone leaves the listing ``ready`` until its retry folds the page.
+    """
+    suffix = "/" + file_name
+    rows = _queue_rows(
+        conn,
+        "SELECT 1 FROM store_derivation_queue WHERE revision <= ? AND (path = ? OR substr(path, -?) = ?) LIMIT 1",
+        (revision, file_name, len(suffix), suffix),
+    )
+    return bool(rows)
+
+
 def caught_up(still_held_back: Callable[[], bool], seconds: float, *, may_progress: Callable[[], bool]) -> bool:
     """Wait while ``may_progress()`` allows and for at most ``seconds``. Return whether the rows caught up.
 
@@ -751,7 +767,8 @@ def figures(conn: Connection) -> dict:
 class Drained:
     """What one drain call did: the batches it committed, the intents that reached ``ATTEMPTS`` in it,
     whether it stopped with intents still due (a refusal, or a failure it could not record), and
-    whether its deadline ended it while intents were still due (``cut``)."""
+    whether its deadline ended it while intents were still due (``cut``). ``catalogue_seconds`` is the
+    time its batches spent folding skill pages into the context catalogue."""
 
     batches: int = 0
     failed: int = 0
@@ -759,6 +776,7 @@ class Drained:
     cut: bool = False
     dependency_batches: int = 0
     name_lookup_work: bool = False
+    catalogue_seconds: float = 0.0
 
 
 def drain(
@@ -834,8 +852,7 @@ def drain(
                         yielded = True
                         break
                     continue
-                completed = _derive(root, writer, batch, result)
-                _measured(writer, len(batch), time.monotonic() - began, deadline)
+                completed = _derive_measured(root, writer, batch, result, began, deadline)
                 taken = True
                 if deadline is not None and result.name_lookup_work:
                     # The next name batch may have more expensive pages than this one.
@@ -847,9 +864,7 @@ def drain(
                 for intent in batch:
                     if result.stopped or not _batch_limit(writer, deadline):
                         break
-                    began = time.monotonic()
-                    _derive(root, writer, [intent], result)
-                    _measured(writer, 1, time.monotonic() - began, deadline)
+                    _derive_measured(root, writer, [intent], result, time.monotonic(), deadline)
             except connection.CollectionStoreError:
                 result.stopped = True
     due_now = _owe_remaining(root, writer, stopped=result.stopped)
@@ -876,6 +891,22 @@ def _estimated_pages(writer: CollectionWriter, seconds: float) -> int:
     if page is None:
         return 1
     return min(BATCH_PAGES, int(seconds / page)) if page else BATCH_PAGES
+
+
+def _derive_measured(
+    root: Path,
+    writer: CollectionWriter,
+    batch: list[_Intent],
+    result: Drained,
+    began: float,
+    deadline: float | None,
+) -> bool:
+    """``_derive``, measured from ``began``, less its catalogue fold, whose cost tracks the vault's size and not
+    the batch's pages."""
+    folding = result.catalogue_seconds
+    completed = _derive(root, writer, batch, result)
+    _measured(writer, len(batch), time.monotonic() - began - (result.catalogue_seconds - folding), deadline)
+    return completed
 
 
 def _measured(writer: CollectionWriter, pages: int, seconds: float, deadline: float | None) -> None:
@@ -1047,6 +1078,7 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
             )
             settle()
             completed = [intent.path for intent in batch if intent.path not in delta.pending_dependencies]
+            _fold_skills(root, (*written, *removed, *refreshed), result)
             dependency_pass.discard(tx, completed)
             tx.executemany(
                 "DELETE FROM store_derivation_queue WHERE path = ?", [(path,) for path in completed]
@@ -1069,6 +1101,26 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
     _advance_caches(root, before, after, delta.entries, delta.deleted)
     _signal()
     return True
+
+
+def _fold_skills(root: Path, paths: Iterable[str], result: Drained) -> None:
+    """Fold the batch's skill pages into the context catalogue before the batch commits.
+
+    A recall answers from the catalogue and only schedules its whole fold, so a skill would otherwise
+    reach the recall after next. A failed fold raises: the batch fails, and the queue retries it.
+    """
+    from .. import context_catalogue, vault_skills
+
+    skills = [rel for rel in paths if vault_skills.is_skill_file(rel)]
+    if not skills:
+        return
+    began = time.monotonic()
+    try:
+        context_catalogue.fold_paths(root, skills)
+    finally:
+        seconds = time.monotonic() - began
+        result.catalogue_seconds += seconds
+        _note_long("catalogue fold", len(skills), "pages", seconds)
 
 
 def _derive_dependency_pass(
