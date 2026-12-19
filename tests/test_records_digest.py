@@ -1011,6 +1011,25 @@ def test_a_query_page_says_when_each_row_last_changed_and_notes_a_date_that_pass
     assert "date_passed" not in rows["r2"]
 
 
+@pytest.mark.parametrize("read", [{"query": {"version": 1, "page": {"limit": 10}}}, {"aggregate": "latest:day"}],
+                         ids=["version-1 row", "latest row"])
+def test_the_row_a_reader_just_read_can_be_corrected_by_the_id_it_carries(store, monkeypatch, corpus_cache_on, read):
+    """The failure this catches: a row shown without its id, or with one the edit refuses, so a wrong row stays."""
+    build = world(store, monkeypatch, indexes=BY_DAY)
+
+    def newest():
+        with store_call(build):
+            reply = commands.op_record_memory(build.root, "query", collection=LEDGER_PATH, **read)
+        [row] = [row for row in record_currency.returned_rows(reply) if row["label"] == "r2"]
+        return row
+
+    with store_call(build):
+        commands.op_record_memory(build.root, "update", collection=LEDGER_PATH, item_id=newest()["id"],
+                                  changes={"amount": 26}, why="correct the amount")
+    ledgers._ready(build, LEDGER)
+    assert newest()["amount"] == 26
+
+
 @QUERY_SHAPES
 def test_a_declared_field_named_changed_keeps_its_value_and_the_age_takes_the_next_name(
         store, monkeypatch, corpus_cache_on, version):

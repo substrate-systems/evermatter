@@ -37,7 +37,6 @@ from typing import Any, NamedTuple
 from . import (
     collection_refs,
     item_keys,
-    page_ids,
     record_currency,
     request_budget,
     structured_collections,
@@ -115,7 +114,8 @@ class Read:
     engine: bool = False
     #: Why the rows carry no `changed`: `AGES_WITHHELD` or `AGES_UNKNOWN`; None when each row carries its own.
     ages: str | None = None
-    #: The shown fields typed `date`, which the date-passed note reads.
+    #: Every field the caller may read that is typed `date`, shown or not, the key's included. The date-passed note
+    #: reads it against the values a row shows.
     dates: frozenset[str] = frozenset()
     #: The read's columns in the order its query selects them, so a call can repeat them.
     select: tuple[str, ...] = ()
@@ -188,20 +188,17 @@ def _shows_ages(session, lookup) -> bool:
 
 def _aged(session, lookup, rows: list[Row], row_ids) -> tuple[Row, ...]:
     """``rows`` with their row ids and, for a reader of whole rows, when each last changed (one statement)."""
-    collection_id = lookup.collection_id
-    ages = row_ages.by_row_id(session.connection, collection_id, row_ids)
+    ages = row_ages.by_row_id(session.connection, row_ids)
+    ids = row_ages.edit_ids(session, lookup.collection_id, ages)
     whole = _shows_ages(session, lookup)
-    # A non-owner's row id names the version of the values released to it, as its flat query does.
-    released = None if lookup.plan.owner else session.released_versions(collection_id, row_ids)
     out = []
     for row, row_id in zip(rows, row_ids, strict=True):
         age = ages.get(row_id)
         if age is None:
             out.append(row)
             continue
-        version = age.version if released is None else released.get(row_id)
-        out.append(row._replace(id=page_ids.part_id(age.item_key, version) if version else None,
-                                changed=age.changed if whole else None, basis=age.basis if whole else None))
+        out.append(row._replace(id=ids.get(row_id), changed=age.changed if whole else None,
+                                basis=age.basis if whole else None))
     return tuple(out)
 
 

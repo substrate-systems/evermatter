@@ -1,18 +1,20 @@
-"""When each row of one store collection last changed, read in one statement per page of rows.
+"""When each store row of one reply last changed, read in one statement per page of rows.
 
 One job: map a page of current rows to their key, their version guard and the commit time of their last record
-write (`items.updated_txn`). A row that the legacy import carried in and that no write changed since points at the
-import's checkpoint transaction; that time bounds the row's last change from above and is not the row's own time,
-so it is marked `AT_OR_BEFORE`. Who may see an age is the caller's decision, not this module's.
+write (`items.updated_txn`), and put that time on the rows that a reply shows. A row that the legacy import carried
+in and that no write changed since points at the import's checkpoint transaction; that time bounds the row's last
+change from above and is not the row's own time, so it is marked `AT_OR_BEFORE`. `by_row_id` and `by_key` answer for
+any row; `mark_rows` and `mark_reply` hold back the ages that the caller may not see.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
+from .. import page_ids
 from . import tokens
 
 #: The `changed_basis` of a row whose `changed` is the legacy import's checkpoint, an upper bound.
@@ -20,9 +22,9 @@ AT_OR_BEFORE = "at_or_before"
 
 # The legacy checkpoint is the import's own transaction: `legacy_originals.checkpoint` reads it by the same test.
 _SELECT = (
-    "SELECT i.row_id,i.item_key,i.row_version,i.payload_hash,t.committed_at,"
+    "SELECT i.row_id,i.collection_id,i.item_key,i.row_version,i.payload_hash,t.committed_at,"
     "t.operation='legacy_import' AND t.legacy_event_json IS NULL "
-    "FROM items i JOIN txns t ON t.txn_id=i.updated_txn WHERE i.collection_id=? AND ")
+    "FROM items i JOIN txns t ON t.txn_id=i.updated_txn WHERE ")
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,24 +37,71 @@ class Age:
     basis: str | None
 
 
-def by_row_id(conn, collection_id: str, row_ids: Iterable[int]) -> dict[int, Age]:
-    """The ages of the current rows named by stored row id (the primary key)."""
-    return {row_id: age for row_id, age in _read(conn, collection_id, "i.row_id", list(row_ids))}
+def by_row_id(conn, row_ids: Iterable[int]) -> dict[int, Age]:
+    """The ages of the current rows named by stored row id, the primary key that every collection's rows share."""
+    return dict(_read(conn, "i.row_id IN (SELECT value FROM json_each(?))", (), row_ids))
 
 
 def by_key(conn, collection_id: str, keys: Iterable[str]) -> dict[str, Age]:
     """The ages of the current rows named by item key (the collection's unique key index)."""
-    return {age.item_key: age for _, age in _read(conn, collection_id, "i.item_key", list(keys))}
+    return {age.item_key: age for _, age in _read(
+        conn, "i.collection_id=? AND i.item_key IN (SELECT value FROM json_each(?))", (collection_id,), keys)}
 
 
-def _read(conn, collection_id: str, column: str, values: list) -> list[tuple[int, Age]]:
-    if not values:
+def _read(conn, where: str, bound: tuple, names: Iterable) -> list[tuple[int, Age]]:
+    names = list(names)
+    if not names:
         return []
-    rows = conn.execute(_SELECT + f"{column} IN (SELECT value FROM json_each(?))",  # noqa: S608 - a fixed column name
-                        (collection_id, json.dumps(values))).fetchall()
+    rows = conn.execute(_SELECT + where, (*bound, json.dumps(names))).fetchall()
     return [(row_id, Age(key, tokens.item_version(collection_id, key, version, payload_hash), str(committed),
                          AT_OR_BEFORE if legacy else None))
-            for row_id, key, version, payload_hash, committed, legacy in rows]
+            for row_id, collection_id, key, version, payload_hash, committed, legacy in rows]
+
+
+def edit_ids(session, collection_id: str, ages: Mapping[int, Age]) -> dict[int, str]:
+    """The id that `edit_record` accepts from this caller for each row of ``ages``, by stored row id.
+
+    It is the id that the flat query shows the caller (`collection_refs.row_id`). The owner's names the stored
+    version, which the age statement already read; any other reader's names the version of the values released to it.
+    """
+    released = session.released_versions(collection_id, ages)
+    return {row_id: page_ids.part_id(age.item_key, version) for row_id, age in ages.items()
+            if (version := age.version if released is None else released.get(row_id))}
+
+
+class Shown(NamedTuple):
+    """The rows of one collection that a reply shows, for `mark_rows`."""
+
+    #: The collection's declared fields, or None for a caller whose field plan withholds one.
+    fields: Mapping[str, Any] | None
+    row_ids: Sequence[int]
+    rows: Sequence[dict]
+    #: Each row's shown fields where the reply nests them in their own object (`record_currency.mark`).
+    values: Sequence[Mapping[str, Any]] | None = None
+
+
+def mark_rows(session, shown: Sequence[Shown]) -> tuple[dict[str, str], dict[int, Age]]:
+    """Put on each store row of ``shown`` its age (`record_currency.mark`), with one statement for all collections.
+
+    A caller whose field plan withholds a field gets no age, since a write to that field would move it. A row whose
+    link egress may hold back from the caller says so in its own `changed` (`held_links`). Returns what the reply
+    says once, and the age of each row that shows it.
+    """
+    from .. import record_currency
+
+    whole = [part for part in shown if part.fields is not None]
+    said = {"row_ages": record_currency.WHOLE_ROWS_ONLY} if any(
+        part.fields is None and part.rows for part in shown) else {}
+    ages = by_row_id(session.connection, [row_id for part in whole for row_id in part.row_ids])
+    if not ages:
+        return said, {}
+    told, day = {}, record_currency.owner_day(session.vault_root)
+    for part in whole:
+        found = [ages.get(row_id) for row_id in part.row_ids]
+        reached = record_currency.mark(part.rows, found, part.fields, day,
+                                       held_links(session.vault_root, part.fields), values=part.values)
+        told.update((row_id, age) for row_id, age, seen in zip(part.row_ids, found, reached, strict=True) if seen)
+    return said, told
 
 
 def mark_reply(vault_root, writer, manifest, reply):
@@ -101,37 +150,44 @@ class PageAges:
 
 
 def for_page(session, collection_id: str, items: str) -> PageAges:
-    """The ages of a version-1 row page of ``collection_id`` read through ``session``.
+    """The ages and the row ids of a version-1 row page of ``collection_id`` read through ``session``.
 
-    A store row gets its last change and notes; a Planning row gets neither, as in the flat Planning query. For a derived file's rows the reply says once that ages are unknown.
-    A caller whose field plan withholds a field gets no age, and the reply says so, since a write to that field would
-    move it. A row whose link egress may hold back from the caller says so in its own `changed` (`held_links`).
+    A store row gets its last change, its notes and its id; a Planning row gets none of them, as it did before. For a
+    derived file's rows, which no edit reaches, the reply says once that ages are unknown.
     """
-    from .. import record_currency
+    from .. import collection_refs, record_currency
 
     if not session.holds_records(collection_id):
         return PageAges(0, lambda rows, ids: {})
     fields = session.full_fields(collection_id)
-    if fields is None:
-        return PageAges(0, lambda rows, ids: {"row_ages": record_currency.WHOLE_ROWS_ONLY} if rows else {})
-    if items != _STORE_ITEMS:
+    if fields is not None and items != _STORE_ITEMS:
         return PageAges(0, lambda rows, ids: {"row_ages": record_currency.UNKNOWN} if rows else {})
 
-    links = held_links(session.vault_root, fields)
-
     def aged(rows, ids):
-        found = by_row_id(session.connection, collection_id, ids)
-        record_currency.mark(rows, [found.get(row_id) for row_id in ids], fields,
-                             record_currency.owner_day(session.vault_root), links)
-        return {}
+        said, told = mark_rows(session, [Shown(fields, ids, rows)])
+        # A row id moves with every write to its row, as the age does, so it goes only to the rows that show one:
+        # an id beside a withheld age would tell the caller of the write that the age keeps from it.
+        named = edit_ids(session, collection_id, told)
+        for row, row_id in zip(rows, ids, strict=True):
+            if row_id in named:
+                collection_refs.place_row_id(row, named[row_id], declared=fields)
+        return said
 
-    return PageAges(_added_bytes(record_currency.widest(fields)), aged)
+    return PageAges(reserve_bytes(fields, row_id=True), aged)
+
+
+def reserve_bytes(fields: Mapping[str, Any] | None, *, row_id: bool = False) -> int:
+    """The most bytes that an age, with a row id where the reply adds one, puts on one row (`Shown.fields`)."""
+    from .. import record_currency
+
+    if fields is None:
+        return 0
+    added = record_currency.widest(fields)
+    if row_id:
+        added[page_ids.ROW_ID_SLOTS[-1]] = page_ids.part_id("", "")
+    # The members' bytes inside an existing JSON object, with the comma before each.
+    return len(json.dumps(added, ensure_ascii=False, separators=(",", ":")).encode()) - 2 + len(added)
 
 
 # The relation a store-backed query reads; a derived file collection reads its own.
 _STORE_ITEMS = "main.items"
-
-
-def _added_bytes(addition: dict) -> int:
-    # The members' bytes inside an existing JSON object, with the comma before each.
-    return len(json.dumps(addition, ensure_ascii=False, separators=(",", ":")).encode()) - 2 + len(addition)

@@ -680,11 +680,14 @@ class ReadSession:
     def vault_root(self) -> Path:
         return self._root
 
-    def released_versions(self, collection_id: str, row_ids) -> dict[int, str]:
+    def released_versions(self, collection_id: str, row_ids) -> dict[int, str] | None:
         """The version a non-owner's row id names for each row: the public version of its released values.
 
-        It is the version the flat query and `edit_record` bind for this caller (`governance.field_rows`).
+        It is the version the flat query and `edit_record` bind for this caller (`governance.field_rows`). None for
+        the owner, whose row id names the stored version.
         """
+        if self._field_plans[collection_id].owner:
+            return None
         ids = list(row_ids)
         if not ids:
             return {}

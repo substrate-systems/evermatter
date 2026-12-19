@@ -12,11 +12,19 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Container, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypeVar
 
-from . import collection_profiles, memory_refs, page_ids, record_governance, request_budget, vault
+from . import (
+    collection_profiles,
+    memory_refs,
+    page_ids,
+    record_currency,
+    record_governance,
+    request_budget,
+    vault,
+)
 from . import structured_collections as collections
 from .cli_ops import OpError
 
@@ -205,17 +213,25 @@ def mark_rows(result: Any, *, profile: str) -> Any:
 
     A field the collection declares is stored data and stays. The id goes under the first of
     `ROW_ID_SLOTS` that the collection does not declare, and a row that declares both has no short id.
+    The one row of a Records `latest` aggregate, which comes back outside the page, carries its id too.
     """
-    rows = result.get("rows") if isinstance(result, Mapping) else None
-    if not isinstance(rows, list):
+    if not isinstance(result, Mapping):
         return result
+    rows = record_currency.returned_rows(result) if profile == "records" else result.get("rows") or ()
     for row in rows:
-        if not isinstance(row, dict):
-            continue
-        slot = next((name for name in page_ids.ROW_ID_SLOTS if name not in row), None)
-        if slot is not None and (found := row_id(profile, row)) is not None:
-            row[slot] = found
+        if isinstance(row, dict) and (found := row_id(profile, row)) is not None:
+            place_row_id(row, found)
     return result
+
+
+def place_row_id(row: dict[str, Any], found: str, *, declared: Container[str] = ()) -> None:
+    """Put a row's id under the first of `ROW_ID_SLOTS` that neither the row nor a ``declared`` field holds.
+
+    ``declared`` names the collection's fields where a row can leave one out, as a version-1 row does.
+    """
+    slot = next((name for name in page_ids.ROW_ID_SLOTS if name not in row and name not in declared), None)
+    if slot is not None:
+        row[slot] = found
 
 
 def mark_receipt(receipt: dict[str, Any], key: object, version: object) -> None:
