@@ -11662,10 +11662,13 @@ def _collection_store_thread(func):
                     from .governance.egress import disclosure_retry_scope
 
                     # The snapshot route of D2, but for import status: its short generic read borrows the checkout.
+                    # A query whose body would leave the Records snapshot goes to its path before its first try.
+                    records_exit = (store_runtime.records_snapshot_exit(routing.proof, injected[0], kwargs)
+                                    if records_query else None)
                     with disclosure_retry_scope(Path(injected[0])) if records_query else nullcontext():
                         return server.read_beside(lambda: func(command, *injected, **kwargs), initial=routing.proof,
                                                   collection=kwargs.get("collection"), records_query=records_query,
-                                                  row_list=row_list, borrow=import_status)
+                                                  row_list=row_list, borrow=import_status, records_exit=records_exit)
                 if server is not None:
                     if needs_acquisition_request(command.name, kwargs):
                         return server.call_record_request(

@@ -502,6 +502,11 @@ milliseconds divided by 5, or above it, points to GIL contention. A count far be
 it means a few long waits: a lock, a SQLite busy wait (about 10 per second) or
 another process. Each disk read also counts once, so check I/O pressure before you
 blame the GIL for a high count.
+On Linux the same spans carry the thread's `thread_user_us` and `thread_system_us`,
+its `thread_major_faults` and `thread_minor_faults`, and `thread_preemptions`: how
+many times the kernel took the CPU from the thread while it could still run. Major
+faults and a high system share point to memory reclaim. Many preemptions point to a
+host with more runnable threads than CPUs.
 Spans opened with `call_spans.span`, recall stage spans and intervals closed by
 `record_span_since` also carry `past_deadline_ms` when they end after their
 call's request deadline: the milliseconds they ran after that deadline.

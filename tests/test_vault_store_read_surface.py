@@ -705,8 +705,8 @@ STORE_WITNESSES_ACCEPTED: dict[tuple[str, str], str] = {
     ("signature_from_stat", "working_set_index.py _page_key"):
         "keys a file that the store does not own on its stat, as D1 keeps such a file disk-canonical",
     ("stat_signature", "context_catalogue.py _fold_path"):
-        "stats only a file that the store serves no row for, such as a collection layer's manifest, "
-        "as D1 keeps such a file disk-canonical",
+        "stats only a file that the store serves no row for, such as a collection layer's manifest; "
+        "the catalogue signature also carries the manifest's own version",
     ("is_live", "working_set_heat.py fold_external"):
         "folds the heat of files that the store does not own, as D1 keeps such files disk-canonical; "
         "the store's own pages fold from its audit trail",

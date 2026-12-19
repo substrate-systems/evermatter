@@ -1636,15 +1636,18 @@ def routing_targets(
     purpose: str | None = None,
     projected: bool = False,
     require_visible_claims: bool = False,
+    manifests: Mapping[str, Any] | None = None,
 ) -> list[Any]:
     """Recompose routing targets after filtering every supporting item.
 
     A read bound to a store rebuilds the claims from the canonical rows, so an inspection never trails
     the projection. `projected` reads the maintained projection there instead, for the advisory route
-    of a save: its deltas keep each collection's row, where a rebuild rereads every collection on every
-    save. A store vault with no claims projection yet still gets the rebuild, so it never gets no route.
+    of a save and for an observation coverage that reads its observations from that same projection:
+    its deltas keep each collection's row, where a rebuild rereads every collection on every call.
+    A store vault with no claims projection yet still gets the rebuild, so it never gets no route.
     `require_visible_claims` raises where a fault would otherwise skip a collection this caller may
     read, so a save's reply can mark its route unknown instead of reporting no route.
+    `manifests` are manifests by path that this caller's read already released; the others load here.
     """
     from . import structured_collections as collections_module
     from .collection_store import ownership
@@ -1663,9 +1666,13 @@ def routing_targets(
         if require_visible_claims:
             raise
         return []
-    manifests: dict[str, Any] = {}
+    released = manifests or {}
+    manifests = {}
     for manifest_path, row in rows.items():
         if type(manifest_path) is not str or not isinstance(row, Mapping):
+            continue
+        if manifest_path in released:
+            manifests[manifest_path] = released[manifest_path]
             continue
         try:
             manifests[manifest_path] = collections_module.load_manifest(root, root / manifest_path)
@@ -1808,13 +1815,14 @@ def _store_claim_items(root: Path, writer: Any, manifest_path: str) -> list[dict
 
 
 def _routing_snapshot(
-    vault_root: Path, payload: dict[str, Any], keep: Any
+    vault_root: Path, payload: dict[str, Any], keep: Any, *,
+    projected: bool = False, manifests: Mapping[str, Any] | None = None,
 ) -> Callable[[], Any]:
     """Reuse routing only within one projection read and its audience.
 
     The snapshot is a `collection_claims.RoutingCorpus`: it iterates as the
     targets, and `route` reuses its normalised claims instead of deriving them
-    again for every entry it routes.
+    again for every entry it routes. `projected` and `manifests` are as `routing_targets` takes them.
     """
     from . import collection_claims
 
@@ -1826,7 +1834,8 @@ def _routing_snapshot(
             # Reloading the whole projection for every finding multiplies
             # carrier latency by the number of collection candidates.
             corpus = collection_claims.RoutingCorpus.of(
-                routing_targets(vault_root, payload=payload, authorize_path=keep)
+                routing_targets(vault_root, payload=payload, authorize_path=keep, projected=projected,
+                                manifests=manifests)
             )
         return corpus
 
@@ -1875,7 +1884,10 @@ def _collection_observation_coverages(
     # entry of every collection in the batch. Many entries name few collections, so
     # deriving them per entry made the read's cost grow with the entries.
     keep = _decided_once(authorize_path)
-    routing = _routing_snapshot(vault_root, payload, keep)
+    # The observations, their claim rows and the lost-update flag all come from this projection, so routing
+    # reads its claims too. Rebuilding them from the store read and decoded every row of every collection
+    # each time a coverage found an observation.
+    routing = _routing_snapshot(vault_root, payload, keep, projected=True, manifests=manifests)
     entries = _observation_entries_by_collection(payload, frozenset(paths))
     page_exists = _page_exists_memo(Path(vault_root))
     return {
