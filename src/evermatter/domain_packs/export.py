@@ -201,12 +201,12 @@ def _skills(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]:
     for position, (reference, part_id) in enumerate(selected, start=1):
         page = _exact_page(root, reference)
         if page is None or not vault_skills.is_skill_file(page):
-            raise _unavailable_part()
+            raise _unavailable_part(f"skill selection {position}")
         try:
             data, _guard = vault.read_bounded_guarded_bytes(root, page, limit=pack_format.MAX_PART_BYTES)
         except vault.PathGuardError as error:
-            raise _unavailable_part() from error
-        _require_part_release(root, page, data)
+            raise _unavailable_part(f"skill selection {position}") from error
+        _require_part_release(root, page, data, f"skill selection {position}")
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError as error:
@@ -222,20 +222,26 @@ def _skills(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]:
     return found
 
 
-def _unavailable_part() -> PackError:
-    return PackError("PACK_EXPORT_SELECTION_UNAVAILABLE", "a selected part is unavailable for export.",
-                     "Select a readable part within the pack's limits, or omit it.")
+# No file name: the reply hides the name of a withheld page, so this text would differ from the one for a missing page.
+_SKILL_FIX = "Give the exact vault path of the skill's own page, within the pack's limits, or omit the skill."
 
 
-def _require_part_release(root: Path, page: str, data: bytes) -> None:
+def _unavailable_part(subject: str, fix: str = _SKILL_FIX) -> PackError:
+    # One text for a missing and a withheld page: the place in the caller's own list says which one, and no more.
+    return PackError("PACK_EXPORT_SELECTION_UNAVAILABLE", f"{subject} is unavailable for export.",
+                     fix)
+
+
+def _require_part_release(root: Path, page: str, data: bytes, subject: str, fix: str = _SKILL_FIX) -> None:
     level = egress.release_level_for(root, page, page_snapshot=data, require_unstripped=True, record=False)
     if level != egress.LEVEL_FULL:
-        raise _unavailable_part()
+        raise _unavailable_part(subject, fix)
 
 
 def _vocabulary(root: Path, selected: Mapping[str, Sequence[str]]) -> list[_Part]:
     def authorize_overlay(path: str, text: str) -> None:
-        _require_part_release(root, path, text.encode("utf-8"))
+        _require_part_release(root, path, text.encode("utf-8"), "the selected vocabulary",
+                              "Omit the vocabulary from the selection.")
 
     found = []
     # A rejected registry name or key can still look like a vault path to terminal redaction.

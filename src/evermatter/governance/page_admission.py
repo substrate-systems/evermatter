@@ -22,11 +22,11 @@ from . import bridges, membership, raw_protection, trusted_views
 from .policy import Policy
 
 # Bump when normalized subjects or the simple-page proof change; independent of policy revisions.
-# A bump alone rebuilds no stored row: bump semantic_index.PARSER_VERSION with it to start rederive.
 # Version 2: a fence behind repeated byte-order marks is ambiguous metadata (`frontmatter_valid` False).
 # Version 3: a list, nested list or set under `project`/`projects` names each item (`all_projects`).
 # Version 4 treats a header that exceeds the YAML merge budget as unreadable.
-FACTS_VERSION = 4
+# Version 5 trims project names and ignores blank names.
+FACTS_VERSION = 5
 
 
 def create_schema(conn: sqlite3.Connection) -> None:
