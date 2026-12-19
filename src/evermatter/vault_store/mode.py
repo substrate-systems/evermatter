@@ -268,6 +268,8 @@ STORE_FIGURES = (
     "owner_schema",
     "parser_version",
     "required_parser_version",
+    "admission_version",
+    "required_admission_version",
     "parser_pass",
     "unowned_rows_as_of",
     "derived",
@@ -311,6 +313,9 @@ def status(vault_root: Path) -> dict:
     names this build's parser input. ``parser_pass`` reports ``running`` during a compatible upgrade,
     ``current`` when the versions match, and ``unknown`` otherwise. A running pass reports
     ``pages_done`` and ``pages_total`` when the last batch covers this revision.
+    ``admission_version`` and ``required_admission_version`` say the same of the page admission rules, which carry
+    the project membership rule: an admission change starts a pass with the parser versions equal, and a project
+    filter refuses as warming until the pass records this build's version.
     ``unowned_rows_as_of`` is when the importer's last complete sweep began to read the files that
     the store does not own, whose rows are as fresh as that sweep (None when no sweep is recorded).
     ``derived`` says whether the search, identity and graph rows follow every committed page
@@ -372,6 +377,7 @@ def _reason(error: Exception) -> str:
 def _store_figures(vault_root: Path) -> dict:
     from .. import listing_cache
     from ..collection_store import served_import
+    from ..governance import page_admission
     from . import derivation, read, rederive, removal, sensitivity_lineage, unit_anchors, wal_record
 
     reader, _ = connection._open_read_only(
@@ -448,6 +454,8 @@ def _store_figures(vault_root: Path) -> dict:
         "owner_schema": "behind" if registry.owner_schema_behind else "current",
         "parser_version": registry.parser_version if registry.parser_version is not None else UNKNOWN,
         "required_parser_version": semantic_index.PARSER_VERSION,
+        "admission_version": registry.admission_version if registry.admission_version is not None else UNKNOWN,
+        "required_admission_version": page_admission.FACTS_VERSION,
         "parser_pass": parser_pass,
         "unowned_rows_as_of": unowned.get("at"),
         "unit_anchors": anchors,

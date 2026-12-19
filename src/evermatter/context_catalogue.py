@@ -67,7 +67,8 @@ log = logging.getLogger(__name__)
 #: 4: a skill page stores its frontmatter name and its authored description, so skill rows rebuild.
 #: 5: a page of a profile note type carries a marker, so profile serving reads no corpus walk.
 #: 6: the owner's self mark (a page field with the identity role) and the page's entity type are indexed, so the owner's page is read without a scan.
-SCHEMA_VERSION = 6
+# Refresh project membership even when the page bytes have not changed.
+SCHEMA_VERSION = 7
 SIDECAR_NAME = ".context-catalogue.sqlite"
 
 # The catalogue's entry kinds. A closed set the schema declares; topics are the
@@ -1929,11 +1930,9 @@ def _fold_delta(
 def _kb_delta_bridges(root: Path) -> bool:
     """Whether the `kb` freshness registry names every change, so a fold may bridge its delta.
 
-    In store mode the importer settles a write and nothing maintains that registry, yet a promoted
-    standby's rebaseline seeds it live: its delta then reads empty for ever, and only the signature
-    diff of `_fold_all` sees a store write.
+    Otherwise only the signature diff of `_fold_all` sees a store write.
     """
-    return freshness.is_live(root, "kb") and not find_corpus.store_serves(root)
+    return find_corpus.file_events_serve(root, "kb")
 
 
 def _measure_fold(measured: dict[str, Any], result: Mapping[str, Any]) -> None:

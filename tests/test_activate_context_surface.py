@@ -418,10 +418,10 @@ def test_mcp_due_omission_reaches_the_response_and_final_observation(
     assert packet["request_budget"]["truncated"] == budget.truncated
     if headroom < request_budget.ACTIVATION_STAGE_RESERVE_SECONDS:
         assert projection_reads == []
-        assert budget.skipped == ["working_set.relevant_due"] and budget.truncated == []
+        assert budget.skipped == ["working_set.relevant_due", "activation.vocabulary_delta"] and budget.truncated == []
     else:
         assert projection_reads
-        assert budget.skipped == [] and budget.truncated == ["working_set.relevant_due"]
+        assert budget.skipped == ["activation.vocabulary_delta"] and budget.truncated == ["working_set.relevant_due"]
 
     ledger = [json.loads(line) for line in (logs / "ledger.jsonl").read_text().splitlines()]
     assert len(ledger) == 1 and ledger[0]["outcome"] == "ok"

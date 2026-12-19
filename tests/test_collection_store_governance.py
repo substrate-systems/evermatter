@@ -857,6 +857,99 @@ def test_manifest_class_is_independent_of_row_classes(store):
         assert store.inspect_collection(CID)["coverage"]["committed"] == 1
 
 
+def test_current_manifest_projects_govern_existing_records_and_held_items(store, monkeypatch):
+    from test_governance_egress import GRANT_ID, _gov_dir
+
+    from evermatter.collection_store import governance
+
+    text = manifest_text().replace("title: Work", 'title: Work\nproject: " harbour "')
+    parses = []
+    read_manifest = governance._parse_manifest_projects
+
+    def counted_parse(raw):
+        parses.append(raw)
+        return read_manifest(raw)
+
+    monkeypatch.setattr(governance, "_parse_manifest_projects", counted_parse)
+    governance._MANIFEST_PROJECTS.clear()
+    with monkeypatch.context() as legacy:
+        legacy.setattr(governance, "_project_keys", lambda _data: (" harbour ",))
+        store.create_collection(manifest_path(), text, why="create")
+        added = store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
+        store.update_record(
+            CID, item_key=KEY, changes={"title": "Corrected"}, why="correct",
+            expected_container_hash=added["after_container_hash"],
+            expected_item_version=added["after_item_hash"],
+        )
+        with pytest.raises(collections.CollectionError) as refused:
+            store.append_record(
+                CID, item={"title": "Candidate", "count": "bad"}, item_key=OTHER, why="capture",
+            )
+    held = refused.value.details["held"]["held_id"]
+    # The writes read one manifest hash: it is parsed once, whatever the transaction or call site.
+    assert len(parses) == 1
+    # A worker upgrade keeps the stored facts but starts with an empty release cache and manifest memo.
+    store.handle.release_cache.clear()
+    governance._MANIFEST_PROJECTS.clear()
+    parses.clear()
+    write_scope(store.root, paths="Unrelated/**")
+    scope = store.root / "Knowledge Base/_Governance/scopes/patterns.yaml"
+    scope.write_text(scope.read_text() + "projects: [harbour]\n")
+    write_rule(store.root, ceiling=0)
+    before = tuple(store.connection.iterdump())
+    parse = governance._effective_manifest_projects
+    parsed, statements = [], []
+
+    def counted(raw, digest):
+        parsed.append(digest)
+        return parse(raw, digest)
+
+    monkeypatch.setattr(governance, "_effective_manifest_projects", counted)
+    with request_scope(_external()), store.read_snapshot():
+        operation = store._operation
+        store.connection.set_trace_callback(statements.append)
+        try:
+            subject = operation.manifest_subject(CID)
+            assert operation.decision(subject).level == 0
+            store.connection.execute("CREATE TEMP TABLE work(value TEXT)")
+            store.connection.execute("INSERT INTO work VALUES ('temporary')")
+            row = next(operation.iter_subjects(CID, row_key=KEY, retained=True))
+            assert operation.decision(row).level == 0
+            assert operation.released_rows(CID, [row.row_id]) == set()
+            held_subject = next(operation.iter_subjects(CID, held_ids=[held]))
+            assert operation.decision(held_subject).level == 0
+        finally:
+            store.connection.set_trace_callback(None)
+    assert len(parsed) == len(parses) == 1
+    assert sum("m.manifest_text" in statement for statement in statements) == 1
+    with (
+        request_scope(_external()),
+        pytest.raises(collections.CollectionError, match="COLLECTION_NOT_FOUND"),
+    ):
+        store.inspect_collection(CID)
+
+    grant = _gov_dir(store.root) / "grants" / "harbour.yaml"
+    grant.parent.mkdir()
+    grant.write_text(
+        f'governance_version: 1\nid: {GRANT_ID}\nkind: standing\n'
+        f'scope_ids: ["{SCOPE_ID}"]\naudience: {_external().audience_id}\nceiling: 6\n',
+    )
+    with request_scope(_external()), preview_store(store.root, store.handle):
+        history = record_memory(store.root, action="history", collection=CID, item_key=KEY)
+    assert history["revisions"][0]["prior"]["values"]["title"] == "One"
+    assert tuple(store.connection.iterdump()) == before
+    grant.unlink()
+
+    guards = store.inspect_collection(CID)["lifecycle_guards"]
+    store.revise_collection(
+        CID, manifest_text=text.replace(" harbour ", "coast"), why="move projects", **guards,
+    )
+    with request_scope(_external()):
+        assert store.inspect_collection(CID)["coverage"]["committed"] == 1
+    # The history read and the revision parsed the changed manifest once; the first manifest stayed memoised.
+    assert len(parses) == 2
+
+
 def redeem(store, who, token):
     from evermatter import reserved_paths
 
