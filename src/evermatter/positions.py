@@ -139,21 +139,21 @@ def framed_elsewhere(page: Any, types: note_types.Basis) -> bool:
 def _compile(
     root: Path, caller: Any, *, reach: Collection[str], query: str, snapshot: Any, today: date,
     discovery_gap: str | None = None,
-) -> tuple[dict[str, Any], list[dict[str, Any]], set[str]]:
-    """The block, the units it serves in full, and the pages of the units it only counts."""
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[Counted]]:
+    """The block, the units it serves in full, and the units it only counts."""
     limit = _limit(root)
     if limit == 0:
-        return _empty(reason="disabled"), [], set()
+        return _empty(reason="disabled"), [], []
     parents = {path for path in reach if caller.sees(path)}
     if not parents:
         # No page to read is a quiet turn only when discovery finished; otherwise nothing was looked at.
-        return (_empty("unavailable", discovery_gap) if discovery_gap else _empty()), [], set()
+        return (_empty("unavailable", discovery_gap) if discovery_gap else _empty()), [], []
     registry = semantic_language_registry.load_admitted(root) or semantic_language_registry.core_registry()
     categories, kinds = registry.categories_with(TRAIT), registry.kinds_with(TRAIT)
     if not categories and not kinds:
-        return _empty(), [], set()
+        return _empty(), [], []
     if working_set.budget_exhausted("working_set.positions"):
-        return _empty("unavailable", "budget"), [], set()
+        return _empty("unavailable", "budget"), [], []
     from . import context_task
     from .structured_filters import IndexCandidateClause
 
@@ -178,9 +178,9 @@ def _compile(
         )
     if result.readiness.status == lexstore.DEADLINE_STATUS:
         working_set.note_stopped("working_set.positions")
-        return _empty("unavailable", "budget"), [], set()
+        return _empty("unavailable", "budget"), [], []
     if not result.readiness.complete:
-        return _empty("unavailable", "lane_failed"), [], set()
+        return _empty("unavailable", "lane_failed"), [], []
     hits = list(result.value or ())
     page_dates = {hit.parent_path: hit.parent_updated for hit in hits}
     types = note_types.Basis(root)
@@ -195,7 +195,7 @@ def _compile(
         )
     except working_set_currency.CurrencyUnavailable:
         # A page resolution changed while the units were read; the turn may retry, so say so rather than empty.
-        return _empty("unavailable", "currency"), [], set()
+        return _empty("unavailable", "currency"), [], []
     order = {item.ref: index for index, item in enumerate(admitted)}
     current = session_units.current(admitted, basis, today=today)
     # `read_page` serves a restricted caller at most the page's excerpt bound of the page's text, so the units served
@@ -205,13 +205,13 @@ def _compile(
         root, {item.path for item, _review_due in current.items}, purpose=caller.purpose,
     )
 
-    def line(item: working_set.LaneItem, review_due: str | None, _room: int | None) -> list[tuple[dict[str, Any], list]]:
+    def line(item: working_set.LaneItem, review_due: str | None, _room: int | None) -> list[tuple[dict[str, Any], list, list]]:
         entry = {"ref": item.ref, "text": item.text, "title": item.title}
         if item.updated:
             entry["date"] = item.updated
         if review_due:
             entry["review_due"] = review_due
-        return [(entry, [item])]
+        return [(entry, [item], [])]
 
     filled = fill(
         ranked(current.items, query, page_dates, order), line, limit=limit, page_bounds=page_bounds, chars=chars,
@@ -230,34 +230,42 @@ def _compile(
     return block, served, counted
 
 
+#: One unit that a block counts and never names: the index of the item whose `replaced.more` counts it, or None for
+#: the block's own `omitted`, and the unit shape the terminal decides again.
+Counted = tuple[int | None, dict[str, Any]]
+
+
 @dataclass(slots=True)
 class Filled:
     """What `fill` serves of a ranked list: the lines, the refs after them, the count left unnamed, the unit shapes
-    the terminal decides again (each line's units in line order, then the refs) and the pages of the units counted."""
+    the terminal decides again (each line's units in line order, then the refs) and the units only counted."""
 
     items: list[dict[str, Any]] = field(default_factory=list)
     overflow_refs: list[str] = field(default_factory=list)
     omitted: int = 0
     served: list[dict[str, Any]] = field(default_factory=list)
-    counted: set[str] = field(default_factory=set)
+    counted: list[Counted] = field(default_factory=list)
 
 
 def fill(
     ranked: Sequence[tuple[working_set.LaneItem, str | None]],
-    line: Callable[[working_set.LaneItem, str | None, int | None], list[tuple[dict[str, Any], list[working_set.LaneItem]]]],
+    line: Callable[
+        [working_set.LaneItem, str | None, int | None],
+        list[tuple[dict[str, Any], list[working_set.LaneItem], list[working_set.LaneItem]]],
+    ],
     *, limit: int, page_bounds: Mapping[str, int | None], chars: Callable[[Mapping[str, Any]], int],
 ) -> Filled:
     """Whole lines in rank order within `limit` and each page's text bound, then refs within `limit`.
 
-    `line` gives the choices for one unit, best first, each a line and the units whose text it serves, the unit
-    itself first, all on its page; it is told the room its page bound leaves after the unit's own text, or None when
-    the page has no bound. The first choice that fits `chars` within `limit` is served, and every unit it serves is
-    charged to its page's bound.
+    `line` gives the choices for one unit, best first, each a line, the units whose text it serves, the unit
+    itself first, and the units that the line only counts, all on its page; it is told the room its page bound leaves
+    after the unit's own text, or None when the page has no bound. The first choice that fits `chars` within `limit`
+    is served, and every unit it serves is charged to its page's bound.
     """
     remaining = dict(page_bounds)
     filled = Filled()
     leftover: list[working_set.LaneItem] = []
-    unreadable: list[working_set.LaneItem] = []
+    unnamed: list[working_set.LaneItem] = []
     for item, review_due in ranked:
         page_bound = page_bounds.get(item.path)
         if page_bound == 0:
@@ -269,11 +277,12 @@ def fill(
         chosen = None
         if room is None or len(item.text) <= room:
             chosen = next((
-                (entry, units) for entry, units in line(item, review_due, None if room is None else room - len(item.text))
-                if chars({"items": [*filled.items, entry]}) <= limit
+                choice for choice in line(item, review_due, None if room is None else room - len(item.text))
+                if chars({"items": [*filled.items, choice[0]]}) <= limit
             ), None)
         if chosen is not None:
-            entry, units = chosen
+            entry, units, further = chosen
+            filled.counted.extend((len(filled.items), working_set._served_unit(unit)) for unit in further)  # noqa: SLF001
             filled.items.append(entry)
             filled.served.extend(working_set._served_unit(unit) for unit in units)  # noqa: SLF001 - the shape admission decided
             if room is not None:
@@ -282,16 +291,18 @@ def fill(
             leftover.append(item)
         else:
             # An excerpt-level caller cannot read a unit by ref, so a ref would be a dead end: the unit is only counted.
-            unreadable.append(item)
+            unnamed.append(item)
     # The references share the bound, after every line that fits.
     for item in leftover:
         refs = [*filled.overflow_refs, item.ref]
         if chars({"items": filled.items, "overflow_refs": refs}) <= limit:
             filled.overflow_refs = refs
             filled.served.append(working_set._served_unit(item))  # noqa: SLF001 - a ref names the unit, so egress decides it
-    filled.omitted = len(leftover) - len(filled.overflow_refs) + len(unreadable)
-    # A count says a unit exists, so the pages of the units only counted are decided at the terminal too.
-    filled.counted = {item.path for item in (*leftover, *unreadable) if item.ref not in filled.overflow_refs}
+        else:
+            unnamed.append(item)
+    filled.omitted = len(unnamed)
+    # A count says that its units exist, so the terminal decides each unit that is only counted too.
+    filled.counted.extend((None, working_set._served_unit(item)) for item in unnamed)  # noqa: SLF001
     return filled
 
 
@@ -323,15 +334,15 @@ def _descending(day: str) -> tuple[int, ...]:
 
 
 def _pin(
-    root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]], counted: set[str], *, name: str = "positions",
+    root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]], counted: list[Counted], *, name: str = "positions",
 ) -> None:
     held = principal.invocation_served()
     if held is not None:
-        held[(name, str(root), caller.binding, _digest(block))] = (copy.deepcopy(block), copy.deepcopy(served), set(counted))
+        held[(name, str(root), caller.binding, _digest(block))] = (copy.deepcopy(block), copy.deepcopy(served), copy.deepcopy(counted))
 
 
 def pin(
-    root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]], counted: set[str], *, name: str,
+    root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]], counted: list[Counted], *, name: str,
 ) -> None:
     """Keep a block of units for `guard_block`, under its block name, as this block keeps its own."""
     _pin(root, caller, block, served, counted, name=name)
@@ -340,13 +351,14 @@ def pin(
 def guard_block(
     root: Path, caller: Any, block: dict[str, Any], *, name: str = "positions",
     prose: Callable[[Mapping[str, Any]], int] | None = None,
-    empty: Callable[[Mapping[str, Any] | None], dict[str, Any]] | None = None,
+    empty: Callable[[Mapping[str, Any] | None], dict[str, Any]] | None = None, framed: bool = False,
 ) -> dict[str, Any]:
     """Restore this invocation's block and decide its complete unit prose at terminal egress.
 
+    A unit the block serves or names that is no longer released fails the block; one it only counts leaves its count.
     Another block of units shares this guard under its own `name`. `prose` counts the entries of `served` that are
-    prose rather than refs (the items, by default), and `empty` builds the block that a failure serves, from the
-    pinned block when there is one.
+    prose rather than refs (the items, by default), `empty` builds the block that a failure serves, from the
+    pinned block when there is one, and `framed` says that the block keeps `about` when it holds nothing.
     """
     fail = empty or (lambda _pinned: _empty("unavailable"))
     held = principal.invocation_served()
@@ -356,12 +368,35 @@ def guard_block(
     if pinned is None:
         return fail(None)
     block, served, counted = pinned
-    if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, copy.deepcopy(served), purpose=caller.purpose)):
+    decided = [*served, *(unit for _item, unit in counted)]
+    kept = [verdict == egress.UNIT_KEPT for verdict in egress.classify_units(root, copy.deepcopy(decided), purpose=caller.purpose)]
+    if not all(kept[:len(served)]):
         return fail(block)
     lines = (prose or (lambda kept: len(kept.get("items", ()))))(block)
-    if not _within_page_bounds(root, caller, lines, served, counted):
+    if not _within_page_bounds(root, caller, lines, served, {unit["provenance"]["path"] for _item, unit in counted}):
         return fail(block)
-    return copy.deepcopy(block)
+    lost = [item for (item, _unit), keep in zip(counted, kept[len(served):], strict=True) if not keep]
+    return _without_counted(copy.deepcopy(block), lost, framed=framed)
+
+
+def _without_counted(block: dict[str, Any], lost: Sequence[int | None], *, framed: bool) -> dict[str, Any]:
+    """`block` as it would be without the counted units that `lost` places, as a vault without them compiles it."""
+    for item in lost:
+        if item is None:
+            block["omitted"] -= 1
+            continue
+        replaced = block["items"][item]["replaced"]
+        replaced["more"] -= 1
+        if not replaced["more"]:
+            del replaced["more"]
+    if lost and not (block["items"] or block["overflow_refs"] or block["omitted"]):
+        if not framed:
+            block.pop("about", None)
+        if block["state"] == "ready":
+            # A `ready` block's reason qualifies the units it holds, so it goes with the last of them.
+            block["state"] = "empty"
+            block.pop("reason", None)
+    return block
 
 
 def _within_page_bounds(

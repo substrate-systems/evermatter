@@ -11,6 +11,7 @@ from test_activate_context_maps import _activate
 from test_context_catalogue import _built, _page, _write
 from test_context_views import OWNER
 from test_governance_egress import _external
+from test_recorded_positions import _withhold_beside
 from test_working_set_withheld_twins import _withhold
 
 from evermatter import (
@@ -308,6 +309,31 @@ def test_a_page_bound_tightened_after_compile_fails_the_guard(
     assert len(rule.strip()) + len(earlier.strip()) > egress.PAGE_EXCERPT_MAX
     assert (block["state"], block["reason"], block["items"]) == ("unavailable", "guard", [])
     assert rule.strip() not in json.dumps(block)
+
+
+def test_a_unit_hidden_after_compile_leaves_both_counts(vault: Path, maps: pytest.MonkeyPatch) -> None:
+    """`more` and `omitted` still counted a unit the caller could no longer see, so each told that the unit exists."""
+    shelf = _page(vault, "shelf-plan", body="Shelf plan.\n")
+    page = _schedule(vault, (
+        "Glaze firing schedule for the kiln.\n\n"
+        f"- [constraint] {EARLIER} ^weekdays\n\n- [finding] The sitter is away, see [[shelf-plan]] ^sitter\n\n"
+        f"- [decision] {'Every glaze firing of the kiln gets a log entry. ' * 13}See [[shelf-plan]] ^log\n\n"
+        f"## Decision\n- id: weekends\n- relations: supersedes: [[#weekdays]], supersedes: [[#sitter]]\n\n{LATER}\n"
+    ))
+    _withhold(vault, page, ceiling=egress.LEVEL_EXCERPT)
+    _ready(vault)
+
+    def block() -> dict[str, Any]:
+        return _activate(vault, _external(), turn=TURN, max_chars=8000)["standing_rules"]
+
+    released = block()
+    _after_compile(maps, lambda: _withhold_beside(vault, shelf))
+    hidden_after_compile = block()
+
+    assert (released["items"][0]["replaced"]["more"], released["omitted"]) == (1, 1)
+    assert "more" not in hidden_after_compile["items"][0]["replaced"]
+    # The policy now hides the page before the compile too.
+    assert hidden_after_compile == block()
 
 
 def test_the_page_a_rule_names_as_replaced_changes_nothing_of_the_block(vault: Path, maps: pytest.MonkeyPatch) -> None:

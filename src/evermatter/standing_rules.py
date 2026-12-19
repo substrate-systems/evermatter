@@ -113,7 +113,7 @@ def compile_block(
     about = bool(turn.strip())
     try:
         if working_set.budget_exhausted(STAGE):
-            block, served, counted = _block("unavailable", "budget", about=about), [], set()
+            block, served, counted = _block("unavailable", "budget", about=about), [], []
         else:
             with request_budget.capped(request_budget.standing_rules_seconds()):
                 block, served, counted = _compile(
@@ -122,10 +122,10 @@ def compile_block(
                 )
     except working_set_currency.CurrencyUnavailable:
         # A page resolution changed while the units were read; the turn may retry, so say so rather than empty.
-        block, served, counted = _block("unavailable", "currency", about=about), [], set()
+        block, served, counted = _block("unavailable", "currency", about=about), [], []
     except Exception:  # noqa: BLE001 - an optional block must leave the slice and the recall as they are
         log.warning("standing rules unavailable", exc_info=True)
-        block, served, counted = _block("unavailable", "failed", about=about), [], set()
+        block, served, counted = _block("unavailable", "failed", about=about), [], []
     positions.pin(root, caller, block, served, counted, name=NAME)
     return block
 
@@ -133,23 +133,23 @@ def compile_block(
 def unavailable(root: Path, caller: Any, reason: str, *, turn: str) -> dict[str, Any]:
     """The block for a turn that could not compile it, such as one whose turn slice is turned off, pinned as such."""
     block = _block("unavailable", reason, about=bool(turn.strip()))
-    positions.pin(root, caller, block, [], set(), name=NAME)
+    positions.pin(root, caller, block, [], [], name=NAME)
     return block
 
 
 def _compile(
     root: Path, caller: Any, *, slice_block: Mapping[str, Any], query: str, snapshot: Any, today: date, about: bool,
-) -> tuple[dict[str, Any], list[dict[str, Any]], set[str]]:
-    """The block, the units it serves (each line's unit and predecessor, then the refs) and the pages only counted."""
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[positions.Counted]]:
+    """The block, the units it serves (each line's unit and predecessor, then the refs) and the units only counted."""
     if _limit(root) == 0:
         # A budget of 0 turns the block off, as it does `positions`: unknown, not "no rule".
-        return _block("unavailable", "disabled", about=about), [], set()
+        return _block("unavailable", "disabled", about=about), [], []
     state = slice_block.get("state")
     if state == "empty":
-        return _block("empty", about=about), [], set()
+        return _block("empty", about=about), [], []
     if state != "ready":
         # A skipped or unavailable slice listed nothing to read: unknown, not "no rule".
-        return _block("unavailable", "slice_unavailable", about=about), [], set()
+        return _block("unavailable", "slice_unavailable", about=about), [], []
     # The slice item's `ref` is its page ref; its `path` names the page whose bytes hold the units.
     leads: dict[str, str] = {}
     for item in slice_block.get("items", ()):
@@ -157,11 +157,11 @@ def _compile(
         if isinstance(path, str) and path and caller.sees(path):
             leads.setdefault(path, str(item.get("ref") or path))
     if not leads:
-        return _block("empty", about=about), [], set()
+        return _block("empty", about=about), [], []
     registry = semantic_language_registry.load_admitted(root) or semantic_language_registry.core_registry()
     categories, kinds = registry.categories_with(TRAIT), registry.kinds_with(TRAIT)
     if not categories and not kinds:
-        return _block("empty", about=about), [], set()
+        return _block("empty", about=about), [], []
     # A unit that is also a position is framed once, by the positions block.
     position_categories, position_kinds = registry.categories_with(positions.TRAIT), registry.kinds_with(positions.TRAIT)
     from . import context_task
@@ -185,9 +185,9 @@ def _compile(
         )
     if result.readiness.status == lexstore.DEADLINE_STATUS:
         working_set.note_stopped(STAGE)
-        return _block("unavailable", "budget", about=about), [], set()
+        return _block("unavailable", "budget", about=about), [], []
     if not result.readiness.complete:
-        return _block("unavailable", "failed", about=about), [], set()
+        return _block("unavailable", "failed", about=about), [], []
     hits = list(result.value or ())
     page_dates = {hit.parent_path: hit.parent_updated for hit in hits}
     types = note_types.Basis(root)
@@ -212,7 +212,7 @@ def _compile(
     )
     wanted = set(working_set_runtime.content_stems(query))
 
-    def line(item: working_set.LaneItem, _review_due: str | None, room: int | None) -> list[tuple[dict[str, Any], list]]:
+    def line(item: working_set.LaneItem, _review_due: str | None, room: int | None) -> list[tuple[dict[str, Any], list, list]]:
         entry: dict[str, Any] = {"text": item.text}
         if item.updated:
             entry["date"] = item.updated
@@ -224,14 +224,14 @@ def _compile(
         bare = {**entry, "replaced": None}
         earlier, *others = predecessors.get((item.path, item.ref)) or (None,)
         if earlier is None or (room is not None and len(earlier.text) > room):
-            return [(bare, [item])]
+            return [(bare, [item], [])]
         replaced: dict[str, Any] = {"text": earlier.text}
         if earlier.updated:
             replaced["date"] = earlier.updated
         replaced["ref"] = earlier.ref
         if others:
             replaced["more"] = len(others)
-        return [({**entry, "replaced": replaced}, [item, earlier]), (bare, [item])]
+        return [({**entry, "replaced": replaced}, [item, earlier], others), (bare, [item], [])]
 
     filled = positions.fill(
         positions.ranked(current.items, query, page_dates, order, with_title=False), line,
@@ -263,4 +263,4 @@ def _failed(pinned: Mapping[str, Any] | None) -> dict[str, Any]:
 
 def guard_block(root: Path, caller: Any, block: dict[str, Any]) -> dict[str, Any]:
     """Restore this invocation's block and decide its units, predecessors, refs and counts at terminal egress."""
-    return positions.guard_block(root, caller, block, name=NAME, prose=_prose, empty=_failed)
+    return positions.guard_block(root, caller, block, name=NAME, prose=_prose, empty=_failed, framed=True)
