@@ -1,4 +1,4 @@
 ---
-title: Transcripts keep every stretch of speech
+title: Transcripts keep words they used to lose
 ---
-Transcripts made on a computer with an NVIDIA GPU no longer skip parts of what was said, and any part that could not be read is now marked in the text.
+Transcripts made on a computer with an NVIDIA GPU no longer lose words when the speech model stops early, and speech that gives no text is marked at its time.
