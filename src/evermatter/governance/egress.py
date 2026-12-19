@@ -75,7 +75,7 @@ from ..collection_store.preview import (
     unserved_notice_path,
 )
 from ..find_types import Hit, SemanticUnitHit
-from ..kbdir import managed_form, managed_join, managed_root_rel, managed_split
+from ..kbdir import managed_form, managed_join, managed_root_rel, managed_split, stays_in_vault
 from ..plan_row_release import PagesWithPlanRows, PlanRowRelease
 from ..published_admission import (
     Admission,
@@ -1054,6 +1054,7 @@ _HIT_FIELDS: frozenset[str] = frozenset(
         "outside_kb",
         "status",
         "superseded_by",
+        "match",
         "matched_units",
         "matched_units_truncated",
         "result_type",
@@ -1647,7 +1648,7 @@ def _strip_withheld_provenance(
             else:
                 out.pop(name, None)
                 out.pop(f"{name}_truncated", None)
-    for name in ("graph", "relation_match", "parent_ref", "relations"):
+    for name in ("graph", "relation_match", "match", "parent_ref", "relations"):
         if name in out and _names_withheld(out[name], withheld_paths):
             out.pop(name, None)
     return out
@@ -3997,6 +3998,27 @@ def _withhold_borrowed(
     return frozenset(refused)
 
 
+def _refused_successors(
+    vault_root: Path, hits: Sequence[Any], who: RequestPrincipal, may_name: Callable[[str], bool]
+) -> frozenset[str]:
+    """The successors that `hits` name and `may_name` refuses, so that the provenance strip knows them.
+
+    A successor comes from the superseded page's own frontmatter. It need not be a candidate, so no
+    other step has judged it. As on a page read, only a link that carries a folder names a page.
+    """
+    named = {
+        target
+        for hit in hits
+        for name in _PATH_LIST_FIELDS
+        for target in _iter_reference_targets(getattr(hit, name, None))
+    }
+    if not named or not caller_restricted(vault_root, principal=who):
+        return frozenset()
+    successors = _resolve_reference_targets(vault_root, filter(stays_in_vault, named))
+    announce(successors)
+    return frozenset(path for path in successors if not may_name(path))
+
+
 def _lends(decision: Decision | None) -> bool:
     """Whether a page decided so may supply content to another page's hit.
 
@@ -4097,6 +4119,7 @@ def annotate_hits(
         released = hits[:effective_limit]
         # No rule withholds a page here, so only a floor or a tombstone can refuse one.
         lost = _withhold_borrowed(released, lambda path, _pin: not floored(path))
+        lost |= _refused_successors(vault_root, released, who, lambda path: not floored(path))
         return AnnotatedHits(
             hits=released,
             withheld_paths=tombstoned | lost,
@@ -4188,7 +4211,11 @@ def annotate_hits(
     def releasable(path: str, pin: str | None) -> bool:
         return _lends(decide(path, pin))
 
-    refused_sources = _withhold_borrowed(released, releasable)
+    def nameable(path: str) -> bool:
+        decision = decide(path, None)
+        return decision is not None and decision.level >= RELEASE_FLOOR
+
+    refused = _withhold_borrowed(released, releasable) | _refused_successors(vault_root, released, who, nameable)
     # D4: notices occupy a slot only once the over-fetch pool is exhausted —
     # until then the withheld slot is backfilled by the next permitted
     # candidate, so the count does not reveal that anything was withheld.
@@ -4248,7 +4275,7 @@ def annotate_hits(
     return AnnotatedHits(
         hits=released,
         notices=notices,
-        withheld_paths=frozen_withheld | refused_sources,
+        withheld_paths=frozen_withheld | refused,
         active=True,
         blocked=False,
         fingerprint=policy.fingerprint,

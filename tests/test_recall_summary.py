@@ -156,11 +156,15 @@ class TestUserSummary:
         packet = _packet(
             task_context={"state": "empty", "candidates": [], "methods": {"items": []}},
             turn_slice={"state": "empty", "items": []},
-            positions={"state": "unavailable", "items": []},
+            positions={"state": "empty", "items": []},
+            generation={"index_stale": True},
         )
         recall_summary.attach(packet)
-        assert packet["user_summary"].endswith("Memory could not search everything; see limits." + VAULT)
-        assert packet["limits"] == ["Part of memory could not be read this time (recorded positions)."]
+        assert packet["user_summary"] == (
+            "Nothing in the part of memory that was searched matches this message. "
+            "Memory could not search everything; see limits." + VAULT
+        )
+        assert packet["limits"] == ["Recent changes may not be searchable yet."]
 
     @pytest.mark.parametrize(
         ("reason", "expected"),
