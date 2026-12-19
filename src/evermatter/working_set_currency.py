@@ -179,7 +179,8 @@ def annotate(
         root = status_basis.root
         if checkpoint is None:
             # The resident resolver of a store-mode vault is keyed by the store's checkpoint, never by a live one.
-            checkpoint = freshness.live_recall_checkpoint(root, "vault")
+            checkpoint = (read.recall_checkpoint(root, "vault") if mode.store_mode_for_reads(root)
+                          else freshness.live_recall_checkpoint(root, "vault"))
             if checkpoint is None:
                 raise CurrencyUnavailable("current page resolution is unavailable")
             resolver = find.recall_resolver_snapshot_at_checkpoint(root, checkpoint)
