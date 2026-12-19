@@ -608,8 +608,14 @@ def _carried(model: Model, changed: frozenset[str], moved: frozenset[str]) -> di
 
 
 def _table(model: Model, key: tuple) -> Verdicts:
+    """The key's table at this generation. A new key past `KEYS_KEPT` drops the least recently read table."""
     table = model.verdicts.get(key)
     if table is None:
+        while len(model.verdicts) >= KEYS_KEPT:
+            oldest = min(dict(model.verdicts).items(), key=lambda item: item[1].used, default=None)
+            if oldest is None:
+                break
+            model.verdicts.pop(oldest[0], None)
         table = model.verdicts.setdefault(key, Verdicts())
     table.used = time.monotonic()
     return table

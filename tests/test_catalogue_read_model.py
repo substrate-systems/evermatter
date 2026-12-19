@@ -10,6 +10,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 import uuid
+from collections import Counter
 from contextlib import closing
 from dataclasses import replace
 from types import SimpleNamespace
@@ -695,3 +696,65 @@ def test_search_ask_and_carry_at_a_held_generation_keep_no_plan_and_decide_no_ke
     monkeypatch.setenv(crm.ENV, crm.PARITY)
     recall()
     assert crm.status(root)["parity_differences"] == 0
+
+
+# -- 1.9 key invalidation ---------------------------------------- #
+
+
+def decisions_by_component(monkeypatch):
+    """Each `(key component, path)` that the read model decides with today's predicates, in order."""
+    decided = []
+    decide = crm._decided
+
+    def counting(vault_root, leg, path, row, records):
+        decided.append((crm.component(leg), path))
+        return decide(vault_root, leg, path, row, records)
+
+    monkeypatch.setattr(crm, "_decided", counting)
+    return decided
+
+
+def kept_paths(model, table_key):
+    table = model.verdicts.get(table_key)
+    return set() if table is None else {
+        path for path, page_id in model.ids.items() if table.verdict_class(page_id) != crm.LIVE}
+
+
+def test_a_policy_change_between_two_requests_decides_every_page_once_under_the_new_key(store_served, monkeypatch):
+    from evermatter.governance import policy
+
+    root = store_served
+    catalogue = entries_of(settled(root))
+
+    def visible_key():
+        with request_scope(EXTERNAL), read.request_snapshot(root):
+            legs = working_set._admission_legs(root, context_views.CallerView.current(root))
+            return ("leg", crm.component(legs.page_visible), crm._revisions(root))
+
+    served_and_today(root, EXTERNAL, catalogue)
+    before, old_key = settled(root), visible_key()
+    kept_before = kept_paths(before, old_key)
+    assert kept_before
+
+    # Another scope selector that names no page: the policy's fingerprint moves, and no verdict changes.
+    scope = policy.governance_root(root) / "scopes" / "secret.yaml"
+    scope.write_text(scope.read_text().replace('tags: ["secret"]', 'tags: ["secret", "unused-tag"]'))
+    decided = decisions_by_component(monkeypatch)
+    answered, today, differences = served_and_today(root, EXTERNAL, catalogue)
+    assert answered == today and differences == []
+
+    after, new_key = settled(root), visible_key()
+    assert new_key != old_key
+    kept_after = kept_paths(after, new_key)
+    assert kept_after == kept_before
+    # Every verdict that the new key keeps was decided once in that request, never read from the old key.
+    counts = Counter(path for part, path in decided if part == new_key[1])
+    assert {path: counts[path] for path in kept_after} == dict.fromkeys(kept_after, 1)
+
+
+def test_live_keys_past_the_bound_drop_the_least_recently_read(store_served, monkeypatch):
+    monkeypatch.setattr(crm, "KEYS_KEPT", 2)
+    model = settled(store_served)
+    first, second, third = (crm._table(model, ("leg", ("probe", index), ())) for index in range(3))
+    assert first not in model.verdicts.values() and {second, third} <= set(model.verdicts.values())
+    assert len(model.verdicts) == 2
