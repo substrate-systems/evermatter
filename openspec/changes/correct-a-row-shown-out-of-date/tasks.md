@@ -1,0 +1,3 @@
+- [x] 1.1 Add the sentence to both capture contracts and to the activation block's `rules`. Proof: the served policy carries it, and the rendered hook block stays within its limit.
+- [x] 1.2 Run the replay case with and without the sentence on a real model. Only the runs with the sentence corrected the rows.
+- [ ] 1.3 After the release, check that the installed service serves the sentence, then archive this change.
