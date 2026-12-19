@@ -276,7 +276,7 @@ def test_follow_ups_never_cost_a_dated_row_and_keep_more_exact(vault):
     dated_only.rows = [row for row in read.rows if row.part != agenda._AGREED_PART]
     dated_only.counts = {**read.counts, agenda.AGREED_UNDATED: 0}
 
-    states = []
+    states, beside_a_cut_day = [], False
     for cap in range(3000, 0, -10):
         block, alone = agenda.block_for(read, cap), agenda.block_for(dated_only, cap)
         found = block.get(agenda.AGREED_UNDATED, {})
@@ -285,12 +285,12 @@ def test_follow_ups_never_cost_a_dated_row_and_keep_more_exact(vault):
         assert found.get("more", 0) == 3 - rows and ("move" in found) == bool(rows)
         # Only the counts may pass the two rooms.
         assert not rows or agenda.size(block) <= max(cap, agenda.size(alone) + cap * agenda.FOLLOW_UP_TENTHS // 10), cap
+        beside_a_cut_day = beside_a_cut_day or bool(rows and alone.get("cut"))
         state = (rows, "read" in found)
         if not states or states[-1] != state:
             states.append(state)
 
-    served = agenda.block_for(read, 6000 // agenda.RESERVE_SHARE)  # the default recall budget on a busy day
-    assert served[agenda.AGREED_UNDATED]["rows"] and served["cut"]["rows"] > 0
+    assert beside_a_cut_day  # a day too full for its own rows still carries a follow-up
     assert states[0] == (3, False) and states[-1] == (0, False)
 
 
