@@ -280,6 +280,10 @@ def test_only_compiled_single_project_pages_in_a_live_status_are_ever_asked(vaul
         f"{FOLDER}/two-homes.md": _text("Two homes", number=6).replace(
             "project: travel", "projects: [travel, garden]"
         ),
+        # The home project of scoping is not a home to question: the page names a second project.
+        f"{FOLDER}/home-and-list.md": _text("Home and list", number=7).replace(
+            "project: travel", "project: travel\nprojects: [garden]"
+        ),
     }
     for rel, text in pages.items():
         _put(vault, rel, text)
@@ -630,12 +634,13 @@ def test_a_yes_no_or_zero_project_value_names_no_project(value: str, named: set[
     assert find_corpus.all_projects(fm) == named
 
 
-def test_a_page_whose_project_is_an_unquoted_wikilink_hands_out_a_keep_call_that_decides_it(
-    vault: Path,
+@pytest.mark.parametrize("project", ["[[travel]]", '[[" travel ", " "]]'])
+def test_a_page_with_a_nested_project_hands_out_a_keep_call_that_decides_it(
+    vault: Path, project: str,
 ) -> None:
     """YAML reads `project: [[travel]]` as a nested list, which the write path freezes one level
     deeper than the audit reads it, so the two fingerprints differed again."""
-    _put(vault, PAGE, _text(project="[[travel]]"))
+    _put(vault, PAGE, _text(project=project))
     _ask(vault, PAGE)
     due_state.reconcile(vault, today=TODAY)
     _keeps_only_the_ownership_row(vault, _grow(vault, PAGE, 2), PAGE)

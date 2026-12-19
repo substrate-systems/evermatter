@@ -2084,11 +2084,14 @@ def _schedule_reconcile(
 
     def _run() -> None:
         try:
+            from . import foreground_priority
             from .foreground_activity import background_scope
             from .governance.principal import library_scope
 
-            # An owner-local worker: a request's principal does not cross into this thread.
-            with background_scope(vault_root), library_scope():
+            # An owner-local worker: a request's principal does not cross into this thread. Its
+            # whole-vault audit is a bulk pass; no read waits for it, since a read that notices the gap
+            # only schedules this thread.
+            with background_scope(vault_root), library_scope(), foreground_priority.bulk():
                 reconcile(vault_root, today=today)
         except Exception:  # noqa: BLE001
             # Due state is advisory. Its recovery may be retried by a later read,

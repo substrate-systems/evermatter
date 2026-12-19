@@ -2173,6 +2173,37 @@ def test_a_restored_vault_rebuilds_its_projection_once(stored, monkeypatch):
     assert len(rebuilds) == 1, f"{len(rebuilds)} rebuilds after one commit that followed the restore"
 
 
+def test_a_background_rebuild_of_the_projection_gives_way_to_a_request(stored, monkeypatch):
+    """Defect: the rebuild audits the whole vault in Python on its own thread. Outside a bulk pass the audit never
+    waits for requests, so each request that ran beside it, as after an upgrade, was slowed throughout."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import due_state, due_state_queue, foreground_priority
+
+    worker_writes(monkeypatch)
+    records_due_state(monkeypatch)
+    recompute, units = due_state.recompute, []
+
+    def audited(*args, **kwargs):
+        for _page in foreground_priority.yielding_in_bulk([None]):  # as each of the audit's loops does
+            units.append((threading.current_thread().name, time.monotonic()))
+        return recompute(*args, **kwargs)
+
+    with store_thread(stored):
+        # `lost` is also false before the store thread opens the queue, so wait for the queue itself.
+        _until(lambda: due_state_queue.serves(stored) and not due_state_queue.lost(stored), seconds=30)
+        monkeypatch.setattr(due_state, "recompute", audited)
+        monkeypatch.setattr(due_state_queue, "_sync", lambda: False)  # on its own thread, as the service runs it
+        with foreground_priority.foreground():
+            due_state_queue._held(stored).request_rebuild()
+            time.sleep(0.5)
+            request_ended = time.monotonic()
+        _until(lambda: units, seconds=30)
+
+    assert units[0][0] == "exomem-due-state-rebuild"
+    assert units[0][1] >= request_ended
+
+
 def test_a_save_keeps_the_projection_update_that_another_process_saved(stored, monkeypatch):
     """Defect: on the S1 arm the service's next save overwrites a due-state update that another
     process committed and saved to the projection file while the service held the projection in

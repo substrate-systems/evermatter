@@ -14,7 +14,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
 
-from . import call_spans, date_precision, recall_timing, temporal
+from . import call_spans, date_precision, project_membership, recall_timing, temporal
 
 if TYPE_CHECKING:
     from .note_types import Basis
@@ -101,13 +101,7 @@ class ParsedPage:
         t = self.page_type
 
         def _project_or_projects() -> str | None:
-            if proj := fm.get("project"):
-                return str(proj)
-            if projects := fm.get("projects"):
-                if isinstance(projects, list) and projects:
-                    return ",".join(str(p) for p in projects)
-                return str(projects)
-            return None
+            return ",".join(project_membership.page_projects(fm)) or None
 
         if t == "production-log":
             return str(fm["medium"]) if fm.get("medium") else None

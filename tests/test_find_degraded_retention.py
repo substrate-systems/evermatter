@@ -139,8 +139,10 @@ def test_keyword_mode_conjunctive_contract_unchanged(degraded_vault: Path) -> No
 
 
 def test_no_shared_stem_query_still_returns_nothing(degraded_vault: Path) -> None:
-    """A query sharing no stem with any page stays empty in degraded hybrid."""
-    assert find_module.find(degraded_vault, query=IRRELEVANT_QUERY) == []
+    """A complete search that finds nothing must not report a method failure."""
+    failed = []
+    assert find_module.find(degraded_vault, query=IRRELEVANT_QUERY, failed_out=failed) == []
+    assert failed == []
 
 
 def _with_active_vector_lane(monkeypatch: pytest.MonkeyPatch, ranked_rel: str) -> None:

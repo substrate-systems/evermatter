@@ -35,6 +35,7 @@ from . import (
     origin_bindings,
     page_lineage,
     prior_claims,
+    project_membership,
     promotions,
     provenance,
     relation_barrier,
@@ -3413,7 +3414,7 @@ def _records_routing_facets(state: Any) -> dict[str, list[str]]:
     facets = {
         "type": _frontmatter_strings(frontmatter, "type"),
         "category": [*_frontmatter_strings(frontmatter, "category"), *unit_categories],
-        "project": _frontmatter_strings(frontmatter, "project", "projects"),
+        "project": sorted(project_membership.all_projects(frontmatter)),
         "tags": _frontmatter_strings(frontmatter, "tags"),
     }
     return {key: list(dict.fromkeys(values)) for key, values in facets.items() if values}

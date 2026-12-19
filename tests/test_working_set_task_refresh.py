@@ -18,7 +18,7 @@ from evermatter import request_budget
 from evermatter.governance import egress
 from evermatter.governance.principal import library_scope, request_scope
 
-# This module tests the `anchors` packet, the rollback mode; `maps` is the shipped default.
+# This module tests the `anchors` packet, the rollback mode, except where a test sets `maps`, the shipped default.
 pytestmark = pytest.mark.usefixtures("anchors_packet")
 
 # Reuse the maintained fixture factories without copying their setup.
@@ -221,6 +221,67 @@ def test_lost_task_evidence_cannot_invalidate_an_unchanged_human_subject(
     assert packet["intent_resolution"] == {"status": "resolved"}
     assert packet["abstained"] is True
     assert not packet["units"] and not packet["anchors"]
+
+
+@pytest.mark.parametrize(
+    ("turn", "status"),
+    [
+        ("what about the Estuary Programme", "ambiguous"),
+        ("review the Kestrel Hiring Plan", "resolved"),
+        ("thoughts on this?", "unresolved"),
+    ],
+)
+def test_the_maps_packet_qualifies_the_human_request_beside_the_task(
+    cvault: Path, competing_projects: None, monkeypatch: pytest.MonkeyPatch, turn: str, status: str,
+) -> None:
+    """Without the status, an agent on the shipped packet takes its own focus for what the person meant."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    packet = commands.op_activate_context(
+        cvault, turn=turn, trigger="task_refresh", conversation={"focus": "review the Tidewater Grant"},
+    )
+    assert packet["intent_resolution"] == {"status": status}
+    assert [(item["title"], item["origin"]) for item in packet["turn_slice"]["items"]] == [("Tidewater Grant", "focus")]
+
+
+def test_the_maps_packet_hides_a_human_subject_as_if_it_were_absent(
+    cvault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    path = "Knowledge Base/Entities/Projects/Kestrel Hiring Plan.md"
+    write_scope(cvault, paths="Entities/Projects/Kestrel Hiring Plan.md")
+    write_rule(cvault, ceiling=0)
+    with request_scope(_external()):
+        hidden = commands.op_activate_context(
+            cvault, turn="review the Kestrel Hiring Plan", trigger="task_refresh",
+            conversation={"focus": "review the Tidewater Grant"},
+        )
+    assert hidden["intent_resolution"] == {"status": "unresolved"}
+    assert path not in json.dumps(hidden) and "_witness" not in json.dumps(hidden)
+
+
+def test_a_human_subject_withdrawn_after_the_maps_slice_leaves_no_stale_status(
+    cvault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The slice is guarded before the map, so only the map's guard can see this withdrawal."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    write_scope(cvault, paths="Entities/Projects/Kestrel Hiring Plan.md")
+    write_rule(cvault, ceiling=6)
+    final_guard = egress.guard_working_set
+
+    def withdraw_before_the_map_guard(root, packet, release, **arguments):
+        if "map" in packet:
+            write_rule(cvault, ceiling=0)
+            _reset_governance_caches()
+        return final_guard(root, packet, release, **arguments)
+
+    monkeypatch.setattr(egress, "guard_working_set", withdraw_before_the_map_guard)
+    with request_scope(_external()):
+        packet = commands.op_activate_context(
+            cvault, turn="review the Kestrel Hiring Plan", trigger="task_refresh",
+            conversation={"focus": "review the Tidewater Grant"},
+        )
+    assert packet["abstained"] is False
+    assert packet["intent_resolution"] == {"status": "unavailable"}
 
 
 def test_insufficient_budget_for_the_task_does_not_claim_an_unresolved_subject(cvault: Path) -> None:

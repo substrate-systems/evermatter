@@ -46,7 +46,7 @@ def call(service, principal=OWNER, **arguments):  # noqa: F811
     """One call of the registered pack command, as an MCP request reaches it."""
     command = next(item for item in commands.product_commands_for("mcp") if item.name == "manage_packs")
     with request_scope(principal):
-        return writer_lease.invoke_command(command, service.root, **arguments)
+        return writer_lease.invoke_command(command, service.root, implicit_idempotency_scope="principal:test", **arguments)
 
 
 def stored_pack(service) -> dict:  # noqa: F811

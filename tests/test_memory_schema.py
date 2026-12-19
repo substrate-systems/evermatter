@@ -92,6 +92,18 @@ def test_raw_page_does_not_change_guest_schema_frequencies(tmp_path: Path) -> No
     assert "private_locator" in str(local)
 
 
+def test_inference_rejects_a_blank_project_that_saving_would_reject(tmp_path: Path) -> None:
+    """Defect this guards: a whitespace-only project read as no scope, so inference profiled
+    the whole vault into a proposal that saving then refused."""
+    vault = tmp_path / "vault"
+    _seed_pages(vault, count=4)
+
+    with pytest.raises(ValueError, match="INVALID_CONTRACT"):
+        memory_schema.infer_contract(
+            vault, name="atlas-insights", project="   ", page_type="insight"
+        )
+
+
 def test_inference_profiles_fields_blocks_relations_and_enums(tmp_path: Path) -> None:
     vault = tmp_path / "vault"
     _seed_pages(vault)
