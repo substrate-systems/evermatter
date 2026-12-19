@@ -174,7 +174,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # On 2026-12-14 (skill-lifecycle) edit_note gained the `revert` action and its `revision` field, create_note names the
 # skill type, and manage_memory names a skill's files. The total rounds the merged wire, 40,343 bytes,
 # up to the next 10 bytes.
-TOTAL_BUDGET = 40_350
+# save_source names a video's captions and comments beside a page (ingest-media-links, 2026-12-19), 42 B. The total and
+# the save_source ceiling round the merged wire up to 10.
+TOTAL_BUDGET = 40_390
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -225,7 +227,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "save_evidence": 2280,
     # The one-call fetch sentence (acquire-sources-from-links), `options.link` (add-link-capture-local-file)
     # and `upload` (keep-a-sandbox-file-in-one-step), and when to keep a file unasked (keep-shown-files-unasked).
-    "save_source": 2840,
+    "save_source": 2890,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24
