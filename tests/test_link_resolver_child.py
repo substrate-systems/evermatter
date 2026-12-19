@@ -18,7 +18,8 @@ import pytest
 from evermatter import link_resolver_child as child
 
 HOSTS = ["youtube.com", "youtu.be"]
-ADDRESS = "https://www.youtube.com/watch?v=abcdefghijk"
+ITEM_ID = "abcdefghijk"
+ADDRESS = f"https://www.youtube.com/watch?v={ITEM_ID}"
 
 
 def _tracks(*codes: str, translated: tuple[str, ...] = ()) -> dict[str, list[dict]]:
@@ -131,7 +132,7 @@ def test_a_diagnostic_line_holds_no_address_and_stays_short(message: str) -> Non
 
 def test_a_request_with_an_address_off_its_hosts_is_refused() -> None:
     """A request whose address names another site, which the extractor would then read."""
-    request = {"step": "text", "hosts": HOSTS, "extractor": "Youtube", "max_bytes": 4096,
+    request = {"step": "text", "hosts": HOSTS, "extractor": "Youtube", "max_bytes": 4096, "item_id": ITEM_ID,
                "address": "https://evil.example.test/watch?v=abcdefghijk"}
 
     with pytest.raises(child.ChildError) as refused:
@@ -143,39 +144,72 @@ def test_a_request_with_an_address_off_its_hosts_is_refused() -> None:
 # --- the real child with an invented extractor ----------------------------------------------------------------------
 
 BOOTSTRAP = textwrap.dedent('''
+    import io
     import sys
+    from urllib.request import Request
+
+    import yt_dlp
     import yt_dlp.extractor
     from yt_dlp.extractor.common import InfoExtractor
     from yt_dlp.globals import extractors
+    from yt_dlp.networking.common import Response
     from yt_dlp.networking.exceptions import HTTPError
     from yt_dlp.utils import ExtractorError
 
     yt_dlp.extractor.import_extractors()
     CASE = sys.argv.pop(1)
 
+    def caption_response(downloader, request):
+        assert request.headers["X-Track"] == "captions"
+        assert "Cookie" not in request.headers
+        data = b"WEBVTT\\n\\n00:00:00.000 --> 00:00:02.000\\nAbout tides.\\n"
+        response = Response(io.BytesIO(data), request.url, {
+            "Content-Length": str(len(data)), "Set-Cookie": "pref=sample; Path=/"})
+        downloader.cookiejar.extract_cookies(response, Request(request.url))
+        assert not downloader.cookiejar.get_cookie_header(request.url)
+        return response
+
     class YoutubeIE(InfoExtractor):
         IE_NAME = "youtube"
         _VALID_URL = r"https://www\\.youtube\\.com/watch\\?v=(?P<id>[\\w-]{11})"
 
         def _real_extract(self, url):
+            self._set_cookie(".youtube.com", "pref", "sample")
+            assert not self._get_cookies(url)
             video_id = self._match_id(url)
             if CASE == "rate-limited":
                 response = type("R", (), {"status": 429, "url": url, "headers": {}, "reason": "Too Many Requests",
                                           "read": lambda self, *a: b"", "close": lambda self: None})()
                 raise ExtractorError("Unable to download webpage", cause=HTTPError(response))
-            if CASE == "comments":
-                return {"id": video_id, "title": "A talk", "comment_count": 2, "__post_extractor": lambda: {
-                    "comments": [
-                        {"id": "c1", "parent": "root", "text": "first", "author": "A Reader", "author_id": "UC-SECRET",
-                         "author_thumbnail": "https://img.example.test/a.png", "like_count": 4},
-                        {"id": "c2", "parent": "c1", "text": "a reply", "author": "B Reader"}],
-                    "comment_count": 2}}
-            return {"id": video_id, "title": "A talk", "uploader": "A Channel", "upload_date": "20261104",
+            if CASE in ("url", "url_transparent") and "&form=alternate" not in url:
+                return {"_type": CASE, "id": video_id, "ie_key": self.ie_key(), "url": url + "&form=alternate"}
+            info = {"id": video_id, "title": "A talk", "uploader": "A Channel", "upload_date": "20261104",
                     "duration": 754.4, "availability": "public", "description": "About tides.\\nSecond line.",
                     "chapters": [{"start_time": 0, "end_time": 60, "title": "Start"},
                                  {"start_time": 60, "end_time": 90, "title": "A\\tlook \\u200fback"}],
                     "formats": [], "subtitles": {}, "automatic_captions": {}, "comment_count": 12}
+            if CASE == "comments":
+                def read_comments():
+                    self._set_cookie(".youtube.com", "pref", "sample")
+                    assert not self._get_cookies(url)
+                    return {"comments": [
+                        {"id": "c1", "parent": "root", "text": "first", "author": "A Reader", "author_id": "UC-SECRET",
+                         "author_thumbnail": "https://img.example.test/a.png", "like_count": 4},
+                        {"id": "c2", "parent": "c1", "text": "a reply", "author": "B Reader"}],
+                        "comment_count": 2}
+                info["__post_extractor"] = read_comments
+            if CASE == "captions":
+                headers = {"CoOkIe": "pref=sample", "X-Track": "captions"}
+                info["http_headers"] = headers
+                info["subtitles"] = {"en": [{"ext": "vtt", "url": "https://www.youtube.com/api/timedtext"}]}
+            if CASE == "other-id":
+                info["id"] = "zyxwvutsrqp"
+            if CASE == "missing-id":
+                del info["id"]
+            return info
 
+    if CASE == "captions":
+        yt_dlp.YoutubeDL.urlopen = caption_response
     extractors.value["YoutubeIE"] = YoutubeIE
     from evermatter import link_resolver_child
     sys.exit(link_resolver_child.main())
@@ -188,7 +222,7 @@ def _run_child(tmp_path: Path, case: str, request: dict) -> dict:
     script.write_text(BOOTSTRAP)
     answer = tmp_path / "scratch" / "answer.json"
     answer.parent.mkdir()
-    full = {"hosts": HOSTS, "extractor": "Youtube", "address": ADDRESS, "max_bytes": 1 << 20, **request}
+    full = {"hosts": HOSTS, "extractor": "Youtube", "address": ADDRESS, "item_id": ITEM_ID, "max_bytes": 1 << 20, **request}
     done = subprocess.run(  # noqa: S603 - the interpreter and an invented script
         [sys.executable, "-I", str(script), case, str(answer)], input=json.dumps(full).encode(), cwd=answer.parent,
         env={"YTDLP_NO_PLUGINS": "1", "HOME": str(tmp_path)}, capture_output=True, timeout=60, check=False,
@@ -220,5 +254,25 @@ def test_the_comments_step_returns_only_the_keys_the_discussion_file_reads(tmp_p
     answer = _run_child(tmp_path, "comments", {"step": "comments", "max_comments": 10, "max_replies": 5})
 
     assert answer["ok"] is True
+    assert answer["availability"] == "public"
     assert [c["id"] for c in answer["comments"]] == ["c1", "c2"]
     assert "UC-SECRET" not in json.dumps(answer) and "img.example.test" not in json.dumps(answer)
+
+
+def test_caption_requests_discard_cookies_from_headers_and_responses(tmp_path: Path) -> None:
+    """The text downloader can forward a site's cookie header even with an empty jar."""
+    answer = _run_child(tmp_path, "captions", {"step": "text"})
+
+    assert answer["ok"] is True
+    assert answer["captions"]["text"] == "[0:00] About tides."
+
+
+@pytest.mark.parametrize(("case", "step"), [
+    ("other-id", "text"), ("url", "text"), ("missing-id", "comments"), ("url_transparent", "comments"),
+])
+def test_only_a_direct_result_for_the_checked_item_is_accepted(tmp_path: Path, case: str, step: str) -> None:
+    """A different or unidentified item supplies the title, captions or comments under the checked address."""
+    answer = _run_child(tmp_path, case, {"step": step, "max_comments": 10, "max_replies": 5})
+
+    assert answer["ok"] is False and answer["cause"] == "extractor"
+    assert "requested item" in answer["message"]

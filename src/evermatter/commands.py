@@ -9910,8 +9910,12 @@ def _with_video_parts(vault_root: Path, result: dict, *, frontmatter_only: bool)
         or (item := acquisition_policy.item_of(url)) is None
     ):
         return result
-    # The canonical address, because the record of a video is kept under it and a Source can hold a share link.
-    return link_comments.with_parts({}, item.address, lambda: link_comments.parts(vault_root, item.address)) | result
+    # This Source was already authorised and can still carry the original share link.
+    return link_comments.with_parts(
+        {}, item.address, lambda: link_comments.parts_for(
+            vault_root, item.address, [(frontmatter, result["body"])]
+        )
+    ) | result
 
 
 def _with_cited_by(vault_root: Path, result: dict, *, frontmatter_only: bool) -> dict:

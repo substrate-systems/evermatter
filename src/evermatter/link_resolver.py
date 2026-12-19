@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+from functools import cached_property
+from http.cookiejar import Cookie
 from pathlib import Path
 from typing import Any
 
 import yt_dlp
 from yt_dlp import webvtt
-from yt_dlp.cookies import SUPPORTED_BROWSERS
+from yt_dlp.cookies import SUPPORTED_BROWSERS, YoutubeDLCookieJar
 from yt_dlp.utils import clean_html
 
 from . import semantic_segments
@@ -70,7 +72,23 @@ class Silent:
     def error(self, _message: str) -> None: ...
 
 
-def new_downloader(options: dict[str, Any], cookies: tuple | None) -> yt_dlp.YoutubeDL:
+class _DiscardingCookieJar(YoutubeDLCookieJar):
+    def set_cookie(self, _cookie: Cookie) -> None:
+        """Discard cookies that the extractor sets or the network returns."""
+
+
+class _CookielessDownloader(yt_dlp.YoutubeDL):
+    # The extractor can set preference cookies even when no cookie file or browser is configured.
+    @cached_property
+    def cookiejar(self) -> YoutubeDLCookieJar:
+        return _DiscardingCookieJar()
+
+    def build_request_director(self, handlers, preferences=None):
+        # Urllib uses this jar on redirects too. Requests builds a separate jar for a redirected request.
+        return super().build_request_director((handler for handler in handlers if handler.RH_KEY == "Urllib"), preferences)
+
+
+def new_downloader(options: dict[str, Any], cookies: tuple | None, *, cookieless: bool = False) -> yt_dlp.YoutubeDL:
     params = {
         "logger": Silent(),
         "quiet": True,
@@ -83,7 +101,7 @@ def new_downloader(options: dict[str, Any], cookies: tuple | None) -> yt_dlp.You
     }
     if cookies is not None:
         params["cookiesfrombrowser"] = cookies
-    ydl = yt_dlp.YoutubeDL(params)
+    ydl = (_CookielessDownloader if cookieless else yt_dlp.YoutubeDL)(params)
     if cookies is not None:
         try:
             # yt-dlp reads the browser's cookie store lazily, on the first request; read it now so a missing,
@@ -95,15 +113,24 @@ def new_downloader(options: dict[str, Any], cookies: tuple | None) -> yt_dlp.You
 
 
 def resolve(
-    url: str, extractor_key: str, cookies: tuple | None, *, options: dict[str, Any] | None = None, pinned: bool = False,
+    url: str, extractor_key: str, cookies: tuple | None, *, options: dict[str, Any] | None = None,
+    expected_id: str | None = None,
 ) -> dict[str, Any]:
-    """The unprocessed result of the link's own extractor. A result from any other extractor is refused.
+    """The unprocessed result. A service read pins the extractor and requires a direct result for the checked item."""
+    if expected_id is not None:
+        ydl = new_downloader(options or {}, None, cookieless=True)
+        info = ydl.extract_info(url, download=False, process=False, ie_key=extractor_key)
+        if (
+            not isinstance(info, dict)
+            or info.get("_type", "video") != "video"
+            or info.get("entries") is not None
+            or info.get("id") != expected_id
+        ):
+            raise LinkSaveError("RESOLVE_FAILED", "the extractor did not return the requested item")
+        return info
 
-    `pinned` names the extractor for the first request too, so no other extractor is asked whether it takes the address.
-    """
     ydl = new_downloader(options or {}, cookies)
-    first = {"ie_key": extractor_key} if pinned else {}
-    info = ydl.extract_info(url, download=False, process=False, **first)
+    info = ydl.extract_info(url, download=False, process=False)
     overlay: dict[str, Any] = {}
     for _ in range(_MAX_FOLLOWED_RESULTS):
         kind = info.get("_type", "video")

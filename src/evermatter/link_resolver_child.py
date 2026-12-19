@@ -1,7 +1,7 @@
 """The child of the `media-text` route: one read of one video's own site, in a process of its own.
 
 `media_text` starts it as `python -I -m evermatter.link_resolver_child OUTPUT` and writes one JSON request to its input.
-The request holds the canonical address that the service built from a checked id, the extractor's name, the step and
+The request holds the checked item ID and its canonical address, the extractor's name, the step and
 its limits, and nothing else from the caller. The child writes one JSON answer to OUTPUT and exits. The site's words
 reach the answer only as data; the parent checks their size and shape before it uses any of them.
 
@@ -212,14 +212,17 @@ def parse_request(raw: bytes) -> dict[str, Any]:
     hosts = request.get("hosts")
     extractor = request.get("extractor")
     address = request.get("address")
+    item_id = request.get("item_id")
     if not (isinstance(hosts, list) and 0 < len(hosts) <= 16 and all(isinstance(h, str) and h for h in hosts)):
         raise ChildError("malformed", "the request names no hosts")
     if not (isinstance(extractor, str) and extractor.isascii() and extractor.isalnum()):
         raise ChildError("malformed", "the request names no extractor")
     if not (isinstance(address, str) and on_hosts(address, hosts)):
         raise ChildError("malformed", "the request address is not an https address on its hosts")
+    if not isinstance(item_id, str) or not item_id:
+        raise ChildError("malformed", "the request has no checked item id")
     checked = {"step": request["step"], "hosts": hosts, "extractor": extractor, "address": address,
-               "max_bytes": _count(request.get("max_bytes"), 1024, 1 << 31)}
+               "item_id": item_id, "max_bytes": _count(request.get("max_bytes"), 1024, 1 << 31)}
     if request["step"] == "comments":
         checked["max_comments"] = _count(request.get("max_comments"), 1, 100_000)
         checked["max_replies"] = _count(request.get("max_replies"), 0, 1_000)
@@ -329,13 +332,17 @@ def _download_captions(request: Mapping[str, Any], info: Mapping[str, Any], choi
     track = dict(choice.track)
     if not on_hosts(track["url"], request["hosts"]):
         raise ChildError("extractor", "the caption address is not on the video's own site")
-    if info.get("http_headers") is not None:
-        track.setdefault("http_headers", info["http_headers"])
+    headers = track.pop("http_headers", info.get("http_headers"))
+    if isinstance(headers, Mapping):
+        track["http_headers"] = {
+            key: value for key, value in headers.items() if isinstance(key, str) and key.lower() != "cookie"
+        }
+    track.pop("cookies", None)
     path = scratch / "captions.vtt"
     downloader = resolver.new_downloader(
         {"allowed_extractors": ["^none$"], "js_runtimes": {}, "nopart": True, "overwrites": True,
          "retries": _RETRIES, "socket_timeout": _SOCKET_TIMEOUT_SECONDS, "continuedl": False, "color": "never"},
-        None,
+        None, cookieless=True,
     )
     downloader.dl(str(path), track, subtitle=True)
     lines, _reason = resolver.transcript_from_bytes(path.read_bytes(), max_chars=None)
@@ -344,7 +351,9 @@ def _download_captions(request: Mapping[str, Any], info: Mapping[str, Any], choi
 
 def _text_step(request: Mapping[str, Any], scratch: Path) -> dict[str, Any]:
     resolver = _load_resolver()
-    info = resolver.resolve(request["address"], request["extractor"], None, options=_options(request), pinned=True)
+    info = resolver.resolve(
+        request["address"], request["extractor"], None, options=_options(request), expected_id=request["item_id"],
+    )
     choice = choose_captions(info)
     lines = _download_captions(request, info, choice, scratch, resolver) if choice is not None else None
     captions = None
@@ -357,7 +366,12 @@ def _comments_step(request: Mapping[str, Any]) -> dict[str, Any]:
     from . import link_discussion
 
     resolver = _load_resolver()
-    info = resolver.resolve(request["address"], request["extractor"], None, options=_options(request), pinned=True)
+    info = resolver.resolve(
+        request["address"], request["extractor"], None, options=_options(request), expected_id=request["item_id"],
+    )
+    availability = info.get("availability")
+    if not isinstance(availability, str) or len(availability) > link_values.MAX_LINE_CHARS:
+        availability = None
     later = info.get("__post_extractor")
     read = later() if callable(later) else {}
     listed = read.get("comments") if isinstance(read, Mapping) else None
@@ -366,7 +380,7 @@ def _comments_step(request: Mapping[str, Any]) -> dict[str, Any]:
         for comment in (listed if isinstance(listed, list) else [])
         if isinstance(comment, Mapping)
     ][: request["max_comments"] * 2]
-    return {"ok": True, "step": "comments", "comments": comments}
+    return {"ok": True, "step": "comments", "comments": comments, "availability": availability}
 
 
 # --- the process -----------------------------------------------------------------------------------------------------

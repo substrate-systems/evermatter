@@ -782,12 +782,14 @@ def _ask_again(
     from . import link_comments, write_intake
 
     row = policy.host_row(address.host)
-    if row is None or row.route != "media-text" or not link_comments.reads_video(row):
-        return
-    found = link_comments.parts(vault_root, address.canonical, [{"path": source["path"], "holds_content": True}])
-    if found is None or not link_comments.wants_comments(found):
+    if row is None or not link_comments.reads_video(row, address.fetch):
         return
     item = link_providers.canonical_address(row, address.fetch)
+    if item is None or not link_comments.reads_video(row, item.address):
+        return
+    found = link_comments.parts(vault_root, address.canonical, source["path"])
+    if found is None or not link_comments.wants_comments(found):
+        return
     acquirer_for(vault_root).open_comments(link_comments.fresh(
         write_intake.principal_record(principal), scopes, write_intake.surface_record(), title=title,
         canonical=address.canonical, row=row, item_id=item.item_id, source=source, queued_write=None, stated=None,
@@ -811,12 +813,12 @@ def _with_parts(vault_root: Path, canonical: str, answer: dict[str, Any]) -> dic
         return answer
     source = answer.get("source")
     # The index may not hold the Source of this very save yet, so the answer names it itself.
-    held = [{"path": source["path"], "holds_content": answer["outcome"] != SAVED_LINK_ONLY}] if source else []
+    source_path = source["path"] if source else None
     return link_comments.with_parts(
-        answer, canonical, lambda: contextvars.copy_context().run(_parts_now, vault_root, canonical, held))
+        answer, canonical, lambda: contextvars.copy_context().run(_parts_now, vault_root, canonical, source_path))
 
 
-def _parts_now(vault_root: Path, canonical: str, held: list[dict[str, Any]]) -> dict[str, Any] | None:
+def _parts_now(vault_root: Path, canonical: str, source_path: str | None) -> dict[str, Any] | None:
     """The parts at the store's latest revision, read in a copied context that the caller throws away.
 
     The call reads one revision, and it opened that one before it waited for the job. In it, what the job
@@ -827,7 +829,7 @@ def _parts_now(vault_root: Path, canonical: str, held: list[dict[str, Any]]) -> 
 
     store_read.leave_request_scope()
     with store_read.request_snapshot(vault_root, catch_up=True, holder="save_source/parts"):
-        return link_comments.parts(vault_root, canonical, held)
+        return link_comments.parts(vault_root, canonical, source_path)
 
 
 def _busy(why: str) -> dict[str, Any]:
@@ -1237,22 +1239,31 @@ class _Job:
 
     def _precheck(self) -> _Stop | None:
         """Stop before any request when the setting leaves no row that could fetch this address."""
-        if not policy.any_route_on(self.setting, self.address.host):
-            rows = [policy.host_row(self.address.host)] if policy.host_row(self.address.host) else [
-                r for r in link_providers.rows() if r.mime]
-            verdicts = [policy.verdict(r, self.address.host, self.setting) for r in rows if r is not None]
-            kept = next((v for v in verdicts if v.state == "link-only"), None)
-            if kept is not None:
-                return _Stop(SAVED_LINK_ONLY, kept.reason or "this service keeps only the link for this kind of address", "")
-            reason = verdicts[0].reason if verdicts else "this kind of link is turned off"
-            return _Stop(REFUSED, reason or "this kind of link is turned off",
-                         f"{_SAVE_TEXT}, or ask the operator of this service to turn it on")
+        if stop := self._host_precheck(self.address.host):
+            return stop
         row = policy.host_row(self.address.host)
-        if row is not None and row.id_from and link_providers.canonical_address(row, self.address.fetch) is None:
-            # Not the row's reason: that one speaks of the whole site, and an agent repeats it for every video there.
-            return _Stop(SAVED_LINK_ONLY, "This address is a channel, a list or another page, not one video. "
-                         "Send one video's own address to have it read", "")
+        if row is not None and row.id_from:
+            item = link_providers.canonical_address(row, self.address.fetch)
+            if item is None:
+                # The row's reason describes the site, but this address does not identify a video.
+                return _Stop(SAVED_LINK_ONLY, "This address is a channel, a list or another page, not one video. "
+                             "Send one video's own address to have it read", "")
+            if row.route == "media-text":
+                return self._host_precheck(urlsplit(item.address).hostname or "")
         return None
+
+    def _host_precheck(self, host: str) -> _Stop | None:
+        if policy.any_route_on(self.setting, host):
+            return None
+        row = policy.host_row(host)
+        rows = [row] if row is not None else [candidate for candidate in link_providers.rows() if candidate.mime]
+        verdicts = [policy.verdict(candidate, host, self.setting) for candidate in rows]
+        kept = next((v for v in verdicts if v.state == "link-only"), None)
+        if kept is not None:
+            return _Stop(SAVED_LINK_ONLY, kept.reason or "this service keeps only the link for this kind of address", "")
+        reason = verdicts[0].reason if verdicts else "this kind of link is turned off"
+        return _Stop(REFUSED, reason or "this kind of link is turned off",
+                     f"{_SAVE_TEXT}, or ask the operator of this service to turn it on")
 
     # ----- fetching
 
@@ -1579,7 +1590,7 @@ class _Job:
         text = media_text.captions_document(
             self.address.canonical, read.captions, read.details, dt.datetime.now(dt.UTC).date())
         data = text.encode("utf-8")
-        name = f"captions-{item_id}.txt"
+        name = media_text.caption_filename(item_id)
         (scratch / name).write_bytes(data)
         staged = artifacts.StagedArtifact(
             file_id=uuid.uuid4().hex, path=scratch / name, size=len(data), sha256=hashlib.sha256(data).hexdigest(),
@@ -1607,8 +1618,7 @@ class _Job:
         facts = self.comments_facts
         if outcome == ALREADY_SAVED:
             with principal_module.request_scope(principal_module.owner_principal(surface="library")):
-                found = link_comments.parts(self.vault_root, self.address.canonical, [
-                    {"path": result["source"]["path"], "holds_content": True}])
+                found = link_comments.parts(self.vault_root, self.address.canonical, result["source"]["path"])
             if found is None or not link_comments.wants_comments(found):
                 return
         elif outcome == SAVED_TEXT_ONLY:

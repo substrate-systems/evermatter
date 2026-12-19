@@ -112,7 +112,7 @@ A host row MAY carry `canonical_url`, `id_from` and `id_shape` together. The ser
 
 ### Requirement: The resolver runs apart from the service
 
-The service SHALL run each `media-text` read in a short-lived child process. The child SHALL receive only the canonical address, the row's extractor name, the step and its limits. It SHALL run no other extractor, plugin or configuration, and it SHALL use no cookies. Its environment SHALL hold no Evermatter setting or secret.
+The service SHALL check the requested host and the canonical host before a `media-text` read. Its short-lived child SHALL receive the checked item ID, canonical address, row hosts and extractor, step and limits. It SHALL accept only a direct result for that ID, and use no cookies, plugin or external configuration. Its environment SHALL hold no Evermatter setting or secret.
 
 #### Scenario: A link that tries to steer the resolver
 - **WHEN** a link carries an option or a second address beside a valid video id
@@ -217,7 +217,7 @@ When the resolver reports a 429, a server error or no network as the cause, reac
 
 ### Requirement: Comments follow the save as their own job
 
-After a `media-text` read that returned the video's details, the service SHALL read the comments in a separate job. The job SHALL NOT delay the first reply or a page save. It SHALL file the comments as a discussion page and then write the Source's `discussion` pointer. When the Source's save was queued, the job SHALL wait until that write lands.
+After a `media-text` read that returned the video's details, the service SHALL read the comments in a separate job. The job SHALL NOT delay the first reply or a page save. It SHALL file a discussion and link the Source after any queued save lands. The discussion SHALL carry the Source's access restrictions and use visibility from its own comments read.
 
 #### Scenario: A page save while comments load
 - **WHEN** a comments job is running and a person saves a web page
@@ -227,9 +227,13 @@ After a `media-text` read that returned the video's details, the service SHALL r
 - **WHEN** the save of the Source was queued and lands later
 - **THEN** the comments job then runs and its page reaches that Source
 
+#### Scenario: The video is unlisted when the discussion is read
+- **WHEN** the first read identified a public video but the comments read does not confirm public visibility
+- **THEN** the discussion is kept for the owner
+
 ### Requirement: A comments job repeats no finished step
 
-The job SHALL keep the comments it read until it has filed them. A restart SHALL continue from the last finished step. It SHALL NOT read the comments again once it holds them, and it SHALL NOT file a second page. One address SHALL have at most one open comments job, whichever app saved it. The job SHALL point every Source of the address that has no discussion to the one page.
+The job SHALL keep the comments it read until it has filed them. A restart SHALL continue from the last completed step. One address SHALL have at most one open comments job. A repeat save SHALL reuse a readable discussion. It SHALL attach a replacement for a missing dataset it filed using the Source revision it checked. It SHALL preserve a newer owner edit.
 
 #### Scenario: A restart after the read
 - **WHEN** the service restarts after the job read the comments and before it filed them

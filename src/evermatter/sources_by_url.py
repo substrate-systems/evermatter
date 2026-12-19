@@ -113,6 +113,7 @@ def lookup(vault_root: Path, url: str, sha256: str | None = None) -> dict[str, A
         if matches:
             count += matches.count
             found_by_ref |= {match.ref: match for match in matches.sources if match.ref not in found_by_ref}
+    visible = list(found_by_ref.values())[:LIMIT] if indexed else []
     sources = [
         {
             "ref": match.ref,
@@ -126,7 +127,7 @@ def lookup(vault_root: Path, url: str, sha256: str | None = None) -> dict[str, A
             "holds_content": match.payload.artifact_path is not None
             or document_forms.holds_work_text(match.payload.frontmatter.get("document_form")),
         }
-        for match in (list(found_by_ref.values())[:LIMIT] if indexed else ())
+        for match in visible
     ]
     # `unknown` is not `none`: when the catalogue cannot answer, an earlier save may exist.
     state = "found" if sources else "none" if indexed else "unknown"
@@ -149,7 +150,9 @@ def lookup(vault_root: Path, url: str, sha256: str | None = None) -> dict[str, A
     from . import link_comments  # imported here: `link_comments` reads this module's settings
 
     return link_comments.with_parts(
-        reply, canonical, lambda: link_comments.parts_for(vault_root, canonical, sources) if state != "unknown" else None)
+        reply, canonical, lambda: link_comments.parts_for(
+            vault_root, canonical, [(match.payload.frontmatter, match.payload.text) for match in visible]
+        ) if indexed else None)
 
 
 def _same_bytes(vault_root: Path, sha256: str) -> dict[str, Any]:

@@ -1,7 +1,7 @@
 """The `media-text` route's parent side: start the resolver child, bound it, and check what it returns.
 
 The serving process never imports yt-dlp. For each read it starts `evermatter.link_resolver_child` in a process of its
-own, writes the checked address and limits to its input, and reads one JSON answer from a file in the job's scratch
+own, writes the checked address, item id and limits to its input, and reads one JSON answer from a file in the job's scratch
 folder. Everything in the answer came from a website, so each value is checked here for type, bound and form before
 anything files it, and a value that fails its check is left out or the whole read fails as `malformed`.
 """
@@ -92,9 +92,10 @@ class TextRead:
 
 @dataclass(frozen=True, slots=True)
 class CommentsRead:
-    """Comments as the site lists them, cut to the allow-listed keys and to the limits of the request."""
+    """The bounded comments and whether the same read explicitly reported that the item is public."""
 
     comments: list[dict[str, Any]] = field(default_factory=list)
+    public: bool = False
 
 
 def child_command() -> list[str]:
@@ -134,7 +135,7 @@ def read_comments(
     listed = answer.get("comments")
     if not isinstance(listed, list) or any(not isinstance(comment, dict) for comment in listed):
         raise ReadFailed("malformed", "the comments are not a list of objects")
-    return CommentsRead(listed[:_MAX_COMMENTS_READ])
+    return CommentsRead(listed[:_MAX_COMMENTS_READ], public=answer.get("availability") == "public")
 
 
 def _ask(
@@ -143,10 +144,13 @@ def _ask(
 ) -> dict[str, Any]:
     if not installed():
         raise ReadFailed("not_installed", "yt-dlp is not installed in the service's environment")
+    item = link_providers.canonical_address(row, address)
+    if item is None or item.address != address:
+        raise ReadFailed("malformed", "the resolver requires the item's checked canonical address")
     scratch.mkdir(parents=True, exist_ok=True)
     answer_path = scratch / _ANSWER_FILE
     answer_path.unlink(missing_ok=True)
-    request = {"step": step, "address": address, "extractor": row.resolver, "hosts": list(row.hosts),
+    request = {"step": step, "address": item.address, "item_id": item.item_id, "extractor": row.resolver, "hosts": list(row.hosts),
                "max_bytes": row.max_bytes, **limits}
     process = subprocess.Popen(  # noqa: S603 - argv is this package's own module; nothing of the link reaches it
         [*child_command(), str(answer_path)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
@@ -302,6 +306,11 @@ def reason_for(failure: ReadFailed) -> str:
 
 def clock(seconds: int) -> str:
     return semantic_segments.format_ts(seconds)
+
+
+def caption_filename(item_id: str) -> str:
+    """The service-owned original name for a caption document."""
+    return f"captions-{item_id}.txt"
 
 
 def captions_document(address: str, captions: Captions, details: Details, read_on: dt.date) -> str:

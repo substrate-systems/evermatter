@@ -113,7 +113,7 @@ def facts(record: Mapping[str, Any], existing: Mapping[str, Any]) -> dict[str, A
 
 
 # What a closed record's job leaves behind that a later job reuses instead of reading or filing again.
-_KEPT = ("page", "sha256", "size", "kept", "held", "hold", "page_asked")
+_KEPT = ("page", "sha256", "size", "kept", "held", "hold", "page_asked", "comments_public")
 
 
 def reopened(existing: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:
@@ -128,7 +128,7 @@ def reopened(existing: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, 
         return existing | facts(new, existing) | {"updated_at": base._now()}
     carried = {key: existing[key] for key in _KEPT if key in existing}
     stated = new["stated"] if new["stated"] is not None else existing.get("stated")
-    protected = new["protected"] if new["protected"] is not None else existing.get("protected")
+    protected = bool(new["protected"]) or bool(existing.get("protected"))
     return new | carried | {"stated": stated, "protected": protected}
 
 
@@ -223,7 +223,7 @@ class _Job:
     def run(self) -> dict[str, Any] | None:
         from . import held_uploads, write_intake
 
-        if self.row is None or self.row.route != "media-text" or not reads_video(self.row):
+        if self.row is None or not reads_video(self.row, self.canonical):
             return {"comments": {"state": NOT_FETCHED, "reason": "this service no longer reads comments for this address",
                                  "next_step": "ask the operator of this service to turn the video reader on"}}
         with (
@@ -232,10 +232,10 @@ class _Job:
         ):
             self.principal = principal
             try:
-                paths = self._source()
-                self._read(paths)
-                page = self._page(paths)
-                self._pointer(paths, page)
+                sources = self._source()
+                self._read(sources)
+                page = self._page(sources)
+                self._pointer(sources, page)
             except _End as end:
                 return end.result
             except (_Stopping, base._RecordClosed):
@@ -250,16 +250,16 @@ class _Job:
 
         return principal_module.request_scope(principal_module.owner_principal(surface="library"))
 
-    def _lookup(self) -> list[str] | None:
-        """The vault paths of the address's Sources, read as the owner, or None while the index cannot answer."""
+    def _lookup(self) -> dict[str, Mapping[str, Any]] | None:
+        """The address's Sources as the owner sees them, or None while the index cannot answer."""
         with self._owner():
             found, available = duplicates.sources_by_url(
                 self.vault_root, self.canonical, limit=_MAX_SOURCES, include_protected=True)
         if not available:
             return None
-        return [hit.path for hit in found.sources] if found else []
+        return {hit.path: hit.payload.frontmatter for hit in found.sources} if found else {}
 
-    def _source(self) -> list[str]:
+    def _source(self) -> dict[str, Mapping[str, Any]]:
         from . import write_intake, write_intake_kept
 
         self._note(phase="source")
@@ -286,20 +286,24 @@ class _Job:
             if known or not queued.get("ref"):
                 found = self._lookup()
                 if found is not None:
-                    paths = sorted({*found, *([known] if known else [])})
-                    if paths:
-                        return paths
+                    if known and known not in found:
+                        found[known] = _source_page(self.vault_root, known)[0]
+                    if found:
+                        return found
             self._wait(deadline)
 
     # ----- 2. Read
 
-    def _read(self, paths: Sequence[str]) -> None:
+    def _read(self, sources: Mapping[str, Mapping[str, Any]]) -> None:
         self._note(phase="read")
-        if self.record.get("page") or self.record.get("sha256"):
+        page = self.record.get("page")
+        if page and not _dataset_present(self.vault_root, page):
+            self._note(**dict.fromkeys(_KEPT))
+        elif page or self.record.get("sha256"):
             return  # the page, or the bytes that become it, are kept: a restart reads nothing again
-        for path in paths:
-            link = _read_link(self.vault_root, path)
-            if link is not None and (rel := page_of(link)) is not None:
+        for frontmatter in sources.values():
+            link = _link_in(frontmatter)
+            if link is not None and (rel := page_of(link)) is not None and _dataset_present(self.vault_root, rel):
                 self._note(page=rel)  # another save, or an earlier job, filed it
                 return
         if not self._lane():
@@ -321,6 +325,8 @@ class _Job:
 
     def _read_in_lane(self) -> None:
         assert self.row is not None
+        if not reads_video(self.row, self.canonical):
+            raise _End({"comments": {"state": NOT_FETCHED, "reason": "this service no longer reads comments for this address"}})
         stated = self.record.get("stated")
         if stated is None:
             # A repeat save after the record expired carries no count, and the site's count is only in the text step.
@@ -357,7 +363,7 @@ class _Job:
         staged.write_bytes(data)
         os.replace(staged, path)  # the bytes are whole or absent; the record names them only after this
         self._note(sha256=hashlib.sha256(data).hexdigest(), size=len(data), kept=reduced.kept, held=reduced.held,
-                   stated=reduced.stated)
+                   stated=reduced.stated, comments_public=read.public)
 
     @staticmethod
     def _read_failure(failure: media_text.ReadFailed) -> BaseException:
@@ -367,25 +373,37 @@ class _Job:
 
     # ----- 3. Page
 
-    def _protected(self, paths: Iterable[str]) -> bool:
-        """Whether the discussion page is owner-only: the video is not public, or a Source of the address is raw-protected."""
+    def _access(self, sources: Mapping[str, Mapping[str, Any]]) -> tuple[bool, list[str]]:
+        """A separate Evidence page must preserve the restrictions on every Source it serves."""
+        from . import sensitivity_classes
         from .governance import raw_protection
 
-        return bool(self.record.get("protected")) or any(raw_protection.marked(path) for path in paths)
+        sensitivity = sorted({
+            name for frontmatter in sources.values() for name in sensitivity_classes.classes_of(frontmatter)
+        })
+        protected = (
+            self.record.get("comments_public") is not True
+            or bool(self.record.get("protected"))
+            or bool(sensitivity)
+            or any(raw_protection.marked(path) for path in sources)
+        )
+        return protected, sensitivity
+
+    def _stem(self) -> str:
+        assert self.row is not None
+        return "-".join(
+            "".join(c if c.isalnum() or c in "-_" else "-" for c in part.lower())[:80]
+            for part in (self.row.resolver or self.row.key, self.record["request"]["item_id"]) if part) or "video"
 
     def _name(self) -> str:
-        assert self.row is not None
-        stem = "-".join(
-            "".join(c if c.isalnum() or c in "-_" else "-" for c in part.lower())[:80]
-            for part in (self.row.resolver or self.row.key, self.record["request"]["item_id"]) if part)
         # The bytes are part of the name: a later read of the same video brings other comments, and Evidence never
         # overwrites, so an older file of the video would refuse them for good.
-        return f"{stem or 'video'}-{self.record['sha256'][:12]}-discussion.json"
+        return f"{self._stem()}-{self.record['sha256'][:12]}-discussion.json"
 
-    def _page(self, paths: Sequence[str]) -> str:
+    def _page(self, sources: Mapping[str, Mapping[str, Any]]) -> str:
         self._note(phase="page")
         deadline = self._deadline()
-        protected = self._protected(paths)
+        protected, sensitivity = self._access({**sources, **(self._lookup() or {})})
         while not self.record.get("page"):
             hold = self.record.get("hold")
             if hold is None or not base._still_held(hold):
@@ -402,7 +420,7 @@ class _Job:
                 hold = self._hold()
                 self._note(hold=hold, page_asked=False)
             self._note(page_asked=True)  # from here the page can exist, whatever becomes of this process
-            page = self._file(hold, protected)
+            page = self._file(hold, protected, sensitivity)
             if page:
                 self._note(page=page)
                 break
@@ -448,7 +466,7 @@ class _Job:
                 content_type="application/json", max_bytes=min(self.row.max_bytes, query_data.MAX_FILE_BYTES),
                 secret=secrets.token_urlsafe(32))
 
-    def _file(self, hold: Mapping[str, Any], protected: bool) -> str | None:
+    def _file(self, hold: Mapping[str, Any], protected: bool, sensitivity: list[str]) -> str | None:
         """File the held bytes as an Evidence page; the page's path, or None when the answer names none yet."""
         from . import serving_vault, write_intake, write_intake_kept, writer_lease
 
@@ -463,7 +481,7 @@ class _Job:
                 reply = write_intake.invoke_in_background(
                     self.principal, descriptor, command, self.vault_root, scope=settings["scope"],
                     category=settings["category"], files=[hold["file"]], description=f"The reduced comments of {self.canonical}",
-                    raw_protection=protected, idempotency_key=identity,
+                    raw_protection=protected, sensitivity=sensitivity or None, idempotency_key=identity,
                     idempotency_principal_scope=self.principal.audience_id, mutation_request_id=str(uuid.uuid4()))
         except base.OpError as error:
             if error.code in write_intake.RETRY_REFUSALS:
@@ -499,20 +517,36 @@ class _Job:
 
     # ----- 4. Pointer
 
-    def _pointer(self, paths: Sequence[str], page: str) -> None:
+    def _pointer(self, sources: Mapping[str, Mapping[str, Any]], page: str) -> None:
         self._note(phase="pointer")
         # Every Source of the address, as the owner sees it now: a Source that landed after the Source phase listed
         # its paths gets the pointer too.
-        found = self._lookup()
         deadline = self._deadline()
-        for path in sorted({*paths, *(found or [])}):
-            if _read_link(self.vault_root, path) is None:
-                self._set(path, page, deadline)
-        missing = [p for p in sorted({*paths, *(found or [])}) if _read_link(self.vault_root, p) is None]
+        targets = {**sources, **(self._lookup() or {})}
+        for path, frontmatter in sorted(targets.items()):
+            previous = _link_in(frontmatter)
+            if self._needs_pointer(previous):
+                self._set(path, page, previous, deadline)
+        missing = [path for path in targets if self._needs_pointer(_read_link(self.vault_root, path))]
         if missing:
             raise _End(_failed("the discussion page was filed but a Source does not point to it yet", sources=len(missing)))
 
-    def _set(self, path: str, page: str, deadline: float) -> None:
+    def _needs_pointer(self, link: str | None) -> bool:
+        from .governance import raw_protection
+
+        if link is None:
+            return True
+        if (page := page_of(link)) is None:
+            return False
+        # A retry can repair a broken pointer from this job, but it does not replace a custom discussion link.
+        name = Path(page).name.removeprefix(raw_protection.PREFIX)
+        return (
+            name.startswith(self._stem() + "-")
+            and name.endswith("-discussion.json.md")
+            and not _dataset_present(self.vault_root, page)
+        )
+
+    def _set(self, path: str, page: str, previous: str | None, deadline: float) -> None:
         from . import serving_vault, write_intake, writer_lease
         from .command_surface import Command
         from .set_frontmatter_field import SetFrontmatterError
@@ -524,11 +558,13 @@ class _Job:
             try:
                 with serving_vault.admitted_work(), writer_lease.as_background_work():
                     write_intake.invoke_in_background(
-                        self.principal, descriptor, command, self.vault_root, path=path, value=page,
+                        self.principal, descriptor, command, self.vault_root, path=path, value=page, previous=previous,
                         idempotency_key=f"link-comments-pointer:{path}:{page}",
                         idempotency_principal_scope=self.principal.audience_id, mutation_request_id=str(uuid.uuid4()))
                 return
             except SetFrontmatterError as error:
+                if error.code == "STALE_EDIT":
+                    return  # the final check reads the owner's newer pointer
                 raise _End(_failed(f"the pointer to the comments was refused: {error.reason}", code=error.code)) from error
             except base.OpError as error:
                 if error.code not in write_intake.RETRY_REFUSALS:
@@ -536,14 +572,21 @@ class _Job:
             self._wait(deadline)  # busy, warming or moved: the same call is asked again, and the pointer is set once
 
 
-def _write_pointer(vault_root: Path, *, path: str, value: str) -> dict[str, Any]:
-    """The leaf of the pointer command: set `discussion` on a Source that has none, through the governed pointer write."""
+def _write_pointer(vault_root: Path, *, path: str, value: str, previous: str | None) -> dict[str, Any]:
+    """Write the discussion only against the Source revision that still holds the expected pointer."""
     from . import link_record, set_frontmatter_field
+    from .vault import parse_frontmatter, read_guarded_text
+
+    text, guard = read_guarded_text(vault_root, vault_root / path)
+    current = parse_frontmatter(text)[0].get(link_record.DISCUSSION_FIELD)
+    expected = (None, "", []) if previous is None else (previous, [previous])
+    if current not in expected:
+        return {"written": False}
 
     # The same link that a save of a page with `discussion` writes, refused unless the caller may read the page in full.
     set_frontmatter_field.set_pointer_field(
         vault_root, path=path, field=link_record.DISCUSSION_FIELD, value=link_record.discussion_link(vault_root, value),
-        why=_WHY, expected_hash=None)
+        why=_WHY, expected_hash=guard.expected_content_hash)
     return {"written": True}
 
 
@@ -570,15 +613,28 @@ def _record(vault_root: Path, canonical: str) -> dict[str, Any] | None:
 _UNSEEN = {"state": NOT_FETCHED, "reason": "this sign-in can read none for this video"}
 
 
+def _dataset_present(vault_root: Path, page: str) -> bool:
+    """A discussion card alone cannot supply dataset rows."""
+    from . import originals
+
+    return originals.original_state(vault_root, page.removesuffix(".md"), strict_companion=True).state != "missing"
+
+
 def _comments_part(
     vault_root: Path, record: Mapping[str, Any] | None, pages: Iterable[Mapping[str, Any]], *, owner: bool
 ) -> dict[str, Any]:
+    from .governance import egress
+
     for frontmatter in pages:
         link = _link_in(frontmatter)
         if link is None or (page := page_of(link)) is None:
             continue
-        if duplicates.withheld(vault_root, page):
+        if duplicates.withheld(vault_root, page) or egress.release_level_for_path_only(
+            vault_root, page.removesuffix(".md")
+        ) < egress.LEVEL_FULL:
             return dict(_UNSEEN)
+        if not _dataset_present(vault_root, page):
+            continue
         part: dict[str, Any] = {"state": PRESENT, "page": page}
         counts = (record or {}).get("result") or {}
         counts = counts.get("comments") or {}
@@ -608,11 +664,11 @@ def _comments_part(
             "next_step": "save the link again to ask for them"}
 
 
-def _frontmatter(vault_root: Path, path: str) -> Mapping[str, Any]:
+def _source_page(vault_root: Path, path: str) -> tuple[Mapping[str, Any], str]:
     from .vault import parse_frontmatter, read_guarded_text
 
     text, _guard = read_guarded_text(vault_root, vault_root / path)
-    return parse_frontmatter(text)[0]
+    return parse_frontmatter(text)[0], text
 
 
 def _link_in(frontmatter: Mapping[str, Any]) -> str | None:
@@ -622,15 +678,16 @@ def _link_in(frontmatter: Mapping[str, Any]) -> str | None:
 
 def _read_link(vault_root: Path, path: str) -> str | None:
     try:
-        return _link_in(_frontmatter(vault_root, path))
+        return _link_in(_source_page(vault_root, path)[0])
     except (OSError, ValueError):
         return None
 
 
-def reads_video(row: link_providers.ProviderRow) -> bool:
-    """Whether this service reads the videos of the row: a row that is not on keeps only the link, and states no parts."""
+def reads_video(row: link_providers.ProviderRow, address: str) -> bool:
+    """Use the host the resolver actually opens when evaluating a host restriction."""
     try:
-        return policy.any_route_on(policy.load_setting(), row.hosts[0])
+        host = urlsplit(address).hostname
+        return row.route == "media-text" and host is not None and policy.verdict(row, host, policy.load_setting()).state == "on"
     except policy.SettingError:
         return False
 
@@ -640,47 +697,66 @@ def names_video(canonical: str) -> bool:
     if policy.item_of(canonical) is None:  # first, because it also answers for an address that does not parse
         return False
     row = policy.host_row((urlsplit(canonical).hostname or "").lower())
-    return row is not None and row.route == "media-text" and reads_video(row)
+    return row is not None and reads_video(row, canonical)
 
 
-def parts_for(vault_root: Path, canonical: str, sources: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
-    """The state of the captions and the comments of the video at `canonical`, given its Sources as the caller sees them.
+def _captions_part(pages: Sequence[tuple[Mapping[str, Any], str]], filename: str) -> dict[str, Any] | None:
+    from . import document_forms, preserve
 
-    None for an address that no `media-text` row reads, such as a channel or a playlist. `sources` lists dicts with a vault `path` and `holds_content`.
-    """
+    pending = False
+    failed = False
+    for frontmatter, text in pages:
+        if (
+            frontmatter.get("document_form") != document_forms.FULL_TEXT
+            or frontmatter.get("original_filename") != filename
+        ):
+            continue
+        method = str(frontmatter.get("extracted_by") or "")
+        if method == "pending":
+            pending = True
+        elif method.startswith("failed:"):
+            failed = True
+        elif preserve.extracted_text(text).strip():
+            return {"state": PRESENT}
+    if pending:
+        return {"state": PENDING}
+    if failed:
+        return {"state": FAILED, "reason": "the service could not extract the saved caption text",
+                "next_step": "ask the operator to retry text extraction for this Source"}
+    return None
+
+
+def parts_for(vault_root: Path, canonical: str, pages: Sequence[tuple[Mapping[str, Any], str]]) -> dict[str, Any] | None:
+    """Report the parts from Sources that the calling operation already read and authorised."""
     from .governance import raw_protection
     from .governance.principal import effective_principal
 
-    if not names_video(canonical):
+    item = policy.item_of(canonical)
+    if item is None or not names_video(canonical):
         return None
-    # Only the owner asks for a video, so only the owner reads what became of it. Any other caller gets what the Sources
-    # that they may read show, and the same answer for a video that the owner keeps private and one that nobody saved.
     owner = raw_protection.is_owner(effective_principal())
     record = _record(vault_root, canonical) if owner else None
-    pages = {s["path"]: _frontmatter(vault_root, s["path"]) for s in sources}  # one that cannot be read raises: its parts are unknown
-    holding = [pages[s["path"]] for s in sources if s.get("holds_content")]
-    if holding:
-        pending = any(str(page.get("extracted_by", "")).strip().lower() == "pending" for page in holding)
-        captions: dict[str, Any] = {"state": PENDING if pending else PRESENT}
+    stored = _captions_part(pages, media_text.caption_filename(item.item_id))
+    if stored is not None:
+        captions = stored
     elif record is not None and record.get("captions"):
-        captions = dict(record["captions"])
+        checked = record["captions"]
+        captions = dict(checked) if checked.get("state") != PRESENT else {
+            "state": NOT_FETCHED, "reason": "the recorded caption text is no longer readable",
+            "next_step": "open the saved Source to check its text"}
     elif not owner:
         captions = dict(_UNSEEN)
     else:
-        captions = {"state": NOT_FETCHED, "reason": "no Source of this video holds its captions, and the service holds no record of a failed read",
+        captions = {"state": NOT_FETCHED, "reason": "no Source of this video holds captions that can be read now",
                     "next_step": "save the link again to read them"}
-    return {"captions": captions, "comments": _comments_part(vault_root, record, pages.values(), owner=owner)}
+    return {"captions": captions, "comments": _comments_part(
+        vault_root, record, (frontmatter for frontmatter, _ in pages), owner=owner)}
 
 
-def parts(vault_root: Path, canonical: str, extra: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any] | None:
-    """`parts_for` the Sources that the caller may see at `canonical`, and `extra` that the caller already holds."""
-    listed = sources_by_url.lookup(vault_root, canonical)
-    if listed["state"] == "unknown" and not extra:
-        return None  # the index cannot say which Sources hold the video, so no part is stated
-    known = {s["path"]: s for s in listed["sources"]}
-    for source in extra:
-        known.setdefault(source["path"], source)
-    return parts_for(vault_root, canonical, list(known.values()))
+def parts(vault_root: Path, canonical: str, source_path: str | None = None) -> dict[str, Any] | None:
+    """Read the released Source from this save. Do not look up every copy of its address."""
+    pages = [_source_page(vault_root, source_path)] if source_path and not duplicates.withheld(vault_root, source_path) else []
+    return parts_for(vault_root, canonical, pages)
 
 
 PARTS_UNCHECKED = "the captions and comments of this video could not be checked just now; ask again for this reply to see them"

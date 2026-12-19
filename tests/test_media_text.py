@@ -47,7 +47,7 @@ def test_the_child_sees_only_the_checked_request_and_a_closed_environment(row, c
 
     (seen,) = child.starts(scratch)
     assert seen["request"] == {"step": "text", "address": ADDRESS, "extractor": "Youtube", "hosts": ["youtube.com", "youtu.be"],
-                               "max_bytes": 26214400}
+                               "item_id": "abcdefghijk", "max_bytes": 26214400}
     assert seen["argv"] == [str(scratch / "answer.json")]
     assert "EVERMATTER_TEST_SECRET" not in seen["environ"]
     assert seen["environ"]["HTTPS_PROXY"] == "http://proxy.example.test:3128"
@@ -136,6 +136,7 @@ def test_the_comments_read_passes_its_limits_and_returns_the_comments(row, child
     read = media_text.read_comments(row, ADDRESS, scratch=scratch, stop=threading.Event(), max_comments=250)
 
     assert [c["id"] for c in read.comments] == ["c0", "c1", "c2"]
+    assert read.public
     assert child.starts(scratch)[0]["request"]["max_comments"] == 250
     assert child.starts(scratch)[0]["request"]["max_replies"] == media_text.MAX_REPLIES_PER_THREAD
 

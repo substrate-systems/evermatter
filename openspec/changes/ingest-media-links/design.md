@@ -50,7 +50,9 @@ The parent starts `python -m evermatter.link_resolver_child` for each read:
 
 The time limit is 60 seconds for `text` and 10 minutes for `comments`. A comments job whose record holds no stated count runs a `text` step first.
 
-Remaining risk: yt-dlp opens its own connections, so the fetcher's public-address check does not cover it, and the extractor may follow an address that the site's own response names. The fixed start address, the single extractor and the caption-host check bound where it can go. No sandbox is added, because the other media children have none.
+The parent applies the host policy to the requested and canonical addresses. A resumed discussion read checks the canonical host again. The child allows one extractor and rejects indirect results or an ID mismatch before it uses captions or comments. The child's HTTP handler uses an empty cookie jar that discards cookies, including during redirects.
+
+Remaining risk: yt-dlp opens its own connections, so the fetcher's public-address check does not cover them. The canonical start address, the single extractor and the caption-host check bound the read.
 
 ### D3. The exception to the fetch rules
 
@@ -118,7 +120,9 @@ The job writes each phase to its record before it starts the next:
 3. **Page.** Hold the bytes, write the hold to the record, and file them with the command behind `save_evidence` (`preserve_artifacts`) under an identity made from that hold. While the hold lives, a restart repeats the same call with the same identity. This write never queues. When the store refuses the page or the pointer because it is busy, the job asks again under the same identity, so that each write lands once. The file's name holds the video's id and a part of the hash of the bytes, so a later read with other comments gets its own page. When the hold has expired after such a call, or the store answers that the name is taken, the job reads the page under that name. It uses the page when the page records the same bytes. When there is none after an expired hold, it takes a new hold. When the name is taken and no page records these bytes, the job closes as `failed`, and the next save of the link reads the comments again. The duplicate index cannot serve here, because it keeps no hash for a dataset file. When the page cannot be read, the job gives up the lane and asks again later. It closes as `failed` after one hour of this, counted anew after a restart, and it keeps the bytes for the next save of the link.
 4. **Pointer.** Set `discussion` on each Source of the address that has none. An agent cannot do this: `set_frontmatter_field` refuses a Source, and a curation step needs the person's confirmation. A small internal command calls `set_pointer_field`, as `classify_page` does for its own field, and writes only an empty `discussion`. It runs in the background as the owner who asked, as the save itself runs.
 
-The private folder is deleted when the job has its page, and otherwise with the record. The discussion page has `raw_protection` when its Source has it, or when the site does not state that the video is public.
+The private folder is deleted when the job has its page, and otherwise with the record. The discussion carries the sensitivity classes of its Sources. Any of those classes or a protected Source keeps the discussion owner-only. An unknown or non-public result from the comments read also keeps it owner-only.
+
+A repeat save checks that the discussion's dataset is available. If a previously filed dataset is missing, the job reads it again and repairs its own pointer. The pointer write compares the expected pointer and Source revision. A page read uses the Source already released to the caller. A URL lookup reuses the authorised Source metadata it already read.
 
 The default limit is 1,000 comments. `EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS` replaces it when the owner sets it. The limit on replies exists because without it a few busy threads fill the whole file.
 

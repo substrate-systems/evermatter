@@ -106,10 +106,10 @@ def text_answer(*, with_captions: bool = True, **detail_changes) -> dict:
             "captions": captions() if with_captions else None}
 
 
-def comments_answer(count: int = 3) -> dict:
+def comments_answer(count: int = 3, *, availability: str | None = "public") -> dict:
     listed = [{"id": f"c{n}", "parent": "root", "text": f"comment {n}", "author": "A Reader", "like_count": n}
               for n in range(count)]
-    return {"ok": True, "step": "comments", "comments": listed}
+    return {"ok": True, "step": "comments", "comments": listed, "availability": availability}
 
 
 def failure(cause: str) -> dict:
