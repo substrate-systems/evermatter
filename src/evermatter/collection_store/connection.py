@@ -1363,8 +1363,7 @@ class ReaderPool:
     """Read-only connections that one writer tenure lends to any thread, one borrower at a time.
 
     A fresh open pays a connect and a schema parse (about 3.5 ms) on every read, and the cached writer
-    already outlives those reads. The pool belongs to its ``WriterConnection``, or to one recall request
-    (``request_readers``), and closes with its owner: an idle
+    already outlives those reads. The pool belongs to its ``WriterConnection`` and closes with it: an idle
     reader outliving the writer would keep the last commits in the WAL, block ``journal_mode=DELETE``
     and, on Windows, a replacement of the file. A lend that finds no idle reader opens one, and a lend
     that no longer fits (the pool is closed or full, or the file changed) falls back to what every read
@@ -1458,47 +1457,6 @@ class ReaderPool:
                     self._idle[head].append(_Idle(conn, identity))
                     return
         _close_quietly(conn)
-
-
-#: The thread that opened the current request's own reader pools, and those pools by store path (`request_readers`).
-_REQUEST_READERS: ContextVar[tuple[int, dict[Path, ReaderPool]] | None] = ContextVar(
-    "collection_store_request_readers", default=None
-)
-
-
-@contextmanager
-def request_readers() -> Iterator[None]:
-    """Let one request lend its own read-only readers again, where no serving writer lends any, then close them.
-
-    Without a writer's pool (``runtime.reader_pool``), every store read of a request opened and parsed the store
-    afresh, many times per recall. Inside this scope those reads borrow from a pool that belongs to this request
-    and to the thread that opened it: any other thread, one that copied this context included, opens its own
-    reader. A lend starts with no transaction and returns with none (``ReaderPool``), so a commit made during
-    the request, the request's own included, is what the next lend reads. A nested scope joins the outer one.
-    """
-    if _REQUEST_READERS.get() is not None:
-        yield
-        return
-    pools: dict[Path, ReaderPool] = {}
-    token = _REQUEST_READERS.set((threading.get_ident(), pools))
-    try:
-        yield
-    finally:
-        _REQUEST_READERS.reset(token)
-        for pool in pools.values():
-            pool.close()
-
-
-def request_pool(path: Path) -> ReaderPool | None:
-    """The current request's own pool for the store at ``path`` on the thread that opened it, else None."""
-    held = _REQUEST_READERS.get()
-    if held is None or held[0] != threading.get_ident():
-        return None
-    key = Path(path)
-    pool = held[1].get(key)
-    if pool is None:
-        pool = held[1][key] = ReaderPool(key)
-    return pool
 
 
 def _quiet(conn: sqlite3.Connection) -> bool:

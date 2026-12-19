@@ -335,15 +335,13 @@ class _Publisher:
 
 
 def reader_pool(root, path):
-    """The reader pool of the serving runtime's cached writer for the store at ``path``, else the request's own.
+    """The reader pool of the serving runtime's cached writer for the store at ``path``, else None.
 
-    The serving writer's pool is missing where no runtime serves ``root`` here, it holds no live writer, or
-    that writer is not on this store file (R2); a recall request then lends its own readers
-    (``connection.request_readers``). None means open a fresh reader, as every read did before the pool.
+    None means open a fresh reader, as every read did before the pool: no runtime serves ``root``
+    here, it holds no live writer, or that writer is not on this store file (R2).
     """
     runtime = _SERVING.get(root) or _SERVING.get(Path(root).resolve())
-    pool = None if runtime is None else runtime.reader_pool(path)
-    return pool if pool is not None else connection.request_pool(path)
+    return None if runtime is None else runtime.reader_pool(path)
 
 
 def flush_for_export(vault_root, *, timeout=30.0):

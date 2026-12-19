@@ -2422,7 +2422,7 @@ def collection_manifests(
     published = published_collection_manifests(vault_root, generation, token=token)
     if published is not None:
         return published
-    from . import recall_scope, structured_collections
+    from . import recall_request, structured_collections
     from .cli_ops import OpError
     from .collection_store import runtime as store_runtime
     from .collection_store.connection import CollectionStoreError
@@ -2443,7 +2443,7 @@ def collection_manifests(
         # This answer is never published, so each ask in one recall walked the vault again. The request
         # keeps it and the next request asks anew; a published miss still pays (and is cut) on its own.
         with within_request_budget():
-            return recall_scope.memo(
+            return recall_request.memo(
                 ("working-set-unpublished-manifests", _vault_key(vault_root), int(generation),
                  sidecar_identity(token)),
                 discover,

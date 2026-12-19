@@ -1,16 +1,16 @@
-"""One recall request's scope: one policy, the request's own store readers and its per-request answers.
+"""One recall request's scope: one policy and its per-request answers.
 
 A recall (``activate_context``, ``search``, ``ask_memory``) asks the same governance questions about many
-paths. Without this scope each check loaded and validated the policy again, opened and parsed the store
-again, and repeated answers that cannot change inside one read. The scope holds them for the request
-and drops them when it ends, so a change made between two requests is what the next one reads.
+paths. Without this scope each check loaded and validated the policy again and repeated answers that cannot
+change inside one read. The scope holds them for the request and drops them when it ends, so a change made
+between two requests is what the next one reads.
 """
 
 from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, TypeVar
 
@@ -26,20 +26,19 @@ def request() -> Iterator[None]:
 
     Every check inside one request sees one policy, the one its first check loads; a policy change
     takes effect at the next request. Only a read opens this scope, as for
-    ``policy.request_policy_snapshot``. The request's readers hold no transaction between reads, so a
-    read that follows a commit, one the request made included, sees it.
+    ``policy.request_policy_snapshot``.
     """
     if _OWNER.get() is not None:
         yield
         return
-    from .collection_store import connection
     from .governance import policy
 
-    with ExitStack() as scope:
-        scope.callback(_OWNER.reset, _OWNER.set(threading.get_ident()))
-        scope.enter_context(policy.request_policy_snapshot())
-        scope.enter_context(connection.request_readers())
-        yield
+    token = _OWNER.set(threading.get_ident())
+    try:
+        with policy.request_policy_snapshot():
+            yield
+    finally:
+        _OWNER.reset(token)
 
 
 def active() -> bool:

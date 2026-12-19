@@ -166,7 +166,7 @@ from . import public_tools as public_tools_module
 from . import query_data as query_data_module
 from . import readiness as readiness_module
 from . import readings_schema as readings_schema_module
-from . import recall_scope as recall_scope_module
+from . import recall_request as recall_request_module
 from . import recall_timing as recall_timing_module
 from . import reconcile as reconcile_module
 from . import record_memory as record_memory_module
@@ -3865,7 +3865,7 @@ def op_search(
         status, and media markers.
     """
     limit = max(1, min(int(limit), 50))
-    with recall_scope_module.request():
+    with recall_request_module.request():
         raw = op_find(
             vault_root,
             query=query,
@@ -7615,9 +7615,9 @@ def op_ask_memory(
     if result_level == "passage":
         from . import passage_evidence
 
-        with recall_scope_module.request():
+        with recall_request_module.request():
             return passage_evidence.search_memory(vault_root, locals())
-    with recall_timing_module.measure_recall(include_timings) as trace, recall_scope_module.request():
+    with recall_timing_module.measure_recall(include_timings) as trace, recall_request_module.request():
         # Reuse request-local placement and policy work; terminal egress opens fresh scopes.
         with state_paths_module.resolution_scope():
             result = op_find(
@@ -8011,9 +8011,9 @@ def op_activate_context(
 
         with egress_module.disclosure_boundary(vault_root, "activate_context", join_existing=True) as collector:
             try:
-                # One policy, the request's own store readers and its memos for the whole activation
-                # (`recall_scope`), its ownership finish included.
-                with recall_scope_module.request(), ownership.read_scope(vault_root, finalize=True):
+                # One policy and one set of request memos for the whole activation (`recall_request`). On the
+                # dispatcher door the ownership finish runs after this returns (`writer_lease`), outside the scope.
+                with recall_request_module.request(), ownership.read_scope(vault_root, finalize=True):
                     bounded = working_set_conversation_module.bound(conversation)
                     if trigger == "user_turn" and turn == "" and conversation is None and not anchor:
                         packet = hook_cadence_carrier_module.recovery_packet()

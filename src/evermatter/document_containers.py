@@ -22,7 +22,7 @@ from typing import BinaryIO
 
 import yaml
 
-from . import archive_members, originals, recall_scope, reserved_paths, state_paths, vault
+from . import archive_members, originals, recall_request, reserved_paths, state_paths, vault
 from .vault import (
     MISSING_CONTENT_HASH,
     FrontmatterError,
@@ -530,7 +530,7 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
     # A recall asks again about the spellings it already decided. A spelling that this request's stored
     # metadata proved unclaimed stays so for the request's snapshot, which the memo lives and ends with.
     proven: set[str] | None = None
-    if content is None and artifact_copy is None and not _OVERLAY.get() and recall_scope.active():
+    if content is None and artifact_copy is None and not _OVERLAY.get() and recall_request.active():
         request_memo = vault_store_read.request_memo(root)
         if request_memo is not None:
             proven = request_memo.setdefault("container-unclaimed-spellings", set())

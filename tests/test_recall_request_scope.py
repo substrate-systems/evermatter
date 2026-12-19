@@ -1,8 +1,8 @@
-"""One recall request decides on one policy and keeps its own readers and answers; the next request sees any change.
+"""One recall request decides on one policy and keeps its answers; the next request sees any change.
 
-`activate_context`, `search` and `ask_memory` open `recall_scope.request()`. The store-mode cases run the real
+`activate_context`, `search` and `ask_memory` open `recall_request.request()`. The store-mode cases run the real
 dispatcher (`invoke_command`), so the request's pinned snapshot, its ownership finish and the terminal filter all
-run. "Without the scope" is the same request with `recall_scope.request` replaced by a no-op, which is how every
+run. "Without the scope" is the same request with `recall_request.request` replaced by a no-op, which is how every
 recall ran before the scope existed.
 """
 
@@ -26,8 +26,7 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vocabulary_delta import _keys, _promote
 from test_vocabulary_registries import _served
 
-from evermatter import delete_file, recall_scope, schema
-from evermatter.collection_store import connection
+from evermatter import delete_file, recall_request, schema
 from evermatter.governance import egress, lifecycle
 from evermatter.governance import policy as policy_module
 from evermatter.governance.principal import request_scope
@@ -88,7 +87,7 @@ def test_a_recall_answers_every_caller_alike_with_and_without_its_scope(store_va
     for scoped in (False, True):
         with monkeypatch.context() as patch:
             if not scoped:
-                patch.setattr(recall_scope, "request", nullcontext)
+                patch.setattr(recall_request, "request", nullcontext)
             for caller, scope in CALLERS.items():
                 with scope(), counted_policy_loads() as count:
                     answers[scoped, caller] = recall(store_vault, name)
@@ -129,35 +128,13 @@ def test_a_registry_promotion_between_two_recalls_reaches_the_second(tmp_path, m
     assert _keys(second.get("vocabulary_delta")) == ["vault.hosts"]
 
 
-def test_a_governed_deletion_inside_a_recall_request_is_what_its_next_read_sees(served, monkeypatch):
-    """A request reader that holds its snapshot across the request's own write, or a kept answer that hides it.
-
-    The same pooled reader serves a read before the deletion and one after it, so the second read proves that
-    the reader held no transaction across the commit.
-    """
+def test_a_governed_deletion_inside_a_recall_request_is_what_its_next_read_sees(served):
+    """A kept answer that hides the request's own write from its next read."""
     govern(served, BETA)
-    # The readers themselves, not their ids: a closed reader's id can name the next one opened.
-    lent: list[list[object]] = [[], [], []]  # before, during and after the deletion
-    phase = [0]
-    real_lend = connection.ReaderPool.lend
-
-    @contextmanager
-    def lend(self, **kwargs):
-        with real_lend(self, **kwargs) as conn:
-            if self is connection.request_pool(self.path):
-                lent[phase[0]].append(conn)
-            yield conn
-
-    monkeypatch.setattr(connection.ReaderPool, "lend", lend)
-    with recall_scope.request():
+    with recall_request.request():
         assert read.page_exists(served, BETA)
         assert not lifecycle.is_tombstoned(served, BETA)
-        phase[0] = 1
         result = delete_file.delete_file(served, path=BETA, confirm=True, force_orphan=True)
-        phase[0] = 2
         assert not read.page_exists(served, BETA)
         assert read.page_exists(served, result.trash_path)
         assert lifecycle.is_tombstoned(served, BETA)
-    assert any(after is before for before in lent[0] for after in lent[2]), lent
-    # The request's readers close with it.
-    assert connection.request_pool(connection.store_path(served)) is None

@@ -694,7 +694,7 @@ def test_an_unpublished_discovery_serves_one_activation_and_never_the_next(
     An activation keeps its first answer for the rest of its request. The next request asks anew under the same
     key, so it finds a collection added in between.
     """
-    from evermatter import recall_scope
+    from evermatter import recall_request
     from evermatter.collection_store import connection
     from evermatter.collection_store import runtime as store_runtime
 
@@ -720,7 +720,7 @@ def test_an_unpublished_discovery_serves_one_activation_and_never_the_next(
     assert len(discovered) == 1, "the routing and current-state stages share the activation's one discovery"
 
     def manifests_of_one_request() -> set[str]:
-        with recall_scope.request():
+        with recall_request.request():
             working_set_index.collection_manifests(vault, 1)
             return {str(manifest.path) for manifest in working_set_index.collection_manifests(vault, 1)}
 
@@ -729,6 +729,8 @@ def test_an_unpublished_discovery_serves_one_activation_and_never_the_next(
     after = manifests_of_one_request()
     assert len(discovered) == 3, "each request discovers once"
     assert added not in before and added in after
+
+
 def test_removed_collection_yields_no_rows_rather_than_raising(vault: Path) -> None:
     """T4: a manifest that vanished fails closed for its own collection only.
 
