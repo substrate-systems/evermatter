@@ -99,7 +99,7 @@ from .find_types import ParsedPage, RankingInputs, RankingPage
 from .find_types import emitted_parent as page_emitted_parent
 from .kbdir import managed_join, managed_root, managed_root_rel, managed_split_parts
 from .log_events import log_event
-from .published_admission import Admission, admission_of, deciding
+from .published_admission import Admission, AdmittedPredicate, admission_of, deciding
 
 if TYPE_CHECKING:
     from . import note_types
@@ -13741,12 +13741,15 @@ class LexicalStore:
             cut = _released_cut(self.vault_root, context.release_purpose) if context.caller_release else None
             from . import catalogue_read_model
 
-            # Names the request's generation and key, and counts why the read model could not; today's path serves.
-            catalogue_read_model.keyed(self.vault_root, (
-                context.visible if cut is None
-                else catalogue_read_model.CutLeg(cut, context.release_purpose, context.visible),
-            ))
-            if cut is not None:
+            leg = (context.visible if cut is None
+                   else catalogue_read_model.CutLeg(cut, context.release_purpose, context.visible))
+            # The request's generation and key, or None (counted by reason in status) when today's path serves.
+            keyed = catalogue_read_model.keyed(self.vault_root, (leg,))
+            served = None if keyed is None else catalogue_read_model.admitted(self.vault_root, keyed, leg, candidates)
+            if served is not None and catalogue_read_model.mode() != catalogue_read_model.PARITY:
+                # The key's verdicts are the published plan's storage: no plan entry and no signature map is kept.
+                context.admitted_paths = served
+            elif cut is not None:
                 from .vault_store import read as store_read
 
                 context.admitted_paths = store_read.cut_admitted(self.vault_root, cut, candidates, context.visible)
@@ -13761,6 +13764,10 @@ class LexicalStore:
                 )
                 verdicts = self._publish_verdicts(plan, admission)
                 context.admitted_paths = {path for path in candidates if verdicts[path]}
+            if served is not None and served is not context.admitted_paths:
+                catalogue_read_model.compare_paths(
+                    self.vault_root, "admitted_paths", keyed[0], served, context.admitted_paths,
+                )
             # Checked only where configuration allows catalogue ranking: its
             # statistics count every page row, raw material and pages outside
             # the scope included. Stops at the first withheld row.
@@ -15382,10 +15389,11 @@ class LexicalStore:
         self,
         scope: str,
         checkpoint: Any | None,
-        admission: Admission,
+        admission: Admission | None,
         candidates: Set[str],
         *,
         live: Set[str] = frozenset(),
+        leg: Callable[[str], bool] | None = None,
     ) -> frozenset[str] | None:
         """The `candidates` a caller's admission allows, deciding only changed pages.
 
@@ -15396,27 +15404,53 @@ class LexicalStore:
         decides afresh rather than serving an older or an empty set. `live`
         names pages under pending custody: their catalogue row is older than
         the page, so they are always decided here and never published.
+
+        `leg` is the predicate that offers `admission`. While the catalogue read model serves, the key of `leg`
+        reads the read model's verdicts instead of a published plan, so a predicate with no admission that the
+        read model keys (the owner's marker-owned release) is served too.
         """
-        identity = admission.identity()
-        if identity is None:
+        from . import catalogue_read_model
+
+        leg = leg if leg is not None else AdmittedPredicate(admission) if admission is not None else None
+        identity = admission.identity() if admission is not None else None
+        keyed = None if leg is None else catalogue_read_model.keyed(self.vault_root, (leg,))
+        if identity is None and keyed is None:
             return None
         backend_name = backend()
         if backend_name == "python" or self._sidecar_unreadable():
             return None
+        # Under `parity` today's plan serves beside the read model, which only an admission can publish.
+        planned = keyed is None or (identity is not None and catalogue_read_model.mode() == catalogue_read_model.PARITY)
+        plan = None
         try:
             with self._query_connection() as conn:
                 if not self._recall_checkpoint_current(conn, scope, checkpoint):
                     return None
-                col = "in_vault" if scope == "vault" else "in_kb"
-                plan = self._published_plan(
-                    (scope, identity), self._snapshot_generation(conn), col, tuple(candidates),
-                    live, lambda: self._page_signatures(conn, col),
-                )
+                if planned:
+                    col = "in_vault" if scope == "vault" else "in_kb"
+                    plan = self._published_plan(
+                        (scope, identity), self._snapshot_generation(conn), col, tuple(candidates),
+                        live, lambda: self._page_signatures(conn, col),
+                    )
         except sqlite3.Error as error:
             self._catalog_readiness_error(error, backend_name)
             return None
+        # Decided outside the query connection, as the plan's verdicts are: a store request may queue.
+        served = None if keyed is None else frozenset(
+            catalogue_read_model.admitted(self.vault_root, keyed, leg, candidates, live))
+        if plan is None and catalogue_read_model.mode() != catalogue_read_model.PARITY:
+            return served
+        if plan is None:
+            # No plan names a leg without an admission: today's path decides each candidate, as the caller does on None.
+            with deciding(candidates):
+                today = frozenset(path for path in candidates if leg(path))
+            catalogue_read_model.compare_paths(self.vault_root, "published_admitted_paths", keyed[0], served, today)
+            return today
         verdicts = self._publish_verdicts(plan, admission)
-        return frozenset(path for path, allowed in verdicts.items() if allowed)
+        today = frozenset(path for path, allowed in verdicts.items() if allowed)
+        if served is not None:
+            catalogue_read_model.compare_paths(self.vault_root, "published_admitted_paths", keyed[0], served, today)
+        return today
 
     def published_withheld_paths(
         self,

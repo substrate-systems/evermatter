@@ -28,7 +28,7 @@ import os
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -694,6 +694,34 @@ class _Decider:
             table.keep(page_id, allowed, record)
         return allowed, record
 
+    def many(self, leg: Any, paths: Iterable[str]) -> dict[str, bool]:
+        """The leg's verdict on each of `paths`: kept ones read, the others decided together by the leg's set rule
+        (`Admission.decide_many`, as today's published plan decides) and kept by class."""
+        part = self._component(leg)
+        wanted = list(dict.fromkeys(paths))
+        if part == ALL:
+            return dict.fromkeys(wanted, True)
+        if part is None:
+            return {path: bool(leg(path)) for path in wanted}
+        table = _table(self.model, ("leg", part, self.revisions))
+        found: dict[str, bool] = {}
+        undecided: dict[str, int | None] = {}
+        for path in wanted:
+            page_id = self.model.page_id(path)
+            state = UNDECIDED if page_id is None else table.kept(page_id)[0]
+            if state == UNDECIDED:
+                undecided[path] = page_id
+            else:
+                found[path] = state == ADMITTED
+        if undecided:
+            self.decided += len(undecided)
+            rows = {path: None if page_id is None else self.model.pages.get(page_id)
+                    for path, page_id in undecided.items()}
+            for path, (allowed, record) in _decided_many(self.root, leg, rows, self.records).items():
+                found[path] = allowed
+                if record is not None and (page_id := undecided[path]) is not None:
+                    table.keep(page_id, allowed, record)
+        return {path: found[path] for path in wanted}
 
     def settled(self, leg: Any, path: str) -> bool:
         """Whether deciding the leg on `path` asks the store nothing: its verdict is kept, or a cut decides it."""
@@ -764,6 +792,39 @@ def _decided(root: Path, leg: Any, path: str, row: PageRow | None, records: Any)
     return allowed, _classified(root, path, page_local, row, records.since(path, mark))
 
 
+def _decided_many(
+    root: Path, leg: Any, rows: Mapping[str, PageRow | None], records: Any,
+) -> dict[str, tuple[bool, Record | None]]:
+    """`_decided` of each page of `rows`, with each admission's pages decided together by its set rule."""
+    from .governance import egress
+    from .published_admission import admission_of
+
+    if leg is None:
+        return dict.fromkeys(rows, (True, _LOCAL))
+    if isinstance(leg, egress.CutRelease):
+        leg = CutLeg(leg.cut.cut, leg.purpose, leg.keep)
+    if isinstance(leg, CutLeg):
+        found = {path: (True, _LOCAL) for path in rows if path in leg.cut.paths}
+        found.update({path: (False, _LOCAL) for path, row in rows.items()
+                      if path not in found and row is not None and row.store_held})
+        rest = {path: row for path, row in rows.items() if path not in found}
+        return {**found, **(_decided_many(root, leg.keep, rest, records) if rest else {})}
+    if isinstance(leg, egress.OwnedRelease):
+        owned = {path: row for path, row in rows.items() if leg.owned(path)}
+        rest = {path: row for path, row in rows.items() if path not in owned}
+        return {**(_decided_many(root, leg.keep, owned, records) if owned else {}),
+                **(_decided_many(root, leg.content_ok, rest, records) if rest else {})}
+    admission = admission_of(leg)
+    if admission is None or getattr(leg, "read_model_page_local", False):
+        return {path: _decided(root, leg, path, row, records) for path, row in rows.items()}
+    marks = {path: records.mark(path) for path in rows}
+    answers = admission.decide_many(list(rows), True)
+    return {
+        path: (allowed, _classified(root, path, page_local, rows[path], records.since(path, marks[path])))
+        for path, (allowed, page_local) in answers.items()
+    }
+
+
 def _classified(root: Path, path: str, page_local: bool, row: PageRow | None, answers: list) -> Record | None:
     """The record that keeps one verdict by its class, or None when the verdict is live (D3).
 
@@ -829,6 +890,67 @@ def task_entries(
     with vault.lock:
         vault.decided += decider.decided
     return [entry for entry in admitted if entry.path in released]
+
+
+def admitted(
+    vault_root: Path, keyed_request: tuple[Model, tuple], leg: Any, candidates: Iterable[str],
+    live: Set[str] = frozenset(),
+) -> set[str]:
+    """The `candidates` that `leg` admits at the request's pinned generation: the published plan's storage (D3).
+
+    The key's table answers each verdict that it keeps. The leg's set rule decides the rest on one store request,
+    and each verdict is kept by its class. A page in `live` is newer than its catalogue row, so its predicate
+    decides it and no table keeps that verdict.
+    """
+    from .collection_store import connection
+    from .published_admission import deciding
+
+    model, key = keyed_request
+    wanted, pending = [], []
+    for path in dict.fromkeys(candidates):
+        (pending if path in live else wanted).append(path)
+    with connection.recording_releases() as records:
+        decider = _Decider(vault_root, model, key[-1], records)
+        undecided = [path for path in wanted if not decider.settled(leg, path)]
+        with deciding([*undecided, *pending]):
+            found = {path for path, allowed in decider.many(leg, wanted).items() if allowed}
+            found.update(path for path in pending if leg(path))
+    vault = _vault(vault_root)
+    with vault.lock:
+        vault.decided += decider.decided
+    return found
+
+
+def admitting(
+    vault_root: Path, lane: str, leg: Any, today: Callable[[Iterable[str]], set[str]], live: Set[str] = frozenset(),
+) -> Callable[[Iterable[str]], set[str]]:
+    """`today`, a rule that decides a set of paths by `leg`, or the request's key in its place while it serves.
+
+    Under `parity` the key decides beside `today`, which answers, and each difference is recorded under `lane`.
+    """
+    keyed_request = keyed(vault_root, (leg,))
+    if keyed_request is None:
+        return today
+
+    def served(paths: Iterable[str]) -> set[str]:
+        wanted = list(paths)
+        found = admitted(vault_root, keyed_request, leg, wanted, live)
+        if mode() != PARITY:
+            return found
+        todays = today(wanted)
+        compare_paths(vault_root, lane, keyed_request[0], found, todays)
+        return todays
+
+    return served
+
+
+def compare_paths(vault_root: Path, lane: str, model: Model, served: Set[str], today: Set[str]) -> None:
+    """Under `parity`, record each page that the read model and today's path disagree on, by page ID alone."""
+    if served == today:
+        return
+    pairs = [(model.page_id(path), "read_model") for path in served - today]
+    pairs += [(model.page_id(path), "today") for path in today - served]
+    record_difference(vault_root, lane, sorted(pairs, key=repr))
 
 
 def wake(vault_root: Path) -> None:

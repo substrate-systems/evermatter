@@ -888,7 +888,16 @@ class FreshnessSnapshot:
         cut = store_read.page_cut(self._root, "named_pages")
         if cut is None:
             return None
-        return partial(store_read.cut_admitted, self._root, cut, check=admit_path)
+        from . import catalogue_read_model
+
+        # The request's key answers the pages it keeps; today's cut decides while the read model does not serve.
+        # The cut is read at the caller's declared purpose and its digest names what it releases, so the leg names
+        # no purpose of its own.
+        return catalogue_read_model.admitting(
+            self._root, "named_cut", catalogue_read_model.CutLeg(cut, None, admit_path),
+            partial(store_read.cut_admitted, self._root, cut, check=admit_path),
+            self._pending.paths if self._pending is not None else frozenset(),
+        )
 
     def _published_admitted_paths(
         self, scope: str, admit_path: Callable[[str], bool], candidates: set[str],
@@ -899,12 +908,13 @@ class FreshnessSnapshot:
 
         admission = admission_of(admit_path)
         checkpoint = self._expected_recall_checkpoints.get(scope)
-        if admission is None or checkpoint is None or scope not in self._catalogue_scopes:
+        # A predicate with no admission still reaches the store, whose read model may key it (the owner's release).
+        if checkpoint is None or scope not in self._catalogue_scopes:
             return None
         # A pending page is newer than its catalogue row, so it is decided here.
         live = self._pending.paths if self._pending is not None else frozenset()
         admitted = lexstore.get_store(self._root).published_admitted_paths(
-            scope, checkpoint, admission, candidates, live=live
+            scope, checkpoint, admission, candidates, live=live, leg=admit_path,
         )
         return None if admitted is None else set(admitted)
 

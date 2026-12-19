@@ -630,3 +630,68 @@ def test_a_commit_to_one_collection_decides_again_only_that_collections_pages(st
     assert WORK_MANIFEST in again
     # A kept verdict of another collection's page, or of a page that the commit did not change, stays kept.
     assert again & kept <= {WORK_MANIFEST} | after.changed
+
+
+# -- 1.8 the published plan's storage ------------------------------------------------ #
+
+
+@pytest.mark.parametrize("who", [owner_principal(), EXTERNAL], ids=["owner", "cut-reader"])
+def test_search_ask_and_carry_at_a_held_generation_keep_no_plan_and_decide_no_kept_page(
+    store_served, monkeypatch, who
+):
+    from evermatter import lexstore
+
+    root = store_served
+    store = lexstore.get_store(root)
+    plans, decided = [], []
+    plan, one, many = lexstore.LexicalStore._published_plan, crm._decided, crm._decided_many
+
+    def planning(self, *args):
+        plans.append(args[0])
+        return plan(self, *args)
+
+    def deciding_one(vault_root, leg, path, row, records):
+        decided.append((crm.component(leg), path))
+        return one(vault_root, leg, path, row, records)
+
+    def deciding_many(vault_root, leg, rows, records):
+        decided.extend((crm.component(leg), path) for path in rows)
+        return many(vault_root, leg, rows, records)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_published_plan", planning)
+    monkeypatch.setattr(crm, "_decided", deciding_one)
+    monkeypatch.setattr(crm, "_decided_many", deciding_many)
+
+    def recall():
+        with request_scope(who), read.request_snapshot(root):
+            commands.op_search(root, query="tide")
+            commands.op_ask_memory(root, query="lighthouse tide", mode="keyword", scope="kb-only", graph=False)
+            # Activation carries as well as it lists task entries.
+            commands.op_activate_context(root, turn="Which ferry does the lighthouse keeper log?")
+
+    # The first request after the build syncs the context catalogue, so the generation moves once and that request
+    # takes today's path, which keeps its own plan.
+    recall()
+    model = settled(root)
+    decided.clear()
+    plans.clear()
+    store._published_verdicts.clear()
+    store._page_signature_maps.clear()
+    recall()
+    assert settled(root).sequence == model.sequence, "the generation holds across the requests"
+    # Each page leg's kept verdicts, by the leg's key component. A live verdict (class 4) is decided per request.
+    kept = {(key[1], path) for key, table in model.verdicts.items() if key[0] == "leg"
+            for path, page_id in model.ids.items() if table.verdict_class(page_id) != crm.LIVE}
+    assert kept
+    decided.clear()
+
+    recall()
+    assert settled(root).sequence == model.sequence
+    # The next request decides only the pages whose verdict is live, and no plan or signature map exists.
+    assert set(decided) & kept == set()
+    assert plans == [] and not store._published_verdicts and not store._page_signature_maps
+
+    # With the read model serving beside today's path, every admitted set equals today's.
+    monkeypatch.setenv(crm.ENV, crm.PARITY)
+    recall()
+    assert crm.status(root)["parity_differences"] == 0
