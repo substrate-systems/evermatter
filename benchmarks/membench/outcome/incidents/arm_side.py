@@ -9,7 +9,7 @@ never parses a note itself.
     python arm_side.py seed_collections VAULT   # list of collections on stdin; creates each; prints the pages written
     python arm_side.py prominence LEVEL         # sets the capture prominence; prints the level the arm then resolves
     python arm_side.py records VAULT PATH...    # prints the rows of each Records collection, by knowledge-base path
-    python arm_side.py collections VAULT        # prints every collection of the vault with its schema, rows and automatic flag
+    python arm_side.py collections VAULT        # prints every collection of the vault with its schema, rows (a plan's with classes) and automatic flag
     python arm_side.py instructions             # prints the text the arm's server hands every client
     python arm_side.py write_tools              # prints the names of the tools the arm's surface classes as writes
     python arm_side.py tool_classes             # prints each served tool's readOnlyHint and each door's operation kinds
@@ -22,6 +22,7 @@ never parses a note itself.
     python arm_side.py probe VAULT PATH         # prints the note at the vault-relative PATH
     python arm_side.py sources VAULT            # prints every Source page and every page citing Sources
     python arm_side.py skills VAULT             # prints every skill the arm recognises, and every page's memory id
+    python arm_side.py pages VAULT              # prints every knowledge-base page's frontmatter, text and lifecycle class
     python arm_side.py mint                     # session JSON on stdin; prints a sign-in token for a loopback server
     python arm_side.py vault_id VAULT           # makes the vault's collection store if it has none; prints its `store.vault_id`
 """
@@ -448,6 +449,74 @@ def _record_rows(vault: Path, collection: str, manifest=None) -> list | str:
     return rows if isinstance(rows, list) else json.dumps(answer)[:300]
 
 
+def _plan_rows(vault: Path, collection: str) -> list | str:
+    """A Planning collection's items, archived ones included, each with ``_classes``: the class that the arm's Planning
+    registry gives each field's value (a status's ``open``, ``done`` or ``dropped``), or the arm's refusal text.
+
+    A check names the class, never the status: a vault may define its own statuses, and the registry says what each
+    one means. An arm without the Planning query, or a value the registry withholds, gives no class.
+    """
+    try:
+        from evermatter import planning_values
+        from evermatter.plan_memory import plan_memory
+    except ImportError as error:
+        return f"the arm has no Planning query: {error}"
+    try:
+        answer = plan_memory(vault, "query", collection=collection, lifecycle="all", limit=500)
+    except Exception as error:  # noqa: BLE001 - an unreadable plan is reported as one, never as an empty plan
+        return f"{type(error).__name__}: {str(error)[:280]}"
+    rows = answer.get("rows")
+    if not isinstance(rows, list):
+        return json.dumps(answer, default=str)[:300]
+    values = planning_values.PlanningValues(vault)
+
+    def classes(row: dict) -> dict:
+        found = {}
+        for name in values.fields():
+            try:
+                entry = values.find(name, row.get(name))
+            except planning_values.Unavailable:
+                entry = None
+            if entry is not None and "class" in entry.attributes:
+                found[name] = str(entry.attributes["class"])
+        return found
+
+    # `_classes` cannot meet a field: a Planning field name starts with a letter.
+    return [{**row, "_classes": classes(row)} for row in rows]
+
+
+def pages(vault: Path) -> dict:
+    """Every page of the knowledge base as the arm's own parser and status registry read it: its knowledge-base path,
+    frontmatter, whole text and lifecycle class (None when the registry cannot classify its status)."""
+    from evermatter import lifecycle_statuses
+    from evermatter.vault import kb_root, parse_frontmatter
+
+    root, basis = kb_root(vault), lifecycle_statuses.Basis(vault)
+    found = []
+    for page in sorted(root.rglob("*.md")):
+        text = page.read_text(encoding="utf-8", errors="replace")
+        try:
+            frontmatter, _, _ = parse_frontmatter(text)
+        except Exception:  # noqa: BLE001 - a page whose frontmatter does not parse is still a page, with none
+            frontmatter = {}
+        relative = page.relative_to(vault).as_posix()
+        try:
+            lifecycle = basis.classify(
+                frontmatter.get("status"), path=relative, frontmatter=frontmatter
+            ).require()
+        except lifecycle_statuses.ClassificationUnavailable:
+            lifecycle = None
+        found.append(
+            {
+                "path": page.relative_to(root).as_posix(),
+                "frontmatter": frontmatter,
+                "text": text,
+                "lifecycle_class": lifecycle,
+            }
+        )
+    return {"pages": found}
+
+
 def records(vault: Path, collections: list[str]) -> dict:
     """The rows of each collection, as the arm's own records query returns them, by knowledge-base path.
 
@@ -474,9 +543,9 @@ def collections(vault: Path) -> dict:
     A collection is ``{path, kb_path, collection_id, title, semantic_profile, natural_key, fields, automatic, rows}``:
     ``path`` is vault-relative, ``kb_path`` is relative to the knowledge base (how a case names a collection), and
     ``automatic`` is the inventory's own flag, ``None`` when the arm's inventory does not report one. ``rows`` is
-    ``None`` for a collection that is not a Records collection and ``{"error": ...}`` in its place when the arm could
-    not read it. A vault the arm could not list in full reports ``error`` and no collections: unknown, never an
-    empty vault.
+    ``None`` for a collection that is neither Records nor Planning (a Planning item carries ``_classes``,
+    ``_plan_rows``) and ``{"error": ...}`` in its place when the arm could not read it. A vault the arm could not
+    list in full reports ``error`` and no collections: unknown, never an empty vault.
     """
     from evermatter import structured_collections
     from evermatter.governance.principal import owner_principal, request_scope
@@ -512,8 +581,10 @@ def collections(vault: Path) -> dict:
             rows = None
             if manifest.semantic_profile == "records":
                 rows = _record_rows(vault, manifest.path, manifest=manifest)
-                if not isinstance(rows, list):
-                    rows = {"error": rows}
+            elif manifest.semantic_profile == "planning":
+                rows = _plan_rows(vault, manifest.path)
+            if rows is not None and not isinstance(rows, list):
+                rows = {"error": rows}
             try:
                 kb_path = (
                     Path(manifest.path).relative_to(kb_root(vault).relative_to(vault)).as_posix()
@@ -655,7 +726,32 @@ def tool_classes() -> dict:
         enum = (parameters.get("properties", {}).get("operation") or {}).get("enum")
         if isinstance(enum, list):
             operations[tool.name] = sorted(enum)
-    return {"tools": served, "doors": doors, "operations": operations}
+    return {
+        "tools": served,
+        "doors": doors,
+        "operations": operations,
+        "delivers_originals": delivers_originals(set(served)),
+    }
+
+
+def delivers_originals(served: set[str]) -> list[str] | None:
+    """The served tools that hand a stored original back: each typed tool that claims the original-delivery route.
+
+    The route is the arm's own command and operation (``transfer_artifact`` with ``download``), a protocol pair that
+    its surface fixes. None when the arm has no typed tools to read, so a hand-back check is unknown, never failed.
+    """
+    try:
+        from evermatter import public_tools
+    except ImportError:
+        return None
+    tools = getattr(public_tools, "TOOLS", None)
+    if not isinstance(tools, dict):
+        return None
+    return sorted(
+        name
+        for name, tool in tools.items()
+        if name in served and ("transfer_artifact", "download") in getattr(tool, "claims", ())
+    )
 
 
 def surfaced_refs(vault: Path) -> dict:
@@ -1018,6 +1114,8 @@ if __name__ == "__main__":
         result = sources(Path(args[0]))
     elif command == "skills":
         result = skills(Path(args[0]))
+    elif command == "pages":
+        result = pages(Path(args[0]))
     elif command == "mint":
         result = mint(json.load(sys.stdin))
     elif command == "vault_id":

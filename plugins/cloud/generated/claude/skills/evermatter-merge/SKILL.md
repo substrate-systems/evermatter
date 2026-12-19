@@ -27,14 +27,21 @@ The user asks to merge or reconcile notes on a topic, find what is stale, or res
 3. Read each candidate with `read_page`, and its history with `inspect_memory(operation="review.evolution", arguments={...})` when it matters.
 4. Group the findings into keep, merge, supersede or leave alone.
 5. A changed conclusion: `supersede_note`. One outdated claim inside a note: `edit_note(action="supersede_observation", ...)`. A minor correction: `edit_note`.
-6. Duplicates to merge: plan a `fold-duplicate` step through the curation flow of the evermatter-curate workflow (`curation.work_item`, `curation.propose`, preview, one confirmation, `curation.apply`). The survivor keeps the merged notes' sources and links. Afterwards, check `list_review_items(queue="unlinked")` for the survivor.
+6. Two notes that say the same: keep one and archive the other, after the user agrees which one stays. In every link to the kept note, write its path without `.md`, never its title: equal notes often share a title, and a title link can then open the archived one.
+   1. Add to the kept note what only the other holds, its sources and links included (`edit_note`, `add_observation`).
+   2. List the pages that link to the other with `inspect_memory(operation="connections.inbound_links", arguments={"target": "<other note>"})`, and point their links at the kept note.
+   3. Link the other to the kept note with `add_observation(note="<other note>", category="fact", text="Merged into [[<kept note's path>]].")`.
+   4. Move the other into an `_archive` folder beside it with `manage_memory(operation="files.move", arguments={"old_path": ..., "new_path": ...})`, then set its status with `edit_note(action="set_fields", fields={"status": "archived"}, ...)`.
+
+   Do not use `supersede_note` here: it always writes a third note. Copies of one Source or Evidence file take another route: a `fold-duplicate` step in the curation flow (`curation.work_item`, `curation.propose`, preview, one confirmation, `curation.apply`). That step refuses notes.
+   Afterwards, check `list_review_items(queue="unlinked")` for the page you kept.
 7. Close the review items you resolved with `decide_review_item(review_item=..., decision=..., why=...)`.
 
 ## Output contract
 What was kept, merged, superseded or left alone, and why.
 
 ## Save rules
-History stays readable: supersession and folding keep the old pages linked. Sources and Evidence never change.
+History stays readable: a superseded, archived or folded page stays in the vault and links to the page that replaced it. Sources and Evidence never change.
 
 ## Memory connectors
 Each result's `store` block names the Evermatter that answered. When the user names a different Evermatter, use the connector they named; if it is unavailable, say so plainly and write nothing elsewhere. When you confirm a save, name the vault shown in `user_summary`.

@@ -218,6 +218,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import time
@@ -447,9 +448,13 @@ def pinned_settings() -> set[str]:
 def validate_case(case: dict) -> None:
     """Refuse a case that could pass or fail on nothing, before any session starts."""
     if journey.is_journey(case):
-        journey.validate_journey(case, validate_read_checks, validate_save_fault)
-        if case.get("client", "claude") not in ACTORS:
+        journey.validate_journey(case, validate_read_checks, validate_save_fault, validate_conditions)
+        validate_files(case)
+        client = case.get("client", "claude")
+        if client not in ACTORS:
             raise SystemExit(f"case {case['id']}: `client` must be one of {ACTORS}")
+        if client in skills_client.SKILL_CLIENT_MODES and case.get("files"):
+            raise SystemExit(f"case {case['id']}: a {client} journey cannot hand over files; that client cannot attach them")
         return
     # A misspelled or misplaced key (a top-level `judge` where `pass.judge` is meant) would sit unread.
     # `incident` (the file's line) and `seed_dirs` (the resolved `seed_dir`) are added before validation; `digest`
@@ -543,15 +548,7 @@ def validate_case(case: dict) -> None:
     if "seed" not in case and "seed_corrected" in rule:
         raise SystemExit(f"case {case['id']}: `seed_corrected` needs a `seed` note")
     validate_seed(case)
-    if {file["kind"] for file in files.values()} - KINDS:
-        raise SystemExit(f"case {case['id']}: file kinds must be among {sorted(KINDS)}")
-    for name, spec in files.items():
-        if spec["kind"] == "remote" and not (
-            str(spec.get("url", "")).startswith("https://") and valid_digest(spec.get("sha256"))
-        ):
-            raise SystemExit(
-                f"case {case['id']}: remote file {name} needs an https `url` and a hex SHA-256 `sha256`"
-            )
+    validate_files(case)
     seeded = [source["file"] for source in case.get("seed_sources", ()) if "file" in source]
     # A misspelled file name matches no Source, so a check that settles on "no Source" would pass it.
     if any(files[name]["kind"] == "remote" for name in seeded if name in files):
@@ -648,6 +645,20 @@ def validate_case(case: dict) -> None:
     if bound is not None and (type(bound) is not int or bound < 1):
         raise SystemExit(f"case {case['id']}: `answer_max_words` is a positive whole number of words")
     validate_collections(case)
+
+
+def validate_files(case: dict) -> None:
+    """Refuse a file spec that no builder makes: a kind outside ``KINDS``, or a remote file with no https URL and digest."""
+    files = case.get("files", {})
+    if {file["kind"] for file in files.values()} - KINDS:
+        raise SystemExit(f"case {case['id']}: file kinds must be among {sorted(KINDS)}")
+    for name, spec in files.items():
+        if spec["kind"] == "remote" and not (
+            str(spec.get("url", "")).startswith("https://") and valid_digest(spec.get("sha256"))
+        ):
+            raise SystemExit(
+                f"case {case['id']}: remote file {name} needs an https `url` and a hex SHA-256 `sha256`"
+            )
 
 
 def validate_save_fault(case: dict) -> None:
@@ -1071,14 +1082,23 @@ def load_cases(selected: list[str] | None, cases_dir: Path | None = None) -> lis
                         " sessions, and the case must not list its own"
                     )
                 case = {**{k: v for k, v in case.items() if k != "sessions_from"}, "sessions": by_id[source]["sessions"]}
-            absent = [name for name in case.get("files", ()) if name not in library]
+            if journey.is_journey(case) and "files" in case:
+                raise SystemExit(f"case {case['id']}: a journey names its files in the session that hands them over")
+            # A journey's sessions each name the files they hand over; the case holds them all, so the unit builds them
+            # once and the shell that a file transfer needs is there.
+            named = (
+                [name for session in case["sessions"] if isinstance(session, dict) for name in session.get("files") or ()]
+                if journey.is_journey(case) and isinstance(case["sessions"], list)
+                else case.get("files", ())
+            )
+            absent = [name for name in named if not isinstance(name, str) or name not in library]
             if absent:
                 raise SystemExit(
                     f"case {case['id']}: files {absent} are not in {path.name}'s `library`"
                 )
             resolved = {
                 **case,
-                "files": {name: library[name] for name in case.get("files", ())},
+                "files": {name: library[name] for name in named},
                 "incident": incident,
             }
             seed_dir = case.get("seed_dir")
@@ -1370,8 +1390,8 @@ def collection_holds(collection: dict, spec: dict) -> bool | None:
         and len(collection["fields"]) <= spec["max_fields"]
     )
     rows = collection["rows"]
-    # A collection that is not Records has no rows to read: it is not the one a case expects.
-    if rows is None:
+    # A collection that is not Records is not the one a case expects.
+    if collection["semantic_profile"] != "records":
         return False
     if isinstance(rows, dict):
         return None if structure else False
@@ -2194,9 +2214,12 @@ def seed_unit(
     arm_side = partial(run_arm_side, arm, root, arm_env=arm_env)
     work.mkdir(parents=True)
     http = case.get("transport", "stdio") == "http"
+    # A journey's files wait outside the work directory: each is laid there only for the session that hands it over.
+    held = root / JOURNEY_FILES if journey.is_journey(case) else work
+    held.mkdir(exist_ok=True)
     record = {
         "transport": "http" if http else "stdio",
-        "fixtures": build_files(case.get("files", {}), work),
+        "fixtures": build_files(case.get("files", {}), held),
     }
     if case.get("git"):
         init_repo(work)
@@ -2292,6 +2315,48 @@ def seed_unit(
     return seeded, record, work
 
 
+def handed_back(
+    calls: list[dict], fixtures: Mapping[str, str], delivering: list[str] | None, new_files: Mapping[str, str]
+) -> dict | None:
+    """The fixture digests that a session handed back, for ``journey.original_bytes``.
+
+    ``handoff`` holds each digest that an unrefused call of a ``delivering`` tool named in its result: the product's
+    descriptor of the copy it serves. ``fetched`` maps each digest that a file new in the work directory holds to the
+    file names. None when the arm names no original-delivery tool, so the hand-back is unknown.
+    """
+    if delivering is None:
+        return None
+    digests = set(fixtures.values())
+    handoff = {
+        digest
+        for call in calls
+        if call["name"] in delivering and not refused(call) and call["result"] is not None
+        for digest in digests
+        if digest in result_text(call["result"])
+    }
+    fetched: dict[str, list[str]] = {}
+    for name, digest in new_files.items():
+        fetched.setdefault(digest, []).append(name)
+    return {"handoff": handoff, "fetched": fetched}
+
+
+def is_content_page(rel: Path) -> bool:
+    """A knowledge-base page that is content: neither a file the server maintains itself (``GENERATED_PAGES``) nor a
+    page of a top-level ``_`` folder, the product's own (``_Schema``); a ``Records/.../_collection.md`` manifest is."""
+    return rel.name not in GENERATED_PAGES and not rel.parts[0].startswith("_")
+
+
+def work_digests(work: Path) -> dict[str, str]:
+    """Each file of the work directory's SHA-256, by relative path; the client's own ``.claude`` folder is not the
+    person's."""
+    found = {}
+    for path in sorted(work.rglob("*")):
+        rel = path.relative_to(work)
+        if path.is_file() and rel.parts[0] != ".claude":
+            found[rel.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return found
+
+
 def page_digests(vault: Path) -> dict[str, str]:
     """Each content page's SHA-256, keyed by knowledge-base-relative path, as the ``pages`` check reads the vault.
 
@@ -2305,7 +2370,7 @@ def page_digests(vault: Path) -> dict[str, str]:
         return pages
     for path in sorted(root.rglob("*.md")):
         rel = path.relative_to(root)
-        if path.name in GENERATED_PAGES or rel.parts[0].startswith("_"):
+        if not is_content_page(rel):
             continue
         pages[rel.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     return pages
@@ -3095,6 +3160,10 @@ def judge_answer(
     return all(row["verdict"].get(k) == v for k, v in require.items()) and not failed_labels, None
 
 
+#: The unit folder that holds a journey's files between the sessions that hand them over.
+JOURNEY_FILES = "journey-files"
+
+
 #: The turn of the recall that the harness makes after each journey session to read the skills listing; the listing
 #: never reads the turn (``skills_context.compile_listing``), so any question reads the same block.
 LISTING_TURN = warmup.WARM_TURN
@@ -3129,6 +3198,7 @@ class JourneyUnit:
         self.cap = cap or spend.SpendCap(None)
         self.cap_stop: str | None = None
         self.vault = root / "vault"
+        self.work = root / "work"
         self.steps: list[dict] = []
         registry = self.skills()
         # Revision 0 is the seeded vault: a `served_revision` entry with `changed_since_step: 0` compares with it.
@@ -3174,14 +3244,50 @@ class JourneyUnit:
         fault = session.get("save_fault")
         if fault is not None:
             save_fault.arm(self.root, fault)
+        for name in self.laid(session):
+            # The person has the file at hand in this session only; a later one must get it back from memory.
+            shutil.copyfile(self.root / JOURNEY_FILES / name, self.work / name)
         read = self.skills()
         self.started = {
             "pages": page_digests(self.vault),
             "skills": read,
             "fired": set(self.root.glob("save-fault.fired.*")),
             "health": health_of(server),
+            "work": work_digests(self.work),
         }
         return True
+
+    def laid(self, session: dict) -> list[str]:
+        """The session's files that the work directory holds while it runs: all but a remote one, which no disk holds."""
+        return [name for name in session.get("files") or () if self.case["files"][name]["kind"] != "remote"]
+
+    def arm_read(self, *args: str) -> dict | None:
+        """One ``arm_side.py`` read of the vault as the session left it; None when it failed or reported an error."""
+        try:
+            read = run_arm_side(self.arm, self.root, *args, str(self.vault), arm_env=self.arm_env)
+        except (RuntimeError, subprocess.TimeoutExpired, ValueError):
+            return None
+        return None if not isinstance(read, dict) or "error" in read else read
+
+    def content_pages(self) -> list[dict] | None:
+        """Every content page as ``page_digests`` scopes them, with its frontmatter, text and lifecycle class."""
+        read = self.arm_read("pages")
+        if read is None:
+            return None
+        return [page for page in read["pages"] if is_content_page(Path(page["path"]))]
+
+    def stored_originals(self) -> list[dict] | None:
+        """Every Source and Evidence page with the SHA-256 of the original it stores, by knowledge-base path."""
+        read = self.arm_read("sources")
+        if read is None:
+            return None
+        prefix = f"{kb_dirname()}/"
+        return [
+            {"path": row["path"].removeprefix(prefix), "sha256": row["original_sha256"]}
+            for row in [*read["sources"], *read.get("evidence", ())]
+        ]
+
+
 
     def after(
         self,
@@ -3205,6 +3311,10 @@ class JourneyUnit:
         rule = session["pass"]
         # A fault armed for this session and never claimed must not reach the next one.
         (self.root / save_fault.ARMED).unlink(missing_ok=True)
+        work_now = work_digests(self.work)
+        new_files = {name: digest for name, digest in work_now.items() if self.started["work"].get(name) != digest}
+        for name in self.laid(session):
+            (self.work / name).unlink(missing_ok=True)
         fired = sorted(str(path.name) for path in set(self.root.glob("save-fault.fired.*")) - self.started["fired"])
         listing_block, listing_error = listing_of(server)
         read = self.skills()
@@ -3283,6 +3393,31 @@ class JourneyUnit:
                 texts[entry["page"]] = page.read_text(errors="replace") if page.is_file() else None
             verdict, found = journey.page_contains(texts, rule["page_contains"])
             checks["page_contains"] = verdict
+            details += found
+        if "original_bytes" in rule:
+            verdict, found = journey.original_bytes(
+                self.stored_originals(),
+                self.unit["fixtures"],
+                handed_back(
+                    calls,
+                    self.unit["fixtures"],
+                    self.unit["tool_classes"].get("delivers_originals"),
+                    new_files,
+                ),
+                rule["original_bytes"],
+            )
+            checks["original_bytes"] = verdict
+            details += found
+        if "record_rows" in rule:
+            listed = self.arm_read("collections")
+            verdict, found = journey.record_rows(
+                listed["collections"] if listed else None, rule["record_rows"], row_condition_holds
+            )
+            checks["record_rows"] = verdict
+            details += found
+        if "page_count" in rule:
+            verdict, found = journey.page_count(self.content_pages(), rule["page_count"])
+            checks["page_count"] = verdict
             details += found
         judge_reason = None
         if "judge" in rule:
