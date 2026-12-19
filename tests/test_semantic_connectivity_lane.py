@@ -21,6 +21,7 @@ import pytest
 
 from evermatter import (
     memory_schema,
+    relation_barrier,
     relation_registry,
     semantic_contract,
     semantic_language_registry,
@@ -499,12 +500,42 @@ def test_body_wikilink_to_captured_source_satisfies_connectivity(tmp_path: Path)
     assert result.should_block is False
 
 
+def test_body_wikilink_to_a_skill_connects_and_the_skill_owes_no_relation(tmp_path: Path) -> None:
+    # Fails if a note that links the method it follows is refused as "links to no other page", or if a skill's own
+    # save is refused for a relation that a note would have to justify.
+    skill = _state(
+        tmp_path,
+        "Knowledge Base/Skills/fern-watering/SKILL.md",
+        "---\nname: fern-watering\ndescription: Water ferns by touch.\n---\n\n1. Feel the soil.\n\n"
+        "## Relations\n\n- links_to [[Knowledge Base/Notes/Patterns/target]]\n",
+    )
+    page = _state(
+        tmp_path,
+        "Knowledge Base/Notes/Insights/page.md",
+        _source(body=_OBS + f"Method: [[{skill.path.removesuffix('.md')}]].\n"),
+    )
+
+    result = _disposition(tmp_path, page, skill, _target(tmp_path))
+
+    assert result.relation_disposition.kind == "qualifying_relation"
+    assert result.should_block is False
+    saved = _corpus(tmp_path, skill, _target(tmp_path))
+    before = _corpus(tmp_path, _target(tmp_path))
+    verdict = relation_barrier.evaluate(skill, saved, prior=None, prior_corpus=before, operation="create")
+    assert verdict.refusal is None
+
+
 @pytest.mark.parametrize(
     ("target_path", "target_source"),
     (
         (
             "Knowledge Base/Notes/Other/plain.md",
             _source(title="Plain", page_type=None, project=None),
+        ),
+        (
+            # A skill needs a name and a description; without them the page is no method to link.
+            "Knowledge Base/Skills/no-skill/SKILL.md",
+            _source(title="Draft", page_type=None, project=None),
         ),
         (
             "Knowledge Base/Notes/Patterns/inactive.md",

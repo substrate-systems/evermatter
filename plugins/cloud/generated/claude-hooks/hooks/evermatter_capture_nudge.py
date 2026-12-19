@@ -162,6 +162,7 @@ _KB_WRITES = (
     "manage_memory:records.discard",
     "manage_memory:records.import",
     "manage_memory:records.rebaseline",
+    "manage_memory:records.refresh_source",
     "manage_memory:records.retract",
     "manage_memory:records.revise",
     "save_episode",
@@ -171,14 +172,15 @@ _KB_WRITES = (
     "upload_files",
 )
 #: The capture check, one short line on every fire. It names the rules that prevent known
-#: incidents and points at the installed skill or portable operating contract.
+#: incidents as this check's own, since the skill does not hold them all, and points at the
+#: capture setting and the portable operating contract.
 #: A connected vault need not contain a readable copy of the shipped references.
 #: The hook is structural; it does not carry the doctrine.
 REMINDER_SHORT = (
-    "[Evermatter capture check] Your capture setting decides what to save. From the Evermatter skill "
-    "(or read_instructions): no chat transcripts; supersede_note supersedes a contradicted conclusion, "
-    "and now advice the user says failed; intent->Planning, outcome->Records; no transient code/test/CI. "
-    "Nothing durable: end without comment."
+    "[Evermatter capture check] Your capture setting decides what to save. Rules from past save mistakes: "
+    "no chat transcripts; supersede_note a contradicted conclusion, and now advice the user says failed; "
+    "intent->Planning, outcome->Records; no transient code/test/CI. Nothing durable: end silently. "
+    "See memory_settings and read_instructions."
 )
 
 #: The episode ask. `{key}` is the session's episode key.
@@ -508,34 +510,34 @@ def _content_blocks(msg: dict) -> list[dict]:
     return []
 
 
-def _codex_call_output_succeeded(output: object) -> bool:
-    """Confirm a Codex function call completed without an MCP error.
+def _codex_call_result(output: object) -> dict | None:
+    """Return a Codex function call's result only when it completed without an MCP error.
 
     Codex 0.144.x stores connector output as a timing prelude followed by an
     ``Output:`` JSON object. There is no positive status field, so malformed or
     missing output stays unconfirmed and must not suppress the capture check.
     """
     if not isinstance(output, str):
-        return False
+        return None
     match = re.search(r"(?:^|\n)Output:\s*", output)
     if not match:
-        return False
+        return None
     try:
         result = json.loads(output[match.end() :].strip())
     except (json.JSONDecodeError, TypeError):
-        return False
+        return None
     if not isinstance(result, dict):
-        return False
-    if result.get("error") or result.get("error_code"):
-        return False
+        return None
+    if result.get("error") or result.get("error_code") or result.get("isError") is True:
+        return None
     error_data = result.get("error_data")
     if isinstance(error_data, dict):
         if error_data.get("type") == "mcp_tool_execution_error":
-            return False
+            return None
         nested = error_data.get("result")
         if isinstance(nested, dict) and nested.get("isError") is True:
-            return False
-    return True
+            return None
+    return result
 
 
 def _refusal_payload(payload: object) -> bool:
@@ -549,28 +551,29 @@ def _refusal_payload(payload: object) -> bool:
     )
 
 
-def _refused_with_envelope(content: object) -> bool:
-    """Whether a Claude tool result holds the server's refusal.
+def _result_payloads(content: object) -> list[dict]:
+    """Read the structured payloads of a tool result, including MCP text blocks.
 
     MCP answers a coded refusal as normal tool content, so the result carries no
     `is_error`. Only the parsed payload shows that the call was refused.
     """
     if isinstance(content, dict):
-        return _refusal_payload(content)
+        return [content]
     if isinstance(content, str):
         texts = [content]
     elif isinstance(content, list):
         texts = [b.get("text") for b in content if isinstance(b, dict) and b.get("type") == "text"]
     else:
-        return False
+        return []
+    payloads = []
     for text in texts:
         try:
             payload = json.loads(text)
         except (TypeError, ValueError):
             continue
-        if _refusal_payload(payload):
-            return True
-    return False
+        if isinstance(payload, dict):
+            payloads.append(payload)
+    return payloads
 
 
 def _latest_turn(path: str, max_bytes: int = 262_144) -> tuple[str, list[dict]]:
@@ -590,7 +593,17 @@ def _latest_turn(path: str, max_bytes: int = 262_144) -> tuple[str, list[dict]]:
     tools: list[dict] = []
     failed_tool_ids: set[str] = set()
     completed_codex_tool_ids: set[str] = set()
+    saved_to_vault: set[str] = set()
     shell_failed_ids: set[str] = set()
+
+    def observe_result(call_id: str, content: object) -> None:
+        for result in _result_payloads(content):
+            if _refusal_payload(result):
+                failed_tool_ids.add(call_id)
+            data = result.get("data") if result.get("success") is True else result
+            if isinstance(data, dict) and data.get("saved_to_vault") is True:
+                saved_to_vault.add(call_id)
+
     for line in reversed([ln for ln in raw.splitlines() if ln.strip()]):
         try:
             obj = json.loads(line)
@@ -624,8 +637,10 @@ def _latest_turn(path: str, max_bytes: int = 262_144) -> tuple[str, list[dict]]:
             call_id = str(record.get("call_id") or "")
             if call_id and _exit_code_failed(record.get("output")):
                 shell_failed_ids.add(call_id)
-            if call_id and _codex_call_output_succeeded(record.get("output")):
+            result = _codex_call_result(record.get("output"))
+            if call_id and result is not None:
                 completed_codex_tool_ids.add(call_id)
+                observe_result(call_id, result.get("structuredContent") or result.get("content", result))
             elif call_id:
                 failed_tool_ids.add(call_id)
         elif typ == "function_call":
@@ -668,16 +683,18 @@ def _latest_turn(path: str, max_bytes: int = 262_144) -> tuple[str, list[dict]]:
         elif role == "user" or typ == "user":
             blocks = _content_blocks(msg)
             for b in blocks:
-                if b.get("type") == "tool_result" and (
-                    b.get("is_error") is True or _refused_with_envelope(b.get("content"))
-                ):
-                    failed_tool_ids.add(str(b.get("tool_use_id") or ""))
+                if b.get("type") == "tool_result":
+                    call_id = str(b.get("tool_use_id") or "")
+                    if b.get("is_error") is True:
+                        failed_tool_ids.add(call_id)
+                    observe_result(call_id, b.get("content"))
             if any(b.get("type") == "text" for b in blocks) and not any(
                 b.get("type") == "tool_result" for b in blocks
             ):
                 break  # reached the human prompt that began this turn
     for tool in tools:
         tool_id = tool["id"]
+        tool["saved_to_vault"] = bool(tool_id and tool_id in saved_to_vault)
         if tool.get("requires_confirmed_output") and _tool_commands(tool):
             # Shell output carries exit codes, not the connector `Output:` JSON,
             # and no code means the command was still running: not a failure.
@@ -721,6 +738,9 @@ def _successful_kb_write(tool: dict) -> bool:
     # A preview validates the call and writes nothing. A dismissal, snooze or stance records a
     # decision on a review item; only `accept` saves a relation.
     if name.endswith("decide_review_item") and tool_input.get("decision") != "accept":
+        return False
+    # Even an up-to-date refresh can have saved the first connection. Only its reply can tell.
+    if operation == "records.refresh_source" and tool.get("saved_to_vault") is not True:
         return False
     return tool_input.get("preview") is not True
 
@@ -1443,17 +1463,6 @@ def deferred_reminder() -> str:
     return _capture_reason(REMINDER_SHORT)
 
 
-def _yields_to_settings_copy(client: str | None) -> bool:
-    if not os.environ.get("CLAUDE_PLUGIN_ROOT"):
-        return False
-    try:
-        return _state_core().yields_to_settings_copy(
-            "evermatter_capture_nudge.py", "Stop", client=client or _hook_client()
-        )
-    except Exception:  # noqa: BLE001 — a missing sibling never silences the hook
-        return False
-
-
 #: The first Claude Code release whose changelog lists `additionalContext` on Stop.
 _STOP_FEEDBACK_VERSION = (2, 1, 163)
 
@@ -1501,8 +1510,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = parser.parse_args(argv or [])
     except SystemExit:
-        return 0
-    if _yields_to_settings_copy(args.client):
         return 0
     # Inherited names are renamed first, so a flag below wins over every name for its setting.
     conflicts = _normalize_env_aliases()

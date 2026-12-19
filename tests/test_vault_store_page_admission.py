@@ -305,6 +305,34 @@ def test_facts_stored_by_an_earlier_release_never_release_a_page_behind_repeated
         assert published_admission.admission_of(keep).decide_many([CLAIM])[CLAIM][0] is False
 
 
+def test_version_four_facts_cannot_release_a_page_in_a_padded_project(stored, writer):  # noqa: F811
+    restrict_external(stored, 'projects: ["harbour"]')
+    text = PAGES[CLAIM].replace("type: insight", 'type: insight\nproject: " harbour "', 1)
+    write.commit(writer, put(CLAIM, text.encode()))
+    with writer.handle.transaction() as tx:
+        raw = tx.execute("SELECT subject FROM page_admission WHERE path = ?", (CLAIM,)).fetchone()[0]
+        prior_subject = json.loads(raw)
+        prior_subject["projects"] = [" harbour "]
+        tx.execute("UPDATE page_admission SET facts_version = 4, subject = ? WHERE path = ?",
+                   (json.dumps(prior_subject), CLAIM))
+
+    with request_scope(EXTERNAL), read.request_snapshot(stored):
+        keep = egress.edge_view(stored, egress.content_admission(stored, EXTERNAL))
+        assert published_admission.admission_of(keep).decide_many([CLAIM])[CLAIM][0] is False
+
+
+def test_a_restriction_that_names_a_padded_project_still_withholds_the_padded_page(stored, writer):  # noqa: F811
+    """Defect this guards: pages read a project name without its surrounding spaces, the policy scope did not,
+    so a restriction written with a padded name stopped applying and released what it withheld."""
+    restrict_external(stored, 'projects: [" harbour "]')
+    text = PAGES[CLAIM].replace("type: insight", 'type: insight\nproject: " harbour "', 1)
+    write.commit(writer, put(CLAIM, text.encode()))
+
+    with request_scope(EXTERNAL), read.request_snapshot(stored):
+        keep = egress.edge_view(stored, egress.content_admission(stored, EXTERNAL))
+        assert published_admission.admission_of(keep).decide_many([CLAIM])[CLAIM][0] is False
+
+
 def test_facts_from_before_the_merge_budget_cannot_admit_an_unreadable_header(stored, writer, monkeypatch):  # noqa: F811
     from evermatter import vault as vault_module
     from evermatter.governance import page_admission
@@ -404,9 +432,9 @@ def test_normalized_subject_has_a_versioned_stable_format(tmp_path):
     page = ParsedPage(
         path=tmp_path / "Example.md", rel_path="Knowledge Base/Notes/Example.md", body="", title="", mtime=0,
         frontmatter={"exomem_id": "12345678-1234-4abc-8def-123456789abc", "type": "Note",
-                     "project": "Coast", "projects": ["Harbour"], "tags": ["Sea"], "classes": ["Internal"]},
+                     "project": " Coast ", "projects": [["Harbour"], " "], "tags": ["Sea"], "classes": ["Internal"]},
     )
-    assert page_admission.FACTS_VERSION == 4
+    assert page_admission.FACTS_VERSION == 5
     # The stored facts hold no sensitivity classes: those are derived lineage, which a reader adds.
     assert page_admission.stored_subject(page) == {
         "path": "Knowledge Base/Notes/Example.md",

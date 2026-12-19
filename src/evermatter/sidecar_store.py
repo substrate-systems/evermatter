@@ -12,18 +12,19 @@ log = logging.getLogger(__name__)
 
 INSTANCE_MIN = 1
 INSTANCE_MAX = 2**31 - 1
+BUSY_TIMEOUT_MS = 5_000
 _POLICY_META_KEYS = (
     "recall_policy_version",
     "recall_access_fingerprint",
 )
 
 
-def apply_sidecar_pragmas(conn: sqlite3.Connection) -> None:
+def apply_sidecar_pragmas(conn: sqlite3.Connection, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) -> None:
     """Apply WAL-oriented pragmas for local per-machine sidecars."""
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
     except sqlite3.Error as e:  # pragma: no cover - WAL unavailable on unusual FSes
         log.warning("sidecar WAL pragmas failed (%s); continuing on default journal", e)
 
@@ -444,6 +445,20 @@ def catchup_is_eligible(
     if run_from is None or c.generation < run_from:
         return False  # the window reaches back past a gap in the log
     return (gen - c.generation) <= max_generations
+
+
+def catchup_paths(
+    conn: sqlite3.Connection, log: PathChangeLog, cached, epoch: int, generation: int,
+    instance: int, *, max_generations: int, max_paths: int,
+) -> list[str] | None:
+    """Return a complete bounded delta from this snapshot, or None when a full load is necessary."""
+    if not catchup_is_eligible(
+        cached, epoch, generation, instance,
+        run=read_logged_run(conn, log), max_generations=max_generations,
+    ):
+        return None
+    changed = changed_paths_since(conn, log, cached.generation, limit=max_paths)
+    return changed if len(changed) <= max_paths else None
 
 
 def peek_sidecar_token(

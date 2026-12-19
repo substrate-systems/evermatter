@@ -123,3 +123,15 @@ def position(cursor):
         return path, authority
     raise ValueError("INVALID_ARGUMENTS: cursor is not a next_cursor of the collections-store inventory; "
                      "omit it to read the first page")
+
+
+def count_items(conn, collection_id: str, limit: int) -> int:
+    """The collection's stored rows, counted up to `limit`. The writer's ceiling check and `item_count` both read it."""
+    return conn.execute("SELECT COUNT(*) FROM (SELECT 1 FROM items WHERE collection_id=? LIMIT ?)",
+                        (collection_id, limit)).fetchone()[0]
+
+
+def item_count(root, collection_id: str, limit: int) -> int:
+    """The collection's stored rows on a reader snapshot, so a caller learns its room without a query over every row."""
+    with connection.reader_snapshot(connection.store_path(root)) as conn:
+        return count_items(conn, collection_id, limit)

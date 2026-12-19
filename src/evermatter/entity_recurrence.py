@@ -1613,7 +1613,9 @@ def collect_evidence(
     pages = list(heads)
     if not pages:
         return []
-    resolver = make_resolver((head.path, head.title) for head in pages)
+    resolver = make_resolver(
+        (head.path, head.title) for head in foreground_priority.yielding_in_bulk(pages)
+    )
     if registry is None:
         registry = registry_from_facts(
             (
@@ -1626,7 +1628,7 @@ def collect_evidence(
     entities = entities_prefix()
     eligible = [
         head
-        for head in sorted(pages, key=lambda head: head.path)
+        for head in foreground_priority.yielding_in_bulk(sorted(pages, key=lambda head: head.path))
         if not head.path.startswith(entities)
         and counts_as_evidence(
             # A stored head holds the whole frontmatter only where the label needs it.
@@ -1666,7 +1668,7 @@ def collect_pages(
 ) -> list[Candidate]:
     """The full sweep: `collect_evidence` over pages the caller has already parsed."""
     cues = cue_grammar(entity_types)
-    by_path = {str(page.rel_path): page for page in pages}
+    by_path = {str(page.rel_path): page for page in foreground_priority.yielding_in_bulk(pages)}
 
     # The pages the sweep holds are the caller's visible ones: a folder that holds none of them is absent.
     is_path = slashed_path_check(vault_root, lambda: kb_folder_pages(by_path))
@@ -1677,7 +1679,7 @@ def collect_pages(
         return page_evidence(by_path[head.path], cues=cues, keys=False)
 
     return collect_evidence(
-        [page_head(page) for page in by_path.values()],
+        (page_head(page) for page in foreground_priority.yielding_in_bulk(by_path.values())),
         vault_root=vault_root,
         entity_types=entity_types,
         cues=cues,

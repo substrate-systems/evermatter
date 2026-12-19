@@ -48,7 +48,7 @@ def main() -> int:
             if not args.evidence:
                 parser.error("readiness requires --evidence outside public artifacts")
             report = cloud_plugin_evals.readiness(args.root, args.evidence)
-            package_check = cloud_plugins.check_packages(args.root)
+            package_check = cloud_plugins.check_packages(args.root, published=True)
             report["issues"].extend("package:" + issue for issue in package_check["issues"])
             report["ok"] = report["ok"] and package_check["ok"]
         else:
@@ -61,7 +61,7 @@ def main() -> int:
                 if args.evidence
                 else {"ok": False, "issues": ["native_evidence_required"]}
             )
-            package_check = cloud_plugins.check_packages(args.root)
+            package_check = cloud_plugins.check_packages(args.root, published=True)
             report["issues"].extend("native:" + i for i in native["issues"])
             report["issues"].extend("package:" + i for i in package_check["issues"])
             report["ok"] = report["ok"] and native["ok"] and package_check["ok"]

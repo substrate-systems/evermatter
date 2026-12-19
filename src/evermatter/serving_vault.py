@@ -645,6 +645,12 @@ WRITABLE_SERVERS_RULE = (
     "Use the chosen or default connector first, even if read-only. Only VAULT_READ_ONLY can redirect a save. "
     "With neither, read each store and ask first if writable store.vault_id values differ."
 )
+#: Rule 3 for the tools that create an item, which an agent that loads no skill reads at the moment it saves. It words
+#: the skills' sentence itself, so `tests/test_serving_vault.py` keeps the two in step.
+NEW_ITEM_RULE = (
+    "If no connector is chosen or default and writable connectors show different store.vault_id values, "
+    "ask which to use before writing."
+)
 
 
 def refusal(vault_root: Path | str | None, *, held_here: str | None = None):
