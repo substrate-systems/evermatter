@@ -29,6 +29,7 @@ from .. import (
     index_sync,
     lexstore,
     memory_refs,
+    recall_policy,
     state_migration,
     state_paths,
     vault,
@@ -54,6 +55,7 @@ from . import (
     rederive,
     referrer_review,
     relationship_files,
+    removal,
     sensitivity_lineage,
     unit_anchors,
     verify,
@@ -102,6 +104,8 @@ class Staged:
     relation_files: dict[str, tuple[FileFact, int]] = field(default_factory=dict)
     projected_pages: dict[str, FileFact] = field(default_factory=dict)
     skipped: list[ownership.Skipped] = field(default_factory=list)
+    #: The files of removed Sources that came back, which no table takes, with the hash of each.
+    returned: dict[str, str] = field(default_factory=dict)
     #: Each object the lexical, the graph, the references, then the inbound-link owner created: name -> type, in creation order.
     objects: dict[str, str] = field(default_factory=dict)
     lexical_tables: list[str] = field(default_factory=list)
@@ -191,15 +195,20 @@ def create_owner_schema(
 
 
 def stage(
-    vault_root: Path, conn: sqlite3.Connection, expected: Path, *, revision: int = 1
+    vault_root: Path, conn: sqlite3.Connection, expected: Path, *, revision: int = 1,
+    live: sqlite3.Connection | None = None,
 ) -> Staged:
     """Load the exact bytes of every owned file into ``conn``, a staged store, and fill its tables.
 
     The one derivation of the files goes to a new database at ``expected``, which `verify_staged`
     compares with next. The graph, reference, inbound-link and admission tables are that derivation's
     rows; the lexical tables are the sidecar's rows, which `verify_staged` proves against it.
+
+    ``live`` is the store that the rows will join. A file of a Source that was removed there is left out.
     """
     staged = Staged()
+    if live is not None:
+        removal.carry(live, conn)
     started = time.perf_counter()
     lexical, graph, refs, links = create_owner_schema(conn)
     staged.objects = {**lexical, **graph, **refs, **links}
@@ -230,8 +239,8 @@ def stage(
     staged.timings["copy_sidecars_s"] = time.perf_counter() - started
     started = time.perf_counter()
     _derive_block_names(conn)
-    if staged.projected_pages:
-        _derive_without_projected_blocks(vault_root, conn, expected, sorted(staged.projected_pages))
+    if staged.projected_pages or staged.returned:
+        _derive_from_stored_pages(vault_root, conn, expected, sorted({*staged.projected_pages, *staged.returned}))
     staged.timings["derive_links_s"] = time.perf_counter() - started
     return staged
 
@@ -255,14 +264,18 @@ def _derive_block_names(conn: sqlite3.Connection) -> None:
         raise
 
 
-def _derive_without_projected_blocks(
+def _derive_from_stored_pages(
     root: Path, staged: sqlite3.Connection, expected: Path, paths: list[str],
 ) -> None:
-    """Replace affected projections on both sides using the same pinned canonical pages."""
+    """Replace affected projections on both sides using the same pinned canonical pages.
+
+    A page with a relationships block loses the block's rows. A removed Source's file has no page and loses every row.
+    """
     (filename,) = staged.execute("SELECT file FROM pragma_database_list WHERE name='main'").fetchone()
     with closing(sqlite3.connect(expected, isolation_level=None, uri=True)) as comparison:
         comparison.execute("ATTACH DATABASE ? AS canonical", (Path(filename).as_uri() + "?mode=ro",))
-        comparison.execute("CREATE TEMP VIEW store_pages AS SELECT * FROM canonical.store_pages")
+        for table in ("store_pages", removal.MARKERS, removal.KEYS):
+            comparison.execute(f"CREATE TEMP VIEW {table} AS SELECT * FROM canonical.{table}")
         for target in (staged, comparison):
             target.execute("BEGIN IMMEDIATE" if target is staged else "BEGIN")
             try:
@@ -273,11 +286,48 @@ def _derive_without_projected_blocks(
                 raise
 
 
+def _without_returned(vault_root: Path, conn: sqlite3.Connection, staged: Staged) -> Iterator[tuple]:
+    """The vault's owned files without those of a removed Source, which ``staged.returned`` takes.
+
+    Whether a relations file returned depends on its page, so such a file comes after every page.
+    """
+    files = snapshot(vault_root, staged.skipped.append)
+    if not removal.present(conn):
+        yield from files
+        return
+    relations = []
+    for owned, fact, body in files:
+        if owned.ownership is ownership.Ownership.RELATIONS:
+            relations.append((owned, fact, body))
+        elif removal.returned_file(conn, owned.rel, fact.sha256, body):
+            staged.returned[owned.rel] = fact.sha256
+        else:
+            yield owned, fact, body
+    for owned, fact, body in relations:
+        if removal.returned_file(conn, owned.rel, fact.sha256, body):
+            staged.returned[owned.rel] = fact.sha256
+        else:
+            yield owned, fact, body
+    with recall_policy.held_pass(vault_root):
+        unowned = [
+            rel for path in lexstore.corpus_paths(vault_root)
+            if ownership.classify(rel := vault.relative_posix(path, vault_root)) is ownership.Ownership.NONE
+        ]
+    for rel in unowned:
+        try:
+            body = vault.read_disk_bytes_without_pinning(vault_root / rel)
+        except OSError:
+            continue
+        sha256 = hashlib.sha256(body).hexdigest()
+        if removal.returned_file(conn, rel, sha256, None):
+            staged.returned[rel] = sha256
+
+
 def _load_files(vault_root: Path, conn: sqlite3.Connection, staged: Staged, revision: int) -> None:
     page_witnesses: dict[str, str] = {}
     conn.execute("BEGIN IMMEDIATE")
     try:
-        for owned, fact, body in snapshot(vault_root, staged.skipped.append):
+        for owned, fact, body in _without_returned(vault_root, conn, staged):
             if owned.ownership is ownership.Ownership.RELATIONS:
                 assert body is not None
                 decoded = relationship_files.parse(body.splitlines(keepends=True))
@@ -831,7 +881,7 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
         work = Path(scratch)
         expected = work / "expected.sqlite"
         with connection.staging_store(work / "staged.sqlite") as conn:
-            staged = stage(root, conn, expected, revision=revision)
+            staged = stage(root, conn, expected, revision=revision, live=writer.connection)
             timings.update(staged.timings)
             _refuse_partial_walk(staged)
             started = time.perf_counter()
@@ -880,6 +930,7 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
         "revision": revision,
         "pages": staged.pages,
         "binaries": staged.binaries,
+        **({"returned_files_of_removed_sources": len(staged.returned)} if staged.returned else {}),
         "skipped": _skipped_report(staged.skipped),
         "verified_tables": len(comparison.tables),
         **({"unit_aliases_restored": restored_aliases} if aliases_from is not None else {}),
@@ -1126,6 +1177,8 @@ def _install_rows(
         (revision, Origin.MIGRATION.value, why, now),
     )
     rederive.record_derived_from_files(conn, revision)
+    for rel, sha256 in staged.returned.items():
+        removal.note_returned(conn, sha256, rel)
     # Lineage is derived from the installed rows, so migration leaves it settled.
     sensitivity_lineage.rebuild(conn, root)
 
@@ -1142,6 +1195,8 @@ def _recheck_files(root: Path, source: sqlite3.Connection, staged: Staged) -> li
     changed, seen, pages = [], set(), []
     for owned, fact, _ in snapshot(root):
         seen.add(owned.rel)
+        if staged.returned.get(owned.rel) == fact.sha256:
+            continue
         if stored.get(owned.rel) != fact.sha256:
             changed.append(owned.rel)
         elif owned.ownership is ownership.Ownership.PAGE:

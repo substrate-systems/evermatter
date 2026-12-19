@@ -894,6 +894,7 @@ class _Job:
         self.vault_root = acquirer.vault_root
         self.record = record
         self.request = record["request"]
+        self.started = dt.datetime.fromisoformat(record["created_at"].replace("Z", "+00:00")).timestamp()
         try:
             self.setting = policy.load_setting()
             self.setting_error: str | None = None
@@ -926,9 +927,11 @@ class _Job:
     def run(self) -> dict[str, Any] | None:
         """The job's result, or None when the service is stopping and the record stays open for the next start."""
         from . import held_uploads, write_intake
+        from .vault_store import removal
 
         with (
             write_intake.replay_scope(self.record["principal"]) as principal,
+            removal.accepted(self.started, address=self.request["canonical"]),
             held_uploads.job_binding(f"link-acquire:{self.record['id']}"),
         ):
             try:
@@ -971,6 +974,10 @@ class _Job:
             earlier = self._earlier_save(principal)
             if earlier is not None:
                 return earlier
+        from .vault_store import removal
+
+        if removal.address_gone(self.vault_root, self.request["canonical"], self.started):
+            raise removal.SourceRemoved(self.address.canonical)
         verdict = self._precheck()
         if verdict is not None:
             raise verdict

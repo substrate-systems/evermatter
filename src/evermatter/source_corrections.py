@@ -139,6 +139,11 @@ def correction_route(root: Path, rel_path: str) -> str | None:
     )
 
 
+def forget(root: Path, identity: str) -> None:
+    """Delete the receipt that a removed Source's correction left. Its reason is free text about the Source."""
+    _receipt_path(root, memory_refs.memory_ref(identity)).unlink(missing_ok=True)
+
+
 def _named_path(root: Path, value: str) -> str:
     """The page `supersedes` names, by any name read_page takes: a ref, a path, a short id or a title.
 

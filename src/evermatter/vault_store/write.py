@@ -40,6 +40,7 @@ from . import (
     read,
     rederive,
     relationships,
+    removal,
     unit_anchors,
 )
 from .read import AFTER, NOT_ACTIVE
@@ -304,6 +305,8 @@ class StoreChange:
     relationship_change: relationships.Change | None = None
     anchor_landings: tuple[unit_anchors.AnchorLanding, ...] = ()
     supersessions: tuple[canonicity.Supersession, ...] = ()
+    #: The removal of a Source: the same commit also clears what an ordinary delete keeps, and records the removal.
+    removal: removal.Member | None = None
 
     @property
     def paths(self) -> tuple[str, ...]:
@@ -329,6 +332,8 @@ class StoreChange:
     def __post_init__(self) -> None:
         if not self.paths and not self.refresh and self.relationship_change is None and not self.meta_removals:
             raise ValueError("a store change names no file")
+        if self.removal is not None and (self.relationship_change is not None or self.anchor_landings):
+            raise ValueError("a removal changes no relationship itself")
         if any(not key.startswith(name_advice.KEY_PREFIX) for key in self.meta_removals):
             raise ValueError("a store metadata removal names a key outside review bookkeeping")
         named = (*self.paths, *self.refresh)
@@ -1084,6 +1089,7 @@ def commit(
         retained_moves = _marked_moves(tx, change)
         if not canonicity.present(tx):
             canonicity.ensure_adopted(tx)
+        removal.admit(tx, change)
         prepared = allocations.enter_context(
             _reserve_payload_pages(writer, change.puts, retained_moves),
         )
@@ -1100,6 +1106,7 @@ def commit(
             sensitivity_lineage.keep_deleted_inputs(
                 tx, writer.root, (page.rel for page in change.deletes), saving=bool(change.puts or change.moves),
             )
+        taken = removal.take_rows(tx, change.removal) if change.removal is not None else None
         for put in change.puts:
             expected = change.expect.get(put.rel) if change.relationship_change is not None else None
             _put_page(
@@ -1155,9 +1162,7 @@ def commit(
                 "SELECT path FROM store_pages WHERE path IN (SELECT value FROM json_each(?)) "
                 "ORDER BY path", (json.dumps(sorted(affected)),),
             )]
-            new_intents = tuple(path for path in relationship_paths if path not in audit.intents)
-            _degrade_moves(tx, new_intents)
-            audit.intents.update((path, ("write", None)) for path in new_intents)
+            _project_again(tx, audit, relationship_paths)
             base = change.relationship_change.projected_base
             # The page projector owns the presence of its relations file.
             if (
@@ -1167,6 +1172,13 @@ def commit(
                 ).fetchone()
             ):
                 audit.intents[base.path] = ("delete", None)
+        if taken is not None:
+            assert change.removal is not None
+            # The stored text of a related page stays. Its projected file loses the line of the relationship.
+            _project_again(tx, audit, taken.related)
+            audit.intents.update((path, ("delete", None)) for path in taken.relations)
+            removal.record(tx, change.removal, taken, revision)
+            relationship_paths = [*taken.related, *taken.linking]
         if change.anchor_landings:
             unit_anchors.land(tx, change.anchor_landings)
         if settle:
@@ -1216,6 +1228,13 @@ def commit(
         # A refreshed file is a page of the corpus too (the importer's non-owned Markdown).
         derivation.committed(writer, before, after, (*change.paths, *change.refresh, *relationship_paths))
     return CommitResult(revision, tuple(audit.written), tuple(audit.deleted))
+
+
+def _project_again(tx: Connection, audit: _Trail, pages: Iterable[str]) -> None:
+    """Queue the files of pages whose relationships changed and whose stored text did not."""
+    new_intents = tuple(path for path in pages if path not in audit.intents)
+    _degrade_moves(tx, new_intents)
+    audit.intents.update((path, ("write", None)) for path in new_intents)
 
 
 def _refuse_owned_refresh(tx: Connection, refresh: tuple[str, ...]) -> None:

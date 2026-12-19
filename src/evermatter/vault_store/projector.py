@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from .. import held_fs, mutation_lock, request_budget, reserved_paths, vault
 from ..collection_store import preview, runtime
-from . import mode, ownership, read, relationship_files, relationships, write
+from . import mode, ownership, read, relationship_files, relationships, removal, write
 
 if TYPE_CHECKING:
     from ..collection_store.writer import CollectionWriter
@@ -733,7 +733,8 @@ class Projector:
                 body=None,
             )
         elif verdict is Judgement.HOLD_EDIT:
-            self._hold_edit(filesystem, report, facts, store_revision=page.revision)
+            if not self._hold_edit(filesystem, report, facts, store_revision=page.revision):
+                raise Deferred("a removed Source's file is at the path")
         else:
             # The audit covers the stored body alone. Record the exact rendered file before a busy
             # relationship pass or a later save can separate publication from its evidence.
@@ -922,8 +923,8 @@ class Projector:
             return True
         if verdict is Removal.LEAVE:
             return True
-        self._hold_edit(filesystem, report, facts, store_revision=store_revision)
-        return False
+        # A changed copy of a removed page is the person's to settle (``removal``), so the queued delete is done.
+        return not self._hold_edit(filesystem, report, facts, store_revision=store_revision)
 
     def _project_move(
         self, filesystem: held_fs.HeldFilesystem, facts: Facts, report: PassReport
@@ -1148,15 +1149,16 @@ class Projector:
         facts: Facts,
         *,
         store_revision: int | None,
-    ) -> None:
+    ) -> bool:
         """Keep a person's file and its bytes: it is neither the projection nor Evermatter's own.
 
         A file above ``HELD_BODY_LIMIT`` is held by its hash alone; its bytes stay in the file.
+        Returns False for a removed Source's file, which stays on the disk unheld (``record_held``).
         """
         kept = observe(filesystem, facts.path, keep_body=True)
         if kept is None:
             raise Deferred("the file vanished while it was being held")
-        self._hold(
+        return self._hold(
             report,
             facts.path,
             HELD_EDIT,
@@ -1176,19 +1178,25 @@ class Projector:
         store_revision: int | None,
         sha256: str,
         body: bytes | None,
-    ) -> None:
+    ) -> bool:
+        held = False
+
         def work(writer: CollectionWriter) -> None:
+            nonlocal held
             # A hold is the vault store's own row: no collection's release reads it.
             with writer.handle.transaction(collection_free=True) as tx:
-                record_held(tx, rel, kind, base_revision, store_revision, sha256, body)
+                held = record_held(tx, rel, kind, base_revision, store_revision, sha256, body)
 
         self._run(work)
+        if not held:
+            return False
         report.held += 1
         log.warning(
             "the vault projector held %s: the file on disk is not Evermatter's projection (%s)",
             rel,
             kind,
         )
+        return True
 
     # -- bookkeeping, each one short transaction on the store thread -----------------------------
 
@@ -1628,12 +1636,16 @@ def record_held(
     store_revision: int | None,
     sha256: str,
     body: bytes | None,
-) -> None:
+) -> bool:
     """Hold ``rel`` for a person to resolve, inside the caller's transaction.
 
     One row for each path: a second outside change replaces the bytes and keeps the first
-    detection time, so a person's repeated saves are one held item.
+    detection time, so a person's repeated saves are one held item. Returns False when the file is a
+    removed Source's: the store keeps no copy of it, and its removal records that a file returned.
     """
+    if kind == HELD_EDIT and removal.returned_file(tx, rel, sha256, body):
+        removal.note_returned(tx, sha256, rel)
+        return False
     tx.execute(
         "INSERT INTO store_held(path, kind, base_revision, store_revision, sha256, "
         "body, detected_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
@@ -1643,6 +1655,7 @@ def record_held(
         "body = excluded.body",
         (rel, kind, base_revision, store_revision, sha256, body, write.timestamp()),
     )
+    return True
 
 
 def record_file(
@@ -1986,6 +1999,11 @@ def _unlink(
 
             _retrying(unlink)
         _flush(filesystem, parent)
+
+
+def unlink_exact(filesystem: held_fs.HeldFilesystem, rel: str, expected: OnDisk) -> None:
+    """Remove the file that the caller, which holds the vault boundary, read as ``expected``."""
+    _unlink(filesystem, rel, expected, lambda: None)
 
 
 def move_into_custody(vault_root: Path, rel: str, custody: str) -> None:

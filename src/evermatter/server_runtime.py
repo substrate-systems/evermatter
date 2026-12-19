@@ -254,6 +254,7 @@ class LocalRuntimeActivation:
         self.file_watcher: Any | None = None
         self._retired_file_watcher_stopped = True
         self.vault_projector: Any | None = None
+        self.source_removal: Any | None = None
         self.derived_drain: Any | None = None
         self.write_intake: Any | None = None
         self.import_filer: Any | None = None
@@ -438,6 +439,8 @@ class LocalRuntimeActivation:
             ("recall re-embed", self._start_recall_reembed),
             ("original fixity", self._start_original_fixity),
             ("media replicas", self._start_media_replicas),
+            # After the media work and the index of meanings, whose stores it clears.
+            ("source removal", self._start_source_removal),
             ("review pass", self._start_review_pass),
             ("vault backup", self._start_vault_backup),
             ("import filer", self._start_import_filer),
@@ -651,6 +654,7 @@ class LocalRuntimeActivation:
             ("derived drain", self.derived_drain),
             ("media", self.media_worker),
             ("file watcher", watcher),
+            ("source removal", self.source_removal),
             ("vault projector", self.vault_projector),
         ):
             stop = getattr(worker, "stop", None)
@@ -665,7 +669,7 @@ class LocalRuntimeActivation:
                     stop(drain=projector.DRAIN_ON_STOP_SECONDS)
                 else:
                     result = stop()
-                    if label in {"media", "file watcher"} and result is not True:
+                    if label in {"media", "file watcher", "source removal"} and result is not True:
                         producers_stopped = False
             except Exception as error:  # noqa: BLE001 - shutdown still has to join activation
                 producers_stopped = False
@@ -983,6 +987,9 @@ class LocalRuntimeActivation:
 
     def _start_vault_projector(self, vault_root: Path) -> None:
         self.vault_projector = _start_vault_projector(vault_root)
+
+    def _start_source_removal(self, vault_root: Path) -> None:
+        self.source_removal = _start_source_removal(vault_root)
 
     def _start_file_census(self, _vault_root: Path) -> None:
         start = getattr(self.file_watcher, "start_census_publisher", None)
@@ -1739,6 +1746,19 @@ def _start_vault_projector(vault_root: Path) -> Any | None:
     from .vault_store import projector
 
     worker = projector.Projector(vault_root)
+    worker.start()
+    return worker
+
+
+def _start_source_removal(vault_root: Path) -> Any | None:
+    """Start the worker that finishes the removal of a Source after its commit, in a store-mode vault."""
+    from .vault_store import mode
+
+    if not mode.store_mode_active(vault_root):
+        return None
+    from .vault_store import removal_work
+
+    worker = removal_work.Worker(vault_root)
     worker.start()
     return worker
 

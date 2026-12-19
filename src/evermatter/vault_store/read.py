@@ -28,7 +28,7 @@ from .. import find_corpus, request_budget, reserved_paths, semantic_index, vaul
 from ..collection_store import connection, runtime, schema
 from ..governance import trusted_views
 from ..kbdir import managed_state
-from . import governed_views, kept, mode, ownership, path_keys
+from . import governed_views, kept, mode, ownership, path_keys, removal
 
 if TYPE_CHECKING:
     from ..cli_ops import OpError
@@ -1953,9 +1953,11 @@ def page_source(reader: Connection, vault_root: Path, rel: str) -> tuple[bytes, 
     path = _as_path(vault_root) / rel
     try:
         raw = vault.read_disk_bytes_without_pinning(path)
-        return raw, os.stat(path).st_mtime_ns
+        mtime_ns = os.stat(path).st_mtime_ns
     except OSError:
         return None
+    # A removed Source's file that came back has no source, so no search row or link is derived from it.
+    return None if removal.returned_page(reader, rel, raw) else (raw, mtime_ns)
 
 
 def link_target_exists(reader: Connection, vault_root: Path, rel: str) -> bool:

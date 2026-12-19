@@ -389,7 +389,7 @@ class _StoredVersionWitness:
 
 
 class FilesystemStore:
-    """Versioned ciphertext store for a local disk or a mounted NAS, with no deletion API.
+    """Versioned ciphertext store for a local disk or a mounted NAS. Only the removal of a Source deletes from it.
 
     It never creates its root, and it serves only a root whose marker names this store. Without that, a NAS that is
     not mounted would read as an empty store: `head` would answer absent, and the upload would land on the local disk.
@@ -474,6 +474,24 @@ class FilesystemStore:
             # The version belongs to the object directory, whose name belongs to the store root.
             filesystem.flush_directory(root).require()
         return version
+
+    def delete(self, name: str) -> None:
+        """Delete the object ``name``: each version of it, and what a stopped upload left there.
+
+        The caller holds the vault boundary and has read that no live original shares the object.
+        """
+        if not originals.is_sha256(name):
+            raise ValueError("invalid object locator")
+        with self._held() as filesystem:
+            opened = filesystem.parent(name, access="mutate")
+            if opened.error is not None and opened.error.code == "MISSING":
+                return
+            with opened.require() as versions:
+                for version in tuple(filesystem.iter_names(versions)):
+                    with filesystem.file(versions, version, access="mutate").require() as file:
+                        filesystem.unlink(file).require()
+                # It also makes the removal of the object's name durable.
+                filesystem.unlink_directory(versions).require()
 
     @contextmanager
     def _open_version(self, filesystem: held_fs.HeldFilesystem, name: str, version: str, *, durable: bool = False):
@@ -3531,6 +3549,14 @@ def _shared_restore_key(vault: Path, snapshot: OriginalSnapshot) -> str | None:
     return key if key != relative and originals.may_share_bytes(relative) else None
 
 
+def _require_not_removed(vault: Path, snapshot: OriginalSnapshot) -> None:
+    """Refuse to bring back the bytes of a removed Source. A removal commits under the guard that publishes them."""
+    from .vault_store import removal
+
+    if snapshot.binary_sha256 is not None and removal.original_gone(vault, snapshot.binary_sha256):
+        raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the owner removed the Source of this original")
+
+
 def _hydrate(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobStore, token: str, *,
              progress: Progress | None = None, job: MediaJob | None = None) -> None:
     """Hydrate in one stream into one temporary file in the original's folder (D12, choice 3).
@@ -3546,6 +3572,7 @@ def _hydrate(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobStore, tok
         raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the original changed before hydration")
     if current.state != "evicted":
         return  # Another completed hydration needs no second provider read.
+    _require_not_removed(vault, snapshot)
     if (key := _shared_restore_key(vault, snapshot)) is not None:
         try:
             _hydrate_shared(vault, snapshot, ledger, token, key, progress=progress)
@@ -3644,6 +3671,7 @@ def _hydrate_shared(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobSto
                             # Another filing can publish these same bytes while this download runs.
                             if replace(current, state=snapshot.state, local_path=snapshot.local_path) != snapshot:
                                 raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the original changed during hydration")
+                            _require_not_removed(vault, snapshot)
                             prepared.publish()
                             current = original_state(vault, snapshot.path)
                             if current.local_path != original_pool.object_path(vault, snapshot.binary_sha256):
@@ -3731,6 +3759,7 @@ def _hydrate_reserved(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobS
         def install(owner=None):
             if original_state(vault, snapshot.path) != snapshot:
                 raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the original changed during hydration")
+            _require_not_removed(vault, snapshot)
             recheck_path_guards(vault, (guard,))
             held_fs.install_temporary(filesystem, parent, temporary, relative.name, expected_identity=written,
                 expected_version=verified_version, before_install=owner.before_install if owner else None,

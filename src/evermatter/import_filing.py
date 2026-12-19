@@ -166,6 +166,7 @@ def _fresh_record(
         "surface": surface, "collection": collection, "seq": 0, "call": None, "next_action": None, "continuation": None,
         "total": total, "progress": None, "left_out": None, "stop": None, "needs": [], "person": [],
         "mark": None, "unmoved": 0, "stalls": 0, "calls": [[time.time(), 0]] if baseline else [], "busy": [], "as_of": _now(),
+        "accepted_at": time.time(),
     }
 
 
@@ -555,6 +556,7 @@ class Filer:
         is repeated exactly: the same number, continuation and identity.
         """
         from . import auth_sessions, write_intake
+        from .vault_store import removal
 
         record = read_record(self.vault_root, import_id)
         if record is None or record["state"] in (DONE, DISCARDED):
@@ -564,7 +566,10 @@ class Filer:
             # after one turn for it, and pay the fixed cost of a call again. Not a stall, and no write: the stage
             # stays `working`, and the view reads the window from memory (`read_view`).
             return aside
-        with write_intake.replay_scope(record["principal"]) as principal:
+        # A record from before this field has no start, so its files count as a new save.
+        with write_intake.replay_scope(record["principal"]) as principal, removal.accepted(
+            record.get("accepted_at", time.time())
+        ):
             login = write_intake.login_state(principal)
             if login is auth_sessions.OriginLogin.UNREADABLE:
                 return FIRST_BACKOFF_SECONDS

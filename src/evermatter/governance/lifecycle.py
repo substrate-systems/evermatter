@@ -16,7 +16,7 @@ import stat
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
@@ -1558,6 +1558,20 @@ def _iter_recovery_markers(vault_root: Path) -> list[tuple[Path, dict[str, Any]]
         if marker is not None and marker.get("operation") == "recovery":
             out.append((path, marker))
     return out
+
+
+def open_on(vault_root: Path, paths: Iterable[str]) -> bool:
+    """Whether a governed deletion that has not finished, or a recovery, moves one of ``paths``.
+
+    A finished deletion keeps its tombstone in the committed state, and a finished recovery removes its markers.
+    """
+    wanted = {_normalize_rel(path) for path in paths}
+    markers = [marker for _, marker in _iter_tombstones(vault_root) if marker.get("state") != "committed"]
+    markers.extend(marker for _, marker in _iter_recovery_markers(vault_root))
+    return any(
+        isinstance(item, Mapping) and _normalize_rel(str(item.get(key))) in wanted
+        for marker in markers for item in marker.get("manifest", ()) for key in ("source_path", "trash_path")
+    )
 
 
 def _find_tombstone(vault_root: Path, manifest: tuple[ManifestItem, ...]) -> Path | None:

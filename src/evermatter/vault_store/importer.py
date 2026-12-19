@@ -55,6 +55,7 @@ from .. import (
     memory_refs,
     private_state,
     recall_policy,
+    sidecar_store,
     state_paths,
     unit_references,
     vault,
@@ -63,7 +64,7 @@ from ..cli_ops import OpError
 from ..collection_store import edit_back
 from ..collection_store import ownership as collection_ownership
 from ..media_store import DEFER, SUPPRESS
-from . import media, name_advice, ownership, projector, read, relationship_files, write
+from . import media, name_advice, ownership, projector, read, relationship_files, removal, write
 from .projector import HELD_DELETE, HELD_EDIT, Facts, OnDisk, Runner
 
 if TYPE_CHECKING:
@@ -233,6 +234,8 @@ class ImportReport:
     managed: list[str] = field(default_factory=list)
     #: Paths that the watcher looks at again. A media read can hold a binary or a page can still be settling.
     deferred: list[str] = field(default_factory=list)
+    #: Files of a removed Source that came back: the store takes none of them, and each removal records it.
+    returned: list[str] = field(default_factory=list)
     #: Paths whose stored content needed no change or hold.
     unchanged: int = 0
     #: What a sweep's walk of the lexical corpus cost: the Markdown files it reached, and the
@@ -339,6 +342,8 @@ class Importer:
         self._evicted: dict[str, frozenset[str]] = {}
         self._rename_cursor = 0
         self._name_advice_cursor = ""
+        #: Whether the store records a removed Source, as of this pass. Without one, no file is compared with the keys.
+        self._removals = False
 
     @staticmethod
     def takes(rel: str) -> bool:
@@ -358,6 +363,7 @@ class Importer:
         """
         report = ImportReport()
         with self._exclusive, self._filesystem() as filesystem:
+            self._look_for_removals()
             self._settle(filesystem, sorted(set(rels)), dict(moves or {}), report)
             self._refresh_noted(report)
             self._derive_media(report)
@@ -381,6 +387,7 @@ class Importer:
         began = time.monotonic()
         full = self._full_hash_at is None or began - self._full_hash_at >= FULL_HASH_SECONDS
         with self._exclusive, self._filesystem() as filesystem:
+            self._look_for_removals()
             self._retry_renames(filesystem, report)
             known = self._known_hashes()
             held_deletes = self._held_deletes()
@@ -452,6 +459,21 @@ class Importer:
             self._derive_media(report)
             report.media_attempted = media.recover(self._root)
         return report
+
+    def _look_for_removals(self) -> None:
+        with read.snapshot(self._root) as view:
+            self._removals = removal.present(view.connection)
+
+    def _may_have_returned(self, facts: Facts, disk: OnDisk | None) -> bool:
+        """Whether a file that the store holds nothing for may be a removed Source's: ``judge`` reads the bytes that
+        Evermatter once wrote there as its own, whose removal is the projector's."""
+        return self._removals and disk is not None and facts.stored_sha256 is None and facts.intent is None
+
+    @staticmethod
+    def _record_returned(writer: CollectionWriter, rel: str, sha256: str, report: ImportReport) -> None:
+        with writer.handle.transaction(collection_free=True) as tx:
+            removal.note_returned(tx, sha256, rel)
+        report.returned.append(rel)
 
     def _compact_name_advice(self) -> None:
         """Remove resolved outside-name advice, at most one bounded batch in a sweep."""
@@ -592,6 +614,7 @@ class Importer:
         # roll back a hot journal left by a stopped importer.
         target = str(path) if writable else path.absolute().as_uri() + "?mode=rw"
         with closing(sqlite3.connect(target, uri=not writable, timeout=0.25)) as db:
+            sidecar_store.overwrite_deleted(db)
             if writable:
                 db.execute("PRAGMA synchronous=FULL")
             db.execute(
@@ -774,7 +797,7 @@ class Importer:
             for rel, disk in observed.items():
                 facts = batch[rel]
                 verdict = judge(facts, disk)
-                if verdict is Verdict.OWN:
+                if verdict is Verdict.OWN and not self._may_have_returned(facts, disk):
                     report.unchanged += 1
                 else:
                     looks[rel] = _Look(rel, facts, disk, verdict)
@@ -885,7 +908,8 @@ class Importer:
         keep the read that judged them. The bytes of a page come from one read with their hash.
         """
         readable = ownership.classify(look.rel) is ownership.Ownership.PAGE or ownership.relation_source(look.rel) is not None
-        if look.verdict is not Verdict.ADOPT or not readable:
+        # An own file that stays to be settled may be a removed page's, which its text can tell.
+        if look.verdict not in (Verdict.ADOPT, Verdict.OWN) or not readable:
             return look.disk
         return self._observe(filesystem, look.rel, report, keep_body=True)
 
@@ -1082,6 +1106,11 @@ class Importer:
         ):
             report.deferred.append(rel)
             return
+        if self._may_have_returned(facts, disk) and removal.returned_file(
+            writer.connection, rel, disk.sha256, disk.body
+        ):
+            self._record_returned(writer, rel, disk.sha256, report)
+            return
         if verdict is Verdict.OWN:
             report.unchanged += 1
             return
@@ -1208,7 +1237,7 @@ class Importer:
         except write.StoreConflict:
             self._hold(writer, rel, HELD_EDIT, facts, disk.sha256, disk.body, report)
         except OpError as refusal:
-            self._not_owned(rel, refusal, report)
+            self._not_owned(writer, rel, refusal, report, disk.sha256)
         else:
             report.imported.append(rel)
 
@@ -1242,7 +1271,7 @@ class Importer:
         except write.StoreConflict:
             self._hold(writer, rel, HELD_EDIT, facts, disk.sha256, None, report)
         except OpError as refusal:
-            self._not_owned(rel, refusal, report)
+            self._not_owned(writer, rel, refusal, report, disk.sha256)
         else:
             report.imported.append(rel)
 
@@ -1263,12 +1292,17 @@ class Importer:
         except write.StoreConflict:
             self._hold(writer, rel, HELD_DELETE, facts, binary.sha256, None, report)
         except OpError as refusal:
-            self._not_owned(rel, refusal, report)
+            self._not_owned(writer, rel, refusal, report)
         else:
             report.removed.append(rel)
 
-    @staticmethod
-    def _not_owned(rel: str, refusal: OpError, report: ImportReport) -> None:
+    def _not_owned(
+        self, writer: CollectionWriter, rel: str, refusal: OpError, report: ImportReport, sha256: str | None = None
+    ) -> None:
+        if isinstance(refusal, removal.SourceRemoved) and sha256 is not None:
+            # The removal came after this pass began, or the file took the place of another page.
+            self._record_returned(writer, rel, sha256, report)
+            return
         if refusal.code != write.NOT_OWNED:
             raise refusal
         report.unjudged[rel] = refusal.code
@@ -1295,7 +1329,7 @@ class Importer:
             revision = facts.manifest.revision
         # A hold is the vault store's own row: no collection's release reads it.
         with writer.handle.transaction(collection_free=True) as tx:
-            projector.record_held(
+            held = projector.record_held(
                 tx,
                 rel,
                 kind,
@@ -1304,6 +1338,9 @@ class Importer:
                 sha256,
                 body,
             )
+        if not held:
+            report.returned.append(rel)
+            return
         report.held.append(rel)
         log.warning(
             "the vault importer held %s: a person's %s met a change in the store", rel, kind
@@ -1514,9 +1551,16 @@ class Importer:
             rowless_sha256 = disk.sha256
             stale = self._rowless.get(rel) != rowless_sha256
         if stale:
+            if self._removals and disk is not None and self._returned_bytes(rel, disk.sha256):
+                # The refresh below derives no row from it (``read.page_source``).
+                self._run(lambda writer: self._record_returned(writer, rel, disk.sha256, report))
             self._note_refresh(rel, rowless_sha256)
         else:
             report.unchanged += 1
+
+    def _returned_bytes(self, rel: str, sha256: str) -> bool:
+        with read.snapshot(self._root) as view:
+            return removal.returned_file(view.connection, rel, sha256, None)
 
     def _note_refresh(self, rel: str, rowless_sha256: str | None = None) -> None:
         with self._refresh_lock:

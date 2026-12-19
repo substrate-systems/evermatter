@@ -59,6 +59,7 @@ from . import (
     reserved_paths,
     save_answer,
     serving_vault,
+    sidecar_store,
     state_paths,
     write_intake_access,
 )
@@ -390,6 +391,7 @@ def _open(
         conn.row_factory = sqlite3.Row
         conn.execute(f"PRAGMA busy_timeout={int(wait * 1000)}")
         if mode != "read":
+            sidecar_store.overwrite_deleted(conn)
             # A queued receipt promises custody: it must survive a power loss, not only a kill.
             conn.execute("PRAGMA synchronous=FULL")
         if mode == "create":
@@ -824,6 +826,8 @@ class _Claim:
     #: refused others. The next replay commits only the refused files and carries the stored outcomes.
     progress: dict[str, Any] | None = None
     requeued_refusal: str | None = None
+    #: When the service accepted the save. The store refuses its content when a removal of the same Source came later.
+    accepted_at: float = 0.0
     #: The save was stored before the issuer could verify its login (`write_intake_capacity.hold_unverified`).
     unverified: bool = False
 
@@ -2087,6 +2091,7 @@ def _claim_row(
         replay_digest=row["replay_digest"] if "replay_digest" in row.keys() else None,
         progress=_progress(row) if inputs is not None else None,
         requeued_refusal=row["error_code"] if row["state"] == QUEUED and not row["commit_reached"] else None,
+        accepted_at=row["accepted_at"],
         unverified="unverified_login" in row.keys() and row["unverified_login"] is not None,
     )
 
@@ -2282,6 +2287,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
     in a recorded outcome and the row never stays applying behind the queue.
     """
     from . import auth_sessions, cli_ops, mutation_journal
+    from .vault_store import removal
     from .writer_lease import StoredRefusal, result_lost
 
     replay = _Replay(vault_root, claim, commit_reached=claim.commit_reached, stop=stop)
@@ -2293,6 +2299,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             raise OpError("INTAKE_COMMAND_UNKNOWN", f"no command named {claim.command}",
                           "Send the save again through a current tool.")
         principal = stack.enter_context(replay_scope(claim.principal))
+        stack.enter_context(removal.accepted(claim.accepted_at))
         login = login_state(principal)
         if login is auth_sessions.OriginLogin.UNREADABLE:
             return (QUEUED, LOGIN_UNREADABLE)
@@ -3889,6 +3896,8 @@ class Admission:
 
         `passed_claim` names a retained row that its answer read as no claim; it alone does not stop the insert.
         """
+        from .vault_store import removal
+
         # Only the create path runs the schema, so an existing store from before the marker gains it here.
         _add_declaration_marker(conn)
         _add_retry_indexes(conn)
@@ -3913,7 +3922,8 @@ class Admission:
             (
                 intake_id, self.origin, self.origin_ttl, self.command.name, encoded,
                 _json(self.principal), _json(self.surface) if self.surface else None,
-                QUEUED, now, now, now, reason, int(may_change_declaration(self.command, self.arguments)),
+                # What a job files was accepted when the job was, so a removal since then still refuses it.
+                QUEUED, removal.accepted_at(now), now, now, reason, int(may_change_declaration(self.command, self.arguments)),
                 turn_effect(self.command, self.arguments),
             ),
         ).lastrowid

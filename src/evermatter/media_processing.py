@@ -531,6 +531,8 @@ def reconcile_media(
         resolved_binary,
         retained_identity,
     )
+    if original is None and not explicit and _returned_original(vault, provenance.sha256):
+        return None
 
     page = None if original is None else _with_reader_declared(original, media_type, provenance.relative_path)
     completed = page is not None and _completed_provenance_state(
@@ -810,6 +812,15 @@ def reconcile_media(
 
         media_store.enqueue_offload(vault, binary)
     return result
+
+
+def _returned_original(vault: Path, sha256: str) -> bool:
+    """Whether a file with no page is the original of a removed Source that came back. A page for it would count as
+    the owner's new save and end the removal."""
+    from .vault_store import removal
+
+    with removal.reader(vault) as conn:
+        return conn is not None and removal.returned_binary(conn, sha256)
 
 
 def _undo_supplied_text(vault: Path, sidecar: Path) -> None:
