@@ -611,14 +611,12 @@ def test_the_waits_of_one_call_share_one_clock(saves, video, monkeypatch):
     assert saves.save()["outcome"] == "already_saved"
     assert given and given[-1] <= 2.0
 
+    # The served call binds its own budget, so the case sets the one that the server reads.
     given.clear()
-    budget = request_budget.RequestBudget(seconds=request_budget.DELIVERY_RESERVE_SECONDS + 1.5)
-    token = request_budget.set_current(budget)
-    try:
-        saves.save()
-    finally:
-        request_budget.reset_current(token)
-    assert given and given[-1] <= 0.5
+    monkeypatch.setattr(link_acquisition, "COMMENTS_WAIT_SECONDS", 60.0)
+    monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, str(request_budget.DELIVERY_RESERVE_SECONDS + 10.0))
+    assert saves.save()["outcome"] == "already_saved"
+    assert given and given[-1] <= 9.0
 
 
 def test_a_video_whose_comments_are_off_says_so_and_reads_none(saves, video):
