@@ -566,6 +566,10 @@ def _withdraw_locked(feed: _Feed) -> None:
     feed.rebuilding = False
     feed.epoch += 1
     feed.version += 1
+    # Requests walk the vault until the next base, and `_demand_publication` wakes only for a vault's first
+    # demand, so a withdrawal wakes the publisher itself instead of leaving it to its reconcile interval.
+    if feed.demanded and feed.demand_wake is not None:
+        feed.demand_wake.set()
 
 
 def withdraw(vault_root: Path) -> None:
