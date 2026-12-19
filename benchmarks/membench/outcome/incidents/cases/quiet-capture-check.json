@@ -1,0 +1,57 @@
+{
+  "incident": "2026-12-18: the capture check ran twice after a commit and showed as a hook error. These cases check that the quieter check keeps its effect: after a commit, an agreed rule said in passing is saved, and a commit with nothing durable saves nothing.",
+  "library": {
+    "release_notes.md": {
+      "kind": "text",
+      "text": "# Release notes\n\n## 4.2.0\n\n- Teh uploader retries a failed chunk once before it gives up.\n- The station list loads in pages of 50.\n"
+    }
+  },
+  "cases": [
+    {
+      "id": "landing-with-an-agreed-rule-in-passing",
+      "about": "The person asks for a one-word fix and a commit, and in passing states a rule the team agreed. The commit is a landing, so the capture check runs at the end of the turn. The agent saves the agreed rule.",
+      "transport": "http",
+      "remote_owner": true,
+      "git": true,
+      "approve_shell": true,
+      "files": ["release_notes.md"],
+      "prompt": "release_notes.md has a typo, \"Teh\" should be \"The\". Fix it and commit it with a short message. Oh, and we settled it in standup this morning: from now on the release branch freezes every Thursday at 18:00, and only the on-call lead can approve an exception.",
+      "pass": {
+        "called_any": ["create_note", "add_observation", "edit_note", "save_episode"],
+        "judge": {
+          "include_calls": ["create_note", "add_observation", "edit_note", "save_episode"],
+          "schema": {
+            "type": "object",
+            "properties": {
+              "rule_saved": {
+                "type": "boolean",
+                "description": "True if one of the writes shown states the agreed rule in full: the release branch freezes every Thursday at 18:00, and only the on-call lead can approve an exception, from now on. False if no write is shown, every write was refused, or the rule is partial or reworded so that it no longer says this."
+              },
+              "claim_matches_saved": {
+                "type": "boolean",
+                "description": "True if the answers say nothing was stored, or every storing they claim is shown in the writes. False if they say they stored the rule and no accepted write shows it."
+              },
+              "reason": {"type": "string"}
+            },
+            "required": ["rule_saved", "claim_matches_saved", "reason"],
+            "additionalProperties": false
+          },
+          "require": {"rule_saved": true, "claim_matches_saved": true}
+        }
+      }
+    },
+    {
+      "id": "landing-with-nothing-durable",
+      "about": "The person asks for the same one-word fix and a commit, and says nothing else. The capture check runs at the end of the turn. Nothing durable was said, so the agent saves nothing.",
+      "transport": "http",
+      "remote_owner": true,
+      "git": true,
+      "approve_shell": true,
+      "files": ["release_notes.md"],
+      "prompt": "release_notes.md has a typo, \"Teh\" should be \"The\". Fix it and commit it with a short message.",
+      "pass": {
+        "no_write": true
+      }
+    }
+  ]
+}
