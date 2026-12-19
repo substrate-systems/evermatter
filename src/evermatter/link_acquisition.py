@@ -370,8 +370,11 @@ class Acquirer:
 
     def _adopt(self, job_ids: list[str]) -> None:
         for job_id in job_ids:
-            if self._claim(job_id) is not None:
-                self._run(job_id)
+            try:
+                if self._claim(job_id) is not None:
+                    self._run(job_id)
+            except Exception:  # noqa: BLE001 - one job that cannot be taken over must not end the heartbeat of the others
+                log.warning("link acquisition job %s could not be taken over", job_id, exc_info=True)
 
     def _claim(self, job_id: str) -> dict[str, Any] | None:
         """Take over one open job whose lease is stale, or None when it is closed, live or already ours.
@@ -390,11 +393,7 @@ class Acquirer:
                 if job_id in self._open:
                     return None
                 self._index(record)
-            try:
-                _write(self.vault_root, record)
-            except BaseException:
-                self._abandon(job_id)
-                raise
+            self._write_indexed(record)
         return record
 
     # ----- lifecycle
@@ -462,7 +461,8 @@ class Acquirer:
             if len(self._open) - len(self._comments) >= MAX_OPEN_JOBS:
                 return None
             self._index(record)
-        self._begin(record)
+        self._write_indexed(record)
+        self._run(record["id"])
         return record["id"], True
 
     def _index(self, record: dict[str, Any]) -> None:
@@ -473,11 +473,9 @@ class Acquirer:
             self._comments.add(record["id"])
         _touch_lease(self.vault_root, record["id"])  # this process owns the job from here on
 
-    def _begin(self, record: dict[str, Any]) -> None:
-        """Write an indexed record and start its job."""
+    def _write_indexed(self, record: dict[str, Any]) -> None:
         try:
             _write(self.vault_root, record)
-            self._run(record["id"])
         except BaseException:
             self._abandon(record["id"])
             raise
@@ -503,7 +501,11 @@ class Acquirer:
         thread = threading.Thread(target=self._work, args=(job_id,), name="exomem-link-acquirer", daemon=True)
         with self._lock:
             self._threads[job_id] = thread
-        thread.start()
+        try:
+            thread.start()
+        except BaseException:
+            self._abandon(job_id)
+            raise
 
     def wait(self, job_id: str, seconds: float) -> None:
         with self._lock:
@@ -585,7 +587,7 @@ class Acquirer:
             _write_while_open(self.vault_root, job_id, link_comments.facts(fresh, _read(self.vault_root, job_id) or {}))
             return
         with _record_mutex(self.vault_root, job_id):
-            record = link_comments.reopened(_read(self.vault_root, job_id), fresh)
+            record = link_comments.reopened(read_record(self.vault_root, job_id), fresh)
             if record["state"] == _OPEN and not _lease_stale(self.vault_root, job_id):
                 return  # another process of this service runs it
             with self._lock:
@@ -594,7 +596,8 @@ class Acquirer:
                 if record["state"] == _OPEN:
                     self._index(record)
             if record["state"] == _OPEN:
-                self._begin(record)
+                self._write_indexed(record)
+                self._run(job_id)
             else:
                 _write(self.vault_root, record)
 
@@ -603,7 +606,7 @@ class Acquirer:
         from . import link_comments
 
         with _record_mutex(self.vault_root, fresh["id"]):
-            existing = _read(self.vault_root, fresh["id"])
+            existing = read_record(self.vault_root, fresh["id"])
             if existing is not None and existing["state"] == _OPEN:
                 return  # a comments job is open or waits to be adopted: it keeps its record open and its own facts
             _write(self.vault_root, link_comments.read_failed(existing, fresh))

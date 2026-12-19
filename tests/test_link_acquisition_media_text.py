@@ -640,6 +640,25 @@ def test_a_failed_read_keeps_its_own_answer_when_it_cannot_be_noted(saves, video
     assert reply["outcome"] == outcome and reply["diagnostics"]["cause"] == cause
 
 
+def test_a_comments_job_that_stopped_open_runs_again_at_the_next_save(saves, video, monkeypatch):
+    """Its record stayed open with no job, so the comments read as pending and no save asked for them until a restart."""
+    comments = link_comments.record_id(ADDRESS)
+    real = link_acquisition._write_while_open
+
+    def broken(vault_root, job_id, *args, **kwargs):
+        if job_id == comments:
+            raise OSError("the disk is full")
+        return real(vault_root, job_id, *args, **kwargs)
+
+    with monkeypatch.context() as full:
+        full.setattr(link_acquisition, "_write_while_open", broken)
+        saves.save()
+        _until(lambda: comments not in link_acquisition.acquirer_for(saves.vault)._open)
+    assert saves.comments_state() == "pending"
+
+    assert saves.save()["parts"]["comments"]["state"] == "present"
+
+
 def test_a_result_that_cannot_be_written_releases_the_address(saves, video, monkeypatch):
     """The job stayed listed after its thread ended, so each later save of the link waited for nothing."""
     def broken(*_args, **_kwargs):

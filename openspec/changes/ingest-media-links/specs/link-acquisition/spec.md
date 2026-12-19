@@ -317,7 +317,7 @@ A stored part SHALL stay `present` after the record of its job expires. A caller
 
 ### Requirement: Saving the link again fetches missing comments
 
-When a Source holds the content of a `media-text` link and its `comments` part is `failed` or `not_fetched`, a save of that link SHALL report `already_saved` and open one comments job for that Source. It SHALL file no second Source.
+When a Source holds the content of a `media-text` link and its `comments` part is `failed`, `not_fetched` or `pending` with no running job, a save of that link SHALL report `already_saved` and open one comments job for that Source. It SHALL file no second Source.
 
 #### Scenario: Comments failed the first time
 - **WHEN** the comments job failed and the person saves the same link again

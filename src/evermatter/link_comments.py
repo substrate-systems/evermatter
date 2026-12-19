@@ -703,5 +703,9 @@ def with_parts(reply: dict[str, Any], address: str, read: Callable[[], dict[str,
 
 
 def wants_comments(found: Mapping[str, Any]) -> bool:
-    """Whether a save of a video that is already stored asks for its comments: they failed or were never fetched."""
-    return found["comments"]["state"] in (FAILED, NOT_FETCHED)
+    """Whether a save of a video that is already stored asks for its comments: they failed, were never fetched or wait.
+
+    A job that waits is asked for too, because an open record does not show whether its job still runs.
+    `Acquirer.open_comments` leaves a job that runs as it is, and starts one that stopped.
+    """
+    return found["comments"]["state"] in (FAILED, NOT_FETCHED, PENDING)
