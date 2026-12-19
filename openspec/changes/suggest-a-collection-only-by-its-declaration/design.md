@@ -38,11 +38,13 @@ Rejected:
 
 A declared key has three states on a page: it holds, the page is silent, or the page states other values. Step 2 stays for a page that holds at least one key and is silent about every other one. It is never `strong`.
 
-It still needs shared words, and only words that the owner declared count. Words of row values and the subject signal go from this step, for the reason in decision 1.
+It still needs the minimum number of shared words, and only words that the owner declared count towards it. Today's extra check, that one shared word is claimed by few collections or looks like a row key, goes from this step. It is a word rule like those in decision 1.
 
 This replaces the rule that only `type` and `project` can contradict. For `tags` it is a choice, not a finding: nearly every page has tags, so in practice a silent page is one with no project, or an artifact with no type. The choice only removes weak hints.
 
-`tags` reads the tags of a page's units too, as `category` reads their categories. A collection that grew out of a recurring topic is often justified by unit tags, so a declaration must be able to name them.
+`source` is the layer type of Evidence. It satisfies a declaration that lists it, as today, and is otherwise silence.
+
+**Limit:** `tags` reads only the page's own tags. Reading unit tags would change which value an earlier decision matched, and it would make the scan of old pages parse every page for a declared tag. A collection that grew out of unit tags declares the page tag, the project or a unit category instead. The guidance says so.
 
 ### 3. Two functions, one for each question
 
@@ -52,14 +54,15 @@ This replaces the rule that only `type` and `project` can contradict. For `tags`
 
 - **Single entries.** The served list already routes each entry again from its stored terms and facets. An entry without a declared route disappears from the list and from every count. The next recompute drops it.
 - **Grouped entries.** These are served without routing, and no recompute is scheduled, so waiting for one could keep a wrong group for long. The group gains a mark of the rule that found it. The served list, the counts and the recompute ignore a group without the mark. The recompute then drops the old cursor too and scans from the first page. `signal_version` does not change, so an earlier decision still holds.
-
-Stored facets of an older entry lack unit tags until the page is saved again or a recompute runs. Such an entry can be missing until then. It is never wrong.
+- **Decisions.** Step 1 does not change: the ranking, the matched words and the predicates stay. So the `signal_version` of an entry from a whole declaration stays, and a dismissed or snoozed entry stays so. For a part, the matched words that an entry reports and hashes also stay as today. Only the minimum counts declared words.
 
 No page, record or manifest changes.
 
 ### 5. Coverage says unknown
 
-Inspection reads a collection as complete when no page waits for a row. Without a declaration no page is ever compared, so the state is `unknown`. `unknown` already exists for an incomplete projection, and the two differ: one heals by itself, the other needs the owner or an agent. So the state carries a reason, and `no_declaration` names the next action.
+Inspection reads a collection as complete when no page waits for a row. Without a declaration no page is ever compared, so the state is `unknown`. `unknown` already exists for an incomplete projection, and the two differ: the next recompute ends one, and only a declaration ends the other. So the state carries a reason, and `no_declaration` names the next action.
+
+Two places build this report: `record_governance.py` for a collection kept in files and `collection_store/writer.py` for one kept in the store. One shared function replaces the two state expressions, so they cannot differ.
 
 Both cases report null counts. Today an incomplete projection reports 0, which reads as a fact.
 
@@ -69,7 +72,9 @@ A strong route that no declaration produced needed a failure-shaped note before 
 
 ### 7. The guidance names the one thing to declare
 
-The Records guidance and the text for creating a collection say: when pages will feed a collection, declare `claims.match` with the type, category, project or tags that those pages carry. One distinctive tag is often enough. The paragraphs that teach word routes are rewritten, not extended.
+The Records guidance says: when pages will feed a collection, declare `claims.match` with the type, category, project or page tags that those pages carry. One distinctive tag is often enough. The paragraphs that teach word routes are rewritten, not extended.
+
+An automatic create refuses `claims`, because a declaration is the owner's choice and not part of a capture. That contract stays. After such a create, when pages feed the collection, the agent proposes the declaration as a `records.revise`, and the owner confirms it once. Until then the collection reads `unknown`, with that next action. The same holds for a collection that a recurring topic led to, when the confirmed draft lacks one.
 
 ### 8. The registered replay journey stays as it is
 
@@ -77,7 +82,7 @@ Journey f29 seeds a collection without a declaration. It is registered in advanc
 
 ## Cost
 
-The rule does less work than today. A save no longer ranks every collection by words. The backfill's pre-filter reads only frontmatter. A declaration of only `category` or `tags` still admits every old page to the scan, because units are unknown before parsing. The limit of parsed pages per recompute bounds that, as today.
+The rule does less work than today. A save no longer ranks every collection by words. The backfill's pre-filter loses its word branch and keeps its declaration branch as it is. A declaration of only `category` still admits every old page to the scan, because unit categories are unknown before parsing. The limit of parsed pages per recompute bounds that, as today.
 
 ## Risks / Trade-offs
 
@@ -87,7 +92,7 @@ The rule does less work than today. A save no longer ranks every collection by w
 
 ## Proof plan
 
-One table of invented pages goes through a real save, the audit and the served list, and the three agree. It holds the cases of the specification: a whole declaration, a unit's tag, a silent key, another category, shared words alone, a Japanese page, and old entries of both kinds. The private before and after comparison runs on the finished code and stays outside the repository.
+One table of invented pages goes through a real save, the audit and the served list, and the three agree. It holds the cases of the specification: a whole declaration, a declared layer type, a silent key, another category, shared words alone, a Japanese page, and old entries of both kinds. The private before and after comparison runs on the finished code and stays outside the repository.
 
 ## Open Questions
 

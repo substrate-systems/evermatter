@@ -10,7 +10,7 @@
 
 ### Requirement: A saved page suggests a collection only by the collection's declaration
 
-When a compiled note or an Evidence artifact commits, the system SHALL compare the page with the `claims.match` of every routing-target collection that the caller may read. A collection that declares none SHALL NOT be suggested, whatever words the page shares with it. A collection whose whole declaration holds SHALL win as `strong`, with its sorted `matched_predicates`. Of several, the one with the most predicates wins, then the one that shares more declared words, and a tie SHALL stay silent.
+When a compiled note or an Evidence artifact commits, the system SHALL compare the page with the `claims.match` of every routing-target collection that the caller may read. A collection that declares none SHALL NOT be suggested, whatever words the page shares with it. A collection whose whole declaration holds SHALL win as `strong`, with its sorted `matched_predicates`. Of several, the one with the most predicates wins, then the one that shares more claim words, and a tie SHALL stay silent.
 
 #### Scenario: A preserved artifact names its collection
 - **WHEN** an Evidence artifact tagged `example-platform` is preserved, and exactly one collection declares `match: {tags: [example-platform]}`
@@ -34,10 +34,14 @@ When a compiled note or an Evidence artifact commits, the system SHALL compare t
 
 ### Requirement: A page's facets decide a declaration
 
-The facets of a saved page SHALL be its `type`, its categories, its projects (`project` and `projects`) and its tags. Categories and tags SHALL include those of the page's units. An Evidence artifact's facets SHALL be those that its sidecar carries, and its layer type `source` SHALL count as no type. A declared key holds when the page carries any one of the listed values.
+The facets of a saved page SHALL be its `type`, its categories, its projects (`project` and `projects`) and its tags. Categories SHALL include those of the page's units. A tag on a unit SHALL NOT count. An Evidence artifact's facets SHALL be those that its sidecar carries. A declared key holds when the page carries any one of the listed values. The layer type `source` satisfies a declaration that lists it, and otherwise SHALL count as no type.
 
-#### Scenario: A unit's tag satisfies a declared tag
-- **WHEN** one unit of a note carries the tag `tide-table`, the page itself does not, and a collection declares `match: {tags: [tide-table]}`
+#### Scenario: A declared layer type holds
+- **WHEN** an Evidence artifact with the sidecar `type: source` and the tag `tide-table` is preserved, and a collection declares `match: {type: [source], tags: [tide-table]}`
+- **THEN** the advisory names that collection with strength `strong` and both matched predicates
+
+#### Scenario: A unit's category satisfies a declared category
+- **WHEN** one unit of a note has the category `lamp-reading`, and a collection declares `match: {category: [lamp-reading]}`
 - **THEN** the advisory names that collection with strength `strong`
 
 #### Scenario: Another product's note does not reach this product's collection
@@ -46,7 +50,7 @@ The facets of a saved page SHALL be its `type`, its categories, its projects (`p
 
 ### Requirement: A declaration held in part suggests only for a silent page
 
-When no whole declaration holds, a collection SHALL be a candidate when the page holds at least one declared key, carries no value at all for every other declared key, and shares at least the minimum number of words with the collection's declared claims. Words of row values SHALL NOT count. The candidate with the most keys held wins, then the one that shares more declared words, and a tie SHALL stay silent. The route SHALL be `moderate` and SHALL carry no `matched_predicates`.
+When no whole declaration holds, a collection SHALL be a candidate when the page holds at least one declared key, carries no value for every other declared key, and its title, page tags and unit tags share at least the minimum number of words with the declared claims. Words of row values SHALL NOT count towards it. The candidate with the most keys held wins, then the one that shares more claim words, and a tie is silent. The route SHALL be `moderate` and SHALL carry no `matched_predicates`.
 
 #### Scenario: A note that lost its project may still belong
 - **WHEN** a note with `type: failure` and no project shares two declared words with a collection that declares `match: {type: [failure], project: [widget]}`

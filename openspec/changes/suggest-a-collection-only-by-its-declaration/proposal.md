@@ -13,10 +13,9 @@ A partly held declaration has the same fault in one case. A decision note of a l
 
 - A saved page gets a suggestion only from a collection that declares `claims.match`. Shared words alone suggest nothing.
 - A declaration that holds in part still counts, but only when the page is **silent** about the rest. A failure note that lost its project still reaches the incident collection. A page that states another category does not.
-- A tag on a unit of a note satisfies a declared tag, as a unit's category already does.
 - The audit, the review list and the grouped question about old pages use the same rule. Old entries that rested on words are gone at the next read.
-- A collection that declares no `claims.match` reads as `unknown` in coverage, with the reason, no count, and the next action: declare it. Today it can read as complete.
-- The guidance for a new collection, also one that an agent creates or that a recurring topic led to, says to declare `claims.match` when pages feed the collection.
+- A collection that declares no `claims.match` reads as `unknown` in coverage, with the reason, no count, and the next action: propose one to the owner. Today it can read as complete.
+- The guidance says to declare `claims.match` when pages feed a collection. A collection that an agent created without asking cannot carry one. There the agent proposes it afterwards, and the owner confirms.
 
 Recall still uses words to find a collection for a turn. A wrong lead there is context for one answer, and nothing is filed from it.
 
@@ -30,7 +29,7 @@ Recall still uses words to find a collection for a turn. A wrong lead there is c
 
 ## Impact
 
-- Code: `collection_claims.py` (one rule for a saved page, one for a turn), its callers in `semantic_writes.py`, `audit.py` and `due_state.py`, the coverage report in `record_governance.py`, and the failure-shaped gate in `records_disposition.py`, which no route reaches any more.
+- Code: `collection_claims.py` (one rule for a saved page, one for a turn), its callers in `semantic_writes.py`, `audit.py` and `due_state.py`, the coverage report in `record_governance.py` and, for a collection kept in the store, in `collection_store/writer.py`, and the failure-shaped gate in `records_disposition.py`, which no route reaches any more.
 - People: far fewer suggestions, and a short review list. **A collection without a declaration gets no suggestion, and some of its present ones are right.** One declared tag or project brings them back. The agent still files rows by its own judgement, under the standing capture rules.
 - This change builds on the text of `declare-collection-capture-methods`. That change archives first.
 - Undo: revert the change. The next recompute brings back entries for pages inside the discovery lookback. An older page comes back only in a grouped entry.

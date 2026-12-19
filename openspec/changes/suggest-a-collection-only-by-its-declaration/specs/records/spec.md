@@ -23,11 +23,11 @@ Records inspection SHALL extend its coverage report with `unreflected` (the coun
 
 ### Requirement: Unknown coverage says why and carries no count
 
-A collection that declares no `claims.match` has no page compared with it. It SHALL read as unknown with the reason `no_declaration`, and inspection SHALL name the next action: declare `claims.match`. An incomplete projection SHALL read as unknown with the reason `incomplete`. In both cases inspection SHALL report `unreflected` and `pending` as null, and the inventory SHALL report `unreflected` as null. Held candidates SHALL still read as blocked.
+A collection that declares no `claims.match` has no page compared with it. It SHALL read as unknown with the reason `no_declaration`, and inspection SHALL name the next action: propose `claims.match` to the owner. An incomplete projection SHALL read as unknown with the reason `incomplete`. In both cases inspection SHALL report `unreflected` and `pending` as null, and the inventory SHALL report `unreflected` as null. Held candidates SHALL still read as blocked.
 
 #### Scenario: A collection without a declaration does not read as complete
 - **WHEN** a collection declares no `claims.match` and holds no held candidate
-- **THEN** inspection reads it as unknown with the reason `no_declaration`, null counts and the next action, and the inventory reports `unreflected` as null
+- **THEN** inspection reads it as unknown with the reason `no_declaration`, null counts and the next action, and the inventory reports `unreflected` as null, for a collection kept in files and for one kept in the store
 
 #### Scenario: An incomplete projection reports no zero
 - **WHEN** the claims projection of a declaring collection is stale
