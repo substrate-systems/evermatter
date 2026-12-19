@@ -139,7 +139,7 @@ def unavailable(root: Path, caller: Any, reason: str, *, turn: str) -> dict[str,
 
 def _compile(
     root: Path, caller: Any, *, slice_block: Mapping[str, Any], query: str, snapshot: Any, today: date, about: bool,
-) -> tuple[dict[str, Any], list[dict[str, Any]], list[positions.Counted]]:
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     """The block, the units it serves (each line's unit and predecessor, then the refs) and the units only counted."""
     if _limit(root) == 0:
         # A budget of 0 turns the block off, as it does `positions`: unknown, not "no rule".
@@ -263,4 +263,4 @@ def _failed(pinned: Mapping[str, Any] | None) -> dict[str, Any]:
 
 def guard_block(root: Path, caller: Any, block: dict[str, Any]) -> dict[str, Any]:
     """Restore this invocation's block and decide its units, predecessors, refs and counts at terminal egress."""
-    return positions.guard_block(root, caller, block, name=NAME, prose=_prose, empty=_failed, framed=True)
+    return positions.guard_block(root, caller, block, name=NAME, prose=_prose, empty=_failed)

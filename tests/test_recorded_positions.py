@@ -772,7 +772,7 @@ def test_a_count_of_units_left_out_of_a_page_the_policy_then_withholds_is_not_se
     assert packet["positions"]["omitted"] == 0
 
 
-def test_a_position_hidden_after_compile_leaves_the_count_and_the_block_reads_as_empty(
+def test_a_count_of_a_position_hidden_after_compile_is_not_served(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`omitted` still counted a position that links a page the policy had hidden since, so it told that one exists."""
@@ -792,9 +792,7 @@ def test_a_position_hidden_after_compile_leaves_the_count_and_the_block_reads_as
     hidden_after_compile = block()
 
     assert released["omitted"] == 1
-    assert hidden_after_compile["omitted"] == 0
-    # The policy now hides the page before the compile too.
-    assert hidden_after_compile == block()
+    assert (hidden_after_compile["state"], hidden_after_compile["omitted"]) == ("unavailable", 0)
 
 
 def test_a_unit_that_replaces_one_on_a_missing_page_costs_no_position(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

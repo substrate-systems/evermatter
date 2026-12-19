@@ -139,7 +139,7 @@ def framed_elsewhere(page: Any, types: note_types.Basis) -> bool:
 def _compile(
     root: Path, caller: Any, *, reach: Collection[str], query: str, snapshot: Any, today: date,
     discovery_gap: str | None = None,
-) -> tuple[dict[str, Any], list[dict[str, Any]], list[Counted]]:
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     """The block, the units it serves in full, and the units it only counts."""
     limit = _limit(root)
     if limit == 0:
@@ -230,11 +230,6 @@ def _compile(
     return block, served, counted
 
 
-#: One unit that a block counts and never names: the index of the item whose `replaced.more` counts it, or None for
-#: the block's own `omitted`, and the unit shape the terminal decides again.
-Counted = tuple[int | None, dict[str, Any]]
-
-
 @dataclass(slots=True)
 class Filled:
     """What `fill` serves of a ranked list: the lines, the refs after them, the count left unnamed, the unit shapes
@@ -244,7 +239,7 @@ class Filled:
     overflow_refs: list[str] = field(default_factory=list)
     omitted: int = 0
     served: list[dict[str, Any]] = field(default_factory=list)
-    counted: list[Counted] = field(default_factory=list)
+    counted: list[dict[str, Any]] = field(default_factory=list)
 
 
 def fill(
@@ -282,7 +277,7 @@ def fill(
             ), None)
         if chosen is not None:
             entry, units, further = chosen
-            filled.counted.extend((len(filled.items), working_set._served_unit(unit)) for unit in further)  # noqa: SLF001
+            filled.counted.extend(working_set._served_unit(unit) for unit in further)  # noqa: SLF001
             filled.items.append(entry)
             filled.served.extend(working_set._served_unit(unit) for unit in units)  # noqa: SLF001 - the shape admission decided
             if room is not None:
@@ -302,7 +297,7 @@ def fill(
             unnamed.append(item)
     filled.omitted = len(unnamed)
     # A count says that its units exist, so the terminal decides each unit that is only counted too.
-    filled.counted.extend((None, working_set._served_unit(item)) for item in unnamed)  # noqa: SLF001
+    filled.counted.extend(working_set._served_unit(item) for item in unnamed)  # noqa: SLF001
     return filled
 
 
@@ -334,7 +329,7 @@ def _descending(day: str) -> tuple[int, ...]:
 
 
 def _pin(
-    root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]], counted: list[Counted], *, name: str = "positions",
+    root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]], counted: list[dict[str, Any]], *, name: str = "positions",
 ) -> None:
     held = principal.invocation_served()
     if held is not None:
@@ -342,7 +337,7 @@ def _pin(
 
 
 def pin(
-    root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]], counted: list[Counted], *, name: str,
+    root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]], counted: list[dict[str, Any]], *, name: str,
 ) -> None:
     """Keep a block of units for `guard_block`, under its block name, as this block keeps its own."""
     _pin(root, caller, block, served, counted, name=name)
@@ -351,14 +346,14 @@ def pin(
 def guard_block(
     root: Path, caller: Any, block: dict[str, Any], *, name: str = "positions",
     prose: Callable[[Mapping[str, Any]], int] | None = None,
-    empty: Callable[[Mapping[str, Any] | None], dict[str, Any]] | None = None, framed: bool = False,
+    empty: Callable[[Mapping[str, Any] | None], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Restore this invocation's block and decide its complete unit prose at terminal egress.
 
-    A unit the block serves or names that is no longer released fails the block; one it only counts leaves its count.
+    A unit that is no longer released fails the block, also one that the block only counts: a count says it exists.
     Another block of units shares this guard under its own `name`. `prose` counts the entries of `served` that are
-    prose rather than refs (the items, by default), `empty` builds the block that a failure serves, from the
-    pinned block when there is one, and `framed` says that the block keeps `about` when it holds nothing.
+    prose rather than refs (the items, by default), and `empty` builds the block that a failure serves, from the
+    pinned block when there is one.
     """
     fail = empty or (lambda _pinned: _empty("unavailable"))
     held = principal.invocation_served()
@@ -368,35 +363,13 @@ def guard_block(
     if pinned is None:
         return fail(None)
     block, served, counted = pinned
-    decided = [*served, *(unit for _item, unit in counted)]
-    kept = [verdict == egress.UNIT_KEPT for verdict in egress.classify_units(root, copy.deepcopy(decided), purpose=caller.purpose)]
-    if not all(kept[:len(served)]):
+    decided = copy.deepcopy([*served, *counted])
+    if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, decided, purpose=caller.purpose)):
         return fail(block)
     lines = (prose or (lambda kept: len(kept.get("items", ()))))(block)
-    if not _within_page_bounds(root, caller, lines, served, {unit["provenance"]["path"] for _item, unit in counted}):
+    if not _within_page_bounds(root, caller, lines, served, {unit["provenance"]["path"] for unit in counted}):
         return fail(block)
-    lost = [item for (item, _unit), keep in zip(counted, kept[len(served):], strict=True) if not keep]
-    return _without_counted(copy.deepcopy(block), lost, framed=framed)
-
-
-def _without_counted(block: dict[str, Any], lost: Sequence[int | None], *, framed: bool) -> dict[str, Any]:
-    """`block` as it would be without the counted units that `lost` places, as a vault without them compiles it."""
-    for item in lost:
-        if item is None:
-            block["omitted"] -= 1
-            continue
-        replaced = block["items"][item]["replaced"]
-        replaced["more"] -= 1
-        if not replaced["more"]:
-            del replaced["more"]
-    if lost and not (block["items"] or block["overflow_refs"] or block["omitted"]):
-        if not framed:
-            block.pop("about", None)
-        if block["state"] == "ready":
-            # A `ready` block's reason qualifies the units it holds, so it goes with the last of them.
-            block["state"] = "empty"
-            block.pop("reason", None)
-    return block
+    return copy.deepcopy(block)
 
 
 def _within_page_bounds(

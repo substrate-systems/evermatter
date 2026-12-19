@@ -311,13 +311,12 @@ def test_a_page_bound_tightened_after_compile_fails_the_guard(
     assert rule.strip() not in json.dumps(block)
 
 
-def test_a_unit_hidden_after_compile_leaves_both_counts(vault: Path, maps: pytest.MonkeyPatch) -> None:
-    """`more` and `omitted` still counted a unit the caller could no longer see, so each told that the unit exists."""
+def test_a_count_of_a_unit_hidden_after_compile_is_not_served(vault: Path, maps: pytest.MonkeyPatch) -> None:
+    """`more` still counted a unit the caller could no longer see, so it told that the unit exists."""
     shelf = _page(vault, "shelf-plan", body="Shelf plan.\n")
     page = _schedule(vault, (
         "Glaze firing schedule for the kiln.\n\n"
         f"- [constraint] {EARLIER} ^weekdays\n\n- [finding] The sitter is away, see [[shelf-plan]] ^sitter\n\n"
-        f"- [decision] {'Every glaze firing of the kiln gets a log entry. ' * 13}See [[shelf-plan]] ^log\n\n"
         f"## Decision\n- id: weekends\n- relations: supersedes: [[#weekdays]], supersedes: [[#sitter]]\n\n{LATER}\n"
     ))
     _withhold(vault, page, ceiling=egress.LEVEL_EXCERPT)
@@ -330,10 +329,9 @@ def test_a_unit_hidden_after_compile_leaves_both_counts(vault: Path, maps: pytes
     _after_compile(maps, lambda: _withhold_beside(vault, shelf))
     hidden_after_compile = block()
 
-    assert (released["items"][0]["replaced"]["more"], released["omitted"]) == (1, 1)
-    assert "more" not in hidden_after_compile["items"][0]["replaced"]
-    # The policy now hides the page before the compile too.
-    assert hidden_after_compile == block()
+    assert released["items"][0]["replaced"]["more"] == 1
+    assert (hidden_after_compile["state"], hidden_after_compile["reason"]) == ("unavailable", "guard")
+    assert "items" not in hidden_after_compile or not hidden_after_compile["items"]
 
 
 def test_the_page_a_rule_names_as_replaced_changes_nothing_of_the_block(vault: Path, maps: pytest.MonkeyPatch) -> None:
