@@ -52,6 +52,9 @@ def _spec(spec):
     if spec.references is not None:
         # A declaration change must stale every cursor that could resolve through it.
         result["references"] = spec.references.collection
+        if spec.references.key:
+            # Only a declared mapping adds an entry, so the digest of every collection without one is unchanged.
+            result["reference_key"] = [list(part) for part in spec.references.key]
     return result
 
 
@@ -313,6 +316,16 @@ class FieldPlan:
 
     def admits_member_path(self, names):
         return admits_member(self.fields, names)
+
+    def admits_reference(self, declaration):
+        """Whether the caller reads every field of a row that this reference depends on.
+
+        A composite reference resolves through each mapped field, so a withheld one would show its value
+        through the target row it picks; one field that the caller cannot read refuses the reference.
+        """
+        # The declaring field is the declaration's own path, which may name a member of an object or array.
+        return self.admits_member_path(declaration.path) and all(
+            self.admits_member_path((part.source,)) for part in declaration.key)
 
     def binding(self, paths):
         requested = [(path,) if path in self.fields else tuple(path.split(".")) for path in paths]

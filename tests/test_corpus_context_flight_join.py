@@ -797,6 +797,11 @@ _DECLARED_UNBOUNDED_JOINS = {
     ): "the backup's staging thread reaps a copier it has just killed, before it removes the copy the "
     "copier was writing; a bounded wait would let a late write reach the snapshot; not a request path",
     (
+        "image_view.py",
+        "_release_decode_child.reap",
+        "child.wait",
+    ): "the background reaper holds the decode slot until the signalled child exits; the request has already yielded",
+    (
         "writer_lease.py",
         "LeaseManager.writer_authority_guard",
         "renewer.join",
