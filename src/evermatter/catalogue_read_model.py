@@ -29,7 +29,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -212,6 +212,9 @@ class Model:
     moved: frozenset[str]
     #: The memory model's count of this generation's bytes (D8): its rows and the path bytes they hold.
     bytes: int = 0
+    #: The kept verdicts of each live key at this generation (`Verdicts`). The mapping is the one mutable part:
+    #: requests that pin this generation add the verdicts they decide, and the follower carries them forward.
+    verdicts: dict = field(default_factory=dict, compare=False)
 
     def page_id(self, path: str) -> int | None:
         """The page's ID while it is live in this generation, else None."""
@@ -260,6 +263,8 @@ class _Vault:
         self.evicted = False
         self.evictions = 0
         self.last_pinned = 0.0
+        #: Verdicts that requests decided with today's predicates because no table kept them.
+        self.decided = 0
 
     def count(self, reason: str) -> None:
         with self.lock:
@@ -429,16 +434,401 @@ def keyed(vault_root: Path, legs: Iterable[Any]) -> tuple[Model, tuple] | None:
     return model, key
 
 
-def _revisions(vault_root: Path) -> tuple[str | None, ...]:
-    """The registry and overlay revisions at the request's store snapshot, read once per request."""
+def _revisions(vault_root: Path) -> tuple:
+    """The registry and overlay revisions and the collection declarations at the request's store snapshot, read
+    once per request.
+
+    The declarations (`ownership._DECLARATION_IDS`) decide which collection owns a page, so a manifest edit moves
+    every key and each page is decided again once. Every manifest revision also builds a new query table, whose DDL
+    moves the lexical journal's schema, so the follower reloads the model on that commit in any case.
+    """
     from .vault_store import read as store_read
     from .vault_store import rederive
 
     with store_read.snapshot(Path(vault_root)) as view:
         found = view.memo.get(_REVISIONS_MEMO)
         if found is None:
-            found = view.memo[_REVISIONS_MEMO] = tuple(sorted(rederive.recorded_revisions(view.connection).items()))
+            found = view.memo[_REVISIONS_MEMO] = (
+                *sorted(rederive.recorded_revisions(view.connection).items()), _declarations(view.connection),
+            )
         return found
+
+
+def _declarations(conn: Any) -> tuple:
+    """Each collection declaration's owner inputs at this snapshot, or () where the store holds no collections."""
+    import sqlite3
+
+    from .collection_store import ownership
+
+    try:
+        return ("declarations", *conn.execute(
+            f"SELECT {ownership._DECLARATION_IDS} {ownership._DECLARATION_ROWS}").fetchall())
+    except sqlite3.OperationalError:
+        return ("declarations",)
+
+
+# -- verdicts (D3) ------------------------------------------------------------ #
+
+#: A page's state under one key: no kept verdict, admitted, refused. One byte per page ID holds the key's two bits.
+UNDECIDED, ADMITTED, REFUSED = 0, 1, 2
+#: The verdict classes (D3). A live verdict is never kept, so no table holds that class.
+PAGE_LOCAL, COLLECTION_HELD, DEPENDENT, LIVE = 1, 2, 3, 4
+#: The most keys whose verdicts one vault carries from one generation to the next; the least recently read goes
+#: first. A resource bound.
+KEYS_KEPT = 32
+
+
+class Record(NamedTuple):
+    """What a kept verdict read beside its key and its own page: collections, the whole vault, other paths."""
+
+    collections: frozenset[str] = frozenset()
+    whole_vault: bool = False
+    paths: frozenset[str] = frozenset()
+
+    def verdict_class(self) -> int:
+        if self.paths:
+            return DEPENDENT
+        return COLLECTION_HELD if self.collections or self.whole_vault else PAGE_LOCAL
+
+    def joined(self, other: Record) -> Record:
+        return Record(self.collections | other.collections, self.whole_vault or other.whole_vault,
+                      self.paths | other.paths)
+
+
+_LOCAL = Record()
+
+
+class Verdicts:
+    """One key's kept verdicts at one generation, by page ID.
+
+    `states` holds a page's state under a page leg's key (`UNDECIDED`, `ADMITTED` or `REFUSED`). An entry key keeps,
+    by page ID, the verdict of each task entry at that page (`entries`). A verdict that is not page-local keeps its
+    record (`records`), and three indexes find the pages that a commit re-decides without a walk: by collection, the
+    pages whose records name the whole vault, and by named path.
+    """
+
+    __slots__ = ("lock", "states", "entries", "records", "by_collection", "whole_vault", "dependants", "used")
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.states = bytearray()
+        #: Page ID -> {entry: admitted}. Each inner mapping is replaced, never changed, so a carry copies the outer one.
+        self.entries: dict[int, dict[Any, bool]] = {}
+        self.records: dict[int, Record] = {}
+        self.by_collection: dict[str, set[int]] = {}
+        self.whole_vault: set[int] = set()
+        self.dependants: dict[str, set[int]] = {}
+        self.used = time.monotonic()
+
+    def kept(self, page_id: int) -> tuple[int, Record]:
+        """The page's state and the record of its kept verdict."""
+        with self.lock:
+            state = self.states[page_id] if page_id < len(self.states) else UNDECIDED
+            return state, self.records.get(page_id, _LOCAL)
+
+    def kept_entry(self, page_id: int, entry: Any) -> tuple[bool | None, Record]:
+        with self.lock:
+            found = self.entries.get(page_id)
+            return (None if found is None else found.get(entry)), self.records.get(page_id, _LOCAL)
+
+    def verdict_class(self, page_id: int) -> int:
+        """The class of the page's kept verdict, or `LIVE` when none is kept."""
+        with self.lock:
+            decided = (page_id < len(self.states) and self.states[page_id]) or page_id in self.entries
+            return self.records.get(page_id, _LOCAL).verdict_class() if decided else LIVE
+
+    def keep(self, page_id: int, allowed: bool, record: Record) -> None:
+        with self.lock:
+            if page_id >= len(self.states):
+                self.states.extend(bytes(page_id + 1 - len(self.states)))
+            self.states[page_id] = ADMITTED if allowed else REFUSED
+            self._index(page_id, record)
+
+    def keep_entry(self, page_id: int, entry: Any, allowed: bool, record: Record) -> None:
+        with self.lock:
+            self.entries[page_id] = {**self.entries.get(page_id, {}), entry: allowed}
+            held = self.records.get(page_id)
+            self._index(page_id, record if held is None else held.joined(record))
+
+    def _index(self, page_id: int, record: Record) -> None:
+        self._unindex(page_id)
+        if record == _LOCAL:
+            return
+        self.records[page_id] = record
+        for cid in record.collections:
+            self.by_collection.setdefault(cid, set()).add(page_id)
+        if record.whole_vault:
+            self.whole_vault.add(page_id)
+        for path in record.paths:
+            self.dependants.setdefault(path, set()).add(page_id)
+
+    def _unindex(self, page_id: int) -> None:
+        record = self.records.pop(page_id, None)
+        if record is None:
+            return
+        for cid in record.collections:
+            self.by_collection.get(cid, set()).discard(page_id)
+        self.whole_vault.discard(page_id)
+        for path in record.paths:
+            self.dependants.get(path, set()).discard(page_id)
+
+    def carried(self, changed_ids: Iterable[int], changed: Iterable[str], moved: frozenset[str]) -> Verdicts:
+        """This table at the next generation: every verdict kept except those that the commit may change.
+
+        It drops the changed pages, the pages whose verdicts read a changed path, the pages whose records name a
+        collection that moved, and on any move the pages whose records name the whole vault. The next request
+        that reads one of them decides it again.
+        """
+        with self.lock:
+            dropped = set(changed_ids)
+            for path in changed:
+                dropped |= self.dependants.get(path, set())
+            for cid in moved:
+                dropped |= self.by_collection.get(cid, set())
+            if moved:
+                dropped |= self.whole_vault
+            following = Verdicts()
+            following.states = bytearray(self.states)
+            following.entries = {page_id: found for page_id, found in self.entries.items() if page_id not in dropped}
+            records = {page_id: found for page_id, found in self.records.items() if page_id not in dropped}
+            following.used = self.used
+        for page_id in dropped:
+            if page_id < len(following.states):
+                following.states[page_id] = UNDECIDED
+        for page_id, record in records.items():
+            following._index(page_id, record)
+        return following
+
+
+def _carried(model: Model, changed: frozenset[str], moved: frozenset[str]) -> dict:
+    """The verdict tables of the generation after `model`, for its most recently read keys."""
+    tables = sorted(dict(model.verdicts).items(), key=lambda item: item[1].used, reverse=True)[:KEYS_KEPT]
+    changed_ids = [found for path in changed if (found := model.ids.get(path)) is not None]
+    return {key: table.carried(changed_ids, changed, moved) for key, table in tables}
+
+
+def _table(model: Model, key: tuple) -> Verdicts:
+    table = model.verdicts.get(key)
+    if table is None:
+        table = model.verdicts.setdefault(key, Verdicts())
+    table.used = time.monotonic()
+    return table
+
+
+class _Reading:
+    """`sees` for `context_views._admits`: it decides each path through the key's table and notes what it read.
+
+    A Planning anchor's row release (`plan_rows`) reads the collection store row by row, which no record names,
+    so reading it makes the entry's verdict live.
+    """
+
+    __slots__ = ("_decider", "_leg", "reads", "live")
+
+    def __init__(self, decider: _Decider, leg: Any) -> None:
+        self._decider = decider
+        self._leg = leg
+        self.reads: list[tuple[str, Record | None]] = []
+        self.live = False
+
+    def __call__(self, path: str) -> bool:
+        allowed, record = self._decider.verdict(self._leg, path)
+        self.reads.append((path, record))
+        return allowed
+
+    @property
+    def plan_rows(self) -> Any:
+        rows = getattr(self._leg, "plan_rows", None)
+        if rows is not None:
+            self.live = True
+        return rows
+
+    def record(self, own: str) -> Record | None:
+        """The entry verdict's record: what each verdict that it read names, and every path but its own page."""
+        if self.live:
+            return None
+        joined = _LOCAL
+        for path, found in self.reads:
+            if found is None:
+                return None
+            joined = joined.joined(found)
+            if path != own:
+                joined = joined.joined(Record(paths=frozenset((path,))))
+        return joined
+
+
+class _Decider:
+    """The verdicts of one request's legs at its pinned generation: kept ones read, the others decided by today's
+    predicates and kept by class (D3). It runs on the request's thread, so a decision queues no governance work
+    behind the collection store's turns."""
+
+    def __init__(self, vault_root: Path, model: Model, revisions: tuple, records: Any) -> None:
+        self.root = Path(vault_root)
+        self.model = model
+        self.revisions = revisions
+        self.records = records
+        self._components: dict[int, Any] = {}
+        self.decided = 0
+
+    def _component(self, leg: Any) -> Any:
+        found = self._components.get(id(leg))
+        if found is None:
+            found = self._components[id(leg)] = (leg, component(leg))
+        return found[1]
+
+    def verdict(self, leg: Any, path: str) -> tuple[bool, Record | None]:
+        """The leg's verdict on `path`, and its record, or None for a live verdict."""
+        part = self._component(leg)
+        if part == ALL:
+            return True, _LOCAL
+        page_id = self.model.page_id(path)
+        if page_id is None or part is None:
+            # No row names the page at this generation, or the leg has no key: today's decision, kept nowhere.
+            return bool(leg(path)), None
+        table = _table(self.model, ("leg", part, self.revisions))
+        state, record = table.kept(page_id)
+        if state != UNDECIDED:
+            return state == ADMITTED, record
+        self.decided += 1
+        allowed, record = _decided(self.root, leg, path, self.model.pages.get(page_id), self.records)
+        if record is not None:
+            table.keep(page_id, allowed, record)
+        return allowed, record
+
+
+    def settled(self, leg: Any, path: str) -> bool:
+        """Whether deciding the leg on `path` asks the store nothing: its verdict is kept, or a cut decides it."""
+        from .governance import egress
+
+        part = self._component(leg)
+        if part == ALL:
+            return True
+        page_id = self.model.page_id(path)
+        if page_id is None or part is None:
+            return False
+        if _table(self.model, ("leg", part, self.revisions)).kept(page_id)[0] != UNDECIDED:
+            return True
+        cut = leg.cut.cut if isinstance(leg, egress.CutRelease) else leg.cut if isinstance(leg, CutLeg) else None
+        return cut is not None and (path in cut.paths or self.model.pages.get(page_id).store_held)
+
+    def entry(self, sees: Any, entry: Any) -> bool:
+        """`context_views._admits(entry, sees)`, kept under the entry key of `sees`."""
+        from . import context_views
+
+        if sees is None:
+            return True
+        part = self._component(sees)
+        page_id = self.model.page_id(entry.path)
+        if page_id is None or part is None:
+            return context_views._admits(entry, sees)
+        table = _table(self.model, ("entries", part, self.revisions))
+        allowed, _record = table.kept_entry(page_id, entry)
+        if allowed is not None:
+            return allowed
+        reading = _Reading(self, sees)
+        allowed = context_views._admits(entry, reading)
+        if (record := reading.record(entry.path)) is not None:
+            table.keep_entry(page_id, entry, allowed, record)
+        return allowed
+
+
+def _decided(root: Path, leg: Any, path: str, row: PageRow | None, records: Any) -> tuple[bool, Record | None]:
+    """Today's verdict of `leg` on `path`, and the record that names what it read, or None when it is live.
+
+    Each leg shape decides as its own call does (D3's table). A cut decides a page that the store holds by
+    membership, at the generation whose audit point fixes the store's pages, so that verdict is page-local.
+    """
+    from .governance import egress
+    from .published_admission import admission_of
+
+    if leg is None:
+        return True, _LOCAL
+    if isinstance(leg, egress.CutRelease):
+        leg = CutLeg(leg.cut.cut, leg.purpose, leg.keep)
+    if isinstance(leg, CutLeg):
+        if path in leg.cut.paths:
+            return True, _LOCAL
+        if row is not None and row.store_held:
+            return False, _LOCAL
+        return _decided(root, leg.keep, path, row, records)
+    if isinstance(leg, egress.OwnedRelease):
+        if leg.owned(path):
+            return _decided(root, leg.keep, path, row, records)
+        return _decided(root, leg.content_ok, path, row, records)
+    if getattr(leg, "read_model_page_local", False):
+        return bool(leg(path)), _LOCAL
+    admission = admission_of(leg)
+    if admission is None:
+        return bool(leg(path)), None
+    mark = records.mark(path)
+    allowed, page_local = admission.decide(path, True)
+    return allowed, _classified(root, path, page_local, row, records.since(path, mark))
+
+
+def _classified(root: Path, path: str, page_local: bool, row: PageRow | None, answers: list) -> Record | None:
+    """The record that keeps one verdict by its class, or None when the verdict is live (D3).
+
+    `answers` are the release records of the store answers that the decision consumed.
+    """
+    from .collection_store import connection
+    from .governance import egress
+
+    if answers:
+        # The collection store decided the page: its release records say what the verdict read (class 2).
+        if any(found is None for found in answers) or not egress.store_decision_is_whole(root, path):
+            return None
+        witness = connection._ReleaseContributors()
+        for found in answers:
+            witness.include(found)
+        if witness.changes_without_a_txn() or not (witness.collections or witness.whole_vault):
+            return None
+        return Record(frozenset(witness.collections), witness.whole_vault)
+    # Today's published plan keeps a page-local verdict only while its row holds the page's bytes: the store's
+    # rows always do, and a file's row only while its stat matches, which no generation names.
+    if page_local and row is not None and row.store_held:
+        return _LOCAL
+    return None
+
+
+def task_entries(
+    vault_root: Path, keyed_request: tuple[Model, tuple], legs: Any, entries: Iterable[Any],
+    checkpoint: Any = None,
+) -> list[Any]:
+    """`working_set._task_entries` at the request's pinned generation: the same entries, in the same order.
+
+    The key's tables answer each verdict they keep; today's predicates decide the rest, and each verdict is kept
+    by its class. `legs` is `working_set._AdmissionLegs`. `checkpoint(stage)` is the request budget's check.
+    """
+    from contextlib import nullcontext
+
+    from . import request_budget
+    from .collection_store import connection
+    from .published_admission import deciding
+
+    model, key = keyed_request
+    with connection.recording_releases() as records:
+        decider = _Decider(vault_root, model, key[-1], records)
+        admitted = []
+        for position, entry in enumerate(entries):
+            if checkpoint is not None and position and not position % request_budget.CHECKPOINT_EVERY:
+                checkpoint("working_set.task_context_entries")
+            if entry.path and decider.entry(legs.sees, entry):
+                admitted.append(entry)
+        paths = [entry.path for entry in admitted]
+        released: set[str] = set()
+        # The pages that no table keeps and no cut decides are announced, so the store decides them on one request.
+        undecided = [path for path in paths if not decider.settled(legs.page_visible, path)]
+        with deciding(undecided) if legs.page_visible is not None else nullcontext():
+            for position, path in enumerate(paths):
+                if checkpoint is not None and position and not position % request_budget.CHECKPOINT_EVERY:
+                    checkpoint("working_set.task_context_entries")
+                if (legs.page_visible is None or decider.verdict(legs.page_visible, path)[0]) and (
+                    legs.indexable is None or decider.verdict(legs.indexable, path)[0]
+                ):
+                    released.add(path)
+    vault = _vault(vault_root)
+    with vault.lock:
+        vault.decided += decider.decided
+    return [entry for entry in admitted if entry.path in released]
 
 
 def wake(vault_root: Path) -> None:
@@ -453,6 +843,18 @@ def record_difference(vault_root: Path, lane: str, pairs: Iterable[tuple[Any, An
     with vault.lock:
         vault.differences.append({"lane": lane, "pairs": [list(pair) for pair in pairs]})
         del vault.differences[:-DIFFERENCES_KEPT]
+
+
+def compare(vault_root: Path, lane: str, served: Iterable[Any], today: Iterable[Any]) -> None:
+    """Under `parity`, record each entry that the read model and today's path disagree on, by entry ID alone."""
+    served_ids = [entry.entry_id for entry in served]
+    today_ids = [entry.entry_id for entry in today]
+    if served_ids == today_ids:
+        return
+    only_served, only_today = set(served_ids) - set(today_ids), set(today_ids) - set(served_ids)
+    pairs = [(entry_id, "read_model") for entry_id in sorted(only_served)]
+    pairs += [(entry_id, "today") for entry_id in sorted(only_today)]
+    record_difference(vault_root, lane, pairs or [("order", "differs")])
 
 
 def status(vault_root: Path | None = None) -> dict[str, Any]:
@@ -481,6 +883,7 @@ def _vault_status(vault: _Vault) -> dict[str, Any]:
             "evictions": vault.evictions,
             "errors": vault.errors,
             "parity_differences": len(vault.differences),
+            "verdicts_decided": vault.decided,
         }
     if model is None:
         return {"generation": None, **counters}
@@ -491,6 +894,7 @@ def _vault_status(vault: _Vault) -> dict[str, Any]:
         "ids": len(model.ids),
         "tombstones": model.tombstones,
         "bytes": model.bytes,
+        "keys": len(model.verdicts),
         **counters,
     }
 
@@ -642,6 +1046,7 @@ def _patched(
         rows[found] = row
     return Model(
         now, sequence, model.epoch, ids, model.pages.updated(rows), entries, tombstones, changed, moved, size,
+        _carried(model, changed, moved),
     )
 
 
@@ -789,6 +1194,8 @@ def _compact(vault: _Vault, model: Model) -> None:
             model, sequence=model.sequence + 1, epoch=model.epoch + 1,
             ids=HashTrieMap({path: index for index, path in enumerate(live)}), pages=pages, tombstones=0,
             changed=frozenset(), moved=frozenset(), bytes=_bytes(live, model.entries),
+            # A new epoch gives every page a new ID, so no kept verdict names its page any more.
+            verdicts={},
         ))
     with vault.lock:
         vault.compactions += 1

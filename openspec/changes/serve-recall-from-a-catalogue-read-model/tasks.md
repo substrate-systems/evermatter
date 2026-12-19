@@ -1,20 +1,20 @@
 ## 1. The Python read model (D1 to D5, D9)
 
-- [ ] 1.1 Add the bounded change journal and its triggers to the context catalogue, installed by its schema-version wipe. Read the moved collections from the `txns` rows after the follower's last `txn_id`, with no change to the collection store's writer.
+- [x] 1.1 Add the bounded change journal and its triggers to the context catalogue, installed by its schema-version wipe. Read the moved collections from the `txns` rows after the follower's last `txn_id`, with no change to the collection store's writer.
   - Proof: a test folds one page and reads that page alone from the journal, and a commit to one collection names that collection alone.
-- [ ] 1.2 Build `catalogue_read_model` with the page and entry tables, D2's five-value generations, chunked arrays and the immutable swap.
+- [x] 1.2 Build `catalogue_read_model` with the page and entry tables, D2's five-value generations, chunked arrays and the immutable swap.
   - Proof: a test reads generation n while the follower publishes n+1 and sees no partial state, and a replica adopted at the same head starts a bulk load.
-- [ ] 1.3 Build the path-interned page IDs, tombstones, renames as delete plus add, and the compaction with its half bound.
+- [x] 1.3 Build the path-interned page IDs, tombstones, renames as delete plus add, and the compaction with its half bound.
   - Proof: a test saves, renames, deletes and restores pages, keeps each saved page's ID, and compacts at a quarter without a lead difference.
-- [ ] 1.4 Build the follower outside bulk scope. It wakes on a commit or a newer position, and reloads in bulk on a gap.
+- [x] 1.4 Build the follower outside bulk scope. It wakes on a commit or a newer position, and reloads in bulk on a gap.
   - Proof: a test writes one page and sees the next generation built from that page and its dependants alone.
-- [ ] 1.5 Build the bulk load on one pinned snapshot per catalogue, and report its duration in status.
+- [x] 1.5 Build the bulk load on one pinned snapshot per catalogue, and report its duration in status.
   - Proof: a request during the load serves from today's path with today's answer.
 - [ ] 1.6 Build the key components of D3's table, including the marker-owned filter's admission. First count, in the private evidence, the live requests whose leg carries an authorization session.
   - Proof: tests activate, search, ask and carry as the owner and as a cut reader, and count zero unkeyed fallbacks.
 - [ ] 1.6b Gate task 1.7 on the held-membership probe. On a served collection store, decide the owner's collection-owned pages inside `tracks_release` and count their release records by contributor kind. Build task 1.7 as drafted while held rows make only a minority of owned pages live and no title, view or file records appear. If held rows make most owned pages live, revalidate them with `holds_current` on each wake instead.
   - Proof: the private evidence repeats the probe on the build's base, with owned pages per contributor kind and the share that class 4 makes live.
-- [ ] 1.7 Build the verdict bitmaps and the four verdict classes, with the class and the release record's collections stored per page. Decide collection-held verdicts inside `tracks_release`; a decision that records nothing is live. Release records come from two threads: the deciding thread writes the collection records before its store request, and the collection-store thread writes the held records. Carry one witness across both. The deciding thread opens the witness, passes its handle with the store request, and the collection-store thread records into that same witness. The decision does not move into the store request, because that would queue governance work behind store turns. `SnapshotHandle.tracks_release` raises off the snapshot's owner thread, so the shared witness registers through `_RELEASE_READERS` for each thread's connection, scoped to the one request that the collection-store thread serves. A test decides a page whose verdict depends on a held row and checks that the witness holds both the collection record and the held record. It then changes the hold without a `txns` row and checks that the verdict is live, not stale.
+- [x] 1.7 Build the verdict bitmaps and the four verdict classes, with the class and the release record's collections stored per page. Decide collection-held verdicts inside `tracks_release`; a decision that records nothing is live. Release records come from two threads: the deciding thread writes the collection records before its store request, and the collection-store thread writes the held records. Carry one witness across both. The deciding thread opens the witness, passes its handle with the store request, and the collection-store thread records into that same witness. The decision does not move into the store request, because that would queue governance work behind store turns. `SnapshotHandle.tracks_release` raises off the snapshot's owner thread, so the shared witness registers through `_RELEASE_READERS` for each thread's connection, scoped to the one request that the collection-store thread serves. A test decides a page whose verdict depends on a held row and checks that the witness holds both the collection record and the held record. It then changes the hold without a `txns` row and checks that the verdict is live, not stale.
   - Proof: a randomized test compares each bitmap with today's `_admits` and `_released` after page, container-parent, collection, held-row and ref-page writes, and a commit to one collection re-decides only its pages.
 - [ ] 1.8 Make the bitmaps the published plan's storage, and keep `_published_verdicts` and `_page_signature_maps` empty while the read model serves.
   - Proof: search, ask_memory and carry at a held generation record zero published-plan entries and zero candidate walks.
@@ -26,7 +26,7 @@
   - Proof: a second request at one generation shows no statistics build on each path.
 - [ ] 1.12 Build the incremental statistics, the frequency histogram and the `math.fsum` floor.
   - Proof: a commit of one page touches only its terms, and every score stays within D5's tolerance of today's.
-- [ ] 1.13 Add `EVERMATTER_READ_MODEL` with `off`, `python`, `native` and `parity`, the fallbacks by reason and the status fields.
+- [x] 1.13 Add `EVERMATTER_READ_MODEL` with `off`, `python`, `native` and `parity`, the fallbacks by reason and the status fields.
   - Proof: a test for each fallback reason serves today's answer and counts the reason in status.
 - [ ] 1.14 Run the admitted-ranking, withheld-page, carry, title, method-unit and link tests with the switch `off` and `python`.
   - Proof: `tests/test_admitted_ranking_equivalence.py` and the activation tests pass on both values, with D5's tolerance on scores.

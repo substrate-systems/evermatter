@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from .. import call_spans, memory_refs, published_admission, request_budget, state_paths
 from .. import structured_collections as collections
+from . import connection
 from .connection import CollectionStoreError, SnapshotHandle, WriterConnection
 
 if TYPE_CHECKING:
@@ -510,28 +511,60 @@ class _Decide:
         self.pages = len(calls)
         #: When a request's read must stop deciding pages: its budget's deadline; None outside a request.
         self.deadline = None
+        #: Each page's release witness while answers carry them (`witnessing`), else empty. The deciding thread opens
+        #: it here with the page's owner collection; the thread that serves the request records into it.
+        self.witnesses = _opened_witnesses(vault_root, calls) if witnessing() else {}
 
     def __call__(self):
         from ..cli_ops import OpError
 
         answers, checked = {}, {}
         token = _CHECKED_HASHES.set(checked)
+        writer = bound_writer(self.vault_root) if self.witnesses else None
         try:
             for path, (args, kwargs) in self.calls.items():
                 request_budget.checkpoint()
                 if self.deadline is not None and time.monotonic() >= self.deadline:
                     raise _DeadlinePassed(answers)
-                try:
-                    kind, payload = "value", self.read(self.vault_root, *args, **kwargs)
-                except (CollectionStoreError, OpError) as error:
-                    kind, payload = "refused", error
-                except Exception as error:  # noqa: BLE001 - raised again at that page's own turn
-                    kind, payload = "raised", error
+                witness = None if writer is None else self.witnesses.get(path)
+                with nullcontext() if witness is None else connection.recording_into(witness, writer.connection):
+                    try:
+                        kind, payload = "value", self.read(self.vault_root, *args, **kwargs)
+                    except (CollectionStoreError, OpError) as error:
+                        kind, payload = "refused", error
+                    except Exception as error:  # noqa: BLE001 - raised again at that page's own turn
+                        kind, payload = "raised", error
                 request_budget.checkpoint()
-                answers[path] = (kind, payload, checked.get(path))
+                # A refused or raised read carries no witness: no verdict of that page outlives its pass.
+                answers[path] = (kind, payload, checked.get(path), witness if kind == "value" else None)
         finally:
             _CHECKED_HASHES.reset(token)
         return answers
+
+
+def witnessing() -> bool:
+    """Whether a store answer carries its release witness: inside a deciding pass, and whenever the catalogue read
+    model serves. A request decides a page once for each release decision and shares the answer, so the read
+    model's pass often reuses an answer that an earlier reader of the request asked for; without its witness, that
+    page's verdict could never be kept."""
+    if connection.release_records() is not None:
+        return True
+    from .. import catalogue_read_model
+
+    return catalogue_read_model.mode() != catalogue_read_model.OFF
+
+
+def _opened_witnesses(vault_root, calls) -> dict:
+    """A release witness for each page of one store request, holding the page's owner collection."""
+    from . import ownership
+
+    witnesses = {}
+    for path in calls:
+        owner = ownership.owned(vault_root, path) if isinstance(path, str) else None
+        witnesses[path] = connection._ReleaseContributors(
+            collections={owner["collection_id"]} if owner is not None and owner.get("collection_id") else set(),
+        )
+    return witnesses
 
 
 def _request(server, decisions, work):
@@ -559,7 +592,7 @@ def _request(server, decisions, work):
             missed = server.missed_read()
             if decisions is not None:
                 decisions.refuse(server, missed, work.calls.keys() - stop.answers.keys())
-            return {**dict.fromkeys(work.calls, ("refused", missed, None)), **stop.answers}
+            return {**dict.fromkeys(work.calls, ("refused", missed, None, None)), **stop.answers}
     except (CollectionStoreError, OpError) as error:
         if decisions is not None:
             decisions.refuse(server, error, work.calls)
@@ -568,7 +601,7 @@ def _request(server, decisions, work):
 
 def _replay(answer):
     """What that page's own call would have returned or raised."""
-    kind, payload, _checked = answer
+    kind, payload, _checked, _witness = answer
     if kind == "refused":
         # A refusal can stand for many pages: clear its traceback so it does not grow per page.
         raise payload.with_traceback(None)
@@ -597,7 +630,7 @@ def _decide_through_store(server, read, batch, vault_root, path, args, kwargs):
         if decisions is not None and (current := decisions.refusal(server, path)) is not None:
             # One refusal object raised for every page: clear its traceback so it does not grow per page.
             raise current.with_traceback(None)
-        return _replay(_request(server, decisions, _Decide(read, vault_root, {path: (args, kwargs)}))[path])
+        return _served(path, _request(server, decisions, _Decide(read, vault_root, {path: (args, kwargs)}))[path])
 
     if (decisions is None or batch is None or len(args) != 1 or path not in decisions.paths
             or (batch.alone is not None and batch.alone(kwargs))):
@@ -634,6 +667,13 @@ def _decide_through_store(server, read, batch, vault_root, path, args, kwargs):
         return alone()
     if replayed:
         call_spans.measure(call_spans.STORE_REPLAYS)
+    return _served(path, answer)
+
+
+def _served(path, answer):
+    """`_replay` of one page's answer, telling an open deciding pass which release record the answer carries."""
+    if (records := connection.release_records()) is not None:
+        records.consumed(path, answer[3])
     return _replay(answer)
 
 
@@ -665,6 +705,7 @@ def canonical_read(function=None, *, projection=False, unavailable=None,
             except (CollectionStoreError, OpError, CollectionError):
                 if unavailable is None:
                     raise
+                connection.note_release_live(path)
                 # Discovery withholds this C candidate instead of making unrelated A/B unavailable.
                 return unavailable()
             return function(vault_root, *args, **kwargs)

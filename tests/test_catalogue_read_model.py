@@ -7,9 +7,12 @@ committing thread and wakes the follower as a store commit does in a service.
 
 from __future__ import annotations
 
+import sqlite3
 import threading
 import uuid
+from contextlib import closing
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from test_context_catalogue import _built
@@ -18,10 +21,14 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
+from test_vault_store_served import call as store_call
+from test_vault_store_served import commit as store_commit
+from test_vault_store_served import store_thread
 from test_vault_store_write_path import served  # noqa: F401
 
 from evermatter import catalogue_read_model as crm
-from evermatter import commands
+from evermatter import commands, context_catalogue, context_views, working_set
+from evermatter.collection_store import connection, preview, runtime
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.vault_store import read, write
 
@@ -377,3 +384,249 @@ def test_an_unkeyed_leg_serves_todays_answer_and_counts_its_reason(recall_vault,
     monkeypatch.setenv(crm.ENV, crm.PYTHON)
     assert recall() == expected
     assert crm.status(recall_vault)["fallbacks"][crm.UNKEYED_LEG] >= 1
+
+
+# -- 1.7 verdicts --------------------------------------------------------------- #
+
+#: The migrated Records collection whose held write refusal the store keeps at its own view path.
+WORK_MANIFEST = "Knowledge Base/Records/Work/_collection.md"
+MEMBER = f"{NOTES}/Member.md"
+REF_TARGET = f"{NOTES}/Ref target.md"
+
+
+@pytest.fixture
+def store_served(stored, monkeypatch):  # noqa: F811
+    """The stored vault with the service's own store thread, which serves each store decision that does not run
+    beside it, a policy that withholds `secret` pages from the external caller, and the read model settled."""
+    restrict_external(stored, 'tags: ["secret"]')
+    _built(stored)
+    monkeypatch.setenv(crm.ENV, crm.PYTHON)
+    crm.reset()
+    with store_thread(stored):
+        settled(stored)
+        yield stored
+    crm.reset()
+
+
+def store_rows(root, sql, *args):
+    with closing(sqlite3.connect(f"file:{connection.store_path(root)}?mode=ro", uri=True)) as conn:
+        return conn.execute(sql, args).fetchall()
+
+
+def held_row(root):
+    """The one held row that the migrated vault keeps: its ID, collection, view path and whole row."""
+    with closing(sqlite3.connect(f"file:{connection.store_path(root)}?mode=ro", uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        (row,) = conn.execute("SELECT * FROM held_candidates").fetchall()
+    return row["held_id"], row["collection_id"], row["view_path"], dict(row)
+
+
+def change_hold(root, restore=None):
+    """Discard the held row, or `restore` it, as a hold changes: no `txns` row records it."""
+    with closing(sqlite3.connect(connection.store_path(root), timeout=30)) as conn:
+        if restore is None:
+            conn.execute("DELETE FROM held_candidates")
+        else:
+            conn.execute(
+                f"INSERT INTO held_candidates({','.join(restore)}) VALUES ({','.join('?' * len(restore))})",
+                tuple(restore.values()),
+            )
+        conn.commit()
+
+
+def txn_head(root):
+    return store_rows(root, "SELECT COALESCE(MAX(txn_id), 0) FROM txns")[0][0]
+
+
+@pytest.mark.parametrize("door", ["beside", "queued"])
+def test_a_held_rows_release_reaches_one_witness_from_both_threads_and_its_verdict_stays_live(
+    store_served, monkeypatch, door
+):
+    root = store_served
+    held_id, cid, view, _row = held_row(root)
+    if door == "queued":
+        # A read that cannot stay beside the store runs on the store thread, as the read's own fallback queues it.
+        monkeypatch.setattr(
+            runtime.StoreServer, "read_beside",
+            lambda self, work, **_keywords: self.call(work, wake_maintenance=False, read_only=True, initial=None),
+        )
+    opened, held_on = [], []
+    open_witnesses, track_held = preview._opened_witnesses, connection.track_release_held
+
+    def opening(vault_root, calls):
+        found = open_witnesses(vault_root, calls)
+        opened.append((threading.current_thread(), found))
+        return found
+
+    def tracking(conn, collection, held=None):
+        # Only the record that lands in this page's witness: the store thread also reads holds for its own turns.
+        registered = (connection._RELEASE_READERS.get() or {}).values()
+        if any(witness is found.get(view) for _thread, found in opened for witness in registered):
+            held_on.append(threading.current_thread())
+        return track_held(conn, collection, held)
+
+    monkeypatch.setattr(preview, "_opened_witnesses", opening)
+    monkeypatch.setattr(connection, "track_release_held", tracking)
+    # The held view is no catalogue page, so the request's generation names it here.
+    model = settled(root)
+    page_id = len(model.ids)
+    model = replace(
+        model, ids=model.ids.insert(view, page_id), verdicts={},
+        pages=model.pages.updated({page_id: crm.PageRow(view, True, in_kb=True, in_vault=True)}),
+    )
+
+    def decide():
+        with request_scope(owner_principal()), read.request_snapshot(root):
+            legs = working_set._admission_legs(root, context_views.CallerView.current(root))
+            with connection.recording_releases() as records:
+                decider = crm._Decider(root, model, crm._revisions(root), records)
+                verdict = decider.verdict(legs.page_visible, view)
+                witnesses = records.since(view, 0)
+            today = legs.page_visible(view)
+        return verdict, witnesses, today
+
+    (allowed, record), witnesses, today = decide()
+
+    # The deciding thread opened the witness with the page's collection; the thread that served the read wrote the
+    # held record into that same witness.
+    (deciding_thread, opened_witnesses), = [(thread, found) for thread, found in opened if view in found]
+    assert deciding_thread is threading.current_thread()
+    assert witnesses == [opened_witnesses[view]]
+    (witness,) = witnesses
+    assert cid in witness.collections and witness.held_ids == {held_id: cid}
+    serving = {thread.name for thread in held_on}
+    assert serving == ({"exomem-collection-store"} if door == "queued" else {threading.current_thread().name})
+    # A verdict that read a hold is never kept: the hold changes without a transaction that a generation names.
+    assert allowed is True and allowed == today and record is None
+    assert [table.verdict_class(page_id) for table in model.verdicts.values()] == [crm.LIVE]
+
+    head = txn_head(root)
+    change_hold(root)
+    assert txn_head(root) == head
+    # Nothing kept the first verdict, so the next request decides the page again and answers as the hold now does.
+    (allowed, _record), _witnesses, today = decide()
+    assert allowed is False and allowed == today
+
+
+def entries_of(model, extra=()):
+    """A task entry for each live Markdown page of `model`, in path order, and any `extra` ones."""
+    paths = sorted(path for path in model.ids if path.endswith(".md") and model.page_id(path) is not None)
+    found = tuple(
+        context_catalogue.TaskEntry(f"entry-{index}", "page", path, None, path.rsplit("/", 1)[-1][:-3], "active")
+        for index, path in enumerate(paths)
+    )
+    return SimpleNamespace(task_entries=lambda: (*found, *extra))
+
+
+#: A Planning anchor whose ref names another page, so its verdict reads that page too.
+PLAN_ENTRY = context_catalogue.TaskEntry("plan-ref", "plan", f"{NOTES}/Alpha.md", REF_TARGET, "Alpha plan", "active")
+
+
+def served_and_today(root, who, catalogue):
+    """One request's task entries through the read model and through today's predicates, and each kept verdict
+    of the request's key beside today's verdict of its leg on that page."""
+    with request_scope(who), read.request_snapshot(root):
+        caller = context_views.CallerView.current(root)
+        legs = working_set._admission_legs(root, caller)
+        today = working_set._todays_task_entries(catalogue, legs)
+        served = working_set._task_entries(root, catalogue, caller, legs=legs)
+        model, revisions = crm.pin(root), crm._revisions(root)
+        assert model is not None
+        differences = []
+        for leg in (legs.sees, legs.page_visible, legs.indexable):
+            table = model.verdicts.get(("leg", crm.component(leg), revisions))
+            for path, page_id in (model.ids.items() if table is not None else ()):
+                state, _record = table.kept(page_id)
+                if state != crm.UNDECIDED and (state == crm.ADMITTED) != bool(leg(path)):
+                    differences.append((path, state))
+        table = model.verdicts.get(("entries", crm.component(legs.sees), revisions))
+        for entry in (catalogue.task_entries() if table is not None else ()):
+            if (page_id := model.page_id(entry.path)) is None:
+                continue
+            kept, _record = table.kept_entry(page_id, entry)
+            if kept is not None and kept != context_views._admits(entry, legs.sees):
+                differences.append((entry.entry_id, kept))
+    return served, today, differences
+
+
+@pytest.mark.parametrize("who", [owner_principal(), EXTERNAL], ids=["owner", "cut-reader"])
+def test_kept_verdicts_equal_todays_after_page_container_collection_held_and_ref_writes(store_served, who):
+    import random
+
+    root = store_served
+    _held_id, _cid, _view, row = held_row(root)
+    work = store_rows(root, "SELECT collection_id FROM collections WHERE manifest_path = ?", WORK_MANIFEST)[0][0]
+    state = {"secret": False, "member": False, "ref": False, "held": True}
+    tagged = "tags: [secret]\n"
+
+    def note(title, front=""):
+        return f"---\ntitle: {title}\ntype: note\n{front}---\n\n# {title}\n\nThe harbour master logs each ferry.\n".encode()
+
+    def page_write():
+        state["secret"] = not state["secret"]
+        store_commit(root, puts=(write.PagePut(GAMMA, note("Gamma", tagged if state["secret"] else "")),))
+
+    def container_write():
+        # A container claim makes the member's verdict read its parents' content floors.
+        state["member"] = not state["member"]
+        claim = "container_member: unresolved\n" if state["member"] else ""
+        store_commit(root, puts=(write.PagePut(MEMBER, note("Member", claim)),))
+
+    def collection_write():
+        rows = store_rows(root, "SELECT COUNT(*) FROM items WHERE collection_id = ?", work)[0][0]
+        store_call(root, "record_memory", action="append", collection=work,
+                   item={"title": f"Row {rows}", "count": rows}, why="seed")
+
+    def held_write():
+        state["held"] = not state["held"]
+        change_hold(root, None if not state["held"] else row)
+
+    def ref_write():
+        state["ref"] = not state["ref"]
+        store_commit(root, puts=(write.PagePut(REF_TARGET, note("Ref target", tagged if state["ref"] else "")),))
+
+    writes = [page_write, container_write, collection_write, held_write, ref_write]
+    rng = random.Random(20261219)
+    store_commit(root, puts=(write.PagePut(REF_TARGET, note("Ref target")), write.PagePut(MEMBER, note("Member"))))
+    for step in [*rng.sample(writes, len(writes)), *rng.choices(writes, k=3)]:
+        step()
+        catalogue = entries_of(settled(root), (PLAN_ENTRY,))
+        for _request in range(2):  # the first request decides and keeps; the second reads what it kept
+            answered, today, differences = served_and_today(root, who, catalogue)
+            assert answered == today, step.__name__
+            assert differences == [], step.__name__
+    assert crm.status(root)["verdicts_decided"] > 0
+
+
+def test_a_commit_to_one_collection_decides_again_only_that_collections_pages(store_served, monkeypatch):
+    root = store_served
+    work = store_rows(root, "SELECT collection_id FROM collections WHERE manifest_path = ?", WORK_MANIFEST)[0][0]
+    others = {path for (path,) in store_rows(
+        root, "SELECT manifest_path FROM collections WHERE collection_id != ? AND layout != 'file'", work)}
+    decided = []
+    decide = crm._decided
+
+    def counting(vault_root, leg, path, row, records):
+        decided.append(path)
+        return decide(vault_root, leg, path, row, records)
+
+    monkeypatch.setattr(crm, "_decided", counting)
+    catalogue = entries_of(settled(root))
+    for who in (owner_principal(), EXTERNAL):
+        served_and_today(root, who, catalogue)
+    model = settled(root)
+    kept = {path for path in model.ids if model.page_id(path) is not None and any(
+        table.verdict_class(model.page_id(path)) != crm.LIVE for table in model.verdicts.values())}
+    assert WORK_MANIFEST in kept and others & kept
+
+    store_call(root, "record_memory", action="append", collection=work, item={"title": "Next", "count": 1}, why="seed")
+    after = settled(root)
+    decided.clear()
+    for who in (owner_principal(), EXTERNAL):
+        answered, today, differences = served_and_today(root, who, catalogue)
+        assert answered == today and differences == []
+
+    again = set(decided)
+    assert WORK_MANIFEST in again
+    # A kept verdict of another collection's page, or of a page that the commit did not change, stays kept.
+    assert again & kept <= {WORK_MANIFEST} | after.changed

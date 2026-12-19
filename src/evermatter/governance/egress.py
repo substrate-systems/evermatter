@@ -65,6 +65,7 @@ from .. import (
     state_paths,
     vault,
 )
+from ..collection_store import connection as store_connection
 from ..collection_store.preview import (
     Batch,
     bound_writer,
@@ -73,6 +74,7 @@ from ..collection_store.preview import (
     owner_notice_paths,
     projection_decision,
     unserved_notice_path,
+    witnessing,
 )
 from ..find_types import Hit, SemanticUnitHit
 from ..kbdir import managed_form, managed_join, managed_root_rel, managed_split
@@ -549,6 +551,25 @@ def _receipt_ordinary_path(vault_root: Path, rel_path: str) -> bool:
     # needs a store read. Do not merge this with the `owned` test of `release_level_for` (design D2).
     return not (raw_protection.marked(rel_path) or document_containers.in_payload_tree(rel_path)
                 or ownership.relevant(rel_path) or bound_writer(vault_root) is not None)
+
+
+def store_decision_is_whole(vault_root: Path, rel_path: str) -> bool:
+    """Whether a store-owned page's release reads nothing on the deciding thread beside the caller's admission
+    identity and the collection store's answer: a Markdown page with no RAW companion, outside every container
+    payload tree, whose bytes claim no container parent.
+
+    The catalogue read model keeps a store-decided verdict only then, by the collections its release record names
+    (design D3, class 2); any other store-decided verdict is live.
+    """
+    from .. import document_containers
+
+    if (not _is_markdown_path(rel_path) or raw_protection.marked(rel_path)
+            or document_containers.in_payload_tree(rel_path)):
+        return False
+    try:
+        return document_containers.parent_for_path(vault_root, rel_path) is None
+    except (ValueError, OSError, reserved_paths.ReservedPathLeafError):
+        return False
 
 
 def _api_placement(vault_root: Path) -> bool:
@@ -10203,6 +10224,9 @@ def release_walk_filter(
     grants_hash = "" if fail_closed else _grants_hash(policy)
     declared_purpose = _declared_purpose(vault_root, who, purpose)
     verdicts: dict[tuple, tuple[bool, bool]] = {}
+    # The release records of the store answers behind each remembered verdict, for a deciding pass that asks for the
+    # verdict again (`collection_store.connection.recording_releases`); empty while no store answer carries one.
+    witnessed: dict[tuple, list] = {}
 
     def verdict(rel_path: str) -> tuple[bool, bool]:
         """`(allowed, decided from the page, the policy and the caller alone)`."""
@@ -10228,20 +10252,23 @@ def release_walk_filter(
         boundary_key = connector_boundary.cache_identity(vault_root, who)
         cached = verdicts.get((rel_path, boundary_key))
         if cached is not None:
+            if (found := witnessed.get((rel_path, boundary_key))) is not None:
+                store_connection.note_releases(rel_path, found)
             return cached
-        decision = _decide_path(
-            vault_root,
-            rel_path,
-            policy=policy,
-            principal=who, audience=who.audience_id,
-            purpose=declared_purpose,
-            grants_hash=grants_hash,
-            authorization_session=who.authorization_session_id,
-            authorization_context=who.verified_authorization_session,
-            tombstones=tombstones,
-            on_unavailable=note_unavailable,
-            **({"page_snapshot": raw} if raw is not None else {}),
-        )
+        with store_connection.recording_releases() if witnessing() else nullcontext() as consumed:
+            decision = _decide_path(
+                vault_root,
+                rel_path,
+                policy=policy,
+                principal=who, audience=who.audience_id,
+                purpose=declared_purpose,
+                grants_hash=grants_hash,
+                authorization_session=who.authorization_session_id,
+                authorization_context=who.verified_authorization_session,
+                tombstones=tombstones,
+                on_unavailable=note_unavailable,
+                **({"page_snapshot": raw} if raw is not None else {}),
+            )
         if decision is None:
             note_unavailable()
         allowed = decision is not None and decision.level >= RELEASE_FLOOR
@@ -10256,6 +10283,8 @@ def release_walk_filter(
         )
         decided = (allowed, decision is not None and _decision_is_page_local(decision))
         verdicts[(rel_path, boundary_key)] = decided
+        if consumed is not None:
+            witnessed[(rel_path, boundary_key)] = consumed.since(rel_path, 0)
         return decided
 
     def judge(rel_path: str, publish: bool) -> tuple[bool, bool]:

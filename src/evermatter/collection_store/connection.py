@@ -23,7 +23,7 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -716,10 +716,110 @@ class _ReleaseContributors:
 
         return all(owned_view_paths(fresh, candidates) == owned for candidates, owned in self.inventory_views)
 
+    def changes_without_a_txn(self) -> bool:
+        """Whether the release read an input that changes without a ``txns`` row: held rows, derived positions,
+        titles, views or files. Only ``collections`` and ``whole_vault`` move with the transaction log."""
+        return bool(self.held_collections or self.held_ids or self.derived_positions or self.title_proofs
+                    or self.inventory_views or self.file_proofs)
+
 
 _RELEASE_READERS: ContextVar[dict[sqlite3.Connection, _ReleaseContributors] | None] = ContextVar(
     "collection_store_release_readers", default=None,
 )
+
+
+class ReleaseRecords:
+    """Which release record each answer that one deciding pass consumed from the collection store carries.
+
+    A release record comes from two threads. The deciding thread opens a witness for each page of a store request,
+    holding the page's owner collection (`preview._Decide`), and passes it with the request. The thread that serves
+    the request records what the page's release read into that same witness, registered for its own connection
+    (`recording_into`). The answer carries its witness back, and the deciding thread notes it here when it consumes
+    the answer, or notes None for an answer without one: a page refused, unavailable or decided outside recording.
+    The catalogue read model keeps a verdict only when every answer that it consumed carries a witness.
+    """
+
+    __slots__ = ("_lock", "_served", "_parent")
+
+    def __init__(self, parent: ReleaseRecords | None = None) -> None:
+        self._lock = threading.Lock()
+        self._served: dict[str, list[_ReleaseContributors | None]] = {}
+        #: The enclosing pass's records, which receive every answer this one notes.
+        self._parent = parent
+
+    def mark(self, path: str) -> int:
+        """A position in the page's answers, to read the answers consumed after it (`since`)."""
+        with self._lock:
+            return len(self._served.get(path, ()))
+
+    def consumed(self, path: str, witness: _ReleaseContributors | None) -> None:
+        with self._lock:
+            self._served.setdefault(path, []).append(witness)
+        if self._parent is not None:
+            self._parent.consumed(path, witness)
+
+    def since(self, path: str, mark: int) -> list[_ReleaseContributors | None]:
+        """The witnesses of the page's answers consumed after `mark`, None for an answer without one."""
+        with self._lock:
+            return list(self._served.get(path, ())[mark:])
+
+
+_RECORDING: ContextVar[ReleaseRecords | None] = ContextVar("collection_store_release_records", default=None)
+
+
+@contextmanager
+def recording_releases() -> Iterator[ReleaseRecords]:
+    """Record the release of each page that the block asks the collection store about. An enclosing pass still
+    receives each answer that the block notes."""
+    records = ReleaseRecords(_RECORDING.get())
+    token = _RECORDING.set(records)
+    try:
+        yield records
+    finally:
+        _RECORDING.reset(token)
+
+
+def release_records() -> ReleaseRecords | None:
+    """The deciding pass's records on this thread, or None outside one."""
+    return _RECORDING.get()
+
+
+def note_release_live(path: str) -> None:
+    """Tell an open deciding pass that the page's store decision carries no release record: it was unavailable."""
+    if (records := _RECORDING.get()) is not None:
+        records.consumed(path, None)
+
+
+def note_releases(path: str, witnesses: Iterable[_ReleaseContributors | None]) -> None:
+    """Tell an open deciding pass the records of the store answers that a remembered verdict of the page read."""
+    if (records := _RECORDING.get()) is not None:
+        for witness in witnesses:
+            records.consumed(path, witness)
+
+
+@contextmanager
+def recording_into(witness: _ReleaseContributors, conn) -> Iterator[None]:
+    """Record what reads on ``conn`` contribute to one page's release into ``witness``, for one page of one store
+    request, on the thread that serves it.
+
+    ``SnapshotHandle.tracks_release`` refuses every thread but the snapshot's owner, so the witness registers
+    here, through the same readers map. A witness that an enclosing read registered for ``conn`` still receives
+    every record when the page ends, so the enclosing release proof reads what it read before.
+    """
+    if not isinstance(conn, sqlite3.Connection):
+        from .runtime import _Borrowed
+
+        if isinstance(conn, _Borrowed):
+            conn = conn._value
+    readers = _RELEASE_READERS.get()
+    outer = None if readers is None else readers.get(conn)
+    token = _RELEASE_READERS.set({**(readers or {}), conn: witness})
+    try:
+        yield
+    finally:
+        _RELEASE_READERS.reset(token)
+        if outer is not None:
+            outer.include(witness)
 
 
 @contextmanager

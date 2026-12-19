@@ -2468,13 +2468,27 @@ def _task_entries(vault_root: Path, catalogue: Any, caller: Any, *, legs: _Admis
     The caller's `released_pages` cut decides each page that the store holds (D9), and the release filter any other
     admitted page. Raises `BudgetExhausted` when the request budget runs out.
     """
-    from . import context_views
-
     from . import catalogue_read_model
 
     legs = legs if legs is not None else _admission_legs(vault_root, caller)
-    # Names the request's generation and key, and counts why the read model could not; today's path serves.
-    catalogue_read_model.keyed(vault_root, (legs.sees, legs.page_visible, legs.indexable))
+    # The request's generation and key, or None (counted by reason in status) when today's path serves.
+    keyed = catalogue_read_model.keyed(vault_root, (legs.sees, legs.page_visible, legs.indexable))
+    if keyed is not None:
+        served = catalogue_read_model.task_entries(
+            vault_root, keyed, legs, catalogue.task_entries(), checkpoint=budget_checkpoint,
+        )
+        if catalogue_read_model.mode() != catalogue_read_model.PARITY:
+            return served
+        today = _todays_task_entries(catalogue, legs)
+        catalogue_read_model.compare(vault_root, "task_entries", served, today)
+        return today
+    return _todays_task_entries(catalogue, legs)
+
+
+def _todays_task_entries(catalogue: Any, legs: _AdmissionLegs) -> list[Any]:
+    """`_task_entries` without the read model: each entry decided by the caller's predicates on every request."""
+    from . import context_views
+
     admitted = []
     for position, entry in enumerate(catalogue.task_entries()):
         if position and not position % request_budget.CHECKPOINT_EVERY:
@@ -2522,6 +2536,9 @@ class _Indexable:
 
     def read_model_component(self) -> tuple:
         return ("indexable", self.fingerprint)
+
+    #: Its verdict reads the path and the policy that the fingerprint names, nothing else (D3, class 1).
+    read_model_page_local = True
 
 
 def _neighbourhood_paths(
