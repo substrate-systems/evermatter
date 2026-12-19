@@ -10317,12 +10317,49 @@ def release_walk_filter(
     if owned is not None:
         # Disjoint files keep the empty-policy answer. Collection paths join the
         # enclosing consumer's canonical ownership proof before their per-path decision.
-        if unrestricted_content_access(vault_root, who):
-            return lambda rel_path: keep(rel_path) if owned(rel_path) else True
-        return lambda rel_path: (
-            keep(rel_path) if owned(rel_path) else content_ok(rel_path)
+        return OwnedRelease(
+            keep, owned, None if unrestricted_content_access(vault_root, who) else content_ok, request_identity,
+            lambda: content_admission(vault_root, who).admission.identity(),
         )
     return keep
+
+
+class OwnedRelease:
+    """The marker-owned release of `release_walk_filter`: `keep` decides each collection-owned path, and the
+    content floor any other path, or nothing for a caller with unrestricted content access.
+
+    It offers no `Admission`, so no published verdict keeps an owned page: ownership is live collection state
+    that no publication names. The catalogue read model names that state by the collection positions, so it
+    keys this release on `keep`'s request identity (`read_model_component`).
+    """
+
+    __slots__ = ("keep", "owned", "content_ok", "_request_identity", "_content_identity")
+
+    def __init__(
+        self, keep: Callable[[str], bool], owned: Callable[[str], bool], content_ok: Callable[[str], bool] | None,
+        request_identity: Callable[[], tuple | None], content_identity: Callable[[], Any],
+    ) -> None:
+        self.keep = keep
+        self.owned = owned
+        self.content_ok = content_ok
+        self._request_identity = request_identity
+        self._content_identity = content_identity
+
+    def __call__(self, rel_path: str) -> bool:
+        if self.owned(rel_path):
+            return self.keep(rel_path)
+        return self.content_ok is None or self.content_ok(rel_path)
+
+    def read_model_component(self) -> tuple | None:
+        """`("owned", keep's request identity, the content floor's identity or all)`, or None when either is
+        unnamed (`catalogue_read_model.component`)."""
+        named = self._request_identity()
+        if named is None:
+            return None
+        if self.content_ok is None:
+            return ("owned", named, ("all",))
+        content = self._content_identity()
+        return None if content is None else ("owned", named, content)
 
 
 class CallerRelease(AdmittedPredicate):

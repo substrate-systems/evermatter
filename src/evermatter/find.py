@@ -10789,6 +10789,9 @@ def on_store_commit(
                 runtime.request_corpus_warm(root)
     except Exception:  # noqa: BLE001 - the commit has landed; a context left behind is reconciled by its next reader.
         log.debug("corpus context left behind by a store commit", exc_info=True)
+    from . import catalogue_read_model
+
+    catalogue_read_model.wake(root)
 
 
 def _advance_recall_resolver(
@@ -11004,10 +11007,13 @@ def cache_status() -> dict:
     with _FIND_CACHE_LOCK:
         hot_entries = len(_FIND_CACHE)
         hot_hits = sum(len(v[0]) for v in _FIND_CACHE.values())
+    from . import catalogue_read_model
+
     return {
         "pages": pages,
         "resolvers": {"entries": resolver_entries},
         "hot_find": {"entries": hot_entries, "hits": hot_hits},
+        "read_model": catalogue_read_model.status(),
     }
 
 

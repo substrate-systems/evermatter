@@ -13739,6 +13739,13 @@ class LexicalStore:
             admission = admission_of(context.visible)
             identity = admission.identity() if admission is not None else None
             cut = _released_cut(self.vault_root, context.release_purpose) if context.caller_release else None
+            from . import catalogue_read_model
+
+            # Names the request's generation and key, and counts why the read model could not; today's path serves.
+            catalogue_read_model.keyed(self.vault_root, (
+                context.visible if cut is None
+                else catalogue_read_model.CutLeg(cut, context.release_purpose, context.visible),
+            ))
             if cut is not None:
                 from .vault_store import read as store_read
 

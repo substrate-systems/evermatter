@@ -2470,7 +2470,11 @@ def _task_entries(vault_root: Path, catalogue: Any, caller: Any, *, legs: _Admis
     """
     from . import context_views
 
+    from . import catalogue_read_model
+
     legs = legs if legs is not None else _admission_legs(vault_root, caller)
+    # Names the request's generation and key, and counts why the read model could not; today's path serves.
+    catalogue_read_model.keyed(vault_root, (legs.sees, legs.page_visible, legs.indexable))
     admitted = []
     for position, entry in enumerate(catalogue.task_entries()):
         if position and not position % request_budget.CHECKPOINT_EVERY:
@@ -2496,7 +2500,28 @@ def _store_indexable(vault_root: Path) -> Callable[[str], bool] | None:
 
     if not find_corpus.store_serves(vault_root):
         return None
-    return access.indexable_filter(vault_root)[1]
+    fingerprint, indexable = access.indexable_filter(vault_root)
+    return None if indexable is None else _Indexable(indexable, fingerprint)
+
+
+class _Indexable:
+    """The live access policy's `is_indexable`, naming the policy read that it judges by.
+
+    The catalogue read model keys this leg on that fingerprint (`read_model_component`), so a policy change moves
+    the key and no verdict outlives the policy that it was decided under.
+    """
+
+    __slots__ = ("_indexable", "fingerprint")
+
+    def __init__(self, indexable: Callable[[str], bool], fingerprint: str) -> None:
+        self._indexable = indexable
+        self.fingerprint = fingerprint
+
+    def __call__(self, path: str) -> bool:
+        return self._indexable(path)
+
+    def read_model_component(self) -> tuple:
+        return ("indexable", self.fingerprint)
 
 
 def _neighbourhood_paths(
