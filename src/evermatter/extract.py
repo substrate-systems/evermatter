@@ -22,11 +22,11 @@ transcription when the model is unavailable.
 
 from __future__ import annotations
 
+import bisect
 import codecs
 import functools
 import html
 import io
-import itertools
 import json
 import logging
 import os
@@ -41,6 +41,7 @@ from collections.abc import Iterable
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Protocol
 
 from . import (
@@ -60,6 +61,7 @@ from .asr_facts import (
     LANGUAGE_MODE_SINGLE,
     LANGUAGE_REQUESTED,
     AsrFacts,
+    summed_count,
 )
 from .capture_metadata import CaptureFacts
 from .media_types import (
@@ -111,6 +113,10 @@ WHISPER_MODEL = os.environ.get("EVERMATTER_WHISPER_MODEL", "large-v3")
 
 #: What `## Extracted text` holds when an extraction found no text at all.
 NO_TEXT_DETECTED = "(no text detected)"
+
+#: What a transcript holds, at its time, for a stretch of detected speech that the speech engine gave no text for.
+#: It is one segment like any other, so every reader of timed lines takes it.
+UNREAD_SPEECH = "(part not transcribed)"
 
 
 @dataclass
@@ -582,14 +588,61 @@ def _runs_on_cuda(model) -> bool:
     return getattr(getattr(model, "model", None), "device", None) == "cuda"
 
 
-def _primed(segments: Iterable):
-    """The same segments, with the first one already decoded; an error in the first batch surfaces here."""
-    iterator = iter(segments)
-    try:
-        first = next(iterator)
-    except StopIteration:
-        return iter(())
-    return itertools.chain((first,), iterator)
+@dataclass
+class _Line:
+    """One stretch of a decoded transcript, in seconds of the whole recording."""
+
+    text: str
+    start: float
+    end: float
+
+
+@dataclass(frozen=True)
+class _Decoding:
+    """One decode of a recording, or of some stretches of it; `segments` are in time order."""
+
+    segments: Iterable
+    #: The library's own report: language, probability and durations.
+    info: object
+    path: str
+    #: How many stretches of speech gave no text and carry the mark; None on the sequential path, which measures none.
+    unread: int | None = None
+
+
+class _PackedSpeech:
+    """The speech of a recording with the silences cut out, as decoding windows, and the way back to the recording's times.
+
+    The library's batched pipeline packs speech the same way, but it does not report where its windows end,
+    and without that the unread end of a window cannot be found.
+    """
+
+    def __init__(self, audio, speech: list[dict], rate: int, window_seconds: float) -> None:
+        import numpy as np
+
+        self.samples = np.concatenate([audio[piece["start"] : piece["end"]] for piece in speech])
+        self._starts = [piece["start"] / rate for piece in speech]  # in the recording
+        self._offsets: list[float] = []  # of the same piece in `samples`
+        #: (start, end) seconds in `samples`; each holds as many whole pieces as fit in one engine window.
+        self.windows: list[tuple[float, float]] = []
+        opened = at = 0
+        for piece in speech:
+            length = piece["end"] - piece["start"]
+            if at > opened and at + length - opened > window_seconds * rate:
+                self.windows.append((opened / rate, at / rate))
+                opened = at
+            self._offsets.append(at / rate)
+            at += length
+        self.windows.append((opened / rate, at / rate))
+
+    def in_recording(self, line: _Line) -> _Line:
+        # The engine rounds its times to a millisecond, so a time on the cut between two pieces can fall just on the
+        # wrong side of it, a whole silence away. A start on a cut belongs to the later piece, an end to the earlier.
+        def at(seconds: float, lean: float) -> float:
+            piece = max(bisect.bisect_right(self._offsets, seconds + lean) - 1, 0)
+            return round(self._starts[piece] + seconds - self._offsets[piece], 2)
+
+        start = at(line.start, 0.001)
+        return _Line(line.text, start, max(start, at(line.end, -0.001)))
 
 
 def _start_decoding(
@@ -600,12 +653,11 @@ def _start_decoding(
     language: str | None,
     multilingual: bool,
     clips: list[tuple[float, float]] | None = None,
-):
-    """Begin one decode under the policy: `(segments, info, decoding path)`.
+) -> _Decoding:
+    """Decode under the policy: batched windows on CUDA, one window after another on CPU.
 
-    The path is batched windows on CUDA and one window after another on CPU. A GPU too small for
-    the batch size runs out of memory on the first batch; the file then decodes sequentially, so a
-    smaller card still transcribes. An error after the first segment is the job's to report.
+    A GPU too small for the batch size runs out of memory on the first pass; the file then decodes
+    sequentially, so a smaller card still transcribes.
 
     The batched pipeline ignores `condition_on_previous_text` and `hallucination_silence_threshold`,
     so its options (`batched` in media_models.json) leave both out.
@@ -614,36 +666,165 @@ def _start_decoding(
     because they are speech already; the segments keep their place in the whole recording.
     """
     if _runs_on_cuda(model):
-        from faster_whisper import BatchedInferencePipeline
-
-        batched = policy["batched"]
-        options = dict(batched["options"])
-        if clips is not None:
-            options.update(vad_filter=False, clip_timestamps=[{"start": start, "end": end} for start, end in clips])
         try:
-            segments, info = BatchedInferencePipeline(model).transcribe(
-                audio,
-                language=language,
-                multilingual=multilingual,
-                batch_size=batched["batch_size"],
-                **options,
-            )
-            return _primed(segments), info, DECODING_BATCHED
+            return _decode_batched(model, policy, audio, language=language, multilingual=multilingual, clips=clips)
         except Exception as error:  # noqa: BLE001 - only a CUDA out-of-memory error falls back; the rest re-raises
             if not asr_runtime.is_cuda_out_of_memory(error):
                 raise
             log.warning(
                 "batched decoding ran out of GPU memory at batch size %s; decoding this file sequentially",
-                batched["batch_size"],
+                policy["batched"]["batch_size"],
             )
+    segments, info = _read_sequentially(model, policy, audio, language=language, multilingual=multilingual, clips=clips)
+    return _Decoding(segments, info, DECODING_SEQUENTIAL)
+
+
+def _read_sequentially(
+    model, policy: dict, audio, *, language: str | None, multilingual: bool, clips: list[tuple[float, float]] | None
+):
     options = dict(policy["options"])
     # The library needs word timestamps to apply the hallucination guard, so the two go together.
     if options.get("hallucination_silence_threshold") is not None:
         options["word_timestamps"] = True
     if clips is not None:  # the sequential decoder takes the clips as one flat list of starts and ends
         options.update(vad_filter=False, clip_timestamps=[second for clip in clips for second in clip])
-    segments, info = model.transcribe(audio, language=language, multilingual=multilingual, **options)
-    return segments, info, DECODING_SEQUENTIAL
+    return model.transcribe(audio, language=language, multilingual=multilingual, **options)
+
+
+def _decode_batched(
+    model,
+    policy: dict,
+    audio,
+    *,
+    language: str | None,
+    multilingual: bool,
+    clips: list[tuple[float, float]] | None,
+) -> _Decoding:
+    """Decode the speech in batches, and read again each end that the model left unread.
+
+    The model often stops before the end of a window and expects the next read to resume at its last
+    timestamp. The sequential decoder resumes there; the library's batched pipeline does not, so its
+    caller has to. Each pass reads only what no earlier pass gave text for, so no line is read twice.
+    A read that gives nothing ends its stretch, because the same audio would give nothing again, and
+    `max_passes` bounds the rest. What stays unread carries `UNREAD_SPEECH` at its time.
+    """
+    from faster_whisper import BatchedInferencePipeline
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    from . import media_models
+
+    batched = policy["batched"]
+    packed = None
+    if clips is None:
+        rate = media_models.model_spec("speech")["sample_rate"]
+        duration = len(audio) / rate
+        speech = get_speech_timestamps(audio, VadOptions(**batched["vad"]))
+        if not speech:
+            silent = SimpleNamespace(language=language, language_probability=None, duration=duration, duration_after_vad=0.0)
+            return _Decoding((), silent, DECODING_BATCHED, 0)
+        packed = _PackedSpeech(audio, speech, rate, batched["vad"]["max_speech_duration_s"])
+        audio, clips = packed.samples, packed.windows
+    pipeline = BatchedInferencePipeline(model)
+
+    def read(stretches: list[tuple[float, float]], language: str | None):
+        segments, info = pipeline.transcribe(
+            audio,
+            language=language,
+            multilingual=multilingual,
+            batch_size=batched["batch_size"],
+            vad_filter=False,
+            clip_timestamps=[{"start": start, "end": end} for start, end in stretches],
+            **batched["options"],
+        )
+        return list(segments), info
+
+    path = DECODING_BATCHED
+    segments, info = read(clips, language)
+    lines, pending, unread = _unread_ends(model, segments, clips, batched["min_unread_seconds"], {})
+    for _pass in range(batched["max_passes"] - 1):
+        if not pending:
+            break
+        # An end is too short to choose the file's language on, so it takes the one that the first pass chose.
+        try:
+            segments, _info = read(pending, info.language)
+        except Exception as error:  # noqa: BLE001 - only a CUDA out-of-memory error falls back; the rest re-raises
+            if not asr_runtime.is_cuda_out_of_memory(error):
+                raise
+            log.warning("reading %s unread ends ran out of GPU memory; reading them sequentially", len(pending))
+            path = DECODING_SEQUENTIAL
+            segments, _info = _read_sequentially(
+                model, policy, audio, language=info.language, multilingual=multilingual, clips=pending
+            )
+        segments = [segment for segment in segments if not _invented(segment, info.transcription_options)]
+        said = {line.end: line.text for line in lines}  # an end starts where the line before it stops
+        more, pending, given_up = _unread_ends(model, segments, pending, batched["min_unread_seconds"], said)
+        lines += more
+        unread += given_up
+    unread += pending
+    lines += [_Line(UNREAD_SPEECH, start, end) for start, end in unread]
+    lines.sort(key=lambda line: (line.start, line.end))
+    if packed is not None:
+        lines = [packed.in_recording(line) for line in lines]
+        info.duration = duration  # the library saw the speech alone
+    return _Decoding(lines, info, path, len(unread))
+
+
+def _unread_ends(
+    model, segments: Iterable, stretches: list[tuple[float, float]], min_seconds: float, said: dict[float, str]
+) -> tuple[list[_Line], list[tuple[float, float]], list[tuple[float, float]]]:
+    """What one pass over `stretches` gave: its lines, the ends worth another read, and the stretches that gave nothing.
+
+    `said` is the line that stops where a stretch starts, by that time.
+    """
+    starts = [start for start, _end in stretches]
+    heard: list[list] = [[] for _ in stretches]
+    for segment in segments:
+        if segment.text.strip():
+            # `seek` is the frame where the read began, rounded down; a time is no key, because the model can write one
+            # past the end of its stretch.
+            heard[bisect.bisect_right(starts, segment.seek / model.frames_per_second + 0.02) - 1].append(segment)
+    lines: list[_Line] = []
+    again: list[tuple[float, float]] = []
+    nothing: list[tuple[float, float]] = []
+    for (start, end), found in zip(stretches, heard, strict=True):
+        read_to = start
+        for place, segment in enumerate(found):
+            text = segment.text
+            if place == 0 and segment.start - start <= min_seconds:
+                text = _without_echo(said.get(start, ""), text)
+            line = _Line(text, min(max(segment.start, start), end), min(max(segment.end, start), end))
+            read_to = max(read_to, line.end)
+            if text:
+                lines.append(line)
+        if end - read_to > min_seconds:
+            (again if read_to > start else nothing).append((read_to, end))
+    return lines, again, nothing
+
+
+def _without_echo(before: str, text: str) -> str:
+    """`text` without its first word when that is the last word of `before`, the line it resumes.
+
+    The model's timestamp can fall inside the last word, and the next read then hears the rest of that word as the
+    word again. Only one word is dropped: a timestamp cuts through one word, and a longer repeat was spoken twice.
+    """
+
+    def bare(word: str) -> str:
+        return "".join(filter(str.isalnum, word.casefold()))
+
+    last, first = before.split()[-1:], text.split(maxsplit=1)
+    if last and first and bare(last[0]) and bare(last[0]) == bare(first[0]):
+        return " ".join(first[1:])
+    return text
+
+
+def _invented(segment, options) -> bool:
+    """Whether a re-read gave text that the engine's own thresholds call silence or a loop.
+
+    The sequential decoder applies these thresholds itself; the batched pipeline takes them and ignores them. An
+    unread end is more often silence or noise than a whole window is, and there the model writes words nobody said.
+    """
+    silent = segment.no_speech_prob > options.no_speech_threshold and segment.avg_logprob < options.log_prob_threshold
+    return silent or segment.compression_ratio > options.compression_ratio_threshold
 
 
 def _speech_windows(audio, rate: int, window_seconds: float) -> list[tuple[int, int]]:
@@ -715,6 +896,8 @@ class _SetDecoding:
     speech_seconds: float | None
     duration_seconds: float | None
     decoding: str
+    #: Stretches of speech that gave no text (`_Decoding.unread`).
+    unread: int | None
     #: The rule that chose the opening language (`language_runs.RULES`) and how many windows voted.
     rule: str = language_runs.RULE_NONE
     voting_windows: int = 0
@@ -747,24 +930,22 @@ def _decode_in_set(model, policy: dict, audio, languages: tuple[str, ...]) -> _S
     decided = {"rule": assignment.rule, "voting_windows": assignment.voting_windows}
     if assignment.switched:
         lines: list = []
-        paths: set[str] = set()
+        reads: list[_Decoding] = []
         for language in assignment.languages:
             clips = [(run.start, run.end) for run in assignment.runs if run.language == language]
-            segments, _info, path = _start_decoding(
-                model, policy, audio, language=language, multilingual=False, clips=clips
-            )
-            lines.extend(segments)
-            paths.add(path)
+            reads.append(_start_decoding(model, policy, audio, language=language, multilingual=False, clips=clips))
+            lines.extend(reads[-1].segments)
         lines.sort(key=lambda segment: (segment.start, segment.end))
         return _SetDecoding(
             lines, max(seconds, key=lambda code: seconds[code]), seconds, speech, duration,
-            DECODING_BATCHED if paths == {DECODING_BATCHED} else DECODING_SEQUENTIAL, **decided,
+            DECODING_BATCHED if all(read.path == DECODING_BATCHED for read in reads) else DECODING_SEQUENTIAL,
+            summed_count(read.unread for read in reads), **decided,
         )
     # One language: today's decode, forced to it. With no speech window at all, the set's first language is
     # forced, so the engine never reads the file as a language outside the set.
     language = assignment.language or languages[0]
-    segments, _info, path = _start_decoding(model, policy, audio, language=language, multilingual=False)
-    return _SetDecoding(segments, language, seconds, speech, duration, path, **decided)
+    read = _start_decoding(model, policy, audio, language=language, multilingual=False)
+    return _SetDecoding(read.segments, language, seconds, speech, duration, read.path, read.unread, **decided)
 
 
 class FasterWhisperBackend:
@@ -802,18 +983,17 @@ class FasterWhisperBackend:
                         if report is not None:
                             report.language, report.languages = decoded.language, decoded.languages
                             report.speech_seconds, report.duration_seconds = decoded.speech_seconds, decoded.duration_seconds
-                            report.decoding = decoded.decoding
+                            report.decoding, report.unread_stretches = decoded.decoding, decoded.unread
                             report.language_rule, report.voting_windows = decoded.rule, decoded.voting_windows
                     else:
-                        segments, info, decoding = _start_decoding(
-                            model, policy, audio, language=language, multilingual=multilingual
-                        )
+                        read = _start_decoding(model, policy, audio, language=language, multilingual=multilingual)
+                        segments, info = read.segments, read.info
                         if report is not None:
                             report.language = getattr(info, "language", None)
                             report.language_probability = _seconds(getattr(info, "language_probability", None))
                             report.speech_seconds = _seconds(getattr(info, "duration_after_vad", None))
                             report.duration_seconds = _seconds(getattr(info, "duration", None))
-                            report.decoding = decoding
+                            report.decoding, report.unread_stretches = read.path, read.unread
                     if report is not None:
                         report.policy = policy["revision"]
                     yield from segments
@@ -1353,6 +1533,7 @@ def _merged_facts(reports: list[AsrFacts]) -> AsrFacts:
             facts.languages = held
         if other.voting_windows is not None:
             facts.voting_windows = (facts.voting_windows or 0) + other.voting_windows
+        facts.unread_stretches = summed_count((facts.unread_stretches, other.unread_stretches))
         # Each track decides its own opening, so the recording keeps every rule that decided, in track order.
         if other.language_rule is not None and other.language_rule not in (facts.language_rule or "").split(","):
             facts.language_rule = f"{facts.language_rule},{other.language_rule}" if facts.language_rule else other.language_rule

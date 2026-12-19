@@ -7,6 +7,7 @@ sidecar records it, so a wrong-language transcript can be diagnosed from the pag
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 
 from . import language_runs
@@ -26,6 +27,12 @@ LANGUAGE_MODES = frozenset({LANGUAGE_MODE_SINGLE, LANGUAGE_MODE_MULTILINGUAL})
 DECODING_BATCHED = "batched"
 DECODING_SEQUENTIAL = "sequential"
 DECODING_PATHS = frozenset({DECODING_BATCHED, DECODING_SEQUENTIAL})
+
+
+def summed_count(counts: Iterable[int | None]) -> int | None:
+    """The sum of the counts that were measured; None when none was, because an unknown count is not zero."""
+    known = [count for count in counts if count is not None]
+    return sum(known) if known else None
 
 
 @dataclass
@@ -48,6 +55,9 @@ class AsrFacts:
     voting_windows: int | None = None
     #: The decoding path the backend ran; None when the backend does not say.
     decoding: str | None = None
+    #: How many stretches of detected speech gave no text and carry a mark in the transcript, summed across tracks;
+    #: None when the engine did not measure it.
+    unread_stretches: int | None = None
     #: Seconds of audio that held speech, after the engine removed silence.
     speech_seconds: float | None = None
     duration_seconds: float | None = None
@@ -95,9 +105,10 @@ class AsrFacts:
             )
         ):
             raise ValueError("ASR fact 'languages' must map each language code to seconds")
-        votes = value.get("voting_windows")
-        if votes is not None and (isinstance(votes, bool) or not isinstance(votes, int) or votes < 0):
-            raise ValueError("ASR fact 'voting_windows' must be a count")
+        for key in ("voting_windows", "unread_stretches"):
+            count = value.get(key)
+            if count is not None and (isinstance(count, bool) or not isinstance(count, int) or count < 0):
+                raise ValueError(f"ASR fact {key!r} must be a count")
         rule = value.get("language_rule")
         if rule is not None and not set(rule.split(",")) <= set(language_runs.RULES):
             raise ValueError("ASR fact 'language_rule' is not a known rule")
