@@ -107,3 +107,62 @@ def test_an_index_with_no_anchors_builds_without_waiting_out_the_window(
     working_set_runtime.join_builds(vault)
     assert time.monotonic() - asked < 15
     assert working_set_index.WorkingSetIndex(vault).anchors()
+
+
+def _stream(root: Path, job, seconds: float) -> threading.Thread:
+    """Trigger `job` every few milliseconds for `seconds`, as a stream of saves does."""
+
+    def run() -> None:
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            working_set_runtime._schedule_build(root, job=job, label="stream")
+            time.sleep(0.005)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
+@pytest.mark.parametrize("cold", [False, True])
+def test_a_stream_of_one_jobs_triggers_never_starves_a_sibling_in_the_slot(tmp_path: Path, builds, cold: bool) -> None:
+    builds(WINDOW, tmp_path)
+    sibling: list[float] = []
+    stream = _stream(tmp_path, lambda: None, 4 * WINDOW)
+    time.sleep(0.1)  # the stream holds the slot
+
+    asked = time.monotonic()
+    working_set_runtime._schedule_build(tmp_path, job=lambda: sibling.append(time.monotonic()), label="sibling", cold=cold)
+    stream.join()
+    working_set_runtime.join_builds(tmp_path)
+
+    assert sibling, "the sibling's trigger was dropped while the stream held the slot"
+    # A cold sibling runs right after the build holding the slot, which waits at most one window.
+    # A warm one may also wait out its own window, which has not started: it never ran.
+    assert sibling[0] - asked < (1.5 if cold else 2.5) * WINDOW, sibling[0] - asked
+
+
+def test_two_jobs_streaming_together_each_keep_their_window(tmp_path: Path, builds) -> None:
+    builds(WINDOW, tmp_path)
+    BUILD = 0.1  # long enough that each job's triggers queue behind the other's build
+    runs: dict[str, list[float]] = {"first": [], "second": []}
+
+    def trigger(label: str, until: float) -> None:
+        while time.monotonic() < until:
+            working_set_runtime._schedule_build(
+                tmp_path, job=lambda: (runs[label].append(time.monotonic()), time.sleep(BUILD)), label=label
+            )
+            time.sleep(0.005)
+
+    until = time.monotonic() + 3 * WINDOW
+    threads = [threading.Thread(target=trigger, args=(label, until), daemon=True) for label in runs]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    working_set_runtime.join_builds(tmp_path)
+
+    for label, times in runs.items():
+        assert times, f"{label} never ran"
+        gaps = [later - earlier for earlier, later in pairwise(times)]
+        # Without its own window a queued job runs right behind its sibling, and the two keep the slot busy.
+        assert not gaps or min(gaps) >= 0.9 * WINDOW, (label, gaps)

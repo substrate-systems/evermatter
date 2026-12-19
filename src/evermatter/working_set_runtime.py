@@ -339,6 +339,14 @@ _BUILDS: dict[Path, threading.Thread] = {}
 _BUILD_ENDS: dict[Path, float] = {}
 #: The freshness key an activation index build waiting out its window will record, while it waits.
 _WAITING_STAMPS: dict[Path, str] = {}
+#: Which job holds a vault's slot, by its label.
+_HOLDERS: dict[Path, str] = {}
+#: When each job last ended in a vault's slot, by label, so a queued job keeps its own window.
+_JOB_ENDS: dict[Path, dict[str, float]] = {}
+#: The jobs whose trigger found another job holding the slot, by label: the job, the newest freshness key
+#: a trigger brought and whether any trigger was cold. The slot's thread runs them next, so one job's stream
+#: of triggers never starves a sibling that shares the slot.
+_QUEUED: dict[Path, dict[str, tuple[Callable[[], None] | None, str, bool]]] = {}
 #: When the build in a vault's slot started, which job it runs, and how the last ones failed.
 _BUILD_RECORD = build_record.BuildRecord()
 _BUILD_SHUTDOWNS: dict[Path, threading.Event] = {}
@@ -1183,6 +1191,9 @@ def reset_caches_for_tests(*, packets_only: bool = False) -> None:
         _BUILD_SHUTDOWNS.clear()
         _BUILD_ENDS.clear()
         _WAITING_STAMPS.clear()
+        _HOLDERS.clear()
+        _JOB_ENDS.clear()
+        _QUEUED.clear()
         _REEMBED_SCHEDULED.clear()
         _INLINE_LOCKS.clear()
         _STAMP_CHECKPOINTS.clear()
@@ -2955,10 +2966,13 @@ def _warm_index(root: Path, freshness_stamp: str, stop: threading.Event | None) 
         )
 
 
-def _wait_out_window(root: Path, stop: threading.Event | None) -> None:
-    """Wait until the coalescing window since the slot's last build has passed; a stop ends the wait at once."""
+def _wait_out_window(root: Path, stop: threading.Event | None, label: str | None = None) -> None:
+    """Wait until the coalescing window since the slot's last build, or `label`'s last build, has passed.
+
+    A stop ends the wait at once.
+    """
     with _CACHE_LOCK:
-        ended = _BUILD_ENDS.get(root)
+        ended = _BUILD_ENDS.get(root) if label is None else _JOB_ENDS.get(root, {}).get(label)
     if ended is None:
         return
     remaining = warm_coalesce_seconds() - (time.monotonic() - ended)
@@ -2991,12 +3005,18 @@ def _schedule_build(
     rest of that window before it works. Every trigger in the meantime finds the
     slot taken, so a burst of saves and requests folds into one build per window.
     An activation index build that is still waiting records the newest key a
-    trigger brought, as that trigger read it before the walk starts. The cost is
-    freshness, not answers: requests keep serving the stored index and mark it
-    `index_stale`, so what they read lags the vault by at most the window plus
-    one build. A `cold` build starts at once, because its requests have nothing
-    to serve: an index without anchors, a catalogue never built, or a map never
-    published. A stop ends the wait at once.
+    trigger brought, as that trigger read it before the walk starts. A trigger
+    for another job finds the slot taken and is queued, with the newest key and
+    whether any of its triggers was cold. When the build ends, the slot's thread
+    runs the queued jobs next, cold ones first. A queued job that is not cold
+    waits out only its own window, since its own last build. The cost is
+    freshness, not answers: requests keep serving what is stored and mark it
+    stale. What one job serves therefore lags the vault by at most the build
+    holding the slot with its window, one build of each other job, its own
+    window and its own build. A `cold` build that finds the slot free starts at once, because its
+    requests have nothing to serve: an index without anchors, a catalogue never
+    built, or a map never published. A stop ends the wait at once and drops the
+    queue.
 
     `job` replaces the activation index pass with a sibling sidecar's own; the
     context catalogue passes its fold here so both share one slot per vault, one
@@ -3015,7 +3035,11 @@ def _schedule_build(
         if stop is not None and stop.is_set():
             return
         if root in _BUILDS:
-            if job is None and freshness_stamp and root in _WAITING_STAMPS:
+            if _HOLDERS.get(root) != label:
+                queued = _QUEUED.setdefault(root, {})
+                _, last_stamp, was_cold = queued.get(label, (None, "", False))
+                queued[label] = (job, freshness_stamp or last_stamp, cold or was_cold)
+            elif job is None and freshness_stamp and root in _WAITING_STAMPS:
                 _WAITING_STAMPS[root] = freshness_stamp
             return
         if pending is not None and job is None:
@@ -3023,24 +3047,54 @@ def _schedule_build(
             pending.setdefault(root, freshness_stamp)
             return
 
+    def _run(run_job: Callable[[], None] | None, run_label: str, run_stamp: str) -> None:
+        try:
+            with _CACHE_LOCK:
+                stamp = _WAITING_STAMPS.pop(root, run_stamp) if run_job is None else run_stamp
+            # A bulk pass: its walks yield to a request in flight, never under a lock one waits on.
+            with foreground_priority.bulk(stop=stop):
+                if run_job is None:
+                    _warm_index(root, stamp, stop)
+                else:
+                    run_job()
+            _BUILD_RECORD.succeeded(root, job=run_label)
+        except foreground_priority.BulkCancelled:
+            _BUILD_RECORD.ended(root)
+        except Exception as error:  # noqa: BLE001 - the optional stage stays soft-failing
+            _BUILD_RECORD.failed(root, error, job=run_label)
+            log.warning("%s background build failed", run_label, exc_info=True)
+
+    def _next_queued() -> tuple[Callable[[], None] | None, str, str, bool] | None:
+        """Under `_CACHE_LOCK`: take the next queued job, cold ones first, and hand it the slot."""
+        queued = _QUEUED.get(root)
+        if not queued or (stop is not None and stop.is_set()):
+            _QUEUED.pop(root, None)
+            return None
+        next_label = next((name for name, entry in queued.items() if entry[2]), next(iter(queued)))
+        next_job, next_stamp, next_cold = queued.pop(next_label)
+        _HOLDERS[root] = next_label
+        if next_job is None:
+            _WAITING_STAMPS[root] = next_stamp
+        _BUILD_RECORD.started(root, job=next_label)
+        return next_job, next_label, next_stamp, next_cold
+
     def _warm() -> None:
         try:
             if not cold:
                 _wait_out_window(root, stop)
-            with _CACHE_LOCK:
-                stamp = _WAITING_STAMPS.pop(root, freshness_stamp)
-            # A bulk pass: its walks yield to a request in flight, never under a lock one waits on.
-            with foreground_priority.bulk(stop=stop):
-                if job is None:
-                    _warm_index(root, stamp, stop)
-                else:
-                    job()
-            _BUILD_RECORD.succeeded(root, job=label)
-        except foreground_priority.BulkCancelled:
-            _BUILD_RECORD.ended(root)
-        except Exception as error:  # noqa: BLE001 - the optional stage stays soft-failing
-            _BUILD_RECORD.failed(root, error, job=label)
-            log.warning("%s background build failed", label, exc_info=True)
+            current: tuple[Callable[[], None] | None, str, str] | None = (job, label, freshness_stamp)
+            while current is not None:
+                _run(*current)
+                with _CACHE_LOCK:
+                    _BUILD_ENDS[root] = _JOB_ENDS.setdefault(root, {})[current[1]] = time.monotonic()
+                    queued = _next_queued()
+                if queued is None:
+                    break
+                current = queued[:3]
+                if not queued[3]:
+                    # Its own window, not the slot's: the build ahead of it was another job's, and
+                    # skipping the window here would let two jobs' triggers keep the slot busy back to back.
+                    _wait_out_window(root, stop, current[1])
         except BaseException:
             _BUILD_RECORD.ended(root)
             raise
@@ -3048,6 +3102,7 @@ def _schedule_build(
             with _CACHE_LOCK:
                 _BUILDS.pop(root, None)
                 _WAITING_STAMPS.pop(root, None)
+                _HOLDERS.pop(root, None)
                 _BUILD_ENDS[root] = time.monotonic()
 
     thread = threading.Thread(target=_warm, name="exomem-working-set-warm", daemon=True)
@@ -3057,6 +3112,7 @@ def _schedule_build(
         if (stop is not None and stop.is_set()) or root in _BUILDS:
             return
         _BUILDS[root] = thread
+        _HOLDERS[root] = label
         if job is None:
             _WAITING_STAMPS[root] = freshness_stamp
         # Recorded when the slot is taken, so a reader never sees a scheduled build as not started.
@@ -3067,6 +3123,7 @@ def _schedule_build(
             _BUILD_RECORD.failed(root, error, job=label)
             _BUILDS.pop(root, None)
             _WAITING_STAMPS.pop(root, None)
+            _HOLDERS.pop(root, None)
             log.warning("%s background build could not start", label, exc_info=True)
 
 
