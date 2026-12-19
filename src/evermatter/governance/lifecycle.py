@@ -1576,15 +1576,48 @@ def _find_tombstone(vault_root: Path, manifest: tuple[ManifestItem, ...]) -> Pat
     return None
 
 
+def _paths_overlap(left: str, right: str) -> bool:
+    """True when two vault paths name the same item, or one is a folder that holds the other."""
+    left, right = left.rstrip("/"), right.rstrip("/")
+    return bool(left and right) and (left == right or left.startswith(right + "/") or right.startswith(left + "/"))
+
+
 def begin_recovery(
     vault_root: Path, *, trash_rel: str, source_rel: str, settle_pending: bool = False,
 ) -> LifecycleOperation:
     assert_not_protected(vault_root, source_rel)
-    # A retry to another destination supersedes an interrupted recovery of the same item that never left the
-    # trash. Close it first: a retry that stood on its guard would leave it staged, and its paths hidden, for good.
-    # A retry to the same destination reuses that recovery's intent below instead.
-    for path, marker in staged_recoveries(vault_root):
-        if marker.get("trash_root") != trash_rel or marker.get("source_root") == source_rel:
+    current_manifest = _capture_manifest(vault_root, trash_rel, source_rel)
+    # Capture used the current trash path as source; invert into the deletion
+    # manifest's canonical source/trash orientation.
+    manifest = tuple(
+        ManifestItem(item.trash_path, item.source_path, item.content_hash, item.size, item.kind, item.affected_ref)
+        for item in current_manifest
+    )
+    residue_paths: tuple[str, ...] = ()
+    manifest_digest = _digest(_manifest_descriptor(manifest, residue_paths))
+    prior = _digest(_placement_descriptor(manifest, "recovery_prior"))
+    target = _digest(_placement_descriptor(manifest, "recovery_target"))
+    def unresolved_identity() -> tuple[str, str] | None:
+        return _unresolved_identity(
+            vault_root,
+            operation="governed_recovery",
+            manifest_digest=manifest_digest,
+            prior_digest=prior,
+            target_digest=target,
+        )
+
+    overlapping = [
+        (path, marker) for path, marker in staged_recoveries(vault_root)
+        if _paths_overlap(str(marker.get("trash_root") or ""), trash_rel)
+    ]
+    # Read the receipt history here only when a staged recovery overlaps this item.
+    unresolved = unresolved_identity() if overlapping else None
+    # One staged recovery owns an item. Close every other interrupted recovery of this item, or of a folder that
+    # holds it or that it holds, whose item never left the trash; keep only the one whose intent this request
+    # reuses. A retry that stood on a closed one's guard would leave it staged, and its paths hidden, for good.
+    # The decision is by intent, not by destination: a marker whose intent already ended is never reused.
+    for path, marker in overlapping:
+        if unresolved is not None and marker.get("event_id") == unresolved[0]:
             continue
         records = _records(vault_root)
         if not _marker_shape_valid(marker, frozenset({"recovery"}), records):
@@ -1623,30 +1656,14 @@ def begin_recovery(
             )
         _commit_pending_deletion(deleted, records)
         tombstone_marker = _marker_payload(deleted, state="committed")
-    current_manifest = _capture_manifest(vault_root, trash_rel, source_rel)
-    # Capture used the current trash path as source; invert into the deletion
-    # manifest's canonical source/trash orientation.
-    manifest = tuple(
-        ManifestItem(item.trash_path, item.source_path, item.content_hash, item.size, item.kind, item.affected_ref)
-        for item in current_manifest
-    )
     lineage = (
         tombstone_marker is not None
         and tombstone_marker.get("operation") == "deletion"
         and tombstone_marker.get("state") == "committed"
     )
     governed = lineage or _is_governed_for_restore(vault_root, manifest)
-    residue_paths: tuple[str, ...] = ()
-    manifest_digest = _digest(_manifest_descriptor(manifest, residue_paths))
-    prior = _digest(_placement_descriptor(manifest, "recovery_prior"))
-    target = _digest(_placement_descriptor(manifest, "recovery_target"))
-    reused = _unresolved_identity(
-        vault_root,
-        operation="governed_recovery",
-        manifest_digest=manifest_digest,
-        prior_digest=prior,
-        target_digest=target,
-    ) if governed else None
+    # An intent without a marker (a stop before staging) is reused too, so look when nothing overlapped.
+    reused = (unresolved if overlapping else unresolved_identity()) if governed else None
     nonce = reused[1] if reused is not None else uuid.uuid4().hex
     if not governed:
         return LifecycleOperation(
