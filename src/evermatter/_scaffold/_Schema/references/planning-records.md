@@ -41,11 +41,11 @@ Raw Records items do not appear in search.
    `edit_record(collection=..., record=<row id>, changes={...}, why=...)`. Copy the row `id` that `query_records`
    returned into `record`; a record key or a label is not a row id.
 
-Each row under a reply's `rows`, a `latest` row and each row of recall's `records` block carry `changed`, when the
-row last changed, for a store collection. No other reply shows an age: not an exact-title match, `subject_records`, a
-SQL result or a timeline. When such a row has a `record_ref` or `ref`, query it by that key to see its age:
-`filters=[{"column": "record_id", "op": "eq", "value": <key>}]`. `changed_basis: "at_or_before"` marks
-an imported row whose time is only an upper bound. For a collection kept in files, the reply's `row_ages` says once
+For a store collection, these rows carry `changed`, when the row last changed: each row under a reply's `rows`, a
+`latest` row, an exact-title match, and each row that recall shows under `records` or `subject_records`. A SQL result,
+a timeline and a related row show no age. A title match and a `subject_records` row carry no row id. To correct a row
+that shows no id, or to see an age it lacks, query it by the key in its `record_ref` or `ref`:
+`filters=[{"column": "record_id", "op": "eq", "value": <key>}]`. `changed_basis: "at_or_before"` marks an imported row whose time is only an upper bound. For a collection kept in files, the reply's `row_ages` says once
 that ages are unknown. `date_passed` lists each date field whose value passed since the row last changed. It is a
 fact about the row, not an outcome: say the date passed and was not confirmed since, never that something renewed or
 ended. No write is needed to clear it; revise the row only when a newer note or the person shows what happened.
