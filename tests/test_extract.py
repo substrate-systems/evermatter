@@ -108,7 +108,6 @@ def test_prewarm_skipped_when_extraction_disabled(monkeypatch: pytest.MonkeyPatc
 
 def test_asr_prewarm_defaults_off_on_apple_silicon(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EVERMATTER_ASR_PREWARM", raising=False)
-    monkeypatch.delenv("EVERMATTER_ENABLE_ASR_PREWARM", raising=False)
     monkeypatch.delenv("EVERMATTER_DISABLE_ASR_PREWARM", raising=False)
     monkeypatch.setattr(extract.sys, "platform", "darwin")
     monkeypatch.setattr(extract.platform, "machine", lambda: "arm64")

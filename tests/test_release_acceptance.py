@@ -123,6 +123,7 @@ OUTAGE = summary(journey("j", "unavailable"))
         ([HUNG, OUTAGE], "unsettled", "ran out of time in j"),
         ([EXPIRED_LOGIN, OUTAGE], "unsettled", "could not grade j"),
         ([CAPPED, OUTAGE], "unsettled", "spend cap in j"),
+        ([HUNG, PASSED], "verified", "acceptance verified: j; ran out of time at least once: j"),
         ([EXPIRED_LOGIN, PASSED], "verified", "acceptance verified: j"),
         ([OUTAGE, OUTAGE], "unavailable", "acceptance unavailable: the model provider did not serve j"),
         ([], "not-run", "acceptance not run"),

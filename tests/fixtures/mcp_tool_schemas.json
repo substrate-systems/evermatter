@@ -531,7 +531,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "For a body edit: unit references it may remove."
+          "description": "Body edit or revert: unit refs it may remove."
         },
         "revision": {
           "type": "string",
@@ -1034,7 +1034,11 @@
         },
         "why": {
           "type": "string",
-          "description": "Why the person wants it; kept with a notice change."
+          "description": "Why the person wants it; kept with a notice or domain change."
+        },
+        "domain": {
+          "type": "string",
+          "description": "A domain, to reset its saving value."
         },
         "detail": {
           "enum": [
@@ -1684,7 +1688,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity, link (the post's provider record)."
+          "description": "raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity, link (post record), derivative (image views)."
         },
         "detail": {
           "enum": [

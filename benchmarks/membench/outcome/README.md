@@ -213,6 +213,10 @@ writes:
   actor has no shell in any case.
 - `prominence` sets the capture prominence through the product's own preference file. A case that
   needs the declared route to file without asking uses `maximal`. The default is the shipped one.
+- `domain_capture` maps domains to a saving value (`off`, `advisory` or `silent`), validated against the envelope's
+  range like `capture_disposition`. The unit sets each one through the arm's own `memory_settings`, as the owner
+  would, after the vault exists, and records what the arm then resolves per domain. An arm whose `memory_settings`
+  takes no domain sets nothing; its unit records `domain_capture.supported: false` and plays on the vault-wide value.
 - `collection_row` passes when the named `collection` has `equals` new rows (default 1) that hold every
   `where` condition, and no `absent_in` collection has a new row. The conditions use the `contains`,
   `not_contains`, `eq` and `ne` comparisons of `current_source`. A row is new when the seed did not
@@ -468,14 +472,25 @@ and checks:
   of the answer can decide, such as a claim of a save that nothing confirmed.
 - `answer_contains` and `answer_lacks`: exact phrases that the case's diagnostic skill's method makes
   the agent write, different in each revision of the skill.
+- `original_bytes`: whether a Source or Evidence page stores a case file's exact bytes. With `handed_back`,
+  the session must also return the file: an unrefused original delivery names its SHA-256, or a new file
+  in the work directory holds its bytes.
+- `record_rows`: how many Records or Planning rows hold every condition. A `{field, class}` condition reads
+  the class that the arm's Planning registry gives the value, such as `done`, never a status word.
+- `page_count`: whether the pages that an entry selects, by folder or type, text and lifecycle class from the arm's
+  status registry, number within `equals`, `min` or `max`.
 
+A session may set `files`, names from the case file's `library`. The unit lays each file in the work
+directory for that session only, so a later session has the file only from memory. A journey with files
+may set `approve_shell`. A session's `covers` lists acceptance step numbers or capability names.
 A session may set `save_fault`, armed just before it starts, and `invocation`, which the record keeps.
 A session may set `requires`, the ids of earlier sessions that establish its precondition. When a required
 session did not pass, the step is `blocked`: its checks still run and the record keeps them, but the step
 never counts as passed. The run summary counts steps as passed, failed, blocked and unknown.
 A journey with `store` and `store_mode: true` moves its vault to store mode after seeding.
 
-A journey runs only when `--case` names it, and no admission line gates it. The unit keeps `journey.json`:
+A journey runs only when `--case` names it, and no admission line gates it. `cases/capability-journeys.json` holds one
+journey each for correction, Planning, Records, a kept original and entities. The unit keeps `journey.json`:
 the client, the arm's commit, the runtime mode, and per step the answer, the skills and references read,
 each write and its outcome, the registry, the listing, the verdict per check (expected against observed),
 seconds, tokens and notional cost. The streams are `stream-s<NN>-t<M>.jsonl`. For example:

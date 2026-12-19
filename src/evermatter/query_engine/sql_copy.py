@@ -362,9 +362,15 @@ def _copy_rows(session, sandbox, need: Need, columns, text_columns, *, root) -> 
     cid = relation.collection_id
     admitted = session.admit(cid)
     layout = admitted.layout
-    fields = tuple(dict.fromkeys(name for column in (*columns, *text_columns) if column.field is not None
-                                 for name in (column.field, column.offset) if name is not None))
-    text_fields = {column.field for column in text_columns}
+    references = {column.name: _bound_reference(session, cid, column) for column in columns if column.kind == "ref"}
+    # A composite reference also reads each field that its key maps, so the scan decodes those too.
+    fields = tuple(dict.fromkeys((
+        *(name for column in (*columns, *text_columns) if column.field is not None
+          for name in (column.field, column.offset) if name is not None),
+        *(name for bound, _ in references.values() for name in bound.declaration.sources))))
+    # A key matches by its exact text, so a field that a reference's key maps is read as text too.
+    text_fields = {*(column.field for column in text_columns),
+                   *(name for bound, _ in references.values() for name in bound.declaration.sources)}
     # A native instant used for its value or day decodes to its coordinate, never its local spelling; a field
     # whose exact text the statement also reads keeps the spelling.
     semantic = frozenset(
@@ -392,7 +398,6 @@ def _copy_rows(session, sandbox, need: Need, columns, text_columns, *, root) -> 
             row_label=reference_resolution.row_labeller(session), link_text=session.link_text)
         if links and projector.awaits_corpus():
             raise _link_index_warming(links)
-    references = {column.name: _bound_reference(session, cid, column) for column in columns if column.kind == "ref"}
     days = {column.name: rollups.basis(relation.manifest.schema.fields, column.field)
             for column in columns if column.kind == "day"}
     convert = {column.name: converter(column) for column in columns if column.kind in ("value", "member")}

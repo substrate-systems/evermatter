@@ -321,16 +321,17 @@ _STRUCTURED_WORK_CAPTURE = (
     "else with new_collection per proactive_capture; prose stays in Notes."
 )
 
-#: Where a dated or awaited commitment goes, per-turn only like the cue above. An MCP-only client never loads
+#: Where a stated commitment goes, per-turn only like the cue above. An MCP-only client never loads
 #: the capture skill, and a real-model capture on such a client (2026-12-11) saved a course and an awaited
 #: approval as a note, which the agenda cannot read. It names kinds the agent judges, never words the server
 #: matches.
-_DATED_CAPTURE = (
-    "A commitment with a day, period or deadline, and anything awaited from someone else, goes where the "
-    "agenda reads it: a booked event to a dated Records collection when one fits, else a plan item with its "
-    "day or period in window_start and window_end, and a deadline in the plan's due field when it declares one, "
-    "otherwise in window_end alone; an awaited item to a plan item in waiting. When the person reports one done, "
-    "dropped or moved, update its item."
+_PLANNING_CAPTURE = (
+    "A stated commitment goes in Planning, even without a date. A booked event goes to a dated Records "
+    "collection when one fits. If saving is allowed and there is no plan collection, use the planning example "
+    "from records.describe in plans.create before adding the item. Put a stated day or period in window_start "
+    "and window_end. Put a deadline in the plan's due field if it declares one, otherwise in window_end alone. "
+    "In the inbox, keep the commitment in the item text without inventing a date or parent. Put items awaited "
+    "from others in waiting. When the person reports one done, dropped or moved, update its item."
 )
 
 #: What a generated file is worth as a save, positive rule first. Handing a file to the user is the
@@ -927,7 +928,7 @@ def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
         "disposition": disposition,
         "link_acceptance": link_acceptance,
         "say": f"{meaning} {link} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
-        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_DATED_CAPTURE}",
+        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_PLANNING_CAPTURE}",
     }
 
 

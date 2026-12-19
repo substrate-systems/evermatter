@@ -791,7 +791,7 @@ Bootstrap SHALL expose the active relation contract version, core registry versi
 
 ### Requirement: Skill-aware session bootstrap
 
-The system SHALL accept the opt-in bootstrap profile `session` for clients that already loaded the installed Evermatter operating rules and present its metadata `skill_contract`. The server SHALL derive that contract as SHA-256 over canonical JSON mapping logical source paths to LF-normalized text for the core skill, `references/*.md`, and standalone workflow `SKILL.md` files discovered from the canonical manifest, with only `metadata.skill_contract` removed before hashing. It SHALL resolve the handshake before constructing compact state: an absent or mismatched contract SHALL return the actual `compact` profile in the same call with a closed unavailable reason. A valid session request SHALL return live policy and capability state without repeating the generic static authoring contract. It SHALL preserve the compact contract's filtered server identity, the `store` it reaches, active capabilities, engagement and delegation envelope, governance, workflow contracts, relation vocabulary currency, active entity registry, source taxonomy, selected knowledge-pack guidance and selection rule, and due state when present. It SHALL retain the compact due-state and family-disposition post-write guidance cluster. The response SHALL identify its prerequisite and generic fallback. Existing `compact`, `full`, and `diagnostics` behavior SHALL remain available.
+The system SHALL accept the opt-in bootstrap profile `session` for clients that already loaded the installed Evermatter operating rules and present its metadata `skill_contract`. A presented value SHALL match only when it is the server's own release. The server SHALL resolve the handshake before constructing compact state: an absent or mismatched contract SHALL return the actual `compact` profile in the same call with a closed unavailable reason. A valid session request SHALL return live policy and capability state without repeating the generic static authoring contract. It SHALL preserve the compact contract's filtered server identity, the `store` it reaches, active capabilities, engagement and delegation envelope, governance, workflow contracts, relation vocabulary currency, active entity registry, source taxonomy, selected knowledge-pack guidance and selection rule, and due state when present. It SHALL retain the compact due-state and family-disposition post-write guidance cluster. The response SHALL identify its prerequisite and generic fallback. Existing `compact`, `full`, and `diagnostics` behavior SHALL remain available.
 
 #### Scenario: Skill-aware client requests current state
 - **WHEN** a client calls bootstrap with profile `session`
@@ -805,7 +805,7 @@ The system SHALL accept the opt-in bootstrap profile `session` for clients that 
 - **AND** `store.read_only` is `true` while the vault serves read-only
 
 #### Scenario: Stale skill receives portable compact contract
-- **WHEN** a client omits `skill_contract` or presents a digest that differs from the server's canonical skill contract
+- **WHEN** a client omits `skill_contract` or presents a value that differs from the server's release
 - **THEN** the same call returns `profile="compact"` and a closed unavailable reason
 - **AND** compact resolution and due-state delivery execute once
 
@@ -1540,3 +1540,15 @@ Bootstrap's pack section SHALL list selected guidance packs. For an unrestricted
 #### Scenario: An external audience reads bootstrap
 - **WHEN** a caller without unrestricted owner access reads bootstrap in a vault with installed domain packs
 - **THEN** bootstrap leaves out the installed domain packs and their details
+
+### Requirement: Packaging stamps each skill with its release
+
+`metadata.skill_contract` in every packaged skill SHALL be the release that packaged it. Every source `SKILL.md` SHALL hold the release placeholder there. The placeholder, and any value while the server cannot name its own release, SHALL count as a mismatch. Between two releases, no committed file SHALL carry a digest of all skill text, so that changes to different skills do not conflict.
+
+#### Scenario: A change to one skill leaves the others alone
+- **WHEN** a change edits one skill between two releases and every generator runs
+- **THEN** only that skill's source and its own generated copies change
+
+#### Scenario: An unpackaged source skill is presented
+- **WHEN** a client presents the raw release placeholder as `skill_contract`
+- **THEN** the server answers with the compact profile and names a contract mismatch

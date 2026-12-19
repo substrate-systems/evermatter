@@ -18,7 +18,6 @@ import json
 import threading
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
-from types import SimpleNamespace
 from typing import Any
 
 from .. import memory_refs
@@ -76,29 +75,19 @@ def _target_schema(conn, target_id: str):
     return target
 
 
-def match(target, target_id: str, value: str) -> str | None:
+def match(target, target_id: str, value: str | collections.ReferenceValue) -> str | None:
     """What a target row is found by for one stored value, or NULL when it can name no row.
 
     A canonical row ref matches on ``ref:<item_key>`` only when its profile and collection
     are the target's, as ``BoundReference._lookup`` decides. Every other value matches on
-    the serialized natural key the forward path writes into ``items.natural_key``, or
-    NULL when the target's key is not a single field whose type this value can be.
+    the serialized natural key the forward path writes into ``items.natural_key``, which
+    `reference_natural_key` builds for both paths, or NULL when the value can name no row.
     """
     profile, schema = target
-    ref = collections.parse_row_ref(value)
+    ref = collections.parse_row_ref(value) if isinstance(value, str) else None
     if ref is not None:
         return f"ref:{ref[2]}" if ref[:2] == (profile, target_id) else None
-    key = schema.natural_key
-    if len(key) != 1:
-        return None
-    spec = schema.fields.get(key[0])
-    if spec is None or spec.type not in collections.REFERENCE_KEY_TYPES:
-        return None
-    try:
-        return collections.manifest_natural_key(
-            SimpleNamespace(schema=schema), {key[0]: value})
-    except (ValueError, collections.CollectionError):
-        return None
+    return collections.reference_natural_key(schema, value)
 
 
 # The spelling of a page's entry, which `link_match` writes and `link_page` reads back.
@@ -245,7 +234,9 @@ def revise(conn, current, proposed) -> None:
             " built_through, ready) VALUES(?,?,?,0,0)",
             (collection_id, field_path, new[field_path].collection))
     for field_path in sorted(set(old) & set(new)):
-        if new[field_path].collection == old[field_path].collection:
+        # A changed mapping names other parts of the key, so the old matches would read as complete and be wrong.
+        if (new[field_path].collection, new[field_path].mapping) == (
+                old[field_path].collection, old[field_path].mapping):
             continue
         conn.execute(
             "UPDATE item_reference_state SET target_id=?, built_through=0, ready=0 "
@@ -507,7 +498,7 @@ def inbound(operation, conn, manifest) -> list[dict]:
         for declaration in targeting:
             visible = next((d for d in collections.declared_references(visible_schema)
                             if d.dotted == declaration.dotted), None)
-            if visible is None or not plan.admits_member_path(declaration.path):
+            if visible is None or not plan.admits_reference(declaration):
                 continue
             state = conn.execute(
                 "SELECT ready FROM item_reference_state WHERE collection_id=? AND field_path=?",

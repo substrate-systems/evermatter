@@ -580,10 +580,10 @@ def test_managed_refresh_refuses_binding_to_another_profile(tmp_path):
     assert not (tmp_path / "other-profile").exists()
 
 
-def test_a_mode_switch_prunes_refresh_entries_wired_under_the_previous_names(tmp_path):
-    # A profile installed before the rename holds the refresh argv under the old
-    # script names; `_is_refresh_entry` matches the whole argv, so the prune list
-    # must be rendered under each name the entries were wired with.
+@pytest.mark.parametrize("shared_home_on_switch", [False, True])
+def test_a_mode_switch_prunes_refresh_entries_wired_under_the_previous_names(
+    tmp_path, monkeypatch, shared_home_on_switch
+):
     profile = tmp_path / "profile"
     settings = profile / "settings.json"
     installer.install_hook(
@@ -599,6 +599,18 @@ def test_a_mode_switch_prunes_refresh_entries_wired_under_the_previous_names(tmp
         .replace("evermatter_continuation_checkpoint", "exomem_continuation_checkpoint")
         .replace("evermatter-continuation-checkpoint", "exomem-continuation-checkpoint")
     )
+    if shared_home_on_switch:
+        config = json.loads(settings.read_text())
+        for groups in config["hooks"].values():
+            for group in groups:
+                for hook in group["hooks"]:
+                    args = shlex.split(hook["command"])
+                    if "--refresh-event" in args and "--hook-home" in args:
+                        position = args.index("--hook-home")
+                        del args[position : position + 2]
+                        hook["command"] = shlex.join(args)
+        settings.write_text(json.dumps(config))
+        monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path / "shared"))
     installer.install_hook(
         hook_dir=profile / "hooks",
         settings_path=settings,
@@ -1048,11 +1060,12 @@ def _session_start_entries(settings: Path) -> list[dict]:
     ]
 
 
-def test_claude_gets_one_session_start_fetch_beside_its_other_session_start_entries(tmp_path):
+@pytest.mark.parametrize("client", ["claude", "codex"])
+def test_each_client_gets_one_session_start_fetch_beside_its_other_session_start_entries(tmp_path, client):
     """Two retrieve entries on one event replaced each other by script name; reinstalling must keep one of each."""
     settings, hooks = tmp_path / "profile" / "settings.json", tmp_path / "hooks"
     for _ in range(2):
-        installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp")
+        installer.install_hook(hook_dir=hooks, settings_path=settings, client=client, activation_mode="mcp")
 
     entries = _session_start_entries(settings)
     assert len(entries) == 1
@@ -1060,22 +1073,17 @@ def test_claude_gets_one_session_start_fetch_beside_its_other_session_start_entr
     assert "matcher" not in group and hook["timeout"] == 10
     assert "compact|resume" in [g.get("matcher") for g in json.loads(settings.read_text())["hooks"]["SessionStart"]]
     assert installer.check_hooks(
-        clients=("claude",), hook_dir=hooks, settings_path=settings, activation_mode="mcp"
+        clients=(client,), hook_dir=hooks, settings_path=settings, activation_mode="mcp"
     )["success"]
 
 
-def test_another_mode_removes_the_session_start_fetch(tmp_path):
+@pytest.mark.parametrize("client", ["claude", "codex"])
+def test_another_mode_removes_the_session_start_fetch(tmp_path, client):
     """Its command names native activation, so a leftover entry would keep fetching after a switch."""
     settings, hooks = tmp_path / "profile" / "settings.json", tmp_path / "hooks"
-    installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp")
+    installer.install_hook(hook_dir=hooks, settings_path=settings, client=client, activation_mode="mcp")
 
-    installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="working-set")
-
-    assert _session_start_entries(settings) == []
-
-
-def test_codex_gets_no_session_start_fetch_yet(tmp_path):
-    settings = tmp_path / "codex" / "hooks.json"
-    installer.install_hook(hook_dir=tmp_path / "hooks", settings_path=settings, client="codex", activation_mode="mcp")
+    installer.install_hook(hook_dir=hooks, settings_path=settings, client=client, activation_mode="working-set")
 
     assert _session_start_entries(settings) == []
+
