@@ -2014,6 +2014,40 @@ def test_a_principal_on_a_released_view_cannot_bind_a_unit_id(tmp_path: Path) ->
                 observe_memory._bind_unit_id(tmp_path, document, given)
 
 
+def test_a_supersede_naming_the_unit_ref_that_a_read_returned_lands_and_another_notes_ref_is_refused(
+    tmp_path: Path,
+) -> None:
+    """An agent copies `unit_ref` from a read into `unit`; the save used to fail at replay as an unknown unit."""
+    page = _write_page(tmp_path, source=_page_source(
+        "# Observe\n\n## Observations\n\n- [rule] Opens at nine. ^opening\n"
+    ))
+    unit_ref = commands.op_read_memory(tmp_path, path=PAGE, units=True)["units"][0]["unit_ref"]
+    assert unit_ref == f"{memory_refs.memory_ref(PAGE_ID)}#opening"
+    other = memory_refs.memory_ref("00000000-0000-4000-8000-0000000000a1") + "#opening"
+    call = dict(path=PAGE, operation="supersede", content="Opens at ten.", reason="The hours changed.")
+
+    with pytest.raises(ValueError, match="UNIT_NOT_FOUND") as refused:
+        commands.op_observe_memory(tmp_path, unit=other, **call)
+    assert "belongs to another note" in str(refused.value) and other.partition("#")[0] in str(refused.value)
+
+    result = commands.op_observe_memory(tmp_path, unit=unit_ref, **call)
+
+    assert result["mutated"]
+    assert "Opens at ten." in page.read_text(encoding="utf-8")
+
+
+def test_the_no_match_refusal_lists_the_forms_a_unit_may_be_named_by(tmp_path: Path) -> None:
+    _write_page(tmp_path, source=_page_source("# Observe\n\n## Observations\n\n- [rule] Opens. ^opening\n"))
+
+    with pytest.raises(ValueError, match="UNIT_NOT_FOUND") as refused:
+        commands.op_observe_memory(
+            tmp_path, path=PAGE, operation="supersede", unit="nothing-here",
+            content="Opens at ten.", reason="The hours changed.",
+        )
+
+    assert "its anchor" in str(refused.value) and "`unit_ref`" in str(refused.value)
+
+
 _BELIEF_PAGE_BODY = (
     "# Observe\n\n## Belief\n- id: b1\n- credence_holder: Dana\n- credence: likely\n"
     "- relations: assesses: [[Observe]]\n\nDana thinks the release holds.\n\n"
