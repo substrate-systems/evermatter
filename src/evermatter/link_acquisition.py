@@ -30,7 +30,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import acquisition_fetch, context_refs, link_providers, media_text, private_state, request_budget
+from . import (
+    acquisition_fetch,
+    context_refs,
+    link_providers,
+    media_text,
+    private_state,
+    request_budget,
+)
 from . import acquisition_policy as policy
 from . import client_artifacts as artifacts
 from .cli_ops import OpError
