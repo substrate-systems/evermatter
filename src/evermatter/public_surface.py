@@ -844,7 +844,8 @@ _DOOR_TEXT = {
     "read": ("Inspect memory",
              "Read what no other tool covers, such as files, schema, sharing rules, imports, connections, media, collections and plans. read_instructions gives an operation's arguments."),
     "write": ("Manage memory",
-              "Change files, schema, sharing, imports, repairs, connections, media, or collection "
+              "Change files (a skill's page and its reference files), schema, sharing, imports, repairs, "
+              "connections, media, or collection "
               "and plan structure when no other tool fits. "
               "Preview with the matching inspect_memory operation."),
 }

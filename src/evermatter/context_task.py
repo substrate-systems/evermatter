@@ -267,8 +267,9 @@ class SourceProjection:
     current: bool = False
     #: The skill this page is, as released to the caller; None for any other page.
     skill: vault_skills.Skill | None = None
-    #: Whether the page's status class switches that skill off, so no task path offers it.
-    switched_off: bool = False
+    #: Whether no task path offers that skill on its own: it is switched off, or runs only when the person names it
+    #: (`vault_skills.offered_to_model`).
+    unoffered: bool = False
 
 
 class TaskDeadline(TimeoutError):
@@ -420,12 +421,13 @@ def project_source(
             )
         else:
             current, methods = _current_methods(root, page, caller, check=check)
-            skill, off = skill_block.identify(root, public["path"], public.get("frontmatter"))
+            skill, skill_mode = skill_block.classify(root, public["path"], public.get("frontmatter"))
+            off = not vault_skills.offered_to_model(skill_mode)
             result = SourceProjection(
                 public, page.snapshot_hash, page.snapshot_hash,
                 _with_skill(methods, skill is not None and not off, public, reference),
                 egress.without_wikilinks(page.title), page.page_type, reference, current=current, skill=skill,
-                switched_off=off,
+                unoffered=off,
             )
     else:
         with runtime_resources.semantic_preparation(root, path, check=check, expected_hash=expected_hash) as prepared:
@@ -494,10 +496,11 @@ def project_source(
             prepared.guard.recheck(root)
             check()
             version = hashlib.sha256(json.dumps(released, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-            skill, off = skill_block.identify(root, released["path"], released.get("frontmatter"))
+            skill, skill_mode = skill_block.classify(root, released["path"], released.get("frontmatter"))
+            off = not vault_skills.offered_to_model(skill_mode)
             result = SourceProjection(released, page.snapshot_hash, version, _with_skill(methods, skill is not None and not off, released, reference),
                                       egress.without_wikilinks(title) if title else None, carrier if isinstance(carrier, str) else None,
-                                      reference, current=current, skill=skill, switched_off=off)
+                                      reference, current=current, skill=skill, unoffered=off)
     if cache is not None and provider is None:
         cache[source_ref] = result
     return result
@@ -732,8 +735,8 @@ def _method_items(
     `whole` serves a page that lists no method as one method itself, for a page its owner named as the method.
     A skill carries its released body as its contract, within `contract_chars`, and the lead's `selection`.
     """
-    if source.switched_off:
-        return []  # a switched-off skill is no method, whatever named the page as one
+    if source.unoffered:
+        return []  # a skill no route offers on its own is no method, whatever named the page as one
     skill = source.skill
     references = source.methods or ((skill_ref(source),) if whole and source.methods == () else ())
     items = []
@@ -797,7 +800,9 @@ def _selected_methods(
         # Skills first: when the input allowance runs out, the user's own skills are offered before collections.
         for entry in catalogue.entries_by_id(catalogue.skill_ids()):
             # A switched-off skill is no candidate; the page is checked again when it is read.
-            if entry.path and entry.path not in pending and not vault_skills.switched_off(entry.lifecycle_class):
+            if entry.path and entry.path not in pending and vault_skills.offered_to_model(
+                vault_skills.mode(entry.skill_mode, entry.lifecycle_class),
+            ):
                 carriers.append({
                     "name": entry.skill, "path": entry.path, "kind": SKILL_KIND, "description_of": _skill_description,
                     "max_chars": vault_skills.DESCRIPTION_MAX_CHARS,
@@ -1053,8 +1058,9 @@ def compile_context(
                 if reach is not None:
                     reach.stop(_LANE_FAILED)
                 continue
-            if source.switched_off:
-                # A switched-off skill is not admitted as a candidate (design D4): no turn offers it, as a skill or as a lead.
+            if source.unoffered:
+                # A switched-off or explicit-only skill is not admitted as a candidate (design D4): no turn offers it,
+                # as a skill or as a lead.
                 continue
             item = {
                 **candidate, "source_version": source.version,

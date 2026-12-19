@@ -27,12 +27,14 @@ from typing import Any
 from . import (
     access,
     indexes,
+    lifecycle_statuses,
     memory_refs,
     note_types,
     relation_review,
     semantic_contract,
     semantic_writes,
     temporal,
+    vault_skills,
 )
 from . import vault as vault_module
 from .reserved_paths import ReservedPathLeafError, inspect_generic_path
@@ -308,6 +310,18 @@ def create_file(
             _field, reason = excluded
             raise CreateFileError(code=EXCLUDED_FIELD_CODE, reason=reason)
 
+    if is_markdown and vault_skills.is_skill_file(rel_path):
+        stored_frontmatter = vault_module.parse_frontmatter(existing_text)[0] if existing_text is not None else None
+        written_frontmatter = vault_module.parse_frontmatter(full_text)[0]
+        refusal = vault_skills.policy_refusal(written_frontmatter, stored_frontmatter)
+        if refusal is not None:
+            raise CreateFileError(code="INVALID_SKILL_KEYS", reason=refusal)
+        refusal = vault_skills.status_refusal(
+            lifecycle_statuses.Basis(vault_root), rel_path, written_frontmatter, stored_frontmatter
+        )
+        if refusal is not None:
+            raise CreateFileError(code="INVALID_SKILL_STATUS", reason=refusal)
+
     if existing_file and overwrite and is_markdown and existing_text is not None:
         _guard_tier2_stable_identity(existing_text, full_text, note_types.Basis(vault_root))
 
@@ -324,8 +338,12 @@ def create_file(
             .resolve(semantic_contract.normalized_compiled_type(fm.get("type")))
             .require()
         )
-        # A pack tracks a created skill through moves even when the skill has no compiled note type.
-        if _assign_identity or (definition is not None and note_types.compiled(definition)):
+        # A pack tracks a created skill through moves even when the skill has no compiled note type. Any skill page
+        # and any Markdown in a skill's folder carries an id too, so its history records each change for a revert.
+        skill_page = vault_skills.tracked_page(vault_root, rel_path, fm)
+        if skill_page:
+            full_text = vault_skills.with_frontmatter(full_text)
+        if _assign_identity or skill_page or (definition is not None and note_types.compiled(definition)):
             try:
                 full_text, identity = memory_refs.add_id_to_markdown(
                     full_text, identity or _assign_identity or memory_refs.new_id()

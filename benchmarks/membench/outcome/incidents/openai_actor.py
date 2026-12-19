@@ -40,7 +40,7 @@ from ..isolation import mcp_server
 from . import connectors, save_fault, warmup
 from . import withhold as withholding
 from .server import loopback_mcp
-from .turns import user_turns
+from .turns import session_plan
 
 #: The default actor model; ``--model`` overrides it.
 OPENAI_MODEL = "gpt-6.1-sol"
@@ -335,6 +335,7 @@ def play(
     surface: str = "full",
     skills: bool = True,
     custom_instructions: str | None = None,
+    journey=None,
 ) -> dict:
     """Run the case's session on the seeded vault; returns it as ``__main__.play_claude`` documents.
 
@@ -357,6 +358,10 @@ def play(
     custom instructions into every conversation. A ``client_memory`` case lays the text last, under its own heading, as
     a chat client's memory feature does; ``server_instructions: false`` leaves the server's section out, as a chat
     client that does not show MCP server instructions does.
+
+    With ``journey`` (``__main__.JourneyUnit``) the case's ``sessions`` are played in order, each a fresh agent and
+    conversation on the one loopback server; ``journey.before`` and ``journey.after`` run around each session while
+    that server is live.
     """
     shown = case.get("server_instructions", True)
     # One builder for both paths, as headed sections, so the client's own memory cannot read as the server's text
@@ -406,7 +411,7 @@ def play(
     if fault is not None and not http:
         raise ValueError("the fault hooks ride the loopback server's launch, so only an http case arms one")
     servers = (connectors.OWN, *others) if others else ()
-    sessions = [user_turns(case)] + ([[case["follow_up"]]] if "follow_up" in case else [])
+    sessions = session_plan(case)
     traces: list[dict] = []
     answers: list[list[str]] = []
     started = time.monotonic()
@@ -435,6 +440,9 @@ def play(
                 warm: dict = record if number == 0 else {}
                 if number and withholder:
                     withholder.disarm()
+                if journey is not None:
+                    journey.before(number, served)
+                session_started = time.monotonic()
                 if http:
                     spec = served
                 else:
@@ -461,8 +469,24 @@ def play(
                         )
                     )
                 )
-                if number:
+                if number and journey is None:
                     record["follow_up_warm_seconds"] = warm.get("warm_seconds")
+                if journey is not None:
+                    trace = traces[number]
+                    journey.after(
+                        number,
+                        served,
+                        answers=answers[number],
+                        calls=[
+                            call
+                            for turn_number, items in trace.get("turn_items", ())
+                            for call in tool_calls(items, turn=turn_number)
+                        ],
+                        seconds=round(time.monotonic() - session_started, 1),
+                        usage=[usage_of(trace["responses"])],
+                        notional_usd=[None],
+                        fault=None,
+                    )
     except Exception as error:  # noqa: BLE001 - a provider error, a timeout or a server fault is unknown, never a product failure
         # The SDK attaches what a run that stopped part-way (the turn limit, a bad model output) had done by then,
         # and its tokens were spent; any other fault leaves only the turns that had already finished.
@@ -510,7 +534,7 @@ def play(
             "tools": [call["name"] for call in calls_by_session[1]],
             "calls": calls_by_session[1],
         }
-        if len(answers) > 1
+        if len(answers) > 1 and journey is None
         else None
     )
     return {
