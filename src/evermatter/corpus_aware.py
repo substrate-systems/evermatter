@@ -1341,7 +1341,7 @@ def detect_duplicates(
         page = find_module._CACHE.get(vault_root / fp, vault_root)
         if page is None:
             continue
-        if types_filter and page.page_type not in types_filter:
+        if types_filter and page.listed_type not in types_filter:
             continue
         if declared(fp):
             continue  # already declared rivals — and it must not eat a `top_n` slot

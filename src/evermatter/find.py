@@ -7206,7 +7206,7 @@ def _browse_hits(
         frame = None if emitted.frame is None else emitted.metadata[emitted.frame]
         hit = Hit(
             path=page.rel_path,
-            type=page.page_type,
+            type=page.listed_type,
             scope=page.scope_under(type_basis),
             title=page.title,
             updated=page.updated,
@@ -7382,7 +7382,7 @@ def _keyword_hit(
 ) -> Hit:
     """The keyword result projection, including its parent-first frame fallback."""
     hit = Hit(
-        path=page.rel_path, type=page.page_type, scope=page.scope_under(type_basis), title=page.title,
+        path=page.rel_path, type=page.listed_type, scope=page.scope_under(type_basis), title=page.title,
         updated=page.updated, excerpt=excerpt, media_type=page.media_type, media_file=page.media_file,
         capture_date_source=page.capture_date_source_under(type_basis), label=page.picture_label,
         status=page.status, superseded_by=page.superseded_by,
@@ -8335,7 +8335,7 @@ def _find_semantic(
                     timed_passages.add(page.rel_path)
             hit = Hit(
                 path=page.rel_path,
-                type=page.page_type,
+                type=page.listed_type,
                 scope=page.scope_under(type_basis),
                 title=page.title,
                 updated=page.updated,
@@ -9107,7 +9107,7 @@ def _find_outside_kb(
             hits.append(
                 Hit(
                     path=page.rel_path,
-                    type=page.page_type,
+                    type=page.listed_type,
                     scope=page.scope_under(type_basis),
                     title=page.title,
                     updated=page.updated,
