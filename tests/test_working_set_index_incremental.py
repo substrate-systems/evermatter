@@ -25,6 +25,7 @@ CATALOGUE = (
     "anchor_categories",
     "anchor_entity_types",
     "anchor_relationships",
+    "anchor_rows",
     "anchor_links",
     "anchor_term_rows",
     "page_names",
@@ -38,9 +39,9 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _rows(vault: Path) -> dict[str, list[tuple]]:
+def _rows(vault: Path, sidecar: Path | None = None) -> dict[str, list[tuple]]:
     """Every catalogue row and the build's own meta, read with plain SQL."""
-    conn = sqlite3.connect(working_set_index.sidecar_path(vault))
+    conn = sqlite3.connect(sidecar or working_set_index.sidecar_path(vault))
     try:
         rows = {
             table: sorted(conn.execute(f"SELECT * FROM {table}").fetchall(), key=repr)
@@ -274,3 +275,109 @@ def test_an_update_racing_another_writer_leaves_one_vault_states_rows(
     names = {path for _name, path in _rows(vault)["page_names"]}
     assert f"{KB}/Notes/Journal/wednesday.md" in names
     assert f"{KB}/Notes/Journal/tuesday.md" not in names
+
+
+def test_a_store_mode_update_after_each_save_leaves_the_rows_a_first_build_leaves_without_a_whole_read(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In store mode an update lists again only the pages the store's change log names, and diffs
+    against the rows it last wrote. A save the log misses, a move that keeps one path's rows, or a
+    projection that moves a page's file time would each leave rows that a first build does not."""
+    from test_vault_store_availability import LEASE_ENV, _enter_store_mode
+
+    from evermatter import find_corpus
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.vault_store import projector, write
+
+    for name in LEASE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(working_set_index, "_RACY_WINDOW_NS", 0)
+    _seed(vault)
+    _enter_store_mode(vault)
+    assert find_corpus.store_serves(vault)
+    index = working_set_index.WorkingSetIndex(vault)
+    index.rebuild()
+
+    def save(*, puts=(), deletes=(), moves=()) -> None:
+        with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+            write.commit(
+                CollectionWriter(vault, handle),
+                write.StoreChange(write.Origin.GOVERNED, "test", puts=puts, deletes=deletes, moves=moves),
+            )
+
+    def put(rel: str, text: str) -> None:
+        save(puts=(write.PagePut(f"{KB}/{rel}", text.encode()),))
+
+    def project() -> None:
+        # The projector writes each file and records its time on the page, with no change-log row.
+        with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+            assert projector.drain(vault, CollectionWriter(vault, handle)) == {}
+
+    def from_nothing(number: int) -> dict[str, list[tuple]]:
+        held = dict(working_set_index._PAGE_MEMO)
+        reference = working_set_index.WorkingSetIndex(vault)
+        reference._path = tmp_path / f"reference-{number}.sqlite"
+        try:
+            reference.rebuild()
+            return _rows(vault, reference.path)
+        finally:
+            reference.close()
+            # The reference walk must not hand the next update a listing it did not keep itself.
+            working_set_index._PAGE_MEMO.clear()
+            working_set_index._PAGE_MEMO.update(held)
+
+    whole_reads: list[str] = []
+    derived: list[str] = []
+    real_entry = working_set_index._page_entry
+    monkeypatch.setattr(
+        working_set_index, "_page_entry", lambda path, rel, *a, **kw: derived.append(rel) or real_entry(path, rel, *a, **kw)
+    )
+    real_listing = find_corpus.corpus_paths
+    real_catalogue = working_set_index.WorkingSetIndex._stored_catalogue
+    monkeypatch.setattr(
+        find_corpus, "corpus_paths", lambda *a, **kw: whole_reads.append("listing") or real_listing(*a, **kw)
+    )
+    monkeypatch.setattr(
+        working_set_index.WorkingSetIndex,
+        "_stored_catalogue",
+        lambda self, conn: whole_reads.append("catalogue") or real_catalogue(self, conn),
+    )
+
+    page = "---\ntype: insight\n---\n\n# Ferry slots\n\nBooked through [[Ada Lindqvist]].\n"
+    steps = [
+        ("a page is created", lambda: put("Notes/Insights/ferry-slots.md", page)),
+        ("a note gains a link", lambda: put(
+            "Products/Cargo Sled.md", "---\ntype: note\n---\n\n# Cargo Sled\n\nA towed sled. "
+            "[[Kiruna Depot]] and [[Ada]]\n")),
+        ("prose changes, nothing derived does", lambda: put(
+            "Notes/Journal/monday.md", "---\ntype: journal\nproject: orchard\ntags: [dispatch-review]\n---\n\n"
+            "# Monday\n\nPruned the last rows today.\n")),
+        ("the projector writes the files", project),
+        ("a note is renamed", lambda: save(moves=(write.PageMove(
+            f"{KB}/Notes/Research/depth-notice.md", f"{KB}/Notes/Research/draft-limit.md"),))),
+        ("a page moves to another folder", lambda: save(moves=(write.PageMove(
+            f"{KB}/Notes/Insights/ferry-slots.md", f"{KB}/Entities/Places/Ferry Slots.md"),))),
+        ("a linked entity is deleted", lambda: save(
+            deletes=(write.PageDelete(f"{KB}/Entities/Places/Kiruna Depot.md"),))),
+        ("an entity is retitled", lambda: put(
+            "Entities/People/Ada Lindqvist.md", "---\ntype: entity\nentity_type: person\ntitle: Ada Berg\n"
+            "aliases: [Ada]\n---\n\n# Ada Lindqvist\n\nAda runs the winter depot.\n")),
+        ("the projector settles the later saves", project),
+    ]
+    before = _rows(vault)
+    assert before == from_nothing(0)
+    for number, (label, change) in enumerate(steps, start=1):
+        generation = index.generation()
+        change()
+        whole_reads.clear()
+        derived.clear()
+        report = index.update()
+        assert whole_reads == [], label
+        # Each step saves at most one page, so the update reads at most that one again.
+        assert len(derived) <= 1, (label, derived)
+        after = _rows(vault)
+        assert after == from_nothing(number), label
+        assert report.get("unchanged", False) is (after == before), label
+        assert (index.generation() > generation) is (after != before), label
+        before = after
