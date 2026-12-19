@@ -7,9 +7,9 @@ The Stop hook is enforcement only. The connected agent decides what to save, and
 ### No run-time yield between copies
 
 - Rejected: a plugin copy that yields when the user settings file registers the same hook. Claude Code can run a session without the user settings (`--setting-sources project`, SDK sessions), and the hook cannot see which sources a session loaded. Review reproduced a session where the plugin copy yielded to a settings copy that never ran, so the session got no Evermatter hook at all. A repeated check costs less than none.
-- Rejected: a shared claim file that the first copy wins. Either copy could win, and an older one would decide the text.
+- Deferred: a claim taken when a copy fires, keyed by session and turn, in a location both copies share. It works whatever settings a session loaded, but the plugin's data home is not shared with the settings copy. The later change weighs it against removal at install time.
 
-The duplicate is removed where both registrations are known: by configuration today, and by the installer in a later change.
+Until then, a person who has both registrations switches one off in the client's configuration. The later change makes the installer remove the duplicate.
 
 ### Stop feedback uses the client's non-error channel
 
@@ -28,7 +28,7 @@ The check says that the capture setting decides what to save, and that its liste
 ## Risks
 
 - Two registered copies still give two checks until the duplicate is removed. An installed copy older than this change can still show the error line until the installer updates it.
-- The check's supersede rule and the skill's supersession reference disagree on whether a contradiction supersedes a conclusion. This change does not settle that; it only stops naming the skill as the rule's source.
+- The check's own rules disagree with the shipped skill twice: the skill gives conversation transcripts a home, and its supersession reference says a contradiction alone does not supersede a conclusion. This change does not settle either; it only stops naming the skill as the rules' source. A later change moves the incident rules into the served contract, so they have one home that the check can name.
 - The text still appears on screen as "Stop hook says: …" each time the check fires. No documented field hides it while the agent still reads it.
 - The agent may still comment that there is nothing to save. The text asks it not to, and cannot force it. Task 4.3 measures this, and the result is reported as found.
 - The check still runs after unattended turns.
