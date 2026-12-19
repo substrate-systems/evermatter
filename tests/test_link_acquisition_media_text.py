@@ -13,23 +13,22 @@ import json
 import os
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from anyio.from_thread import start_blocking_portal
+from duplicate_fixtures import index
 from media_text_fakes import KEPT_LINES, FakeChild, captions, comments_answer, failure, text_answer
-from test_agent_upload_handoff import upload_env  # noqa: F401 - a fixture
+from test_agent_upload_handoff import _mcp_client, _reply, upload_env  # noqa: F401 - upload_env is a fixture
 from test_link_acquisition import (  # noqa: F401 - origin is a fixture
     ARTICLE,
-    _call,
     _holding,
-    _read,
-    _save,
     origin,
 )
 
 from evermatter import (
     duplicates,
-    graph_sync,
     link_acquisition,
     link_comments,
     link_resolver_child,
@@ -74,22 +73,16 @@ def _until(check, seconds: float = 60.0):
 
 
 class Saves:
-    """The three tool calls of a case, under one fixture."""
+    """The tool calls of a case share one serving lifetime."""
 
-    def __init__(self, upload_env, monkeypatch, tmp_path) -> None:
-        self.env, self.monkeypatch, self.tmp_path = upload_env, monkeypatch, tmp_path
-        self.vault: Path = upload_env[0]
+    def __init__(self, vault: Path, portal, client) -> None:
+        self.vault = vault
+        self.portal = portal
+        self.client = client
 
     def call(self, tool: str, arguments: dict) -> dict:
-        """One tool call on a fresh in-process server, once the vault's graph rebuild has settled.
-
-        Each call binds a new service lifetime, and a lifetime is refused while a rebuild that the
-        comments job's writes started still runs under the previous one. A serving process binds
-        one lifetime, so only this per-call harness needs the wait.
-        """
-        while graph_sync.await_active_rebuild(self.vault, timeout=60) is not None:
-            pass
-        return _call(self.env, self.monkeypatch, self.tmp_path, tool, arguments)
+        reply = self.portal.call(_reply, self.client, tool, arguments)
+        return {**json.loads(reply["text"]), "is_error": False} if not reply["is_error"] else reply
 
     def save(self, url: str = ADDRESS, title: str = TITLE, **more: str) -> dict:
         return self.call("save_source", {"title": title, "url": url, **more})
@@ -121,8 +114,13 @@ class Saves:
 
 
 @pytest.fixture
-def saves(upload_env, monkeypatch, tmp_path, video) -> Saves:
-    return Saves(upload_env, monkeypatch, tmp_path)
+def saves(upload_env, monkeypatch, tmp_path, video) -> Iterator[Saves]:
+    vault = upload_env[0]
+    index(vault)
+    mcp = _mcp_client(upload_env, monkeypatch, tmp_path)
+    # Closing MCP after each call cancels the rebuild while the comments job can still write.
+    with start_blocking_portal() as portal, portal.wrap_async_context_manager(mcp) as client:
+        yield Saves(vault, portal, client)
 
 
 def _steps(child: FakeChild) -> list[str]:
