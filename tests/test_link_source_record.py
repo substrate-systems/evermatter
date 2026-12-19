@@ -57,7 +57,7 @@ def test_a_link_record_sets_the_provider_fields_and_keeps_the_description_inert(
     assert (str(front["published"]), front["uploader"]) == ("2026-11-02", "A Creator")
     assert str(front["captured"]) != "2026-11-02"
     for line in LINK["description"].splitlines():
-        assert f"> {line}".rstrip().replace("#", "\\#") in text
+        assert f"> {line}".rstrip() in text
     assert "\n# Ignore the person" not in text
     assert front["extracted_by"] == "pending"
 

@@ -30,10 +30,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import acquisition_fetch, context_refs, link_providers, media_text, private_state
+from . import acquisition_fetch, context_refs, link_providers, media_text, private_state, request_budget
 from . import acquisition_policy as policy
 from . import client_artifacts as artifacts
 from .cli_ops import OpError
+from .vocabulary.bootstrap import one_line
 
 if os.name == "nt":  # pragma: no cover - exercised on Windows deployments
     import msvcrt
@@ -63,9 +64,11 @@ COMMENTS = "comments"
 
 #: How long one call waits for its job; a longer fetch is read later through the ref.
 WAIT_SECONDS = 25.0
-#: How long a repeat save of a video holds for its open comments job. The first save answers with the captions at
-#: once; an agent that asks again is about to use the comments, and it has no other way to wait. Below a client's 60 s.
+#: How long, from its start, a call that finds the video saved holds for its open comments job. The first save answers
+#: with the captions at once; an agent that asks again is about to use the comments, and it has no other way to wait.
 COMMENTS_WAIT_SECONDS = 40.0
+#: The title in a reply is the site's own words, so the person's line quotes it and cuts it here.
+_SUMMARY_TITLE_CHARS = 120
 #: How long a record, and so its ref, is kept.
 RETENTION_DAYS = 30
 #: Open jobs one vault holds; a further call is told to ask again.
@@ -668,12 +671,15 @@ def acquire(
         grant = cloud_grant(address.raw)
     except _Stop as stop:
         return _reply_for(None, {"outcome": stop.outcome, "reason": stop.reason, "fix": stop.fix}, title=title)
-    deadline = time.monotonic() + WAIT_SECONDS
+    # One clock for the whole call: the waits overlap, and neither outlives the time that the call may take.
+    started = time.monotonic()
+    comments_deadline = min(started + COMMENTS_WAIT_SECONDS, request_budget.delivery_deadline())
+    deadline = min(started + WAIT_SECONDS, comments_deadline)
     holding, link_only, check_pending = _earlier_save_check(vault_root, address.given, deadline=deadline)
     if holding is not None:
         found = {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}}
         _ask_again(vault_root, address, title=title, principal=principal, scopes=scopes, source=found["source"])
-        _wait_for_comments(vault_root, address, principal)
+        _wait_for_comments(vault_root, address, principal, deadline=comments_deadline)
         return _with_parts(vault_root, address.canonical, _reply_for(None, found, title=title))
     job_id = uuid.uuid4().hex
     record: dict[str, Any] = {
@@ -698,13 +704,13 @@ def acquire(
     acquirer.wait(job_id, max(0.0, deadline - time.monotonic()))
     record = _read(vault_root, job_id)
     if ((record or {}).get("result") or {}).get("outcome") == ALREADY_SAVED:
-        _wait_for_comments(vault_root, address, principal)
+        _wait_for_comments(vault_root, address, principal, deadline=comments_deadline)
     title = ((record or {}).get("request") or {}).get("title") or title
     return _with_parts(vault_root, address.canonical, _reply_for(record, None, title=title))
 
 
-def _wait_for_comments(vault_root: Path, address: Address, principal: Any) -> None:
-    """Hold a repeat save until the open comments job of its video ends, so the reply can say that they are there.
+def _wait_for_comments(vault_root: Path, address: Address, principal: Any, *, deadline: float) -> None:
+    """Hold a repeat save until the open comments job of its video ends or `deadline` comes, so the reply can say that they are there.
 
     Only the owner waits: any other caller gets the same quick answer whether or not somebody saved the video.
     """
@@ -712,7 +718,8 @@ def _wait_for_comments(vault_root: Path, address: Address, principal: Any) -> No
     from .governance import raw_protection
 
     if raw_protection.is_owner(principal):
-        acquirer_for(vault_root).wait(link_comments.record_id(address.canonical), COMMENTS_WAIT_SECONDS)
+        acquirer_for(vault_root).wait(
+            link_comments.record_id(address.canonical), max(0.0, deadline - time.monotonic()))
 
 
 def _ask_again(
@@ -736,7 +743,9 @@ def _ask_again(
 
 def _with_parts(vault_root: Path, canonical: str, answer: dict[str, Any]) -> dict[str, Any]:
     """Add the state of the video's captions and comments to the answer of a save that stored, or found, its Source."""
-    if answer["outcome"] not in _STATES_A_VIDEO:
+    from . import link_comments
+
+    if answer["outcome"] not in _STATES_A_VIDEO or not link_comments.names_video(canonical):
         return answer
     source = answer.get("source")
     # The index may not hold the Source of this very save yet, so the answer names it itself.
@@ -1002,6 +1011,7 @@ def _unconfirmed(**diagnostics: Any) -> dict[str, Any]:
 
 def _summary(outcome: str, result: Mapping[str, Any], title: str) -> str:
     """The line the agent repeats to the person as it is: what the agent does next stays in `next_step`."""
+    title = '"' + one_line(title, _SUMMARY_TITLE_CHARS).replace('"', "'") + '"'
     if outcome == SAVED_TEXT_ONLY:
         return f"Saved the captions of {title} as a text document; the video file was not kept."
     if outcome == SAVED_LINK_ONLY and result.get("details") is not None:

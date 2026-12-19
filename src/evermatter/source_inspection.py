@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-from . import query_data
+from . import operation_entries, query_data
 from .collection_store.import_modes import PATH_BYTES
 
 DATASET_PREVIEW_BYTES = 1024 * 1024
@@ -32,8 +32,10 @@ MAX_TABLE_CELLS = 100_000
 #: Inspection statuses that `_inspect_dataset` emits for a dataset that parsed.
 STATUS_READY = "ready"
 #: The card is stored once and read on every surface, so it names the public call and not one surface's own spelling.
-_READ_ROWS = ('Read, filter and count the rows with inspect_memory(operation="dataset.query", arguments={"path": '
-              '"<data_file>"}); for JSON add the list\'s name as record_path. Row values are not copied into this card.')
+_READ_ROWS = (
+    f"Read, filter and count the rows with {operation_entries.call_text('query_dataset', {'path': '<data_file>'}, 'public')}; "
+    "for JSON add the list's name as record_path. Row values are not copied into this card."
+)
 STATUS_LIMITED = "limited"
 #: Largest original whose values are searchable, and the largest rendering of them.
 VALUE_DATASET_BYTES = TEXT_PREVIEW_BYTES

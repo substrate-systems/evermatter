@@ -2,7 +2,7 @@
 
 ### Requirement: Every fetch ends in one closed outcome
 
-The service SHALL report each fetch as one of `saved`, `saved_text_only`, `saved_link_only`, `already_saved`, `still_working`, `refused`, `failed` or `unclassified`. `saved_text_only` SHALL mean that the Source holds the work's text and not its media. The call SHALL wait at most 10 seconds. A fetch that has not finished SHALL return `still_working` with an acquisition ref. `read_page` on that ref SHALL return the current outcome without waiting. `saved_link_only`, `refused` and `failed` SHALL state the reason and the next step.
+The service SHALL report each fetch as one of `saved`, `saved_text_only`, `saved_link_only`, `already_saved`, `still_working`, `refused`, `failed` or `unclassified`. `saved_text_only` SHALL mean that the Source holds the work's text and not its media. The waits of a call SHALL have a bound. A fetch that has not finished SHALL return `still_working` with an acquisition ref. `read_page` on that ref SHALL return the current outcome without waiting. `saved_link_only`, `refused` and `failed` SHALL state the reason and the next step.
 
 #### Scenario: A long fetch is followed with one read
 - **WHEN** a podcast episode takes longer to fetch than the call waits
@@ -130,9 +130,26 @@ The service SHALL end the child and the processes that it started at the time li
 - **WHEN** a personal server without the resolver package receives a video link
 - **THEN** it reports `saved_link_only` and names the package to install
 
+### Requirement: One clock bounds every wait of a call
+
+A call SHALL wait at most 25 seconds for its fetch. A call by the owner that finds the video already saved SHALL wait for an open comments job until at most 40 seconds after the call began. Both waits SHALL count from the start of the call, and neither SHALL outlast the time budget of the request.
+
+#### Scenario: The index answers late on a repeat save
+- **WHEN** the check for an earlier save uses most of the first wait, and the comments of the video are still being read
+- **THEN** the reply comes at most 40 seconds after the call began, with the comments as `pending`
+
+### Requirement: A site's words never open a section
+
+The service SHALL find the extracted text of a page only at a heading that opens a line. A title, an uploader or a description that holds the words of a heading SHALL be stored unchanged and SHALL NOT move the extracted text.
+
+#### Scenario: A video is named like a heading
+- **WHEN** the title and the uploader of a video are both `## Extracted text`
+- **THEN** the Source keeps its address, title and uploader, and its extracted text holds the captions
+- **AND** a repeat save answers `already_saved`
+
 ### Requirement: The opening instructions tell an agent that links are read
 
-The instructions that the server sends at `initialize` SHALL tell the agent to call `save_source` with the address first when the person shares a link or a video. Many clients show an agent only these instructions and the tool names until it looks for a tool.
+The instructions that the server sends at `initialize` SHALL tell the agent to call `save_source` with the address first when the person shares a link or a video, if saving is allowed. The sentence SHALL NOT take the place of another rule that a requirement puts there. Many clients show an agent only these instructions and the tool names until it looks for a tool.
 
 #### Scenario: A video link in a client that defers tool texts
 - **WHEN** a person sends a video link and asks what the video says

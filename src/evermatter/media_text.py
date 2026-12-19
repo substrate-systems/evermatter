@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from . import link_providers, link_resolver_child, link_values, semantic_segments
-from .link_record import description_block, without_headings
+from .link_record import description_block
 
 TEXT_TIMEOUT_SECONDS = 60
 COMMENTS_TIMEOUT_SECONDS = 600
@@ -333,13 +333,13 @@ def captions_document(address: str, captions: Captions, details: Details, read_o
 def details_document(address: str, details: Details, read_on: dt.date) -> str:
     """The body of a video without captions: what the site states, so a later reader still has the facts."""
     lines = [address, f"Read on {read_on.isoformat()}.", "No captions could be read for this video."]
-    for label, value in (("Uploader", details.uploader and without_headings(details.uploader)), ("Published", details.published),
+    for label, value in (("Uploader", details.uploader), ("Published", details.published),
                          ("Duration", None if details.duration is None else clock(details.duration))):
         if value:
             lines.append(f"{label}: {value}.")
     if details.chapters:
         lines.append("Chapters:")
-        lines += [f"{clock(start)} {without_headings(title)}" for start, title in details.chapters]
+        lines += [f"{clock(start)} {title}" for start, title in details.chapters]
     if quoted := description_block({"description": details.description or ""}):
         lines += ["", quoted]
     return "\n".join(lines) + "\n"

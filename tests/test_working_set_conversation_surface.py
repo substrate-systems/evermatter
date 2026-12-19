@@ -72,6 +72,13 @@ def test_initialize_requires_live_policy_before_sending_context() -> None:
     assert "At engagement off, recall only when asked" in text
 
 
+def test_initialize_carries_the_three_grounding_rules() -> None:
+    """A client with no hook and no skill reads only this text, and each edit under the length bound can drop a rule."""
+    text = server.SERVER_INSTRUCTIONS
+    for rule in ("Check query_records purchases before", "Say what memory couldn't check", "Date remembered prices"):
+        assert rule in text
+
+
 def test_initialize_limits_conversation_to_relevant_excerpts() -> None:
     """The compiler's input bounds are not consent to send unrelated earlier turns."""
     # Clients may review initialize instructions without expanding the tool.

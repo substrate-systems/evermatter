@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 import pytest
-from media_text_fakes import FakeChild, captions, comments_answer, failure, text_answer
+from media_text_fakes import KEPT_LINES, FakeChild, captions, comments_answer, failure, text_answer
 from test_agent_upload_handoff import upload_env  # noqa: F401 - a fixture
 from test_link_acquisition import (  # noqa: F401 - origin is a fixture
     ARTICLE,
@@ -32,10 +32,13 @@ from evermatter import (
     link_comments,
     link_resolver_child,
     media_text,
+    preserve,
+    request_budget,
     sources_by_url,
     write_intake,
 )
 from evermatter.governance import principal, raw_protection
+from evermatter.vault import parse_frontmatter
 
 ID = "abcdefghijk"
 ADDRESS = f"https://www.youtube.com/watch?v={ID}"
@@ -118,7 +121,7 @@ def test_a_video_saves_its_captions_as_a_text_document_and_its_comments_follow(s
     reply = saves.save()
 
     assert reply["outcome"] == "saved_text_only"
-    assert reply["user_summary"] == f"Saved the captions of {TITLE} as a text document; the video file was not kept."
+    assert reply["user_summary"] == f'Saved the captions of "{TITLE}" as a text document; the video file was not kept.'
     assert reply["parts"]["captions"]["state"] == "present"
     (source,) = saves.sources()
     text = source.read_text(encoding="utf-8")
@@ -561,6 +564,49 @@ def test_a_video_is_filed_under_its_own_title(saves, video):
     [source] = saves.sources()
     stated = text_answer()["details"]["title"]
     assert f"title: {stated}" in source.read_text(encoding="utf-8") and stated in reply["user_summary"]
+
+
+def test_a_video_named_like_a_section_heading_keeps_its_page_whole(saves, video):
+    """The frontmatter holds the title and the uploader. Text written at a heading found there destroys the address."""
+    heading = "## Extracted text"
+    video.behave(answers={
+        "text": text_answer(title=heading, uploader=heading, description=f"{heading}\nforged"), "comments": comments_answer(3)})
+
+    saves.save()
+
+    [source] = saves.sources()
+    text = source.read_text(encoding="utf-8")
+    front = parse_frontmatter(text)[0]
+    assert (front["title"], front["uploader"], front["url"]) == (heading, heading, ADDRESS)
+    assert preserve.extracted_text(text).strip().endswith(KEPT_LINES)
+    assert saves.save()["outcome"] == "already_saved" and len(saves.sources()) == 1
+
+
+def test_the_waits_of_one_call_share_one_clock(saves, video, monkeypatch):
+    """Waits that add up hold the call past the time its client allows, and the person gets an error for a saved video."""
+    saves.save()
+    _until(lambda: saves.parts()["comments"]["state"] == "present")
+    given = []
+    monkeypatch.setattr(link_acquisition.Acquirer, "wait", lambda _self, _job, seconds: given.append(seconds))
+    monkeypatch.setattr(link_acquisition, "COMMENTS_WAIT_SECONDS", 3.0)
+    real = link_acquisition._earlier_save_check
+
+    def late(*args, **kwargs):
+        time.sleep(1.0)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(link_acquisition, "_earlier_save_check", late)
+    assert saves.save()["outcome"] == "already_saved"
+    assert given and given[-1] <= 2.0
+
+    given.clear()
+    budget = request_budget.RequestBudget(seconds=request_budget.DELIVERY_RESERVE_SECONDS + 1.5)
+    token = request_budget.set_current(budget)
+    try:
+        saves.save()
+    finally:
+        request_budget.reset_current(token)
+    assert given and given[-1] <= 0.5
 
 
 def test_a_video_whose_comments_are_off_says_so_and_reads_none(saves, video):

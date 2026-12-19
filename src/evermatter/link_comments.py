@@ -636,6 +636,12 @@ def reads_video(row: link_providers.ProviderRow) -> bool:
         return False
 
 
+def names_video(canonical: str) -> bool:
+    """Whether a `media-text` row reads the video at `canonical`; no for a channel, a playlist or any other page."""
+    row = policy.host_row((urlsplit(canonical).hostname or "").lower())
+    return row is not None and row.route == "media-text" and reads_video(row) and policy.item_of(canonical) is not None
+
+
 def parts_for(vault_root: Path, canonical: str, sources: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
     """The state of the captions and the comments of the video at `canonical`, given its Sources as the caller sees them.
 
@@ -644,8 +650,7 @@ def parts_for(vault_root: Path, canonical: str, sources: Sequence[Mapping[str, A
     from .governance import raw_protection
     from .governance.principal import effective_principal
 
-    row = policy.host_row((urlsplit(canonical).hostname or "").lower())
-    if row is None or row.route != "media-text" or not reads_video(row) or policy.item_of(canonical) is None:
+    if not names_video(canonical):
         return None
     # Only the owner asks for a video, so only the owner reads what became of it. Any other caller gets what the Sources
     # that they may read show, and the same answer for a video that the owner keeps private and one that nobody saved.
