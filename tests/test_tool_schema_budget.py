@@ -177,7 +177,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # item carries the ask"), 924 B: an agent that loads no skill saved into the memory it read last, and on a real-model
 # run it asked first only once the tool it called said so. The server instructions sit at their fixed cap. Each
 # ceiling and the total round up to the next 10 bytes; with skill-lifecycle the merged wire is 41,267 bytes.
-TOTAL_BUDGET = 41_270
+# `recall_context.repositories`, the repositories a task works in so that each one's project serves its goals, added
+# 156 B on 2026-12-17 (serve-the-profiles-of-the-work); the total rounds the merged wire up to the next 10 bytes.
+TOTAL_BUDGET = 41_430
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -220,7 +222,8 @@ TOOL_CEILINGS: dict[str, int] = {
     "query_records": 1380,
     "read_instructions": 780,
     "read_page": 800,
-    "recall_context": 3050,
+    # `repositories` took it to 3,206 B on 2026-12-17 (serve-the-profiles-of-the-work).
+    "recall_context": 3250,
     # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
     # it refuses took it to 1,627 B on 2026-12-09.

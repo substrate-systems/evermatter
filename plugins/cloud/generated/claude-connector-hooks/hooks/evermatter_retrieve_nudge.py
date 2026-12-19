@@ -141,7 +141,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterable, Mapping, MutableMapping
+from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -1377,22 +1377,34 @@ _CADENCE_HEADERS = {**_SESSION_FETCH_HEADERS, "x-evermatter-hook-cadence-only": 
 
 
 def _session_context_packet(
-    session_id: str, cwd: str, continuity: str, max_chars: int, deadline: float, *, cadence_only: bool = False
+    session_id: str,
+    cwd: str,
+    continuity: str,
+    max_chars: int,
+    deadline: float,
+    *,
+    cadence_only: bool = False,
+    transcript_path: str = "",
 ) -> tuple[dict | None, str]:
     """Native activation's session-context request, from credential discovery to the answer.
 
-    Reading a credential from the service's environment file, deriving the attribution and listing the
-    client's own skills all touch the filesystem, and any of them can block. `_fetch_context` therefore
-    runs this whole function on one worker joined against `deadline`. The function writes nothing, so a
-    worker abandoned at the deadline leaves no state behind. It posts to the first credentialed lane only:
-    no lane fall-through and no compatibility ladder. One refusal (HTTP 400) is answered by one more POST
-    without the identity fields (`repository` and `workspace`), within the same deadline.
+    Reading a credential from the service's environment file, deriving the attribution, reading the
+    transcript's working directories and listing the client's own skills all touch the filesystem, and any
+    of them can block. `_fetch_context` therefore runs this whole function on one worker joined against
+    `deadline`. The function writes nothing, so a worker abandoned at the deadline leaves no state behind. It
+    posts to the first credentialed lane only: no lane fall-through and no compatibility ladder. A refusal
+    (HTTP 400) is answered by up to two more POSTs, first without `repositories`, then without the identity
+    fields (`repository` and `workspace`), within the same deadline.
+
+    `transcript_path` names where the session worked, so the request carries the repositories it touched
+    (`attribution`); without one it carries the working folder's alone.
     """
     try:
         lane = next(iter(_credentialed_lanes()), None)
         if lane is None:
             return None, "none"
-        sent = _attribution_with_native_skills(attribution(session_id, cwd))
+        touched = _touched_repository_keys(cwd, _transcript_directories(transcript_path)) if transcript_path else ()
+        sent = _attribution_with_native_skills(attribution(session_id, cwd, touched))
         packet = _fetch_packet_via_rest(
             "", lane, continuity, deadline - time.monotonic(), sent,
             max_chars=max_chars, retry=False, headers=_CADENCE_HEADERS if cadence_only else _SESSION_FETCH_HEADERS,
@@ -1425,6 +1437,7 @@ REPOSITORY_KEY_HEX = 24
 WORKSPACE_KEY_LABEL = 'exomem-workspace-key-v1'
 WORKSPACE_KEY_HEX = 24
 _GIT_CONFIG_MAX_BYTES = 262144
+MAX_TOUCHED_REPOSITORIES = 4
 
 
 def normalise_remote(url: str) -> str | None:
@@ -1590,8 +1603,8 @@ def repository_key_for(cwd: str) -> str | None:
 # END GENERATED REPOSITORY KEY
 
 
-def attribution(session_id: str, cwd: str | None = None) -> dict:
-    """`{client, session, workspace, repository}` for the server, or `{client}` alone.
+def attribution(session_id: str, cwd: str | None = None, touched: Sequence[str] = ()) -> dict:
+    """`{client, session, workspace, repository, repositories}` for the server, or `{client}` alone.
 
     The session travels as its episode key, the same one the Stop hook asks
     the agent to record under, so one conversation is one key on both doors.
@@ -1605,6 +1618,11 @@ def attribution(session_id: str, cwd: str | None = None) -> dict:
     (`repository_key_for`), sent only when there is one. The server matches
     it with the repositories that a project lists. The remote itself never
     leaves this process.
+
+    `repositories` is `touched`, the keys of the repositories the session worked in, newest first
+    (`_touched_repository_keys`). It is sent only when it names a repository other than `repository`, so a
+    session that never leaves its repository sends the request it always did, and a service that predates the
+    field is never asked about it.
     """
     client = _EPISODE_CLIENT_LABELS.get(_hook_client(), _hook_client())
     out: dict = {"client": client}
@@ -1622,6 +1640,9 @@ def attribution(session_id: str, cwd: str | None = None) -> dict:
         repository = None
     if repository:
         out["repository"] = repository
+    others = list(dict.fromkeys(key for key in touched if key))[:MAX_TOUCHED_REPOSITORIES]
+    if any(key != repository for key in others):
+        out["repositories"] = others
     return out
 
 
@@ -1662,14 +1683,14 @@ def _native_skill_names() -> list[str]:
 
 
 def _attribution_ladder(attribution: dict | None) -> list[dict]:
-    """What to send, in order: everything; then without the repository key, the
-    native skill names and the workspace in turn, newest field first, each for
+    """What to send, in order: everything; then without the touched repositories, the
+    repository key, the native skill names and the workspace in turn, newest field first, each for
     a service that predates the field and refuses it; then nothing, for one
     older still. A plugin can update before the service it talks to."""
     if not attribution:
         return [{}]
     ladder = [dict(attribution)]
-    for dropped in ("repository", "native_skills", "workspace"):
+    for dropped in ("repositories", "repository", "native_skills", "workspace"):
         if dropped in ladder[-1]:
             reduced = {key: value for key, value in ladder[-1].items() if key != dropped}
             if reduced:
@@ -1836,12 +1857,123 @@ def _tool_refs(name: str, arguments) -> list[str]:
     return [ref.strip()] if isinstance(ref, str) and ref.strip() else []
 
 
-def _claude_records(lines: list[str], deadline: float) -> list[tuple[str, str]]:
+def _record_directory(record: dict) -> str:
+    """The working directory one transcript record names, or "".
+
+    Each client's own record format, read here and nowhere else: a Claude Code record carries `cwd` at its
+    top level whatever its type, and it follows the session's `cd`; a Codex rollout's `turn_context` record
+    carries it in its payload. Command text is never read, so a directory that a command only mentions
+    (`git -C other`) stays invisible.
+    """
+    value = record.get("cwd")
+    payload = record.get("payload")
+    if record.get("type") == "turn_context" and isinstance(payload, dict):
+        value = payload.get("cwd")
+    return value if isinstance(value, str) else ""
+
+
+class _Directories:
+    """The working directories that one transcript tail names, in the order its records came."""
+
+    def __init__(self) -> None:
+        #: The session's own records, oldest first; a directory repeats only after another came between.
+        self.visited: list[str] = []
+        #: The directory each Claude tool call began in: the one its assistant record names. A `cd` in that call
+        #: shows only in the record after it, the tool result.
+        self.began: dict[str, str] = {}
+
+    def clear(self) -> None:
+        self.visited.clear()
+        self.began.clear()
+
+    def note(self, record: dict) -> None:
+        directory = _record_directory(record)
+        if not directory:
+            return
+        if not self.visited or self.visited[-1] != directory:
+            self.visited.append(directory)
+        message = record.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        for block in content if isinstance(content, list) else ():
+            if isinstance(block, dict) and block.get("type") == "tool_use" and isinstance(block.get("id"), str):
+                self.began[block["id"]] = directory
+
+    def newest_first(self) -> list[str]:
+        """Each directory once, newest first."""
+        return list(dict.fromkeys(reversed(self.visited)))
+
+
+def _tail_events(path: str, deadline: float, directories: _Directories | None = None) -> list[tuple[str, str]]:
+    """The events of the transcript's tail, read by the client's own parser: Codex first, then Claude Code.
+
+    `directories` takes what the parser that read the tail found."""
+    lines = _transcript_tail_lines(path)
+    if time.monotonic() > deadline:
+        raise TimeoutError("conversation parse budget spent")
+    events = _codex_records(lines, deadline, directories)
+    if not events:
+        # The Codex parser also walked Claude Code's records and found no event in them.
+        if directories is not None:
+            directories.clear()
+        events = _claude_records(lines, deadline, directories)
+    return events
+
+
+def _transcript_directories(path: str) -> _Directories:
+    """Where the session worked, from its transcript tail; nothing when the tail cannot be read.
+
+    Never partial: a read that fails or overruns the conversation budget leaves no directory at all."""
+    directories = _Directories()
+    if path:
+        try:
+            _tail_events(path, time.monotonic() + CONVERSATION_BUDGET_SECONDS, directories)
+        except Exception:  # noqa: BLE001 - hook must never break prompt submission
+            directories.clear()
+    return directories
+
+
+#: How many directories one request resolves to repository keys. The transcript can name more directories than
+#: the 4 keys a request carries, and each costs a read of the directory's git configuration.
+_TOUCHED_DIRECTORIES_MAX = 16
+
+
+def _repository_keys_of(directories: Iterable[str]) -> list[str]:
+    """The repository key of each directory, in order and each key once, at most `MAX_TOUCHED_REPOSITORIES`.
+
+    A directory that cannot be read, or that has no `origin` remote naming a network repository, adds nothing."""
+    keys: dict[str, None] = {}
+    resolved: dict[str, str | None] = {}  # one directory is resolved once per call
+    for directory in directories:
+        if len(resolved) >= _TOUCHED_DIRECTORIES_MAX or len(keys) >= MAX_TOUCHED_REPOSITORIES:
+            break
+        if directory in resolved:
+            continue
+        try:
+            resolved[directory] = repository_key_for(directory)
+        except Exception:  # noqa: BLE001 - hook must never break prompt submission
+            resolved[directory] = None
+        if resolved[directory]:
+            keys[resolved[directory]] = None
+    return list(keys)
+
+
+def _touched_repository_keys(cwd: str, directories: _Directories) -> list[str]:
+    """The keys of the repositories the session worked in, newest first: the working folder `cwd`, then the
+    directories that its transcript and its lanes name."""
+    return _repository_keys_of([cwd or os.getcwd(), *directories.newest_first()])
+
+
+def _claude_records(
+    lines: list[str], deadline: float, directories: _Directories | None = None
+) -> list[tuple[str, str]]:
     """Claude Code JSONL, as `(kind, text)` events in order: `user` (a
     human-typed turn), `assistant` (a text turn) and `ref`. An unrecognised
     line is skipped. A user turn is ADMITTED, not filtered: an unflagged user
     record whose text blocks pass `_is_typed_text`; anything else, including a
-    shape this hook has never seen, is dropped."""
+    shape this hook has never seen, is dropped.
+
+    `directories` takes the working directory of every record, whatever its type or flags: a tool result
+    carries the directory its command ended in."""
     events: list[tuple[str, str]] = []
     for line in lines:
         if time.monotonic() > deadline:
@@ -1850,6 +1982,8 @@ def _claude_records(lines: list[str], deadline: float) -> list[tuple[str, str]]:
             record = json.loads(line)
         except ValueError:
             continue
+        if directories is not None and isinstance(record, dict):
+            directories.note(record)
         if not isinstance(record, dict) or record.get("type") not in {"user", "assistant"}:
             continue
         message = record.get("message")
@@ -1877,8 +2011,12 @@ def _claude_records(lines: list[str], deadline: float) -> list[tuple[str, str]]:
     return events
 
 
-def _codex_records(lines: list[str], deadline: float) -> list[tuple[str, str]]:
-    """Codex rollout JSONL (`response_item` records), as the same events."""
+def _codex_records(
+    lines: list[str], deadline: float, directories: _Directories | None = None
+) -> list[tuple[str, str]]:
+    """Codex rollout JSONL (`response_item` records), as the same events.
+
+    `directories` takes the working directory of every `turn_context` record."""
     events: list[tuple[str, str]] = []
     for line in lines:
         if time.monotonic() > deadline:
@@ -1887,6 +2025,8 @@ def _codex_records(lines: list[str], deadline: float) -> list[tuple[str, str]]:
             record = json.loads(line)
         except ValueError:
             continue
+        if directories is not None and isinstance(record, dict):
+            directories.note(record)
         payload = record.get("payload") if isinstance(record, dict) else None
         if not isinstance(record, dict) or record.get("type") != "response_item":
             continue
@@ -1919,10 +2059,15 @@ def _cut_at_word(text: str, limit: int) -> str:
     return (head[:space] if space > 0 else head[:limit]).rstrip()
 
 
-def _conversation_from_transcript(path: str, prompt: str) -> dict | None:
+def _conversation_from_transcript(
+    path: str, prompt: str, directories: _Directories | None = None
+) -> dict | None:
     """The bounded conversation for one prompt, from the client's transcript, or
     `None`: no path, an unreadable file, an unrecognised format, a spent budget
     or any error. Never partial, never raises, writes nothing.
+
+    `directories`, when given, takes the working directories that the same read found (`_tail_events`),
+    also when there is no conversation to return, and is emptied when the read fails.
 
     `recent` is the human user turns and each turn's FINAL assistant text,
     oldest first, before the current prompt; `refs` the pages Evermatter read calls
@@ -1932,12 +2077,7 @@ def _conversation_from_transcript(path: str, prompt: str) -> dict | None:
         return None
     deadline = time.monotonic() + CONVERSATION_BUDGET_SECONDS
     try:
-        lines = _transcript_tail_lines(path)
-        if time.monotonic() > deadline:
-            return None
-        events = _codex_records(lines, deadline)
-        if not events:
-            events = _claude_records(lines, deadline)
+        events = _tail_events(path, deadline, directories)
         entries: list[dict] = []
         pending = ""
         refs: list[str] = []
@@ -1976,6 +2116,8 @@ def _conversation_from_transcript(path: str, prompt: str) -> dict | None:
             conversation["refs"] = newest_first
         return conversation
     except Exception:  # noqa: BLE001 - the hook must never break prompt submission
+        if directories is not None:
+            directories.clear()
         return None
 
 
@@ -1983,14 +2125,19 @@ def _conversation_ladder(
     attribution: dict | None, conversation: dict | None
 ) -> list[tuple[dict | None, dict]]:
     """`(conversation, attribution)` pairs to try, in order: everything first;
-    then once without the conversation, for a service that predates it; then the
-    attribution ladder's own reductions. Without a conversation this is exactly
-    `_attribution_ladder`."""
+    then without `repositories`, for a service that predates it (it still reads
+    the conversation, which is older); then once without the conversation, for a
+    service that predates it; then the attribution ladder's own reductions.
+    Without a conversation this is exactly `_attribution_ladder`."""
     ladder = _attribution_ladder(attribution)
     steps: list[tuple[dict | None, dict]] = []
+    skipped = 0
     if conversation:
         steps.append((conversation, ladder[0]))
-    steps.extend((None, extra) for extra in ladder)
+        if "repositories" in ladder[0]:
+            steps.append((conversation, ladder[1]))
+            skipped = 1  # the conversation-less request keeps what the one above dropped
+    steps.extend((None, extra) for extra in ladder[skipped:])
     return steps
 
 
@@ -2014,11 +2161,16 @@ def _parse_packet(payload) -> dict | None:
 _IDENTITY_FIELDS = ("repository", "workspace")
 
 
-def _without_identity(step: tuple[dict | None, dict]) -> list[tuple[dict | None, dict]]:
-    """`step` again without `_IDENTITY_FIELDS`, or nothing when it sent none of them."""
+def _older_service_steps(step: tuple[dict | None, dict]) -> list[tuple[dict | None, dict]]:
+    """`step` again for a service that is behind: first without `repositories`, the newest field, then also
+    without `_IDENTITY_FIELDS`. A step is left out when it would repeat the one before it."""
     sent, extra = step
-    reduced = {key: value for key, value in extra.items() if key not in _IDENTITY_FIELDS}
-    return [(sent, reduced)] if reduced != extra else []
+    steps: list[tuple[dict | None, dict]] = []
+    for dropped in (("repositories",), ("repositories", *_IDENTITY_FIELDS)):
+        reduced = {key: value for key, value in extra.items() if key not in dropped}
+        if reduced != (steps[-1][1] if steps else extra):
+            steps.append((sent, reduced))
+    return steps
 
 
 def _fetch_packet_via_rest(
@@ -2054,10 +2206,12 @@ def _fetch_packet_via_rest(
 
     `retry=False` sends one request, as given, and no ladder step or smaller-cap
     retry. Native activation's session-context fetch runs before every prompt, so
-    it gets a single further request, only when the service answers 400: the same
-    body without the identity fields `repository` and `workspace`, which a service
-    one release behind refuses and every later field it knows. Both requests share
-    `timeout`.
+    it gets at most two further requests, each only when the service answers 400:
+    the same body without `repositories` (a service that predates it still has the
+    working folder's profile), then without the identity fields `repository` and
+    `workspace`, which a service one release behind refuses and every later field
+    it knows. A session that sends no `repositories` makes the one further request
+    it always did. The requests share `timeout`.
 
     `headers` ride on every request as given. The session fetch names itself with one: a header, never a body
     field, so a service that does not know it ignores it instead of refusing the request with a 400.
@@ -2073,7 +2227,7 @@ def _fetch_packet_via_rest(
     started = time.monotonic()
     steps = _conversation_ladder(attribution, conversation)
     if not retry:
-        steps = steps[:1] + _without_identity(steps[0])
+        steps = steps[:1] + _older_service_steps(steps[0])
     for sent, extra in steps:
         if sent:
             body["conversation"] = sent
@@ -2119,9 +2273,9 @@ def _fetch_packet_via_cli(
     A first map response gets one smaller-cap retry within the original timeout.
     Remembered maps start at the reduced cap; failed retries keep honest local truncation.
 
-    Attribution goes as `--client`/`--session`/`--workspace`/`--repository`; an older CLI
+    Attribution goes as `--client`/`--session`/`--workspace`/`--repository`/`--repositories`; an older CLI
     that does not know one exits non-zero, and the rung then runs again with
-    less (`_attribution_ladder`).
+    less (`_attribution_ladder`), `--repositories` first.
     """
     script = shutil.which("evermatter") or shutil.which("exomem") or shutil.which("kb")
     if not script:
@@ -2139,9 +2293,11 @@ def _fetch_packet_via_cli(
             ),
             *(
                 flag
-                for name in ("client", "session", "workspace", "repository")
+                for name in ("client", "session", "workspace", "repository", "repositories")
                 if step.get(name)
-                for flag in (f"--{name}", str(step[name]))
+                # `repositories` is a list, one repeated flag each; an older CLI exits non-zero on the flag.
+                for value in (step[name] if isinstance(step[name], list) else [step[name]])
+                for flag in (f"--{name}", str(value))
             ),
         ]
         for sent, step in _conversation_ladder(attribution, conversation)
@@ -4882,6 +5038,60 @@ def _refresh_process(
     return result
 
 
+def _entered_another_repository(data: dict) -> bool:
+    """Did this tool call end in a different repository than it began in?
+
+    The call's directory is the payload's `cwd`. The previous one is where the same call began, from the
+    assistant record that names `tool_use_id`: the tool result's own record may already carry the directory the
+    call's `cd` ended in. A transcript that does not name the call falls back to its last directory. No
+    directory to compare, or a call whose directory has no repository key, is no switch: a run of calls in
+    one repository compares equal and fetches nothing. Codex records name no directory per call, so on Codex
+    this compares with the turn's directory and rarely differs.
+    """
+    cwd = str(data.get("cwd") or "")
+    path = str(data.get("transcript_path") or data.get("transcriptPath") or "")
+    if not cwd or not path:
+        return False
+    directories = _transcript_directories(path)
+    previous = directories.began.get(str(data.get("tool_use_id") or ""))
+    if previous is None and directories.visited:
+        previous = directories.visited[-1]
+    if not previous or previous == cwd:
+        return False
+    now = _repository_keys_of([cwd])
+    return bool(now) and now != _repository_keys_of([previous])
+
+
+def _repository_switch_context(data: dict) -> str:
+    """What the session path serves when a tool call entered another repository, to add to that call's result.
+
+    One fetch, only on a switch, through `_fetch_context` as a prompt makes it: the same continuity token, so a
+    profile the session holds comes back `unchanged` and adds nothing, and the same state writes, once the
+    rendered block reached the agent. Everything the reply carries is shown: a changed map, stance or skills
+    block and the capture policy as well as the new repository's profile. The request names the repositories
+    the session touched, the one just entered first (`attribution`); no key, remote or path is shown. Native
+    activation only; `""` otherwise, and never raises.
+
+    A lane's call fetches nothing. The continuity token belongs to the session, so goals shown to a lane would be
+    marked as held and the main agent would never see them.
+    """
+    try:
+        if (
+            os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE")
+            or data.get("agent_id") is not None
+            or _inject_mode() != _MCP_MODE
+            or _PROMINENCE_PRESETS[_prominence()] is None
+            or not _entered_another_repository(data)
+        ):
+            return ""
+        fetched = _fetch_context(str(data.get("session_id") or ""), data, "", session_only=True)
+        if _PROMINENCE_PRESETS[_prominence()] is None:  # the fetch can store the person's saved `off`
+            return ""
+        return "\n".join(text for text in (fetched.policy_text, fetched.block) if text)
+    except Exception:  # noqa: BLE001 - hook must never break a tool call
+        return ""
+
+
 def _refresh_main(args, data: object, deadline: float) -> bool:
     client, home = _hook_client(), _hook_home()
     if not args.refresh and _inject_mode() != _MCP_MODE:
@@ -5006,17 +5216,18 @@ def _cadence_refresh_due() -> bool:
 
 def _bounded_session_fetch(
     session_id: str, cwd: str, continuity: str, max_chars: int, started: float, timeouts_path, timeouts,
-    *, refresh_off: bool = False, budget: float | None = None,
+    *, refresh_off: bool = False, budget: float | None = None, transcript_path: str = "",
 ) -> tuple[dict | None, str] | None:
     """The session-context request joined against its budget, and its outcome recorded. `None` is a timeout.
 
-    `budget` defaults to the prompt budget; a `None` `timeouts_path` records nothing."""
+    `budget` defaults to the prompt budget; a `None` `timeouts_path` records nothing. `transcript_path` is the
+    session's transcript, read for the repositories the session touched (`_session_context_packet`)."""
     deadline = started + (SESSION_CONTEXT_BUDGET_SECONDS if budget is None else budget)
     request = (session_id, cwd, continuity, max_chars, deadline)
 
     def fetch():
         cadence_only = refresh_off or (timeouts[0] > 0 and _cadence_refresh_due())
-        return _session_context_packet(*request, cadence_only=cadence_only)
+        return _session_context_packet(*request, cadence_only=cadence_only, transcript_path=transcript_path)
 
     gathered = _bounded(fetch, deadline - time.monotonic())
     # A worker can return as the join expires. Neither a late packet nor a socket timeout is an on-time answer.
@@ -5098,6 +5309,7 @@ def _fetch_context(
     started = time.monotonic()
     policy_text = ""
     try:
+        transcript_path = str(data.get("transcript_path") or data.get("transcriptPath") or "")
         timeouts_path, timeouts = None, (0, 0.0)
         session_only = session_only or start_budget is not None
         if session_only and start_budget is None:
@@ -5123,18 +5335,20 @@ def _fetch_context(
             max_chars = _working_set_max_chars() if max_chars is None else max_chars
             gathered = _bounded_session_fetch(
                 session_id, str(data.get("cwd") or ""), continuity, max_chars, started, timeouts_path, timeouts,
-                budget=start_budget,
+                budget=start_budget, transcript_path=transcript_path,
             )
             packet, lane = gathered if gathered is not None else (None, "none")
         else:
+            directories = _Directories()
+            conversation = _conversation_from_transcript(transcript_path, turn, directories)
+            cwd = str(data.get("cwd") or "")
             packet, lane = _gather_packet_with_lane(
                 turn,
                 continuity,
-                _attribution_with_native_skills(attribution(session_id, str(data.get("cwd") or ""))),
-                _conversation_from_transcript(
-                    str(data.get("transcript_path") or data.get("transcriptPath") or ""),
-                    turn,
+                _attribution_with_native_skills(
+                    attribution(session_id, cwd, _touched_repository_keys(cwd, directories))
                 ),
+                conversation,
                 **({"max_chars": max_chars} if max_chars is not None else {}),
             )
         packet_available = isinstance(packet, dict)
@@ -5241,6 +5455,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--session-id")
     parser.add_argument("--actor-id")
     parser.add_argument("--session-start", action="store_true")
+    parser.add_argument("--repository-switch", action="store_true")
     parser.add_argument(
         "--refresh-event",
         choices=tuple(
@@ -5326,6 +5541,12 @@ def main(argv: list[str] | None = None) -> int:
         context = _session_start_context(data) if isinstance(data, dict) else ""
         if context:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
+        return 0
+
+    if args.repository_switch:
+        context = _repository_switch_context(data) if isinstance(data, dict) else ""
+        if context:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": context}}))
         return 0
 
     if (

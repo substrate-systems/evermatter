@@ -40,6 +40,16 @@ A goal is a profile line. Put what the subject must do under `requirement` and a
 `constraint`. Curation reads those categories already, so goal lines are kept fresh like any other line. A
 goal line needs the owner's confirmation like any other.
 
+When the owner states a lasting goal for a served subject that no line holds, offer it as a line and ask
+them to confirm its exact words. A line they decline is not saved. If they go on without answering,
+save the goal then, where curation will find it, as their capture setting allows:
+
+- on a compiled note, not an entity, project, plan, record, source or recap page;
+- with the subject's domain in the note's `topics`; tags do not make a note part of a domain;
+- in a category that curation reads (see "Categories that count as preferences" below).
+
+The next upkeep pass then raises the profile's curation item, which proposes the line again.
+
 When a profile is served, name the line that a plan or design serves. When the work conflicts with a line,
 tell the owner before building, instead of complying silently or refusing outright.
 

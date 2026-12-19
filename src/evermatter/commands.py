@@ -177,6 +177,7 @@ from . import relation_queue as relation_queue_module
 from . import relation_registry as relation_registry_module
 from . import relation_vocabulary as relation_vocabulary_module
 from . import replace as replace_module
+from . import repository_identity as repository_identity_module
 from . import request_budget as request_budget_module
 from . import reserved_paths as reserved_paths_module
 from . import retrieval_explain as retrieval_explain_module
@@ -294,6 +295,12 @@ _RerankCandidateLimit = Annotated[
             "from the effective result limit through 300."
         ),
     ),
+]
+# The bound is `repository_identity.MAX_TOUCHED_REPOSITORIES`. MCP validates it from this schema; REST and the CLI
+# reach only the leaf, which checks both bounds (`touched_repositories`) before any read.
+_TouchedRepositories = Annotated[
+    list[str] | None,
+    Field(max_length=repository_identity_module.MAX_TOUCHED_REPOSITORIES),
 ]
 _WorkflowContextArgument = Annotated[
     dict[str, Any] | None,
@@ -7907,6 +7914,7 @@ def op_activate_context(
     response_detail: Literal["compact", "full"] = "compact",
     pending_write_refs: list[str] | None = None,
     repository: str | None = None,
+    repositories: _TouchedRepositories = None,
 ) -> dict:
     """Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. records holds the newest rows it reached; for a header without rows, run its call.
 
@@ -7925,6 +7933,7 @@ def op_activate_context(
         native_skills: Skills your application already loads.
         response_detail: compact (default) fits most calls; full adds debugging diagnostics.
         repository: Your repository's git remote, or its key.
+        repositories: Git remote URLs of the task's repositories, newest first; at most 4.
     """
     # `RequestBudget` is bound in exactly one place, the MCP dispatch
     # middleware: `request_budget.current()` is always None on the REST and
@@ -7965,9 +7974,9 @@ def op_activate_context(
     # packet exists — the session as a vault-keyed hash, the workspace not at
     # all. `session` has one other reader, the upkeep carrier below, where it
     # names the caller whose session start may carry one upkeep item.
-    # `workspace` and `repository` have one other reader: the domain profiles
-    # block, which finds the project they name and touches its domains. Neither
-    # enters the packet, the token or the log, and `repository` reaches nothing else.
+    # `workspace`, `repository` and `repositories` have one other reader: the domain profiles
+    # block, which finds the projects they name and touches their domains. None
+    # enters the packet, the token or the log, and the repositories reach nothing else.
     from . import read_next_action
     from .vault_store import read as store_read_module
 
@@ -7984,6 +7993,8 @@ def op_activate_context(
     # These are the two modes fixed by the public activation protocol.
     if trigger not in ("user_turn", "task_refresh"):
         raise ValueError("unsupported activation trigger")
+    # Refused on every door before any read, so a fifth repository never costs a recall.
+    touched = repository_identity_module.touched_repositories(repositories)
     intent_resolution = {"status": "unavailable"} if trigger == "task_refresh" else None
     # Finalization and logging share the leaf's budget, including error paths.
     bound_token = None
@@ -8090,6 +8101,7 @@ def op_activate_context(
                             session=session,
                             workspace=workspace,
                             repository=repository,
+                            repositories=touched,
                             conversation=bounded,
                             observation_timings=observation_timings,
                             trigger=trigger,
@@ -8606,6 +8618,7 @@ def _op_activate_context_body(
     session: str | None = None,
     workspace: str | None = None,
     repository: str | None = None,
+    repositories: Sequence[str] = (),
     conversation: working_set_conversation_module.Conversation | None = None,
     observation_timings: find_types.FindTimings | None = None,
     trigger: str = "user_turn",
@@ -9005,7 +9018,7 @@ def _op_activate_context_body(
                         known_stance=(held_map or {}).get("stance_generation"),
                         known_profiles=(held_map or {}).get("profile_generations"),
                         turn=turn, snapshot=snapshot,
-                        repository=repository, workspace=workspace,
+                        repository=repository, repositories=repositories, workspace=workspace,
                         task_context=task_context,
                         positions=recorded_positions,
                         reached=lambda: reach.paths,

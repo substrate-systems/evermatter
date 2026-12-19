@@ -34,7 +34,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -1516,7 +1516,7 @@ def activation_packet(
     known_profiles: Mapping[str, str] | None = None, turn: str = "", snapshot: Any = None,
     positions: Callable[[CallerView], dict[str, Any]] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
-    repository: str | None = None, workspace: str | None = None,
+    repository: str | None = None, workspace: str | None = None, repositories: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Serve the turn-independent map from the published catalogue for this caller.
 
@@ -1545,9 +1545,10 @@ def activation_packet(
     that takes nothing from `max_chars`. `snapshot` is the request's freshness snapshot: the keyword query reads the
     lexical catalogue at its pinned checkpoint, as the turn slice does, and walks no vault. Without one it does not run.
 
-    `repository` is the request's repository key and `workspace` its project name. The domain profiles block touches
-    the domains of the project that lists the repository and of the project the workspace names, beside those the turn
-    selects. Both are read to find that project and appear in no block.
+    `repository` is the request's repository key and `workspace` its project name; `repositories` are the remotes or keys of
+    the repositories the task touched, most recent first. The domain profiles block touches the domains of the projects
+    that list them and of the project the workspace names, beside those the turn selects. All are read to find those
+    projects and appear in no block.
 
     `positions` compiles the recorded-positions block once the task context is served, from the caller view. It
     reads no page that supplies the stance or a domain profile. The block has its own bound and takes nothing from
@@ -1561,14 +1562,14 @@ def activation_packet(
                     packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
                     native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
                     known_profiles=known_profiles, turn=turn, snapshot=snapshot, positions=positions,
-                    reached=reached, repository=repository, workspace=workspace,
+                    reached=reached, repository=repository, workspace=workspace, repositories=repositories,
                 )
         return _activation_packet(
             vault_root, max_chars, purpose, generation, timings, turn_leads, known_generation,
             packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
             native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
             known_profiles=known_profiles, turn=turn, snapshot=snapshot, positions=positions,
-            reached=reached, repository=repository, workspace=workspace,
+            reached=reached, repository=repository, workspace=workspace, repositories=repositories,
         )
 
 
@@ -1597,7 +1598,7 @@ def _activation_packet(
     known_profiles: Mapping[str, str] | None = None, turn: str = "", snapshot: Any = None,
     positions: Callable[[CallerView], dict[str, Any]] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
-    repository: str | None = None, workspace: str | None = None,
+    repository: str | None = None, workspace: str | None = None, repositories: Sequence[str] = (),
 ) -> dict[str, Any]:
     freshness_key = str(generation.get("freshness_key") or "")
     with find_types.timing_span(timings, "working_set.catalogue"):
@@ -1786,36 +1787,52 @@ def _activation_packet(
                 # reserve here would stack on the task context's completion hold.
                 request_budget.optional_read(stage) as run,
             ):
-                if run and not working_set.budget_exhausted(stage):
+                if run:
                     try:
                         from . import vocabulary_topics
 
-                        subjects = vocabulary_topics.working_subjects(root, repository=repository, workspace=workspace)
-                        with _profile_keyword_basis(root, caller, purpose, snapshot) as lexical:
-                            # One reading serves the profiles and, below, the skills catalogue's overflow order.
-                            selected = domain_profiles.read(
-                                root, caller, turn=turn, turn_vector=working_set_runtime.remembered_turn_vector(turn),
-                                catalogue=catalogue, lexical=lexical,
-                                subject_domains=tuple(dict.fromkeys(
-                                    topic for subject in subjects for topic in subject.topics
-                                )),
-                            )
+                        subjects = vocabulary_topics.working_subjects(
+                            root, repository=repository, workspace=workspace, repositories=repositories,
+                        )
+                        # A spent budget skips only the turn's selection, which reads the turn vector and a keyword
+                        # query. The named repositories' subject profiles are page reads, so a caller that names its
+                        # repository (a merge check calling REST with no turn) still gets them; `selection` stays
+                        # `none`. An empty turn selects nothing, so it never asks: asking records the stage as cut.
+                        selecting = bool(turn.strip()) and not working_set.budget_exhausted(stage)
+                        # With no room to read what the turn touches and no subject to serve, the block stays
+                        # `unavailable`: unknown, not absent. An empty turn touches nothing and reads as `empty`.
+                        if selecting or subjects or not turn.strip():
+                            with (
+                                _profile_keyword_basis(root, caller, purpose, snapshot) if selecting
+                                else nullcontext()
+                            ) as lexical:
+                                # One reading serves the profiles and, below, the skills catalogue's overflow order.
+                                selected = domain_profiles.read(
+                                    root, caller, turn=turn if selecting else "",
+                                    turn_vector=working_set_runtime.remembered_turn_vector(turn) if selecting else None,
+                                    catalogue=catalogue, lexical=lexical,
+                                    subject_domains=tuple(dict.fromkeys(
+                                        topic for subject in subjects for topic in subject.topics
+                                    )),
+                                )
+                                request_budget.checkpoint()
+                                profiles = domain_profiles.compile_block(
+                                    # The real turn: with selection skipped, a turn whose profiles went unread stays
+                                    # `unavailable` rather than reading as `empty`.
+                                    root, caller, turn=turn, catalogue=catalogue,
+                                    known_generations=known_profiles, reading=selected,
+                                    subjects=[
+                                        domain_profiles.Subject(subject.label, subject.how, frozenset(
+                                            vocabulary_resolution.resolve_topics(
+                                                selected.taxonomy, subject.topics,
+                                            ).resolved
+                                        ))
+                                        for subject in subjects
+                                    ],
+                                )
                             request_budget.checkpoint()
-                            profiles = domain_profiles.compile_block(
-                                root, caller, turn=turn, catalogue=catalogue,
-                                known_generations=known_profiles, reading=selected,
-                                subjects=[
-                                    domain_profiles.Subject(subject.label, subject.how, frozenset(
-                                        vocabulary_resolution.resolve_topics(
-                                            selected.taxonomy, subject.topics,
-                                        ).resolved
-                                    ))
-                                    for subject in subjects
-                                ],
-                            )
-                        request_budget.checkpoint()
-                        packet["domain_profiles"] = profiles
-                        reading = selected
+                            packet["domain_profiles"] = profiles
+                            reading = selected
                     except Exception:  # noqa: BLE001 - optional profiles cannot discard the rest of the packet
                         log.warning("domain profiles unavailable", exc_info=True)
         # Recurrence pointers use only the space remaining after the map and leads.
