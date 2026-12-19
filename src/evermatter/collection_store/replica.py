@@ -1734,7 +1734,10 @@ def publish_replica_concurrently(
     if not serial.lock.acquire(blocking=False):
         return PublicationResult("retry_pending", reason="another replica publication is running")
     publisher = None
+    unwatched = ExitStack()
     try:
+        unwatched.enter_context(_unwatched(serial, deadline))
+
         def stop():
             return serial.waiters > 0 or (cancelled is not None and cancelled())
 
@@ -1784,6 +1787,7 @@ def publish_replica_concurrently(
     finally:
         if publisher is not None:
             publisher.writer = publisher.authority_check = None
+        unwatched.close()
         serial.lock.release()
 
 
@@ -1793,6 +1797,8 @@ class _Serial:
     def __init__(self):
         self.lock = threading.Lock()
         self.waiters = 0
+        #: Held by a publication for its whole run, and by the replica watch while it hashes the replica.
+        self.watch_gate = threading.Lock()
 
 
 _SERIAL_GUARD = threading.Lock()
@@ -1831,9 +1837,26 @@ def _alone(root, deadline):
     if not acquired:
         raise _Retry("a concurrent replica copy did not stop")
     try:
-        yield
+        with _unwatched(serial, deadline):
+            yield
     finally:
         serial.lock.release()
+
+
+@contextmanager
+def _unwatched(serial, deadline):
+    """Keep the replica watch's hash out of one publication, waiting out a hash already running.
+
+    On Windows the hash's open has no share-delete, so a publication's delete-access open of the
+    replica is refused while it runs. The publication waits instead of skipping its window: the
+    watch takes this gate without blocking, so it never makes a publication give up.
+    """
+    if not serial.watch_gate.acquire(timeout=max(0.0, deadline - time.monotonic())):
+        raise _Retry("the replica watch did not finish its hash")
+    try:
+        yield
+    finally:
+        serial.watch_gate.release()
 
 
 def _run(root, writer, authority_check, deadline, cancelled, *, stage_new, force=False):

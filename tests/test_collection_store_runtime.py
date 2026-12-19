@@ -2021,3 +2021,40 @@ def test_the_replica_watch_does_not_open_the_replica_while_publication_holds_it(
     publisher.watch()
     assert len(hashed) == 1
     assert publisher.signature is not None
+
+
+def test_a_publication_that_starts_while_the_replica_watch_hashes_waits_for_it_and_publishes(runtime, monkeypatch):
+    # The watch once held the publication's own serial lock while it hashed, so a coalesced
+    # publication that started then gave up its whole window as "another publication is running".
+    _create(runtime)
+    manager = runtime.manager
+    token = manager._fencing_token
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    runtime.record_admission(token)
+    publisher = runtime._publisher
+    publisher.signature = None
+    outcome = []
+
+    def publish():
+        try:
+            outcome.append(manager._publish_collection_store(token, deadline=time.monotonic() + 10))
+        except (connection.CollectionStoreError, OpError) as error:
+            outcome.append(error)
+
+    started = []
+    real_signature = takeover.replica_watch_signature
+
+    def hashing(root):
+        # The publication starts mid-hash; one that gave up has finished before the hash ends.
+        started.append(threading.Thread(target=publish))
+        started[0].start()
+        started[0].join(timeout=1.0)
+        return real_signature(root)
+
+    monkeypatch.setattr(takeover, "replica_watch_signature", hashing)
+    publisher.watch()
+    started[0].join(timeout=15)
+
+    assert len(outcome) == 1
+    assert not isinstance(outcome[0], Exception), outcome[0]
+    assert outcome[0] is not None
