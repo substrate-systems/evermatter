@@ -197,6 +197,79 @@ The graph has to earn its place through denser, typed links measured on outcomes
 
 Vector rows stay derived and are computed after commit by the semantic drain, keyed by page hash and store revision. A reader that needs vectors for a page newer than its vectors falls back to lexical and graph lanes, as it does today when vectors lag.
 
+#### D7a. Finish a staged recovery against an unchanged receipt chain
+
+A restored governed page stays hidden until its indexes and receipts agree. A deletion can originate on another machine.
+The last receipt and the directory timestamps cannot prove that a closed receipt file still contains the bytes the drain verified.
+An ordinary edit can change the bytes without changing the directory.
+
+The snapshot covers changes visible on the owning machine, as in D15 and task 10.10.
+Other producers' histories include those of a vault moved between owners.
+The service supports one owning machine at a time. Clients on other machines go through its connector.
+The proof makes no claim about concurrent remote writes that the owner's filesystem has yet to expose.
+Read current attributes from the filesystem again. Reconcile if the owner cannot establish file identities and change times.
+
+The vector drain prepares one proof for the staged single-page recoveries of a sweep.
+It verifies each producer chain independently and flushes the active prefix outside the store writer.
+It retains the relevant events, part identities, directory stamps and active head.
+The deletion guard and recovery intent must each match the corresponding manifest.
+The full reconciliation path still owns ambiguous, damaged and older markers.
+
+Group the work by elapsed time rather than sleeping after every historical part.
+Between parts, check for shutdown and yield to vector work when the slice expires.
+Use the existing projector hold budget for a slice. Keep runnable continuation distinct from idle polling and retry backoff.
+
+Submit a bounded group of ready pages to the writer. Start the hold budget before taking the receipt lock.
+Limit both local and process lock acquisition to the remaining budget. On contention, return without appending and retry later.
+Hold that lock across the check and the group.
+Before each page's first append compare each prepared part's identity, size, modification and change times.
+The receipt lock serializes appends but cannot stop a local edit between pages.
+On Windows use the native file change time. Recheck producer directories and the active head.
+A file watcher cannot certify this prefix because notifications can miss changes on shared filesystems.
+Keep the mandatory bounded reads of the actual final record and durable locator on each append.
+The locator can point into an earlier part. Otherwise the writer checks only metadata for historical files.
+It never enumerates the history, replays a closed part or flushes the prefix again.
+
+Count the metadata checks and page settlements against the same projector hold budget.
+Check the deadline between files and before each page. Leave the writer when the budget expires.
+A hold can overrun by one filesystem operation or one page settlement, as in the projector.
+If the metadata pass alone exhausts the budget, publish nothing, report the delayed recovery and retry at idle cadence.
+Persistent delay needs the existing reconciliation path and fails the recovery window for switching the owner.
+This costs the owner a delayed page instead of making every queued save wait for unbounded history.
+A history that cannot pass this budget is a measured limit to resolve before the switch.
+
+For each page, recheck both markers, placement, indexes, current vector stamp and receipt endpoints.
+Use indexed lookups for the restored parent. Leave the vector and trash census to reconciliation.
+Append the recovery and its terminal in order. Never interrupt the pair for a deadline or rotation.
+Between the two appends, check the prepared part and directory stamps once more, against the stamps the recovery append just updated and without the hold deadline: the pair may overrun the hold as one page settlement does.
+A changed stamp there stops before the terminal and keeps both markers; reconcile owns that page, because the drain skips a marker that already holds its record.
+The request path finishes a recovery without a prepared proof; there the terminal append verifies the whole chain.
+Update the verified head and part stamps on both appends, including a rotation by either append.
+Only then remove the guard and marker. Do not retain the guarded check across holds.
+Any intervening disclosure or change to prepared evidence requires a new proof before publication.
+
+Exercise a same-size in-place edit to an unrelated closed part after preparation, preserving its modification time.
+The drain must leave the page hidden and append nothing. Force a part rotation on the first append and verify one terminal.
+Exercise concurrent disclosure, a different producer's deletion and expiry during metadata checks.
+Trace several ready pages with substantial history. Check one metadata pass per page and no fixed wait per historical file.
+
+#### D7b. Measure ordinary vector lag independently of the recovery
+
+A staged recovery needs its own vectors before recall can serve it. Its own vector completion cannot supply the comparison for task 7.6.
+On the isolated copy, create a restricted example and a link target. Give each control page the same shape and link.
+Use three ordinary saves in the same warm service immediately before recovery. Start each write with the vector cursor at the audit head.
+
+Bracket each commit with read-only audit observations. A move can record both paths in one revision.
+Observe the cursor, current page stamp and indexed chunks together. The stamp includes the picture terms version where applicable.
+Time the request separately. While either lifecycle marker remains, avoid competing with settlement through the service.
+After both leave, require a successful page read and a complete search that names the page. Verify the receipts separately.
+
+Compare the recovery interval from commit with the median of the three ordinary vector intervals from commit.
+Pass only when the recovery upper bound is at most the median lower bound.
+Fail when the page is still unavailable beyond the median upper bound.
+Overlapping bounds, concurrent revisions or missing measurements leave this comparison incomplete.
+Report file mode separately from request start. File mode has no store commit to observe.
+
 ### D8. Migration and rollback
 
 A vault is in store mode when two records agree: the vault state manifest records the compatibility id `vault-store-v1`, and the store's `store_mode` row says `store`. Activation records the id before its commit, and rollback drops it after its own commit, so a crash between the two leaves file mode and both commands rerun cleanly. Builds that support the id can roll a vault back with the release capability off. The release capability allows serving and explicit owner migration. File mode is the default, including after a managed upgrade, until D15 step 1. `store-mode migrate` refuses on Windows, including Cygwin and MSYS, until NTFS acceptance passes. The refusal and `store-mode status` name `VAULT_STORE_WINDOWS_UNSUPPORTED`. The platform check applies to migration. Native Windows reads and rollback await verification.
@@ -474,6 +547,33 @@ Kept debt:
 - A refusal outside this contract can still advise `update_wikilinks=false`, an option that the folder merge cannot pass.
 
 Proof: `tests/test_tier2.py` keeps a link through a move and a move back, moves a protected original back, undoes a move as a restricted caller and refuses a protected note without its original. `tests/test_personal_store_upload_floor.py` charges a second move of an original to the floor. `tests/test_governance_active_tuple.py` moves a capture in an exact-governance vault with a link left by name, a link rewritten, a body link kept, a relation link kept, and a relation link kept to the original's former path. `tests/test_tier2.py::test_a_markdown_original_that_is_no_text_stops_the_move_naming_it` refuses a move whose original is not UTF-8 text. `tests/test_maintenance_jobs.py` and `tests/test_vault_folder_portability.py` check that previews, receipts and blocked entries name both files.
+
+### D19. Owner acceptance verdicts follow one written rule per criterion
+
+The acceptance run (`scripts/store_mode_rehearsal.py`, tasks 5.7 and 7.6) computes each verdict from the report; nobody types one in.
+
+- Each criterion has one function that returns `pass`, `fail` or `incomplete` together with its reason. The summary shows the reason beside each verdict that is not `pass`.
+- `conclude` is the only judge. A step records evidence, and its `ok` means only that it ran without error.
+- A task combines its criteria with `fail` ahead of `incomplete` ahead of `pass`. The exit status follows the verdicts.
+- A missing, unusable or contradictory input gives `incomplete`, never `pass`.
+- "Served" means a successful page read and a complete search that names the page, as D7b requires.
+
+| Task | Criterion | Pass | Fail | Otherwise `incomplete` |
+|---|---|---|---|---|
+| both | build | the imported Evermatter module's file is listed in the installed distribution's `RECORD`, the distribution is not an editable install (`direct_url.json`), and its version equals the release candidate the run names | none | a source checkout, a shadowed or editable install, a version mismatch or an unrecorded origin |
+| 7.6 | reads | every read cell has a store median at or below its file median and no read in either mode is unusable | a measured cell is slower | otherwise |
+| 7.6 | store recovery | D7b's rule: the recovery upper bound is at most the median lower bound of the three ordinary saves, with a policy-planted fixture, the restored page's own vectors and the receipt proof that the recovery was governed | the recovery request is refused, the receipt proof shows an ungoverned recovery, or the page is confirmed absent beyond the median upper bound inside a known commit bracket | otherwise, including any observation error |
+| 5.7 | rollback | no file differs from its stored page | a file differs | no rollback ran |
+| 5.7 | re-migrated store | every store table equals a fresh derivation from the files apart from the differences the diff explains, each page with a relations block has the body of its file, and the integrity check is ok | an unexplained difference, a body that differs or a failed integrity check | the diff was skipped |
+| 5.7 | relationships | every live relationship id, endpoint and unresolved target survives re-migration; each retired id is stored retired or has a `retire` or `supersede` row in the rollback's `relationship-history.jsonl`; no id is revived or newly retired | an id, endpoint, unit id or unresolved target is lost, added, changed or revived | the copy holds no unresolved target, or a snapshot lacks a field |
+
+A refused recovery fails, because it commits nothing and the window never closes.
+
+File mode is reported evidence only, from request start (D7b). It never decides 7.6, because it is the mode being retired and it has no store commit to bracket.
+
+The retired-relationship rule follows the canonical store's contract: each relationship records what retired or superseded it, and a rollback writes that history to its export.
+
+Why: fifteen reviews of the acceptance batch found, among product defects, verdict inputs that contradicted the contract they claimed to check. Examples are a window measured against the wrong bound (PR comments 7739323675, 7740406061 and 7741934656), a reference recovery that never served (7742158068), and retired history counted as lost (7820353477, 7820454322). One function per criterion and one judge give the code and its reviewers one rule to compare against.
 
 ## Estimate
 

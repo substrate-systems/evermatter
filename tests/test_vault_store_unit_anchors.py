@@ -1385,6 +1385,9 @@ def test_retire_a_detached_reference_keeps_authored_embed_and_records_edge_retir
         write.Origin.OUTSIDE_EDITOR, "Remove the lamp rule.", puts=(write.PagePut(BETA, b"# Beta\n\nUse a lantern.\n"),),
     ))
     with principal.library_scope():
+        # The embed and the stored edge share a display item. Rollback must still see the stored id.
+        [endpoint] = audit._check_relationship_orphans(served, stored_only=True)
+        assert endpoint.meta["unit_id"] == target.id
         report = attention.attention(served, categories=[audit.RELATIONSHIP_ORPHAN], record_surfacing=False)
         [item] = [item for item in report.items if item.path == BETA]
         commands.op_maintain_memory(

@@ -63,6 +63,7 @@ from evermatter import (
     scene_frames,
     schema,
     semantic_contract,
+    semantic_drain,
     server_runtime,
     service_standby,
     warmup,
@@ -3556,6 +3557,265 @@ def test_a_governed_trash_and_its_recovery_settle_exactly_behind_a_derivation_ba
     assert lifecycle.RECOVERY_NOT_EXACT not in recovery.get("warnings", ())
     assert trash_states == ["committed"]
     assert "pending" not in [marker["state"] for marker in tombstones(stored)]
+    assert call(stored, "read_memory", path=BETA)["path"] == BETA
+
+
+def test_a_recovery_before_its_deletion_settles_is_refused_and_a_retry_returns_the_page(stored, service, monkeypatch):
+    """A recovery staged over a deletion that had not settled named the deletion's pending marker as its guard.
+    The vector drain accepts only a settled guard, so the recovered page stayed hidden for good."""
+    from test_vault_store_embeddings import catch_up, install_encoder
+
+    install_encoder(monkeypatch)
+    govern(stored, BETA)
+    derived(stored)
+    catch_up(stored)
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(lifecycle, "finish_deletion", lambda *args, **kwargs: False)
+        call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True, force_orphan=True)
+    [deletion] = tombstones(stored)
+    assert deletion["state"] == "pending"
+    [item] = deletion["manifest"]
+    with monkeypatch.context() as lagging:
+        # The deletion's derived rows still wait in the batch when the owner recovers.
+        lagging.setattr(lifecycle, "classify_deletion", lambda operation: None)
+        with pytest.raises(ValueError, match="GOVERNED_DELETION_PENDING"):
+            call(stored, "manage_memory_file", operation="recover", trash_path=item["trash_path"])
+    assert not list(lifecycle._recovery_root(stored).glob("*.json"))
+    call(stored, "manage_memory_file", operation="recover", trash_path=item["trash_path"])
+    catch_up(stored)
+    worker = semantic_drain.StoreVectorDrain(stored).start()
+    try:
+        deadline = time.monotonic() + 30
+        while lifecycle.is_tombstoned(stored, BETA):
+            assert time.monotonic() < deadline, "the recovered page stayed hidden"
+            time.sleep(0.05)
+    finally:
+        worker.stop()
+    assert call(stored, "read_memory", path=BETA)["path"] == BETA
+    assert lifecycle.reconcile(stored, dry_run=True)["repairs"] == []
+
+
+@pytest.mark.parametrize("pending", [False, True], ids=["committed_deletion", "pending_deletion"])
+def test_a_recovered_page_returns_when_the_vector_drain_catches_up(stored, service, monkeypatch, pending):
+    """The vectors came back but the recovery stayed staged until the owner ran reconcile."""
+    from test_vault_store_embeddings import catch_up, install_encoder
+
+    from evermatter.governance import receipts
+
+    encoder = install_encoder(monkeypatch)
+    govern(stored, BETA)
+    derived(stored)
+    catch_up(stored)
+    if pending:
+        # Interrupt settlement after placement, before the deletion record.
+        monkeypatch.setattr(lifecycle, "finish_deletion", lambda *args, **kwargs: False)
+    call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True, force_orphan=True)
+    assert tombstones(stored)[0]["state"] == ("pending" if pending else "committed")
+    [item] = tombstones(stored)[0]["manifest"]
+    catch_up(stored)
+    if not pending:
+        # Only the vault syncs. A second machine restores the page with a fresh receipt sidecar.
+        from evermatter.governance import store as governance_store
+
+        with closing(governance_store.open_connection(stored)) as sidecar:
+            sidecar.execute("DELETE FROM receipt_instance")
+            sidecar.execute("DELETE FROM receipts_head")
+            sidecar.commit()
+        receipts.append_event(
+            stored, event_type="disclosure", payload={"outcomes": []}, timestamp="2000-01-01T00:00:00Z",
+        )
+    call(stored, "manage_memory_file", operation="recover", trash_path=item["trash_path"])
+    assert lifecycle.is_tombstoned(stored, BETA)
+
+    encoder.refuse = "tide table"
+    assert catch_up(stored).owed
+    assert lifecycle.is_tombstoned(stored, BETA)
+    encoder.refuse = None
+    if pending:
+        # A disclosure can land after the drain reads the intent but before it acquires the writer.
+        finish = lifecycle.finish_recovery
+
+        def concurrent_read(*args, **kwargs):
+            monkeypatch.setattr(lifecycle, "finish_recovery", finish)
+            receipts.append_event(stored, event_type="disclosure", payload={"outcomes": []})
+            return finish(*args, **kwargs)
+
+        monkeypatch.setattr(lifecycle, "finish_recovery", concurrent_read)
+    else:
+        from evermatter.vault_store import governed
+
+        catch_up(stored)
+        [closed] = receipts._events_root(stored).glob("*/2000-01.jsonl")
+        original, stamp = closed.read_bytes(), closed.stat()
+        finish = lifecycle.finish_recovery
+
+        def edit_closed_part(*args, **kwargs):
+            # Neither the active head nor the directory entry changes during this edit.
+            closed.write_bytes(original.replace(b'"durable":false', b'"durable":true ', 1))
+            os.utime(closed, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            return finish(*args, **kwargs)
+
+        with monkeypatch.context() as changes:
+            changes.setattr(lifecycle, "finish_recovery", edit_closed_part)
+            turns = governed.recovery_turns(stored, threading.Event(), limit=8)
+            with pytest.raises(receipts.RecoveryChanged):
+                while next(turns):
+                    pass
+        closed.write_bytes(original)
+        assert lifecycle.is_tombstoned(stored, BETA)
+        assert not any(row["event_type"] == "recovery" for row in receipts.event_records(stored))
+        # Fill the current part so the successful retry must rotate before recording the recovery.
+        active = max(closed.parent.glob("*.jsonl"), key=lambda path: path.name)
+        while active.stat().st_size < 4096:
+            receipts.append_event(stored, event_type="disclosure", payload={"outcomes": []})
+        monkeypatch.setattr(receipts, "_RECEIPT_PART_BYTES", active.stat().st_size)
+    worker = semantic_drain.StoreVectorDrain(stored).start()
+    try:
+        deadline = time.monotonic() + 30
+        while lifecycle.is_tombstoned(stored, BETA):
+            assert time.monotonic() < deadline, "the page stayed hidden after embedding"
+            time.sleep(0.05)
+    finally:
+        worker.stop()
+    assert call(stored, "read_memory", path=BETA)["path"] == BETA
+    records = receipts.event_records(stored)
+    [restored] = [r for r in records if r["event_type"] == "recovery"]
+    if not pending:
+        [deleted] = [r for r in records if r["event_type"] == "deletion"]
+        assert deleted["instance_id"] != restored["instance_id"]
+
+
+def test_a_receipt_part_changed_after_the_recovery_record_keeps_the_page_staged(stored, service, monkeypatch):
+    """Defect: the terminal committed and removed both markers although a closed part changed after the first check."""
+    from test_vault_store_embeddings import catch_up, install_encoder
+
+    from evermatter.governance import receipts
+    from evermatter.vault_store import governed
+
+    install_encoder(monkeypatch)
+    receipts.append_event(stored, event_type="disclosure", payload={"outcomes": []}, timestamp="2000-01-01T00:00:00Z")
+    govern(stored, BETA)
+    derived(stored)
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True, force_orphan=True)
+    [item] = tombstones(stored)[0]["manifest"]
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="recover", trash_path=item["trash_path"])
+    catch_up(stored)
+    [closed] = receipts._events_root(stored).glob("*/2000-01.jsonl")
+    original = closed.read_bytes()
+
+    def damage(point: str) -> None:
+        if point == "recovery_record":
+            closed.write_bytes(original.replace(b'"durable":false', b'"durable":true ', 1))
+
+    monkeypatch.setattr(lifecycle, "_checkpoint", damage)
+    turns = governed.recovery_turns(stored, threading.Event(), limit=8)
+    with pytest.raises(receipts.RecoveryChanged):
+        while next(turns):
+            pass
+    assert lifecycle.is_tombstoned(stored, BETA)
+    closed.write_bytes(original)
+    assert not any(
+        row.get("phase") == "committed" and row.get("outcome") == "recovered"
+        for row in receipts.event_records(stored)
+    )
+
+
+def test_a_recovery_only_reconcile_can_settle_is_not_proven_again_at_every_sweep(stored, service, monkeypatch):
+    """Defect: an interrupted recovery pair passed the cheap ready filter at every sweep, and each sweep
+    re-read and re-verified the whole receipt history before skipping the page it can never settle."""
+    from test_vault_store_embeddings import catch_up, install_encoder
+
+    from evermatter.governance import receipts
+    from evermatter.vault_store import governed
+
+    install_encoder(monkeypatch)
+    receipts.append_event(stored, event_type="disclosure", payload={"outcomes": []}, timestamp="2000-01-01T00:00:00Z")
+    govern(stored, BETA)
+    derived(stored)
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True, force_orphan=True)
+    [item] = tombstones(stored)[0]["manifest"]
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="recover", trash_path=item["trash_path"])
+    catch_up(stored)
+    [closed] = receipts._events_root(stored).glob("*/2000-01.jsonl")
+    original = closed.read_bytes()
+    parked: dict = {}
+
+    def damage(point: str) -> None:
+        if point == "recovery_record":
+            closed.write_bytes(original.replace(b'"durable":false', b'"durable":true ', 1))
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(lifecycle, "_checkpoint", damage)
+        with pytest.raises(receipts.RecoveryChanged):
+            for _ in governed.recovery_turns(stored, threading.Event(), 8, parked):
+                pass
+    closed.write_bytes(original)
+    proofs = []
+    prove = receipts.RecoveryEvidence.__init__
+
+    def counted(self, *args, **kwargs):
+        proofs.append(1)
+        prove(self, *args, **kwargs)
+
+    monkeypatch.setattr(receipts.RecoveryEvidence, "__init__", counted)
+    turns = governed.recovery_turns(stored, threading.Event(), 8, parked)
+    for _ in range(5):
+        while next(turns):
+            pass
+    assert len(proofs) == 1, "the record without its terminal is reconcile's: one proof parks it"
+    assert lifecycle.is_tombstoned(stored, BETA)
+    [marker] = parked
+    marker.write_text(marker.read_text() + " ")  # any change to the marker earns a new proof
+    while next(turns):
+        pass
+    assert len(proofs) == 2
+
+
+def test_a_hold_that_lapses_between_the_recovery_record_and_its_terminal_still_serves_the_page(
+    stored, service, monkeypatch
+):
+    """Defect: the second stamp check enforced the hold deadline, so a record appended as the hold ran out
+    stopped before its terminal and kept both markers. The drain skips a marker that holds its record,
+    so the page stayed hidden until the owner ran reconcile."""
+    from test_vault_store_embeddings import catch_up, install_encoder
+
+    from evermatter.governance import receipts
+    from evermatter.vault_store import governed
+
+    install_encoder(monkeypatch)
+    govern(stored, BETA)
+    derived(stored)
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True, force_orphan=True)
+    [item] = tombstones(stored)[0]["manifest"]
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="recover", trash_path=item["trash_path"])
+    catch_up(stored)
+    holds_until = []
+    hold = receipts.RecoveryEvidence.hold
+
+    def remember(self, deadline):
+        holds_until.append(deadline)
+        return hold(self, deadline)
+
+    def lapse(point: str) -> None:
+        if point == "recovery_record":
+            time.sleep(max(0.0, holds_until[-1] - time.monotonic()) + 0.01)
+
+    monkeypatch.setattr(receipts.RecoveryEvidence, "hold", remember)
+    monkeypatch.setattr(lifecycle, "_checkpoint", lapse)
+    turns = governed.recovery_turns(stored, threading.Event(), limit=8)
+    deadline = time.monotonic() + 30
+    while lifecycle.is_tombstoned(stored, BETA):
+        assert time.monotonic() < deadline, "the recovered page stayed hidden"
+        next(turns)
+    records = receipts.event_records(stored)
+    assert len([row for row in records if row["event_type"] == "recovery"]) == 1
+    assert any(row.get("phase") == "committed" and row.get("outcome") == "recovered" for row in records)
     assert call(stored, "read_memory", path=BETA)["path"] == BETA
 
 

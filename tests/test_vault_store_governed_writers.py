@@ -628,3 +628,12 @@ def test_a_saved_adoption_manifest_logs_into_a_stored_log_that_no_file_projects_
 
     assert not [warning for warning in report["manifest"]["warnings"] if "log.md" in warning]
     assert b"Saved existing-vault adoption manifest" in read.owned_bytes(served, LOG)
+
+
+def test_a_folder_holding_one_page_does_not_take_the_single_page_settlement():
+    """Defect: a one-page folder's manifest has one item, so the folder entered the bounded page path."""
+    from evermatter.vault_store import governed
+
+    page = {"source_path": "Notes/a.md", "trash_path": ".trash/Notes/a.md"}
+    assert governed._page("Notes/a.md", ".trash/Notes/a.md", [page]) == "Notes/a.md"
+    assert governed._page("Notes", ".trash/Notes", [page]) is None

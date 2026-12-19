@@ -229,6 +229,14 @@ def test_linux_parent_opens_require_no_cross_mount_resolution() -> None:
     assert posix._OPENAT2_RESOLVE & posix.RESOLVE_NO_XDEV
 
 
+def test_a_second_workspace_listing_sees_a_file_just_staged(tmp_path):
+    with _held_fs().acquire(tmp_path).require() as filesystem:
+        with filesystem.parent("stage", create=True).require() as parent:
+            assert not filesystem.enumerate(parent).require()
+            (tmp_path / "stage" / "note.md").write_text("staged")
+            assert [entry.relative_path for entry in filesystem.enumerate(parent).require()] == ["note.md"]
+
+
 def test_streaming_names_yield_before_reading_the_remaining_census(tmp_path, monkeypatch):
     # A name iterator implemented by materializing children defeats disk spooling.
     held_fs = _held_fs()
