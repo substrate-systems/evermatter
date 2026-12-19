@@ -110,6 +110,8 @@ TOP_LEVEL_KEEP = frozenset(
         "continuity",
         "served_context_id",
         "capture_policy",
+        # The subjects the owner has quieted: it outranks `capture_policy`, so it must reach the agent beside it.
+        "capture_scopes",
         "episode_due",
         "abstained",
         "abstention",

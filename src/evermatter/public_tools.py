@@ -1447,7 +1447,10 @@ class MemorySettings(Wire):
     context: Literal[prominence.CONTEXTS] | None = Field(
         default=None,
         description="Limit an involvement change to conversation or coding.")
-    why: str | None = Field(default=None, description="Why the person wants it; kept with a notice change.")
+    why: str | None = Field(default=None, description="Why the person wants it; kept with a notice or domain change.")
+    domain: str | None = Field(
+        default=None,
+        description="A domain, to reset its saving value.")
     detail: Detail | None = _DETAIL
 
 
@@ -1460,6 +1463,7 @@ def _memory_settings(wire: dict[str, Any], ctx: Context) -> Translated:
             "reset": wire.get("reset"),
             "context": wire.get("context"),
             "why": wire.get("why"),
+            "domain": wire.get("domain"),
             "response_detail": wire.get("detail"),
         }.items()
         if value is not None

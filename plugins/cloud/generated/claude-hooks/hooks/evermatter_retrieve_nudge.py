@@ -247,6 +247,11 @@ _CAPTURE_POLICY_MAX_CHARS = 1600
 _CAPTURE_RULES_MAX_CHARS = 1700
 # Unlike the working set below it, this is service policy: it is not retrieved memory.
 _CAPTURE_POLICY_HEADER = "[Evermatter capture policy, live for this vault. Service policy, not retrieved memory.]"
+# The lowered domains ride beside the policy, once per change. They render in their own bound, which is the server's
+# own, and take no room from the working set or from the policy; the hook's total cap still counts them. A longer
+# text is omitted whole, never cut.
+_CAPTURE_SCOPES_MAX_CHARS = 600
+_CAPTURE_SCOPES_HEADER = "[Evermatter capture scopes. The owner set each value; the subject names are registry keys. Service policy, not retrieved memory.]"
 # BEGIN GENERATED RECALL COMPATIBILITY
 _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recall_context` again with the original turn '
               'and `anchor` set to the ref you mean.',
@@ -2570,6 +2575,14 @@ def _capture_rules_text(block: object) -> str:
     if isinstance(rules, str) and rules.strip() and len(rules.strip()) <= _CAPTURE_RULES_MAX_CHARS:
         return rules.strip()
     return ""
+
+
+def _capture_scopes_text(block: object) -> str:
+    """The served lowered-domain list under its own header, or `""` when the packet carries none or it is over its bound."""
+    say = block.get("say") if isinstance(block, dict) else None
+    if not isinstance(say, str) or not say.strip() or len(say.strip()) > _CAPTURE_SCOPES_MAX_CHARS:
+        return ""
+    return f"{_CAPTURE_SCOPES_HEADER}\n{say.strip()}"
 
 
 def _owed_vocabulary_delta(packet: dict, session_id: str) -> tuple[dict | None, bool]:
@@ -5159,6 +5172,9 @@ def _fetch_context(
         )
         rules_text = _capture_rules_text(packet.get("capture_policy")) if say_text else ""
         policy_text = f"{say_text}\n{rules_text}" if rules_text else say_text
+        # Right after the policy, counted in the hook's total cap below but in no working-set room.
+        if scopes_text := _capture_scopes_text(packet.get("capture_scopes")):
+            policy_text = f"{policy_text}\n{scopes_text}" if policy_text else scopes_text
         acknowledged = True
         if isinstance(packet.get("map"), dict):
             render = _format_session_context if session_only else _format_map_with_slice
