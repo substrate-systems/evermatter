@@ -636,6 +636,7 @@ def test_audit_resolves_explicit_extension_attachment_links(vault: Path) -> None
     att_dir = vault / "Knowledge Base" / "Sources" / "Articles" / "_attachments"
     att_dir.mkdir(parents=True, exist_ok=True)
     (att_dir / "egcg-supplements.pdf").write_bytes(b"%PDF-1.4 fake\n")
+    (att_dir / "Panel：side.png").write_bytes(b"diagram")
 
     insight = (
         vault / "Knowledge Base" / "Notes" / "Insights"
@@ -644,12 +645,13 @@ def test_audit_resolves_explicit_extension_attachment_links(vault: Path) -> None
     insight.write_text(
         insight.read_text(encoding="utf-8")
         + "\n\nReference: "
-        + "[[Knowledge Base/Sources/Articles/_attachments/egcg-supplements.pdf]]\n",
+        + "[[Knowledge Base/Sources/Articles/_attachments/egcg-supplements.pdf]]\n"
+        + "[[Sources/Articles/_attachments/Panel：side.png]]\n",
         encoding="utf-8",
     )
 
     report = audit_module.audit(vault, categories=["broken_wikilink"])
-    bad = [f for f in report.findings if "egcg-supplements.pdf" in f.detail]
+    bad = [f for f in report.findings if "egcg-supplements.pdf" in f.detail or "Panel：side.png" in f.detail]
     assert not bad, [f.as_dict() for f in bad]
 
 
