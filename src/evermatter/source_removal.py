@@ -209,7 +209,7 @@ def _review(root: Path, reference: str) -> Review:
                 "Remove this Source?", f"“{found.title}” goes for good. This cannot be undone. {NOTICE}",
                 [(heading, bounded(entries)) for heading, entries in plan.values() if entries],
                 [Option("Remove this Source", lambda: _remove(root, reference, found))],
-                _digest(found.confirmed),
+                _digest(found),
             )
     if marker is None or not (choices := _choices(root, marker, _returned(root, marker))):
         raise _stale("this Source was already removed" if marker else "this Source is not there")
@@ -265,10 +265,11 @@ def _returned(root: Path, marker: removal.Marker) -> list[removal.Returned]:
     return removal.returned_files(root) if marker.returned else []
 
 
-def _digest(confirmed: removal.Confirmed) -> str:
-    pages, originals, rewrites = confirmed.content()
+def _digest(found: removal_set.SourceSet) -> str:
+    # The shared files too: when the other Source has gone by now, a file that the page showed as staying would go.
+    pages, originals, rewrites = found.confirmed.content()
     return removal.digest(json.dumps([
-        pages, originals, {rel: hashlib.sha256(body).hexdigest() for rel, body in rewrites.items()},
+        pages, originals, {rel: hashlib.sha256(body).hexdigest() for rel, body in rewrites.items()}, found.shared,
     ], sort_keys=True))
 
 

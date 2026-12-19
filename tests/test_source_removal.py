@@ -376,9 +376,13 @@ def test_two_filings_of_one_pooled_original_go_one_after_the_other(vault, browse
 
         plan = ask(vault, f"{filed[0]}.md")
         assert plan["files_that_stay"]["total"] == 1, plan
+        _, while_shared = opened(browser, ask(vault, f"{filed[1]}.md"))
         confirmed(browser, vault, f"{filed[0]}.md")
         finish(vault)
         assert physical.is_file()
+        # That page said that the bytes stay, and now they would go.
+        again = browser.post(CONFIRM_PATH, data={**while_shared, "choice": "0"})
+        assert "Nothing was removed" in again.text and f"{filed[1]}.md" in held(vault)
         confirmed(browser, vault, f"{filed[1]}.md")
         finish(vault)
         assert not physical.exists()
