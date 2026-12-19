@@ -932,6 +932,20 @@ def test_a_resolver_that_never_names_its_bytes_still_fails_closed_without_a_mark
     assert freshness.mark_external_pending(epoch_probe) == clock_before + 1
 
 
+@pytest.mark.parametrize("title", ["Cafe notes", "Cafe\u0301 notes"], ids=["composed", "decomposed"])
+def test_a_page_titled_in_decomposed_unicode_still_lets_a_full_rebuild_publish(tmp_path: Path, title: str) -> None:
+    """The resolver keys titles composed (NFC); a proof that compared them decomposed never published."""
+    root = tmp_path / "vault"
+    (root / "Knowledge Base/Notes/Insights").mkdir(parents=True)
+    # Written as an escape: an editor that normalizes the file would otherwise compose it.
+    (root / PAGE_A).write_text(_page(title, "A plain claim."), encoding="utf-8")
+    _seed_live_freshness(root)
+
+    EpistemicGraphIndex(root).rebuild_all()
+
+    assert EpistemicGraphIndex(root).available() is True
+
+
 # ---------------------------------------------------------------------------
 # Process lifetime, as distinct from the write path
 # ---------------------------------------------------------------------------

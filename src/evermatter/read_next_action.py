@@ -210,6 +210,7 @@ def _cut_blocks(packet: Mapping[str, Any]) -> list[str]:
             stage.startswith(DISCOVERY_STAGE_PREFIX) and stage != f"{DISCOVERY_STAGE_PREFIX}_links" for stage in stages
         ),
         "positions": "working_set.positions" in stages,
+        "rules in force": "working_set.standing_rules" in stages,
         "topic profiles": "working_set.profiles" in stages,
     }
     return [block for block, was_cut in cut.items() if was_cut]

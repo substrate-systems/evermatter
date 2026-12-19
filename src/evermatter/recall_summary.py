@@ -8,8 +8,8 @@ names the packet itself lists.
 `project` is the MCP seam's split of that same packet into `compact` (the
 default) and `full`. Compact keeps one closed list of keys; everything else a
 full reply carries under `diagnostics`. A block that is empty, unavailable or
-unchanged leaves the compact reply; `limits` or `user_summary` say what that
-means for the agent.
+unchanged leaves the compact reply, except the rules in force, which stay in
+every state; `limits` or `user_summary` say what that means for the agent.
 """
 
 from __future__ import annotations
@@ -50,6 +50,7 @@ _LIMIT_PLANNING_ROUTE = " Use <tool> if the answer depends on current plans."
 _LIMIT_PLANNING_AGENDA = "The agenda shows only the dated and waiting items of <names>."
 _LIMIT_INCOMPLETE_RECORDS = "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: check query_records before saying what the person has, bought or planned."
 _LIMIT_COLLECTIONS_UNAVAILABLE = "The list of Records collections could not be loaded; query_records lists them."
+_LIMIT_RULES_OFF = "Rules in force were not checked: that check is turned off on this server."
 
 _LIMIT_CAP = 4
 
@@ -57,6 +58,7 @@ _LIMIT_CAP = 4
 _BLOCK_NAMES = {
     "skills": "the Records list",
     "positions": "recorded positions",
+    "standing_rules": "rules in force",
     "domain_profiles": "topic profiles",
     "domain_registers": "topic vocabulary",
     "task_context": "the leads for this message",
@@ -76,6 +78,8 @@ _FIT_REASONS = frozenset({"budget", "lane_truncated"})
 _LANE_TRUNCATED = "lane_truncated"
 _LANE_FAILED = "lane_failed"
 _UNAVAILABLE = "unavailable"
+#: The standing-rules reasons that mean an operator turned the check off: the slice, or the block's own budget at 0.
+_RULES_OFF = frozenset({"slice_off", "disabled"})  # nosemgrep: ep-word-set -- closed reasons the block declares.
 #: The entry states of the `records` block (`records_rows`) that carry rows.
 _SERVED_STATES = frozenset({"ready", "partial"})  # nosemgrep: ep-word-set -- closed states the records block declares.
 _UNCHANGED = "unchanged"
@@ -95,6 +99,8 @@ TOP_LEVEL_KEEP = frozenset(
         "limits",
         "next_action",
         "positions",
+        # The rules in force on the turn's leads, in every state: "no rule" and "could not check" differ.
+        "standing_rules",
         # The owner's dated agenda, which follows `positions`: its counts, rows and what it could not check.
         "agenda",
         "stance",
@@ -132,6 +138,7 @@ TOP_LEVEL_KEEP = frozenset(
 #: under `diagnostics.blocks.<name>.fields`.
 BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     "positions": frozenset({"about", "items"}),
+    "standing_rules": frozenset({"about", "state", "reason", "supersession", "items", "overflow_refs", "omitted"}),
     "stance": frozenset({"items"}),
     "task_context": frozenset({"candidates", "methods"}),
     "turn_slice": frozenset({"description", "items"}),
@@ -144,6 +151,7 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
 #: Item-list keys inside a kept block whose items the projection reduces.
 _BLOCK_ITEM_LISTS: Mapping[str, tuple[str, ...]] = {
     "positions": ("items",),
+    "standing_rules": ("items",),
     "stance": ("items",),
     "task_context": ("candidates",),
     "turn_slice": ("items",),
@@ -187,6 +195,12 @@ ITEM_KEEP = frozenset(
 )
 
 METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract", "skill"})
+#: Item keys a block keeps beyond ITEM_KEEP: a rule's page, whether it shares the turn's words, and the rule it replaced.
+_BLOCK_ITEM_KEEP: Mapping[str, frozenset[str]] = {
+    "standing_rules": ITEM_KEEP | frozenset({"page_ref", "shares_turn_terms", "replaced"}),
+}
+#: The blocks whose every state the compact reply keeps, so a client tells "none" from "could not check".
+_EVERY_STATE = frozenset({"standing_rules"})
 #: A task lead also keeps the connections the allowance already charged it with (`context_task.item_line`), so an
 #: agent reading the compact reply sees a fact another page records about the lead, and the count it left out.
 CANDIDATE_ITEM_KEEP = ITEM_KEEP | frozenset({"links", "links_omitted", "links_truncated"})
@@ -295,7 +309,7 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]
     reasons = {str(e.get("reason") or "") for e in entries}
 
     fired = dict.fromkeys(
-        ("out_of_time", "did_not_fit", "unavailable", "profiles_unread", "collections_unavailable", "stale",
+        ("out_of_time", "did_not_fit", "unavailable", "rules_off", "profiles_unread", "collections_unavailable", "stale",
          "collections_reached", "planning_reached", "incomplete_records"),
         False,
     )
@@ -317,7 +331,10 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]
         if not isinstance(block, Mapping):
             continue
         state = block.get("state") or block.get("reason")
-        if state == _UNAVAILABLE:
+        if state == _UNAVAILABLE and name == "standing_rules" and block.get("reason") in _RULES_OFF:
+            # Turned off by the operator, not unreadable: said in its own words.
+            fired["rules_off"] = True
+        elif state == _UNAVAILABLE:
             unavailable_words.append(_BLOCK_NAMES[name])
     if "task_lookup_unavailable" in reasons:
         unavailable_words.append(_BLOCK_NAMES["task_context"])
@@ -392,6 +409,7 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]
             if unavailable_words
             else _LIMIT_UNAVAILABLE.replace(" (<blocks>)", "")
         ),
+        "rules_off": _LIMIT_RULES_OFF,
         "profiles_unread": _LIMIT_PROFILES_UNREAD,
         "collections_unavailable": _LIMIT_COLLECTIONS_UNAVAILABLE,
         "stale": _LIMIT_STALE,
@@ -546,13 +564,13 @@ def _compact_block(name: str, block: Any) -> dict[str, Any] | None:
     if not isinstance(block, Mapping):
         return block if block else None
     state = block.get("state") or block.get("reason")
-    if state in {"empty", _UNAVAILABLE, _UNCHANGED} or block.get("unchanged") is True:
+    if name not in _EVERY_STATE and (state in {"empty", _UNAVAILABLE, _UNCHANGED} or block.get("unchanged") is True):
         return None
     kept = BLOCK_KEEP[name]
     out = {key: value for key, value in block.items() if key in kept}
     for key in _BLOCK_ITEM_LISTS.get(name, ()):
         if key in out:
-            out[key] = _reduce_list(block, key, ITEM_KEEP)
+            out[key] = _reduce_list(block, key, _BLOCK_ITEM_KEEP.get(name, ITEM_KEEP))
     if name == "task_context":
         if isinstance(out.get("candidates"), list):
             out["candidates"] = [_reduce_candidate(item) for item in block["candidates"]]
@@ -578,7 +596,7 @@ def _block_diagnostics(name: str, block: Any) -> dict[str, Any] | None:
         if (name, key) == ("task_context", "candidates"):
             dropped = [_dropped_candidate_fields(item) for item in value]
         else:
-            dropped = [_dropped_item_fields(item, ITEM_KEEP) for item in value]
+            dropped = [_dropped_item_fields(item, _BLOCK_ITEM_KEEP.get(name, ITEM_KEEP)) for item in value]
         if any(dropped):
             items[key] = dropped
     if name == "task_context":
