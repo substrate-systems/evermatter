@@ -638,8 +638,10 @@ def reads_video(row: link_providers.ProviderRow) -> bool:
 
 def names_video(canonical: str) -> bool:
     """Whether a `media-text` row reads the video at `canonical`; no for a channel, a playlist or any other page."""
+    if policy.item_of(canonical) is None:  # first, because it also answers for an address that does not parse
+        return False
     row = policy.host_row((urlsplit(canonical).hostname or "").lower())
-    return row is not None and row.route == "media-text" and reads_video(row) and policy.item_of(canonical) is not None
+    return row is not None and row.route == "media-text" and reads_video(row)
 
 
 def parts_for(vault_root: Path, canonical: str, sources: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:

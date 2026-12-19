@@ -9784,23 +9784,27 @@ def _with_video_parts(vault_root: Path, result: dict, *, frontmatter_only: bool)
     A later chat finds this page by search and has no link to save again. The page's `discussion` names a data file that
     is too long to open, so the read itself gives the call that reads the comments. It stands before the long body.
     """
-    from . import link_comments
+    from . import acquisition_policy, link_comments
 
-    url = (result.get("frontmatter") or {}).get("url")
+    frontmatter = result.get("frontmatter") or {}
+    url = frontmatter.get("url")
     if (
         frontmatter_only
         or "body" not in result
         or result.get("release_level", egress_module.LEVEL_FULL) != egress_module.LEVEL_FULL
+        or frontmatter.get("type") != "source"
         or not isinstance(url, str)
-        or not link_comments.names_video(url)
+        or (item := acquisition_policy.item_of(url)) is None
+        or not link_comments.names_video(item.address)
     ):
         return result
     try:
-        parts = link_comments.parts(vault_root, url)
-    except Exception:  # noqa: BLE001 - the state of a part never breaks a page read
+        # The canonical address, because the record of a video is kept under it and a Source can hold a share link.
+        parts = link_comments.parts(vault_root, item.address)
+    except Exception:  # noqa: BLE001 - the state of a part never breaks a page read; the read says it is unknown
         log.debug("video parts: page read parts unavailable", exc_info=True)
-        return result
-    return result if parts is None else {"parts": parts, **result}
+        parts = None
+    return {"parts": parts, **result} if parts is not None else {"parts_unchecked": True, **result}
 
 
 def _with_cited_by(vault_root: Path, result: dict, *, frontmatter_only: bool) -> dict:

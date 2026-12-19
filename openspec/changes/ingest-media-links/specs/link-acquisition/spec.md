@@ -311,6 +311,10 @@ When a Source holds the content of a `media-text` link and its `comments` part i
 - **WHEN** an agent finds the Source of a saved video by search and reads the page
 - **THEN** the reply lists the parts, with the call that reads the comments
 
+#### Scenario: A page read cannot tell the state of the parts
+- **WHEN** the lookup behind the parts fails or cannot answer during a page read
+- **THEN** the read returns the page whole with `parts_unchecked`
+
 #### Scenario: The comments can be read
 - **WHEN** a reply lists `comments` as `present`
 - **THEN** the part carries the whole call that reads the comments on the surface that answers, most liked first

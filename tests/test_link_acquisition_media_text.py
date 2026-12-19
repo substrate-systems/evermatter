@@ -584,6 +584,14 @@ def test_a_read_of_a_saved_video_says_how_to_read_its_comments(saves, video):
     assert "comment 2" in json.dumps(rows)
 
 
+def test_a_page_with_an_address_that_does_not_parse_still_reads(saves):
+    """Every page read asks whether the page's address is a video, so a typed address must not break the read."""
+    saves.save("https://[your-site]/post", content="Words about a garden.", source_kind="article")
+    (stored,) = (p for p in (saves.vault / "Knowledge Base" / "Sources").rglob("*.md") if "[your-site]" in p.read_text(encoding="utf-8"))
+    page = saves.read(stored.relative_to(saves.vault).as_posix())
+    assert "Words about a garden." in page["body"] and "parts" not in page
+
+
 def test_a_video_named_like_a_section_heading_keeps_its_page_whole(saves, video):
     """The frontmatter holds the title and the uploader. Text written at a heading found there destroys the address."""
     heading = "## Extracted text"
