@@ -950,7 +950,9 @@ def test_the_framing_names_the_categories_the_vaults_curation_reads_and_hides_th
     restricted = _activate(profiles_vault, GAMES_TURN, who=_external())["domain_profiles"]["about"]
 
     assert "house_aim" in owner and "requirement" in owner
+    assert "`fields.topics`" in owner
     assert "offer it as a line" in restricted and "house_aim" not in restricted
+    assert "`fields.topics`" not in restricted
 
 
 # --------------------------------------------------------------------------- #
