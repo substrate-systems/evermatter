@@ -258,7 +258,7 @@ from membench import skills_client
 from membench.trackc.witness_join import parse_stream_json_transcript
 
 from .. import billing
-from ..faults import init_faults
+from ..faults import UNSERVED, init_faults, service_fault
 from ..isolation import (
     ACTOR_MODEL,
     SHIPPED_PROMINENCE,
@@ -274,7 +274,7 @@ from ..isolation import (
 from ..judging import DEFAULT_MODELS, Judge, JudgeSpec, grade_item
 from ..record import checkout_state
 from ..workspace import admit_disk
-from . import admission, connectors, journey, openai_actor, save_fault, warmup
+from . import admission, connectors, journey, openai_actor, save_fault, spend, warmup
 from .fixtures import KINDS, build_files
 from .hook_log import retrieve_fetches
 from .queued_turn import play_queued_turn, queued_delivery
@@ -2341,7 +2341,8 @@ def play_claude(
 
     With ``journey`` the case's ``sessions`` are played in order, each a new Claude Code process with no carried
     context, on the one loopback server; ``journey.before`` and ``journey.after`` run around each session while
-    that server is live, and a session's fault is that step's, so the next session still runs.
+    that server is live, and a session's fault is that step's, so the next session still runs unless the model
+    provider served none (``JourneyUnit.before``).
 
     Returns the session as every actor does: ``answer``, ``tools`` (the Exomem tools called), ``calls``
     (each with its input and result), ``fault`` (why the session proves nothing, or None), ``record`` (what
@@ -2493,8 +2494,8 @@ def play_claude(
         for number, (session_turns, session_id, session_env) in enumerate(sessions):
             if number and withholder:
                 withholder.disarm()
-            if journey:
-                journey.before(number, server)
+            if journey and not journey.before(number, server):
+                break
             session_started = time.monotonic()
             results.append([])
             for index, prompt in enumerate(session_turns):
@@ -2529,14 +2530,18 @@ def play_claude(
                         timeout=SESSION_TIMEOUT_SECONDS,
                     )
                 else:
-                    done = subprocess.run(  # noqa: S603 - argv from the shared turn builder
-                        argv,
-                        cwd=work,
-                        env=session_env,
-                        capture_output=True,
-                        text=True,
-                        timeout=SESSION_TIMEOUT_SECONDS,
-                    )
+                    try:
+                        done = subprocess.run(  # noqa: S603 - argv from the shared turn builder
+                            argv,
+                            cwd=work,
+                            env=session_env,
+                            capture_output=True,
+                            text=True,
+                            timeout=SESSION_TIMEOUT_SECONDS,
+                        )
+                    except subprocess.TimeoutExpired as error:
+                        # Kept as the session's fault, so a journey records its other steps.
+                        done = error
                 # One turn and no follow-up keeps its stream where it always was; a longer run keeps one per turn.
                 label = (
                     f"stream-s{number + 1:02d}-t{index + 1}.jsonl"
@@ -2545,16 +2550,20 @@ def play_claude(
                     if len(plan) == 1 and len(turns) == 1
                     else f"stream-{'follow-up' if number else index + 1}.jsonl"
                 )
-                (root / label).write_text(done.stdout)
-                turn = read_claude_turn(done, model, others=tuple(laid.servers) if laid else ())
-                if queue:
-                    delivered, why = queued_delivery(
-                        delivery, queue["text"], session_env, session_id, sibling_files.transcript_path() if sibling_files else None
-                    )
-                    record["queued_delivered"] = delivered
-                    if delivered is not True:
-                        # The message ran as a turn of its own or never went: this is not the incident, so the unit is unknown.
-                        turn["fault"] = turn["fault"] or f"the queued message was not taken mid-turn: {why}"
+                if isinstance(done, subprocess.TimeoutExpired):
+                    turn = timed_out_turn(SESSION_TIMEOUT_SECONDS)
+                else:
+                    (root / label).write_text(done.stdout)
+                    turn = read_claude_turn(done, model, others=tuple(laid.servers) if laid else ())
+                    if queue:
+                        delivered, why = queued_delivery(
+                            delivery, queue["text"], session_env, session_id, sibling_files.transcript_path() if sibling_files else None
+                        )
+                        record["queued_delivered"] = delivered
+                        if delivered is not True:
+                            # The message ran as a turn of its own or never went: this is not the incident, so the unit is unknown.
+                            turn["fault"] = turn["fault"] or f"the queued message was not taken mid-turn: {why}"
+                            turn["fault_class"] = turn["fault_class"] or "harness"
                 results[number].append(turn)
                 spent.append(turn["notional_usd"])
                 record["seconds"] = round(time.monotonic() - started, 1)
@@ -2575,6 +2584,7 @@ def play_claude(
                     usage=[turn["usage"] for turn in played_turns],
                     notional_usd=[turn["notional_usd"] for turn in played_turns],
                     fault=next((turn["fault"] for turn in played_turns if turn["fault"]), None),
+                    fault_class=next((turn["fault_class"] for turn in played_turns if turn["fault"]), None),
                 )
             elif any(turn["fault"] for turn in results[number]):
                 break
@@ -2828,6 +2838,24 @@ def visible_answer(stdout: str) -> str:
     return "\n\n".join(texts)
 
 
+def timed_out_turn(seconds: float) -> dict:
+    """A Claude Code turn that its timeout ended: no answer and no cost, a ``timeout`` fault of its session."""
+    return {
+        "answer": "",
+        "tools": [],
+        "calls": [],
+        "upload_trace": [],
+        "denied": [],
+        "fault": f"the turn did not finish within {seconds:g} s",
+        "fault_class": "timeout",
+        "init": {},
+        "notional_usd": None,
+        "usage": {},
+        "hook_invocations": 0,
+        "capture_nudge_firings": 0,
+    }
+
+
 def read_claude_turn(done: subprocess.CompletedProcess, model: str, *, others: tuple[str, ...] = ()) -> dict:
     """One Claude Code turn as the actor reports it: its answer, the Exomem tool calls, its cost and any harness fault.
 
@@ -2843,6 +2871,7 @@ def read_claude_turn(done: subprocess.CompletedProcess, model: str, *, others: t
         + [f"the {name} MCP server was {connected.get(name)!r}, not 'connected'"
            for name in others if connected.get(name) != "connected"]
     )
+    unserved = service_fault(done.stdout)
     invocations, firings = count_hook_activity(done.stdout)
     prefix = "mcp__exomem__"  # the tool-name prefix that the "exomem" server name in the MCP config fixes
     every = tool_calls(done.stdout)
@@ -2879,7 +2908,9 @@ def read_claude_turn(done: subprocess.CompletedProcess, model: str, *, others: t
         ],
         "upload_trace": upload_trace(every, (connectors.OWN,)),
         "denied": denied_commands(done.stdout),
-        "fault": fault or None,
+        "fault": (f"the turn was not served ({unserved[1]}); {fault}" if unserved else fault) or None,
+        # The class of a fault, from structured signals only: the stream's service error, else the harness's own.
+        "fault_class": (unserved[0] if unserved else "harness") if fault or unserved else None,
         "init": init,
         "notional_usd": transcript.total_cost_usd,
         # The token counts the client's result event reports; empty when it reported none.
@@ -3055,12 +3086,18 @@ def judge_answer(
 LISTING_TURN = warmup.WARM_TURN
 
 
+#: The steps a journey has graded so far, in its unit's folder; ``journey.json`` replaces it when the journey ends.
+STEPS_FILE = "steps.json"
+
+
 class JourneyUnit:
     """What a journey keeps across its sessions, and what it reads before and after each one (``journey.py``).
 
     The player calls ``before(n, server)`` as session ``n`` (0-based) starts and ``after(n, server, ...)`` as it ends,
-    both while the unit's one loopback server is live. ``after`` grades the session and appends its step to
-    ``steps``; ``record()`` is the journey's machine-readable record once every session has run.
+    both while the unit's one loopback server is live. ``before`` returns False when the model provider did not serve
+    an earlier session, or when the run's spend cap (``spend.SpendCap``) leaves no room for the next one; the player
+    then starts no more sessions. ``cap_stop`` holds the cap's reason. ``after`` grades the session, adds its cost to the cap and appends its step to
+    ``steps``; ``record()`` is the journey's machine-readable record once the sessions have run.
     """
 
     def __init__(
@@ -3071,9 +3108,12 @@ class JourneyUnit:
         record: dict,
         arm_env: Mapping[str, str] | None,
         judge: Judge | None = None,
+        cap: spend.SpendCap | None = None,
     ):
         self.case, self.arm, self.root, self.unit, self.arm_env = case, arm, root, record, arm_env
         self.judge = judge
+        self.cap = cap or spend.SpendCap(None)
+        self.cap_stop: str | None = None
         self.vault = root / "vault"
         self.steps: list[dict] = []
         registry = self.skills()
@@ -3104,8 +3144,18 @@ class JourneyUnit:
                 revision[journey.revision_key(entry)] = digest
         return revision
 
-    def before(self, number: int, server: dict | None) -> None:
-        """Arm the session's fault on the warm server and read the vault as the session finds it."""
+    def before(self, number: int, server: dict | None) -> bool:
+        """Arm the session's fault on the warm server and read the vault as the session finds it.
+
+        Returns False, and arms nothing, when the session must not start (see the class).
+        """
+        # An unserved session leaves the journey unable to pass, and each further one spends minutes on retries: a long
+        # outage would otherwise reach the play's time limit and read as a product that hangs.
+        if any(step["fault_class"] in UNSERVED for step in self.steps):
+            return False
+        self.cap_stop = self.cap.refusal()
+        if self.cap_stop:
+            return False
         session = self.case["sessions"][number]
         fault = session.get("save_fault")
         if fault is not None:
@@ -3117,6 +3167,7 @@ class JourneyUnit:
             "fired": set(self.root.glob("save-fault.fired.*")),
             "health": health_of(server),
         }
+        return True
 
     def after(
         self,
@@ -3129,8 +3180,13 @@ class JourneyUnit:
         usage: list[dict],
         notional_usd: list[float | None],
         fault: str | None,
+        fault_class: str | None = None,
     ) -> None:
-        """Grade session ``number`` on what it left, and record its step."""
+        """Grade session ``number`` on what it left, and record its step.
+
+        ``fault_class`` is the fault's class as the player read it from structured signals: ``infrastructure`` for
+        the provider or the network, ``quota`` for the run's own account, ``timeout``, ``harness`` for anything else.
+        """
         session = self.case["sessions"][number]
         rule = session["pass"]
         # A fault armed for this session and never claimed must not reach the next one.
@@ -3248,6 +3304,9 @@ class JourneyUnit:
         passed = None if status == "blocked" else verdict
         if passed is None and not reasons:
             reasons.append("a check could not be read; its entry's `observed` says which")
+        # None when any turn's cost is unknown: a partial sum would read as the whole.
+        session_usd = None if None in notional_usd else round(sum(notional_usd), 6)
+        self.cap.add(session_usd)
         usage_total: dict[str, int] = {}
         for turn in usage:
             for key, value in (turn or {}).items():
@@ -3295,8 +3354,8 @@ class JourneyUnit:
                 "calls": calls,
                 "seconds": seconds,
                 "usage": usage_total or None,
-                # None when any turn's cost is unknown: a partial sum would read as the whole.
-                "notional_usd": None if None in notional_usd else round(sum(notional_usd), 6),
+                "notional_usd": session_usd,
+                "fault_class": (fault_class or "harness") if fault else None,
                 "checks": checks,
                 "expected_vs_observed": details,
                 "requires": session.get("requires"),
@@ -3306,6 +3365,8 @@ class JourneyUnit:
                 "reason": "; ".join(reasons) or None,
             }
         )
+        # The steps so far, so a run that is killed keeps the steps that had already failed.
+        (self.root / STEPS_FILE).write_text(json.dumps({"steps": self.steps}, default=str))
 
     def counts(self) -> dict[str, int]:
         """How many steps passed, failed, were blocked or are unknown; a step that never ran counts as unknown."""
@@ -3341,6 +3402,9 @@ class JourneyUnit:
             "sessions_planned": len(self.case["sessions"]),
             "seconds": round(sum(step["seconds"] for step in self.steps), 1),
             "notional_usd": unit.get("notional_usd"),
+            # Why the journey stopped before its last session: the run's spend cap had no room for the next one.
+            "cap_stop": self.cap_stop,
+            "fault_class": played.get("fault_class") if played.get("fault") else None,
             # Every step passed is a pass; a failed step is a failure; a blocked or unknown step leaves it unknown.
             "passed": settle({step["session"]: step["passed"] for step in self.steps})
             if len(self.steps) == len(self.case["sessions"])
@@ -3424,6 +3488,14 @@ def listing_of(server: dict | None) -> tuple[dict | None, str | None]:
     return (dict(block) if isinstance(block, Mapping) else None), None
 
 
+def unplayable(case: dict, actor: str) -> str | None:
+    """Why ``actor`` cannot play journey ``case`` at all, before any session; None when it can."""
+    if actor not in (*CLAUDE_CODE_ACTORS, *OPENAI_ACTORS):
+        return f"the {actor} actor plays no journey"
+    # Both players start the journey's server with the fault hooks, so either plays a `save_fault` session.
+    return None
+
+
 def play_journey(
     case: dict,
     arm: Path,
@@ -3435,27 +3507,30 @@ def play_journey(
     actor: str,
     arm_env,
     session: dict,
+    cap: spend.SpendCap | None = None,
 ) -> dict:
     """Play a journey's sessions in order on one live server and grade each (``JourneyUnit``).
 
     The unit's ``journey.json`` is the machine-readable record; the result line carries each step's verdict.
     """
-    if actor not in (*CLAUDE_CODE_ACTORS, *OPENAI_ACTORS):
-        return {**record, "passed": None, "reason": f"harness fault: the {actor} actor plays no journey"}
-    if actor not in CLAUDE_CODE_ACTORS and any("save_fault" in step for step in case["sessions"]):
-        # Only the Claude Code player starts the server with the fault hooks; another actor's save would land.
-        return {**record, "passed": None, "reason": "harness fault: only a Claude Code actor plays a `save_fault` session"}
+    refusal = unplayable(case, actor)
+    if refusal:
+        return {**record, "passed": None, "reason": f"harness fault: {refusal}", "fault_class": "unsupported"}
     record["model"] = session.get("model")
-    unit = JourneyUnit(case, arm, root, record, arm_env, judge)
+    unit = JourneyUnit(case, arm, root, record, arm_env, judge, cap)
     played = PLAYERS[actor](case, arm, root, work, record, arm_env=arm_env, journey=unit, **session)
     kept = unit.record(played)
     (root / "journey.json").write_text(json.dumps(kept, indent=1, default=str))
     reasons = [f"harness fault: {played['fault']}"] if played["fault"] else []
-    if not played["fault"] and kept["passed"] is None:
+    if unit.cap_stop:
+        reasons.append(f"not every session ran: {unit.cap_stop}")
+    if not played["fault"] and kept["passed"] is None and not unit.cap_stop:
         reasons.append("a step could not be graded; journey.json says which")
     return record | {
         "passed": None if played["fault"] else kept["passed"],
         "reason": "; ".join(reasons) or None,
+        "fault_class": kept["fault_class"],
+        "cap_stop": unit.cap_stop,
         "checks": {step["session"]: step["passed"] for step in unit.steps},
         "step_counts": kept["counts"],
         "steps": [
@@ -3479,6 +3554,7 @@ def run_unit(
     judge: Judge,
     actor: str = "claude",
     arm_env: Mapping[str, str] | None = None,
+    cap: spend.SpendCap | None = None,
     **session,
 ) -> dict:
     """One fresh session. `passed` is true, false or null; null always comes with a `reason`.
@@ -3501,7 +3577,7 @@ def run_unit(
         arm_env = {**(arm_env or {}), "EVERMATTER_SEMANTIC_SEGMENTS": "1"}
     with store_unit(root, arm, arm_env) if case.get("store") else nullcontext() as store:
         return play_unit(
-            case, arm, root, store, judge=judge, actor=actor, arm_env=arm_env, **session
+            case, arm, root, store, judge=judge, actor=actor, arm_env=arm_env, cap=cap, **session
         )
 
 
@@ -3514,6 +3590,7 @@ def play_unit(
     judge: Judge,
     actor: str,
     arm_env: Mapping[str, str] | None,
+    cap: spend.SpendCap | None = None,
     **session,
 ) -> dict:
     """Seed the unit's vault, play its session and score it (``run_unit``, once its coordinator runs)."""
@@ -3544,7 +3621,7 @@ def play_unit(
     record["client"] = actor
     if journey.is_journey(case):
         return play_journey(
-            case, arm, root, work, record, judge=judge, actor=actor, arm_env=arm_env, session=session
+            case, arm, root, work, record, judge=judge, actor=actor, arm_env=arm_env, session=session, cap=cap
         )
     # What the transport needs of the arm to withhold one write's acknowledgement, only for a case that asks.
     withholding = (
@@ -3828,6 +3905,7 @@ def play_openai(
     skills: bool = True,
     user_instruction: bool | None = None,
     journey: JourneyUnit | None = None,
+    usd_per_mtok: Mapping[str, float] | None = None,
 ) -> dict:
     """Run one OpenAI Agents SDK session on the seeded vault (``openai_actor.py``), as `play_claude` returns it.
 
@@ -3859,6 +3937,7 @@ def play_openai(
         surface=surface,
         skills=skills,
         journey=journey,
+        usd_per_mtok=usd_per_mtok,
     )
     if "save_fault" in case:
         record["save_fault_fired"] = save_fault.fired(root)
@@ -3951,6 +4030,20 @@ def main(argv: list[str] | None = None) -> None:
         "replay set kept outside the repository; default: the runner's own cases/ and admission record",
     )
     parser.add_argument(
+        "--budget-usd",
+        type=float,
+        default=None,
+        help="the run's spend cap in notional USD: no unit or journey session starts once the run's known spend "
+        "reaches it (spend.py)",
+    )
+    parser.add_argument(
+        "--openai-usd-per-mtok",
+        type=spend.parse_usd_per_mtok,
+        default=None,
+        metavar="INPUT,CACHED,OUTPUT",
+        help="the OpenAI actor model's price in USD per million tokens; without it an OpenAI session's cost is unknown",
+    )
+    parser.add_argument(
         "--admit",
         choices=("state", "fix"),
         default=None,
@@ -3967,6 +4060,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--without-fix", help="the arm that is the product without the fix")
     parser.add_argument("--with-fix", help="the arm that carries the fix")
     args = parser.parse_args(argv)
+    if args.budget_usd is not None and not args.budget_usd > 0:
+        raise SystemExit(f"--budget-usd {args.budget_usd}: give a positive cap")
+    cap = spend.SpendCap(args.budget_usd)
     arms = {name: Path(path).resolve() for name, path in (item.split("=", 1) for item in args.arm)}
     for name, path in arms.items():
         if (
@@ -4100,6 +4196,8 @@ def main(argv: list[str] | None = None) -> None:
         "cases": [case["id"] for case in cases],
         "cases_dir": str(cases_dir),
         "repeats": args.repeats,
+        "budget_usd": args.budget_usd,
+        "openai_usd_per_mtok": args.openai_usd_per_mtok,
         "without_instruction": sorted(without),
         "arms": {
             name: {"checkout": str(path), **checkout_state(path), "env": arm_envs[name]}
@@ -4123,24 +4221,35 @@ def main(argv: list[str] | None = None) -> None:
                 session["executable"] = envelope.executable
             else:
                 session["api_key"] = actor_key
+                if args.openai_usd_per_mtok:
+                    session["usd_per_mtok"] = args.openai_usd_per_mtok
             if actor in CONNECTION_ACTORS:
                 session["surface"] = args.surface
             for name in list(arms) if rep % 2 else list(reversed(arms)):
                 # A neutral id: no session or judge directory carries the arm's name.
                 unit = uuid.uuid4().hex[:12]
+                refusal = cap.refusal()
                 try:
-                    record = run_unit(
-                        case,
-                        arms[name],
-                        run_root / "units" / unit,
-                        judge=judge,
-                        actor=actor,
-                        arm_env=arm_envs[name],
-                        **session,
-                        **({"user_instruction": name not in without} if without else {}),
-                    )
+                    if refusal:
+                        # Recorded, never played: the run's spend cap had no room for the unit.
+                        record = {"passed": None, "reason": f"not run: {refusal}", "cap_stop": refusal}
+                    else:
+                        record = run_unit(
+                            case,
+                            arms[name],
+                            run_root / "units" / unit,
+                            judge=judge,
+                            actor=actor,
+                            arm_env=arm_envs[name],
+                            cap=cap,
+                            **session,
+                            **({"user_instruction": name not in without} if without else {}),
+                        )
+                        if not journey.is_journey(case):
+                            # A journey adds each session's cost as it ends; any other unit adds its own here.
+                            cap.add(record.get("notional_usd"))
                 except Exception as error:  # noqa: BLE001 - a runner or seeding error is unknown, never a product failure
-                    record = {"passed": None, "reason": f"error: {error!r:.400}"}
+                    record = {"passed": None, "reason": f"error: {error!r:.400}", "fault_class": "harness"}
                 record = {"unit": unit, "case": case["id"], "arm": name, "rep": rep, **record}
                 with (run_root / "results.jsonl").open("a") as handle:
                     handle.write(json.dumps(record) + "\n")
@@ -4148,6 +4257,8 @@ def main(argv: list[str] | None = None) -> None:
                 if "step_counts" in record:
                     step_tally.setdefault((case["id"], name), Counter()).update(record["step_counts"])
                 print(json.dumps(record), flush=True)
+    manifest["spend"] = cap.record()
+    (run_root / "manifest.json").write_text(json.dumps(manifest, indent=2))
     for (case_id, name), counts in sorted(tally.items()):
         print(
             f"{case_id}\t{name}\t{counts[True]} passed\t{counts[False]} failed\t{counts[None]} unknown"

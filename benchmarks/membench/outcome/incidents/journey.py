@@ -82,6 +82,8 @@ JOURNEY_CASE_KEYS = frozenset(
         "seed_dir",
         "env",
         "client",
+        # True when a release cut plays the journey (``acceptance.py``).
+        "acceptance",
     }
 )
 #: The listing states (``skills_context``) in which the block says what the registry holds. ``unavailable`` and a
@@ -363,6 +365,8 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault) -> N
     def refuse(problem: str) -> None:
         raise SystemExit(f"journey {case_id}: {problem}")
 
+    if not isinstance(case.get("acceptance", False), bool):
+        refuse("`acceptance` is true or false")
     # The loader adds `incident`, `seed_dirs`, `digest` and an empty `files`; a journey seeds from `seed_dir` alone.
     unknown = set(case) - JOURNEY_CASE_KEYS - {"incident", "seed_dirs", "digest", "files"}
     if unknown or case.get("files"):
