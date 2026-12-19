@@ -45,6 +45,7 @@ from evermatter import (
 from evermatter import structured_collections as collections
 from evermatter.collection_store import reader_gate
 from evermatter.collection_store.preview import preview_store
+from evermatter.governance import policy
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.query_engine import route, runtime
 
@@ -1079,6 +1080,25 @@ def test_a_row_whose_link_another_audience_cannot_follow_shows_its_age_as_withhe
     assert rows["r1"]["changed"] == rows["r3"]["changed"] == record_currency.WITHHELD
     assert set(rows["r1"]) == set(rows["r3"]) and "person" not in rows["r1"] and "date_passed" not in rows["r1"]
     assert rows["r2"]["person"] == ledgers.IVEL_REF and rows["r2"]["changed"].endswith("Z") and rows["r2"]["date_passed"]
+
+
+def test_a_typed_row_names_no_version_to_a_connector_that_may_not_see_its_link(
+        store, monkeypatch, corpus_cache_on, tmp_path):
+    """The failure this catches: a row id, which moves with each write, telling a connector of the link edit that the
+    row's withheld age hides. The owner reads every field through it, so only the link is held back."""
+    build = world(store, monkeypatch, indexes=BY_DAY, rows=())
+    ledgers.add(build, "r1", ledgers.MARA_REF, 40, "settled", "2026-11-01", "lunch")
+    ledgers.add(build, "r2", ledgers.IVEL_REF, 15, "settled", "2026-11-02", "coffee")
+    ledgers._ready(build, LEDGER)
+    owners = {row["label"]: row for row in query_page(build, 1)["rows"]}
+    write_scope(build.root, paths="Entities/People/Mara*")
+    boundary = tmp_path / "host-boundary.json"
+    boundary.write_text(json.dumps({"version": 1, "clients": [],
+                                    "default_denied_scope_ids": list(policy.load(build.root).scopes)}))
+    monkeypatch.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(boundary))
+    rows = {row["label"]: row for row in query_page(build, 1, principal=owner_principal(surface="rest"))["rows"]}
+    assert rows["r1"]["changed"] == record_currency.WITHHELD and not {"id", "person"} & set(rows["r1"])
+    assert rows["r2"] == owners["r2"] and rows["r2"]["id"]
 
 
 def test_a_file_collection_query_says_its_rows_ages_are_unknown(vault):

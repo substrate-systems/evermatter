@@ -58,17 +58,6 @@ def _read(conn, where: str, bound: tuple, names: Iterable) -> list[tuple[int, Ag
             for row_id, collection_id, key, version, payload_hash, committed, legacy in rows]
 
 
-def edit_ids(session, collection_id: str, ages: Mapping[int, Age]) -> dict[int, str]:
-    """The id that `edit_record` accepts from this caller for each row of ``ages``, by stored row id.
-
-    It is the id that the flat query shows the caller (`collection_refs.row_id`). The owner's names the stored
-    version, which the age statement already read; any other reader's names the version of the values released to it.
-    """
-    released = session.released_versions(collection_id, ages)
-    return {row_id: page_ids.part_id(age.item_key, version) for row_id, age in ages.items()
-            if (version := age.version if released is None else released.get(row_id))}
-
-
 class Shown(NamedTuple):
     """The rows of one collection that a reply shows, for `mark_rows`."""
 
@@ -152,8 +141,8 @@ class PageAges:
 def for_page(session, collection_id: str, items: str) -> PageAges:
     """The ages and the row ids of a version-1 row page of ``collection_id`` read through ``session``.
 
-    A store row gets its last change, its notes and its id; a Planning row gets none of them, as it did before. For a
-    derived file's rows, which no edit reaches, the reply says once that ages are unknown.
+    A store row gets its last change, its notes and, for the owner, its id; a Planning row gets none of them, as it
+    did before. For a derived file's rows, which no edit reaches, the reply says once that ages are unknown.
     """
     from .. import collection_refs, record_currency
 
@@ -163,17 +152,20 @@ def for_page(session, collection_id: str, items: str) -> PageAges:
     if fields is not None and items != _STORE_ITEMS:
         return PageAges(0, lambda rows, ids: {"row_ages": record_currency.UNKNOWN} if rows else {})
 
+    # Any other reader's id names the version of the values released to it, which costs a read of each whole row
+    # (`ReadSession.released_versions`); a row too large for that read would refuse a page that selects little of it.
+    named = session.owns(collection_id)
+
     def aged(rows, ids):
         said, told = mark_rows(session, [Shown(fields, ids, rows)])
         # A row id moves with every write to its row, as the age does, so it goes only to the rows that show one:
         # an id beside a withheld age would tell the caller of the write that the age keeps from it.
-        named = edit_ids(session, collection_id, told)
-        for row, row_id in zip(rows, ids, strict=True):
-            if row_id in named:
-                collection_refs.place_row_id(row, named[row_id], declared=fields)
+        for row, row_id in zip(rows, ids, strict=True) if named else ():
+            if (age := told.get(row_id)) is not None:
+                collection_refs.place_row_id(row, page_ids.part_id(age.item_key, age.version), declared=fields)
         return said
 
-    return PageAges(reserve_bytes(fields, row_id=True), aged)
+    return PageAges(reserve_bytes(fields, row_id=named), aged)
 
 
 def reserve_bytes(fields: Mapping[str, Any] | None, *, row_id: bool = False) -> int:

@@ -37,6 +37,7 @@ from typing import Any, NamedTuple
 from . import (
     collection_refs,
     item_keys,
+    page_ids,
     record_currency,
     request_budget,
     structured_collections,
@@ -188,17 +189,20 @@ def _shows_ages(session, lookup) -> bool:
 
 def _aged(session, lookup, rows: list[Row], row_ids) -> tuple[Row, ...]:
     """``rows`` with their row ids and, for a reader of whole rows, when each last changed (one statement)."""
+    collection_id = lookup.collection_id
     ages = row_ages.by_row_id(session.connection, row_ids)
-    ids = row_ages.edit_ids(session, lookup.collection_id, ages)
     whole = _shows_ages(session, lookup)
+    # A non-owner's row id names the version of the values released to it, as its flat query does.
+    released = None if lookup.plan.owner else session.released_versions(collection_id, row_ids)
     out = []
     for row, row_id in zip(rows, row_ids, strict=True):
         age = ages.get(row_id)
         if age is None:
             out.append(row)
             continue
-        out.append(row._replace(id=ids.get(row_id), changed=age.changed if whole else None,
-                                basis=age.basis if whole else None))
+        version = age.version if released is None else released.get(row_id)
+        out.append(row._replace(id=page_ids.part_id(age.item_key, version) if version else None,
+                                changed=age.changed if whole else None, basis=age.basis if whole else None))
     return tuple(out)
 
 

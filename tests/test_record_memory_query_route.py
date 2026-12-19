@@ -51,7 +51,6 @@ from evermatter import (
     context_refs,
     memory_refs,
     page_ids,
-    record_currency,
     records,
     server,
     vault,
@@ -329,8 +328,7 @@ def _stored(rows):
 
 def test_a_link_to_a_page_the_caller_cannot_read_never_shows_and_cannot_filter_or_sort(store):
     """A typed row or group label naming a page the caller cannot read, for another audience; a visible bare-title link dropped where the legacy query shows it;
-    a filter or sort on stored link values that recovers what a row omits; or a row id that moves with a link write the
-    row's withheld age hides."""
+    or a filter or sort on stored link values that recovers what a row omits."""
     link, bare = "[[Private/Secret Plan]]", "[[Open Page]]"
     fields = {"id": "{type: string, required: true}", "count": "{type: integer, sortable: true}",
               "related": "{type: link, sortable: true}"}
@@ -350,9 +348,8 @@ def test_a_link_to_a_page_the_caller_cannot_read_never_shows_and_cannot_filter_o
             return tool(store, "record_memory", who, action="query", collection=SUMMARY_CID, **arguments)
         typed, legacy = read(query=rows)["rows"], read()["rows"]
         assert {row["id"]: row.get("related") for row in typed} == {row["id"]: row.get("related") for row in legacy}
-        # The stored `id` keeps its name, and a typed row that shows its age carries the flat row's id under `row_id`.
-        assert {row["id"]: row.get("row_id") for row in typed} == {
-            row["id"]: None if row["changed"] == record_currency.WITHHELD else row["row_id"] for row in legacy}
+        # The stored `id` keeps its name, and the owner's typed row carries the flat row's id under `row_id`.
+        assert [row.get("row_id") for row in typed] == [row["row_id"] if who is OWNER else None for row in legacy]
         return typed, read(query=by_link)["groups"]
 
     released_rows, released_groups = answers(OWNER)
@@ -366,7 +363,6 @@ def test_a_link_to_a_page_the_caller_cannot_read_never_shows_and_cannot_filter_o
     write_rule(store.root, ceiling=0)
     withheld_rows, withheld_groups = answers(_external())
     assert (_stored(withheld_rows), withheld_groups) == withheld
-    assert ["row_id" in row for row in withheld_rows] == [False, False, True]
     # An excluded page reads like a missing one; the owner sees its own saved text for both.
     (store.root / "Knowledge Base/_access.yaml").write_text('excluded: ["Private/Secret Plan.md"]\n')
     assert answers(OWNER) == (released_rows, released_groups)

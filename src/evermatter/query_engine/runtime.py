@@ -676,18 +676,20 @@ class ReadSession:
         plan = self._field_plans.get(collection_id)
         return plan is not None and plan.manifest.semantic_profile == "records"
 
+    def owns(self, collection_id: str) -> bool:
+        """Whether the caller reads an admitted collection as its owner, so that its row ids name the stored version."""
+        plan = self._field_plans.get(collection_id)
+        return plan is not None and plan.owner
+
     @property
     def vault_root(self) -> Path:
         return self._root
 
-    def released_versions(self, collection_id: str, row_ids) -> dict[int, str] | None:
+    def released_versions(self, collection_id: str, row_ids) -> dict[int, str]:
         """The version a non-owner's row id names for each row: the public version of its released values.
 
-        It is the version the flat query and `edit_record` bind for this caller (`governance.field_rows`). None for
-        the owner, whose row id names the stored version.
+        It is the version the flat query and `edit_record` bind for this caller (`governance.field_rows`).
         """
-        if self._field_plans[collection_id].owner:
-            return None
         ids = list(row_ids)
         if not ids:
             return {}
