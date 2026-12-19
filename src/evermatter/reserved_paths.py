@@ -2658,6 +2658,20 @@ def _note_machinery(vault_root: Path, rels: Iterable[str]) -> None:
     vault.machinery_changed(vault_root, rels)
 
 
+def _note_skills(vault_root: Path, source: object, destination: object, arrived: list[str]) -> None:
+    """Fold the skill pages a move took away and placed, so a recall lists them at their new place, or not at all."""
+    from . import context_catalogue
+
+    source_rel = Path(os.fspath(source)).as_posix().rstrip("/")
+    destination_rel = Path(os.fspath(destination)).as_posix().rstrip("/")
+    # A folder move reports the files it placed; each one also left the same place under the old folder.
+    departed = [
+        source_rel + rel[len(destination_rel):] if rel.startswith(destination_rel + "/") else source_rel
+        for rel in arrived
+    ]
+    context_catalogue.fold_written_skills(vault_root, [*arrived, *departed])
+
+
 def _refuse_stored_pages(
     vault_root: Path, operation: str, *values: object, folder: bool = False
 ) -> None:
@@ -2978,6 +2992,7 @@ def move_generic_path(
         )
     _note_census(vault_root, arrived, removed=[os.fspath(source)])
     _note_machinery(vault_root, [*arrived, os.fspath(source)])
+    _note_skills(vault_root, source, destination, arrived)
 
 
 def _move_generic_path_held(

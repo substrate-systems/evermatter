@@ -57,6 +57,7 @@ from . import (
     governance,
     held_sources,
     index_migrations,
+    inventory,
     link_declarations,
     link_values,
     log_view,
@@ -939,7 +940,10 @@ class CollectionWriter:
         if pending_history:
             from . import history
 
-            context = history.PageContext(self.connection, self.root, manifest, cache=self.handle.release_cache)
+            context = history.PageContext(
+                self.connection, self.root, manifest, cache=self.handle.release_cache,
+                contract=self._operation.subject_contract(manifest.collection_id, "unbound"),
+            )
             published_history = {path: digest for path, digest in pending_history.items() if digest is not None}
             # Every render has a digest, so an admitted unpublished page is already pending.
             pending += len(pending_history) - len(published_history)
@@ -3043,9 +3047,7 @@ class CollectionWriter:
     def _require_items_capacity(self, cid):
         """Refuse the row past the items-mode ceiling; count once per mutation."""
         if cid not in self._row_counts:
-            self._row_counts[cid] = self.connection.execute(
-                "SELECT COUNT(*) FROM (SELECT 1 FROM items WHERE collection_id=? LIMIT ?)",
-                (cid, ITEMS_MODE_MAX_ROWS)).fetchone()[0]
+            self._row_counts[cid] = inventory.count_items(self.connection, cid, ITEMS_MODE_MAX_ROWS)
         if self._row_counts[cid] >= ITEMS_MODE_MAX_ROWS:
             raise collections.CollectionError(
                 "COLLECTION_ITEM_LIMIT",

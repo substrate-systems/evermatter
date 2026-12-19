@@ -179,7 +179,7 @@ def test_annotations_follow_the_effect_of_each_tool(build) -> None:
     for name in ("edit_record", "edit_plan_item", "manage_memory"):
         hints = annotations[name]
         assert (hints.read_only_hint, hints.destructive_hint) == (False, True)
-        assert hints.open_world_hint is False
+        assert hints.open_world_hint is (name == "manage_memory")  # it refreshes connected sources and delivers lists
 
 
 @pytest.mark.parametrize("name", sorted(GROUPED | RETIRED))

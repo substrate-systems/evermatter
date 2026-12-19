@@ -405,6 +405,51 @@ qualification, all-image qualification and consumer verification separately.
 Ready-to-artifacts time includes queueing and retries. Publication time cannot
 replace a missing consumer timestamp.
 
+### Turn acceptance on
+
+1. Create the environment `release-acceptance` under Settings > Environments.
+2. Limit its deployment branches to `main` and `release-cuts/*`. GitHub creates a missing environment without this limit, so do this before the first run.
+3. Under Settings > Rules, create a branch ruleset for `release-cuts/*` that restricts creations, updates and deletions. Let only the release App bypass it, as the `release tags` ruleset does. Without it, anyone who can push could open the environment from a branch of that name.
+4. Run `claude setup-token` on the subscription that pays for the runs.
+5. Store the token in the environment as the secret `ACCEPTANCE_CLAUDE_CODE_OAUTH_TOKEN`.
+6. Dispatch `acceptance.yml` on `main`, and read each journey's status in the artifact's `summary.json`.
+7. Dispatch it on `main`, each time after the last run has ended, until ten runs have graded every journey. Runs on `main` never decide a release.
+8. If a journey failed in more than two of the ten, fix the journey or the product before you go on.
+9. Set the repository variable `RELEASE_ACCEPTANCE` to `on`.
+
+Expected result: the next cut starts an acceptance run, and its release page states the result.
+
+### When acceptance stops a cut
+
+A cut starts the acceptance journeys (`.github/workflows/acceptance.yml`) beside Full and waits for their result.
+While a journey is not settled it starts another run without you, up to three runs for one source. While a stopped cut
+PR is open, no other source can be released. The controller's error names the journeys and the cause:
+
+| The error says | Do this |
+|---|---|
+| `acceptance failed` | Choose another source (below). Two failed plays are final for this one. |
+| `ran out of time` or `one failed play` | Treat it as a failure of the product until a local play of the journey shows otherwise. If one does, dispatch `acceptance.yml` once more on the cut branch. Otherwise choose another source. |
+| `could not grade` | Read `journeys/` in the artifact. If no step of any journey was graded, play one journey locally with the same login. If the login fails there, renew the secret, dispatch `acceptance.yml` on the cut branch, and retry the same source. If some steps were graded, play the journey locally, fix the runner on `main`, and choose another source. |
+| `not run` | Read the acceptance run's job log, which shows a failed install or a missing secret. Repair the secret and retry as above, or fix the workflow on `main` and choose another source. |
+| `spend cap` | Change `BUDGET_USD` or the opted-in journeys on `main`. Choose another source. |
+| `evidence is pending` | Retry the same source when the acceptance run ends. If no run is listed for the cut branch, dispatch `acceptance.yml` on it first. |
+| `did not start the acceptance run` | Retry the same source. |
+
+To choose another source:
+
+1. Read the failed steps in `journeys/` in the run's artifact, and play the journey locally.
+2. If the product or the check is wrong, land the fix on `main`.
+3. Close the cut PR.
+4. Select a later source once Full has passed on it. After a chance miss, any later source will do.
+
+Expected result: the new cut starts its own acceptance run.
+
+If releases keep saying that the model provider did not serve a journey, check the usage left on the token's account. An
+empty account and an outage read the same in public.
+
+To release without acceptance, set `RELEASE_ACCEPTANCE` to `off` and retry the cut. It then proceeds, and the release
+page says that acceptance is unavailable and what its runs left unsettled. A source with a failed journey still stops.
+
 ### Migration and rollback
 
 Deploy the controller between releases and close the stale main release proposal.
