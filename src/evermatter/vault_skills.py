@@ -250,14 +250,18 @@ def with_frontmatter(markdown: str) -> str:
 FORMAT_KEYS = frozenset({"name", "description"})
 
 
-def skill_attempt(fields: Sequence[str]) -> bool:
-    """Whether a refused write looks like an attempt to save a skill: it sends both of the format's own keys as fields.
+def skill_attempt(fields: Sequence[str], note_type: str | None = None) -> bool:
+    """Whether a refused write looks like an attempt to save a skill: it sends both of the format's own keys as fields,
+    or one of them under a note type that saves skills.
 
     The keys are a structured fact of the call, never a reading of its text. One key alone is not enough:
     `description` is a common slip for a note's summary, and the skill route would steer that note into a skill
     that agents follow on their own.
     """
-    return FORMAT_KEYS.issubset(fields)
+    from . import note_types
+
+    declared = any(spec.key == note_type for spec in note_types.shipped(note_types.agent_skill))
+    return FORMAT_KEYS.issubset(fields) or (declared and not FORMAT_KEYS.isdisjoint(fields))
 
 
 def create_route(tool_shape: str | None = None) -> str:

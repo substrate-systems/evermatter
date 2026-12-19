@@ -2652,7 +2652,15 @@ def op_bootstrap(
         result = (core_payload or compact_payload) | {
             "session_profile_unavailable": session_unavailable
         }
+        if skill_contract is not None:
+            from . import client_skill_copies
+
+            if installed := client_skill_copies.behind(vault_root, skill_contract):
+                result["installed_skill"] = installed
     elif session_requested:
+        from . import client_skill_copies
+
+        client_skill_copies.matched(vault_root, skill_contract)
         result = (
             bootstrap_core_module.project_session(compact_payload, core_payload)
             if core_payload is not None
@@ -5316,7 +5324,7 @@ def op_edit(
         relation_review_hash: Exact `relation_review_hash` returned by the
             validate-only semantic preflight.
         relation_review_reason: Audit reason for reviewed-none.
-        retire_units: Exact unit references this body edit may remove.
+        retire_units: Exact unit references this body edit or revert may remove.
         revision: Revert mode: a revision's `version` from a history read. Restores the page,
             body and frontmatter, as it stood before that change.
 
@@ -5372,7 +5380,7 @@ def op_edit(
     if retire_units and (row_key is not None or field is not None):
         raise ValueError("INVALID_EDIT: retire_units applies to body edits")
     retired = tuple(retire_units or ())
-    if revision is not None and (retired or new_body is not None or tags is not None or old_string is not None or heading is not None):
+    if revision is not None and (new_body is not None or tags is not None or old_string is not None or heading is not None):
         raise ValueError("INVALID_EDIT: a revert restores a whole revision; send it without other edits")
     try:
         if revision is not None:
@@ -5387,6 +5395,7 @@ def op_edit(
                 relation_disposition=relation_disposition,
                 relation_review_hash=relation_review_hash,
                 relation_review_reason=relation_review_reason,
+                retire_units=retired,
             )
         elif edits is not None:
             result = multi_edit_module.multi_edit(
@@ -10145,7 +10154,7 @@ def op_edit_memory(
         identity_decision: `{outcome: "distinct", candidate_fingerprint}` for an
             shared aliases/learned_aliases patch; fingerprint from refusal.
             Not needed for names only withheld pages answer to.
-        retire_units: Exact unit references this body edit may remove.
+        retire_units: Exact unit references this body edit or revert may remove.
     """
     # Flat keyword arguments (`**legacy`) remain accepted from direct
     # Python/runtime callers for one compatibility release; they are

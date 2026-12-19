@@ -317,7 +317,8 @@ def merge_alder_and_birch(created: dict) -> None:
         (duplicate_the_first_row, {**SPEC, "min_rows": 3}, False),
         (lambda c: c.update(natural_key=[]), SPEC, False),
         (lambda c: c.update(rows={"error": "unreadable"}), SPEC, None),
-        (lambda c: c.update(rows=None), SPEC, False),
+        # A Planning collection lists its items as rows too, so only the profile tells it from Records.
+        (lambda c: c.update(semantic_profile="planning"), SPEC, False),
     ],
     ids=[
         "wrong-count",
