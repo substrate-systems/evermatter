@@ -1736,10 +1736,10 @@ def publish_replica_concurrently(
     publisher = None
     unwatched = ExitStack()
     try:
-        unwatched.enter_context(_unwatched(serial, deadline))
-
         def stop():
             return serial.waiters > 0 or (cancelled is not None and cancelled())
+
+        unwatched.enter_context(_unwatched(serial, deadline, stop))
 
         with reserved_paths._subsystem_authority_scope(_OWNER):
             with ExitStack() as steps:
@@ -1843,18 +1843,43 @@ def _alone(root, deadline):
         serial.lock.release()
 
 
+#: How often a publication waiting out the watch's hash checks its deadline and its stop.
+_GATE_POLL_SECONDS = 0.05
+
+
 @contextmanager
-def _unwatched(serial, deadline):
+def _unwatched(serial, deadline, stopped=None):
     """Keep the replica watch's hash out of one publication, waiting out a hash already running.
 
     On Windows the hash's open has no share-delete, so a publication's delete-access open of the
     replica is refused while it runs. The publication waits instead of skipping its window: the
-    watch takes this gate without blocking, so it never makes a publication give up.
+    watch takes this gate without blocking, so it never makes a publication give up. The wait ends
+    at the deadline or when ``stopped`` says so, such as an orderly publication waiting.
     """
-    if not serial.watch_gate.acquire(timeout=max(0.0, deadline - time.monotonic())):
-        raise _Retry("the replica watch did not finish its hash")
+    while not serial.watch_gate.acquire(
+            timeout=min(_GATE_POLL_SECONDS, max(0.0, deadline - time.monotonic()))):
+        if time.monotonic() >= deadline or (stopped is not None and stopped()):
+            raise _Retry("the replica watch did not finish its hash")
     try:
         yield
+    finally:
+        serial.watch_gate.release()
+
+
+@contextmanager
+def watch_turn(root):
+    """Yield whether the replica watch may hash ``root``'s replica now, holding the gate if so.
+
+    True holds the gate that every publication of this vault holds for its run; False means one
+    is running. The gate's owner stays referenced here while it is held: ``_SERIALS`` keeps an
+    owner only while someone references it, and a freed owner gives the next publication a new gate.
+    """
+    serial = _serial(Path(root).resolve())
+    if not serial.watch_gate.acquire(blocking=False):
+        yield False
+        return
+    try:
+        yield True
     finally:
         serial.watch_gate.release()
 

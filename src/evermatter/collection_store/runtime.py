@@ -317,18 +317,15 @@ class _Publisher:
 
         # Hashing the replica holds it open, and on Windows that open has no share-delete, so a
         # publication's delete-access open of the same file is refused (IO_REFUSED). Hash only while
-        # no publication holds the gate; a busy tick keeps the old signature and rechecks. The watch
-        # never takes the serial lock itself: a coalesced publication that finds it taken skips its window.
-        gate = replica._serial(Path(self.runtime.root).resolve()).watch_gate
-        if not gate.acquire(blocking=False):
-            return
-        try:
+        # no publication runs; a busy tick keeps the old signature and rechecks. The watch never takes
+        # the publication's serial lock: a coalesced publication that finds it taken skips its window.
+        with replica.watch_turn(self.runtime.root) as free:
+            if not free:
+                return
             signature = replica_watch_signature(self.runtime.root)
             if signature == self.signature:
                 return
             state = self.runtime.replica_state(signature)
-        finally:
-            gate.release()
         self.signature = signature
         with self.condition:
             self.adopted = state == "adopted"

@@ -2041,20 +2041,23 @@ def test_a_publication_that_starts_while_the_replica_watch_hashes_waits_for_it_a
         except (connection.CollectionStoreError, OpError) as error:
             outcome.append(error)
 
-    started = []
+    started, waited = [], []
     real_signature = takeover.replica_watch_signature
 
     def hashing(root):
-        # The publication starts mid-hash; one that gave up has finished before the hash ends.
+        # The publication starts mid-hash. One that gave up, or that took a gate the watch does not
+        # hold, has finished before the hash ends; one that waits for the hash is still running.
         started.append(threading.Thread(target=publish))
         started[0].start()
         started[0].join(timeout=1.0)
+        waited.append(started[0].is_alive())
         return real_signature(root)
 
     monkeypatch.setattr(takeover, "replica_watch_signature", hashing)
     publisher.watch()
     started[0].join(timeout=15)
 
+    assert waited == [True]
     assert len(outcome) == 1
     assert not isinstance(outcome[0], Exception), outcome[0]
     assert outcome[0] is not None
