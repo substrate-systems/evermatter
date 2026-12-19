@@ -112,6 +112,10 @@ WHISPER_MODEL = os.environ.get("EVERMATTER_WHISPER_MODEL", "large-v3")
 #: What `## Extracted text` holds when an extraction found no text at all.
 NO_TEXT_DETECTED = "(no text detected)"
 
+#: What a transcript holds, at its time, for detected speech that the speech engine gave no sure text for.
+#: It is one segment like any other, so every reader of timed lines takes it.
+UNREAD_SPEECH = "(part not transcribed)"
+
 
 @dataclass
 class ExtractResult:
@@ -592,6 +596,65 @@ def _primed(segments: Iterable):
     return itertools.chain((first,), iterator)
 
 
+def _resuming_pipeline(model, max_passes: int):
+    """faster-whisper's batched pipeline, which also reads on where the model asks for it.
+
+    The model ends a window in two ways. It closes the window, which says that no speech follows, or it
+    leaves the window open, which asks for another read from its last finished line. The library's
+    sequential decoder does that read; its batched pipeline drops the request, and the words are lost.
+    A closed window is never read again: asked about silence, the model writes stock phrases.
+    Speech that gives no sure text carries `UNREAD_SPEECH` at its time.
+    """
+    import numpy as np
+    from faster_whisper import BatchedInferencePipeline
+    from faster_whisper.vad import VadOptions
+
+    class Resuming(BatchedInferencePipeline):
+        def generate_segment_batched(self, features, tokenizer, options):
+            encoded, self._answers = super().generate_segment_batched(features, tokenizer, options)
+            return encoded, self._answers
+
+        def forward(self, features, tokenizer, windows, options):
+            # The voice-activity detection keeps this much audio after speech, so a shorter open end holds no word.
+            padding = VadOptions().speech_pad_ms / 1000
+            transcript: list[list[dict]] = [[] for _ in windows]
+            reads = list(zip(transcript, windows, features, strict=True))
+            for reread in range(max_passes):
+                windows = [window for _lines, window, _mel in reads]
+                heard = super().forward(np.stack([mel for *_, mel in reads]), tokenizer, windows, options)
+                again = []
+                for (lines, window, mel), found, answer in zip(reads, heard, self._answers, strict=True):
+                    start, end = window["offset"], window["offset"] + window["duration"]
+                    unread = {**found[-1], "text": UNREAD_SPEECH, "start": start, "end": end, "tokens": []}
+                    # A wrong doubt about a second read costs a mark and a wrong trust costs an invented line, so the
+                    # engine's silence threshold decides alone here, without the confidence that it also asks for.
+                    doubted = reread and answer["no_speech_prob"] > options.no_speech_threshold
+                    if doubted or not any(line["text"].strip() for line in found):
+                        lines.append(unread)
+                        continue
+                    lines.extend(found)
+                    stop = found[-1]["end"]
+                    # The library leaves out what the model wrote after its last finished line, so a token left out
+                    # is the only sign of an open window that its public methods give.
+                    kept = [token for line in found for token in line["tokens"]]
+                    if kept != answer["tokens"][: len(kept)]:
+                        raise RuntimeError("faster-whisper changed its tokens, so an open window cannot be told from a closed one")
+                    if len(kept) == len(answer["tokens"]) or end - stop <= padding:
+                        continue
+                    if reread == max_passes - 1 or stop <= start:
+                        lines.append({**unread, "start": stop})
+                        continue
+                    frames = round((stop - start) * self.model.frames_per_second)
+                    rest = np.pad(mel[..., frames:], [(0, 0)] * (mel.ndim - 1) + [(0, frames)])
+                    again.append((lines, {"offset": stop, "duration": end - stop}, rest))
+                reads = again
+                if not reads:
+                    break
+            return transcript
+
+    return Resuming(model)
+
+
 def _start_decoding(
     model,
     policy: dict,
@@ -614,14 +677,12 @@ def _start_decoding(
     because they are speech already; the segments keep their place in the whole recording.
     """
     if _runs_on_cuda(model):
-        from faster_whisper import BatchedInferencePipeline
-
         batched = policy["batched"]
         options = dict(batched["options"])
         if clips is not None:
             options.update(vad_filter=False, clip_timestamps=[{"start": start, "end": end} for start, end in clips])
         try:
-            segments, info = BatchedInferencePipeline(model).transcribe(
+            segments, info = _resuming_pipeline(model, batched["max_passes"]).transcribe(
                 audio,
                 language=language,
                 multilingual=multilingual,
@@ -1095,7 +1156,7 @@ def _transcribe(
         path, vault_root=vault_root, report=report, **choice.engine_arguments()
     )
     seg_list = list(segments)  # materialize once: diarization needs per-segment timing
-    asr = _asr_facts(report, choice)
+    asr = _asr_facts(report, choice, seg_list)
     diarize = _diarize_enabled() if diarize is None else diarize
 
     # The deterministic clustering model adds labels such as `[Speaker A]: …`.
@@ -1311,7 +1372,7 @@ def _transcribe_tracks(
     facts = _merged_facts(reports)
     facts.tracks_policy = data["revision"]
     facts.tracks_skipped = "; ".join(skipped) or None
-    asr = _asr_facts(facts, choice)
+    asr = _asr_facts(facts, choice, merged)
     engine_label = f"{engine}+tracks"
     labelled = label_transcript(
         merged, turns, timed=timestamps or _semantic_segments_enabled(), require_timed=timestamps, description=path.name
@@ -1361,10 +1422,16 @@ def _merged_facts(reports: list[AsrFacts]) -> AsrFacts:
     return facts
 
 
-def _asr_facts(report: AsrFacts, choice: LanguageChoice) -> AsrFacts | None:
-    """The engine's report plus where the language came from; None when the engine reported nothing."""
+def _asr_facts(report: AsrFacts, choice: LanguageChoice, lines: Iterable[TranscriptionSegment]) -> AsrFacts | None:
+    """The engine's report plus where the language came from and how many of the transcript's `lines` are marks.
+
+    None when the engine reported nothing.
+    """
     if not report.reported:
         return None
+    marks = sum(line.text == UNREAD_SPEECH for line in lines)
+    # Only the batched decode marks, so no mark after another decode is an unknown count, not zero.
+    report.unread_stretches = marks if marks or report.decoding == DECODING_BATCHED else None
     report.language_source = choice.source
     report.language_requested = choice.pin
     report.language_mode = LANGUAGE_MODE_MULTILINGUAL if choice.multilingual else LANGUAGE_MODE_SINGLE
