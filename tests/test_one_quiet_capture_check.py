@@ -9,18 +9,27 @@ from pathlib import Path
 
 import pytest
 
-HOOKS = Path(__file__).resolve().parents[1] / "src" / "evermatter" / "_hooks"
+REPO = Path(__file__).resolve().parents[1]
+HOOKS = REPO / "src" / "evermatter" / "_hooks"
+PACKAGES = REPO / "plugins" / "cloud" / "generated"
 CAPTURE = "evermatter_capture_nudge.py"
 RETRIEVE = "evermatter_retrieve_nudge.py"
 CONTINUATION = "evermatter_continuation_checkpoint.py"
 
 
-@pytest.fixture
-def client(tmp_path):
-    """A Claude profile and a plugin, each with its own copy of the hooks."""
-    for place in ("profile/hooks", "plugin/hooks"):
-        shutil.copytree(HOOKS, tmp_path / place, ignore=shutil.ignore_patterns("__pycache__"))
+@pytest.fixture(params=["claude-hooks", "claude-connector-hooks"])
+def client(tmp_path, request):
+    """A Claude profile with the hooks, and one shipped plugin package with its own copy."""
+    shutil.copytree(HOOKS, tmp_path / "profile" / "hooks", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(PACKAGES / request.param / "hooks", tmp_path / "plugin" / "hooks")
     return tmp_path
+
+
+def _package_args(root, script):
+    """The arguments that the package's own hooks.json gives the script."""
+    groups = json.loads((root / "plugin" / "hooks" / "hooks.json").read_text("utf-8"))["hooks"].values()
+    commands = [hook["args"] for group in groups for entry in group for hook in entry["hooks"]]
+    return next(args[1:] for args in commands if args[0].endswith(script))
 
 
 def _settings(root, *, mode="mcp", name="evermatter"):
@@ -36,6 +45,8 @@ def _settings(root, *, mode="mcp", name="evermatter"):
             "Stop": group("capture-nudge", flag),
             "UserPromptSubmit": group("retrieve-nudge", flag),
             "SessionStart": group("continuation-checkpoint", matcher="compact|resume"),
+            "PreCompact": group("continuation-checkpoint"),
+            "SessionEnd": group("continuation-checkpoint"),
         }
     }
     (root / "profile" / "settings.json").write_text(json.dumps(settings), "utf-8")
@@ -69,11 +80,11 @@ def _run(root, script, payload, *, copy="plugin", client_name="claude", plugin_r
     env |= {"HOME": str(root), "CLAUDE_CONFIG_DIR": str(root / "profile"), "CLAUDE_PLUGIN_DATA": str(root / "data")}
     if plugin_root:
         env["CLAUDE_PLUGIN_ROOT"] = str(root / "plugin")
-    args = ["--client", client_name]
     if copy == "plugin":
-        args += ["--hook-home-env", "CLAUDE_PLUGIN_DATA"]
-    if script != CONTINUATION:
-        args += ["--activation-mode", "mcp"]
+        args = _package_args(root, script)
+        args[args.index("--client") + 1] = client_name
+    else:
+        args = ["--client", client_name] + (["--activation-mode", "mcp"] if script != CONTINUATION else [])
     done = subprocess.run(
         [sys.executable, str(root / copy / "hooks" / script), *args],
         input=json.dumps(payload),
@@ -107,13 +118,17 @@ def test_two_copies_give_one_activation_text(client):
     assert _run(client, RETRIEVE, payload, copy="profile")
 
 
-def test_the_continuation_copy_yields_with_the_prompt_hook_and_writes_nothing(client):
+@pytest.mark.parametrize(
+    ("event", "field", "value"),
+    [("SessionStart", "source", "resume"), ("PreCompact", "trigger", "auto"), ("SessionEnd", "reason", "other")],
+)
+def test_the_continuation_copy_yields_with_the_prompt_hook_and_writes_nothing(client, event, field, value):
     """Its command carries no mode flag, so a rule that asks for one never applies."""
     _settings(client)
     marker = client / "data" / ".cache" / "exomem-nudge" / "s1"
     marker.parent.mkdir(parents=True)
     marker.write_text("1", "utf-8")
-    payload = {"hook_event_name": "SessionStart", "session_id": "s1", "source": "resume", "cwd": str(client)}
+    payload = {"hook_event_name": event, "session_id": "s1", field: value, "cwd": str(client)}
     _run(client, CONTINUATION, payload)
     assert marker.exists()
     # A settings matcher that does not cover the event leaves the plugin copy in charge.
@@ -142,7 +157,8 @@ def test_the_check_is_feedback_where_the_client_supports_it(client):
 
 
 @pytest.mark.parametrize(
-    ("version", "client_name"), [("2.1.99", "claude"), (None, "claude"), ("next", "claude"), ("2.1.353", "codex")]
+    ("version", "client_name"),
+    [("2.1.99", "claude"), (None, "claude"), ("next", "claude"), ("2.1.353", "codex")],
 )
 def test_a_client_without_the_channel_still_gets_the_check(client, version, client_name):
     """2.1.99 is older than 2.1.163 as numbers and newer as text."""
