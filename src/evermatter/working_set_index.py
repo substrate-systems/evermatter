@@ -1440,16 +1440,8 @@ def _walk_page_entries(
     folders: dict[Path, str] = {}
     settled_before = time.time_ns() - _RACY_WINDOW_NS
     corpus, listing = _kb_corpus(Path(vault_root), conventions, listing)
-    stored_identities = _stored_identities(corpus)
-    for path in foreground_priority.yielding_in_bulk(corpus):
+    for rel, path, stored in foreground_priority.yielding_in_bulk(_corpus_items(Path(vault_root), corpus, folders)):
         foreground_priority.check_cancelled()
-        folder = folders.get(path.parent)
-        if folder is None:
-            folder = path.parent.relative_to(vault_root).as_posix()
-            # A page at the vault root has no folder in front of its name.
-            folder = folders[path.parent] = "" if folder == "." else folder
-        rel = f"{folder}/{path.name}" if folder else path.name
-        stored = stored_identities.get(rel)
         # Taken before the read: a change after it moves the key the next walk sees. A stored page
         # keys on its stored identity, which a commit moves whatever its file shows (a revision has
         # no coarse tick, so it needs no racy window).
@@ -1462,6 +1454,8 @@ def _walk_page_entries(
         if key is not None and held_entry is not None and held_entry[0] == key:
             entry = held_entry[1]
         else:
+            if path is None:
+                path = Path(vault_root).joinpath(*rel.split("/"))
             if recall_policy.is_structured_only_path(vault_root, rel):
                 continue
             page = find_corpus.CACHE.get(path, Path(vault_root))
@@ -1503,43 +1497,43 @@ def _kb_corpus(
     a gap, a migration, a rollback or more rows than one read takes.
     """
     member = _kb_walk_member(conventions.skip_folders)
+    #: The path strings of the listed pages' files, which the store owns: the walk drops them by
+    #: lookup before it asks the store's own test, which classifies each path again.
+    listed: set[str] = set()
+    prefix = os.path.join(vault_root, "")
 
-    def disk(**walk: Any) -> Iterable[Path]:
-        return _walk_kb(vault_root, skip_folders=conventions.skip_folders, **walk)
+    def disk(*, skip: Callable[[str], bool] | None = None, **walk: Any) -> Iterable[Path]:
+        owned = skip if skip is None or not listed else (lambda path: path in listed or skip(path))
+        return _walk_kb(vault_root, skip_folders=conventions.skip_folders, skip=owned, **walk)
 
     if held is not None and find_corpus.store_serves(vault_root):
         patched = _patched_listing(vault_root, held, member)
         if patched is not None:
             listing, revision = patched
+            listed.update(prefix + meta.path.replace("/", os.sep) for meta in listing.pages)
             corpus = find_corpus.StoreCorpus(
                 vault_root=vault_root, revision=revision, pages=listing.pages, disk=disk
             )
             return corpus, listing
+    from .context_catalogue import (
+        _store_point,  # noqa: PLC2701 - the point the context catalogue folds from
+    )
+
     # Read before the listing: a commit in between is named again by the next patch, which reads
     # its pages a second time and leaves them as they are.
     point = _store_point(vault_root)
     corpus = find_corpus.corpus_paths(vault_root, "kb", disk, member=member)
+    if isinstance(corpus, find_corpus.StoreCorpus):
+        listed.update(prefix + meta.path.replace("/", os.sep) for meta in corpus.pages)
     if point is None or not isinstance(corpus, find_corpus.StoreCorpus):
         return corpus, None
-    return corpus, _StoreListing(point=point[0], basis=point[1], pages=corpus.pages)
+    return corpus, _StoreListing(point=point[0], basis=point[1], pages=_held_metas(corpus.pages))
 
 
-def _store_point(vault_root: Path) -> tuple[int, Any] | None:
-    """The store's change-log point and basis now; None for a file-mode vault or an unreadable store."""
-    if not find_corpus.store_serves(vault_root):
-        return None
-    from .collection_store import connection
-    from .context_catalogue import (
-        _store_basis,  # noqa: PLC2701 - the store basis the context catalogue folds by
-    )
-    from .vault_store import read
-
-    try:
-        with read.snapshot(vault_root) as view:
-            return view.audit_point(), _store_basis(vault_root, view)
-    except (connection.CollectionStoreError, sqlite3.Error):
-        log.debug("activation index could not read the store's change-log point", exc_info=True)
-        return None
+def _held_metas(metas: Iterable[Any]) -> tuple[Any, ...]:
+    """`metas` without their frontmatter, which the walk never reads from a listing: a held listing
+    keeps only what names and keys each page."""
+    return tuple(replace(meta, frontmatter_json=None) for meta in metas)
 
 
 def _patched_listing(
@@ -1568,24 +1562,38 @@ def _patched_listing(
         return None
     if not changed:
         return _StoreListing(point=reached, basis=held.basis, pages=held.pages), revision
+    listed = find_corpus.stored_page_lister("kb", member)
     pages = {meta.path: meta for meta in held.pages if meta.path not in changed}
-    pages.update(
-        (rel, meta) for rel, meta in metas.items() if find_corpus.lists_stored_page(rel, "kb", member)
-    )
+    pages.update((meta.path, meta) for meta in _held_metas(metas.values()) if listed(meta.path))
     # Python orders str by code point, which is the UTF-8 byte order the store's BINARY path order
     # lists in; the walk's order reaches the anchor cap and each anchor's first links.
     ordered = tuple(pages[rel] for rel in sorted(pages))
     return _StoreListing(point=reached, basis=held.basis, pages=ordered), revision
 
 
-def _stored_identities(corpus: Iterable[Path]) -> dict[str, tuple[int, str]]:
-    """Each stored page's identity for this index, by its vault-relative path: its revision and hash,
-    as the page cache keys a stored page. Not its mtime: the projector moves that after a commit
-    without a change-log row, so a patched listing holds the old one, and nothing derived here
-    reads it. Empty for a file-mode walk."""
-    if not isinstance(corpus, find_corpus.StoreCorpus):
-        return {}
-    return {meta.path: (meta.revision, meta.sha256) for meta in corpus.pages}
+def _corpus_items(
+    vault_root: Path, corpus: Iterable[Path], folders: dict[Path, str]
+) -> Iterator[tuple[str, Path | None, tuple[int, str] | None]]:
+    """`corpus` in its order as `(vault-relative path, path, stored identity)`.
+
+    A stored page comes with no path, made only when the page is read again, and with its identity:
+    its revision and hash, as the page cache keys a stored page. Not its mtime: the projector moves
+    that after a commit without a change-log row, so a patched listing holds the old one, and
+    nothing derived here reads it. A file comes with its path and no identity.
+    """
+    if isinstance(corpus, find_corpus.StoreCorpus):
+        for meta in corpus.pages:
+            yield meta.path, None, (meta.revision, meta.sha256)
+        paths: Iterable[Path] = corpus.other_paths()
+    else:
+        paths = corpus
+    for path in paths:
+        folder = folders.get(path.parent)
+        if folder is None:
+            folder = path.parent.relative_to(vault_root).as_posix()
+            # A page at the vault root has no folder in front of its name.
+            folder = folders[path.parent] = "" if folder == "." else folder
+        yield (f"{folder}/{path.name}" if folder else path.name), path, None
 
 
 def _title_alias_term_owners(
@@ -2590,22 +2598,24 @@ def _anchor_rows(
 
 @dataclass(frozen=True, slots=True)
 class _AppliedCatalogue:
-    """The catalogue rows that one sidecar holds, and the token they hold at.
+    """What the catalogue rows of one sidecar are, and the token they hold at.
 
-    `_write` reads them whole once, then keeps what it writes (`_APPLIED`), and diffs the next build
-    against that while the sidecar's token still matches. Another writer, a wipe and a schema change
-    each move the token, so the write after them reads the rows whole again.
+    `_write` reads the rows whole once, then keeps a digest of what it writes (`_APPLIED`), and diffs
+    the next build against that while the sidecar's token still matches. Another writer, a wipe and
+    a schema change each move the token, so the write after them reads the rows whole again.
     """
 
     token: tuple[int, int, int]
-    #: Anchor id -> its rows, for every anchor id that any anchor table holds.
-    anchors: Mapping[str, _AnchorRows]
+    #: Anchor id -> `hash()` of its rows, for every anchor id that any anchor table holds. A digest,
+    #: not the rows: the rows of every anchor cost more memory than the whole read they replace
+    #: saves, and a write deletes an anchor's rows by its id alone.
+    anchors: Mapping[str, int]
     anchor_count: int
-    #: Name -> the paths that bear it (`page_names`).
-    page_names: Mapping[str, frozenset[str]]
+    #: Name -> `hash()` of the paths that bear it (`page_names`).
+    page_names: Mapping[str, int]
     term_counts: Mapping[str, int]
-    #: Anchor id -> the terms and rowid of its one term-index row; None without FTS5.
-    fts_terms: Mapping[str, str] | None
+    #: Anchor id -> `hash()` of the terms of its term-index row, and that row's rowid; None without FTS5.
+    fts_terms: Mapping[str, int] | None
     fts_rowids: Mapping[str, int]
     #: The rowids of term-index rows beyond each anchor's first, which a write removes.
     fts_extra: tuple[int, ...] = ()
@@ -2619,7 +2629,8 @@ class _CatalogueDiff:
     dropped: tuple[str, ...]
     #: The added anchors and the changed ones, with their new rows.
     written: Mapping[str, _AnchorRows]
-    names_removed: tuple[tuple[str, str], ...]
+    #: Names whose rows go, and the `(name, path)` rows of the names that changed or came.
+    names_dropped: tuple[str, ...]
     names_added: tuple[tuple[str, str], ...]
     counts_removed: tuple[str, ...]
     counts_written: tuple[tuple[str, int], ...]
@@ -2632,36 +2643,78 @@ class _CatalogueDiff:
     @property
     def empty(self) -> bool:
         return not (
-            self.dropped or self.written or self.names_removed or self.names_added
+            self.dropped or self.written or self.names_dropped or self.names_added
             or self.counts_removed or self.counts_written or self.fts_removed or self.fts_added
         )
 
 
-_NO_PATHS: frozenset[str] = frozenset()
+@dataclass(frozen=True, slots=True)
+class _BuiltCatalogue:
+    """The catalogue rows one build leaves, with the digests `_AppliedCatalogue` keeps of them."""
+
+    anchors: Mapping[str, _AnchorRows]
+    anchor_digests: Mapping[str, int]
+    page_names: Mapping[str, frozenset[str]]
+    name_digests: Mapping[str, int]
+    term_counts: Mapping[str, int]
+    terms_text: Mapping[str, str]
+    terms_digests: Mapping[str, int]
+
+    @classmethod
+    def of(
+        cls,
+        candidates: Sequence[_Candidate],
+        edges: Mapping[str, Sequence[tuple[str, str, str]]],
+        page_names: Mapping[str, Sequence[str]],
+        term_counts: Mapping[str, int],
+    ) -> _BuiltCatalogue:
+        anchors = _anchor_rows(candidates, edges)
+        names = {name: frozenset(paths) for name, paths in page_names.items()}
+        terms_text = {candidate.anchor_id: " ".join(candidate.terms) for candidate in candidates}
+        return cls(
+            anchors=anchors,
+            anchor_digests=_digests(anchors),
+            page_names=names,
+            name_digests=_digests(names),
+            term_counts=dict(term_counts),
+            terms_text=terms_text,
+            terms_digests=_digests(terms_text),
+        )
+
+    def applied(
+        self, token: tuple[int, int, int], anchor_count: int, fts_rowids: Mapping[str, int] | None
+    ) -> _AppliedCatalogue:
+        """What the sidecar holds once this build is written under `token`."""
+        return _AppliedCatalogue(
+            token=token,
+            anchors=self.anchor_digests,
+            anchor_count=anchor_count,
+            page_names=self.name_digests,
+            term_counts=self.term_counts,
+            fts_terms=None if fts_rowids is None else self.terms_digests,
+            fts_rowids={} if fts_rowids is None else fts_rowids,
+        )
 
 
-def _catalogue_diff(
-    base: _AppliedCatalogue,
-    anchors: Mapping[str, _AnchorRows],
-    page_names: Mapping[str, frozenset[str]],
-    term_counts: Mapping[str, int],
-    terms_text: Mapping[str, str],
-) -> _CatalogueDiff:
+def _digests(values: Mapping[str, Any]) -> dict[str, int]:
+    return {key: hash(value) for key, value in values.items()}
+
+
+def _catalogue_diff(base: _AppliedCatalogue, build: _BuiltCatalogue) -> _CatalogueDiff:
     """The writes that leave exactly a build's rows where `base` stands.
 
-    Item-view differences keep the work in C: an update after one save compares every anchor's rows
-    but builds Python objects only for what moved.
+    Item-view differences keep the comparison in C. Two different row sets with one 64-bit hash
+    would keep the older rows until the next rebuild, a chance that is negligible next to a crash.
     """
-    written = dict(anchors.items() - base.anchors.items())
-    dropped = tuple(anchor_id for anchor_id in base.anchors if anchor_id in written or anchor_id not in anchors)
-    old_names = base.page_names.items() - page_names.items()
-    new_names = page_names.items() - base.page_names.items()
-    names_removed = tuple(
-        (name, path) for name, paths in old_names for path in paths - page_names.get(name, _NO_PATHS)
-    )
-    names_added = tuple(
-        (name, path) for name, paths in new_names for path in paths - base.page_names.get(name, _NO_PATHS)
-    )
+    anchors, anchor_digests = build.anchors, build.anchor_digests
+    page_names, name_digests = build.page_names, build.name_digests
+    term_counts, terms_text, terms_digests = build.term_counts, build.terms_text, build.terms_digests
+    moved = anchor_digests.items() - base.anchors.items()
+    written = {anchor_id: anchors[anchor_id] for anchor_id, _digest in moved}
+    dropped = tuple((base.anchors.keys() - anchors.keys()) | (written.keys() & base.anchors.keys()))
+    names_moved = [name for name, _digest in name_digests.items() - base.page_names.items()]
+    names_dropped = tuple((base.page_names.keys() - page_names.keys()) | (set(names_moved) & base.page_names.keys()))
+    names_added = tuple((name, path) for name in names_moved for path in page_names[name])
     counts_removed = tuple(base.term_counts.keys() - term_counts.keys())
     counts_written = tuple(term_counts.items() - base.term_counts.items())
     if base.fts_terms is None:
@@ -2669,13 +2722,15 @@ def _catalogue_diff(
         fts_removed: tuple[int, ...] = ()
         fts_added: tuple[tuple[str, str], ...] = ()
     else:
-        fts_stale = tuple(anchor_id for anchor_id, _terms in base.fts_terms.items() - terms_text.items())
+        fts_stale = tuple(anchor_id for anchor_id, _digest in base.fts_terms.items() - terms_digests.items())
         fts_removed = (*base.fts_extra, *(base.fts_rowids[anchor_id] for anchor_id in fts_stale))
-        fts_added = tuple((terms, anchor_id) for anchor_id, terms in terms_text.items() - base.fts_terms.items())
+        fts_added = tuple(
+            (terms_text[anchor_id], anchor_id) for anchor_id, _digest in terms_digests.items() - base.fts_terms.items()
+        )
     return _CatalogueDiff(
         dropped=dropped,
         written=written,
-        names_removed=names_removed,
+        names_dropped=names_dropped,
         names_added=names_added,
         counts_removed=counts_removed,
         counts_written=counts_written,
@@ -3357,15 +3412,13 @@ class WorkingSetIndex:
                 project_registry=project_registry, reuse=not full
             )
         foreground_priority.check_cancelled()
-        anchors = _anchor_rows(candidates, edges)
-        names = {name: frozenset(paths) for name, paths in page_names.items()}
-        terms_text = {candidate.anchor_id: " ".join(candidate.terms) for candidate in candidates}
+        build = _BuiltCatalogue.of(candidates, edges, page_names, term_counts)
         registry_moved = self.project_registry_hash() != project_registry.content_hash
         # A rebuild and a project-registry change diff against the rows as stored, never the kept ones.
         base = None if full or registry_moved else self._applied(sidecar_store.read_meta_token(conn))
         if base is None:
             base = self._stored_catalogue(conn)
-        diff = _catalogue_diff(base, anchors, names, term_counts, terms_text)
+        diff = _catalogue_diff(base, build)
         changed = full or registry_moved or not diff.empty
         plan = self._plan_vectors(conn, candidates, load_encoder=load_encoder)
         # Cancellation ends preparation, never an open publication transaction.
@@ -3421,7 +3474,7 @@ class WorkingSetIndex:
                 # against what it left, never against the earlier read.
                 held = self._applied(sidecar_store.read_meta_token(conn))
                 base = held if held is not None and not (full or registry_moved) else self._stored_catalogue(conn)
-                diff = _catalogue_diff(base, anchors, names, term_counts, terms_text)
+                diff = _catalogue_diff(base, build)
             fts_rowids = self._apply_catalogue(conn, base, diff)
             if plan is None:
                 conn.execute("DELETE FROM anchor_vectors")
@@ -3455,17 +3508,7 @@ class WorkingSetIndex:
             conn.rollback()
             log.warning("activation index write failed", exc_info=True)
             return {"anchors": 0, "generation": 0, "unavailable": True}
-        self._keep_applied(
-            _AppliedCatalogue(
-                token=written_token,
-                anchors=anchors,
-                anchor_count=len(candidates),
-                page_names=names,
-                term_counts=dict(term_counts),
-                fts_terms=None if fts_rowids is None else terms_text,
-                fts_rowids={} if fts_rowids is None else fts_rowids,
-            )
-        )
+        self._keep_applied(build.applied(written_token, len(candidates), fts_rowids))
         with _CACHE_LOCK:
             _ROW_CACHE.pop(self.path, None)
         _publish_pending_manifests(self.vault_root, generation, token=written_token)
@@ -3502,8 +3545,8 @@ class WorkingSetIndex:
                     f"VALUES ({', '.join('?' * (len(columns) + 1))})",
                     rows,
                 )
-        if diff.names_removed:
-            conn.executemany("DELETE FROM page_names WHERE name = ? AND path = ?", diff.names_removed)
+        if diff.names_dropped:
+            conn.executemany("DELETE FROM page_names WHERE name = ?", [(name,) for name in diff.names_dropped])
         if diff.names_added:
             conn.executemany("INSERT INTO page_names (name, path) VALUES (?, ?)", diff.names_added)
         if diff.counts_removed:
@@ -3585,7 +3628,7 @@ class WorkingSetIndex:
         ]
 
     def _stored_catalogue(self, conn: sqlite3.Connection) -> _AppliedCatalogue:
-        """Every catalogue row as stored, and the token they were stored under,
+        """The digests of every catalogue row as stored, and the token they were stored under,
         read in one snapshot (inside the caller's transaction when it has one)."""
         own = not conn.in_transaction
         if own:
@@ -3621,14 +3664,15 @@ class WorkingSetIndex:
         finally:
             if own:
                 conn.rollback()
-        anchors = {anchor_id: tuple(frozenset(rows) for rows in own_rows) for anchor_id, own_rows in grouped.items()}
         return _AppliedCatalogue(
             token=token,
-            anchors=anchors,
-            anchor_count=sum(1 for own_rows in anchors.values() if own_rows[0]),
-            page_names={name: frozenset(paths) for name, paths in names.items()},
+            anchors={
+                anchor_id: hash(tuple(frozenset(rows) for rows in own_rows)) for anchor_id, own_rows in grouped.items()
+            },
+            anchor_count=sum(1 for own_rows in grouped.values() if own_rows[0]),
+            page_names={name: hash(frozenset(paths)) for name, paths in names.items()},
             term_counts=counts,
-            fts_terms=fts_terms,
+            fts_terms=None if fts_terms is None else _digests(fts_terms),
             fts_rowids=fts_rowids,
             fts_extra=tuple(extra),
         )

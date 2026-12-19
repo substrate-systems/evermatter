@@ -328,6 +328,11 @@ def test_a_store_mode_update_after_each_save_leaves_the_rows_a_first_build_leave
             working_set_index._PAGE_MEMO.update(held)
 
     whole_reads: list[str] = []
+    derived: list[str] = []
+    real_entry = working_set_index._page_entry
+    monkeypatch.setattr(
+        working_set_index, "_page_entry", lambda path, rel, *a, **kw: derived.append(rel) or real_entry(path, rel, *a, **kw)
+    )
     real_listing = find_corpus.corpus_paths
     real_catalogue = working_set_index.WorkingSetIndex._stored_catalogue
     monkeypatch.setattr(
@@ -366,8 +371,11 @@ def test_a_store_mode_update_after_each_save_leaves_the_rows_a_first_build_leave
         generation = index.generation()
         change()
         whole_reads.clear()
+        derived.clear()
         report = index.update()
         assert whole_reads == [], label
+        # Each step saves at most one page, so the update reads at most that one again.
+        assert len(derived) <= 1, (label, derived)
         after = _rows(vault)
         assert after == from_nothing(number), label
         assert report.get("unchanged", False) is (after == before), label

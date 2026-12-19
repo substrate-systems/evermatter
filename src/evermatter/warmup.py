@@ -471,12 +471,6 @@ def _retry_method_units_when_ready(vault_root: Path) -> None:
     readiness.after_ready("retrieval_catalog", retry)
 
 
-#: The collector thresholds a warmed process runs at: generation 0 and the full-collection trigger
-#: raised from CPython's defaults, because every collection pauses all threads and a warm request
-#: allocates in bursts that the defaults collect several times over. Only raised, never lowered.
-_WARM_GC_THRESHOLDS = (10_000, 10, 20)
-
-
 def _settle_heap() -> None:
     """Collect what the warm-up discarded, then freeze what it keeps out of later collections.
 
@@ -484,17 +478,10 @@ def _settle_heap() -> None:
     collections of the first request escalate into a full collection that walks all of them, a
     pause that can take a whole interactive budget. Frozen objects are still freed when their last
     reference goes; only a cycle among them waits for an unfreeze, as with the startup freeze in
-    `server.run`. It then raises the collector thresholds (`_WARM_GC_THRESHOLDS`) unless
-    `EVERMATTER_DISABLE_GC_TUNING` is set.
+    `server.run`.
     """
     gc.collect()
     gc.freeze()
-    if os.environ.get("EVERMATTER_DISABLE_GC_TUNING") or not gc.isenabled():
-        return
-    current = gc.get_threshold()
-    # A zero first threshold turns collection off; raising it would turn it back on.
-    if current[0] > 0:
-        gc.set_threshold(*(max(now, warm) for now, warm in zip(current, _WARM_GC_THRESHOLDS, strict=True)))
 
 
 def warm_store_reads(vault_root: Path) -> None:

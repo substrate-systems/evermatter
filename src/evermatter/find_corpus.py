@@ -577,22 +577,27 @@ def corpus_paths(
     if not store_serves(vault_root):
         return disk_walk()
     with read.snapshot(vault_root) as view:
-        members = tuple(meta for meta in view.pages() if lists_stored_page(meta.path, scope, member))
+        listed = stored_page_lister(scope, member)
+        members = tuple(meta for meta in view.pages() if listed(meta.path))
     return StoreCorpus(
         vault_root=Path(vault_root), revision=view.revision, pages=members, disk=disk_walk
     )
 
 
-def lists_stored_page(rel: str, scope: str, member: Callable[[str], bool] | None = None) -> bool:
-    """Whether the store-mode corpus of ``scope`` lists the stored page at ``rel`` (``corpus_paths``)."""
+def stored_page_lister(scope: str, member: Callable[[str], bool] | None = None) -> Callable[[str], bool]:
+    """The test of whether the store-mode corpus of ``scope`` lists the stored page at a
+    vault-relative path (``corpus_paths``)."""
     from .vault_store import ownership, read
 
-    # Only a path the store owns: the walk lists a stored page's file whenever the store does
-    # not own its path, so listing both would count the page twice.
-    return (
-        (member(rel) if member is not None else read.corpus_member(rel, scope))
-        and ownership.classify(rel) is ownership.Ownership.PAGE
-    )
+    admitted = member if member is not None else (lambda rel: read.corpus_member(rel, scope))
+    page = ownership.Ownership.PAGE
+
+    def listed(rel: str) -> bool:
+        # Only a path the store owns: the walk lists a stored page's file whenever the store does
+        # not own its path, so listing both would count the page twice.
+        return admitted(rel) and ownership.classify(rel) is page
+
+    return listed
 
 
 def _corpus_read_ran(vault_root: Path) -> None:
