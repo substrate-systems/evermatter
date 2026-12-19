@@ -9,12 +9,12 @@ An agent quotes a moment in a saved recording, video, image or PDF and wants to 
 - **Two ways in.** The first click works without a sign-in, through a grant that lives 15 minutes. After that, the same address asks for the owner's sign-in and remembers that browser.
 - **A browser session that can only view.** Every other route refuses it, and the owner can end it.
 - **The existing call gives the link.** `download_files` takes a moment: `start_sec` and `end_sec`, or `pdf_page`. `read_media` offers the same link where it offers a person a link today.
-- **No empty promise.** A reply gives the link only after the server has opened the file or started to bring it back from storage.
-- **The page shows the wait.** While the server checks a large file, the page shows the progress. Then it opens the file by itself.
+- **No empty promise.** A reply gives the link only after the server has opened the file.
+- **The saved bytes.** Before it sends a file, the page checks once, in the background, that the bytes are the saved ones. It shows the progress of a large file.
 
-The raw download link stays in the reply for an agent that fetches the bytes itself.
+The rest of both calls stays as it is, with the raw download link for an agent that fetches the bytes itself.
 
-**Depends on** the change `prove-a-large-file-once`. It checks each version of a large file once, and answers when a file is still being checked. The tasks name what can start before it lands.
+**One limit.** A file has no page when the server cannot settle its release from the path alone. The design names these files. An agent can still fetch them as today.
 
 ## Capabilities
 
@@ -24,12 +24,11 @@ The raw download link stays in the reply for an agent that fetches the bytes its
 
 ### Modified Capabilities
 
-- `audio-moments`: the audio excerpt is for the agent. The person gets the page link. The excerpt link also opens the file and compares its size first.
-- `disclosure-evidence`: one receipt covers an opened file, not each byte range.
+- `audio-moments`: the audio excerpt is for the agent. The person gets the page link.
 
 ## Impact
 
-- Code: `server_transfer.py`, `session_oauth.py`, `auth_sessions.py`, `artifact_recovery.py`, `media_store.py`, `upload_tokens.py`, `commands.py`, `image_view.py` and `public_tools.py`.
+- Code: `server_transfer.py`, `session_oauth.py`, `auth_sessions.py`, `artifact_recovery.py`, `upload_tokens.py`, `commands.py`, `image_view.py` and `public_tools.py`. The access checks do not change.
 - One static page file. No new dependency, table or setting.
 - `download_files` gains three optional arguments, so clients that cache the tool list need a refresh.
 - Docs: the download guide, the deployment guide, the tool reference, and the shipped skill with its media skill.

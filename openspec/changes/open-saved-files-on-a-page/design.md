@@ -6,7 +6,7 @@ These facts shape the design:
 
 - Every memory page can carry a stable id, which survives a rename and resolves to the current path.
 - The server already signs the owner in from a browser, to confirm a kept save (`session_oauth._review_route`). It keeps no browser session afterwards.
-- The change `prove-a-large-file-once` comes first. It proves each file version once, and answers `ORIGINAL_CHECKING` while the proof of a large file is not ready. Below, "the proof" is that proof.
+- A download reads the whole original first, within a budget of 50 seconds. A file that needs longer fails as if it were missing. Two slots bound this work.
 - Search hits on recordings carry the matched time. PDF text carries a `[page N]` line for each page.
 
 ## Goals / Non-Goals
@@ -80,23 +80,30 @@ Rejected: the agent's MCP session in a cookie, which can write; a signed cookie 
 
 ### D6. One check for each request, as the right caller
 
-At each open and each byte request, the server finds the session or the pass and resolves the id. It decides full release for that caller, and reads from the held file. A reply that still sends repeats the check once a minute.
+At each open and each byte request, the server finds the session or the pass and resolves the id. Then it asks whether that caller may have the whole file. A reply that still sends repeats this check once a minute. The check is `artifact_recovery.permits_restore_notice`, which exists and reads no byte.
 
-An unknown id, a withheld file, a removed file and an id on two memory pages get one equal answer. Before the proof is ready, the page shows a waiting state only where a download would answer `ORIGINAL_CHECKING`. So a withheld file never shows one. The proven bytes then decide release.
+An unknown id, a removed file, an id on two memory pages and a file that the check refuses get one equal answer.
 
-Where governance applies, the first opening writes one receipt before any byte leaves. It covers the later requests of that pass, or of that session for 4 hours. They decide release without a new receipt (`record=False`).
+**The one limit.** The page opens a file only when its path alone settles the release. Without access rules, that is every file except a document that the server unpacked from a signed container. A rule that needs more than the path, such as a rule by tag, shuts out every file that its paths do not exclude. A file with raw protection has no page either (`raw_protection.marked`). An agent can still fetch such a file as today.
 
-### D7. The page waits for the proof
+Before the page shows a file as ready, the server asks the decision that `/download` asks today, with the file that it has proven. Only then does this pass or session get bytes. So one opening leaves the same log entry as one download, and a seek leaves none.
 
-The page asks for its state and shows the answer. It asks again until the file is ready or has failed. The request does not wait for the proof of a large file, so the page can show the share read. This change adds that share, and a way to ask without a wait, to the background proof.
+Rejected: the decision of `/download` at each request, which can write a log entry for each seek.
 
-No byte leaves before the proof is ready. A byte request without one, such as after a restart during play, gets `ORIGINAL_CHECKING`. The page then shows the opening state, and plays on at the same time.
+### D7. The page proves a file once
 
-Each proof ends: it finishes, or it fails when the disk gives no data for a minute. At most two run at once, so a third large file waits for its turn, and the page says so.
+Before the first byte leaves, the page's server reads the whole file once and compares its SHA-256 with the recorded one. This proof runs in the background, outside the request budget. `/download` and the excerpt do not change.
 
-When a rule needs the proof and it fails, the rule withholds the file. The page then says `This file is not available.` It gives the reason only for a file that stays released.
+- **Shared.** Every tab and request of the page uses the same proof. The server remembers it until the file changes or the server restarts. When `download_files` has just read the file, that read counts.
+- **Separate.** One background reader makes all proofs. It takes no download slot, so neither side waits for the other.
+- **In turns.** The reader takes 64 MiB of each open file in turn. So a picture does not wait for a long recording to end. Up to 8 files take turns, and a further file waits at most 2 minutes.
+- **It always ends.** It fails when the disk gives no data for a minute, or after 30 minutes of its own turns. The page reads this from the progress, so a stuck disk also shows as failed.
 
-Rejected: to play before the proof is ready, which can play changed bytes under an old quote.
+The disk reads one file at a time and no byte twice. A long proof takes longer while others share the reader, and its page shows the share read.
+
+An evicted original first comes back from storage. The page starts the background restore that a media read uses today (`media_restore.answer`). It shows the estimate when one exists, or the failure.
+
+Rejected: no proof, which plays changed bytes under an old quote. One proof after another, which makes a small picture wait for minutes.
 
 ### D8. Byte replies
 
@@ -113,10 +120,9 @@ The page holds the title, the player or picture, the moment, `Download` and, for
 | Signed out | `Sign in to open this file.` | `Sign in` |
 | No owner sign-in | `This link no longer opens. Sign-in is not set up on this server. Ask your assistant for a new link.` | |
 | Not available | `This file is not available.` | |
-| Opening | `Opening the file…`, for a large file with the share read: `40%` | |
-| Two large files are checked first | `Other large files open first. This page continues by itself.` | |
+| Opening | `Opening the file… 40%` | |
 | Evicted original | `Getting the file back from storage.` and the estimate | |
-| Failed | `The file could not be read.` or `The file changed after it was saved.` | `Try again` |
+| Failed | `The server is busy with other files.`, `The file could not be read.` or `The file changed after it was saved.` | `Try again` |
 | Not playable | `This browser cannot play this file.` | `Download` |
 | No view for this type | `This file cannot be shown here.` | `Download` |
 | Moment past the end | `The recording ends before 51:20.` | |
@@ -139,23 +145,13 @@ The kind comes from the existing registry (`media_types`), and the content type 
 
 The outcome leads with a sentence that the agent can repeat: `The recording opens at 51:20 on your own device: <link>`. The exposure sentence of D2, the size and the SHA-256 follow. `link` holds the link, and `lasting_link` the address without the grant, for a note. The raw link stays under `deliveries`, for the agent's own fetch.
 
-`read_media` offers the same page link where it offers a person a link today: the audio excerpt and the image's original. Its excerpt stays for the agent's own listening. Each of these replies carries the exposure sentence too. The audio reply also says that the link opens the whole recording, because today's excerpt link holds at most 60 seconds. `audio-moments` and the shipped media skill still send the person the excerpt, so this change corrects both.
+The rest of the call stays as it is. It brings an evicted original back, reads the file, and refuses a missing, cut-short or changed file with today's answer.
 
-**One function makes the page link**, for `download_files`, the audio reply and the image replies. It opens the original where it lies, compares its size with the recorded size, and decides release. For that decision it asks the function of `prove-a-large-file-once`, as every read does. It makes no exception for a reply that holds only a link.
+`read_media` offers the same page link where it offers a person a link today: the audio excerpt and the image's original. Its content, its excerpt for the agent's own listening, and `MEDIA_RESTORING` for an evicted recording stay. The reply carries the exposure sentence too. The audio reply also says that the link opens the whole recording, because the excerpt holds at most 60 seconds. `audio-moments` and the shipped media skill still send the person the excerpt, so this change corrects both.
 
-| State | `download_files` | `read_media` |
-|---|---|---|
-| Released | The sentence above, with the link | Its result and the link |
-| The release waits for the proof | `ORIGINAL_CHECKING`, no link. The repeated call gives it | The same |
-| Evicted, and it can come back | `The recording first has to come back from storage, which can fail. Then it opens at 51:20:` and the link, with the estimate when one exists | `MEDIA_RESTORING`, as today |
-| Evicted, and the checks before a restore fail | No link, and the reason, for example that the disk has no room | The same |
-| Missing, cut short or withheld, or the server knows that the bytes changed | Today's one refusal | No link, and today's answer |
+**One function makes every page link.** It opens the original, compares its size with the record and asks the check of D6. It reads no byte of the file. When one of these fails, the reply keeps its result, gives no page link and says why.
 
-**Without a rule, no release waits for a proof.** The reply then gives the link at once. `download_files` also starts the proof of a large file, so that the page opens sooner. The page can still find that the bytes changed.
-
-**The restore.** After release, `media_restore.answer` checks what it can without a transfer, and starts the restore in the background. These checks do not ask a network store, so the reply says that it can fail. The page shows a restore that fails.
-
-Rejected: a link on each search hit, which makes grants that nobody opens; a new tool beside a similar one; a link from the record alone, which promises a file that is gone; a link while the release waits for the proof, which would rest on the record alone.
+Rejected: a link on each search hit, which makes grants that nobody opens; a new tool beside a similar one; a link from the record alone, which promises a file that is gone.
 
 ### D12. Removed and renamed files
 
@@ -166,14 +162,14 @@ Rejected: a link on each search hit, which makes grants that nobody opens; a new
 | Changed on disk without a record | `The file changed after it was saved.` | The same |
 | Removed, in the trash, or its id on two memory pages | `This file is not available.` | The same, until restored or fixed |
 | Superseded memory page | Continues | Opens the old page's file |
-| Evicted to a store | Waits for the restore | Waits for the restore |
+| Evicted to a store | Starts the restore and waits | The same |
 | Server address changed | Stops | Dead; the id still finds the page through an agent |
 
 A memory page without an id gets no link. The reply names the existing command that adds ids.
 
 ### D13. What a phone must show before the build
 
-No test engine here is a phone. So task 1.1 runs a probe with the real mechanism before D2 to D4, D8 and D10 are built. The change `prove-a-large-file-once` needs no phone.
+No test engine here is a phone. So task 1.1 runs a probe with the real mechanism before the build.
 
 **How a phone reaches it.** The probe is a small server outside the repository, with made-up files and its own port. A temporary HTTPS tunnel gives it an address. A second temporary address, on another site, stands in for GitHub. The live service, its tunnel and its GitHub app do not change.
 
@@ -196,7 +192,7 @@ The probe also runs the fallbacks below in the same visit, so one tap decides ea
 | The sign-in does not return to the page, or its cookie is lost | Section 4 is not built, and the design returns to review |
 | The PDF viewer refuses `sandbox` | PDF replies drop `sandbox` |
 | The PDF is saved, or opens at its first page | Nothing changes: the page names `Page 5` in words |
-| Neither way plays and seeks | Sections 2 to 4 are not built, and the design returns to review |
+| Neither way plays and seeks | Nothing is built, and the design returns to review |
 | The probe stops before its end | The probe runs again. A step without a result counts as not shown |
 
 **D3 and D4 when the player leaves out the cookie.** The page's own requests keep the cookie. The exchange also gives the page a random value for the bytes of this one file, and the player's address carries it as `grant=`. It ends with the pass. A page that a session opens gets such a pass too, for this file and at most 4 hours. Each byte request then checks the session as well, so `Sign out` and `evermatter auth revoke` still end it.
@@ -219,11 +215,11 @@ The address and the agent's call do not change. The app's own sign-in replaces t
 - [A person forwards the link within 15 minutes] → The other person can view and keep that one file. The reply says so.
 - [Chat apps open links in their own browser] → Each app needs its own sign-in later. The first click does not.
 - [A phone differs from the tested engines] → The probe of D13 comes before the build, and each result has an answer. The WebKit build downloaded the PDF instead of showing it.
-- [A file has the recorded size but changed bytes] → Only the proof can see this. So the call still gives a link when no rule needs the proof. The page then says that the file changed, and sends no byte.
-- [A restore fails after the reply] → The reply said that it can fail. The page says that the file could not be read and offers `Try again`, which starts a new restore.
-- [A large file is released only by a grant on its bytes] → Until the proof is ready, the page says `This file is not available.` A reload then opens it. `prove-a-large-file-once` accepts this limit for every read.
+- [A very large file on a slow disk] → As today, `download_files` refuses a file that it cannot read in 50 seconds. So it gives no link. The audio reply still gives one, because its link needs no read.
+- [A file changes after the reply, or had the recorded size but changed bytes in an audio reply] → The proof sees this. The page says that the file changed, and sends no byte.
+- [A restore fails while the page waits] → The page says that the file could not be read. `Try again` starts a new restore.
 
-Old debt, not changed here: two slow downloads on `/download` still block a third.
+Old debt, not changed here: when a rule needs the bytes of a file, some access checks read the whole original into memory, up to four times for one read. An evicted file looks missing under a rule. Two slow downloads on `/download` block a third.
 
 ## Migration Plan
 

@@ -29,27 +29,26 @@ When a page link exists, the outcome SHALL lead with a sentence that the agent c
 
 ### Requirement: The reply promises only a file that can open
 
-Before a call gives a page link, the server SHALL open the original, compare its size with the record and decide release. While that decision waits for a proof, the reply SHALL be `ORIGINAL_CHECKING`, without a page link. An evicted original SHALL get a link only when the checks before a restore pass. The reply SHALL then say that the file has to come back from storage and that this can fail. Otherwise it SHALL hold no page link and give the reason, the same for a withheld and a missing file.
+Before a call gives a page link, the server SHALL open the original and compare its size with the record. When this fails, the reply SHALL hold no page link and give the reason. The link SHALL need no read of the whole file. `download_files` and `read_media` SHALL otherwise keep their content, their refusals and the way they bring back an evicted original.
 
 #### Scenario: A recording that is gone or cut short
 
-- **WHEN** an agent asks for a recording whose file is missing or shorter than recorded
+- **WHEN** an agent calls `download_files` for a recording whose file is missing or shorter than recorded
 - **THEN** the call is refused, and no reply says that the recording opens
 
 #### Scenario: A recording in storage
 
-- **WHEN** an agent asks for an evicted recording, and the checks before a restore pass
-- **THEN** the outcome says that it first has to come back from storage, which can fail, the link follows, and the restore has started
+- **WHEN** an agent calls `download_files` for an evicted recording
+- **THEN** the call brings the recording back before it answers, and the reply holds the page link
 
-#### Scenario: A recording that cannot come back
+### Requirement: The page opens only what the path settles
 
-- **WHEN** an agent asks for an evicted recording, and the disk has no room for it
-- **THEN** the reply holds no page link and says why
+A file SHALL get a page link, and open on the page, only when the server can settle its release without reading it. A file with raw protection, and a document unpacked from a signed container, SHALL get none. The reply SHALL then keep today's delivery for the agent and say that the file has no page. Without access rules, this SHALL leave out no other file.
 
-#### Scenario: A recording that is still being checked
+#### Scenario: A rule by tag
 
-- **WHEN** only a tag decides the release of a long recording, its record would release it, and its proof is not ready
-- **THEN** `download_files` answers `ORIGINAL_CHECKING` without a link, and the repeated call gives the link once the proof is ready
+- **WHEN** only a rule by tag can decide a recording, and an agent that may have it calls `download_files`
+- **THEN** the reply holds today's download, no page link, and the reason
 
 ### Requirement: The reply states who can open the link
 
@@ -133,41 +132,50 @@ A browser session SHALL open files on this page and nothing else. Every other ro
 - **WHEN** the owner ends the phone's session from the command line
 - **THEN** the next request from that phone gets the signed-out page
 
-### Requirement: A withheld file answers as a missing file
+### Requirement: An address that opens nothing gets one answer
 
-One equal answer SHALL cover an unknown id, a withheld file, a removed file and an id on several memory pages. This SHALL hold with a pass and with a session. Before the proof of a file is ready, the page SHALL show it as opening only where a download would answer `ORIGINAL_CHECKING`. A withheld file SHALL show no waiting or failed state.
+One equal answer SHALL cover an unknown id, a removed file, an id on several memory pages and a file that has no page. This SHALL hold with a pass and with a session. Such a file SHALL show no waiting or failed state.
 
-#### Scenario: A withheld recording after a restart
+#### Scenario: A removed recording
 
-- **WHEN** governance withholds an unproven recording, and the caller opens its address and an unknown id
+- **WHEN** the owner opens the address of a removed recording, and an address with an unknown id
 - **THEN** both answers have the same status, headers and body
 
 ### Requirement: Access is checked at each request and during a long reply
 
-The server SHALL check the pass or session and the full release of the file at each open and each byte request. While a reply still sends, it SHALL repeat the check at least once a minute and stop when it fails. A pass SHALL be decided for the caller that asked for the link, and a session for the owner.
+At each open and each byte request, the server SHALL check the pass or session, and that its caller may have the whole file. The caller of a pass SHALL be the one that asked for the link, and the caller of a session the owner. While a reply still sends, the server SHALL repeat the check at least once a minute and stop when it fails.
 
-#### Scenario: A file withheld during play
+#### Scenario: A file removed during play
 
-- **WHEN** the owner withholds a recording while a person plays it
-- **THEN** the running reply stops within a minute, and the next request gets the missing-file answer
+- **WHEN** the owner removes a recording while a person plays it
+- **THEN** the running reply stops within a minute, and the next request gets the answer for an unknown id
+
+### Requirement: The page proves a file once
+
+Before the page sends a byte, the server SHALL prove the file version against its recorded SHA-256. It SHALL remember the result until the file changes or the server restarts, and every tab and request of the page SHALL share it. The proof SHALL run outside the request budget and take no download slot. Proofs of several files SHALL take turns.
+
+#### Scenario: Many tabs on a long recording after a restart
+
+- **WHEN** ten tabs open one recording whose proof takes longer than the request budget, and then seek
+- **THEN** the page reads the whole file once, and each tab opens the recording and seeks in it
+
+#### Scenario: A picture beside a long recording
+
+- **WHEN** a person opens a picture while the proof of a long recording runs
+- **THEN** the picture opens before that proof ends
 
 ### Requirement: The page always ends in a state that the person sees
 
-For a released file, the page SHALL end as ready, or as failed with the reason and `Try again`. Until then it SHALL show the share read, or say that other large files open first. No byte of the file SHALL leave before its proof is ready. While an evicted original is restored, the page SHALL say so, with the estimate when one exists. It SHALL open the file by itself when it is ready.
+For a file that has a page, the page SHALL show one of three states: opening with the share read, ready, or failed with the reason and `Try again`. A proof SHALL fail at a limit for its wait and for its run. While an evicted original is restored, the page SHALL say so, with the estimate when one exists. It SHALL open the file by itself when it is ready.
 
-#### Scenario: Other long recordings come first
+#### Scenario: The server is busy
 
-- **WHEN** a person opens a long recording while the server checks two others
-- **THEN** the page says that other large files open first, then shows the share read, and then opens the recording by itself
-
-#### Scenario: A disk that stops answering
-
-- **WHEN** no rule applies to the opened file, and its proof fails because the disk gives no data
-- **THEN** the page says that the file could not be read, and offers `Try again`
+- **WHEN** other files on the page take all turns until the wait limit
+- **THEN** the page says that the server is busy with other files, and offers `Try again`
 
 #### Scenario: A file that changed on disk
 
-- **WHEN** the bytes of a released file do not match its recorded SHA-256
+- **WHEN** the bytes of a file do not match its recorded SHA-256
 - **THEN** the page says that the file changed after it was saved, and sends no bytes
 
 ### Requirement: The page streams the original with seeking

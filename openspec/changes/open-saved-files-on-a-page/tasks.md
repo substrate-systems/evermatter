@@ -1,25 +1,23 @@
-The change `prove-a-large-file-once` lands first. Before it lands, tasks 1.1 and 1.2 can start at once. Tasks 3.1 and 4.1 to 4.3 can start after 1.2. Every other task needs it.
-
-## 1. The phone probe, before sections 2, 3 and 4
+## 1. The phone probe, before the build
 
 - [ ] 1.1 Build the probe of D13 outside the repository. Give it the real cookie, byte ranges, timed cut, sign-in link and headers, and each fallback. Give it its own port and temporary tunnel. Ask the person for one tap on each phone. Failure it catches: a phone's player leaves out the cookie, and the first click plays nothing.
-- [ ] 1.2 Write what each phone showed into D13. Where a row applies, correct the design and each requirement that it changes; the rows on the fragment and the cookie change `specs/saved-file-page/spec.md`. Stop the probe and its tunnel. Start sections 2, 3 and 4 only when at least one phone has finished the probe. Expected result: each row of D13 has an answer, or names the phone that nobody could test.
+- [ ] 1.2 Write what each phone showed into D13. Where a row applies, correct the design and each requirement that it changes; the rows on the fragment and the cookie change `specs/saved-file-page/spec.md`. Stop the probe and its tunnel. Start the build only when at least one phone has finished the probe. Expected result: each row of D13 has an answer, or names the phone that nobody could test.
 
 ## 2. The agent's call
 
 - [ ] 2.1 Add `start_sec`, `end_sec` and `pdf_page` to `download_files`, and return the outcome, `link` and `lasting_link` of the design. Make the page link in the one function of D11, also for the audio and image replies of `read_media`.
-- [ ] 2.2 Test the reply on the installs of D5, for a memory page without an id, and on Cloud. Test each row of the table in D11 through `download_files`, the audio reply and the image reply. Failure it catches: the agent gives a person a link that can never open, or calls a file missing while it is checked.
+- [ ] 2.2 Test the reply on the installs of D5, for a memory page without an id, and on Cloud. Test a missing, a cut-short and an evicted file through `download_files`, the audio reply and the image reply. Failure it catches: the agent gives a person a link that can never open, or today's answer changes.
 
 ## 3. The page and its bytes
 
-- [ ] 3.1 Add the static page, the route for the grant, and the pass with its bounds.
-- [ ] 3.2 Add the routes for the state, the bytes and the download, and the limits for open replies. Let the background proof report the share that it has read, and answer without a wait.
-- [ ] 3.3 Open a long recording in two tabs while two other proofs run. Then restart the server during play, and let one proof fail. Failures it catches: the page says `Opening the file…` for ever, reads the recording once for each tab, or sends bytes before the proof.
-- [ ] 3.4 Compare the answers for an unknown id, a withheld file, a removed file and a doubled id. Use a pass and a session, before and after the proof, and withhold one file during play. Failure it catches: the page confirms that a withheld file exists, or plays on.
-- [ ] 3.5 Test a stored HTML file, an SVG, and a PNG name with HTML bytes. Failure it catches: a saved web page runs a script with the owner's session.
-- [ ] 3.6 Test a kept address after a rename, a removal, and a restore from the trash. Failure it catches: a reorganised folder breaks the links in old notes.
-- [ ] 3.7 Test paused players up to the limits, beside an agent's download. Failure it catches: forgotten tabs hold files open or block every download.
-- [ ] 3.8 Test one governed playback with many ranges. Failure it catches: each seek writes a receipt, or none is written.
+- [ ] 3.1 Add the static page, and the routes for the grant, the state, the bytes and the download. Add the pass with its bounds, and the limits for open replies.
+- [ ] 3.2 Add the proof of D7 for these routes only, with its one reader, its turns, its limits and its progress. Let the read of `download_files` count.
+- [ ] 3.3 Open a long recording in many tabs after a restart, and a picture beside it. Seek, and count the bytes read. Failures it catches: each tab or seek reads the whole recording again, or the picture waits for the recording.
+- [ ] 3.4 Test a proof that fails, a disk that stops answering, and a restore that fails. Failure it catches: the page says `Opening the file…` for ever, or sends bytes before the proof.
+- [ ] 3.5 Compare the answers for an unknown id, a removed file and a doubled id, with a pass and a session. Remove one file during play. Add a file that only a rule by tag can decide, and also ask `download_files` for it. Failures it catches: the page confirms that a file exists, or plays on, or the agent loses the raw link.
+- [ ] 3.6 Test a stored HTML file, an SVG, and a PNG name with HTML bytes. Failure it catches: a saved web page runs a script with the owner's session.
+- [ ] 3.7 Test a kept address after a rename, a removal, and a restore from the trash. Failure it catches: a reorganised folder breaks the links in old notes.
+- [ ] 3.8 Test paused players up to the limits, beside an agent's download. Failure it catches: forgotten tabs hold files open or block every download.
 
 ## 4. The remembered browser
 
@@ -36,7 +34,7 @@ The change `prove-a-large-file-once` lands first. Before it lands, tasks 1.1 and
   3. End the passes, press `Sign in`, finish the sign-in, and play at the same moment.
   4. Open a new link in one tab, press `Sign out` in the other, and check that only the tab of the new link plays on.
   5. Open an image, a PDF at its page, a damaged PDF, and a format that the browser cannot play.
-- [ ] 5.2 Run the agent flow on real models, before and after, within an agreed budget. Ask to hear or see a quoted moment, in plain and in unclear words, with and without a known time. Ask also for a file that does not exist, and for one that is still being checked. Count replies that give the page link with the right moment, and replies that invent a time.
+- [ ] 5.2 Run the agent flow on real models, before and after, within an agreed budget. Ask to hear or see a quoted moment, in plain and in unclear words, with and without a known time. Ask also for a file that does not exist. Count replies that give the page link with the right moment, and replies that invent a time.
 
 ## 6. Ship
 
