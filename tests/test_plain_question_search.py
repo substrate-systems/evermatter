@@ -15,6 +15,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 
 from evermatter import commands, find, lexstore, server
+from evermatter import vault as vault_module
 from evermatter.collection_store import connection
 from evermatter.governance import principal
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
@@ -247,9 +248,21 @@ def test_a_successor_named_from_the_managed_folder_is_found(post) -> None:
 
 
 @pytest.mark.parametrize("who", [OWNER, EXTERNAL], ids=["owner", "external"])
-def test_a_successor_named_by_its_name_alone_is_found(post, who) -> None:
+def test_a_successor_named_by_its_name_alone_is_found(post, who, monkeypatch) -> None:
     """A link repair shortens a successor link to the page's name, and search then lost the successor."""
+    # The running service keeps the vault's link resolver resident; the search borrows it.
+    monkeypatch.setattr(find, "borrow_query_resolver", lambda root, *_args, **_kwargs: find._get_query_resolver(root))
     assert _paths(post, "shed key hangs door", who, limit=1) == [NEW_SHED]
+
+
+def test_following_successors_builds_no_link_resolver(post, monkeypatch) -> None:
+    """Each superseded hit built or walked for the vault-wide resolver, so a search cost grew with the vault."""
+    builds: list[object] = []
+    monkeypatch.setattr(vault_module.WikilinkResolver, "__init__", lambda self, *a, **k: builds.append(a))
+
+    assert _paths(post, "pallet tariff", limit=5)[0] == NEW_RATE
+    _paths(post, "shed key hangs door", limit=5)  # a link written as a name alone
+    assert builds == []
 
 
 def test_an_added_successor_speaks_for_itself_and_not_for_a_withheld_frame(post) -> None:
@@ -258,6 +271,10 @@ def test_an_added_successor_speaks_for_itself_and_not_for_a_withheld_frame(post)
 
     assert hits[YARD]["match"] == {"kind": "successor", "of": OLD_YARD}
     assert "clip about the yard" in hits[YARD]["excerpt"]
+    # The owner may see the frame, so the frame's own match stands.
+    owner = {hit["path"]: hit for hit in _answer(post, "heron crossing", limit=5)}
+    assert "heron crossing" in owner[YARD]["excerpt"]
+    assert owner[YARD].get("match") != {"kind": "successor", "of": OLD_YARD}
 
 
 def test_a_successor_link_that_leaves_the_vault_names_no_page(post) -> None:

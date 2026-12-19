@@ -68,7 +68,7 @@ from .find_types import (
     SemanticUnitHit,
 )
 from .governance import policy as governance_policy
-from .kbdir import managed_root, managed_split, managed_splitter
+from .kbdir import managed_form, managed_root, managed_split, managed_splitter, stays_in_vault
 from .published_admission import AdmittedPredicate
 
 if TYPE_CHECKING:
@@ -7597,6 +7597,13 @@ def _beyond_literal(
     matched = {group.path: group for group in groups}
     exact = find_policy.exact_lookup(reader.query_norm)
 
+    def visible(path: str) -> bool:
+        return (admitted_paths is None or path in admitted_paths) and recall.visible(path)
+
+    # One resident resolver for the whole search, borrowed and never built: a search must not walk the vault for
+    # each superseded hit. Without one, a link is read as the path it writes.
+    resolver = borrow_query_resolver(reader.vault_root, visible, schedule_rebuild=False)
+
     def may_answer(page: ParsedPage) -> bool:
         path = page.rel_path
         in_scope = path in eligible_paths if eligible_paths is not None else (
@@ -7615,13 +7622,12 @@ def _beyond_literal(
             break
         if group.superseded_by and recall.visible(group.path):
             successor = _current_successor(
-                reader, group.superseded_by, status_basis=recall.status_basis,
-                visible=lambda path: (admitted_paths is None or path in admitted_paths) and recall.visible(path),
+                reader, group.superseded_by, status_basis=recall.status_basis, visible=visible, resolver=resolver,
             )
             if successor is not None and successor.rel_path not in ordered and may_answer(successor):
-                # A literal group whose match came from a child, such as a withheld frame, must not speak for it.
+                # A literal group whose match came from a child the caller may not see must not speak for it.
                 literal = matched.get(successor.rel_path)
-                if literal is None or literal.source_path != successor.rel_path:
+                if literal is None or (literal.source_path != successor.rel_path and not visible(literal.source_path)):
                     recall.linked[successor.rel_path] = group.path
                     matched[successor.rel_path] = _page_group(successor, successor)
                 ordered[successor.rel_path] = matched[successor.rel_path]
@@ -7631,28 +7637,34 @@ def _beyond_literal(
 
 def _current_successor(
     reader: _KeywordReader, links: Sequence[str], *, status_basis: lifecycle_statuses.Basis,
-    visible: Callable[[str], bool],
+    visible: Callable[[str], bool], resolver: Any | None,
 ) -> ParsedPage | None:
     """The current page at the end of a superseded page's links, or None.
 
-    It follows the first link of each page, as `evolution` does. The vault's own link resolver reads the link,
-    so every spelling that a writer or `audit_fix` puts there names its page: a path from the vault's root or
-    the managed folder, or the shortest unique name. A page that `visible` refuses reads as a link to nothing,
-    so the chain never crosses it or shows that it exists.
+    It follows the first link of each page, as `evolution` does. With a resident `resolver`, the vault's own
+    link rule reads the link, so every spelling that a writer or `audit_fix` puts there names its page: a path
+    from the vault's root or the managed folder, or the shortest unique name. Without one, the link is read as
+    the path it writes, from the vault's root or the managed folder. A page that `visible` refuses reads as a
+    link to nothing, so the chain never crosses it or shows that it exists.
     """
-    from . import vault
+    from . import context_pack, vault
 
     page: ParsedPage | None = None
     seen: set[str] = set()
     while links:
-        canonical, unresolved = vault.normalize_wikilink(
-            links[0], reader.vault_root, resolver_factory=lambda: shared_resolver(reader.vault_root),
-            visible=visible,
+        if resolver is not None:
+            # A successor is a page, so a collection path that a link once named is not one: no retired lookup.
+            canonical, unresolved = vault.normalize_wikilink(
+                links[0], reader.vault_root, resolver=resolver, visible=visible, retired=lambda _path: None,
+            )
+            written = () if unresolved is not None else (f"{canonical.partition('#')[0]}.md",)
+        else:
+            target = context_pack._wikilink_target(links[0])
+            path = target if target.endswith(".md") else f"{target}.md"
+            written = tuple(dict.fromkeys((path, managed_form(path)))) if target and stays_in_vault(target) else ()
+        page = next(
+            (found for path in written if visible(path) and (found := reader.linked_page(path)) is not None), None,
         )
-        if unresolved is not None:
-            return None
-        path = f"{canonical.partition('#')[0]}.md"
-        page = reader.linked_page(path) if visible(path) else None
         if page is None or page.rel_path in seen:
             return None
         seen.add(page.rel_path)
