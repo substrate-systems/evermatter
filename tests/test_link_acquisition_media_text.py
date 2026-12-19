@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -96,6 +97,11 @@ class Saves:
 
     def sources(self, url: str = ADDRESS) -> list[Path]:
         return _holding(self.vault, url)
+
+    def cards(self) -> list[Path]:
+        """Every discussion page in the vault. `os.walk`, because `rglob` raises when the service removes a batch folder."""
+        return [Path(folder) / name for folder, _, names in os.walk(self.vault / "Knowledge Base")
+                for name in names if "discussion" in name and name.endswith(".md")]
 
     def discussion(self, url: str = ADDRESS) -> str:
         """The discussion file that the `comments` part names, once it is there. The page beside it is a card without the rows."""
@@ -402,7 +408,7 @@ def test_a_restart_in_any_phase_of_the_comments_job_files_one_page_and_reads_onc
     (source,) = saves.sources()
     assert "discussion:" in source.read_text(encoding="utf-8")
     assert _steps(video).count("comments") == 1
-    assert len(list((saves.vault / "Knowledge Base").rglob("*discussion*.md"))) == 1
+    assert len(saves.cards()) == 1
 
 
 def test_a_restart_after_the_page_was_filed_and_before_it_was_noted_files_no_second_page(saves, video, monkeypatch):
@@ -426,7 +432,7 @@ def test_a_restart_after_the_page_was_filed_and_before_it_was_noted_files_no_sec
     link_acquisition.start(saves.vault)
     assert "comment 0" in saves.discussion()
 
-    assert len(list((saves.vault / "Knowledge Base").rglob("*discussion*.md"))) == 1
+    assert len(saves.cards()) == 1
     assert _steps(video).count("comments") == 1
 
 
@@ -454,7 +460,7 @@ def _stopped_after_the_page_was_filed(saves, monkeypatch) -> Path:
     assert record["page_asked"] and "page" not in record
     past = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=2)).isoformat().replace("+00:00", "Z")
     link_acquisition._write(saves.vault, record | {"hold": record["hold"] | {"expires_at": past}})
-    (filed,) = (saves.vault / "Knowledge Base").rglob("*discussion*.md")
+    (filed,) = saves.cards()
     return filed
 
 
@@ -476,7 +482,7 @@ def test_a_restart_after_the_hold_expired_finds_the_page_it_filed_and_files_no_s
 
     (source,) = saves.sources()
     assert "discussion:" in source.read_text(encoding="utf-8") and len(asked) > forced
-    assert len(list((saves.vault / "Knowledge Base").rglob("*discussion*.md"))) == 1
+    assert len(saves.cards()) == 1
     assert _steps(video).count("comments") == 1
 
 
@@ -527,7 +533,7 @@ def test_new_comments_are_filed_beside_an_older_discussion_of_the_same_video(sav
     saves.save()
 
     assert "comment 6" in saves.discussion()
-    assert len(list((saves.vault / "Knowledge Base").rglob("*-discussion.json.md"))) == 2
+    assert len(saves.cards()) == 2
 
 
 def test_a_repeat_save_with_the_comments_present_reads_nothing_more(saves, video):
@@ -673,7 +679,7 @@ def test_a_caller_who_may_not_read_the_discussion_sees_it_as_not_fetched_and_a_s
     saves.save()
     _until(lambda: not link_acquisition.acquirer_for(saves.vault).running(link_comments.record_id(ADDRESS)))
 
-    assert len(list((saves.vault / "Knowledge Base").rglob("*discussion*.md"))) == 1 and _steps(video).count("comments") == 1
+    assert len(saves.cards()) == 1 and _steps(video).count("comments") == 1
 
 
 def test_a_page_save_does_not_wait_for_the_comments_of_a_video(saves, video, origin, monkeypatch):
