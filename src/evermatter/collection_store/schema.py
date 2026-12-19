@@ -104,6 +104,9 @@ META_CREATED_AT = "created_at"
 META_MIGRATED_FROM = "migrated_from"
 META_LEASE_EPOCH = "lease_epoch"
 
+#: The marker of each removed Source and the keys that keep it from coming back (``vault_store.removal``).
+REMOVAL_TABLES = ("store_removals", "store_removal_keys")
+
 #: The store-mode tables (schema 15; the derivation queue from schema 20). They hold pages, projection
 #: state, derivation intents and the audit trail of a vault whose pages the store owns; in file mode
 #: they stay empty.
@@ -121,6 +124,7 @@ VAULT_STORE_TABLES = (
     "store_relationship_history",
     "store_relationships",
     "store_unit_ids",
+    *REMOVAL_TABLES,
 )
 
 TABLES = (
@@ -1619,6 +1623,19 @@ STORE_PATH_KEYS = (
 )
 
 
+#: The record of removed Sources lives beside the path keys, outside the schema's revisions, so an older release still
+#: opens the store. Both CHECK lists are closed sets that ``vault_store.removal`` implements.
+STORE_REMOVALS = (
+    "CREATE TABLE IF NOT EXISTS store_removals("
+    "id INTEGER PRIMARY KEY AUTOINCREMENT, reference TEXT, removed_at REAL NOT NULL, revision INTEGER NOT NULL, "
+    "state TEXT NOT NULL CHECK(state IN ('purging', 'removed')), "
+    "returned INTEGER NOT NULL DEFAULT 0 CHECK(returned IN (0, 1)), work TEXT NOT NULL) STRICT",
+    "CREATE TABLE IF NOT EXISTS store_removal_keys("
+    "kind TEXT NOT NULL CHECK(kind IN ('path', 'page', 'original', 'address', 'reference')), digest TEXT NOT NULL, "
+    "removal INTEGER NOT NULL REFERENCES store_removals(id), PRIMARY KEY(kind, digest, removal)) STRICT, WITHOUT ROWID",
+)
+
+
 def ensure_schema(conn: Connection) -> int:
     """Apply packaged revisions in one writer-owned immediate transaction."""
     # Store libraries load with the first store, not with every CLI import.
@@ -1660,9 +1677,10 @@ def ensure_schema(conn: Connection) -> int:
             # statements, so a writer of any release that opens the store may create it.
             raw.execute(HELD_BY_COLLECTION_INDEX)
             if target >= VAULT_STORE_SCHEMA_VERSION:
-                from ..vault_store import canonicity, path_keys
+                from ..vault_store import canonicity, path_keys, removal
 
                 path_keys.ensure(raw)
+                removal.ensure(raw)
                 if canonicity.present(raw):
                     canonicity.converge(raw, origin="unknown")
             if target >= 5:

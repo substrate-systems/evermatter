@@ -26,30 +26,35 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from . import governed_views
+from . import governed_views, places
 
 
 @dataclass(frozen=True)
 class Mapped:
-    """A table whose pages a governed view releases; once `protected`, a read must go through that view."""
+    """A table whose pages a governed view releases; once `protected`, a read must go through that view.
+
+    `removal` says how the removal of a Source clears the table (`places`).
+    """
 
     view: str
+    removal: places.Table
     protected: bool = False
 
 
 @dataclass(frozen=True)
 class Excluded:
-    """A table that the guard leaves alone, and why."""
+    """A table that the guard leaves alone, and why. `removal` says how the removal of a Source clears it."""
 
     reason: str
+    removal: places.Table
 
 
-def _mapped(view: str, *tables: str, protected: bool = False) -> dict[str, Mapped]:
-    return dict.fromkeys(tables, Mapped(view, protected))
+def _mapped(view: str, *tables: str, removal: places.Table, protected: bool = False) -> dict[str, Mapped]:
+    return dict.fromkeys(tables, Mapped(view, removal, protected))
 
 
-def _excluded(reason: str, *tables: str) -> dict[str, Excluded]:
-    return dict.fromkeys(tables, Excluded(reason))
+def _excluded(reason: str, *tables: str, removal: places.Table) -> dict[str, Excluded]:
+    return dict.fromkeys(tables, Excluded(reason, removal))
 
 
 #: The inbound index's two tables. Its owned readers use governed views and its integrity checks use trusted views.
@@ -69,67 +74,99 @@ _LEXICAL_UNIT_TABLES = ("semantic_units", "unit_row_keys", "unit_revisions")
 _LEXICAL_TABLES = ("pages", "wikilink_keys", *_LEXICAL_UNIT_TABLES)
 
 
+#: A removal's commit and the ordinary derivation after it delete the store's rows, so an entry's condition only checks.
+_PATH = places.by_path("path")
+_PARENT = places.by_path("parent_path")
+_SOURCE = places.by_path("source_path")
+_CLASS_LINEAGE = places.Empty(
+    "class tokens and keys without text: a page that cites the Source may be protected by its class", keeps_name=True)
+_HISTORY = places.Empty("the change history: names, hashes and dates, and no text", keeps_name=True)
+
 #: Every table of the store file. A mapped table becomes protected with the batch that converts its readers (D9).
 REGISTRY: dict[str, Mapped | Excluded] = {
     # Batch 2: the page views and the scope-set proof that their inner views read.
-    **_mapped("named_pages, released_pages and full_pages", "store_pages", protected=True),
-    **_mapped("the inner views of the page views", "page_admission", protected=True),
+    **_mapped("named_pages, released_pages and full_pages", "store_pages", removal=_PATH, protected=True),
+    **_mapped("the inner views of the page views", "page_admission", removal=_PATH, protected=True),
     **_mapped("trusted views; a caller's identity resolution filters its owners in egress", "identities", "prior_paths",
-              protected=True),
-    **_mapped("the inner views of the page views", "page_scope_set", "scope_set", "scope_set_queue", protected=True),
+              removal=_PATH, protected=True),
+    **_mapped("the inner views of the page views", "page_scope_set", "scope_set_queue", removal=_PATH, protected=True),
+    **_mapped("the inner views of the page views", "scope_set", removal=places.NO_PAGE, protected=True),
     # Batch 4: units, edges, the graph and the inbound index.
-    **_mapped("released_units", "store_unit_ids", protected=True),
+    **_mapped("released_units", "store_unit_ids", removal=_PARENT, protected=True),
     **_mapped("no governed view: the owner's review and the writers read the trusted source",
-              "store_unit_block_names", "store_unit_block_conflicts", protected=True),
+              "store_unit_block_names", "store_unit_block_conflicts", removal=_PATH, protected=True),
     **_mapped("no governed view: a restricted reader reads the trusted source and checks each row's pages before it "
-              "counts (unit_edges, referrer_review.pages)",
-              "store_relationships", "store_relationship_history", "store_unit_referrer_reviews", protected=True),
-    **_mapped("released_edges", "graph_edges", protected=True),
+              "counts (unit_edges, referrer_review.pages)", "store_relationships",
+              removal=places.by_path("target_page_path"), protected=True),
+    **_mapped("no governed view: a restricted reader reads the trusted source and checks each row's pages before it "
+              "counts (unit_edges, referrer_review.pages)", "store_relationship_history",
+              # A relationship and its history go in one commit.
+              removal=places.Rows("relationship_id NOT IN (SELECT id FROM store_relationships)"), protected=True),
+    **_mapped("no governed view: a restricted reader reads the trusted source and checks each row's pages before it "
+              "counts (unit_edges, referrer_review.pages)", "store_unit_referrer_reviews",
+              removal=places.by_path("source_path", "target_path"), protected=True),
+    **_mapped("released_edges", "graph_edges", removal=_SOURCE, protected=True),
     **_mapped("the trusted source, cut to released authors by graph_released.Released", "graph_unit_links",
-              protected=True),
-    **_mapped("released_nodes", *_NODE_TABLES, protected=True),
-    **_mapped("released_unit_parents", *_PARENT_TABLES, protected=True),
-    **_mapped("released_links", *_LINK_TABLES, protected=True),
-    **_mapped("released_inbound", *_INBOUND_TABLES, protected=True),
+              removal=_SOURCE, protected=True),
+    **_mapped("released_nodes", *_NODE_TABLES, removal=_PATH, protected=True),
+    **_mapped("released_unit_parents", *_PARENT_TABLES, removal=_PATH, protected=True),
+    **_mapped("released_links", *_LINK_TABLES, removal=_SOURCE, protected=True),
+    **_mapped("released_inbound", "inbound_links", removal=_SOURCE, protected=True),
+    **_mapped("released_inbound", "inbound_sources", removal=_PATH, protected=True),
     # Batch 5: the lexical catalogue. Every reader reads the trusted source (`lexstore.lexical_source`); a reader that
     # serves a filtering caller cuts it to the caller's page cut, or to graph_released.Released, before any limit.
     **_mapped("named_pages and released_pages: find admits from the named_pages cut, and the unit and carry readers "
-              "from the released_pages cut", "pages", protected=True),
+              "from the released_pages cut", "pages", removal=_PATH, protected=True),
     **_mapped("released_pages: the name-key witness lookup is cut by graph_released.Released", "wikilink_keys",
+              removal=_PATH, protected=True),
+    **_mapped("released_pages: unit readers take the released_pages cut", *_LEXICAL_UNIT_TABLES, removal=_PARENT,
               protected=True),
-    **_mapped("released_pages: unit readers take the released_pages cut", *_LEXICAL_UNIT_TABLES, protected=True),
     # Excluded.
     **_excluded("holds a path and its case key and no text; the case check and the live twin count read it on trusted connections",
-                "store_path_keys"),
+                "store_path_keys", removal=_PATH),
     **_excluded("holds a unit ref or id and no path; a reader reaches the unit through store_unit_ids",
-                "store_unit_aliases", "store_unit_anchor_requests"),
+                "store_unit_aliases", removal=places.referring("old_ref")),
+    **_excluded("holds a unit ref or id and no path; a reader reaches the unit through store_unit_ids",
+                "store_unit_anchor_requests", removal=places.referring("unit_ref")),
     **_excluded("holds path, hash and size and no text; trusted readers and the per-path chain decide it",
-                "store_binaries", "store_manifest"),
+                "store_binaries", "store_manifest", removal=_PATH),
     **_excluded("holds path, hash, size, format and custody and no text; the one plain reader (get's supersession "
                 "redirect) hands the original's path only to get, whose release gate withholds a page the caller "
-                "may not see", "store_canonicity"),
-    **_excluded("holds the body of an outside edit; held-edit code reads it on trusted views", "store_held"),
+                "may not see", "store_canonicity", removal=_PATH),
+    **_excluded("holds the body of an outside edit; held-edit code reads it on trusted views", "store_held",
+                # The removal's commit deletes the rows of its pages, so a row at the path now is a new file's.
+                removal=places.Step("store")),
     **_excluded("builder and writer bookkeeping that holds a path or operation and no text",
-                "store_audit", "store_projection_queue", "graph_dependency_pass", "catalogue_changes"),
+                "store_audit", "catalogue_changes", removal=_HISTORY),
+    **_excluded("builder and writer bookkeeping that holds a path or operation and no text",
+                "store_projection_queue", "graph_dependency_pass", removal=_PATH),
     **_excluded("derivation bookkeeping that holds a path, an operation and the id that the waiting page claims, and "
                 "no text; the id only picks the pages whose bytes a trusted view gives, and a caller's identity "
-                "resolution filters their owners in egress, as for identities", "store_derivation_queue"),
+                "resolution filters their owners in egress, as for identities", "store_derivation_queue", removal=_PATH),
     **_excluded("holds indexed text, and FTS5's own shadow reads look like direct reads to an authorizer",
-                "fts", "title_fts", "tri", "unit_fts", "name_mention_fts"),
+                "fts", "title_fts", "tri", "unit_fts", "name_mention_fts", removal=places.Step("store")),
     **_excluded("a name walk's bookkeeping: name keys, spellings and Entity paths; the builder reads it, and a status "
                 "read looks a walk up by an Entity path or name the caller already holds",
-                "graph_name_mention_pass", "graph_name_mention_pass_entities"),
-    **_excluded("names no page", "graph_meta", "meta", "store_mode", "store_mode_objects"),
+                "graph_name_mention_pass", "graph_name_mention_pass_entities",
+                removal=places.Empty("the names of Entities; a Source is none")),
+    **_excluded("names no page", "graph_meta", "meta", "store_mode", "store_mode_objects", removal=places.NO_PAGE),
     **_excluded("store settings and bookkeeping; its outside-name-advice rows name a page and a registered spelling, "
                 "and their one request-path reader, the audit's outside_name_advice check, serves the owner-only audit "
-                "and the attention queue, which drops a finding for a caller who may not see its page", "store_meta"),
+                "and the attention queue, which drops a finding for a caller who may not see its page", "store_meta",
+                removal=places.Empty("store settings, and advice that names a page and a spelling", keeps_name=True)),
     **_excluded("class lineage: item keys, lookup keys and class tokens and no text; only the governance kernel, the "
                 "store thread and the owner's status read it, and no reader returns a row of it to a caller",
                 "sensitivity_items", "sensitivity_support", "sensitivity_names", "sensitivity_claims",
-                "sensitivity_edges", "sensitivity_work", "sensitivity_retired", "sensitivity_owed"),
+                "sensitivity_edges", "sensitivity_work", "sensitivity_retired", "sensitivity_owed",
+                removal=_CLASS_LINEAGE),
     **_excluded("removal evidence and its append-only decision log are restricted to owner settings and rollback",
-                "sensitivity_removals", "sensitivity_retired_unknown", "sensitivity_assessments"),
-    **_excluded("belongs to SQLite or to the schema migrations", "sqlite_schema", "sqlite_sequence", "alembic_version"),
+                "sensitivity_removals", "sensitivity_retired_unknown", "sensitivity_assessments", removal=_CLASS_LINEAGE),
+    **_excluded("the record of removed Sources: digests, a date and the work that is left, with the paths of that work "
+                "until it ends; the store thread and the owner's answers read it",
+                "store_removals", "store_removal_keys",
+                removal=places.Empty("the record of the removal itself: digests, a date and states")),
+    **_excluded("belongs to SQLite or to the schema migrations", "sqlite_schema", "sqlite_sequence", "alembic_version",
+                removal=places.SQLITE),
     **_excluded(
         "a Records table: Records disclosure comes from the collection governance layer",
         "items", "item_versions", "item_rows", "item_sources", "item_references", "item_reference_state",
@@ -139,6 +176,7 @@ REGISTRY: dict[str, Mapped | Excluded] = {
         "field_spans", "field_span_state", "timeline_points", "typed_encoding_mappings", "typed_field_epochs",
         "typed_value_formats", "version_effective", "version_identity", "version_source_bindings",
         "item_dates", "item_date_state",
+        removal=places.Empty("the owner's own Records, which stay as written, also one that cites the Source", keeps_name=True),
     ),
 }
 
