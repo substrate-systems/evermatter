@@ -2,7 +2,7 @@
 name: evermatter-review
 description: 'Work through what Evermatter flags for review: due items, stale or contradictory notes, unprocessed sources, relation suggestions, vocabulary and audit findings. Use when the user asks to review the KB, what needs attention, or to drain the backlog.'
 metadata:
-  skill_contract: 235af32c88e18416014e6a11d287fdb8a9fb10340316fb10792dd2335fa56de3
+  skill_contract: 0.251.0
   version: "0.2.0"
 ---
 
@@ -43,7 +43,7 @@ Each result's `store` block names the Evermatter that answered. When the user na
 If the user names no destination, try the default connector first, even if it is read-only. Only a `VAULT_READ_ONLY` refusal with `error.primary` can redirect the save.
 Check `read_instructions` on candidate connectors. Send the refused call once, only where `store.vault_id` matches `error.primary.vault_id` and `store.read_only` is absent or false. Never guess by name. If none matches, tell the user and write nothing elsewhere.
 Report every other failed write, a failure at the primary included. Never send its content through another memory connector.
-Without a choice or default, check each connector's `store`. If writable connectors show different `store.vault_id` values, ask which to use before writing.
+Without a choice or default, check each connector's `store`; a connector you only read from is not a default. If writable connectors show different `store.vault_id` values, ask which to use before writing.
 
 ## Mistakes to avoid
 Do not delete. Do not treat an item in a queue as proof that something is wrong. Do not accept suggested relations or batch risky changes without the user's confirmation.

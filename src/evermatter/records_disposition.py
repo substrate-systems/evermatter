@@ -450,6 +450,17 @@ def disposition(
     hold = {"disposition": "hold", "signal_version": signal_version, "instruction": _HOLD_INSTRUCTION}
     if level not in {"balanced", "maximal"}:
         return hold
+    # The note's own domains cap what the level would do: the owner quieted the subject, whatever the level.
+    from . import capture_scopes
+
+    try:
+        value = capture_scopes.value_for_page(Path(vault_root), getattr(state, "frontmatter", None) or {})
+    except Exception:  # noqa: BLE001 - a capture value that cannot be read files nothing
+        return hold
+    if value == "off":
+        return hold
+    if value == "advisory":
+        level = "balanced"
     follow = _METHOD_CLAUSE if routing.get("method") else ""
     if level == "balanced":
         asked = {

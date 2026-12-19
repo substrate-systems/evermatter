@@ -12,18 +12,19 @@ log = logging.getLogger(__name__)
 
 INSTANCE_MIN = 1
 INSTANCE_MAX = 2**31 - 1
+BUSY_TIMEOUT_MS = 5_000
 _POLICY_META_KEYS = (
     "recall_policy_version",
     "recall_access_fingerprint",
 )
 
 
-def apply_sidecar_pragmas(conn: sqlite3.Connection) -> None:
+def apply_sidecar_pragmas(conn: sqlite3.Connection, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) -> None:
     """Apply WAL-oriented pragmas for local per-machine sidecars."""
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
     except sqlite3.Error as e:  # pragma: no cover - WAL unavailable on unusual FSes
         log.warning("sidecar WAL pragmas failed (%s); continuing on default journal", e)
 

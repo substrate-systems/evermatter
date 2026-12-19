@@ -2,7 +2,7 @@
 name: evermatter-media
 description: 'Find, view, cite and keep media in Evermatter: PDFs, images, audio and video, with their transcripts, pages and frames. Use when the user asks about a recording, photo, scan or video, wants to look inside one, or shares media to keep.'
 metadata:
-  skill_contract: 235af32c88e18416014e6a11d287fdb8a9fb10340316fb10792dd2335fa56de3
+  skill_contract: <exomem-release>
   version: "0.2.0"
 ---
 
@@ -31,7 +31,7 @@ The user asks about, views or shares a PDF, image, audio recording or video.
 7. For a set of recordings and documents to compile, follow the multi-source steps of the source compilation pass in [writing](references/writing.md).
 
 ## Reading an image exactly
-A `media.image` view with a pixel `max_side` is a scaled JPEG: good for what a picture shows, not for small text or fine detail. Every view says `lossy` and why. For exact pixels, ask for `"max_side": "original"`. An image larger than one tile is refused with the calls that show it by tiles. Each tile in `tile_grid` is an exact, lossless PNG of the original's pixels at full scale, never a JPEG; the reply's `note` says whether this client is measured to pass it to the model unchanged. Call `media.image` with `"tile": [[column, row], ...]` and `"tile_side"` set to the grid's `side`, so a changed grid is refused instead of showing another box. One call stops when its images reach the client's limit, and `next_call` shows the tiles it left out. A tile reply carries `whole_original` only when the image's tiles could, at worst, overflow one call; for the whole image, give the person its `original_link` when there is one, or use `download_files`. The refusal of such an original-scale view gives the same link in its text. Turn a sideways scan with `"rotate": 90`, `180` or `270`, clockwise; `tile_grid`, `tile` and `source_box` still count in the upright image before the turn. `read_instructions(topic="media.image")` says what this connection shows and the limits it uses.
+A `media.image` view with a pixel `max_side` is a scaled JPEG: good for what a picture shows, not for small text or fine detail. Every view says `lossy` and why. For exact pixels, ask for `"max_side": "original"`. An image larger than one tile is refused with the calls that show it by tiles. Each tile in `tile_grid` is an exact, lossless PNG of the original's pixels at full scale, never a JPEG; the reply's `note` says whether this client is measured to pass it to the model unchanged. Call `media.image` with `"tile": [[column, row], ...]` and `"tile_side"` set to the grid's `side`, so a changed grid is refused instead of showing another box. One call stops when its images reach the client's limit, and `next_call` shows the tiles it left out. A tile reply carries `whole_original` only when the image's tiles could, at worst, overflow one call; for the whole image, give the person its `original_link` when there is one, or use `download_files`. The refusal of such an original-scale view gives the same link in its text. When someone needs an exact PNG of a region or tile, give them its `box_link` if available. To save a crop separately, pass its file to `save_source` and copy the view’s `derivative` into `options.derivative`. Turn a sideways scan with `"rotate": 90`, `180` or `270`, clockwise; `tile_grid`, `tile` and `source_box` still count in the upright image before the turn. `read_instructions(topic="media.image")` says what this connection shows and the limits it uses.
 
 ## When an operation seems missing
 If `read_instructions` says this client's tool list is older than this release, tell the person to refresh this connector, and do not say that the feature does not exist. If it says the list is not tracked, say only that you cannot find the operation here.
@@ -79,7 +79,7 @@ Each result's `store` block names the Evermatter that answered. When the user na
 If the user names no destination, try the default connector first, even if it is read-only. Only a `VAULT_READ_ONLY` refusal with `error.primary` can redirect the save.
 Check `read_instructions` on candidate connectors. Send the refused call once, only where `store.vault_id` matches `error.primary.vault_id` and `store.read_only` is absent or false. Never guess by name. If none matches, tell the user and write nothing elsewhere.
 Report every other failed write, a failure at the primary included. Never send its content through another memory connector.
-Without a choice or default, check each connector's `store`. If writable connectors show different `store.vault_id` values, ask which to use before writing.
+Without a choice or default, check each connector's `store`; a connector you only read from is not a default. If writable connectors show different `store.vault_id` values, ask which to use before writing.
 
 ## Mistakes to avoid
 Do not claim visual or audio content from a file name, or describe how audio sounds from its measurement. Do not discard media after extracting text. Read an extracted text in full before concluding from it.

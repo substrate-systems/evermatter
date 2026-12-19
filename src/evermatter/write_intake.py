@@ -1634,6 +1634,9 @@ class Drainer:
             with self._condition:
                 if self._stop.is_set():
                     return
+                if self._scope_index_needed and scope_retry == math.inf:
+                    # A reply asked for the index after this pass looked; its notify found nobody waiting.
+                    continue
                 if due_in != math.inf:
                     self._condition.wait(min(due_in, capacity_retry, scope_retry, alias_retry))
                 elif self._open == 0:
@@ -4537,6 +4540,9 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             _limit_sqlite_work(conn, deadline)
             conn.execute("BEGIN")
             if not write_intake_access.indexed(conn):
+                # Nothing else asks for the index until a save queues, so every reply until then would say unknown.
+                if drainer is not None:
+                    drainer.mark_scope_index_needed()
                 return dict(_UNKNOWN_UNSETTLED)
             any_unsettled = conn.execute(
                 "SELECT 1 FROM intake_receipt_counts WHERE state IN (?, ?, ?, ?) AND n > 0 LIMIT 1",

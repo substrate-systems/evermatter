@@ -181,6 +181,7 @@ from .kbdir import (
 )
 from .owner_relation_review import CATEGORY as OWNER_RELATION_MISSING
 from .planning_values import PlanningValues
+from .reserved_paths import ordinary_file_exists as _ordinary_file_exists
 from .structure_promotion import BREADTH_SLUG_SUFFIXES, BREADTH_TAGS
 from .vault import (
     _mask_code_spans,
@@ -3659,17 +3660,6 @@ def _has_non_markdown_collision(vault_root: Path, vault_relative: str, kb_relati
             ):
                 return True
     return False
-
-
-def _ordinary_file_exists(vault_root: Path, candidate: Path) -> bool:
-    """Whether one direct attachment target is an ordinary retained file."""
-
-    try:
-        rel = candidate.relative_to(vault_root).as_posix()
-        reserved_paths.inspect_generic_file(vault_root, rel)
-        return True
-    except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
-        return False
 
 
 def _walk_vault_md(vault_root: Path):

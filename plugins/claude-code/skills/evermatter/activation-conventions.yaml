@@ -167,7 +167,7 @@ resolution:
 # without an index on the order field (0..2000). Override any of them with `budgets: {stance_max_chars: 2400}`.
 budgets:
   stance_max_chars: 1600
-  skills_max_chars: 3500
+  skills_max_chars: 8000
   skill_summary_max_chars: 200
   skills_turn_max_chars: 800
   skills_names_max_chars: 2400

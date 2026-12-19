@@ -327,6 +327,11 @@ class CallerView:
         )
 
 
+def domains_admitted(vault_root: Path, *, purpose: str | None = None) -> bool:
+    """`CallerView.domains_admitted` for the bound caller, without building the rest of the view."""
+    return _registry_admitted(vault_root, None, purpose, source_taxonomy.DOMAIN_SPEC)
+
+
 def _registry_admitted(
     vault_root: Path, principal: principal_module.RequestPrincipal | None, purpose: str | None,
     spec: registry.RegistrySpec,
@@ -1577,6 +1582,20 @@ def activation_packet(
         )
 
 
+def _skill_rows_behind(root: Path) -> bool:
+    """Whether the catalogue's skill rows may not show a skill write that committed before this request.
+
+    A skill page whose fold failed or waits marks the vault (`context_catalogue.skill_rows_unconfirmed`); in store mode,
+    the request may also have stopped waiting for the derivation of an earlier skill write (`read.request_held_back_file`).
+    Lag on other pages does not count: a `behind` block is never `unchanged`, so it would resend the whole listing.
+    """
+    from .vault_store import read as store_read
+
+    return context_catalogue.skill_rows_unconfirmed(root) or store_read.request_held_back_file(
+        root, vault_skills.SKILL_FILE
+    )
+
+
 def _activation_packet(
     root: Path, max_chars: int, purpose: str | None, generation: Mapping[str, Any],
     timings: find_types.FindTimings | None, turn_leads: Callable[[CallerView], TurnLeads] | None = None,
@@ -1657,6 +1676,9 @@ def _activation_packet(
         # Bind terminal restoration to the public limit; material space already excludes reserved prose.
         packet = working_set.abstained_packet(reason=view.state, max_chars=max_chars if packet_limit is None else packet_limit, generation=metadata)
         if view.state != READY:
+            if view.state == INDEX_WARMING and vault_skills.enabled():
+                # A warming catalogue lists no skill yet: say the listing may be missing some, never that there are none.
+                packet["skills"] = skills_context.behind_block()
             return packet
         assert compiled is not None
         unchanged = known_generation is not None and known_generation == view.generation
@@ -1698,6 +1720,7 @@ def _activation_packet(
                     try:
                         skills_listing = skills_context.compile_listing(
                             root, caller, native=native_skills, known_generation=known_skills, catalogue=catalogue,
+                            behind=_skill_rows_behind(root),
                         )
                     except Exception:  # noqa: BLE001 - optional skills must leave the map, stance and turn context available
                         log.warning("skills unavailable", exc_info=True)

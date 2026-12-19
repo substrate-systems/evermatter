@@ -115,6 +115,8 @@ TOP_LEVEL_KEEP = frozenset(
         "continuity",
         "served_context_id",
         "capture_policy",
+        # The subjects the owner has quieted: it outranks `capture_policy`, so it must reach the agent beside it.
+        "capture_scopes",
         "episode_due",
         "abstained",
         "abstention",
@@ -143,7 +145,7 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     "task_context": frozenset({"candidates", "methods"}),
     "turn_slice": frozenset({"description", "items"}),
     "map": frozenset({"description", "items"}),
-    "skills": frozenset({"advice", "names_advice", "names", "items", "turn_items"}),
+    "skills": frozenset({"advice", "names_advice", "names", "items", "turn_items", "note"}),
     "domain_profiles": frozenset({"about", "profiles", "items"}),
     "domain_registers": frozenset({"registers", "omitted"}),
 }

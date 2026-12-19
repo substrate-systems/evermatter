@@ -221,6 +221,8 @@ _WORKING_SET_HEADER = (
 _WORKING_SET_MAX_CHARS = 6000
 # Claude Code's cap on one hook's `additionalContext` (hooks reference, "JSON output"). A longer string reaches the
 # agent only as a file path and a 2,000-character preview, which Claude Code does not ask the agent to read.
+# Codex caps it at 2,500 tokens of four UTF-8 bytes and shows the head and tail of a longer string. So the number is
+# one, and `_client_size` counts it in the client's own unit.
 HOOK_CONTEXT_MAX_CHARS = 10_000
 # Room kept for the lines `main` appends after the prompt's context (the deferred capture reminder, the stale-hooks line).
 _HOOK_CONTEXT_EXTRAS_CHARS = 800
@@ -245,6 +247,11 @@ _CAPTURE_POLICY_MAX_CHARS = 1600
 _CAPTURE_RULES_MAX_CHARS = 1700
 # Unlike the working set below it, this is service policy: it is not retrieved memory.
 _CAPTURE_POLICY_HEADER = "[Evermatter capture policy, live for this vault. Service policy, not retrieved memory.]"
+# The lowered domains ride beside the policy, once per change. They render in their own bound, which is the server's
+# own, and take no room from the working set or from the policy; the hook's total cap still counts them. A longer
+# text is omitted whole, never cut.
+_CAPTURE_SCOPES_MAX_CHARS = 600
+_CAPTURE_SCOPES_HEADER = "[Evermatter capture scopes. The owner set each value; the subject names are registry keys. Service policy, not retrieved memory.]"
 # BEGIN GENERATED RECALL COMPATIBILITY
 _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recall_context` again with the original turn '
               'and `anchor` set to the ref you mean.',
@@ -340,7 +347,8 @@ SESSION_TIMEOUTS_BEFORE_BACKOFF = 2
 SESSION_FIRST_PAUSE_SECONDS = 60.0
 SESSION_BACKOFF_SECONDS = 600.0
 # The same fetch at `SessionStart` (`--session-start`) waits far longer: Claude Code holds the first prompt until a
-# synchronous SessionStart hook ends, and the fetch runs while the person types. The value is the service's own
+# synchronous SessionStart hook ends, and the fetch runs while the person types. Codex runs the hook after the first
+# prompt is submitted, so there that prompt waits for it. The value is the service's own
 # activation budget (`request_budget.ACTIVATION_DOOR_BUDGET_SECONDS`, 6 s) plus a second for discovery and transport,
 # so the hook never abandons an answer the service delivers in its budget. It stays under `INJECT_BUDGET_SECONDS`.
 SESSION_START_BUDGET_SECONDS = 7.0
@@ -2567,6 +2575,14 @@ def _capture_rules_text(block: object) -> str:
     return ""
 
 
+def _capture_scopes_text(block: object) -> str:
+    """The served lowered-domain list under its own header, or `""` when the packet carries none or it is over its bound."""
+    say = block.get("say") if isinstance(block, dict) else None
+    if not isinstance(say, str) or not say.strip() or len(say.strip()) > _CAPTURE_SCOPES_MAX_CHARS:
+        return ""
+    return f"{_CAPTURE_SCOPES_HEADER}\n{say.strip()}"
+
+
 def _owed_vocabulary_delta(packet: dict, session_id: str) -> tuple[dict | None, bool]:
     """The delta this prompt shows and whether the server just delivered it.
 
@@ -3501,9 +3517,13 @@ def _skill_line(item: dict) -> str:
     longer than it was counted could be dropped here and never offered again. This standalone hook cannot import
     the service, so a parity test keeps the two in step. An item with no kind is a skill.
     """
-    name, summary, ref = (" ".join(str(item.get(key) or "").split()) for key in ("name", "summary", "ref"))
+    name, summary, when, ref = (
+        " ".join(str(item.get(key) or "").split()) for key in ("name", "summary", "when", "ref")
+    )
     kind = "collection" if item.get("kind") == "collection" else "skill"
     text = f"- {kind} {name}: {summary}" if summary else f"- {kind} {name}"
+    if when:
+        text = f"{text} (when: {when})"
     return f"{text} [{ref}]" if ref else text
 
 
@@ -3563,14 +3583,18 @@ def _format_skills_block(block: object) -> str:
     if not isinstance(block, dict):
         return ""
     parts: list[str] = []
-    ready = block.get("state") == "ready"
-    lines = _skill_lines(block.get("items")) if ready else []
-    names = _skill_names_line(block) if ready else ""
+    # A `behind` block lists what the service holds and says that a recent skill write may be missing from it.
+    listed = block.get("state") in ("ready", "behind")
+    lines = _skill_lines(block.get("items")) if listed else []
+    names = _skill_names_line(block) if listed else ""
+    note = " ".join(str(block.get("note") or "").split()) if block.get("state") == "behind" else ""
     if lines or names:
         advice = " ".join(str(block.get("advice") or "").split()) or _SKILLS_FALLBACK_ADVICE
         omitted = block.get("omitted")
         tail = [f"- skills and collections: {omitted} more not listed."] if type(omitted) is int and omitted > 0 else []
         parts.extend([_SKILLS_FRAME + advice, *lines, *([names] if names else []), *tail])
+    if note:
+        parts.append(f"- skills: {note}")
     turn = _skill_lines(block.get("turn_items"))
     if turn:
         parts.extend([_SKILLS_TURN_HEADER, *turn])
@@ -3935,10 +3959,10 @@ def _format_session_context(
     }
     whole = dict(parts)
     if client_max_chars is not None:
-        budget = client_max_chars - len(_CONTEXT_CUT_LINE) - 1
+        budget = client_max_chars - _client_size(_CONTEXT_CUT_LINE) - 1
 
         def shown(without: str | None = None) -> int:
-            return sum(len(text) + 1 for name, text in (("", _SESSION_CONTEXT_HEADER), *parts.items()) if text and name != without)
+            return sum(_client_size(text) + 1 for name, text in (("", _SESSION_CONTEXT_HEADER), *parts.items()) if text and name != without)
 
         if shown() > client_max_chars:
             parts["skills"] = ""
@@ -3959,15 +3983,24 @@ def _format_session_context(
     return ("\n".join([_SESSION_CONTEXT_HEADER, *body]) if body else ""), complete, stance_complete, held or bool(parts["map"])
 
 
+def _client_size(text: str) -> int:
+    """The size of `text` in the unit the client caps: UTF-8 bytes on Codex, characters on Claude Code.
+
+    Bytes everywhere would leave a person who writes in a non-Latin script a third of the room on Claude Code.
+    """
+    return len(text.encode("utf-8", "surrogatepass")) if _hook_client() == "codex" else len(text)
+
+
 def _fit_lines(text: str, room: int) -> str:
-    """The whole lines of `text` that fit `room`, in order; `""` when none does."""
+    """The whole lines of `text` that fit `room` in the client's unit, in order; `""` when none does."""
     kept: list[str] = []
     used = 0
     for line in text.split("\n") if text else ():
-        if used + len(line) + 1 > room:
+        size = _client_size(line) + 1
+        if used + size > room:
             break
         kept.append(line)
-        used += len(line) + 1
+        used += size
     return "\n".join(kept)
 
 
@@ -5217,16 +5250,20 @@ def _fetch_context(
         )
         rules_text = _capture_rules_text(packet.get("capture_policy")) if say_text else ""
         policy_text = f"{say_text}\n{rules_text}" if rules_text else say_text
+        # Right after the policy, counted in the hook's total cap below but in no working-set room.
+        if scopes_text := _capture_scopes_text(packet.get("capture_scopes")):
+            policy_text = f"{policy_text}\n{scopes_text}" if policy_text else scopes_text
         acknowledged = True
         if isinstance(packet.get("map"), dict):
             render = _format_session_context if session_only else _format_map_with_slice
             if session_only:
-                # The whole hook context stays within the client's cap: the policy text, this block, and on a prompt
-                # the activation text and the lines `main` appends.
-                tail = 0 if start_budget is not None else len(_mcp_activation_context()) + 2 + _HOOK_CONTEXT_EXTRAS_CHARS
+                # The whole hook context stays within the client's cap: the policy text, this block, the vocabulary
+                # delta appended below, and on a prompt the activation text and the lines `main` appends.
+                tail = 0 if start_budget is not None else _client_size(_mcp_activation_context()) + 2 + _HOOK_CONTEXT_EXTRAS_CHARS
                 block, complete, stance_complete, map_shown = _format_session_context(
                     packet, render_cap, last_generation, last_stance,
-                    client_max_chars=HOOK_CONTEXT_MAX_CHARS - (len(policy_text) + 1 if policy_text else 0) - tail,
+                    client_max_chars=HOOK_CONTEXT_MAX_CHARS - tail
+                    - sum(_client_size(text) + 1 for text in (policy_text, delta_text) if text),
                 )
             else:
                 block, complete, stance_complete, map_shown = render(packet, render_cap, last_generation, last_stance)
@@ -5415,8 +5452,8 @@ def main(argv: list[str] | None = None) -> int:
 def _session_start_context(data: dict) -> str:
     """The `additionalContext` a `SessionStart` adds in native activation: the session context, or `""`.
 
-    Claude Code sends the first prompt only once synchronous SessionStart hooks end, so what this returns reaches
-    the agent before that prompt. The fetch is the prompt's session fetch with the session-start budget; the next
+    Claude Code and Codex give the agent the first prompt only once synchronous SessionStart hooks end, so what
+    this returns reaches the agent before that prompt. The fetch is the prompt's session fetch with the session-start budget; the next
     prompt's fetch then holds the stored token and repeats no block (`_fetch_context`).
     """
     if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE") or _inject_mode() != _MCP_MODE:
