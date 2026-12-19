@@ -823,12 +823,16 @@ offline migrator if the target declares a state migration, promote the standby
 over its private control surface, and resume. The unavailable window is the
 drain plus the promotion, not a cold start.
 
-Two budgets divide that sequence, at the stop. Everything up to and including
-the migrator runs under the cutover budget, because until the old worker is
-signalled the supervisor can still abandon the upgrade and give admission back
-to a worker that is serving. Once it has stopped there is no such worker, so
-the wait for the replacement to report ready — the promoted standby, or a cold
-one-worker start — runs under the cold-start budget instead. Ending that wait
+The cutover budget ends at the stop's first signal, because until the old
+worker is signalled the supervisor can still abandon the upgrade and give
+admission back to a worker that is serving. Past that signal no worker serves,
+and each later step has a budget of its own. The stop sends SIGTERM to the old
+worker's process group and owned descendants, waits a grace, then sends SIGKILL
+to each process still alive and waits a proof window for the exit. Ingress
+stays paused through it. The held-upload cleanup and the offline migrator then
+each get their own budget from the start of their step. Once the old worker has
+stopped, the wait for the replacement to report ready — the promoted standby, or
+a cold one-worker start — runs under the cold-start budget. Ending that wait
 early buys nothing: it turns "unavailable for another minute" into "unavailable
 until an operator resumes", and the resume waits on the same replacement. A
 candidate that *exits* before readiness, or that answers with a different
@@ -936,11 +940,25 @@ list after a promotion means the worker is paying the whole warm again.
 | Budget | Default | Override |
 | --- | --- | --- |
 | Standby warm | 300 s | `EVERMATTER_STANDBY_WARM_SECONDS` in the unit's environment file |
-| Cutover (pause to the migrator) | 40 s | supervisor `transition_timeout` |
+| Cutover (pause to the stop's first signal) | 40 s | supervisor `transition_timeout` |
 | Drain of active finite requests | 30 s per attempt, up to 3 attempts | within the cutover budget |
 | Drain retries (patience window) | the standby warm budget | `EVERMATTER_STANDBY_WARM_SECONDS` |
+| Stop grace (SIGTERM to SIGKILL) | what remains of the cutover, never under 10 s | `EVERMATTER_UPGRADE_STOP_GRACE_SECONDS` sets the floor, 5 to 120 |
+| Stop proof window (after SIGKILL) | 60 s | `EVERMATTER_UPGRADE_STOP_PROOF_SECONDS`, 10 to 600 |
+| Held-upload cleanup, and the offline migrator | 15 s each, from the start of its step | none |
 | Replacement readiness after the stop | 300 s, never under 120 s | `EVERMATTER_COLD_START_SECONDS` |
 | Detached stream reattachment | 40 s | ingress `reattach_budget` |
+
+A stop setting outside its range logs one warning that names the setting and
+its range, and the supervisor uses the default. After a drain of its whole
+30-second attempt, the 10-second grace floor ends 40 seconds after the pause,
+inside the 45-second queue timeout. A call that queued at the pause can then
+still reach the promoted standby. Only the upgrade's stop sends SIGKILL. The
+in-place restart, the migrator's stops, the standby discard, the stop before a
+store-default migration and the supervisor's own shutdown send SIGTERM only.
+When the proof window ends without proof of exit, the transition fails with
+the exit unproven, and the operator runs `--resume`. A killed file-mode worker
+leaves a full lexical repair for the next worker, as after a crash.
 
 The standby warm budget (300 s unless the unit sets it) is the ceiling on how
 large a vault this handoff covers: the detached build measured 54-60 s at
@@ -996,9 +1014,12 @@ connection open for it would turn any client read timeout into a false failure
 while promotion proceeded regardless. Poll `--status` for the outcome: it
 carries `transition` (in flight) and `last_transition` (the finished record,
 including the handoff). `scripts/upgrade.sh` does this for you, with a deadline
-covering the warm, the drain retries' patience window, the cutover and the
-cold-start budgets — a client that gives
-up sooner would report a failure for a handoff that was still going to succeed.
+covering the warm, the drain retries' patience window, the cutover, the stop's
+grace and proof window, the migrator and the cold-start budgets — a client that
+gives up sooner would report a failure for a handoff that was still going to
+succeed. The client reads those budgets from `budgets` in `--status`, so the
+unit's settings reach it. A status from an older supervisor has no `budgets`,
+and the client then computes them from its own defaults and environment.
 
 ### The migration record
 
