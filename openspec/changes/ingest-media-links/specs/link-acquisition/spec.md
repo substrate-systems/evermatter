@@ -267,7 +267,7 @@ The job SHALL keep at most the owner's comment limit, or 1,000 when the owner se
 
 ### Requirement: A reply states each part of a saved video
 
-The reply of a `media-text` save, its acquisition ref and the `sources.by_url` reply SHALL list the parts `captions` and `comments`. Each SHALL carry one state from `present`, `pending`, `failed`, `unavailable` and `not_fetched`. `present` SHALL mean that the part can be read now. `unavailable` SHALL mean that the site states that there are none. `failed` SHALL give its reason and the next call.
+The reply of a `media-text` save, its acquisition ref, the `sources.by_url` reply and a full read of the video's Source SHALL list the parts `captions` and `comments`. Each SHALL carry one state from `present`, `pending`, `failed`, `unavailable` and `not_fetched`. `present` SHALL mean that the part can be read now. `unavailable` SHALL mean that the site states that there are none. `failed` SHALL give its reason and the next call.
 
 #### Scenario: The first reply
 - **WHEN** a video with captions is saved and its comments are still loading
@@ -306,6 +306,10 @@ When a Source holds the content of a `media-text` link and its `comments` part i
 #### Scenario: The comments are still being read
 - **WHEN** the owner saves the same link again while its comments job is open
 - **THEN** the call waits for the job for a bounded time and lists `comments` as `present` when it ends in that time
+
+#### Scenario: A later chat has no link
+- **WHEN** an agent finds the Source of a saved video by search and reads the page
+- **THEN** the reply lists the parts, with the call that reads the comments
 
 #### Scenario: The comments can be read
 - **WHEN** a reply lists `comments` as `present`

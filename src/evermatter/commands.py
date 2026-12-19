@@ -9694,6 +9694,7 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
     # The citations are decided under the purpose the read declared, as the page itself was.
     with principal_module.declared_purpose_scope(options.get("purpose")):
         result = _with_cited_by(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))
+        result = _with_video_parts(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))
         # Before the links are shown by title: the block reads the stored path-form links of a skill's steps.
         result = _with_skill_block(vault_root, result, purpose=options.get("purpose"))
         # Before the links are shown by title, as the block above: the links are read from the stored body.
@@ -9774,6 +9775,31 @@ def _with_picture_pointers(vault_root: Path, result: dict, *, frontmatter_only: 
 
 #: Citations a page read lists before it offers `more`; a page cited by many rows stays a small read.
 _CITED_BY_LIMIT = 10
+
+
+def _with_video_parts(vault_root: Path, result: dict, *, frontmatter_only: bool) -> dict:
+    """`result` with `parts` when it is the Source of a saved video, read in full.
+
+    A later chat finds this page by search and has no link to save again. The page's `discussion` names a data file that
+    is too long to open, so the read itself gives the call that reads the comments. It stands before the long body.
+    """
+    from . import link_comments
+
+    url = (result.get("frontmatter") or {}).get("url")
+    if (
+        frontmatter_only
+        or "body" not in result
+        or result.get("release_level", egress_module.LEVEL_FULL) != egress_module.LEVEL_FULL
+        or not isinstance(url, str)
+        or not link_comments.names_video(url)
+    ):
+        return result
+    try:
+        parts = link_comments.parts(vault_root, url)
+    except Exception:  # noqa: BLE001 - the state of a part never breaks a page read
+        log.debug("video parts: page read parts unavailable", exc_info=True)
+        return result
+    return result if parts is None else {"parts": parts, **result}
 
 
 def _with_cited_by(vault_root: Path, result: dict, *, frontmatter_only: bool) -> dict:

@@ -148,7 +148,7 @@ The save reply, the acquisition ref and the `sources.by_url` reply return `parts
 
 A `present` comments part carries `kept` and `stated` while the job record exists. After that it says that the counts are in the discussion file. The service never calls a set of comments complete without both numbers.
 
-Cost: the record is found by the address, so each reply reads one small file and no discussion file. `sources.by_url` adds `parts` when it builds its reply. The lookup that the save repeats while it waits does not change.
+Cost: the record is found by the address, so each reply reads one small file and no discussion file. `sources.by_url` adds `parts` when it builds its reply. A full read of a video's Source adds them too. A later chat finds that page by search, without the link, and its `discussion` names a data file that no client opens whole. The lookup that the save repeats while it waits does not change.
 
 Only an address whose row is `media-text` has `parts`. Only the owner sees what the address record holds. A caller who may not read the discussion page, or the Source, gets the same `not_fetched` as for a video that nobody saved. A save by that caller cannot add a second page, because the job checks the pointer as the owner.
 

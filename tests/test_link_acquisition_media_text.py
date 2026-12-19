@@ -566,6 +566,18 @@ def test_a_video_is_filed_under_its_own_title(saves, video):
     assert f"title: {stated}" in source.read_text(encoding="utf-8") and stated in reply["user_summary"]
 
 
+def test_a_read_of_a_saved_video_says_how_to_read_its_comments(saves, video):
+    """A later chat finds the page by search and has no link. The page names a data file that is too long to open."""
+    saves.save()
+    _until(lambda: saves.comments_state() == "present")
+
+    [source] = saves.sources()
+    comments = saves.read(source.relative_to(saves.vault).as_posix())["parts"]["comments"]
+    assert comments["state"] == "present"
+    rows = _call(saves.env, saves.monkeypatch, saves.tmp_path, comments["route"]["tool"], comments["route"]["args"])
+    assert "comment 2" in json.dumps(rows)
+
+
 def test_a_video_named_like_a_section_heading_keeps_its_page_whole(saves, video):
     """The frontmatter holds the title and the uploader. Text written at a heading found there destroys the address."""
     heading = "## Extracted text"
