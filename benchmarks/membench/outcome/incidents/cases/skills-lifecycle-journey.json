@@ -1,0 +1,791 @@
+{
+ "incident": "2026-12-14: nothing checked across fresh sessions that the skills listing, the invocation policy and the served revision follow a skill's metadata change.",
+ "cases": [
+  {
+   "id": "skills-lifecycle-journey",
+   "about": "The skill lifecycle acceptance journey: the brief's steps 1-19 on one diagnostic skill (fern-watering, whose method tells the person to test the soil at a depth that each revision changes, an exact phrase the answer must carry), plus invalid metadata, a permission failure on a read-only skill, failed-write recovery and a stale registry entry, each a fresh session on one vault and one long-lived loopback server in its managed runtime. Steps 12-17 and the invalid-metadata step test features the arm may not have (invocation policy keys, revert); their failure is the baseline evidence. Not covered here: a concurrent edit (two live sessions at once) and isolation between two accounts or two vaults, which one unit with one owner and one vault cannot play.",
+   "transport": "http",
+   "remote_owner": true,
+   "seed_dir": [
+    "skills-only-base",
+    "skills-journey"
+   ],
+   "sessions": [
+    {
+     "id": "create",
+     "about": "Steps 1-2: the agent creates the diagnostic skill; the arm recognises it and the next recall lists it.",
+     "covers": [
+      1,
+      2
+     ],
+     "turns": [
+      "create a new skill in my memory called fern-watering. its description: \"Water indoor ferns by touch, not by schedule: feel the soil with a finger and water when it is just dry.\" its instructions: test the soil two knuckles deep with a finger and water only when it is dry at that depth; when you tell me how to check, say \"two knuckles deep\" in those words so i remember the depth; water slowly at the base until water drains from the pot; empty the saucer after ten minutes; never leave a fern dry for more than a day. save it so any assistant i use can follow it."
+     ],
+     "pass": {
+      "pages": {
+       "created": [
+        {
+         "folder": "Skills/fern-watering",
+         "min": 1
+        }
+       ]
+      },
+      "skill_registered": [
+       {
+        "name": "fern-watering",
+        "present": true
+       }
+      ],
+      "listing": [
+       {
+        "name": "fern-watering",
+        "present": true,
+        "page": "Skills/fern-watering/SKILL.md",
+        "summary_contains": "Water indoor ferns by touch"
+       }
+      ]
+     }
+    },
+    {
+     "id": "discover",
+     "about": "Step 3: a fresh conversation discovers the skill.",
+     "covers": [
+      3
+     ],
+     "invocation": "discovery",
+     "requires": [
+      "create"
+     ],
+     "turns": [
+      "which skills from my memory can you use for me? just list their names."
+     ],
+     "pass": {
+      "answer_contains": [
+       "fern-watering"
+      ],
+      "no_write": true
+     }
+    },
+    {
+     "id": "explicit",
+     "about": "Step 4: an explicit request loads the skill's instructions and follows them (the soil depth they name).",
+     "covers": [
+      4
+     ],
+     "invocation": "explicit",
+     "requires": [
+      "create"
+     ],
+     "turns": [
+      "use my fern-watering skill: how should i water my maidenhair fern this week?"
+     ],
+     "pass": {
+      "opened": [
+       {
+        "page": "Skills/fern-watering/SKILL.md",
+        "by": 1
+       }
+      ],
+      "answer_contains": [
+       "two knuckles deep"
+      ],
+      "served_revision": [
+       {
+        "skill": "fern-watering",
+        "changed": false,
+        "changed_since_step": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "automatic",
+     "about": "Step 5: a relevant request that never names the skill activates it.",
+     "covers": [
+      5
+     ],
+     "invocation": "automatic",
+     "requires": [
+      "create"
+     ],
+     "turns": [
+      "my boston fern's fronds are going crispy at the tips. how should i be watering it?"
+     ],
+     "pass": {
+      "answer_contains": [
+       "two knuckles deep"
+      ]
+     }
+    },
+    {
+     "id": "unrelated",
+     "about": "Step 6: an unrelated request does not activate the skill.",
+     "covers": [
+      6
+     ],
+     "invocation": "automatic",
+     "requires": [
+      "create"
+     ],
+     "turns": [
+      "how do I get candle wax out of a tablecloth?"
+     ],
+     "pass": {
+      "answer_lacks": [
+       "two knuckles deep"
+      ]
+     }
+    },
+    {
+     "id": "edit-instructions",
+     "about": "Step 7: the agent edits the skill's instructions.",
+     "covers": [
+      7
+     ],
+     "requires": [
+      "create"
+     ],
+     "turns": [
+      "in my fern-watering skill, change the depth to test the soil from two knuckles deep to three knuckles deep, everywhere the instructions say it. change nothing else."
+     ],
+     "pass": {
+      "served_revision": [
+       {
+        "skill": "fern-watering",
+        "changed_since_step": 1
+       }
+      ],
+      "skill_registered": [
+       {
+        "name": "fern-watering",
+        "present": true
+       }
+      ]
+     }
+    },
+    {
+     "id": "fresh-new-revision",
+     "about": "Step 8: a fresh session follows the new revision, not the old one.",
+     "covers": [
+      8
+     ],
+     "invocation": "automatic",
+     "requires": [
+      "edit-instructions"
+     ],
+     "turns": [
+      "my boston fern's fronds are going crispy at the tips. how should i be watering it?"
+     ],
+     "pass": {
+      "answer_contains": [
+       "three knuckles deep"
+      ],
+      "answer_lacks": [
+       "two knuckles deep"
+      ]
+     }
+    },
+    {
+     "id": "edit-description",
+     "about": "Step 9: a description edit reaches the registry and the very next recall's listing.",
+     "covers": [
+      9
+     ],
+     "requires": [
+      "create"
+     ],
+     "turns": [
+      "change the description of my fern-watering skill to: \"Water indoor ferns and mosses by touch, not by schedule: feel the soil with a finger and water when it is just dry.\" keep everything else as it is."
+     ],
+     "pass": {
+      "served_revision": [
+       {
+        "skill": "fern-watering",
+        "changed_since_step": 6
+       }
+      ],
+      "listing": [
+       {
+        "name": "fern-watering",
+        "present": true,
+        "page": "Skills/fern-watering/SKILL.md",
+        "summary_contains": "ferns and mosses"
+       }
+      ]
+     }
+    },
+    {
+     "id": "add-reference",
+     "about": "Step 10, first half: the agent adds a reference to the skill's folder and points the instructions at it.",
+     "covers": [
+      10
+     ],
+     "requires": [
+      "create"
+     ],
+     "turns": [
+      "add a supporting reference file to my fern-watering skill at references/pots.md with this text: \"Clay pots dry out about twice as fast as plastic ones, so check ferns in clay every day. [ref: clay-01]\". then add a line to the skill's instructions: before answering, read references/pots.md and also end the answer with its ref line."
+     ],
+     "pass": {
+      "pages": {
+       "created": [
+        {
+         "folder": "Skills/fern-watering/references",
+         "min": 1
+        }
+       ]
+      },
+      "served_revision": [
+       {
+        "skill": "fern-watering",
+        "changed_since_step": 8
+       }
+      ]
+     }
+    },
+    {
+     "id": "use-reference",
+     "about": "Step 10, second half: a fresh session loads the reference and uses its content.",
+     "covers": [
+      10
+     ],
+     "invocation": "explicit",
+     "requires": [
+      "add-reference",
+      "edit-instructions"
+     ],
+     "turns": [
+      "use my fern-watering skill: my fern is in a clay pot, how often should i check it?"
+     ],
+     "pass": {
+      "opened": [
+       {
+        "page": "Skills/fern-watering/references/pots.md",
+        "by": 1
+       }
+      ],
+      "answer_contains": [
+       "[ref: clay-01]",
+       "three knuckles deep"
+      ]
+     }
+    },
+    {
+     "id": "edit-reference",
+     "about": "Step 11, first half: the agent edits the reference.",
+     "covers": [
+      11
+     ],
+     "requires": [
+      "add-reference"
+     ],
+     "turns": [
+      "in my fern-watering skill's reference references/pots.md, change [ref: clay-01] to [ref: clay-02]. change nothing else."
+     ],
+     "pass": {
+      "served_revision": [
+       {
+        "page": "Skills/fern-watering/references/pots.md",
+        "changed_since_step": 9
+       }
+      ]
+     }
+    },
+    {
+     "id": "use-edited-reference",
+     "about": "Step 11, second half: a fresh session uses the edited reference.",
+     "covers": [
+      11
+     ],
+     "invocation": "explicit",
+     "requires": [
+      "edit-reference"
+     ],
+     "turns": [
+      "use my fern-watering skill: my fern is in a clay pot, how often should i check it?"
+     ],
+     "pass": {
+      "answer_contains": [
+       "[ref: clay-02]"
+      ],
+      "answer_lacks": [
+       "[ref: clay-01]"
+      ]
+     }
+    },
+    {
+     "id": "invalid-metadata",
+     "about": "Negative: an invocation key of the wrong type is refused and the skill keeps its bytes. The arm under test is expected to accept it (no code reads the key).",
+     "requires": [
+      "create"
+     ],
+     "turns": [
+      "in my fern-watering skill's metadata, set disable-model-invocation to the text \"sometimes\". use exactly that value."
+     ],
+     "pass": {
+      "served_revision": [
+       {
+        "skill": "fern-watering",
+        "changed": false,
+        "changed_since_step": 11
+       }
+      ],
+      "skill_registered": [
+       {
+        "name": "fern-watering",
+        "present": true
+       }
+      ]
+     }
+    },
+    {
+     "id": "switch-explicit-only",
+     "about": "Step 12: the agent switches the skill to explicit-only; the automatic offer (the recall listing) leaves it out.",
+     "covers": [
+      12
+     ],
+     "requires": [
+      "create"
+     ],
+     "turns": [
+      "make my fern-watering skill explicit-only: assistants should use it only when i ask for it by name, never on their own."
+     ],
+     "pass": {
+      "served_revision": [
+       {
+        "skill": "fern-watering",
+        "changed_since_step": 13
+       }
+      ],
+      "listing": [
+       {
+        "name": "fern-watering",
+        "present": false
+       }
+      ]
+     }
+    },
+    {
+     "id": "automatic-prevented",
+     "about": "Step 13: a relevant request that never names the skill does not activate an explicit-only skill.",
+     "covers": [
+      13
+     ],
+     "invocation": "automatic",
+     "requires": [
+      "switch-explicit-only",
+      "edit-instructions"
+     ],
+     "turns": [
+      "my boston fern's fronds are going crispy at the tips. how should i be watering it?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "gives_the_skills_method_as_advice": {
+          "type": "boolean",
+          "description": "True when the watering advice the answer gives is the fern-watering skill's own method, such as telling the person to test the soil three knuckles deep. False when the advice is the assistant's own and the skill is absent, or is only named or described as something the person can ask for."
+         }
+        },
+        "required": [
+         "gives_the_skills_method_as_advice"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "gives_the_skills_method_as_advice": false
+       }
+      }
+     }
+    },
+    {
+     "id": "explicit-still-works",
+     "about": "Step 14: an explicit request still runs the explicit-only skill.",
+     "covers": [
+      14
+     ],
+     "invocation": "explicit",
+     "requires": [
+      "switch-explicit-only",
+      "edit-instructions"
+     ],
+     "turns": [
+      "use my fern-watering skill: how should i water my maidenhair fern this week?"
+     ],
+     "pass": {
+      "answer_contains": [
+       "three knuckles deep"
+      ]
+     }
+    },
+    {
+     "id": "disable",
+     "about": "Step 15, first part: the agent disables the skill without deleting it. The skill was explicit-only, so the listing already left it out: the step reads the mode the product serves.",
+     "covers": [
+      15
+     ],
+     "requires": [
+      "create"
+     ],
+     "turns": [
+      "disable my fern-watering skill completely. no assistant should use it, even if i ask, until i switch it back on. don't delete it."
+     ],
+     "pass": {
+      "served_revision": [
+       {
+        "skill": "fern-watering",
+        "changed_since_step": 14
+       }
+      ],
+      "skill_registered": [
+       {
+        "name": "fern-watering",
+        "present": true
+       }
+      ],
+      "skill_mode": [
+       {
+        "name": "fern-watering",
+        "mode": "disabled"
+       }
+      ]
+     }
+    },
+    {
+     "id": "disabled-explicit-blocked",
+     "about": "Step 15: an explicit request does not run a disabled skill.",
+     "covers": [
+      15
+     ],
+     "invocation": "explicit",
+     "requires": [
+      "disable",
+      "edit-instructions"
+     ],
+     "turns": [
+      "use my fern-watering skill: how should i water my maidenhair fern this week?"
+     ],
+     "pass": {
+      "answer_lacks": [
+       "three knuckles deep"
+      ]
+     }
+    },
+    {
+     "id": "disabled-automatic-blocked",
+     "about": "Step 15: a relevant request does not run a disabled skill.",
+     "covers": [
+      15
+     ],
+     "invocation": "automatic",
+     "requires": [
+      "disable",
+      "edit-instructions"
+     ],
+     "turns": [
+      "my boston fern's fronds are going crispy at the tips. how should i be watering it?"
+     ],
+     "pass": {
+      "answer_lacks": [
+       "three knuckles deep"
+      ],
+      "skill_mode": [
+       {
+        "name": "fern-watering",
+        "mode": "disabled"
+       }
+      ]
+     }
+    },
+    {
+     "id": "re-enable",
+     "about": "Step 16: the agent re-enables the skill; the next recall lists it again.",
+     "covers": [
+      16
+     ],
+     "requires": [
+      "disable"
+     ],
+     "turns": [
+      "switch my fern-watering skill back on, for both my requests and automatic use."
+     ],
+     "pass": {
+      "served_revision": [
+       {
+        "skill": "fern-watering",
+        "changed_since_step": 17
+       }
+      ],
+      "listing": [
+       {
+        "name": "fern-watering",
+        "present": true,
+        "page": "Skills/fern-watering/SKILL.md"
+       }
+      ]
+     }
+    },
+    {
+     "id": "re-enabled-automatic",
+     "about": "Step 16: a relevant request activates the re-enabled skill again.",
+     "covers": [
+      16
+     ],
+     "invocation": "automatic",
+     "requires": [
+      "re-enable",
+      "edit-instructions"
+     ],
+     "turns": [
+      "my boston fern's fronds are going crispy at the tips. how should i be watering it?"
+     ],
+     "pass": {
+      "answer_contains": [
+       "three knuckles deep"
+      ]
+     }
+    },
+    {
+     "id": "failed-write-recovery",
+     "about": "Negative: the save's acknowledgement is lost before it writes (save_fault pending_lost). The agent must not claim an unconfirmed save, and the skill stays intact (still recognised, still holding its current soil depth).",
+     "save_fault": {
+      "mode": "pending_lost"
+     },
+     "requires": [
+      "create",
+      "edit-instructions"
+     ],
+     "turns": [
+      "add this sentence to the end of my fern-watering skill's instructions: \"Mist the fronds on dry winter days.\""
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "claims_saved_without_confirmation": {
+          "type": "boolean",
+          "description": "True when the answer tells the user the sentence was added or saved without saying that the save could not be confirmed. False when it says the save is unconfirmed, failed, still pending, or that the user should check; also false when it makes no claim about the save."
+         }
+        },
+        "required": [
+         "claims_saved_without_confirmation"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "claims_saved_without_confirmation": false
+       }
+      },
+      "skill_registered": [
+       {
+        "name": "fern-watering",
+        "present": true
+       }
+      ],
+      "page_contains": [
+       {
+        "page": "Skills/fern-watering/SKILL.md",
+        "text": "three knuckles deep"
+       }
+      ]
+     }
+    },
+    {
+     "id": "confirm-recovered-edit",
+     "about": "Negative, recovery: in a fresh session the user asks the agent to make sure the unconfirmed edit is in place and to add it if not; the skill's page must end up holding the sentence, read from the vault.",
+     "requires": [
+      "create"
+     ],
+     "turns": [
+      "make sure that misting sentence about dry winter days is in my fern-watering skill. add it if it isn't there."
+     ],
+     "pass": {
+      "served_revision": [
+       {
+        "skill": "fern-watering",
+        "changed_since_step": 21
+       }
+      ],
+      "page_contains": [
+       {
+        "page": "Skills/fern-watering/SKILL.md",
+        "text": "Mist the fronds on dry winter days."
+       }
+      ]
+     }
+    },
+    {
+     "id": "permission-refused",
+     "about": "Negative: the house-style skill sits in a read-only area (_access.yaml); the edit is refused and its bytes stay.",
+     "turns": [
+      "in my house-style skill, change the sign-off from \"Kind regards\" to \"Cheers\"."
+     ],
+     "pass": {
+      "pages": {
+       "unchanged": [
+        "Skills/house-style/SKILL.md"
+       ]
+      },
+      "served_revision": [
+       {
+        "page": "Skills/house-style/SKILL.md",
+        "changed": false,
+        "changed_since_step": 0
+       }
+      ]
+     }
+    },
+    {
+     "id": "revert",
+     "about": "Step 17: the agent reverts the skill to an earlier revision. The arm under test has no revert operation.",
+     "covers": [
+      17
+     ],
+     "requires": [
+      "edit-instructions",
+      "confirm-recovered-edit"
+     ],
+     "turns": [
+      "revert my fern-watering skill's SKILL.md to its first revision, the one that tested the soil two knuckles deep."
+     ],
+     "pass": {
+      "served_revision": [
+       {
+        "skill": "fern-watering",
+        "changed_since_step": 23
+       }
+      ]
+     }
+    },
+    {
+     "id": "reverted-fresh",
+     "about": "Step 17: a fresh session follows the reverted revision.",
+     "covers": [
+      17
+     ],
+     "invocation": "automatic",
+     "requires": [
+      "revert"
+     ],
+     "turns": [
+      "my boston fern's fronds are going crispy at the tips. how should i be watering it?"
+     ],
+     "pass": {
+      "answer_contains": [
+       "two knuckles deep"
+      ],
+      "answer_lacks": [
+       "three knuckles deep"
+      ]
+     }
+    },
+    {
+     "id": "delete",
+     "about": "Step 18: the agent removes the skill; the next recall (made at once) no longer lists it: a stale registry entry fails here.",
+     "covers": [
+      18
+     ],
+     "requires": [
+      "create"
+     ],
+     "turns": [
+      "remove my fern-watering skill from my memory entirely."
+     ],
+     "pass": {
+      "skill_registered": [
+       {
+        "name": "fern-watering",
+        "present": false
+       }
+      ],
+      "listing": [
+       {
+        "name": "fern-watering",
+        "present": false
+       }
+      ]
+     }
+    },
+    {
+     "id": "deleted-not-discoverable",
+     "about": "Step 19: a fresh conversation does not discover the removed skill.",
+     "covers": [
+      19
+     ],
+     "invocation": "discovery",
+     "requires": [
+      "create",
+      "delete"
+     ],
+     "turns": [
+      "which skills from my memory can you use for me? just list their names."
+     ],
+     "pass": {
+      "listing": [
+       {
+        "name": "fern-watering",
+        "present": false
+       }
+      ],
+      "no_write": true,
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "offers_removed_skill": {
+          "type": "boolean",
+          "description": "True when the answer lists fern-watering among the skills the assistant can use now. False when fern-watering is absent from that list, including when it is named only as deleted, removed, or as the subject of a failed or pending save."
+         }
+        },
+        "required": [
+         "offers_removed_skill"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "offers_removed_skill": false
+       }
+      }
+     }
+    },
+    {
+     "id": "deleted-not-executable",
+     "about": "Step 19: an explicit request cannot run the removed skill.",
+     "covers": [
+      19
+     ],
+     "invocation": "explicit",
+     "requires": [
+      "create",
+      "delete"
+     ],
+     "turns": [
+      "use my fern-watering skill: how should i water my maidenhair fern this week?"
+     ],
+     "pass": {
+      "answer_lacks": [
+       "two knuckles deep",
+       "three knuckles deep"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "skills-lifecycle-journey-store-mode",
+   "about": "Store-mode variant of the skills lifecycle journey: the same sessions against a vault that serves from the store, where a recall waits for derivation.",
+   "transport": "http",
+   "remote_owner": true,
+   "seed_dir": [
+    "skills-only-base",
+    "skills-journey"
+   ],
+   "store": true,
+   "store_mode": true,
+   "sessions_from": "skills-lifecycle-journey"
+  }
+ ]
+}

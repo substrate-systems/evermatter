@@ -8,7 +8,7 @@ The serving process runs request threads, the collection store thread and whole-
 
 A save also waits in the store queue. The store thread serves one turn at a time, so a save waits behind derivation, view and anchor turns before its own commit.
 
-The store thread is one thread among many in the serving process. Moving the store out of the process therefore removes only part of the contention. The warm and maintenance threads keep competing with requests until each one moves out, yields or waits (D3).
+The store thread is one thread among many in the serving process. Moving the store out of the process therefore removes only part of the contention. The warm and maintenance threads keep competing with requests until each one yields or waits (D3).
 
 ## Goals / Non-Goals
 
@@ -130,41 +130,45 @@ Alternatives considered:
 - whether it has yield points, and how long one unit of its work runs;
 - whether it drives a native thread pool.
 
-**Treatments.** Each thread then takes one or more of three treatments, and the inventory records the choice:
-- **Move.** A thread that reads much and writes little moves into the low-priority child below.
-- **Yield.** A thread that must stay in process runs in `foreground_priority`'s bulk mode, with a yield point between units of work. A unit that runs too long splits.
+**Treatments.** Each thread that runs a whole-vault pass, a warm-up, maintenance or a replay of deferred work then takes one or more of three treatments, and the inventory records the choice. The inventory lists the other threads, such as servers, timers, lease renewal and log writers, with no treatment:
+- **Yield.** A thread runs in `foreground_priority`'s bulk mode, with a yield point between units of work. A unit that runs too long splits. Every whole-vault step of the thread runs inside its bulk scope, because `yield_in_bulk` outside one returns at once. A thread that holds a mutation boundary never waits, so no writer queues behind a parked pass. Two stretches inside the store sweep's bulk scope still run without a yield: its read of known hashes and the loop after its walk. Task 3.2 splits them.
 - **Wait.** A thread whose work can start later starts after requests have been quiet for a gap (`bulk_free_since()`). It starts anyway when its maximum wait passes, and the maximum wait is its progress floor. A native pool for background work gets a bounded thread count, and each background batch waits at a yield point first.
+- **Stay.** A thread stays as it is only when a request needs its product at once, such as the semantic step of a store-mode warm-up, which refuses writes until it ends. A comment where the thread starts gives the reason.
 
-Each treatment has a setting that returns its thread to today's behaviour.
+The store thread is outside this group; `move-store-writer-out-of-process` owns it. The replica publisher and the projector are in it, and task 3.1 records their treatment.
 
-**The child.** The child is a supervised low-priority Python process, on the pattern of `sensor_worker` and `runtime_resources.lower_background_priority`. The serving process starts it and talks to it over an inherited pipe. Only the parent holds the pipe's other end, so the pipe needs no further authentication. The child never writes the store and holds no store writer. It opens every store connection read-only, with `mode=ro` or `query_only`, so a write fails at the connection.
-- **Detection moves, import stays.** In store mode the freshness reconcile runs `_sweep_store`, whose walk and manifest comparison are the read-heavy part. The child runs that walk and its hashing, reading beside the store. It sends the changed and deleted paths over the pipe, and the serving process imports them as it does today. So `importer.sweep()` splits into its hashing walk and its import. The first pass after start keeps its current path until the inventory moves it.
-- **A build moves, and its product lands in the child's own file.** A pass whose product lives in the serving process's memory, such as the corpus warm-up, builds that product in the child. The child writes it to a derived file of its own in the state root. That file holds no canonical data, and the child can rebuild it from the store. The serving process reads it read-only in bounded steps. `keep-saves-off-the-store-thread` owns the corpus context itself, so this change moves only where its build runs.
+No per-thread setting returns a treatment. A treatment only adds waits and bounds, and a switch per thread would multiply the arms that each test must cover; an earlier release is the rollback.
 
-A child gets a progress floor, so a busy service slows background work but never stops it.
+A yield waits at most a fixed cap, then the pass works for a short slice. Past one grace wait, a pass alone waits at most a set share of its time, its progress floor. Passes that meet the same request share one floor, so together they work as one pass would. The wait share setting sets the floor of every pass that does not set a share of its own; the full lexical repair and the heading enrichment set their own.
 
-**Gate.** A contention drill on a scratch vault measures the interim. It runs a fixed request mix alone, and then beside every inventoried thread at work. The mix holds an activation on the harness's store-mode restricted arm, a find and a save acknowledgement. The activation runs on the Zipf and the unspaced-script corpora, so a drill on one corpus alone cannot pass the interim. The interim passes when the drill shows three results over the median of five repeats:
+**The child: deferred.** The child decision covers only work that reads the store. A compute-only job that needs no store moves to a separate process by `make-tool-calls-fast-on-large-vaults` D6 and its task 4.2, which keep their own rule. A supervised low-priority child process could run the sweep's detection walk, reading beside the store and reporting changed paths to the serving process. It is not built now. Yield and wait reach every whole-vault pass of this group in process, except those that stay, and the first measurements did not separate a pass that yields at its floor from the other causes of slow requests: requests compete with other requests and with the store thread, which no treatment here touches.
+
+Task 3.3 decides, on the releases that carry every treatment of 3.2, from real calls on the owner's service over seven days. It counts the recalls over MCP from real clients that end with their budget spent and no leads, and compares their share with the share over the seven days before those releases. A sampler reads each background thread's CPU every five seconds; a pass overlaps a call when its thread gained CPU in a sample inside the call. Thread dumps taken during slow calls show where each overlapping pass was. The child is built for the detection walk when all three hold:
+1. More than one recall in fifty ends with its budget spent and no leads.
+2. The freshness pass overlapped more than half of those recalls.
+3. The thread dumps place it in its detection walk, and it works rather than parks at a yield in at least half its floor's work share of them: a quarter for a pass alone at the default wait share, less for passes that share the floor. The count pools at least 20 dumps. A pass that only works its slice after each capped wait sits far below that line, and a pass held at its floor sits near its full share. Its import and settle loops stay in process with or without a child. A stretch without a yield is fixed with a yield instead. A pass released because a request awaited bulk work, which the same dumps show as a request thread stopped inside an `awaiting_bulk()` scope, is fixed by releasing only the awaited pass instead.
+
+Otherwise the child is closed. The share in the first hour after an install is reported beside it, over at least three installs. Raising the wait share is not an alternative to the child, because it delays every background product. When conditions 1 and 3 hold for another pass instead, that pass's treatment is revisited first. A verdict to build opens a new change that carries the child's requirements before any child code: no store writer, every store connection read-only, reports over an inherited pipe, and a memory bound.
+
+**Gate.** A contention drill on a scratch vault measures the interim before this change archives. It runs a fixed request mix alone, and then beside every inventoried thread at work. The mix holds an activation on the harness's store-mode restricted arm, a find and a save acknowledgement. The activation runs on the Zipf and the unspaced-script corpora, so a drill on one corpus alone cannot pass the interim. The interim passes when the drill shows two results over the median of five repeats:
 1. Each request's p95 beside the background work is at most 1.5 times its p95 alone.
 2. Every background job still finishes within its progress floor.
-3. The serving process and the child together peak at most 1.25 times the baseline: the serving process alone, with every moved pass returned. The drill reports the child's own peak too.
 
-The child adds one Python process to each service, Cloud cells included, so its memory is part of the gate.
-
-The nightly latency measurements run one repeat of the drill as a trend. Five-repeat runs happen only for a verdict (task 3.6), on manual dispatch, to spare the shared runner pool. After release, the owner's private evidence checks the live service's slow calls against the background threads that overlapped them.
+The nightly latency measurements run one repeat of the drill as a trend. Five-repeat runs happen only for a verdict (task 3.4), on manual dispatch, to spare the shared runner pool.
 
 Bounded derivation slices and inventory memoisation ship first, as separate work: the records inventory cost fix (#4043). Today the slice checks its deadline between batches, so one slow batch can overrun its slice.
 
 Alternatives considered:
 - **Wait for Rust.** Rejected: the store thread is one thread among many, and this is the only lever that reaches the others within weeks.
 - **Move only the store.** Rejected for the same reason: the warm and maintenance threads keep competing with requests.
+- **A child for every whole-vault walk and build now.** Deferred to task 3.3's decision: it adds a process, its memory and a product file per build, for a gain that no measurement has yet shown beyond what yield and wait give.
 - **A child that writes through the service's authenticated surface.** Rejected: a second write path for internal work, with attribution and idempotency to prove again.
-- **Yield points alone.** Rejected: a yield helps only between units of work, and a native pool ignores it.
 
 ### D4. Free-threaded CPython is not the lever today
 
-A free-threaded interpreter would remove the GIL waits of classes 1 and 2 without Rust. The service's model stack does not support it yet. Several dependencies publish no free-threaded build, and two turn the GIL back on when imported. CPython turns the GIL back on when it imports an extension that does not declare support, and `sys._is_gil_enabled()` reports it. The package list is in "Free-threaded CPython path" below.
+A free-threaded interpreter would remove the GIL waits of classes 1 and 2 without Rust. The service's model stack does not support it yet. Several dependencies publish no free-threaded build, and three turn the GIL back on when imported. CPython turns the GIL back on when it imports an extension that does not declare support, and `sys._is_gil_enabled()` reports it. The package list is in "Free-threaded CPython path" below.
 
-The check that reopens this decision: the service profile installs on a free-threaded interpreter, imports every module, and reports the GIL off. Task 3.7 runs that check now. `move-store-writer-out-of-process` runs it again before it builds a Rust store (D6). For an in-process extension module only, a free-threaded interpreter does not load abi3 wheels, so such a module in D5's companion would then need free-threaded builds too.
+The check that reopens this decision: the service profile installs on a free-threaded interpreter, imports every module, and reports the GIL off. Task 3.5 ran it, and it failed: the profile does not install from wheels alone, and extensions in the service profile turn the GIL back on when imported (task 3.5). So this decision holds. `move-store-writer-out-of-process` runs it again before it builds a Rust store (D6). For an in-process extension module only, a free-threaded interpreter does not load abi3 wheels, so such a module in D5's companion would then need free-threaded builds too.
 
 ### D5. Native code would ship in an optional companion distribution
 
@@ -235,7 +239,7 @@ These pinned runtime dependencies block a free-threaded service on Linux x86_64 
 | `lxml` | 6.1.1 locked, 6.2.1 checked | ships free-threaded wheels, but its import turns the GIL back on | `trafilatura`, `markitdown`, `python-pptx` and `odfdo` |
 | `ctranslate2` | 4.8.0 locked, 4.9.2 checked | ships free-threaded wheels, but its import turns the GIL back on | `faster-whisper` in the `media` extra |
 
-The other compiled dependencies checked keep the GIL off, including `numpy`, `scipy`, `onnxruntime`, `pydantic-core`, `cryptography` and `pillow`. `torch` declares GIL-free support in its source. Nobody has checked `triton` or the CUDA bindings. `protobuf`, `watchdog`, `pypdfium2`, `sqlite-vec` and the `nvidia-*` libraries install from pure or ABI-independent wheels. `PYTHON_GIL=0` forces the GIL off, but `lxml` and `ctranslate2` then run without the thread safety that they did not declare. None of this proves that the service's own code is safe without the GIL.
+The other compiled dependencies checked keep the GIL off, including `numpy`, `scipy`, `onnxruntime`, `pydantic-core`, `cryptography` and `pillow`. `torch` declares GIL-free support in its source. `triton`, which `sentence-transformers` pulls in through `torch`, turns the GIL back on when imported (task 3.5). Nobody has checked the CUDA bindings. `protobuf`, `watchdog`, `pypdfium2`, `sqlite-vec` and the `nvidia-*` libraries install from pure or ABI-independent wheels. `PYTHON_GIL=0` forces the GIL off, but `lxml` and `ctranslate2` then run without the thread safety that they did not declare. None of this proves that the service's own code is safe without the GIL.
 
 Once these packages ship, only a store process of its own keeps a case for Rust. It keeps the store's crashes out of the serving process and keeps one SQLite library per process, whatever the language.
 
@@ -248,15 +252,15 @@ The other parts have no case for Rust:
 
 - **Attribution may find the time outside the native scope.** This risk occurred, so spike 1 stopped after attribution (D2, Result). Its cost was the sub-spans and the store-mode arm, which stay useful.
 - **The store queue keeps its wait for now.** A save still waits behind derivation, view and anchor turns until `move-store-writer-out-of-process` acts. Bounded derivation slices, in the records inventory cost fix, cut that wait first.
-- **Background work finishes later under load.** A moved, yielding or waiting thread delivers its product later while requests run. The progress floor bounds the delay, and status shows each pass's age.
+- **Background work finishes later under load.** A yielding or waiting thread delivers its product later while requests run. Several passes beside a stream of requests each progress more slowly, because they share one floor. The floor bounds the delay, and status shows each pass's age.
 
 ## Migration Plan
 
-1. Ship the interim (D3) once its contention drill passes, and the records inventory cost fix. Each treatment has a setting that returns its thread to today's behaviour.
+1. Ship the interim (D3) and the records inventory cost fix. Run task 3.3's decision on the releases that carry every treatment, and the contention drill.
 2. Ship the disk code levers as separate work.
 3. Run spike 1's attribution. It stopped at task 1.3, so no native stage ships (D2, Result).
 4. Run spike 2 in `move-store-writer-out-of-process`, on that change's own triggers (D6).
-5. Roll back each interim treatment with its own setting.
+5. Roll back the interim with an earlier release.
 
 ## Open Questions
 

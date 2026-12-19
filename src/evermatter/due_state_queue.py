@@ -722,6 +722,7 @@ class _Projection:
             return
 
         def run() -> None:
+            from . import foreground_priority
             from .foreground_activity import background_scope
             from .governance.principal import library_scope
 
@@ -730,7 +731,8 @@ class _Projection:
                 self._hold_off()
                 while not self.stopping:
                     try:
-                        with background_scope(self.root), library_scope():
+                        # The audit inside gives way to requests between its units only in a bulk pass.
+                        with background_scope(self.root), library_scope(), foreground_priority.bulk():
                             self._rebuild(lambda: due_state._rebuilt(self.root), wait=None)
                         return
                     except _Refused:

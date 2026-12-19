@@ -14,7 +14,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
 
-from . import call_spans, date_precision, recall_timing, temporal
+from . import call_spans, date_precision, project_membership, recall_timing, temporal
 
 if TYPE_CHECKING:
     from .note_types import Basis
@@ -92,6 +92,13 @@ class ParsedPage:
         t = self.frontmatter.get("type")
         return str(t) if t else None
 
+    @property
+    def listed_type(self) -> str | None:
+        """The type a type filter matches: `page_type`, or the skill note type for a skill page that declares none."""
+        from . import vault_skills
+
+        return self.page_type or vault_skills.implied_type(self.rel_path, self.frontmatter)
+
     # A parsed page is shared across callers, and each admits the note-type overlay for itself, so
     # every role-based reading takes the caller's basis. A graph build or a search request builds it
     # once; the overlay loads once per basis, never once per page.
@@ -101,13 +108,7 @@ class ParsedPage:
         t = self.page_type
 
         def _project_or_projects() -> str | None:
-            if proj := fm.get("project"):
-                return str(proj)
-            if projects := fm.get("projects"):
-                if isinstance(projects, list) and projects:
-                    return ",".join(str(p) for p in projects)
-                return str(projects)
-            return None
+            return ",".join(project_membership.page_projects(fm)) or None
 
         if t == "production-log":
             return str(fm["medium"]) if fm.get("medium") else None

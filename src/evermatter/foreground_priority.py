@@ -84,6 +84,10 @@ _free_since: float | None = time.monotonic()
 #: Per-thread foreground depth: a request that runs bulk work inline must never
 #: wait on itself.
 _local = threading.local()
+#: Threads of bulk passes that met a request at a yield and have not since found bulk work free.
+#: They share one pass's progress floor: beside one long request, passes that each took the
+#: whole floor together held the interpreter most of the time.
+_contending: set[int] = set()
 
 
 def _bulk_may_run(*, independent: bool = False) -> bool:
@@ -276,7 +280,7 @@ class PassBudget:
     foreground call waiting on other bulk work still takes priority over it.
     """
 
-    __slots__ = ("started", "waited", "work_until", "wait_share", "max_waited", "independent")
+    __slots__ = ("started", "waited", "work_until", "wait_share", "max_waited", "independent", "priced", "earned")
 
     def __init__(
         self, *, wait_share: float | None = None, max_waited: float | None = None, independent: bool = False,
@@ -287,15 +291,25 @@ class PassBudget:
         self.wait_share = wait_share
         self.max_waited = max_waited
         self.independent = independent
+        self.priced = 0.0
+        self.earned = 0.0
 
-    def allowance(self, now: float) -> float:
-        """Seconds this pass may still wait without breaking the floor."""
+    def allowance(self, now: float, sharing: int = 1) -> float:
+        """Seconds this pass may still wait without breaking the floor, when ``sharing`` passes divide it.
+
+        Prices the work done since the last call at ``sharing`` and adds it to what earlier work earned.
+        """
         work = max(0.0, now - self.started - self.waited)
         # Charge the initial grace once. Counting previous waits as elapsed
         # work would let those waits buy more waiting and double the grace.
         share = wait_share() if self.wait_share is None else self.wait_share
-        wait_per_work = share / (1.0 - share)
-        allowed = MAX_YIELD_SECONDS + wait_per_work * work
+        work_share = (1.0 - share) / max(1, sharing)
+        wait_per_work = (1.0 - work_share) / work_share
+        # Price only the new work at today's count. Repricing all of it would leave a pass that
+        # shared the floor owing waits it already took, so it would give nothing to the next request.
+        self.earned += wait_per_work * max(0.0, work - self.priced)
+        self.priced = max(self.priced, work)
+        allowed = MAX_YIELD_SECONDS + self.earned
         if self.max_waited is not None:
             allowed = min(allowed, self.max_waited)
         return allowed - self.waited
@@ -326,14 +340,32 @@ def pass_waited() -> float:
     return budget.waited if budget is not None else 0.0
 
 
-def _wait_limit(started: float, max_wait: float, budget: PassBudget | None) -> float:
+def _wait_limit(started: float, max_wait: float, budget: PassBudget | None, sharing: int = 1) -> float:
     """Seconds a yield may wait now: `max_wait`, held to the pass's progress floor inside a `bulk()` pass."""
     limit = max(0.0, max_wait)
     if budget is None:
         return limit
     if started < budget.work_until:
         return 0.0
-    return min(limit, max(0.0, budget.allowance(started)))
+    return min(limit, max(0.0, budget.allowance(started, sharing)))
+
+
+def _contend() -> int:
+    """Count this thread's pass among those beside a request; return how many share the floor."""
+    if not getattr(_local, "contending", False):
+        with _condition:
+            _contending.add(threading.get_ident())
+        _local.contending = True
+    # Read without the lock: a scheduling input, and a stale count only moves one wait.
+    return max(1, len(_contending))
+
+
+def _leave_contention() -> None:
+    """Take this thread's pass out of the shared floor; a no-op for a pass that never met a request."""
+    if getattr(_local, "contending", False):
+        _local.contending = False
+        with _condition:
+            _contending.discard(threading.get_ident())
 
 
 def _account_wait(started: float, budget: PassBudget | None, *, released: bool) -> float:
@@ -352,7 +384,8 @@ def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS) -> float:
     """Wait while a foreground request runs, at most `max_wait`; return the wait.
 
     Inside a `bulk()` pass the wait is also held to the pass's progress floor
-    (`wait_share()`, unless its `PassBudget` sets its own). The stop of an owned
+    (`wait_share()`, unless its `PassBudget` sets its own), which every pass
+    that meets a request divides with the others. The stop of an owned
     scope ends the wait and cancels the pass at once if it is a `StopEvent`.
     """
     check_cancelled()
@@ -361,11 +394,12 @@ def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS) -> float:
     if _bulk_may_run(independent=independent):
         if budget is not None:
             budget.work_until = 0.0
+            _leave_contention()
         return 0.0
     if getattr(_local, "depth", 0) or _holds_a_boundary():
         return 0.0
     started = time.monotonic()
-    limit = _wait_limit(started, max_wait, budget)
+    limit = _wait_limit(started, max_wait, budget, _contend() if budget is not None else 1)
     if limit <= 0.0:
         return 0.0
     from . import request_budget
@@ -410,7 +444,7 @@ def wait_while(waiting: Callable[[], bool], *, max_wait: float = MAX_YIELD_SECON
 
     For a wait that no foreground mark covers, such as a writer in another process that polls for the
     boundary this thread just released. The floors are `yield_to_foreground`'s: the cap, the pass's
-    progress share, and a thread that holds a boundary never waits. A thread that runs foreground
+    progress share (priced as if the pass were alone, since no request is counted here), and a thread that holds a boundary never waits. A thread that runs foreground
     work does wait, since a CLI maintenance run is one and the cap bounds it. A stop of an owned bulk
     scope ends the wait. It holds no lock; `waiting` must hold none either.
     """
@@ -484,6 +518,7 @@ def bulk(*, stop: threading.Event | None = None, budget: PassBudget | None = Non
             _local.bulk -= 1
             if outermost:
                 _local.budget = None
+                _leave_contention()
 
 
 def yield_in_bulk() -> float:

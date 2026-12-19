@@ -229,7 +229,7 @@
     }
   },
   "create_note": {
-    "description": "Save a conclusion as a note. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "Save a conclusion as a note, or a method assistants should follow as type skill. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "title": {
@@ -445,7 +445,8 @@
             "remove_observation",
             "supersede_observation",
             "assess_observation",
-            "link_observation"
+            "link_observation",
+            "revert"
           ],
           "type": "string"
         },
@@ -531,6 +532,10 @@
           },
           "type": "array",
           "description": "For a body edit: unit references it may remove."
+        },
+        "revision": {
+          "type": "string",
+          "description": "For revert: a version from read_page part history."
         },
         "unit": {
           "type": "string",
@@ -862,7 +867,7 @@
     }
   },
   "manage_memory": {
-    "description": "Change files, schema, sharing, imports, repairs, connections, media, or collection and plan structure when no other tool fits. Preview with the matching inspect_memory operation.",
+    "description": "Change files (a skill's page and its reference files), schema, sharing, imports, repairs, connections, media, or collection and plan structure when no other tool fits. Pull new items from a connected service such as a listening history, or send a list to one (records.refresh_source, records.deliver_list). Preview with the matching inspect_memory operation.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -876,6 +881,8 @@
             "records.revise",
             "records.rebaseline",
             "records.import",
+            "records.refresh_source",
+            "records.deliver_list",
             "plans.create",
             "plans.revise",
             "plans.rebaseline",
@@ -1379,7 +1386,7 @@
     }
   },
   "save_episode": {
-    "description": "Save a recap of this session: what was worked on, decided and left open. Give at least one of the three. Call once at a stopping point when policy allows. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "Save a recap of this session: what was worked on, decided, left open or said. Give at least one. Call once at a stopping point when policy allows. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "summary": {

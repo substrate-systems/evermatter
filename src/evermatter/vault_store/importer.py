@@ -755,7 +755,9 @@ class Importer:
     ) -> None:
         looks: dict[str, _Look] = {}
         pending = self._pending_endpoints(rels)
-        for chunk in _chunks(rels, APPLY_BATCH):
+        # A yield sits between chunks, never between a file's read and the read of its facts, which
+        # must stay close together.
+        for chunk in foreground_priority.yielding_in_bulk(_chunks(rels, APPLY_BATCH)):
             observed: dict[str, OnDisk | None] = {}
             for rel in chunk:
                 if rel in pending:
@@ -794,7 +796,7 @@ class Importer:
                 [rel for rename in refused for rel in (rename.src, rename.dst)], report
             )
         )
-        for chunk in _chunks(sorted(singles), APPLY_BATCH):
+        for chunk in foreground_priority.yielding_in_bulk(_chunks(sorted(singles), APPLY_BATCH)):
             units: list[tuple[_Look, OnDisk | None]] = []
             for rel in chunk:
                 disk = self._bytes_to_keep(filesystem, looks[rel], report)
@@ -861,7 +863,7 @@ class Importer:
         mode keeps it: a person's delete of a stored original reads the same way.
         """
         settled: list[str] = []
-        for rel in rels:
+        for rel in foreground_priority.yielding_in_bulk(rels):
             if ownership.relation_source(rel) is not None:
                 settled.append(rel)
                 continue
