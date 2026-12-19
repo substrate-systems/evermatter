@@ -22,7 +22,7 @@ from test_image_view import _call, _gradient, _noise_png, _serve, _upload, _upri
 from evermatter import artifact_recovery, download_links, image_view, upload_tokens
 
 # Runs in CI's frame-codecs step, the job that installs the pixel decoders.
-pytestmark = pytest.mark.frame_codecs
+pytestmark = [pytest.mark.frame_codecs, pytest.mark.usefixtures("lineage_read_time")]
 pytest.importorskip("PIL")
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"

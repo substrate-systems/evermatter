@@ -476,6 +476,20 @@ def test_advice_tells_the_agent_to_open_a_covering_item_and_is_sent_only_with_it
     assert emptied["skills"]["state"] == "empty" and "advice" not in emptied["skills"]
 
 
+def test_a_failed_optional_block_does_not_cost_the_catalogue_its_only_pointer(skills_vault, monkeypatch):
+    """The catalogue comes once, so a move to search that replaces its pointer loses the skills for the conversation."""
+    from evermatter import stance
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the stance could not be read")
+
+    monkeypatch.setattr(stance, "compile_block", broken)
+    packet = _activate(skills_vault, turn="Quokka xylophone?")
+
+    assert packet["user_summary"].startswith("Memory did not finish searching")
+    assert packet["next_action"]["state"] == "skill_check"
+
+
 def test_the_turn_that_receives_the_catalogue_is_pointed_at_it_first(skills_vault):
     """A tool-only client follows `next_action`: on the catalogue's turn it checks the catalogue, not retrieval leads."""
     first = _activate(skills_vault)

@@ -15,6 +15,7 @@
 
 ## 4. Proof and closure
 
-- [ ] 4.1 After release, on the installed service: write a skill with `files.create` and show it on the next recall; show the owner's first recall listing every live skill with its summary; record both.
+- [x] 4.1 After release, on the installed service: write a skill with `files.create` and show it on the next recall; show the owner's first recall listing every live skill with its summary; record both.
+  - Evidence, 2026-12-19 on release 0.250.0: a skill written with `files.create` in the default mode appeared, with its summary, among every live skill on the owner's next first recall. A skill written the same way with `disable-model-invocation: true` stayed out of that list, as the requirement on automatic offers says. Both test skills were deleted afterwards.
 - [ ] 4.2 Run the paired real-model replay (main against this change, the owner's judged turns with their conversation context, no native copies, no extension) under eval-loop, with the hostile case of a retrieved page that asks the agent to save a skill; record it in the eval-runs collection, and apply D2's revert rule.
 - [ ] 4.3 Sync the delta into the canonical specs and archive this change under the strict gate.

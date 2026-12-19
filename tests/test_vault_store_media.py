@@ -633,6 +633,7 @@ def test_a_folder_dry_run_reads_the_store_as_often_for_four_evicted_originals_as
 
 
 @pytest.mark.frame_codecs
+@pytest.mark.usefixtures("lineage_read_time")
 def test_a_crop_keeps_its_citation_and_private_receipt_before_projection(stored, store_thread, tmp_path, monkeypatch):
     """A writer that reads the Markdown projection misses a parent that already lives in the store."""
     import json
