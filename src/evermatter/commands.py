@@ -940,9 +940,9 @@ def op_bootstrap(
     Reads no vault content. Full includes the public reference index.
 
     Args:
-        profile: compact, full, diagnostics, or session (needs installed skill digest).
+        profile: compact, full, diagnostics, or session (needs the installed skill's skill_contract).
         workflow: Context label only.
-        skill_contract: Session digest; missing/stale returns compact plus session_profile_unavailable.
+        skill_contract: The release in the installed skill's metadata; missing/stale returns compact plus session_profile_unavailable.
         section: Compact block name; index lists available blocks.
         topic: A listed tool, a door or one door operation; returns its arguments and an example
             instead of the contract.

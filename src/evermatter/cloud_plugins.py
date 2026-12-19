@@ -639,7 +639,12 @@ def build_packages(
     return release
 
 
-def check_packages(root: Path, output: Path | None = None) -> dict:
+def check_packages(root: Path, output: Path | None = None, *, published: bool = False) -> dict:
+    """Compare the committed packages with a fresh build.
+
+    Between two releases the archives hold the last release, which the tree has since passed, so they are left out.
+    ``published`` checks them too: it asks whether the archives that a person submits are this tree's own.
+    """
     root = Path(root)
     actual = Path(output) if output is not None else root / "plugins/cloud/generated"
     issues: list[str] = []
@@ -674,14 +679,17 @@ def check_packages(root: Path, output: Path | None = None) -> dict:
             for path in expected.rglob("*")
             if path.is_file()
         }
-        # Between two releases the top-level files hold the last release, which this tree has since passed.
-        last_release = {name for name in expected_files if "/" not in name} if output is None and _released(root) else ()
-        for name in sorted(actual_files.keys() | expected_files.keys()):
+        last_release = (
+            {name for name in expected_files if "/" not in name}
+            if output is None and not published and _released(root)
+            else set()
+        )
+        for name in sorted((actual_files.keys() | expected_files.keys()) - last_release):
             if name not in actual_files:
                 issues.append(f"missing: {name}")
             elif name not in expected_files:
                 issues.append(f"extra: {name}")
-            elif name not in last_release and actual_files[name].read_bytes() != expected_files[name].read_bytes():
+            elif actual_files[name].read_bytes() != expected_files[name].read_bytes():
                 issues.append(f"drift: {name}")
         packaged = sorted(
             edition

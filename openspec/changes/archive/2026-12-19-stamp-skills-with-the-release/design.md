@@ -10,7 +10,7 @@ The value is the release. `package_skills.release_version()` fills the stamp and
 - **Plugin folders that only a release writes.** Evaluations and tests that read them would run on old skill text.
 - **A merge driver.** The host of the pull requests does not run one.
 - **One digest for each skill.** The handshake covers the whole set, and a client presents one value.
-- **Marketplaces pinned to a release.** It would remove the second cost in the proposal, but each release would have to write to a second repository.
+- **Marketplaces pinned to a release.** It would remove the second cost in the proposal. It needs a branch that each release moves, and one edit in the marketplace repository. That is a separate change, and nobody has tried it yet.
 
 ## Proof
 

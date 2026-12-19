@@ -668,6 +668,9 @@ def test_a_skill_edit_changes_only_its_own_copies_until_a_new_version(
     assert f"plugins/claude-code/{copy}" in changed
     assert {name for name in changed if not name.endswith(f"/{copy}")} == set()
     assert cloud_plugins.check_packages(root) == {"ok": True, "issues": []}
+    # A person who submits the archives must learn that they hold the last release's skills.
+    assert "drift: claude.zip" in cloud_plugins.check_packages(root, published=True)["issues"]
+    assert cloud_plugins.check_packages(root) == {"ok": True, "issues": []}
 
     project = root / "pyproject.toml"
     version = cloud_plugins.release_identity(root)["version"]
