@@ -3595,6 +3595,46 @@ def test_a_recovery_before_its_deletion_settles_is_refused_and_a_retry_returns_t
     assert lifecycle.reconcile(stored, dry_run=True)["repairs"] == []
 
 
+def test_a_retry_to_another_path_after_a_killed_recovery_is_repaired_by_reconcile(stored, service, monkeypatch):
+    """A retry stood on the killed recovery's own guard, and reconcile looked for that guard under a deletion
+    marker's name. It repaired nothing, so the restored page stayed hidden for good."""
+    from test_vault_store_embeddings import catch_up, install_encoder
+
+    from evermatter.governance import membership, policy
+
+    install_encoder(monkeypatch)
+    derived(stored)
+    catch_up(stored)
+    # Trashed while no policy covers the page, so no deletion marker guards it.
+    trashed = call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True,
+                   force_orphan=True, response_detail="full")
+    trash_path = trashed["diagnostics"]["leaf_result"]["trash_path"]
+    assert tombstones(stored) == []
+    other = BETA.replace("Beta.md", "Beta restored.md")
+    govern(stored, BETA)
+    scope = stored / "Knowledge Base/_Governance/scopes/lifecycle.yaml"
+    scope.write_text(scope.read_text().replace('"]', f'", "{other.removeprefix("Knowledge Base/")}"]'),
+                     encoding="utf-8")
+    policy._CACHE.clear()
+    membership.clear_memo()
+
+    def killed(point):
+        if point == "recovery_marker":
+            raise KeyboardInterrupt  # the process dies after staging, before the store commit
+
+    with monkeypatch.context() as dying, pytest.raises(KeyboardInterrupt):
+        dying.setattr(lifecycle, "_checkpoint", killed)
+        call(stored, "manage_memory_file", operation="recover", trash_path=trash_path)
+    [guard] = tombstones(stored)
+    assert guard["operation"] == "recovery_guard"
+    call(stored, "manage_memory_file", operation="recover", trash_path=trash_path, restore_path=other)
+    catch_up(stored)
+    lifecycle.reconcile(stored)
+    assert not lifecycle.is_tombstoned(stored, other)
+    assert call(stored, "read_memory", path=other)["path"] == other
+    assert lifecycle.reconcile(stored, dry_run=True)["repairs"] == []
+
+
 @pytest.mark.parametrize("pending", [False, True], ids=["committed_deletion", "pending_deletion"])
 def test_a_recovered_page_returns_when_the_vector_drain_catches_up(stored, service, monkeypatch, pending):
     """The vectors came back but the recovery stayed staged until the owner ran reconcile."""

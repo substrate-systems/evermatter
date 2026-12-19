@@ -253,6 +253,34 @@ The drain must leave the page hidden and append nothing. Force a part rotation o
 Exercise concurrent disclosure, a different producer's deletion and expiry during metadata checks.
 Trace several ready pages with substantial history. Check one metadata pass per page and no fixed wait per historical file.
 
+#### D7c. A staged recovery names its guard, and recovery waits for a settled deletion
+
+A staged recovery is safe to finish only against the guard that hid the item. That guard is one of two files.
+A deletion's marker hides a page that a governed deletion trashed.
+A recovery guard hides an item that was trashed without governance. The recovery that first restores it writes that guard.
+A retry after an interrupted recovery finds the earlier recovery's guard first and stands on it.
+
+The staged marker records the guard's id and its kind, `deletion` or `recovery_guard`.
+One naming rule maps an id and a kind to the guard's file.
+Deletion, recovery, reconcile, the intent resolver and the vector drain all derive the file through that rule.
+An id alone cannot tell an earlier recovery's guard from a deletion marker.
+A copied naming rule then sends reconcile to a file that does not exist, and the restored page stays hidden.
+A marker that names no guard, or names an unknown kind, takes the full reconciliation path.
+
+The vector drain settles only a page whose guard is a committed deletion or the recovery's own guard.
+A retry that stands on another recovery's guard waits for reconcile, which settles the pair in order.
+
+A recovery can start before the deletion that trashed the item has settled.
+Restoring the item destroys the trash placement that proves the deletion.
+When the pending deletion is already exact, the recovery settles it first and then stands on the settled marker.
+Otherwise the recovery refuses with `GOVERNED_DELETION_PENDING` and leaves the item in the trash.
+Reconcile settles the deletion, and a retry then returns the page.
+The drain accepts only a settled guard. A recovery staged over a pending marker would therefore stay hidden for good.
+
+Recovering before the deletion settles needs its own design, and this change does not include it.
+That undo-after-delete path would have to withdraw the pending deletion before the store commits the recovery.
+It must also find the right guard after a crash between the two.
+
 #### D7b. Measure ordinary vector lag independently of the recovery
 
 A staged recovery needs its own vectors before recall can serve it. Its own vector completion cannot supply the comparison for task 7.6.

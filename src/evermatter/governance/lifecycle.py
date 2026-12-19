@@ -808,7 +808,7 @@ def begin_deletion(vault_root: Path, *, source_rel: str, trash_rel: str) -> Life
         prepared=manifest_digest,
     )
     _checkpoint("deletion_intent")
-    tombstone = _tombstone_root(vault_root) / f"{event_id}.json"
+    tombstone = _guard_path(_tombstone_root(vault_root), event_id, "deletion")
     operation = LifecycleOperation(
         Path(vault_root),
         "deletion",
@@ -1599,7 +1599,7 @@ def begin_recovery(
         if (
             deleted is None
             or not _marker_shape_valid(tombstone_marker, frozenset({"deletion"}), records)
-            or tombstone_path != _tombstone_root(vault_root) / f"{deleted.event_id}.json"
+            or tombstone_path != _guard_path(_tombstone_root(vault_root), str(deleted.event_id), "deletion")
             or _has_terminal(records, str(deleted.event_id), "aborted")
             or classify_deletion(deleted) != deleted.target_digest
         ):
@@ -1677,7 +1677,7 @@ def begin_recovery(
     )
     _checkpoint("recovery_intent")
     if tombstone_path is None:
-        tombstone_path = _tombstone_root(vault_root) / f"recovery-{event_id}.json"
+        tombstone_path = _guard_path(_tombstone_root(vault_root), event_id, "recovery_guard")
     marker_path = _recovery_root(vault_root) / f"{event_id}.json"
     operation = LifecycleOperation(
         Path(vault_root),
@@ -1701,7 +1701,10 @@ def begin_recovery(
         _write_durable_json(vault_root, tombstone_path, guard)
     staged = _marker_payload(operation, state="staged")
     # The vector drain needs a direct lookup. This hint never substitutes for the guard's own intent.
-    staged["guard_id"] = tombstone_marker.get("event_id") if tombstone_marker is not None else event_id
+    staged["guard_id"], staged["guard_kind"] = (
+        (tombstone_marker.get("event_id"), tombstone_marker.get("operation"))
+        if tombstone_marker is not None else (event_id, "recovery_guard")
+    )
     _write_durable_json(vault_root, marker_path, staged)
     _checkpoint("recovery_marker")
     return operation
@@ -2527,21 +2530,24 @@ def recovery_candidates(vault_root: Path) -> Iterator[tuple[Path, dict[str, Any]
                     yield path, _read_json(vault_root, path) or {}
 
 
-def _recovery_guard_path(tombstones: Path, event_id: str, guard_id: str) -> Path:
-    """A staged recovery's guard: its own recovery guard, or the deletion marker it recovers from."""
-    return tombstones / (f"recovery-{event_id}.json" if guard_id == event_id else f"{guard_id}.json")
+_GUARD_KINDS = frozenset({"deletion", "recovery_guard"})
 
 
-def _staged_guard_path(vault_root: Path, marker: Mapping[str, Any]) -> Path | None:
-    """The guard a staged recovery names, or None for an older marker that names none.
+def _guard_path(tombstones: Path, guard_id: str, kind: str) -> Path:
+    """The one naming rule for a guard file: a deletion's marker, or the guard a recovery wrote for itself."""
+    return tombstones / (f"recovery-{guard_id}.json" if kind == "recovery_guard" else f"{guard_id}.json")
 
-    Reconcile and the intent resolver take the guard from here: a lookup by trash path takes the first
-    marker that covers the item, which need not be this recovery's guard.
+
+def _staged_guard_path(tombstones: Path, marker: Mapping[str, Any]) -> Path | None:
+    """The guard a staged recovery names, or None for a marker that names none.
+
+    The marker names the guard's kind as well as its id: a recovery can stand on another recovery's guard,
+    and the id alone cannot tell that guard's file from a deletion marker's.
     """
-    event_id, guard_id = marker.get("event_id"), marker.get("guard_id")
-    if not (receipts._hex(event_id) and receipts._hex(guard_id)):
+    guard_id, kind = marker.get("guard_id"), marker.get("guard_kind")
+    if not (receipts._hex(marker.get("event_id")) and receipts._hex(guard_id) and kind in _GUARD_KINDS):
         return None
-    return _recovery_guard_path(_tombstone_root(vault_root), str(event_id), str(guard_id))
+    return _guard_path(tombstones, str(guard_id), str(kind))
 
 
 def recovery_signature(vault_root: Path, path: Path, marker: Mapping[str, Any]) -> tuple[Any, Any]:
@@ -2557,12 +2563,8 @@ def recovery_signature(vault_root: Path, path: Path, marker: Mapping[str, Any]) 
             return None
         return stat.st_ino, stat.st_size, stat.st_mtime_ns
 
-    event_id, guard_id = marker.get("event_id"), marker.get("guard_id")
-    guard = (
-        identity(_recovery_guard_path(_tombstone_root(vault_root), event_id, guard_id))
-        if receipts._hex(event_id) and receipts._hex(guard_id) else None
-    )
-    return identity(path), guard
+    guard_path = _staged_guard_path(_tombstone_root(vault_root), marker)
+    return identity(path), None if guard_path is None else identity(guard_path)
 
 
 @dataclass(frozen=True)
@@ -2594,27 +2596,25 @@ def pending_recoveries(
         event_id = marker["event_id"]
         if path != _recovery_root(vault_root) / f"{event_id}.json" or _has_terminal(records, event_id):
             continue
-        guard_id = marker.get("guard_id")
-        if not receipts._hex(guard_id):
-            continue  # Older markers still use the full reconciliation path.
-        guard_path = _recovery_guard_path(root, event_id, guard_id)
+        guard_path = _staged_guard_path(root, marker)
+        if guard_path is None:
+            continue  # A marker that names no guard takes the full reconciliation path.
+        guard_id = marker["guard_id"]
         guard = _read_json(vault_root, guard_path)
-        if not guard or guard.get("event_id") != guard_id:
+        if not guard or guard.get("event_id") != guard_id or guard.get("operation") != marker["guard_kind"]:
             continue
         guard_records = evidence.records.get(guard_id, [])
-        if not _marker_shape_valid(guard, frozenset({"deletion", "recovery_guard"}), guard_records):
+        if not _marker_shape_valid(guard, _GUARD_KINDS, guard_records):
             continue
         if (len(guard["manifest"]) != 1
                 or guard["manifest"][0]["trash_path"] != marker["manifest"][0]["trash_path"]
                 or guard["manifest"][0]["content_hash"] != marker["manifest"][0]["content_hash"]):
             continue
         if guard["operation"] == "deletion":
-            expected = _tombstone_root(vault_root) / f"{guard['event_id']}.json"
-            if (guard_path != expected or guard["state"] != "committed"
-                    or not _has_terminal(guard_records, guard["event_id"], "committed")):
+            if guard["state"] != "committed" or not _has_terminal(guard_records, guard_id, "committed"):
                 continue
-        elif guard["event_id"] != event_id or guard_path != _tombstone_root(vault_root) / f"recovery-{event_id}.json":
-            continue
+        elif guard_id != event_id:
+            continue  # Another recovery's guard: reconcile settles the pair in order.
         operation = _operation_from_marker(vault_root, path, marker, guard_path=guard_path)
         if operation is not None and not _has_lifecycle_record(records, operation):
             yield PendingRecovery(operation, marker, guard)
@@ -2653,7 +2653,7 @@ def reconcile(vault_root: Path, *, dry_run: bool = False) -> dict[str, Any]:
             if not _marker_shape_valid(marker, frozenset({"recovery"}), records):
                 continue
             operation = _operation_from_marker(
-                vault_root, path, marker, guard_path=_staged_guard_path(vault_root, marker),
+                vault_root, path, marker, guard_path=_staged_guard_path(_tombstone_root(vault_root), marker),
             )
             if operation is None:
                 continue
@@ -2688,7 +2688,7 @@ def _resolve_intent(vault_root: Path, intent: Mapping[str, Any]) -> str | None:
     operation_name = str(intent.get("operation") or "")
     paths: list[Path]
     if operation_name == "governed_delete":
-        paths = [_tombstone_root(vault_root) / f"{event_id}.json"]
+        paths = [_guard_path(_tombstone_root(vault_root), event_id, "deletion")]
     elif operation_name == "governed_recovery":
         paths = [_recovery_root(vault_root) / f"{event_id}.json"]
     else:
@@ -2712,7 +2712,10 @@ def _resolve_intent(vault_root: Path, intent: Mapping[str, Any]) -> str | None:
             return None
         lifecycle = _operation_from_marker(
             vault_root, path, marker,
-            guard_path=_staged_guard_path(vault_root, marker) if operation_name == "governed_recovery" else None,
+            guard_path=(
+                _staged_guard_path(_tombstone_root(vault_root), marker)
+                if operation_name == "governed_recovery" else None
+            ),
         )
         if lifecycle is None:
             return None
