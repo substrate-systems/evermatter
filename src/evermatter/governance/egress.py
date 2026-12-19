@@ -6486,6 +6486,13 @@ def _guarded_unit(
         }
     decision = decisions.get(path)
     if decision is not None and decision.release_strip:
+        # The approval releases the page's claims, never the sources they came from. Prose that the strip would
+        # change names such a source and cannot be edited (see above), so the whole unit goes. A cut text may hold
+        # half a name, which the strip cannot see. A unit's ref ends in its authored anchor, which may be a name too.
+        prose = {field: unit[field] for field in _WORKING_SET_PROSE_FIELDS if field in unit}
+        prose["anchor"] = str(unit.get("ref") or "").partition("#")[2]
+        if unit.get("cut") or bridges.strip_provenance(prose, decision.release_strip) != prose:
+            return None
         stripped = bridges.strip_provenance(out.get("provenance") or {}, decision.release_strip)
         if isinstance(stripped, Mapping):
             out["provenance"] = dict(stripped)

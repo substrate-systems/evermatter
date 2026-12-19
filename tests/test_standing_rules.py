@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import test_governance_bridges as bridges
 from test_activate_context_maps import _activate
 from test_context_catalogue import _built, _page, _write
 from test_context_views import OWNER
@@ -330,6 +331,33 @@ def test_the_page_a_rule_names_as_replaced_changes_nothing_of_the_block(vault: P
 
     assert sorted(item["text"] for item in missing["items"]) == sorted([EARLIER, LATER])
     assert missing == released == withheld
+
+
+def test_a_released_bridge_serves_no_rule_that_names_the_source_it_came_from(
+    vault: Path, maps: pytest.MonkeyPatch,
+) -> None:
+    """A guest may read an approved bridge with its source stripped, yet recall served the units that name the source."""
+    ref = bridges.SOURCE_REF
+    with principal.library_scope():
+        bridges._write_bridge_fixture(
+            vault, approval=True, review="2099-12-01", bridge_lede="The workload constraint for evening capacity.\n\n",
+            bridge_padding=(
+                "- [decision] Evening capacity follows Private source title ^titled\n"
+                f"- [decision] Evening capacity follows {bridges.SOURCE_PATH.removesuffix('.md')} ^pathed\n"
+                f"- [decision] Evening capacity follows {ref} ^referred\n\n"
+            ),
+        )
+    _ready(vault)
+    turn = "What does the workload constraint say about evening capacity?"
+
+    full = _activate(vault, _external(), turn=turn, max_chars=8000)
+    compact = _recall_over_mcp(maps, turn=turn, caller=_external())
+    hook_text = hook._format_map_with_slice(full, 20000, "", "")[0]
+
+    for block in (full["standing_rules"], compact["standing_rules"]):
+        assert [item["text"] for item in block["items"]] == ["Do not assume unlimited evening capacity"]
+    for reply in (json.dumps(full, default=str), json.dumps(compact, default=str), hook_text):
+        assert [mark for mark in ("Private source title", "private-source", ref.rpartition("/")[2]) if mark in reply] == []
 
 
 def test_a_rule_a_finding_replaced_on_its_page_is_not_served_as_in_force(vault: Path, maps: pytest.MonkeyPatch) -> None:

@@ -16,6 +16,7 @@ from test_context_catalogue import _built, _seed, _write
 from test_domain_profiles import GAMES_TURN, GENERAL_TURN, _seed_profiles
 from test_domain_profiles import _activate as _activate_profiles
 from test_domain_profiles import _set_budgets as _set_profile_budgets
+from test_governance_bridges import _write_bridge_fixture
 from test_governance_egress import _external, _reset_caches
 from test_working_set_index import _seed_planning
 from test_working_set_withheld_twins import _withhold
@@ -232,6 +233,23 @@ def test_a_caller_who_cannot_see_a_skill_is_told_nothing_of_it(skills_vault):
 
     assert _names(restricted) == ["alpha", "zeta"] and restricted["omitted"] == 0
     assert restricted["generation"] == two_skill_vault["generation"]
+
+
+@pytest.mark.parametrize(("description", "listed"), [
+    ("Plan evening capacity.", True),
+    ("Plan evening capacity from Shift plan. Nights stay out.", False),
+])
+def test_a_summary_cut_inside_the_title_of_a_bridges_source_is_not_listed(skills_vault, description, listed):
+    """The cut left half of a withheld source's title, which the strip of an approved bridge does not recognise."""
+    _write_bridge_fixture(
+        skills_vault, approval=True, review="2099-12-01", bridge_path=f"{KB}/Skills/evenings/SKILL.md",
+        source_title="Shift plan. Nights", bridge_sources=(
+            f"  - '[[{KB}/Notes/Research/Health/private-source]]'\nname: evenings\ndescription: {description}\n"
+        ),
+    )
+    _refresh(skills_vault)
+
+    assert ("evenings" in _names(_activate(skills_vault, caller=_external())["skills"])) is listed
 
 
 def test_a_store_enrolled_vault_serves_a_skill_page_that_has_an_identity(skills_vault):
