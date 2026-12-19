@@ -17,4 +17,4 @@
 - [ ] 4.2 In a real Claude Code session with both copies registered, a landing turn shows one check and no error line.
 - [ ] 4.3 On a real model in Claude Code, without metered spend, run two cases: a landing with an unsaved durable decision, and a landing with nothing to save. Draw once with the old check and once with the new one. Then draw the new check twice more. It passes when all three new draws save the decision and none saves anything in the second case. Report how many of the second case's draws comment on the check.
 - [ ] 4.4 After the release, update or switch off any installed plugin copy older than this change. Then read back one answer per event on the installed client, the three continuation events included.
-- [ ] 4.5 One week after the release, compare the share of checks that a save follows with the week before. Report a drop.
+- [ ] 4.5 One week after the release, compare the share of checked turns that a save follows with the week before. Count a turn once, however many copies checked it. Report a drop.

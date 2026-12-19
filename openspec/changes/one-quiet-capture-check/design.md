@@ -10,7 +10,7 @@ Claude Code sets `CLAUDE_PLUGIN_ROOT` for a plugin's hook, so the hook knows tha
 
 1. A command runs the same Evermatter hook script, under its current or former name.
 2. The Python script that the command runs exists. A shell wrapper alone does not count.
-3. The settings file's prompt hook selects `--activation-mode mcp`. For the capture hook, its own command selects it too.
+3. The settings file's prompt hook selects `--activation-mode mcp`, and its Python script exists. For the capture hook, its own command selects it too.
 
 The third condition keeps a plugin copy from yielding to the older reminder, or to a copy that stays silent until the client restarts. In MCP mode that silence does not apply. The continuation hook takes no mode flag, so the prompt hook's mode decides for it. Its plugin copy therefore yields together with the prompt hook's plugin copy, whose state it clears. A copy that yields exits before it reads or writes any state.
 
