@@ -1,6 +1,6 @@
 """An archive that an agent sent through `upload_files` (lane `import`), unpacked into `_Imports/<id>/`.
 
-An agent that cannot run `exomem import <folder>` on the server's machine packs the folder as one tar, gzip
+An agent that cannot run `evermatter import <folder>` on the server's machine packs the folder as one tar, gzip
 tar or zip, sends it, and gives `imports.file` the upload's token. The first call redeems the held archive
 and unpacks it into a stage that `file` then files as it files any staged folder. The agent sends bytes,
 never a path, so the rule that no tool argument names a local path holds.

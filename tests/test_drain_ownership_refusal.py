@@ -1,6 +1,6 @@
 """The out-of-process index drain refuses contended graph ownership (1.5 / 2.3).
 
-Measured in the 2026-08 incident: an `exomem index` drain and the live service
+Measured in the 2026-08 incident: an `evermatter index` drain and the live service
 contended for the same graph claim. The CLI held it at 0 CPU while the service
 kept minting receipts behind it -- ~2,143 receipts in 40 minutes, of which
 draining the backlog re-embedded exactly 3 files. The drain has to detect that

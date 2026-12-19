@@ -88,7 +88,7 @@ def test_served_preview_after_move_waits_for_one_quiet_watcher_build(
     (vault / note).write_text(f"# Measurements\n\n[[{captured.path}]]\n", encoding="utf-8")
     copy_dataset_fixture(vault)
     mcp = server.build_server(require_auth=False)
-    mcp._exomem_local_runtime_activation.fallback_seconds = 60
+    mcp._evermatter_local_runtime_activation.fallback_seconds = 60
     watcher = file_watcher.FileWatcher(vault, debounce_seconds=0.02)
     assert watcher.start()
     started, release = threading.Event(), threading.Event()
@@ -252,7 +252,7 @@ def test_served_large_preview_pages_complete_report_and_rejects_stale_approval(
     mcp = server.build_server(require_auth=False)
     # This fixture supplies its own observer and catalogue. Runtime activation
     # would withdraw them because the test suite disables the real watcher.
-    monkeypatch.setattr(mcp._exomem_local_runtime_activation, "start", lambda: None)
+    monkeypatch.setattr(mcp._evermatter_local_runtime_activation, "start", lambda: None)
     started, resume = threading.Event(), threading.Event()
     build = reclassification_preview._build
 
@@ -571,7 +571,7 @@ def _served_preview(vault, source_schema, monkeypatch, *, pause_at_referrer):
 
     monkeypatch.setattr(rc, "_witnessed_read", pausing_read)
     mcp = server.build_server(require_auth=False)
-    monkeypatch.setattr(mcp._exomem_local_runtime_activation, "start", lambda: None)
+    monkeypatch.setattr(mcp._evermatter_local_runtime_activation, "start", lambda: None)
     return mcp, source
 
 
@@ -727,7 +727,7 @@ def test_governed_paging_survives_long_receipt_history_and_concurrent_appends(
     )
     mcp = server.build_server(require_auth=False)
     # The registry above is hand-seeded; a background activation would re-baseline it mid-paging.
-    monkeypatch.setattr(mcp._exomem_local_runtime_activation, "start", lambda: None)
+    monkeypatch.setattr(mcp._evermatter_local_runtime_activation, "start", lambda: None)
 
     # A long rotated history: at least 8 closed numbered parts of disclosure receipts.
     fat = {"outcomes": [{"ref": f"Notes/pad-{index}", "size": index} for index in range(16)]}
@@ -2137,6 +2137,40 @@ def test_a_reclassified_artifact_page_follows_its_bytes_and_keeps_its_other_fiel
     for line in original.splitlines():
         if not line.startswith(("source_type:", "evidence_file:")):
             assert line in moved_lines, line
+
+
+def test_a_correction_refused_by_a_capture_half_keeps_the_diagnostics_in_a_field(
+    vault: Path,
+) -> None:
+    """Defect: the correction rebuilt the move's refusal from its code and reason alone, so the
+    support code behind it never reached the caller."""
+    import hashlib
+
+    from evermatter import cli_ops, commands
+    from evermatter.governance import raw_protection
+
+    original = f"{KB}/Sources/Other/{raw_protection.PREFIX}rain.md"
+    data = b"# Field log\n"
+    (vault / original).parent.mkdir(parents=True, exist_ok=True)
+    (vault / original).write_bytes(data)
+    note = f"{original}.md"
+    _write(vault, note, raw_protection.protect(
+        f"---\n{memory_refs.ID_FIELD}: {memory_refs.new_id()}\n"
+        "type: source\nsource_type: other\n---\n# Rain\n",
+        artifact_path=original, digest=hashlib.sha256(data).hexdigest(),
+    ))
+    kept = _write(vault, f"{KB}/Evidence/kept.md", "# Field log\n")
+    (vault / original).unlink()
+    (vault / original).symlink_to(kept)
+
+    with pytest.raises(cli_ops.OpError) as refused:
+        commands.op_reclassify_source(
+            vault, path=note, source_kind="photograph", reason="it is a photograph of the rain"
+        )
+
+    assert refused.value.code == "MOVE_FAILED"
+    assert refused.value.details == {"diagnostics": "UNSAFE_PATH"}
+    assert "UNSAFE_PATH" not in refused.value.message
 
 
 def test_a_legacy_reason_is_retained_without_attributing_it_to_an_undo_entry(vault: Path) -> None:

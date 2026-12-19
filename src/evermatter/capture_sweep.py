@@ -47,7 +47,7 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -61,6 +61,10 @@ log = logging.getLogger(__name__)
 #: The registry indexes built inside `one_registry_index`, by corpus: `(corpus, filtered, index)`.
 _WRITE_INDEXES: ContextVar[dict[int, tuple[Any, bool, Any]] | None] = ContextVar(
     "capture_sweep_write_indexes", default=None
+)
+#: The slashed-link folder checks built inside `one_registry_index`, by corpus: `(corpus, filtered, check)`.
+_WRITE_PATH_CHECKS: ContextVar[dict[int, tuple[Any, bool, Any]] | None] = ContextVar(
+    "capture_sweep_write_path_checks", default=None
 )
 
 #: How long a caller must have been quiet for the next durable write to count as
@@ -102,6 +106,16 @@ ENTITY_CANDIDATE_GUIDANCE = (
     "Resolve before you create an Entity, and hydrate an existing Entity "
     "before you make a second one."
 )
+#: The guidance when the `undeclared_referents` block permits proactive capture
+#: (`write-time-identity-candidates` spec, "An undeclared referent says when to act").
+#: The block offers the `create-entity` route for a name that has no page; this says when
+#: to take it, for the client that has no skill and no hook to say so.
+REFERENTS_GUIDANCE = (
+    "Resolve each name before you create its Entity; create it when the identity is "
+    "stable and central to this text or recurring, and otherwise leave the name open."
+)
+
+
 #: Bounded rather than unbounded: a long-lived server must not accumulate one
 #: entry per caller it has ever seen. Evicting the least recently written costs
 #: at worst one extra advisory for a caller who had gone quiet anyway.
@@ -305,12 +319,10 @@ def hints(
 ) -> dict[str, list[str]]:
     """Bounded, best-effort names the committed page reaches for without a page.
 
-    One digest-cached registry file read and nothing else. The wikilinks were
-    parsed by the preflight and resolution runs against the corpus context that
-    same preflight already built, so no writer lease is held and no vault-wide
-    read happens here; the single file is the entity-type extension registry,
-    which `entity_types.load_entity_types` opens and then serves from a digest
-    cache, and which `audit`'s own recurrence sweep opens for the same reason.
+    The preflight already parsed the links and built the corpus context.
+    Resolution uses that context and the prior-path index. This holds no writer
+    lease and walks no vault files. The audit and this advisory share the cached
+    entity-type registry.
 
     Nothing is promised. A first mention in plain prose with no wikilink is not
     detected, and detecting it would need exactly the semantic judgement this
@@ -403,10 +415,7 @@ def entity_candidate(
         # A name already linked before this write is no new transition, however
         # the graph's own dependency row for this page reads right now.
         candidates = list(
-            _unpaged_links(
-                links, corpus, visible, registry,
-                previous=_linked_identities(previous_page_state),
-            )
+            _unpaged_links(links, corpus, visible, registry, previous_state=previous_page_state)
         )
         dismissed = _dismissed_referents(Path(vault_root), [name for name, _link in candidates])
         candidates = [(name, link) for name, link in candidates if name not in dismissed]
@@ -472,33 +481,41 @@ def _unpaged_links(
     visible: Callable[[str], bool] | None,
     registry: Any,
     *,
-    previous: frozenset[str] = frozenset(),
+    previous_state: Any = None,
 ) -> Iterator[tuple[str, Any]]:
     """The `(identity, link)` of each bare wikilink that names nothing the writer can see.
 
     The one definition of an unpaged name that `hints()`, `entity_candidate()` and
-    `undeclared_referents()` share: parsed with `entity_recurrence`, resolved against
-    the preflight's corpus context in the writer's own view (a page the writer may not
-    see leaves the name unpaged), and absent from the active entity registry. `previous`
-    holds the identities the page already linked before this write; each is skipped.
+    `undeclared_referents()` share: resolved against the preflight's corpus context in
+    the writer's own view (a page the writer may not see leaves the name unpaged), parsed
+    with `entity_recurrence`, and absent from the active entity registry. Each identity
+    the page already linked in `previous_state`, its state before this write, is skipped.
     """
     from . import entity_recurrence, semantic_contract
 
+    is_path = _path_check(corpus, visible)
+    previous: frozenset[str] | None = None
     seen: set[str] = set()
+    links = tuple(links)
+    resolutions = semantic_contract.resolve_corpus_wikilinks(corpus, (target for target, _ in links), visible)
     for raw_target, _line in links:
-        link = entity_recurrence.parse_link(raw_target)
+        # Resolved before it is parsed: only an unresolved slashed link asks the folder check,
+        # so a write whose links all name pages never builds the folder index.
+        resolution = resolutions[raw_target]
+        if resolution.status != "unresolved":
+            continue
+        link = entity_recurrence.parse_link(raw_target, is_path)
         if link is None or not 0 < len(link.name) <= MAX_MENTION_CHARS:
             continue
+        # A slashed title once keyed on its last segment; a name dismissed under that key is
+        # offered once more, accepted: the old key may be another name's own dismissal.
         identity = entity_recurrence.identity_key(link.name)
         if not identity or identity in seen:
             continue
         seen.add(identity)
+        if previous is None:
+            previous = _linked_identities(previous_state, is_path)
         if identity in previous:
-            continue
-        resolution = semantic_contract._resolve_reference_wikilink_from_context(
-            corpus, raw_target, visible
-        )
-        if resolution.status != "unresolved":
             continue
         if registry is not None and registry.resolves(identity):
             continue
@@ -566,10 +583,12 @@ def undeclared_referents(
     if vault_root is None or page_state is None or corpus is None:
         return None
     try:
-        from . import entity_recurrence, envelope
+        from . import capture_scopes, entity_recurrence, envelope
 
         active = envelope.active()
-        if active.get("structural_suggestions") == "off" or active.get("proactive_capture") == "off":
+        # The page's own value: a name in a domain the owner quieted is not raised by a vault that saves freely.
+        value = capture_scopes.value_for_page(Path(vault_root), getattr(page_state, "frontmatter", None) or {})
+        if active.get("structural_suggestions") == "off" or value == "off":
             return None
         links = tuple(getattr(page_state, "body_wikilinks", ()) or ())
         if not links:
@@ -586,8 +605,7 @@ def undeclared_referents(
         found = [
             (identity, link)
             for identity, link in _unpaged_links(
-                links, corpus, visible, registry,
-                previous=_linked_identities(previous_page_state),
+                links, corpus, visible, registry, previous_state=previous_page_state
             )
             if identity not in covered
         ]
@@ -595,15 +613,19 @@ def undeclared_referents(
             return None
         origin = str(getattr(page_state, "path", "") or "")
         entries = _referent_entries(root, found, origin)
+        lowered = None if value == active.get("proactive_capture") else value
         if _batch_active(root):
             from . import due_state
 
+            if lowered is not None:
+                # The batch's carrier states the vault-wide permission, which this page's domain withholds.
+                return None
             for identity, entry in entries:
                 due_state.note_batch_referent(
                     root, identity, entry, limit=MAX_UNDECLARED_REFERENTS
                 )
             return None
-        return _referent_block(root, [entry for _identity, entry in entries])
+        return _referent_block(root, [entry for _identity, entry in entries], lowered)
     except Exception:  # noqa: BLE001 -- a referent prompt never breaks a commit or a block
         log.debug("undeclared-referents advisory failed (non-fatal)", exc_info=True)
         return None
@@ -657,12 +679,38 @@ def _referent_entries(
     return entries
 
 
-def _referent_block(root: Path, entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+def referents_guidance(lowered: str | None = None) -> str | None:
+    """The action the current capture policy permits, including when a receipt is replayed.
+
+    `lowered` is the value a page's domains gave the block when it was built; the guidance never
+    exceeds it, even when the vault-wide value is higher now.
+    """
+    from . import capture_scopes, envelope
+
+    disposition = envelope.active().get("proactive_capture")
+    if lowered in envelope.RANGES["proactive_capture"]:
+        disposition = capture_scopes.lowest(disposition, lowered)
+    if disposition == "silent":
+        return REFERENTS_GUIDANCE
+    if disposition == "advisory":
+        offer = envelope.PROACTIVE_CAPTURE_MEANING[disposition]
+        return (
+            "Resolve each name first. If the identity is stable and central to this text or "
+            f"recurring, {offer}. Otherwise leave the name open."
+        )
+    return None
+
+
+def _referent_block(
+    root: Path, entries: list[dict[str, Any]], lowered: str | None = None,
+) -> dict[str, Any] | None:
     """The block for these entries, after stamping their first surfacing.
 
-    The stamp is what lets a dismissal through the write-advisory door name the family.
+    The stamp is what lets a dismissal through the write-advisory door name the family. `lowered` is the
+    value a page's domains gave it, below the vault-wide one: the block keeps it so a replayed receipt
+    states the same guidance.
     """
-    if not entries:
+    if not entries or (guidance := referents_guidance(lowered)) is None:
         return None
     from . import corpus_aware, review_state
 
@@ -673,10 +721,36 @@ def _referent_block(root: Path, entries: list[dict[str, Any]]) -> dict[str, Any]
     review_state.record_surfaced(
         root, stamps, surface="write", known=review_state.ReviewStateStore(root).load()
     )
-    return {"names": entries[:MAX_UNDECLARED_REFERENTS]}
+    block = {"names": entries[:MAX_UNDECLARED_REFERENTS], "guidance": guidance}
+    return {**block, "disposition": lowered} if lowered is not None else block
 
 
-def _linked_identities(page_state: Any) -> frozenset[str]:
+def _path_check(corpus: Any, visible: Callable[[str], bool] | None) -> Callable[[str], bool] | None:
+    """One write's folder check for slashed links, over the pages the writer may see.
+
+    A folder that holds only pages `visible` withholds reads as absent (`vault.slashed_path_check`);
+    `None` for a corpus without a vault root or path-sorted entries. The first advisory's
+    check serves the others in the same write, which shares one writer's view.
+    """
+    built = _WRITE_PATH_CHECKS.get()
+    known = None if built is None else built.get(id(corpus))
+    if known is not None and known[0] is corpus and known[1] == (visible is not None):
+        return known[2]
+    from . import vault
+
+    root = getattr(corpus, "vault_root", None)
+    entries = getattr(corpus, "resolver_entries", None)
+    check = (
+        None if root is None or entries is None else vault.indexed_slashed_path_check(Path(root), entries, visible)
+    )
+    if built is not None:
+        built[id(corpus)] = (corpus, visible is not None, check)
+    return check
+
+
+def _linked_identities(
+    page_state: Any, is_path: Callable[[str], bool] | None = None
+) -> frozenset[str]:
     """The `identity_key` of every bare wikilink one page state's body carries.
 
     Used to tell "this write's link is new" from "this page already linked
@@ -691,7 +765,7 @@ def _linked_identities(page_state: Any) -> frozenset[str]:
     links = getattr(page_state, "body_wikilinks", ()) or ()
     found: set[str] = set()
     for raw_target, _line in links:
-        link = entity_recurrence.parse_link(raw_target)
+        link = entity_recurrence.parse_link(raw_target, is_path)
         if link is None:
             continue
         identity = entity_recurrence.identity_key(link.name)
@@ -755,23 +829,14 @@ def _attachment_exists(vault_root: Path, target: str) -> bool:
     attachment is.
     """
 
+    from .reserved_paths import ordinary_file_exists
+
     try:
         normalized = managed_relative(target).lstrip("/")
-        return _ordinary_file_exists(vault_root, vault_root / target.lstrip("/")) or (
-            _ordinary_file_exists(vault_root, managed_root(vault_root) / normalized)
+        return ordinary_file_exists(vault_root, vault_root / target.lstrip("/")) or (
+            ordinary_file_exists(vault_root, managed_root(vault_root) / normalized)
         )
     except Exception:  # noqa: BLE001 -- a probe failure is never an attachment
-        return False
-
-
-def _ordinary_file_exists(vault_root: Path, candidate: Path) -> bool:
-    from . import reserved_paths
-
-    try:
-        rel = candidate.relative_to(vault_root).as_posix()
-        reserved_paths.inspect_generic_file(vault_root, rel)
-        return True
-    except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
         return False
 
 
@@ -825,7 +890,13 @@ def advisory(
 ) -> dict[str, Any] | None:
     """The advisory of a write that `note_write` recorded, or None. Decides what it may name."""
     try:
-        if recorded is None or not _proactive_capture_permitted():
+        if recorded is None:
+            return None
+        frontmatter = getattr(page_state, "frontmatter", None) or {}
+        if not (
+            _proactive_capture_permitted() if vault_root is None
+            else page_capture_permitted(Path(vault_root), frontmatter)
+        ):
             return None
         key, found = recorded
         payload: dict[str, Any] = {
@@ -898,9 +969,25 @@ def _proactive_capture_permitted() -> bool:
         return False
 
 
+def page_capture_permitted(vault_root: Path, frontmatter: Mapping[str, Any]) -> bool:
+    """Whether proactive capture is permitted for this page: its domains may lower the vault-wide value.
+
+    Fails CLOSED, like the vault-wide check it starts with.
+    """
+    if not _proactive_capture_permitted():
+        return False
+    try:
+        from . import capture_scopes
+
+        return capture_scopes.value_for_page(vault_root, frontmatter) != "off"
+    except Exception:  # noqa: BLE001 -- an ungovernable advisory is not delivered
+        log.debug("capture-sweep page value unavailable; staying silent", exc_info=True)
+        return False
+
+
 @contextmanager
 def one_registry_index() -> Iterator[None]:
-    """Build the registry index once for the advisories of one write.
+    """Build the registry index and the slashed-link folder check once for the advisories of one write.
 
     A write's post-commit advisories (`block`, `entity_candidate`, `undeclared_referents`) read the
     same corpus, the same entity types and the writer's own view, and no commit runs between them,
@@ -908,9 +995,11 @@ def one_registry_index() -> Iterator[None]:
     batch commits first and builds its own.
     """
     token = _WRITE_INDEXES.set({})
+    checks = _WRITE_PATH_CHECKS.set({})
     try:
         yield
     finally:
+        _WRITE_PATH_CHECKS.reset(checks)
         _WRITE_INDEXES.reset(token)
 
 

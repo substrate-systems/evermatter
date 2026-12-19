@@ -647,7 +647,8 @@ def test_image_admission_accepts_each_family_predicate_type_and_checks_a_payload
 
     profile = json.loads((PLATFORM_CHART / "files/image-admission-v1.json").read_text(encoding="utf-8"))
     accepted = profile["acceptedFamilyPredicateTypes"]
-    assert profile["familyPredicateType"] in accepted
+    # An older verifier image reads the last type, and the policy checks the last type first.
+    assert accepted[-1] == profile["familyPredicateType"]
     documents = _helm_template(
         "--set", "operatorDeploy.enabled=true",
         "--set-string", "operatorDeploy.sourceRepository=substrate-systems/evermatter",
@@ -663,6 +664,8 @@ def test_image_admission_accepts_each_family_predicate_type_and_checks_a_payload
             rf"extractPayload\(image,attestations\.family{index}\)\.predicate\.family ==", built)
         assert len(bound) == sources
     assert built.count(".predicate.family ==") == sources * len(accepted)
+    # Kyverno caches only a successful verification: the signer's current type must be tried before a missing one.
+    assert built.index(f"attestations.family{len(accepted) - 1}") < built.index("attestations.family0")
 
 
 def test_cellctl_labels_its_target_image_jobs_with_the_key_and_value_the_chart_selects_on() -> None:
@@ -973,8 +976,8 @@ def test_reviewer_opt_in_does_not_enable_a_disabled_cloud_gateway() -> None:
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_the_cloud_ingress_sets_the_trusted_ingress_source_header_the_gateway_expects() -> None:
-    # Without it the gateway skips its per-IP bucket. Traefik overwrites any
-    # client-sent copy, and only Traefik pods reach the gateway.
+    # The gateway is configured with the header the ingress sets. Traefik
+    # overwrites any client-sent copy, and only Traefik pods reach the gateway.
     documents = _helm_template()
     env = _gateway_env(documents)
     header = env["EVERMATTER_GATEWAY_TRUSTED_INGRESS_SOURCE_HEADER"]["value"]
@@ -1577,6 +1580,48 @@ def test_uploads_are_default_off_with_no_env_signing_key_route_or_timeout() -> N
     assert _helm_template("--set-json", "cloudGateway.uploadCellIds=[]") == documents
 
 
+CLOSED_WORKLOAD_ARGS = (
+    "--set", "cellOperations.enforcePodTemplates=true",
+    "--set", "operatorDeploy.enabled=true",
+    "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+    "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+    "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+)
+
+
+def _workload_anchors(*args: str) -> str:
+    documents = _helm_template(
+        *CLOSED_WORKLOAD_ARGS, *args,
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([_public_key_pem()])}",
+    )
+    policy = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
+    return next(v for v in policy["spec"]["variables"] if v["name"] == "workloadAnchors")["expression"]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_all_cells_upload_switch_reaches_the_gateway_cellctl_route_and_admission_policy() -> None:
+    # Catches the switch rendering into one consumer only, so the gateway selects every cell while cellctl or
+    # the cell admission policy still limits the key to a list.
+    timeout = ("--set", "traefik.ports.websecure.transport.respondingTimeouts.readTimeout=900s")
+    documents = _helm_template("--set", "cloudGateway.uploadAllCells=true", *timeout)
+    gateway_env = _container_env(documents, "exomem-cloud-gateway")
+    cellctl_env = _container_env(documents, "cellctl")
+    assert gateway_env["EVERMATTER_CLOUD_UPLOAD_ENABLED"]["value"] == "true"
+    assert gateway_env["EVERMATTER_CLOUD_UPLOAD_ALL_CELLS"]["value"] == "true"
+    assert cellctl_env["CELLCTL_UPLOAD_ALL_CELLS"]["value"] == "true"
+    assert "CELLCTL_UPLOAD_PUBLIC_KEY" in cellctl_env
+    routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
+    assert any("/upload" in route["match"] for route in routes)
+    assert _helm_template("--set", "cloudGateway.uploadAllCells=false") == _helm_template()
+    # The admission policy pins the upload anchors on every cell, so a cell enrolled later is admitted with the key.
+    listed = _workload_anchors(*UPLOAD_ARGS)
+    assert "namespaceName.substring(9) in [" in listed
+    everywhere = _workload_anchors("--set", "cloudGateway.uploadAllCells=true", *timeout)
+    assert "namespaceName.substring(9) in [" not in everywhere
+    assert "? (true" in everywhere
+
+
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_one_upload_list_feeds_the_gateway_and_cellctl_and_only_the_gateway_signs() -> None:
     documents = _helm_template(*UPLOAD_ARGS)
@@ -2113,6 +2158,7 @@ def test_without_additional_hostnames_every_route_matches_the_one_hostname_and_n
     assert all(match.startswith(f"Host(`{OLD_HOST}`) && ") for match in _cloud_route_matches(documents))
     assert "EVERMATTER_CLOUD_MCP_URLS" not in _container_env(documents, "exomem-cloud-gateway")
     assert _helm_template(*EVERY_ROUTE_ARGS, "--set-json", "cloudGateway.additionalHostnames=[]") == documents
+    assert _helm_template(*EVERY_ROUTE_ARGS, "--set", "cloudGateway.additionalHostnames=null") == documents
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
@@ -2130,6 +2176,31 @@ def test_an_additional_hostname_is_routed_certified_solved_and_accepted_after_th
     env = _container_env(documents, "exomem-cloud-gateway")
     assert env["EVERMATTER_CLOUD_MCP_URL"]["value"] == f"https://{OLD_HOST}/mcp"
     assert env["EVERMATTER_CLOUD_MCP_URLS"]["value"] == f"https://{OLD_HOST}/mcp,https://{NEW_HOST}/mcp"
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_preferred_mcp_hostname_moves_only_the_discovery_order() -> None:
+    other_host = "mcp.other.example.test"
+    hosts = (*EVERY_ROUTE_ARGS, "--set-json", f'cloudGateway.additionalHostnames=["{other_host}","{NEW_HOST}"]')
+    default = _helm_template(*hosts)
+    preferred = _helm_template(*hosts, "--set-string", f"cloudGateway.preferredMcpHostname={NEW_HOST}")
+
+    assert _cloud_route_matches(preferred) == _cloud_route_matches(default)
+    for kind, name in (("Certificate", "exomem-cloud-gateway"), ("ClusterIssuer", "exomem-cloud-dns01")):
+        assert _find(preferred, kind, name)["spec"] == _find(default, kind, name)["spec"]
+    env = _container_env(preferred, "exomem-cloud-gateway")
+    assert env["EVERMATTER_CLOUD_MCP_URL"]["value"] == f"https://{OLD_HOST}/mcp"
+    assert env["EVERMATTER_CLOUD_MCP_URLS"]["value"] == (
+        f"https://{NEW_HOST}/mcp,https://{OLD_HOST}/mcp,https://{other_host}/mcp"
+    )
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_preferred_mcp_hostname_must_already_be_served() -> None:
+    result = _helm_template_result("--set-string", f"cloudGateway.preferredMcpHostname={NEW_HOST}")
+
+    assert result.returncode != 0
+    assert "cloudGateway.preferredMcpHostname must be cloudGateway.hostname or one of" in result.stderr
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
@@ -2199,8 +2270,8 @@ def test_uploads_refuse_a_traefik_read_timeout_that_would_cut_the_body(timeout: 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 @pytest.mark.parametrize(("setting", "refused"), [
-    (("--set", "cloudGateway.enabled=false"), "cloudGateway.uploadCellIds requires cloudGateway.enabled"),
-    (("--set", "cellctl.enabled=false"), "cloudGateway.uploadCellIds requires cellctl.enabled"),
+    (("--set", "cloudGateway.enabled=false"), "cloudGateway.uploadCellIds or cloudGateway.uploadAllCells requires cloudGateway.enabled"),
+    (("--set", "cellctl.enabled=false"), "cloudGateway.uploadCellIds or cloudGateway.uploadAllCells requires cellctl.enabled"),
 ])
 def test_uploads_refuse_to_select_cells_that_no_one_keys(setting: tuple[str, str], refused: str) -> None:
     # A gateway that selects a cell the controller never keys offers a handoff that cannot work.
@@ -2308,12 +2379,9 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
     listed = main.build_cluster_config()
     assert (listed.store_migration_cell_ids, listed.store_migration_fleet_default,
             listed.store_migration_rollback_cell_ids) == ((canary,), False, (rollback,))
-    for name, value in cellctl_env("--set", "cellctl.storeMigrationFleetDefault=true").items():
-        monkeypatch.setenv(name, value)
-    with pytest.raises(ValueError, match="fleet default"):
-        main.build_cluster_config()
+    # Helm refuses a true fleet default until task 7.5; test_store_migration.py keeps cellctl's own refusal.
     for value, bad in (("storeMigrationCellIds", ["not-a-cell"]), ("storeMigrationFleetDefault", "yes"),
-                       ("storeMigrationRollbackCellIds", [canary, canary])):
+                       ("storeMigrationFleetDefault", True), ("storeMigrationRollbackCellIds", [canary, canary])):
         result = _helm_render("--set-json", f"cellctl.{value}={json.dumps(bad)}")
         assert result.returncode != 0 and value in result.stderr, (value, result.stderr)
 

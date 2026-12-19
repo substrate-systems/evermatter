@@ -87,8 +87,8 @@ def digest(root, packet, reads=None, *, principal=None, **kwargs):
 def _hook():
     """The hook as Claude Code runs it: a standalone script, loaded from the file the plugin ships."""
     spec = importlib.util.spec_from_file_location(
-        "exomem_retrieve_nudge_records_under_test",
-        Path(records_digest.__file__).parent / "_hooks/exomem_retrieve_nudge.py")
+        "evermatter_retrieve_nudge_records_under_test",
+        Path(records_digest.__file__).parent / "_hooks/evermatter_retrieve_nudge.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

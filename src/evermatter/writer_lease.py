@@ -1,8 +1,9 @@
-"""Single-writer lease coordination for replicated Evermatter vaults.
+"""Single-writer lease coordination on the one machine that owns an Evermatter vault.
 
 The coordinator carries identity and timing metadata only. Vault content never
-leaves the replica. Coordination is opt-in through ``EVERMATTER_WRITER_LEASE_URL``;
-without it the invocation path is the legacy standalone path.
+leaves the machine. Coordination is opt-in through ``EVERMATTER_WRITER_LEASE_URL``
+with ``EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host``; without it the invocation
+path is the legacy standalone path.
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
 from enum import Enum, auto
-from functools import cache, cached_property, partial, wraps
+from functools import cached_property, partial, wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -52,6 +53,7 @@ from . import (
     mutation_lock,
     request_budget,
     save_answer,
+    sidecar_store,
     write_advice,
 )
 from . import capabilities as capabilities_module
@@ -318,6 +320,9 @@ def _unapplied_of(result: Any) -> dict[str, Any] | None:
 class _ResendCommit:
     # A store thread gets a copy of the request context. Both threads share this evidence.
     complete: bool = False
+    #: The title of a save whose earlier attempt may have added this call's content already ("" names its target):
+    #: the committed reply tells the agent once (OpenSpec settle-unknown-save-outcomes, decision 6).
+    second_copy: str | None = None
 
 
 _RESEND_COMMIT: ContextVar[_ResendCommit | None] = ContextVar("exomem_resend_commit", default=None)
@@ -1728,12 +1733,21 @@ def log_active_mutation_phase(phase: str, **fields: Any) -> None:
     )
 
 
-def mark_active_mutation_committed() -> None:
-    """Mark that the current canonical writer crossed its durable commit boundary."""
+def mark_active_mutation_committed(*, requested: bool = False) -> None:
+    """Mark that the current canonical writer crossed its durable commit boundary.
+
+    A commit inside a `mutation_step` is the command's own only when ``requested`` says so, as when a new
+    collection's create commits the call's first row in its transaction.
+    """
     if _ACTIVE_MUTATION_TRACE.get() is not None:
         _ACTIVE_MUTATION_COMMITTED.set(True)
-        if not _ACTIVE_MUTATION_STEP.get():
+        if requested or not _ACTIVE_MUTATION_STEP.get():
             _ACTIVE_REQUESTED_COMMIT.set(True)
+
+
+def active_requested_commit() -> bool:
+    """Whether this invocation already made the commit its caller asked for; see `mark_active_mutation_committed`."""
+    return _ACTIVE_REQUESTED_COMMIT.get()
 
 
 @contextmanager
@@ -1843,6 +1857,143 @@ def _lost_result_error(result: Any) -> _PostCommitOutcomeUncertain:
     return _PostCommitOutcomeUncertain() if unapplied is None else _PartialResultLost(unapplied)
 
 
+def parts_unapplied(
+    unapplied: dict[str, Any], *, code: str, message: str, remediation: str, fate: str, **details: Any
+) -> OpError:
+    """The failure of a leaf that committed and knows which parts it did not apply, in its own words.
+
+    It is a `_PartialResultLost`, so no reader takes the call for a saved one and its claim records no saved state.
+    Its own `code` keeps it out of the same-identity retry that the acknowledgement code asks for: the outcome is
+    known, and `details` adds the leaf's next call, such as a `retry_call` that sends only the parts left out.
+    """
+    error = _PartialResultLost(unapplied)
+    error.code, error.message, error.remediation = code, message, remediation
+    error.args = (f"{code}: {message}",)
+    error.details = {**error.details, "fate": fate, **details}
+    return error
+
+
+class _HeadUnreported(_PartialResultLost):
+    """A commit that only its own store holds, because the coordinator has not recorded the store's head yet.
+
+    `binding` names the commit in that store: its store id, commit sequence and head hash. The claim keeps it as a
+    `_HeadReportOwed` record, so a same-identity retry repeats the head report and answers saved only once the report
+    succeeds and the live store still holds that commit. It keeps the acknowledgement code, which asks for that retry.
+    """
+
+    def __init__(
+        self, *, message: str, remediation: str, fate: str, binding: Mapping[str, Any], diagnostic: str | None = None,
+    ) -> None:
+        super().__init__(None)
+        self.message, self.remediation = message, remediation
+        self.args = (f"{self.code}: {message}",)
+        # `diagnostic` is internal detail: the agent's refusal shows only the message, remediation and fate.
+        self.details = {**self.details, "fate": fate, **({"diagnostic": diagnostic} if diagnostic else {})}
+        self.binding = _head_binding(binding)
+        #: The call's request identity, which the writer lease sets as the error leaves the leaf.
+        self.request_id: str | None = None
+
+
+def head_unreported(
+    *, message: str, remediation: str, fate: str, binding: Mapping[str, Any], diagnostic: str | None = None,
+) -> OpError:
+    """The failure of a leaf that committed locally and could not report its store's head, in its own words.
+
+    `message`, `remediation` and `fate` are plain words the agent can repeat; `diagnostic` holds the internal account.
+    """
+    return _HeadUnreported(message=message, remediation=remediation, fate=fate, binding=binding, diagnostic=diagnostic)
+
+
+def _head_binding(value: Any) -> dict[str, Any]:
+    """The checked binding of a commit to its store: `store_id`, `commit_seq` and `head_hash`, as `holds_head` reads."""
+    if (not isinstance(value, Mapping) or set(value) != {"store_id", "commit_seq", "head_hash"}
+            or not isinstance(value["store_id"], str) or type(value["commit_seq"]) is not int
+            or value["commit_seq"] < 1 or not isinstance(value["head_hash"], str)
+            or re.fullmatch("[0-9a-f]{64}", value["head_hash"]) is None):
+        raise ValueError("a commit binding names its store id, commit sequence and head hash")
+    return {"store_id": value["store_id"], "commit_seq": value["commit_seq"], "head_hash": value["head_hash"]}
+
+
+@dataclass(frozen=True)
+class _HeadReportOwed:
+    """The claim of a `_HeadUnreported` commit: its binding, and the request whose receipt a settled retry returns.
+
+    It is JSON under the `outcome_unknown` state, which every release since v0.217.0 reads as an unknown outcome
+    from the state alone. A `committed_failure` row would not do: an older release validates that payload as a
+    cleanup failure and refuses any other as `IDEMPOTENCY_IN_PROGRESS` without `committed`, which its intake keeps
+    as a refusal that wrote nothing. No release keeps an unknown outcome as such a refusal.
+    """
+
+    binding: dict[str, Any]
+    request_id: str | None
+
+    def to_json(self) -> bytes:
+        return json.dumps(
+            {"code": "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN", "committed": True, "unapplied": None,
+             "binding": self.binding, "request_id": self.request_id},
+            sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")
+
+    @classmethod
+    def from_json(cls, raw: Any) -> _HeadReportOwed | None:
+        """The record in `raw`, or None for any other value: a legacy unknown row keeps a NULL result."""
+        try:
+            record = json.loads(raw)
+            if (set(record) != {"code", "committed", "unapplied", "binding", "request_id"}
+                    or record["code"] != "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN"
+                    or record["committed"] is not True or record["unapplied"] is not None
+                    or not isinstance(record["request_id"], (str, type(None)))):
+                return None
+            return cls(_head_binding(record["binding"]), record["request_id"])
+        except (TypeError, ValueError, AttributeError):
+            return None
+
+
+def _lost_head_error() -> OpError:
+    """A claim whose commit the live store no longer holds: it was replaced by a copy from before the commit."""
+    return OpError(
+        "MUTATION_OUTCOME_UNKNOWN",
+        "this save was committed on a copy of the store that the vault no longer uses, and the current store does "
+        "not hold it",
+        "Read the target to check whether the change is there. If it is missing and still wanted, send it again "
+        "with a new identity.",
+        details={"status": "uncertain", "committed": None},
+    )
+
+
+def _reported_result_lost(receipt: Any) -> _CommittedResultLost:
+    """A settled retry's answer: saved, its reply lost, with the request's receipt when the live store holds one."""
+    answer = _CommittedResultLost()
+    if isinstance(receipt, Mapping):
+        answer.details = {**answer.details, "receipt": dict(receipt)}
+    return answer
+
+
+def _head_unrecorded_error() -> OpError:
+    """A `_HeadUnreported` commit whose claim could not record it: its claim reads as unknown once released."""
+    return OpError(
+        "MUTATION_OUTCOME_UNKNOWN",
+        "this save was committed locally, and neither the coordinator nor this service's own record of the request "
+        "could take it",
+        "Read the target to check whether the change is there before you send anything. Do not use a new identity.",
+        details={"status": "uncertain", "committed": None},
+    )
+
+
+def _raised_after_commit(error: BaseException, committed: bool, *, even_if_reported: bool = False) -> bool:
+    """Whether `error` came after the mutation's canonical commit without reporting that commit itself.
+
+    `committed` is the mutation's own mark that its commit ran. An error that already says `committed` is the
+    leaf's own answer and stays as it is, unless `even_if_reported`: a batch's earlier parts may have landed
+    whatever the error says, so a reported uncertain commit there is still one whose parts are unconfirmed.
+    """
+    if not committed:
+        return False
+    return getattr(error, "committed", None) is not True or (
+        even_if_reported and isinstance(error, _PostCommitOutcomeUncertain)
+    )
+
+
 @contextmanager
 def parts_unconfirmed() -> Iterator[None]:
     """Run a leaf that can commit some of its parts and not others, such as a batch that skips rejected rows.
@@ -1855,9 +2006,7 @@ def parts_unconfirmed() -> Iterator[None]:
     except _PartialResultLost:
         raise
     except Exception as error:
-        if _ACTIVE_MUTATION_COMMITTED.get() and (
-            isinstance(error, _PostCommitOutcomeUncertain) or getattr(error, "committed", None) is not True
-        ):
+        if _raised_after_commit(error, _ACTIVE_MUTATION_COMMITTED.get(), even_if_reported=True):
             raise _PartialResultLost(None) from error
         raise
 
@@ -2343,62 +2492,25 @@ class LeaseConfig:
     # not widening the wait.
     mutation_timeout_seconds: float = 5.0
     # A non-preferred holder that has issued no mutation for this long hands
-    # writer authority back on its own, so a laptop that is powered on but
-    # not in use stops blocking the desktop indefinitely (design.md GAP A).
-    # `0` disables idle release entirely. A preferred replica is exempt —
-    # see writer_lease.py's `_maybe_idle_release` docstring for why.
+    # writer authority back on its own. `0` disables idle release entirely,
+    # which `from_env` selects unless EVERMATTER_WRITER_LEASE_IDLE_SECONDS is
+    # set. A preferred replica is exempt — see `_maybe_idle_release`.
     idle_release_seconds: float = 60.0
     # This is the binary's writer-side schema contract, not a caller-selected
     # view of the vault. Pre-v4 clients omit the field entirely; the external
     # coordinator interprets that released wire shape as schema 3.
     schema_version: int = 4
-    # These deployment modes are a closed protocol contract, not vault vocabulary.
-    topology: str = "multi-host"
-
-    def __post_init__(self) -> None:
-        if self.topology not in {"multi-host", "single-host"}:  # nosemgrep: ep-word-set -- Closed deployment modes select implemented auth boundaries.
-            raise ValueError(
-                "WRITER_LEASE_CONFIG: EVERMATTER_WRITER_LEASE_TOPOLOGY must be multi-host or single-host"
-            )
-        if self.topology == "single-host":
-            # Local session identities are safe only while authority stays on this host.
-            try:
-                origin = urllib.parse.urlsplit(self.url or "")
-                address = ipaddress.ip_address(origin.hostname or "")
-                _ = origin.port  # Validate the URL parser's port field before using the origin.
-            except ValueError:
-                origin = None
-            if (
-                origin is None
-                or origin.scheme not in ("http", "https")
-                or not address.is_loopback
-                or getattr(address, "scope_id", None) is not None
-                or origin.username is not None
-                or origin.password is not None
-                or origin.path not in ("", "/")
-                or origin.query or origin.fragment
-                or self.url not in (f"{origin.scheme}://{origin.netloc}", f"{origin.scheme}://{origin.netloc}/")
-            ):
-                raise ValueError(
-                    "WRITER_LEASE_CONFIG: single-host requires EVERMATTER_WRITER_LEASE_URL "
-                    "to be a credential-free literal loopback HTTP origin"
-                )
-            object.__setattr__(self, "url", f"{origin.scheme}://{origin.netloc}")
 
     @property
     def enabled(self) -> bool:
         return bool(self.url)
 
-    @property
-    def coordinated_across_hosts(self) -> bool:
-        """Writer authority can move to another host: coordination is on in the multi-host topology."""
-        return self.enabled and self.topology == "multi-host"
-
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> LeaseConfig:
+        # The topology and origin checks live here, not in the dataclass: every service and command parses
+        # its settings here, and a config built in code is a test's in-process coordinator.
         values = os.environ if env is None else env
-        url = values.get("EVERMATTER_WRITER_LEASE_URL", "").strip() or None
-        topology = values.get("EVERMATTER_WRITER_LEASE_TOPOLOGY", "").strip() or "multi-host"
+        url = _configured_origin(values)
         state_raw = values.get("EVERMATTER_WRITER_LEASE_STATE_DIR", "").strip()
         ttl_seconds = _positive_float(values, "EVERMATTER_WRITER_LEASE_TTL", 30.0)
         idle_raw = values.get("EVERMATTER_WRITER_LEASE_IDLE_SECONDS", "").strip()
@@ -2411,16 +2523,13 @@ class LeaseConfig:
                     "WRITER_LEASE_CONFIG: EVERMATTER_WRITER_LEASE_IDLE_SECONDS must be 0 (disabled) "
                     "or >= EVERMATTER_WRITER_LEASE_TTL"
                 )
-        elif topology == "single-host":
-            # No other replica can reach a literal loopback coordinator, so an idle
-            # release hands authority to nobody and the next read pays a takeover.
-            idle_release_seconds = 0.0
         else:
-            # The default tracks the TTL so raising EVERMATTER_WRITER_LEASE_TTL
-            # alone can never trip the idle>=ttl validation and brick startup.
-            idle_release_seconds = max(60.0, ttl_seconds)
+            # Another service that shares the loopback coordinator, such as one on a second state
+            # root, takes the lease when this one stops, so an idle release only makes the next
+            # read pay a takeover.
+            idle_release_seconds = 0.0
         config = cls(
-            url=url if topology == "single-host" else (url.rstrip("/") if url else None),
+            url=url,
             vault_id=values.get("EVERMATTER_WRITER_LEASE_VAULT_ID", "").strip() or None,
             replica_id=values.get("EVERMATTER_WRITER_LEASE_REPLICA_ID", "").strip() or None,
             token=values.get("EVERMATTER_WRITER_LEASE_TOKEN", "").strip() or None,
@@ -2430,7 +2539,6 @@ class LeaseConfig:
             state_dir=Path(state_raw).expanduser() if state_raw else _default_state_dir(),
             mutation_timeout_seconds=_positive_float(values, "EVERMATTER_MUTATION_TIMEOUT", 5.0),
             idle_release_seconds=idle_release_seconds,
-            topology=topology,
         )
         if config.enabled and (not config.vault_id or not config.replica_id):
             raise ValueError(
@@ -2454,6 +2562,94 @@ def without_lease_authority(env: Mapping[str, str]) -> dict[str, str]:
         for name, value in env.items()
         if name == _LEASE_PLACEMENT or not name.startswith(_LEASE_AUTHORITY_PREFIXES)
     }
+
+
+#: The one deployment mode that the topology setting names: one machine owns the vault and its coordinator.
+SINGLE_HOST = "single-host"
+MULTI_HOST_UNSUPPORTED = "WRITER_LEASE_MULTI_HOST_UNSUPPORTED"
+
+
+class LeaseSettingsRefused(ValueError):
+    """A writer-lease setting that names a retired deployment; ``code`` and ``reason`` let a caller answer it."""
+
+    def __init__(self, code: str, reason: str) -> None:
+        super().__init__(f"{code}: {reason}")
+        self.code = code
+        self.reason = reason
+
+
+def refuse_unsupported_settings() -> None:
+    """Raise the refusal that `LeaseConfig.from_env` would raise for the topology or the coordinator URL.
+
+    A process start calls this before any vault work. It reads only those two settings, so it needs no home
+    directory or state root, unlike `from_env`'s default state directory.
+    """
+    _configured_origin(os.environ)
+
+
+def _configured_origin(values: Mapping[str, str]) -> str | None:
+    return single_host_origin(
+        values.get("EVERMATTER_WRITER_LEASE_URL", "").strip() or None,
+        values.get("EVERMATTER_WRITER_LEASE_TOPOLOGY", "").strip(),
+    )
+
+
+def single_host_origin(url: str | None, topology: str) -> str | None:
+    """The coordinator origin that the operator's settings name, or None when they name no coordinator.
+
+    Each vault is owned by one machine; other machines reach it through the connector. An unset topology
+    with a coordinator URL refuses like ``multi-host``, because unset meant multi-host before: read as
+    single-host, it would let a second machine that reaches the same coordinator take the vault.
+    """
+    if not url and not topology:
+        return None
+    if topology == SINGLE_HOST:
+        origin = _loopback_origin(url)
+        if origin is None:
+            raise ValueError(
+                "WRITER_LEASE_CONFIG: single-host requires EVERMATTER_WRITER_LEASE_URL "
+                "to be a credential-free literal loopback HTTP origin"
+            )
+        return origin
+    if topology and topology != "multi-host":
+        raise ValueError("WRITER_LEASE_CONFIG: EVERMATTER_WRITER_LEASE_TOPOLOGY must be single-host")
+    # The steps keep their order: a machine on an older release keeps writing under the old shared
+    # coordinator while the owning machine writes under its new one, which forks a synced vault.
+    raise LeaseSettingsRefused(
+        MULTI_HOST_UNSUPPORTED,
+        "this environment configures writer-lease coordination across machines "
+        "(EVERMATTER_WRITER_LEASE_TOPOLOGY is unset or multi-host), and Evermatter no longer supports it. "
+        "Stop all writers and let file sync finish. Before switching, verify that the owning machine's "
+        "store contains every writer's committed history. File sync alone cannot prove this. "
+        "Follow 'Move to one owning machine' in docs/deployment.md to set EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host "
+        "with a loopback EVERMATTER_WRITER_LEASE_URL and switch the connector for all other machines."
+    )
+
+
+def _loopback_origin(url: str | None) -> str | None:
+    """``url`` as ``scheme://host:port`` when it is a credential-free literal loopback HTTP origin, else None.
+
+    Local session identities are safe only while writer authority stays on this host, so a hostname alias,
+    a path or a credential refuses.
+    """
+    try:
+        origin = urllib.parse.urlsplit(url or "")
+        address = ipaddress.ip_address(origin.hostname or "")
+        _ = origin.port  # Validate the URL parser's port field before using the origin.
+    except ValueError:
+        return None
+    if (
+        origin.scheme not in ("http", "https")
+        or not address.is_loopback
+        or getattr(address, "scope_id", None) is not None
+        or origin.username is not None
+        or origin.password is not None
+        or origin.path not in ("", "/")
+        or origin.query or origin.fragment
+        or url not in (f"{origin.scheme}://{origin.netloc}", f"{origin.scheme}://{origin.netloc}/")
+    ):
+        return None
+    return f"{origin.scheme}://{origin.netloc}"
 
 
 def _positive_float(values: Mapping[str, str], name: str, default: float) -> float:
@@ -2878,6 +3074,9 @@ class LeaseCoordinatorClient:
         self.config = config
         # Each thread keeps its own connection, so no request waits on another thread's.
         self._kept = threading.local()
+        self._opener_lock = threading.Lock()
+        self._loopback = _loopback_origin(config.url) is not None
+        self._opener: urllib.request.OpenerDirector | None = None
 
     def acquire(self, *, collection_store_capability: str | None = None) -> LeaseRecord:
         body = {
@@ -2930,7 +3129,7 @@ class LeaseCoordinatorClient:
 
     def release_holder(self, holder_replica_id: str, fencing_token: int) -> LeaseRecord:
         """Release on behalf of ANY holder, not just this client's own
-        configured `replica_id` — the ops-only `exomem lease release`
+        configured `replica_id` — the ops-only `evermatter lease release`
         cross-device path (R6). No coordinator change needed: the server
         already keys `/release` on the body's `replica_id` + `fencing_token`
         rather than the caller's own identity (the bearer token is a single
@@ -3166,13 +3365,15 @@ class LeaseCoordinatorClient:
             raise _coordinator_unavailable_error(exc) from None
 
     def _open_request(self, request: urllib.request.Request):
-        open_request = urllib.request.urlopen
-        if self.config.topology == "single-host":
-            # Proxies and cross-origin redirects must not move local authority off-host.
-            open_request = urllib.request.build_opener(
-                urllib.request.ProxyHandler({}), _SingleHostRedirectHandler()
-            ).open
-        return open_request(request, timeout=self._request_timeout())
+        with self._opener_lock:
+            if self._opener is None:
+                # Reuse the TLS context across renewals, and keep the bearer off proxies and other origins
+                # for every origin: a plain urlopen follows a cross-origin redirect with the bearer.
+                self._opener = urllib.request.build_opener(
+                    urllib.request.ProxyHandler({}), _SingleHostRedirectHandler()
+                )
+            opener = self._opener
+        return opener.open(request, timeout=self._request_timeout())
 
     def _request_timeout(self) -> float:
         checkpoint = request_budget.store_read_checkpoint()
@@ -3258,7 +3459,7 @@ class LeaseCoordinatorClient:
             data.extend(chunk)
 
     def _read_json(self, request: urllib.request.Request):
-        if request.get_method() == "GET" and self.config.topology == "single-host":
+        if request.get_method() == "GET" and self._loopback:
             return self._get_kept_alive(request)
         with self._open_request(request) as response:
             return json.loads(self._read_response(response).decode("utf-8"))
@@ -3278,6 +3479,7 @@ class LeaseCoordinatorClient:
             slots=_PASSIVE_COORDINATOR_READ, wait_for_slot=check.wait_for_coordinator_slot,
         )
 
+    @call_spans.timed("coordinator.request")
     def _request_json(
         self,
         method: str,
@@ -3416,8 +3618,9 @@ def _mutation_outcome_unknown_error() -> OpError:
     return OpError(
         "MUTATION_OUTCOME_UNKNOWN",
         "the executing process terminated before recording this mutation's outcome",
-        "Verify whether the mutation landed and reconcile before submitting any new mutation; "
-        "retries with this identity will remain fail-closed.",
+        "Read the target to check whether the change landed before you send anything. An identical retry cannot "
+        "run. If the change is missing and still wanted, use a current target version or a new request key "
+        "when the client offers one.",
         details={"status": "uncertain", "committed": None, "abandoned": True},
     )
 
@@ -3759,6 +3962,10 @@ class IdempotencyStore:
                         conn.execute("ALTER TABLE mutations ADD COLUMN refusal_receipt TEXT")
                     if "refusal_generation" not in columns:
                         conn.execute("ALTER TABLE mutations ADD COLUMN refusal_generation INTEGER")
+                    # A settled `_HeadReportOwed` record, kept for its request's receipt. Its row's `result` stays
+                    # NULL: an older release refuses a `committed_uncertain` row that holds one.
+                    if "reported_head" not in columns:
+                        conn.execute("ALTER TABLE mutations ADD COLUMN reported_head TEXT")
                     conn.execute(
                         "CREATE INDEX IF NOT EXISTS mutations_refused_expiry ON mutations (refusal_scope, updated_at, key) "
                         "WHERE state = 'refused'"
@@ -3952,10 +4159,15 @@ class IdempotencyStore:
             return None if terminal is None else terminal.get("state") == "committed"
         return None
 
-    def has_identity(self, key: str) -> bool:
+    def has_identity(self, key: str, *, deadline: float | None = None) -> bool:
         """Choose an existing replay namespace without reserving or decoding it."""
+        query = "SELECT 1 FROM mutations WHERE key = ?"
+        if deadline is not None:
+            if not self.path.exists():
+                return False
+            return self._foreground_row(query, (key,), subject="the replay namespace", deadline=deadline) is not None
         with self._connect() as conn:
-            return conn.execute("SELECT 1 FROM mutations WHERE key = ?", (key,)).fetchone() is not None
+            return conn.execute(query, (key,)).fetchone() is not None
 
     def has_retained_claim(self, origin: ReplayOrigin) -> bool:
         """Inspect an original mutation without taking over its execution or reconciling it."""
@@ -3974,6 +4186,28 @@ class IdempotencyStore:
         if type(row[3]) in {int, float} and math.isfinite(row[3]) and row[3] > threshold:
             return True
         return not self._expired_row(row, now, origin.expires_after)
+
+    def completed_claim(self, origin: ReplayOrigin) -> Any | None:
+        """The original identity's completed result within its retry window, else None. Takes no claim.
+
+        A give-up that its sender sends again runs under its own login: this read finds a landing that another
+        sign-in's identical call made meanwhile (OpenSpec settle-unknown-save-outcomes, decision 4).
+        """
+        now = self.clock()
+        row = self._foreground_row(
+            "SELECT digest, state, result, updated_at FROM mutations WHERE key = ? AND state = 'completed' "
+            "AND updated_at > ?", (origin.key, now - origin.expires_after),
+            subject="the original mutation claim",
+        )
+        if row is None or row[0] != origin.digest:
+            return None
+        try:
+            completed = pickle.loads(row[2])  # noqa: S301 - trusted runtime state
+        except Exception:  # noqa: BLE001 - an unreadable result proves nothing here
+            return None
+        if completed == _OUTCOME_UNKNOWN_TERMINAL or _write_effect(completed) is not WriteEffect.COMPLETE:
+            return None
+        return project_terminal(completed)
 
     def holds_refusal(self, scope: str, receipt: str, generation: int) -> bool:
         """Whether a queued save's attempt under this replay identity left a retained refusal.
@@ -4011,15 +4245,19 @@ class IdempotencyStore:
         )
 
     def _foreground_row(
-        self, sql: str, parameters: tuple[Any, ...], *, subject: str,
+        self, sql: str, parameters: tuple[Any, ...], *, subject: str, deadline: float | None = None,
     ) -> tuple[Any, ...] | None:
         """One row read without the writer and within the foreground claim allowance.
 
         TimeoutError means the allowance ran out; any other error means the read itself failed.
         """
-        deadline = time.monotonic() + _FOREGROUND_CLAIM_READ_SECONDS
+        now = time.monotonic()
+        limit = now + _FOREGROUND_CLAIM_READ_SECONDS
+        deadline = limit if deadline is None else min(limit, deadline)
+        if deadline <= now:
+            raise TimeoutError(f"{subject} could not be checked in time")
         try:
-            with self._connect(timeout=_FOREGROUND_CLAIM_READ_SECONDS, read_only=True) as conn:
+            with self._connect(timeout=deadline - now, read_only=True) as conn:
                 conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
                 row = conn.execute(sql, parameters).fetchone()
         except sqlite3.OperationalError as error:
@@ -4120,7 +4358,10 @@ class IdempotencyStore:
         if read_only:
             return sqlite3.connect(f"{self.path.absolute().as_uri()}?mode=ro", uri=True, timeout=timeout,
                                    factory=_ClosingConnection)
-        conn = sqlite3.connect(self.path, timeout=timeout, factory=_ClosingConnection)
+        # Each request opens and closes these connections, so closing one must not checkpoint the WAL.
+        conn = sidecar_store.skip_checkpoint_on_close(
+            sqlite3.connect(self.path, timeout=timeout, factory=_ClosingConnection), self.path,
+        )
         try:
             conn.execute("PRAGMA journal_mode=WAL")
             if os.name == "nt":
@@ -4214,12 +4455,21 @@ class IdempotencyStore:
         on_rollback: Callable[[Exception], None] | None = None,
         claim_input: tuple[str, str | None] | None = None,
         on_unsettled_refusal: Callable[[Exception], None] | None = None,
+        unknown_hold: Callable[[], Any] | None = None,
+        report_head: Callable[[Mapping[str, Any], str | None], Any] | None = None,
+        head_receipt: Callable[[str], Any] | None = None,
     ) -> Any:
         """Run `operation` once under the idempotency claim for `key`.
 
         `claim_input` is the covered save's input (its capture text and receipt vault root), stored on the claim for
         a dead owner's sweep; the terminal update clears it. `on_unsettled_refusal` hears an uncommitted refusal at
-        the claim's delete site, where an abandoned request keeps its input.
+        the claim's delete site, where an abandoned request keeps its input. `unknown_hold` is given for a call that
+        the intake can keep: when the call meets its own unknown terminal, it reads the intake rows that may hold the
+        call and returns their answer, a result or a refusal to raise, or None, which ends the terminal and runs the
+        call (OpenSpec settle-unknown-save-outcomes, decision 2). `report_head` checks a `_HeadUnreported` leaf's
+        head report for its commit binding and returns the receipt of the named request, or None. It raises that
+        leaf's error again while the coordinator lacks the head, and a lost outcome once the live store lacks the
+        commit. `head_receipt` reads that receipt again for every later retry of a settled record.
         """
         from . import source_result_custody
 
@@ -4238,6 +4488,7 @@ class IdempotencyStore:
             except _PostCommitOutcomeUncertain as acknowledgement_error:
                 return _derived_acknowledgement_pending(result, acknowledgement_error)
 
+        replace_unknown = False
         while True:
             with call_spans.span("mutation.idempotency_claim"):
                 disposition, stored = self._claim_or_inspect(
@@ -4249,9 +4500,21 @@ class IdempotencyStore:
                     reconcile_abandoned=reconcile_abandoned,
                     existing_only=existing_only,
                     claim_input=claim_input,
+                    replace_unknown=replace_unknown,
                 )
             if disposition == "owner":
                 break
+            if (disposition == "outcome_unknown" and unknown_hold is not None and not replace_unknown
+                    and not isinstance(stored, _HeadReportOwed)):
+                # Read for a hold outside the claim's transaction: the intake is never read under this write lock.
+                held = unknown_hold()
+                if isinstance(held, BaseException):
+                    raise held
+                if held is not None:
+                    return held
+                # One replacement: a terminal that a replacement meets again answers as unknown below.
+                replace_unknown = True
+                continue
             if disposition == "pending":
                 waited = self._wait_for_terminal(
                     key,
@@ -4276,6 +4539,12 @@ class IdempotencyStore:
                     requested_commit=stored.requested_commit,
                     attempt=stored.attempt,
                 )
+            if disposition == "outcome_unknown" and isinstance(stored, _HeadReportOwed):
+                if report_head is None:
+                    raise _mutation_outcome_unknown_error()
+                receipt = report_head(stored.binding, stored.request_id)
+                self._record_head_reported(key, digest, stored)
+                return self._replay("committed_uncertain", _reported_result_lost(receipt), on_replay)
             if disposition == "canonical_resume":
                 if resume_canonically_committed is None:
                     raise _mutation_outcome_unknown_error()
@@ -4347,6 +4616,11 @@ class IdempotencyStore:
                 return self._replay("completed", terminal_result, on_replay)
             if disposition == "outcome_unknown":
                 raise _mutation_outcome_unknown_error()
+            if disposition == "committed_uncertain" and head_receipt is not None:
+                reported = self._reported_head(key, digest)
+                if reported is not None and reported.request_id is not None:
+                    # Settled by this release's retry or sweep: every later retry returns the request's receipt.
+                    stored = _reported_result_lost(head_receipt(reported.request_id))
             return self._replay(disposition, stored, on_replay)
 
         attempt = self._attempts.get(key)
@@ -4373,6 +4647,14 @@ class IdempotencyStore:
                     except Exception as operation_error:
                         if isinstance(operation_error, _PostCommitOutcomeUncertain):
                             leaf_returned = True
+                            # Its binding was read from the transaction in the store, so the commit is proven even
+                            # when an earlier call made it: a resend under another key replays it and reports again.
+                            if isinstance(operation_error, _HeadUnreported):
+                                if not self._persist_head_unreported(key, digest, attempt, operation_error):
+                                    # The claim stays `executing` and reads as unknown once released, so the answer
+                                    # says the same instead of asking for a retry that cannot report.
+                                    raise _head_unrecorded_error() from operation_error
+                                raise
                             # The error's own `committed` is no proof: some raisers fire before or without a commit.
                             if self._commit_proven(commit_observed, commit_evidence, digest, attempt):
                                 self._persist_committed_uncertain(
@@ -4550,6 +4832,7 @@ class IdempotencyStore:
         reconcile_abandoned: bool = False,
         existing_only: Callable[[], bool] | None = None,
         claim_input: tuple[str, str | None] | None = None,
+        replace_unknown: bool = False,
     ) -> tuple[str, Any]:
         from .write_intake import prepare_refusal_retry, replay_can_reclaim
 
@@ -4594,10 +4877,20 @@ class IdempotencyStore:
                     retry_refused = (existing_only is not None and disposition[0] == "refused"
                                      and replay_can_reclaim(disposition[1].code, protocol_retry=disposition[1].retry_replay))
                     if not retry_refused:
-                        if disposition[0] != "outcome_unknown" or not reconcile_abandoned:
+                        # A commit that owes its head report answers from its record; nothing runs it again.
+                        if (disposition[0] != "outcome_unknown" or isinstance(disposition[1], _HeadReportOwed)
+                                or not (reconcile_abandoned or replace_unknown)):
                             return disposition
                         if row[4] and _probe_owner_liveness(self.state_dir, row[4]):
                             return disposition
+                        if replace_unknown:
+                            # No intake row holds the call: its unknown terminal ends as an expired row does, and
+                            # the call takes a fresh attempt in this transaction.
+                            from .source_result_custody import close_rows
+
+                            close_rows(conn, kind="mutation", keys=(key,))
+                            conn.execute("DELETE FROM mutations WHERE key = ?", (key,))
+                            row = None
             if not retry_refused and existing_only is not None and existing_only():
                 return "outcome_unknown", None
             self._ensure_private_runtime_state()
@@ -4687,27 +4980,38 @@ class IdempotencyStore:
             return False
         return not _probe_owner_liveness(self.state_dir, owner)
 
-    def dead_redeem_claim(self, key: str, commit_evidence: Any) -> tuple[str, Any]:
+    def dead_redeem_claim(
+        self, key: str, commit_evidence: Any, *, read_timeout: float | None = None,
+        report_head: Callable[[Mapping[str, Any], str | None], Any] | None = None,
+    ) -> tuple[str, Any]:
         """How the claim `key` of a redeem whose process is gone stands, without running anything, and its evidence.
 
         "missing" when no claim exists, "open" while its owner may still run it, "applied" after a complete save
         or a commit whose result was lost, "partial" after a save that left parts unapplied, "uncommitted" after a
         known no-write, and "unknown" otherwise. The evidence is the stored public reply for "applied" and
         "partial", the stored refusal for a refused "uncommitted", else `None`. An open claim whose owner is gone
-        first takes the retry path's transition (`_abandon_if_dead`).
+        first takes the retry path's transition (`_abandon_if_dead`). A foreground read supplies a timeout
+        and leaves that recovery to the sweep so a reply needs no idempotency write lock.
+
+        A commit that owes its head report (`_HeadReportOwed`) reads "owed" while the coordinator lacks its head, so
+        every pass reads it again. The sweep gives `report_head`, which checks the head without waiting: the claim
+        reads "applied" once the coordinator has acknowledged it, as a retry's does, and "unknown" once the live store
+        no longer holds the commit.
         """
         if not self.path.exists():
             return "missing", None
-        now = self.clock()
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT digest, state, result, updated_at, owner, attempt_id, commit_token, "
-                "commit_secret FROM mutations WHERE key = ?",
-                (key,),
-            ).fetchone()
-            if row is not None:
-                row = self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
+        select = ("SELECT digest, state, result, updated_at, owner, attempt_id, commit_token, "
+                  "commit_secret FROM mutations WHERE key = ?")
+        if read_timeout is not None:
+            with self._connect(timeout=read_timeout, read_only=True) as conn:
+                row = conn.execute(select, (key,)).fetchone()
+        else:
+            now = self.clock()
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(select, (key,)).fetchone()
+                if row is not None:
+                    row = self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
         if row is None:
             return "missing", None
         try:
@@ -4718,6 +5022,19 @@ class IdempotencyStore:
             return "unknown", None
         if disposition == "pending":
             return "open", None
+        if isinstance(stored, _HeadReportOwed):
+            if report_head is None or read_timeout is not None:
+                return "owed", None
+            try:
+                # Without the request id: a sweep needs only the standing, so it skips the receipt read and its
+                # collection authorization. A retry reads the receipt from the settled record (`head_receipt`).
+                report_head(stored.binding, None)
+            except _HeadUnreported:
+                return "owed", None
+            except Exception:  # noqa: BLE001 - a lost commit, or an unreadable store, stays for the owner
+                return "unknown", None
+            self._record_head_reported(key, row[0], stored)
+            return "applied", None
         if disposition == "committed_uncertain":
             return "applied", None
         if disposition == "refused":
@@ -5117,7 +5434,8 @@ class IdempotencyStore:
         if state in {"pending", "reserved", "executing"}:
             return "pending", None
         if state in {"abandoned", "outcome_unknown"}:
-            return "outcome_unknown", None
+            # An older release reads the state alone; this one also reads a `_HeadUnreported` commit's record.
+            return "outcome_unknown", _HeadReportOwed.from_json(row[2]) if state == "outcome_unknown" else None
         raise self._reconciliation_error("cached mutation state")
 
     @staticmethod
@@ -5451,6 +5769,62 @@ class IdempotencyStore:
             return
         self._notify_waiters()
 
+    def _persist_head_unreported(
+        self, key: str, digest: str, attempt: _ExecutionAttempt, answer: _HeadUnreported,
+    ) -> bool:
+        """Keep a `_HeadUnreported` commit's claim as a `_HeadReportOwed` record for a retry that repeats the report.
+
+        The record names the request whose receipt a settled retry returns: the call's own, outside the leaf's steps.
+        False when no claim of this attempt took it. Never raises.
+        """
+        owed = _HeadReportOwed(answer.binding, answer.request_id)
+        try:
+            with self._connect() as conn:
+                recorded = conn.execute(
+                    "UPDATE mutations SET state = 'outcome_unknown', result = ?, owner = NULL, arguments = NULL, "
+                    "receipt_root = NULL, updated_at = ? "
+                    "WHERE key = ? AND digest = ? AND state = 'executing' AND attempt_id = ?",
+                    (owed.to_json(), self.clock(), key, digest, attempt.attempt_id),
+                ).rowcount == 1
+        except Exception:  # noqa: BLE001 - the caller answers an unknown outcome instead
+            logger.warning("could not record a commit whose head the coordinator lacks", exc_info=True)
+            return False
+        self._notify_waiters()
+        return recorded
+
+    def _reported_head(self, key: str, digest: str) -> _HeadReportOwed | None:
+        """The settled `_HeadReportOwed` record of the `committed_uncertain` claim `key`, or None for any other claim."""
+        try:
+            with self._connect(read_only=True) as conn:
+                row = conn.execute(
+                    "SELECT reported_head FROM mutations WHERE key = ? AND digest = ? AND state = 'committed_uncertain'",
+                    (key, digest),
+                ).fetchone()
+        except Exception:  # noqa: BLE001 - the answer stands without the receipt
+            logger.warning("could not read a settled head report's record", exc_info=True)
+            return None
+        return None if row is None or row[0] is None else _HeadReportOwed.from_json(row[0])
+
+    def _record_head_reported(self, key: str, digest: str, owed: _HeadReportOwed) -> None:
+        """Record a reported `_HeadReportOwed` claim as `committed_uncertain`: saved, with its reply lost.
+
+        The coordinator now holds a head at or after the commit, so a restore waits for a replica that covers it.
+        The record moves to `reported_head`, so every later retry returns its request's receipt. A failure leaves
+        the record to the next retry or sweep, which checks the head again. Never raises.
+        """
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    "UPDATE mutations SET state = 'committed_uncertain', result = NULL, owner = NULL, "
+                    "reported_head = result, updated_at = ? "
+                    "WHERE key = ? AND digest = ? AND state = 'outcome_unknown' AND result = ?",
+                    (self.clock(), key, digest, owed.to_json()),
+                )
+        except Exception:  # noqa: BLE001 - this answer stands on the report that just succeeded
+            logger.warning("could not record a commit whose head the coordinator now holds", exc_info=True)
+            return
+        self._notify_waiters()
+
     @staticmethod
     def _keep_unsettled_refusal(hear: Callable[[Exception], None] | None, error: Exception) -> None:
         """Hand an uncommitted refusal to the keeper before its claim is deleted; the keeper never raises."""
@@ -5757,7 +6131,7 @@ def _effective_idempotency_key(
             try:
                 from . import metrics
 
-                metrics.inc_counter("exomem_idempotency_replays_total", {})
+                metrics.inc_counter("evermatter_idempotency_replays_total", {})
             except Exception:  # noqa: BLE001 - observability must never break a replay
                 pass
 
@@ -5804,6 +6178,11 @@ def _replay_route(command: Any, kwargs: dict[str, Any]) -> _ReplayRoute:
         command.name == "transfer_artifact"
         # nosemgrep: ep-word-membership -- closed transfer operations; moved from LeaseManager.invoke.
         and kwargs.get("operation", "upload") in {"upload", "download"}
+    ) or (
+        # A save carrying `upload` issues a bearer claim or ticket instead of writing; a replayed
+        # reply would hand the spent credential to another file's send.
+        getattr(command, "takes_upload", False)
+        and kwargs.get("upload") is not None
     )
     session_open_admission = (
         command.name == "govern_memory"
@@ -5816,6 +6195,11 @@ def _replay_route(command: Any, kwargs: dict[str, Any]) -> _ReplayRoute:
     capture_attempt_operation = capture_attempt_control or (
         command.name == "capture_source" and kwargs.get("capture_reservation") is not None
     )
+    settles_save = False
+    if command.name == "triage_memory":
+        from .write_intake_settle import settles_immediately
+
+        settles_save = settles_immediately(str(kwargs.get("action") or "").strip().lower(), kwargs.get("outcome"))
     return _ReplayRoute(
         kwargs=kwargs,
         response_detail=response_detail,
@@ -5823,9 +6207,9 @@ def _replay_route(command: Any, kwargs: dict[str, Any]) -> _ReplayRoute:
         session_open_admission=session_open_admission,
         capture_attempt_control=capture_attempt_control,
         capture_attempt_operation=capture_attempt_operation,
-        # Erasure binds each operation_id to one target and reports fresh progress on every retry.
+        # Erasure reports current progress. Save settlement checks receipt access again on every call.
         bypass_generic_replay=(authorization_issuance or capture_attempt_operation
-                               or command.name == "erase_captured_source"),
+                               or command.name == "erase_captured_source" or settles_save),
     )
 
 
@@ -5869,19 +6253,27 @@ def replay_origin(
 
 
 def explicit_claim_key(
-    vault_root: Path, idempotency_key: str, principal_scope: str | None
+    vault_root: Path, idempotency_key: str, principal_scope: str | None, *, intake_replay: bool = False,
+    deadline: float | None = None,
 ) -> str | None:
     """The claim key that `invoke_command` derives on `vault_root` for this caller's explicit key.
 
     An explicit key's identity does not depend on the call's payload, so a caller can name the
-    claim before it builds the call (a redeem records it on its row for the sweep).
+    claim before it builds the call (a redeem records it on its row for the sweep). An intake replay read uses
+    the replay's namespace and the same fallback to an earlier release's claim as the writer.
     """
     manager = get_manager()
     key, _expires_after, _on_replay = _effective_idempotency_key(
         manager, command=None, mutation_subject=manager._mutation_subject((vault_root,)), digest="",
-        idempotency_key=idempotency_key, principal_scope=principal_scope,
+        idempotency_key=idempotency_key, principal_scope=principal_scope, intake_replay=intake_replay,
     )
-    return key
+    return (_existing_intake_claim(manager.idempotency, key, deadline=deadline)
+            if intake_replay and key is not None else key)
+
+
+def _existing_intake_claim(store: IdempotencyStore, key: str, *, deadline: float | None = None) -> str:
+    # Earlier drainers hashed the same inputs in the public explicit namespace.
+    return key if store.has_identity(key, deadline=deadline) else f"explicit:{key.partition(':')[2]}"
 
 
 def _is_receipt_vault_root(root: Path) -> bool:
@@ -6334,6 +6726,23 @@ class _ContentionWait:
             self._release_locked()
 
 
+class _RenewalStop(threading.Event):
+    """A lease manager's stop event. Setting it also ends the renewer's wait for a requested renewal."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        #: Set by `LeaseManager.request_store_renewal` to start the next renewal early.
+        self.renew_requested = threading.Event()
+
+    def set(self) -> None:
+        super().set()
+        self.renew_requested.set()
+
+
+#: The cause of a publication step that its ``cancelled`` ended: an orderly publication, a stop or a lost lease.
+_PUBLICATION_CANCELLED = "the publication step was cancelled"
+
+
 class LeaseManager:
     def __init__(
         self,
@@ -6368,8 +6777,17 @@ class LeaseManager:
         self._granted_monotonic: float | None = None
         self._capture_queue = _FairCaptureQueue()
         self._lock = threading.RLock()
-        self._stop = threading.Event()
+        self._stop = _RenewalStop()
         self._renewer: threading.Thread | None = None
+        # The last collection store head that a renewal's coordinator record echoed back, and whether the last
+        # store renewal failed. A commit that owes its head report settles against this head (OpenSpec
+        # publish-collection-creates-off-boundary, D11), so no request waits on the coordinator.
+        self._store_head_acknowledged: CollectionStoreHead | None = None
+        self._store_renewal_failed = False
+        # Whether a store renewal is in its head report or coordinator call, which it makes holding `_report_lock`.
+        self._store_renewing = False
+        # When the renewer's current wait ends, on this host's monotonic clock; None while it renews or is stopped.
+        self._renew_due_at: float | None = None
         self._mutation_timeout_seconds = (
             config.mutation_timeout_seconds
             if mutation_timeout_seconds is None
@@ -6388,6 +6806,9 @@ class LeaseManager:
         # collection-store fence setters are not counted (see that guard).
         # Shared grant claims also protect commands in other local processes.
         self._active_mutations = 0
+        # The threads that hold those guards, each with its count: a publication step ends early when one of
+        # them waits for the store thread that the step holds (`_publication_drain`).
+        self._mutation_threads: dict[int, int] = {}
         # Whole guard lifetimes include claim acquisition and release, beyond captured fence work.
         self._active_authority_guards = 0
         self._last_activity_monotonic = time.monotonic()
@@ -6406,6 +6827,8 @@ class LeaseManager:
         self._store_lease_moving = False
         # A coalesced replica publication holds the handoff; arrivals wait for it instead.
         self._store_publishing = False
+        # Counts releases waiting for a publication step, which then cancels instead of holding their deadline.
+        self._store_release_waiting = 0
         self._store_closed = False
         self._store_released = False
         self._store_condition = threading.Condition(self._lock)
@@ -6416,7 +6839,7 @@ class LeaseManager:
         try:
             from . import metrics
 
-            metrics.inc_counter("exomem_coordinator_errors_total", {"code": code})
+            metrics.inc_counter("evermatter_coordinator_errors_total", {"code": code})
         except Exception:  # noqa: BLE001 - observability must never break the caller
             pass
 
@@ -6424,7 +6847,7 @@ class LeaseManager:
         try:
             from . import metrics
 
-            metrics.inc_counter("exomem_lease_ops_total", {"op": op, "outcome": outcome})
+            metrics.inc_counter("evermatter_lease_ops_total", {"op": op, "outcome": outcome})
         except Exception:  # noqa: BLE001 - observability must never break the caller
             pass
 
@@ -6559,17 +6982,21 @@ class LeaseManager:
     def _store_refused(self, *, wait_for_publication=True) -> bool:
         """With the lock held: wait out a coalesced publication, then refuse closure or handoff.
 
-        A thread holding a mutation boundary or a store checkout passes a publication
-        (which needs both free), so the publication defers itself and never deadlocks.
+        A thread holding a mutation boundary, a store checkout or a mutation guard passes a publication
+        step, which waits for all three to end, so the step defers itself and never deadlocks with it.
+        A caller that cannot wait (``wait_for_publication`` False: a read within its own allowance)
+        passes a step that still drains, which then waits for it as for any borrower in flight
+        (`_publication_drain`). Only a step that holds the store, its handoff set, refuses it at once.
         """
-        if self._store_publishing and not wait_for_publication:
+        if self._store_publishing and self._store_handoff and not wait_for_publication:
             return True
         thread = threading.get_ident()
         exempt = self._store_publishing and (
             thread in self._store_borrowers
+            or thread in self._mutation_threads
             or self._mutation_coordinator_for(self._collection_store.root).current_thread_holds_boundary()
         )
-        if self._store_publishing and not exempt:
+        if self._store_publishing and not exempt and wait_for_publication:
             deadline = time.monotonic() + self._mutation_timeout_seconds
             while self._store_publishing and (remaining := deadline - time.monotonic()) > 0:
                 self._store_condition.wait(min(0.05, remaining))
@@ -7253,7 +7680,7 @@ class LeaseManager:
         """
         fence_context: Token[tuple[Any, int] | None] | None = None
         file_context = None
-        counted = False
+        counted = None  # the ident of the thread whose guard this counts
         renewal_stop = None
         renewer = None
         admission_now = int(time.time()) if attachment_now is None else attachment_now
@@ -7326,8 +7753,9 @@ class LeaseManager:
                                 self, self._file_store_acquisition, self._file_store_marker,
                             ))
                         self._active_mutations += 1
+                        counted = threading.get_ident()
+                        self._mutation_threads[counted] = self._mutation_threads.get(counted, 0) + 1
                         self._last_activity_monotonic = time.monotonic()
-                    counted = True
                 try:
                     if (fence_context is not None and self._collection_store is None
                             and (self._renewer is None or not self._renewer.is_alive())):
@@ -7353,9 +7781,11 @@ class LeaseManager:
                         _ACTIVE_COLLECTION_FILE_WRITE.reset(file_context)
                     if fence_context is not None:
                         _ACTIVE_WRITE_FENCE.reset(fence_context)
-                    if counted:
+                    if counted is not None:
                         with self._lock:
                             self._active_mutations -= 1
+                            if (left := self._mutation_threads.pop(counted) - 1) > 0:
+                                self._mutation_threads[counted] = left
                             self._last_activity_monotonic = time.monotonic()
                             self._store_condition.notify_all()
         finally:
@@ -7451,9 +7881,7 @@ class LeaseManager:
                 key = intake_replay.claim.replay_key
                 digest = intake_replay.claim.replay_digest or digest
             elif key is not None and intake_replay is not None and intake_replay.commit_reached:
-                if not self.idempotency.has_identity(key):
-                    # Old drainer attempts hashed the same inputs in the public explicit namespace.
-                    key = f"explicit:{key.partition(':')[2]}"
+                key = _existing_intake_claim(self.idempotency, key)
         # The receipt hooks below are reached only through the idempotent
         # state-machine path; unkeyed writes bypass `IdempotencyStore.run`'s
         # durable receipt protocol.
@@ -7560,6 +7988,19 @@ class LeaseManager:
                 from . import write_intake_kept
 
                 write_intake_kept.keep_abandoned(receipt_vault_root, kept_capture, error)
+
+        def hold_unknown() -> Any:
+            # A call that the intake can keep ends its own unknown terminal unless an intake row holds it.
+            from . import write_intake_kept
+
+            held = write_intake_kept.claim_hold(
+                receipt_vault_root, kept_capture, key, command,
+                window=expires_after or _IMPLICIT_RETRY_TTL_SECONDS,
+            )
+            proof = _RESEND_COMMIT.get()
+            if held.answer is None and held.second_copy is not None and proof is not None:
+                proof.second_copy = held.second_copy
+            return held.answer
         # The graph handoff joins this gate for the reason the corpus is on it:
         # a write admitted before its delta origin exists does not merely run
         # slower, it registers a whole-vault rebuild for a lineage it could
@@ -7752,10 +8193,10 @@ class LeaseManager:
                     # is false, instead of reading the first response as the outcome.
                     return attach_evidence(needs_review_terminal(leaf_result), gate_context)
             except Exception as error:
-                if (
-                    _ACTIVE_MUTATION_COMMITTED.get()
-                    and getattr(error, "committed", None) is not True
-                ):
+                if isinstance(error, _HeadUnreported):
+                    # The call's own identity names the receipt a settled retry returns, not a step's.
+                    error.request_id = request_id
+                if _raised_after_commit(error, _ACTIVE_MUTATION_COMMITTED.get()):
                     logger.warning(
                         "committed mutation raised after its canonical commit; the "
                         "terminal is committed-uncertain (%s)",
@@ -7779,9 +8220,15 @@ class LeaseManager:
             """Keep derived graph health in the durable terminal payload."""
             if not isinstance(result, Mapping):
                 return result
+            # A closed leaf reply (`Command.leaf_reply`) carries only its contract's fields. A canonical terminal
+            # keeps the graph state beside it. A result that no canonical commit wrapped, such as a draft replay,
+            # is the leaf's reply itself and takes none.
+            leaf_reply = _command_field(command, "leaf_reply")
+            if leaf_reply and not is_canonical_terminal(result):
+                return result
             terminal = {**result, **outcome}
             leaf = result.get("leaf_result")
-            if isinstance(leaf, Mapping) and not valid_collection_receipt(leaf):
+            if isinstance(leaf, Mapping) and not valid_collection_receipt(leaf) and not leaf_reply:
                 terminal["leaf_result"] = {**leaf, **outcome}
             return terminal
 
@@ -8112,6 +8559,18 @@ class LeaseManager:
             except Exception:  # noqa: BLE001 - legacy migration is fail-closed
                 return False
 
+        def recovered_reply(root: Path | None) -> dict[str, Any]:
+            """A closed reply that the vault still proves (`Command.recover_reply`); empty when it proves none."""
+            recover = _command_field(command, "recover_reply")
+            if recover is None or root is None or not _is_receipt_vault_root(root):
+                return {}
+            try:
+                reply = recover(root, kwargs)
+            except Exception:  # noqa: BLE001 - an unproven reply is a lost reply; the commit stands
+                logger.warning("%s could not rebuild a receipt-only reply", command.name, exc_info=True)
+                return {}
+            return dict(reply) if isinstance(reply, Mapping) else {}
+
         def resume_graph_sync(result: Any) -> Any:
             """Resume only a durable derived checkpoint after owner death."""
             required = None
@@ -8169,6 +8628,8 @@ class LeaseManager:
                     # with an empty local diagnostics projection.
                     terminal["leaf_result"] = {}
                     receipt_only_failure = evidence.canonical_disposition == "committed_failure"
+                    if not receipt_only_failure:
+                        terminal["leaf_result"] = recovered_reply(root)
                     if terminal.get("_terminal") == "exomem.mutation-terminal":
                         if effective_public_idempotency_key is not None:
                             terminal["idempotency_key"] = effective_public_idempotency_key
@@ -8534,7 +8995,7 @@ class LeaseManager:
                         ),
                     )
                 except Exception as error:
-                    if commit_state["observed"] and getattr(error, "committed", None) is not True:
+                    if _raised_after_commit(error, commit_state["observed"]):
                         raise _PostCommitOutcomeUncertain() from error
                     raise
 
@@ -8594,6 +9055,9 @@ class LeaseManager:
                         on_rollback=record_definite_validation_refusal if intake_replay is not None else None,
                         claim_input=claim_input,
                         on_unsettled_refusal=keep_unsettled_refusal,
+                        unknown_hold=hold_unknown if key is not None and kept_capture is not None else None,
+                        report_head=self.report_collection_head,
+                        head_receipt=self.collection_receipt,
                 )
 
             try:
@@ -8649,6 +9113,10 @@ class LeaseManager:
                     error.details.setdefault("retry_after_ms", 750)
                 elif error.code == "MUTATION_ACKNOWLEDGEMENT_PENDING":
                     error.details.update(status="uncertain", committed=None)
+                elif error.code == "MUTATION_OUTCOME_UNKNOWN" and key is not None and kept_capture is not None:
+                    # The seam's unknown row names the call's claim, so the call's next identical call finds it
+                    # (`write_intake_kept.claim_hold`).
+                    error.claim_key = key  # type: ignore[attr-defined]
                 error.details.update(request_id=request_id, receipt_id=receipt)
                 error.details.pop("idempotency_key", None)
                 if effective_public_idempotency_key is not None:
@@ -8682,6 +9150,7 @@ class LeaseManager:
                 scope=implicit_idempotency_scope or idempotency_principal_scope,
                 targets=[str(mutation_subject)],
                 wide_hold=wide_hold,
+                refusal=error,
             )
             if handed_off:
                 store_attempt.deferred_refusal = journal_refusal
@@ -8745,9 +9214,19 @@ class LeaseManager:
         from .command_surface import outcome_verb_of
         from .governance import scrubber as governance_scrubber
 
+        # The intake stores a queued save's reply, so its replay renders no projection state: the
+        # receipt lookup reads it when it renders (OpenSpec land-every-valid-save, decision 8).
+        projection_root = None if write_intake.intake_replay_running() else receipt_vault_root
+
         def present(terminal: Any) -> Any:
+            if (_command_field(command, "leaf_reply") and is_canonical_terminal(terminal)
+                    and terminal.get("leaf_result") == {}):
+                # A closed reply holds at least its path, so an empty one is a reply that only the portable
+                # receipt kept and the vault no longer proves (`recovered_reply`). The save stands.
+                raise _CommittedResultLost()
             projected = project_terminal(
-                terminal, response_detail, outcome_verb=outcome_verb_of(command, kwargs)
+                terminal, response_detail, outcome_verb=outcome_verb_of(command, kwargs),
+                vault_root=projection_root, leaf_reply=_command_field(command, "leaf_reply"),
             )
             return governance_scrubber._trusted_issuance_projection(
                 command.name,
@@ -8806,12 +9285,14 @@ class LeaseManager:
         targets: list[str],
         wide_hold: Mapping[str, Any] | None = None,
         boundary_timing: tuple[float | None, float | None] | None = None,
+        refusal: BaseException | None = None,
     ) -> None:
         """Best-effort mutation-journal write. Never raises.
 
         `boundary_timing` is the `(wait_ms, hold_ms)` the row reports. A refusal that
         never held the boundary passes its own, so the row cannot borrow an earlier
         hold from this context; `None` reads the hold this context just finished.
+        `refusal` is the error of a failed row, from which a busy one adds what held the store.
         """
         # A retry of a parked upload session that refuses for the park's own reason adds no row.
         if outcome == "failed" and mutation_journal.repeats_parked_refusal(error_code):
@@ -8849,6 +9330,7 @@ class LeaseManager:
                 replica_id=self.config.replica_id,
                 scope=scope_kind,
                 targets=targets,
+                refusal_holder=None if refusal is None else mutation_journal.refusal_holder(refusal),
             )
         except Exception:  # noqa: BLE001 - the journal must never break a mutation
             pass
@@ -9409,7 +9891,7 @@ class LeaseManager:
         if vault_or_cell is not None:
             store_mode = False
             try:
-                from . import epistemic_graph, graph_sync
+                from . import epistemic_graph, graph_sync, listing_cache
                 from .vault_store import graph_state, mode, read
 
                 vault_root = Path(vault_or_cell)
@@ -9424,6 +9906,11 @@ class LeaseManager:
                     }
                     with read.snapshot(vault_root) as view:
                         diagnostics["vault_store"] = {"state": "available", "revision": view.revision}
+                        mismatch = listing_cache.record_from(read.listing_mismatch_value(view.connection))
+                    # This server process's own listing cache; the record's folder is left out of this surface.
+                    if isinstance(mismatch, dict):
+                        mismatch = {key: value for key, value in mismatch.items() if key != "folder"}
+                    diagnostics["vault_store"]["listing_cache"] = listing_cache.status(vault_root, mismatch)
                 else:
                     graph_status = graph_sync.status(vault_root)
                 if not store_mode and graph_status["state"] == "current":
@@ -9500,38 +9987,86 @@ class LeaseManager:
                     del self._store_borrowers[thread]
                 self._store_condition.notify_all()
 
-    def _renew_collection_store(self, token: int, *, due_only=False) -> None:
+    def report_collection_head(self, binding: Mapping[str, Any], request_id: str | None) -> Any:
+        """Check the head report of a collection create recorded as `_HeadUnreported` (`_HeadReportOwed`).
+
+        It never waits on the coordinator: it reads the head that this tenure's renewal last had acknowledged. Returns
+        the receipt that the live store holds for `request_id`, or None. Raises the create's error again while that
+        head predates the commit, and a lost outcome once the live store no longer holds the commit `binding` names.
+        """
+        from .collection_store import admission as store_admission
+
+        return store_admission.confirm_recorded_create(self._collection_store, binding, request_id)
+
+    def collection_receipt(self, request_id: str) -> Any:
+        """The receipt that the live collection store holds for `request_id`, for a caller who may read it; else None.
+
+        A retry of a commit whose head report already settled returns it (`_HeadReportOwed`). Never raises.
+        """
+        from .collection_store import admission as store_admission
+
+        return store_admission.recorded_receipt(self._collection_store, request_id)
+
+    def _renew_collection_store(self, token: int, *, due_only=False) -> CollectionStoreHead | None:
+        """Report the store's head with a renewal. `due_only` renews only when no store renewal runs and the last one
+        is an interval old; code under the vault boundary checks that way."""
         if not self.config.enabled:
+            return
+        if due_only and not self._store_renewal_due(token):
+            # Checked before `_report_lock`, which a running renewal holds across its coordinator call: that renewal
+            # (an early one that a create asked for, say) keeps the lease fresh, so a check need not wait for it.
             return
         with self._report_lock:
             with self._lock:
                 if self._fencing_token != token:
                     self._raise_fenced(token)
-                if (due_only and self._last_renew_monotonic is not None
-                        and time.monotonic() - self._last_renew_monotonic
-                        < self._renew_interval_seconds()):
+                if due_only and not self._renewal_interval_passed():
                     return
+                self._store_renewing = True
             try:
-                head = self._collection_store.report_head(token)
-                record = self.client.renew(
-                    token, collection_store_capability=COLLECTION_STORE_CAPABILITY,
-                    collection_store_head=head,
-                )
-            except Exception:
+                try:
+                    head = self._collection_store.report_head(token)
+                    record = self.client.renew(
+                        token, collection_store_capability=COLLECTION_STORE_CAPABILITY,
+                        collection_store_head=head,
+                    )
+                except Exception:
+                    with self._lock:
+                        self._note_renewal_failed()
+                        self._store_renewal_failed = True
+                    raise
                 with self._lock:
-                    self._note_renewal_failed()
-                raise
-            with self._lock:
-                if self._fencing_token != token:
-                    self._raise_fenced(token)
-                if (not record.granted or record.holder != self.config.replica_id
-                        or record.fencing_token != token):
-                    self._fencing_token = None
-                    self._expires_at = None
-                    self._raise_fenced(token)
-                self._note_grant(record.expires_at)
-                self._last_renew_monotonic = time.monotonic()
-                self._record_lease_op("renew", "granted")
+                    if self._fencing_token != token:
+                        self._raise_fenced(token)
+                    if (not record.granted or record.holder != self.config.replica_id
+                            or record.fencing_token != token):
+                        self._fencing_token = None
+                        self._expires_at = None
+                        self._raise_fenced(token)
+                    self._note_grant(record.expires_at)
+                    self._last_renew_monotonic = time.monotonic()
+                    self._store_renewal_failed = False
+                    self._record_lease_op("renew", "granted")
+                    if head is None or record.collection_store_head != head:
+                        return None
+                    self._store_head_acknowledged = head
+                    return head
+            finally:
+                # Cleared after the grant is noted, so a due check that follows a granted renewal finds it fresh.
+                with self._lock:
+                    self._store_renewing = False
+
+    def _store_renewal_due(self, token: int) -> bool:
+        """Whether a due-only check must renew: no store renewal runs, and the last renewal is an interval old."""
+        with self._lock:
+            if self._fencing_token != token:
+                self._raise_fenced(token)
+            return not self._store_renewing and self._renewal_interval_passed()
+
+    def _renewal_interval_passed(self) -> bool:
+        """With the lock held: whether a renewal interval has passed since the last renewal, or none happened."""
+        return (self._last_renew_monotonic is None
+                or time.monotonic() - self._last_renew_monotonic >= self._renew_interval_seconds())
 
     def _release_unadmitted_store(self, token, *, closing, deadline=None, cancelled=None):
         """A token with no store commits to publish has no head to flush and must not hold the lease.
@@ -9601,9 +10136,13 @@ class LeaseManager:
             return False
         started = time.monotonic()
         with self._store_condition:
-            # A coalesced publication finishes within its own deadline.
-            while self._store_publishing and (remaining := deadline - time.monotonic()) > 0:
-                self._store_condition.wait(min(0.05, remaining))
+            # A coalesced publication sees this wait through its `cancelled` and ends its step early.
+            self._store_release_waiting += 1
+            try:
+                while self._store_publishing and (remaining := deadline - time.monotonic()) > 0:
+                    self._store_condition.wait(min(0.05, remaining))
+            finally:
+                self._store_release_waiting -= 1
             if self._store_closed:
                 return True
             if self._store_handoff:
@@ -9688,69 +10227,118 @@ class LeaseManager:
 
         The snapshot copy runs outside the vault-wide boundary while writers proceed;
         only its two brief steps (record the intent, then verify and swap) hold it,
-        each taken at an idle instant. A write that arrives during a step waits for
-        it. Returns the published head, or None when the store was busy and the
-        publication should be retried.
+        each between two turns of the store thread. A write that arrives during a step
+        waits for it. Returns the published head, or None when the store was busy and
+        the publication should be retried. A step that held the gate and could not drain
+        raises its COLLECTION_STORE_BUSY, so the publisher backs off before gating again.
         """
         with self._lock:
-            if (self._fencing_token != token or self._store_handoff or self._store_closed
-                    or self._store_borrowers or self._active_mutations):
+            # Borrowers and mutations in flight are the step's to drain (`_store_publication_window`).
+            if self._fencing_token != token or self._store_handoff or self._store_closed:
                 return None
         return self._collection_store.publish(token, deadline=deadline, stage_new=stage_new)
 
     @contextmanager
-    def _store_publication_window(self, token, *, patience, cancelled=None):
-        """One brief publication step under the vault-wide boundary, taken at an idle instant.
+    def _store_publication_window(self, token, *, patience, cancelled=None, waits_on_store=None):
+        """One brief publication step under the vault-wide boundary: the gate first, then a bounded drain.
 
-        It waits up to ``patience`` seconds for an instant with no store borrower or
-        mutation in flight and a free boundary, never waiting on a writer. Arrivals then
-        wait for the step (bounded) and a thread already holding a boundary passes it.
-        Raises COLLECTION_STORE_BUSY when no idle instant came or ``cancelled`` fired,
-        and COLLECTION_STORE_LEASE_REQUIRED once ``token`` no longer holds the lease.
+        Setting the gate makes new checkouts and mutation guards wait for the step (bounded). A thread already
+        holding a boundary, a checkout or a mutation guard passes it, and so does a read that cannot wait
+        while the step still drains (`_store_refused`). The gate is ``_store_publishing`` alone until the step holds
+        the boundary: a holder that took the boundary first retires or releases the store as before, and
+        the step then sets the handoff. The borrowers and mutations already in flight then drain
+        and the boundary is taken in short tries, all within half of ``patience`` seconds. The caller holds
+        the store thread between two of its turns (`StoreServer.publication_turn`), so that thread, which
+        borrows for each whole request, is no borrower here. ``waits_on_store(threads)`` says whether a
+        request from one of ``threads`` (a borrower beside it, a mutation's holder, or the boundary's
+        holder) waits for the store thread: that thread cannot drain while the step holds the store
+        thread, so the step ends.
+
+        A step that cannot drain ends the gate, so every checkout waiting at it goes on. It raises
+        COLLECTION_STORE_BUSY naming what stayed (``gate_held`` set), or that ``cancelled`` fired, and
+        COLLECTION_STORE_LEASE_REQUIRED once ``token`` no longer holds the lease.
         """
         from .collection_store.connection import CollectionStoreError
 
+        def refused(cause):
+            error = CollectionStoreError("COLLECTION_STORE_BUSY", cause)
+            # Every arrival waited at the gate for this failed step, so the publisher backs off (`publish`).
+            error.gate_held = True
+            return error
+
         mutation = self._mutation_coordinator_for(self._collection_store.root)
-        until = time.monotonic() + patience
+        # Half: an arrival waits at the gate for one mutation timeout, and the step's own work follows the drain.
+        until = time.monotonic() + patience / 2
+        handoff = False  # whether this step set the handoff, which only then is its to end
         with ExitStack() as held:
-            while True:
-                with self._store_condition:
-                    if self._fencing_token != token or self._store_closed:
-                        raise CollectionStoreError(
-                            "COLLECTION_STORE_LEASE_REQUIRED", "publication authority was lost")
-                    idle = not (self._store_handoff or self._store_borrowers or self._active_mutations)
-                    if idle:
-                        self._store_handoff = self._store_publishing = True
-                    elif (remaining := until - time.monotonic()) > 0 and not (cancelled and cancelled()):
-                        self._store_condition.wait(min(0.05, remaining))
-                        continue
-                    else:
-                        raise CollectionStoreError("COLLECTION_STORE_BUSY", "no idle instant for publication")
-                # Unwinding releases the boundary first, then lets arrivals through.
-                held.callback(self._end_store_publication)
-                try:
-                    held.enter_context(mutation.hold(timeout_seconds=0.01, operation="collection_store_publish"))
-                    break
-                except BaseException as error:
-                    held.pop_all().close()
-                    if not isinstance(error, OpError) or error.code != "MUTATION_BUSY":
-                        raise
-                    if time.monotonic() >= until or (cancelled and cancelled()):
-                        raise CollectionStoreError(
-                            "COLLECTION_STORE_BUSY", "no idle instant for publication") from None
-                    time.sleep(0.01)
             with self._store_condition:
-                # A boundary holder that checked out before this step is unwinding.
-                unwound = time.monotonic() + 1.0
-                while self._store_borrowers:
-                    if (remaining := unwound - time.monotonic()) <= 0:
-                        raise CollectionStoreError("COLLECTION_STORE_BUSY", "a store borrower is unwinding")
-                    self._store_condition.wait(min(0.05, remaining))
+                if self._fencing_token != token or self._store_closed:
+                    raise CollectionStoreError(
+                        "COLLECTION_STORE_LEASE_REQUIRED", "publication authority was lost")
+                if self._store_handoff or self._store_publishing:
+                    raise CollectionStoreError(
+                        "COLLECTION_STORE_BUSY", "a store handoff or flush holds the store")
+                self._store_publishing = True
+            # Unwinding releases the boundary first, then lets arrivals through.
+            held.callback(lambda: self._end_store_publication(handoff=handoff))
+            if (cause := self._publication_drain(until, cancelled, waits_on_store)) is not None:
+                raise refused(cause)
+
+            def waited_on(holder):
+                return waits_on_store is not None and waits_on_store({holder})
+
+            while True:
+                try:
+                    with mutation_lock.ending_waits(waited_on):
+                        held.enter_context(mutation.hold(timeout_seconds=0.01, operation="collection_store_publish"))
+                    break
+                except mutation_lock.WaitEnded:
+                    raise refused("the vault boundary's holder waits for the store thread") from None
+                except OpError as error:
+                    if error.code != "MUTATION_BUSY":
+                        raise
+                if cancelled and cancelled():
+                    raise refused(_PUBLICATION_CANCELLED)
+                if time.monotonic() >= until:
+                    raise refused("the vault boundary stayed held")
+                time.sleep(0.01)
+            with self._store_condition:
+                if self._store_handoff:
+                    # A flush or close that stopped waiting for this step took the store first.
+                    raise refused("a store handoff or flush started")
+                self._store_handoff = handoff = True
+            # A boundary holder that checked out before this step is unwinding.
+            if (cause := self._publication_drain(time.monotonic() + 1.0, cancelled, waits_on_store)) is not None:
+                raise refused(cause)
             yield
 
-    def _end_store_publication(self):
+    def _publication_drain(self, until, cancelled, waits_on_store):
+        """Wait, holding the publication gate, for the store borrowers and mutations in flight to end.
+
+        Returns None once none is left, else that ``cancelled`` fired, what stayed at ``until``, or what
+        stays while a request that one of them needs waits for the held store thread (``waits_on_store``).
+        """
+        while True:
+            with self._store_condition:
+                if not self._store_borrowers and not self._active_mutations:
+                    return None
+                if cancelled and cancelled():
+                    return _PUBLICATION_CANCELLED
+                cause = ("a store borrower did not finish" if self._store_borrowers
+                         else "a mutation in flight did not finish")
+                if (remaining := until - time.monotonic()) <= 0:
+                    return cause
+                self._store_condition.wait(min(0.05, remaining))
+                holders = {*self._store_borrowers, *self._mutation_threads}
+            # Asked off the manager's lock: the store queue's lock is never taken under it.
+            if waits_on_store is not None and waits_on_store(holders):
+                return f"{cause}: it waits for the store thread"
+
+    def _end_store_publication(self, *, handoff):
         with self._store_condition:
-            self._store_handoff = self._store_publishing = False
+            self._store_publishing = False
+            if handoff:
+                self._store_handoff = False
             self._store_condition.notify_all()
 
     def _attempt_preferred_reclaim(self) -> None:
@@ -9758,12 +10346,10 @@ class LeaseManager:
 
         `start_server_lifecycle()` attempts acquisition once at startup and
         swallows the failure, reasoning that "mutations will retry
-        authoritatively". Under the HA edge that is false: the edge routes
-        mutation-capable requests to the current lease holder, so a follower is
-        never sent the mutation that would trigger a retry. Without this the
-        preferred replica loses one startup race and stays a follower for the
-        entire process lifetime — observed as a 15-hour outage on 2026-07-20
-        while reporting healthy and `takeover_eligible: true`.
+        authoritatively". A follower that receives no mutation never retries.
+        Without this the preferred replica loses one startup race and stays a
+        follower for the entire process lifetime, while it reports healthy and
+        `takeover_eligible: true`.
 
         This cannot displace a live holder. The coordinator grants acquisition
         only when the existing lease is absent or expired, so a refused attempt
@@ -9783,10 +10369,10 @@ class LeaseManager:
 
         A preferred replica is exempt — without the exemption it would
         acquire, sit idle, release, and reclaim on the very next renew tick
-        (via `_attempt_preferred_reclaim`), churning edge routing every
+        (via `_attempt_preferred_reclaim`), churning writer authority every
         interval for no benefit. Idle release exists to let a non-preferred
-        holder (e.g. a laptop that is powered on but unused) hand back to the
-        preferred replica on its own.
+        holder that is running but unused hand back to the preferred replica
+        on its own.
         """
         idle_seconds = self.config.idle_release_seconds
         if idle_seconds <= 0 or self.config.preferred_writer:
@@ -9836,12 +10422,69 @@ class LeaseManager:
                 self._log_lease_event("lease_idle_released")
                 return True
 
+    def _renewal_wait(self, stop: threading.Event, interval: float) -> bool:
+        """Wait for the next renewal, and say whether `stop` ended the wait.
+
+        The wait lasts one interval, or less once `request_store_renewal` asks for an early renewal. A request kept
+        while the last renewal ran ends it at once, unless that renewal failed.
+        """
+        if not isinstance(stop, _RenewalStop):
+            return stop.wait(interval)
+        if self._store_renewal_failed:
+            # Through an outage only the schedule retries, so the follow-up that the failed renewal kept is dropped.
+            stop.renew_requested.clear()
+            if stop.is_set():
+                return True  # a stop that the clear raced with
+        self._renew_due_at = time.monotonic() + interval
+        stop.renew_requested.wait(interval)
+        # A request cleared here is covered: the renewal that starts now reads the head after its commit.
+        stop.renew_requested.clear()
+        self._renew_due_at = None
+        return stop.is_set()
+
+    def request_store_renewal(self) -> None:
+        """Ask the renewer to renew now, so that a commit whose head the coordinator lacks can settle sooner.
+
+        It never waits, so the store thread and a holder of the vault boundary may call it. A request that arrives
+        while a renewal runs is kept: one follow-up renewal starts right after that renewal, and requests coalesce, so
+        at most one follow-up is pending. It does nothing while a renewal is due, or after the last store renewal
+        failed: through an outage only the renewer's own schedule retries, so requests add no attempt that holds
+        `_report_lock`.
+        """
+        due_at, stop = self._renew_due_at, self._stop
+        if self._store_renewal_failed or not isinstance(stop, _RenewalStop) or stop.is_set():
+            return
+        if due_at is not None and due_at <= time.monotonic():
+            return  # the renewal that starts now reads the head after this request's commit
+        stop.renew_requested.set()
+
+    def renew_store_unserved(self) -> None:
+        """Renew now when no renewer thread runs, so that a commit whose head the coordinator lacks can settle.
+
+        A running renewer serves `request_store_renewal` instead, and this does nothing. It waits on the coordinator,
+        so only a caller outside the vault boundary calls it; with no renewer there is no store thread to stall. Never
+        raises: a failed renewal leaves the head unacknowledged, and the caller's head check answers so.
+        """
+        if self._renewer is not None and self._renewer.is_alive():
+            return
+        token = self._fencing_token
+        if token is None:
+            return
+        try:
+            self._renew_collection_store(token)
+        except Exception:  # noqa: BLE001 - the head check that follows reports the unacknowledged head
+            logger.warning("an inline collection store renewal failed", exc_info=True)
+
+    def acknowledged_store_head(self) -> CollectionStoreHead | None:
+        """The last collection store head that the coordinator acknowledged through this tenure's renewal, or None."""
+        return self._store_head_acknowledged
+
     def _renew_loop(
         self, *, stop: threading.Event | None = None, fencing_token: int | None = None
     ) -> None:
         interval = self._renew_interval_seconds()
         stop = self._stop if stop is None else stop
-        while not stop.wait(interval):
+        while not self._renewal_wait(stop, interval):
             with self._lock:
                 token = self._fencing_token
                 if fencing_token is not None and (
@@ -10173,6 +10816,7 @@ def record_caller_refusal(
             scope=None,
             targets=list(targets),
             boundary_timing=(mutation_journal.boundary_wait_ms(error), None),
+            refusal=error,
         )
         if code == "MUTATION_BUSY" and not mutation_journal.repeats_parked_refusal(code):
             mutation_lock.record_client_visible_busy()
@@ -10206,6 +10850,11 @@ def active_mutation_request_id() -> str | None:
     return trace[0] if trace is not None else None
 
 
+def step_request_id(request_id: str, step: str) -> str:
+    """The identity of the earlier transaction ``step`` of the command ``request_id`` (`mutation_step`)."""
+    return f"{request_id}:{step}"
+
+
 @contextmanager
 def mutation_step(step: str) -> Iterator[None]:
     """Run an earlier store transaction of a command that commits more than one, under `<request id>:<step>`.
@@ -10218,7 +10867,7 @@ def mutation_step(step: str) -> Iterator[None]:
     if trace is None:
         yield
         return
-    token = _ACTIVE_MUTATION_TRACE.set((f"{trace[0]}:{step}", trace[1], trace[2]))
+    token = _ACTIVE_MUTATION_TRACE.set((step_request_id(trace[0], step), trace[1], trace[2]))
     step_token = _ACTIVE_MUTATION_STEP.set(True)
     try:
         yield
@@ -10269,25 +10918,40 @@ def _invocation_provenance(
     return wrapped
 
 
-def _cloud_read_only_guard(function: Callable[..., Any]) -> Callable[..., Any]:
-    """Refuse writes before intake or the store can take custody of them."""
+def _read_only_guard(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Refuse new work on a read-only vault before intake or the store can take custody of it.
+
+    New work includes a write outside the writer and a call that validates, previews or plans a
+    write (OpenSpec name-the-serving-vault D11); every other read is served. The resolution of a held
+    item is served too, because it completes admitted work (D12).
+    """
     @wraps(function)
     def wrapped(command: Any, *injected: Any, **kwargs: Any) -> Any:
-        from . import cloud_cell
+        from . import serving_vault
 
-        if cloud_cell.cloud_read_only_enabled():
-            from .commands import invocation_writes_outside_writer
+        vault_root = injected[0] if injected else None
+        if serving_vault.frozen(vault_root):
+            from .commands import (
+                invocation_held_here,
+                invocation_previews_write,
+                invocation_resolves_held_item,
+                invocation_writes_outside_writer,
+            )
 
+            if invocation_resolves_held_item(command, kwargs):
+                # Keep-mine or keep-store settles a change that this vault already holds: admitted work (D12).
+                return function(command, *injected, **kwargs)
             if command.name == "edit_memory":
                 from .edit_operations import normalize_edit_surface_arguments
 
                 kwargs = normalize_edit_surface_arguments(kwargs)
-            if not _invocation_reads_only(command, kwargs) or invocation_writes_outside_writer(command, kwargs):
-                raise OpError(
-                    "CLOUD_CELL_READ_ONLY",
-                    "this Evermatter Cloud cell is serving read-only",
-                    "wait for the cell to leave read-only mode, or read instead of write",
-                )
+            if (
+                not _invocation_reads_only(command, kwargs)
+                or invocation_writes_outside_writer(command, kwargs)
+                or invocation_previews_write(command, kwargs)
+            ):
+                # A redeem's kept save and a cancel's held uploads stay on this vault: their refs and ids mean nothing elsewhere.
+                raise serving_vault.refusal(vault_root, held_here=invocation_held_here(command, kwargs))
         return function(command, *injected, **kwargs)
 
     return wrapped
@@ -10357,12 +11021,15 @@ def _busy_write_intake(
                     raise answer from error
         if admission is None or admission.claim_only:
             # An admitted save settles in `_admitted`, before its reply's `unsettled_writes` block is read.
-            _settle_committed(command, injected, kwargs, admission, result, proof)
+            result = _settle_committed(command, injected, kwargs, admission, result, proof)
         return result
 
     def _settle_committed(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any], admission: Any,
-                          result: Any, proof: _ResendCommit) -> None:
-        """A committed covered save closes, supersedes or marks the intake rows it answers."""
+                          result: Any, proof: _ResendCommit) -> Any:
+        """A committed covered save closes, supersedes or marks the intake rows it answers; returns its reply.
+
+        The reply tells the agent once when an earlier attempt of the same save may have added its content already.
+        """
         from . import write_intake, write_intake_kept
 
         queued = result.get("queued_write") if isinstance(result, Mapping) else None
@@ -10375,8 +11042,20 @@ def _busy_write_intake(
                 and unapplied_projection(result.get("unapplied")) is None
             )
         if injected and committed:
-            write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs),
-                                            result if isinstance(result, Mapping) else None)
+            closed = write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs),
+                                                     result if isinstance(result, Mapping) else None)
+            if proof.second_copy is None:
+                proof.second_copy = closed
+        if committed and proof.second_copy is not None and isinstance(result, Mapping):
+            from .write_intake_settle import second_copy
+
+            sentence = second_copy(proof.second_copy)
+            proof.second_copy = None  # once
+            summary = result.get("user_summary")
+            joined = (f"{summary} {sentence}" if isinstance(summary, str) and summary.endswith(".")
+                      else f"{summary}. {sentence}" if isinstance(summary, str) and summary else sentence)
+            return {**result, "user_summary": joined}
+        return result
 
     def _answer_admission(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         from . import write_intake
@@ -10458,7 +11137,7 @@ def _busy_write_intake(
         proof = _RESEND_COMMIT.get()
         if proof is not None:
             # Before the block is read, so the reply already names a failed save that this save answered.
-            _settle_committed(command, injected, kwargs, admission, result, proof)
+            result = _settle_committed(command, injected, kwargs, admission, result, proof)
         try:
             return write_intake.with_unsettled_writes(
                 admission.drainer.vault_root, result, scopes=admission.receipt_scopes,
@@ -10726,6 +11405,28 @@ class _WorkerTerminal:
     advice: _DeferredAdvice | None = None
 
 
+def late_reply(result: Any) -> Any:
+    """The reply of a save whose request worker left before it released the leaf's `result`, or `result` itself.
+
+    A worker write's store thread returns the leaf's `_WorkerTerminal`, which only the worker turns into a reply
+    (`_worker_write_reply`). A caller that left on an open receipt has no worker, so the receipt stores this
+    reply: the projection of the leaf's result, without advice that nobody runs for it. The reader's own
+    terminal filter releases it, as it releases every stored outcome. None where the projection fails.
+    """
+    if not isinstance(result, _WorkerTerminal):
+        return result
+    try:
+        if result.advice is None:
+            return result.present()
+        advised = dict(result.advice.stored)
+        if "leaf_result" in advised:
+            advised["leaf_result"] = write_advice.fill(advised["leaf_result"], {})
+        return result.advice.present(result.advice.caller_view(advised))
+    except Exception:  # noqa: BLE001 - a projection that fails leaves the receipt without a reply, never with a guess
+        logger.warning("a worker save's late reply could not be projected", exc_info=True)
+        return None
+
+
 _WORKER_WRITE_ROUTE: ContextVar[_WorkerWriteRoute | None] = ContextVar(
     "exomem_worker_write_route", default=None
 )
@@ -10820,6 +11521,17 @@ def _collection_store_thread(func):
                 # A cancel flags the job's row and its stop signal, and writes no page. On the store
                 # thread it would wait behind a hold of the job that it stops.
                 # A start on the store thread waits behind the unit of the job it starts.
+                return func(command, *injected, **kwargs)
+
+            if (
+                command.name == "maintain_memory"
+                and curation_module.prepares_beside_store(kwargs)
+                # The seal's visit to the store thread needs a request worker that holds no boundary.
+                and maintenance_jobs.may_leave_store_thread()
+            ):
+                # A relocation derives and prepares its whole plan before it seals, work that grows with the
+                # vault. On the store thread every save queued behind it could be refused as busy; its seal
+                # visits that thread on its own (`relocate._seal`).
                 return func(command, *injected, **kwargs)
 
             from .commands import invocation_issues_ticket
@@ -10919,6 +11631,21 @@ def _collection_store_thread(func):
                         command.name, injected[0], kwargs, write=write
                     )
                 server = routing.server
+                if server is not None and read_only and routing.sql_profile:
+                    def sql_read():
+                        try:
+                            return func(command, *injected, **kwargs)
+                        except OpError as refusal:
+                            # A SQL refusal can suggest catalogue names. Release it under the same proof as rows.
+                            return refusal
+
+                    # SQL resolves and witnesses each derived source itself; the import-status census that
+                    # progress=True reads scans every open import, even for a statement naming no collection.
+                    answer = server.read_beside(sql_read, initial=routing.proof, borrow=False, progress=False,
+                                                sql_profile=routing.sql_profile)
+                    if isinstance(answer, OpError):
+                        raise answer
+                    return answer
                 # Every read that the store serves runs on one snapshot of its last commit, whether or not the
                 # store thread has work. A row list answers under the Records deadline, and under its release proof
                 # where it has one. An argument whose shape has no such proof yet keeps the list on the queue, and
@@ -11048,7 +11775,8 @@ def _worker_write_reply(
     def unavailable_reason(failure):
         return failure.reason if isinstance(failure, TerminalReadUnavailable) else None
 
-    def withheld(failure, *, committed, advisory_ref=None, canonical_request_id=request_id, nothing_to_keep=False):
+    def withheld(failure, *, committed, advisory_ref=None, canonical_request_id=request_id, nothing_to_keep=False,
+                 unapplied=None):
         reason = (
             failure.reason
             if isinstance(failure, TerminalReadUnavailable)
@@ -11068,6 +11796,10 @@ def _worker_write_reply(
             details["diagnostics"] = {"terminal_fallback": fallback}
         if committed is True:
             reply = {**details, "committed": True}
+            if unapplied is not None:
+                # Counts and positions only, so no page text: the intake fails the save as incomplete with its input
+                # instead of settling it applied, which would drop the parts that the commit left out.
+                reply["unapplied"] = unapplied
             try:
                 server.manager.idempotency.record_terminal_withheld(canonical_request_id, reason)
             except (OSError, sqlite3.Error, RuntimeError) as error:
@@ -11085,7 +11817,10 @@ def _worker_write_reply(
             return reply
         if committed is False:
             # The store could not release the refusal and nothing committed: a retry is safe.
-            refusal = store_connection.busy("the store could not release this write's reply; nothing was saved")
+            # A leaf that wrote nothing may have met input that was already kept (a reused capture), so it says
+            # nothing new was saved; "nothing was saved" would deny the file kept earlier.
+            kept_before = "nothing new was saved" if nothing_to_keep else "nothing was saved"
+            refusal = store_connection.busy(f"the store could not release this write's reply; {kept_before}")
             refusal.details.update(details)
             if nothing_to_keep:
                 # A leaf that wrote nothing leaves no input to save, and a resend of it writes nothing, so a kept
@@ -11127,7 +11862,8 @@ def _worker_write_reply(
             if committed is False and not isinstance(failure, TerminalReadUnavailable):
                 # A filter fault fails each retry the same way. Use the store-thread behavior.
                 raise
-            return withheld(failure, committed=committed)
+            left_out = leaf_error.details.get("unapplied") if isinstance(leaf_error, OpError) else None
+            return withheld(failure, committed=committed, unapplied=unapplied_projection(left_out))
         raise
     deferred = terminal.advice if isinstance(terminal, _WorkerTerminal) else None
     #: The stored outcome with this save's advice in it, once the worker has built it.
@@ -11179,8 +11915,19 @@ def _worker_write_reply(
             )
 
 
+def _command_field(command: Any, name: str) -> Any:
+    """`command`'s optional field `name`, or the default that `Command` declares for it.
+
+    The dispatcher also runs stand-ins that set only the fields they use, so the default is read from `Command`
+    rather than written again here. A name that `Command` does not declare raises.
+    """
+    from .command_surface import Command
+
+    return getattr(command, name, getattr(Command, name))
+
+
 @_invocation_provenance
-@_cloud_read_only_guard
+@_read_only_guard
 @_busy_write_intake
 @_foreground_command_activity
 @_fixed_projected_command_completion
@@ -11210,6 +11957,7 @@ def invoke_command(
         mutation_request_id = mutation_request_id or str(uuid.uuid4())
 
     from .commands import (
+        invocation_dispatches_write,
         invocation_is_audit,
         invocation_is_read_only,
         invocation_writes_outside_writer,
@@ -11335,16 +12083,23 @@ def invoke_command(
     if selector_error is not None and command.name == "process_media":
         validate_process_media_operation(kwargs.get("operation", "process"))
 
+    if command.name == "read_agenda":
+        from . import agenda_census
+
+        # Before the disclosure boundary: its receipt would read the unreadable access boundary again and answer
+        # with that failure in place of the census's own refusal.
+        agenda_census.require_readable_boundary(Path(injected[0]))
+
     dispatch_command = command
     if job_start:
         # A job start returns a handle and a later poll reads the live state: replaying a
         # stored handle for 600 s after a cancel would hand back a dead job.
         implicit_idempotency_scope = None
         dispatch_command = replace(command, leaf=maintenance_jobs.start_leaf(command, injected, kwargs))
-    if implicit_idempotency_scope is not None and curation_module.continues_when_repeated(
-        command.name, kwargs
+    if implicit_idempotency_scope is not None and (
+        command.name == "manage_packs" or curation_module.continues_when_repeated(command.name, kwargs)
     ):
-        # A continuing action (resume, relocate) advances as far as one call's budget allows, and
+        # A continuing action (resume, relocate, a paused pack install) advances as far as one call's budget allows, and
         # every call carries the same arguments, so the call's own request id joins the scope: a
         # new call runs the next steps instead of replaying the last reply for 600 s, while a
         # retry of one call, the busy and warm-up waits and a vocabulary binding keep a canonical
@@ -11399,6 +12154,9 @@ def invoke_command(
                 from .source_capture import require_authority
 
                 require_authority(injected[0])
+            admit = _command_field(command, "admit_before_replay")
+            if admit is not None and injected and is_vault_root(injected[0]):
+                admit(injected[0], kwargs)
             return get_manager().invoke(
                 dispatch_command,
                 injected,
@@ -11615,13 +12373,17 @@ def invoke_command(
                         Path(injected[0]), request_budget.checkpoint,
                     ))
                     if not empty:
-                        raise store_connection.RecordsSnapshotIneligible("lifecycle_markers")
+                        # The ordinary release path reads the markers on this same commit.
+                        raise store_connection.RecordsSnapshotIneligible("lifecycle_markers", beside=True)
                 if vault_store_mode.store_mode_for_reads(injected[0]):
                     if detached:
                         snapshot_scope.enter_context(vault_store_read.page_snapshot_at_pin(
                             injected[0], detached.path, detached.connection,
                         ))
-                    else:
+                    elif not invocation_dispatches_write(command, kwargs):
+                        # A redeem reads as the save that it dispatches: a pinned revision refuses that save's reads
+                        # on the store thread once anything commits, its own commit included. Every other write
+                        # counted read-only commits nothing in its request, so it keeps the pin and its catch-up.
                         snapshot_scope.enter_context(vault_store_read.request_snapshot(
                             injected[0], catch_up=True, holder=command.name))
                 # Fixed phase labels carry timing only, never caller or vault data.
@@ -11665,7 +12427,9 @@ def invoke_command(
                         raise
                     if detached is not None and (timeout := detached.expired_query_refusal()) is not None:
                         raise timeout
-                    result = store_preview.note_withheld_pages(command.name, result, injected[0])
+                    result = store_preview.note_withheld_pages(
+                        command.name, result, injected[0], empty_turn=not str(kwargs.get("turn") or "").strip(),
+                    )
                     if retained_report is not None:
                         retained_report.require_complete_projection(result)
                 if snapshot_release is None:
@@ -11824,13 +12588,16 @@ def rerun_safe(command: Any, kwargs: Mapping[str, Any]) -> bool:
     return not narrow
 
 
-@cache
+# Capture the dispatcher signature before instrumentation can replace the callable.
+_INVOKE_CONTROL_ARGUMENTS = frozenset(
+    parameter.name for parameter in inspect.signature(invoke_command).parameters.values()
+    if parameter.kind is inspect.Parameter.KEYWORD_ONLY
+)
+
+
 def invoke_control_arguments() -> frozenset[str]:
     """The keyword arguments `invoke_command` takes for itself; a command leaf never receives them."""
-    parameters = inspect.signature(invoke_command).parameters.values()
-    return frozenset(
-        parameter.name for parameter in parameters if parameter.kind is inspect.Parameter.KEYWORD_ONLY
-    )
+    return _INVOKE_CONTROL_ARGUMENTS
 
 
 def _coordination_readiness_status(
@@ -11913,8 +12680,13 @@ def hand_back_after_command() -> None:
     It assumes one command at a time in the process, as the CLI runs them: the close stops the
     manager's renewer, so a command that another thread runs on it keeps its lease only to its TTL.
     """
+    try:
+        config = LeaseConfig.from_env()
+    except ValueError:
+        # Settings that refuse build no manager, so no lease is held; the command already reported the refusal.
+        return
     with _MANAGERS_LOCK:
-        manager = _MANAGERS.get(LeaseConfig.from_env())
+        manager = _MANAGERS.get(config)
     if manager is None or not manager.config.enabled or manager._serves_collection_store:
         return
     with manager._lock:

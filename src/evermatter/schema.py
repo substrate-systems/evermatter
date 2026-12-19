@@ -8,7 +8,7 @@ MCP's scope:
 
 Both are markdown with embedded tables. Parsing is conservative: we extract the
 narrow facts we need; if either doc changes shape and parsing fails, we raise
-loudly at startup so exomem never silently drifts from the canonical schema.
+loudly at startup so Evermatter never silently drifts from the canonical schema.
 
 What this module deliberately no longer owns is the **source-kind vocabulary**.
 It used to scrape a closed enum out of one markdown table row, using a token
@@ -34,7 +34,7 @@ REQUIRED_FIELD_ROW_PATTERN = re.compile(
 
 @dataclass(frozen=True)
 class SourceSchema:
-    """The narrow slice of schema exomem's `add` tool needs to enforce."""
+    """The narrow slice of schema Evermatter's `add` tool needs to enforce."""
 
     required_fields: tuple[str, ...]
     location_pattern: str  # e.g. "Sources/<kind>/[<domain>/]"

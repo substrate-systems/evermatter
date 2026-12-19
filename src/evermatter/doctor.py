@@ -1,4 +1,4 @@
-"""Local install preflight checks for exomem.
+"""Local install preflight checks for Evermatter.
 
 `doctor` is deliberately CLI-only and read-only: it inspects the host, Python
 environment, vault path, optional dependency imports, and environment variables.
@@ -14,35 +14,33 @@ rather than trigger a download) and the search is read-only (never mutates the
 sidecar).
 
 The one network exception is explicit opt-in: `--probe`. The remote profile
-verifies the live connector endpoints; the HA profile verifies explicit replica
-readiness origins. Without the flag, doctor performs zero network calls.
+verifies the live connector endpoints; the HA profile verifies the local writer-lease
+coordinator. Without the flag, doctor performs zero network calls.
 """
 
 from __future__ import annotations
 
+import calendar
 import importlib
 import importlib.util
 import json
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
-import urllib.parse
 from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from . import __version__, cuda_containment, env_compat, install_info, media_types, process_memory
 from .cli_ops import OpError
 from .collection_store.ownership import reader as ownership_reader
 from .kbdir import managed_join, managed_root, managed_root_label
-
-if TYPE_CHECKING:
-    from .writer_lease import LeaseConfig
 
 Status = Literal["pass", "warn", "fail"]
 Profile = Literal["lean", "hybrid", "standard", "media", "remote", "ha"]
@@ -55,16 +53,12 @@ VALID_PROFILES: tuple[Profile, ...] = (
     "ha",
 )
 PROFILE_ENV = "EVERMATTER_PROFILE"
-HA_AUTH_ENV_KEYS = (
-    "EVERMATTER_WRITER_LEASE_URL",
-    "EVERMATTER_WRITER_LEASE_VAULT_ID",
-    "EVERMATTER_WRITER_LEASE_REPLICA_ID",
-    "EVERMATTER_WRITER_LEASE_TOKEN",
-    "EVERMATTER_LEASE_COORDINATOR_TOKEN",
+# Setup refuses an environment that sets one of these without the rest. Only the URL selects shared
+# sign-in state for the service and doctor (`remote_oauth_storage.configured_storage_url`).
+SHARED_AUTH_ENV_KEYS = (
     "EVERMATTER_OAUTH_STORAGE_URL",
     "EVERMATTER_OAUTH_STORAGE_NAMESPACE",
     "EVERMATTER_OAUTH_STORAGE_TOKEN",
-    "EVERMATTER_HA_REPLICA_URLS",
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -77,7 +71,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 #:
 #: The `--reconcile` is not decoration, and the name here understates the reach:
 #: this is also how the derived graph is recovered and how orphaned rebuild
-#: temporaries are reclaimed. Bare `exomem maintain` is the read-only audit. It
+#: temporaries are reclaimed. Bare `evermatter maintain` is the read-only audit. It
 #: parses, runs, and exits 0 without repairing anything, which is the worse of
 #: the two failure modes — an operator who follows it sees success and concludes
 #: the diagnosis was wrong. Every remediation that asks for repair routes
@@ -108,6 +102,8 @@ _DEFERRED_BACKLOG_FAIL_TOTAL = 300
 #: abandoned rebuilds with nothing reaping them.
 _REBUILD_TEMP_ORPHAN_FAIL_COUNT = 5
 _REBUILD_TEMP_ORPHAN_FAIL_BYTES = 50 * 1024 * 1024
+# Unattended installs that keep deferring this long mean the service is never idle long enough to update.
+_UNATTENDED_DEFERRAL_WARN_HOURS = 24
 
 #: Age (by mtime) above which a matching rebuild-temp file is treated as an
 #: orphan candidate rather than a legitimate in-flight rebuild. Below this
@@ -182,6 +178,28 @@ def _check(
         remediation=remediation,
         details=details,
     )
+
+
+def _setting_spelling(canonical: str) -> str:
+    """The environment spelling user-facing text should name for `EVERMATTER_X`.
+
+    Code reads only `EVERMATTER_X`, but a deployment may set the `EXOMEM_X` or
+    `KB_MCP_X` alias instead; promotion renames the aliases into `EVERMATTER_X` at
+    import, so the spelling actually set survives only in the inherited view.
+    Name that spelling (highest precedence first), falling back to the name a
+    writer persists.
+    """
+    from . import env_compat
+
+    inherited = env_compat.inherited_environment()
+    names = env_compat.names_for(canonical)
+    for name in names:
+        if name in inherited:
+            return name
+    for name in names:
+        if name in os.environ:
+            return name
+    return env_compat.emitted_name(canonical)
 
 
 #: Graph kill switches. Either one, held while a durable recovery checkpoint
@@ -655,7 +673,7 @@ def _check_vault_layout(vault_root: Path | None, vault_check: DoctorCheck) -> li
     facts = dict(found)
     outcome = facts.pop("outcome")
     remedy = facts.pop("remedy")
-    return [
+    checks = [
         _check(
             "vault.layout",
             "pass" if layout_report.settled(found) else "warn",
@@ -664,6 +682,33 @@ def _check_vault_layout(vault_root: Path | None, vault_check: DoctorCheck) -> li
             details=facts,
         )
     ]
+    if found["record"] is not None:
+        from .collection_store import replica
+        from .kbdir import Layout
+
+        alternate = Layout.NESTED if found["layout"] == Layout.ROOT else Layout.ROOT
+        path = replica.replica_path(vault_root, layout=alternate)
+        name = path.relative_to(vault_root).as_posix()
+        try:
+            regular = stat.S_ISREG(path.lstat().st_mode)
+        except FileNotFoundError:
+            return checks
+        except OSError:
+            checks.append(_check(
+                "vault.layout_replica", "warn", f"Could not inspect the collection replica path at {name}.",
+                "Check whether the service user can read that path, then run doctor again.",
+                details={"path": name, "state": "unknown"},
+            ))
+        else:
+            outcome = (f"A file remains at {name}, the collection replica path for the {alternate.value} layout." if regular
+                       else f"The collection replica path at {name} is occupied by a non-regular entry.")
+            checks.append(_check(
+                "vault.layout_replica", "pass" if regular else "warn", outcome,
+                "With the service stopped, use `evermatter doctor --remove-retained-replica` to remove a verified copy."
+                if regular else None,
+                details={"path": name, "state": "present" if regular else "unknown"},
+            ))
+    return checks
 
 
 def _check_filename_style(vault_root: Path | None) -> list[DoctorCheck]:
@@ -896,12 +941,13 @@ def _check_lexical(vault_root: Path | None) -> DoctorCheck:
     from . import lexstore
 
     if lexstore.backend() == "python":
+        variable = _setting_spelling("EVERMATTER_LEXICAL_BACKEND")
         return _check(
             "dep.fts5-lexical",
             "warn",
-            "EVERMATTER_LEXICAL_BACKEND=python: the indexed lexical backend is "
+            f"{variable}=python: the indexed lexical backend is "
             "switched off; bm25/keyword lanes scan in-process (O(N) per query).",
-            "Unset EVERMATTER_LEXICAL_BACKEND (or set it to `auto`) to re-enable.",
+            f"Unset {variable} (or set it to `auto`) to re-enable.",
         )
     if not lexstore.fts5_available():
         return _check(
@@ -998,7 +1044,7 @@ def _check_deferred_index_backlog(vault_root: Path | None) -> DoctorCheck:
     the pre-existing relative WARN tier (10% of indexed pages) below it.
     Reconcile only re-embeds paths it itself changes — it never drains this
     queue — so remediation always names the one command that does:
-    `exomem index --vault <root> --scope vault`.
+    `evermatter index --vault <root> --scope vault`.
     """
     details: dict[str, object] = {
         "indexed_pages": 0,
@@ -1028,7 +1074,7 @@ def _check_deferred_index_backlog(vault_root: Path | None) -> DoctorCheck:
         )
     if in_store_mode:
         # Migration leaves file mode's queue in place, and a store commit drains nothing from it: the
-        # vectors follow the store's audit trail. A warning here would name `exomem index`, which a
+        # vectors follow the store's audit trail. A warning here would name `evermatter index`, which a
         # store-mode vault refuses.
         return _check(
             "deferred_index_backlog",
@@ -1243,10 +1289,11 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     except (OSError, sqlite3.Error, CollectionStoreError, CollectionStoreUnavailable) as error:
         hold, unknown = None, type(error).__name__
     if hold is not None:
-        held = [parent / name for name in hold["names"]]
-        if all(path.exists() or path.is_symlink() for path in held):
-            entries = [{"path": path.relative_to(vault_root).as_posix(), "bytes": _entry_bytes(path)}
-                       for path in held]
+        # The same test as the create's refusal (`replica.standing_hold`): a folder whose entries the next
+        # attempt removes, such as a lone stage that holds no bytes, no longer holds publication.
+        if (names := replica.still_kept(vault_root, hold)) is not None:
+            entries = [{"path": (parent / name).relative_to(vault_root).as_posix(),
+                        "bytes": _entry_bytes(parent / name)} for name in names]
             return _check(
                 "collection_replica_workspaces", "warn",
                 f"Collection replica publication is held: since {hold['since']}, its attempts find "
@@ -1277,8 +1324,8 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
         )
     now, kept, running = time.time(), [], 0
     for workspace in workspaces:
-        if not _has_entries(workspace):
-            continue  # Publication removes an empty folder at its next attempt (replica.kept_workspaces).
+        if not replica.keeps_entry(workspace.parent, workspace.name):
+            continue  # Publication removes a folder that holds no bytes at its next attempt (replica.kept_workspaces).
         newest, size = _workspace_age_and_size(workspace)
         if newest is not None and now - newest < replica.KEPT_WORKSPACE_AGE_SECONDS:
             running += 1
@@ -1288,7 +1335,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     notes = []
     if hold is not None:
         details["hold_lifting"] = {"since": hold["since"], "names": hold["names"]}
-        notes.append("Publication was held by leftover staging entries, and some are gone now, so it "
+        notes.append("Publication was held by leftover staging entries, and too few of them still hold it, so it "
                      "resumes at its next attempt.")
     if unknown is not None:
         details["hold"] = "unknown"
@@ -1310,23 +1357,12 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     return _check(
         "collection_replica_workspaces", "warn",
         " ".join([f"{len(kept)} collection replica staging folder(s) left by interrupted publications hold "
-                  f"{_bytes_text(kept)}. Publication removes only empty folders, and it holds while "
+                  f"{_bytes_text(kept)}. Publication removes only folders that hold no bytes, and it holds while "
                   f"{replica.KEPT_WORKSPACE_CAP} leftover staging entries stay.", *notes]),
         "Each folder holds a copy of the collection store, or files another program put there. "
         "Check each folder that the details list and delete it when you no longer need it.",
         details=details,
     )
-
-
-def _has_entries(folder: Path) -> bool:
-    """Whether ``folder`` still holds a name; an unreadable folder counts as holding, so doctor lists it."""
-    try:
-        with os.scandir(folder) as found:
-            return next(found, None) is not None
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
 
 
 def _entry_bytes(path: Path) -> int | None:
@@ -1457,6 +1493,61 @@ def _check_store_case_twins(vault_root: Path | None) -> DoctorCheck | None:
     )
 
 
+def _check_sensitivity_lineage(vault_root: Path | None) -> DoctorCheck | None:
+    """Compare stored sensitivity lineage with a fresh derivation; None when no policy scope reads a class.
+
+    A fresh derivation reads every stored page, so only a vault whose policy selects by class pays for it.
+    """
+    if vault_root is None or not vault_root.is_dir():
+        return None
+    from .governance import policy
+    from .vault_store import mode, sensitivity_lineage
+
+    try:
+        if not policy.load(vault_root).class_scope_ids:
+            return None
+        in_store_mode, unreadable = mode.store_mode_or_unreadable(vault_root)
+        if unreadable is not None or not in_store_mode:
+            return None  # the vault store checks in this report name an unreadable store
+        found = sensitivity_lineage.compare_with_fresh(vault_root)
+    except (OSError, sqlite3.Error, RuntimeError, ValueError) as error:
+        return _check(
+            "governance.sensitivity", "warn",
+            f"Stored sensitivity lineage could not be compared with a fresh derivation "
+            f"({getattr(error, 'code', type(error).__name__)}).",
+            "Fix the store failure that the vault store checks in this report name, then run doctor again.",
+        )
+    if found["state"] == "absent":
+        return _check(
+            "governance.sensitivity", "warn",
+            "The store keeps no sensitivity lineage yet, so connectors under the policy's class scopes are refused.",
+            "Restart the service on this build; the store derives lineage when it starts.",
+        )
+    if found["missing_count"]:
+        shown = "; ".join(f"{entry['item']} ({', '.join(entry['classes'])})" for entry in found["missing"])
+        return _check(
+            "governance.sensitivity", "fail",
+            f"{found['missing_count']} item(s) lack a sensitivity class that a fresh derivation gives them: {shown}.",
+            "Report this as a defect with this check's details: a filtered connector may read these items.",
+            details=found,
+        )
+    if found["extra_count"] and not found["changes_waiting"]:
+        return _check(
+            "governance.sensitivity", "warn",
+            f"{found['extra_count']} item(s) hold a sensitivity class that a fresh derivation does not give them, "
+            "and no recheck is waiting to remove it.",
+            "Report this as a defect. These items are withheld more than they need to be; nothing is disclosed.",
+            details=found,
+        )
+    waiting = f"; {found['behind']} item(s) wait for the store thread" if found["behind"] else ""
+    return _check(
+        "governance.sensitivity", "pass",
+        f"Stored sensitivity lineage holds every class that a fresh derivation gives {found['compared']} "
+        f"item(s){waiting}.",
+        details=found,
+    )
+
+
 def _check_graph_sync_state(vault_root: Path | None) -> DoctorCheck:
     """graph_sync epoch health: whether the derived graph is servable.
 
@@ -1515,7 +1606,8 @@ def _check_graph_sync_state(vault_root: Path | None) -> DoctorCheck:
                 "graph_sync.state",
                 "warn",
                 "The graph is disabled, so the store serves no graph rows.",
-                "Unset EVERMATTER_DISABLE_GRAPH_INDEX and restart the service to serve the graph.",
+                f"Unset {_setting_spelling('EVERMATTER_DISABLE_GRAPH_INDEX')} and restart the "
+                "service to serve the graph.",
                 details=details,
             )
         return _check(
@@ -1854,7 +1946,7 @@ def _check_rebuild_temp_orphans(vault_root: Path | None) -> DoctorCheck:
     That command must be the reconciling one: the sweeper that actually unlinks
     these files (`graph_sync.sweep_abandoned_temporaries`) has exactly one
     caller, inside `reconcile.reconcile()` and gated on `not dry_run`. Plain
-    `exomem maintain` runs the read-only audit, so naming it told an operator
+    `evermatter maintain` runs the read-only audit, so naming it told an operator
     to run something that exits 0 having reclaimed nothing -- a worse failure
     than naming no command at all, because success is indistinguishable from
     the remedy not applying.
@@ -2046,26 +2138,33 @@ def _check_write_path_env_flags(vault_root: Path | None) -> DoctorCheck:
         if total > 0:
             command = f'evermatter index --vault "{vault_root}" --scope vault'
             level: Status = "fail" if total >= _DEFERRED_BACKLOG_FAIL_TOTAL else "warn"
+            variable = _setting_spelling("EVERMATTER_DISABLE_EVENT_INDEXES")
             return _check(
                 "write_path.env_flags",
                 level,
-                "EVERMATTER_DISABLE_EVENT_INDEXES is set: the service runs no periodic "
+                f"{variable} is set: the service runs no periodic "
                 f"drain, and {total} item(s) are already queued (semantic_upserts="
                 f"{semantic}, full_upserts={full}). This backlog will not shrink on "
                 "its own.",
-                f"Unset EVERMATTER_DISABLE_EVENT_INDEXES, or run `{command}` manually.",
+                f"Unset {variable}, or run `{command}` manually.",
                 details=details,
             )
 
     notes = []
     if not corpus_cache:
-        notes.append("EVERMATTER_DISABLE_CORPUS_CACHE is set (corpus-context cache off).")
+        notes.append(
+            f"{_setting_spelling('EVERMATTER_DISABLE_CORPUS_CACHE')} is set (corpus-context cache off)."
+        )
     if not event_indexes:
-        notes.append("EVERMATTER_DISABLE_EVENT_INDEXES is set (no periodic drain).")
+        notes.append(
+            f"{_setting_spelling('EVERMATTER_DISABLE_EVENT_INDEXES')} is set (no periodic drain)."
+        )
     if unreadable is not None:
         notes.append(f"The queued index work was not inspected: the vault's mode could not be read ({unreadable}).")
     if not graph_scheduling:
-        notes.append("EVERMATTER_DISABLE_GRAPH_SCHEDULING is set (no new graph work).")
+        notes.append(
+            f"{_setting_spelling('EVERMATTER_DISABLE_GRAPH_SCHEDULING')} is set (no new graph work)."
+        )
     if notes:
         return _check(
             "write_path.env_flags",
@@ -2146,7 +2245,7 @@ def _check_frozen_verifier() -> DoctorCheck:
         ),
         ignored_fix
         or (
-            "Either unset EVERMATTER_CLAIM_POLARITY_NLI, or install `uv sync --extra nli` "
+            f"Either unset {_setting_spelling('EVERMATTER_CLAIM_POLARITY_NLI')}, or install `uv sync --extra nli` "
             "and make the resident weights match a pin in the repository registry. "
             "A pin is only ever added in a reviewed diff."
         ),
@@ -2194,11 +2293,12 @@ def _check_sqlite_vec() -> DoctorCheck:
 
 def _check_embeddings_disabled() -> DoctorCheck:
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
+        variable = _setting_spelling("EVERMATTER_DISABLE_EMBEDDINGS")
         return _check(
             "embeddings.enabled",
             "fail",
-            "EVERMATTER_DISABLE_EMBEDDINGS is set, so hybrid/vector search is disabled.",
-            "Unset EVERMATTER_DISABLE_EMBEDDINGS for hybrid search after installing "
+            f"{variable} is set, so hybrid/vector search is disabled.",
+            f"Unset {variable} for hybrid search after installing "
             "`uv sync --extra embeddings`.",
         )
     return _check("embeddings.enabled", "pass", "EVERMATTER_DISABLE_EMBEDDINGS is not set.")
@@ -2681,7 +2781,7 @@ def _windows_process_samples() -> list[tuple[int, int, str, int | None]]:
     """The same census on Windows, where there is no `ps`.
 
     `tasklist` cannot report a command line, and the check's whole filter is a
-    command-line filter -- it has to tell an exomem stdio server from any other
+    command-line filter -- it has to tell an evermatter stdio server from any other
     python.exe, and a media worker child from a session. So this reads
     `Win32_Process` through CIM, which carries `CommandLine` and
     `WorkingSetSize` together.
@@ -2715,8 +2815,8 @@ def _windows_process_samples() -> list[tuple[int, int, str, int | None]]:
     return samples
 
 
-def _list_exomem_processes() -> list[dict[str, object]]:
-    """Every OTHER exomem session process, with what it costs.
+def _list_evermatter_processes() -> list[dict[str, object]]:
+    """Every OTHER evermatter session process, with what it costs.
 
     The census is per-platform because the tools are; the filter is shared,
     because a lane that selects processes differently from the other reports a
@@ -2768,7 +2868,7 @@ _LOOPBACK_SERVICE_HINT = (
 )
 
 def _check_runtime_processes() -> DoctorCheck | None:
-    rows = _list_exomem_processes()
+    rows = _list_evermatter_processes()
     if not rows:
         return None
     memory = process_memory.aggregate_memory(rows)
@@ -2876,12 +2976,13 @@ def _check_embedding_sidecar(vault_root: Path | None) -> DoctorCheck | None:
             f"After installing embeddings, run `{_REBUILD_VECTORS_CMD}`.",
         )
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
+        variable = _setting_spelling("EVERMATTER_DISABLE_EMBEDDINGS")
         return _check(
             "embeddings.sidecar",
             "warn",
-            "Embedding sidecar exists but EVERMATTER_DISABLE_EMBEDDINGS is set, so the live "
+            f"Embedding sidecar exists but {variable} is set, so the live "
             "probe was skipped.",
-            "Unset EVERMATTER_DISABLE_EMBEDDINGS to run the embed+search probe against it.",
+            f"Unset {variable} to run the embed+search probe against it.",
         )
     backend = _resolved_embedding_backend()
     if not _vector_stack_available(backend):
@@ -3025,8 +3126,8 @@ def _check_recall_reembed(vault_root: Path | None) -> DoctorCheck | None:
                 "embeddings.reembed",
                 "warn",
                 f"This cell encodes with {recall} and refuses its {serving['model']} sidecar; "
-                "dense recall is off and EVERMATTER_RECALL_REEMBED=off keeps it off.",
-                "Unset EVERMATTER_RECALL_REEMBED to let the cell re-embed and cut over.",
+                f"dense recall is off and {_setting_spelling('EVERMATTER_RECALL_REEMBED')}=off keeps it off.",
+                f"Unset {_setting_spelling('EVERMATTER_RECALL_REEMBED')} to let the cell re-embed and cut over.",
                 details=state,
             )
         return _check(
@@ -3053,8 +3154,8 @@ def _check_recall_reembed(vault_root: Path | None) -> DoctorCheck | None:
             "warn",
             f"Recall serves {serving['model']} vectors while a sidecar for {building['model']} "
             f"is partly built ({building['paths_done']}/{state['paths_total']} pages); "
-            "EVERMATTER_RECALL_REEMBED=off keeps it from finishing.",
-            "Unset EVERMATTER_RECALL_REEMBED to let the service finish and cut over.",
+            f"{_setting_spelling('EVERMATTER_RECALL_REEMBED')}=off keeps it from finishing.",
+            f"Unset {_setting_spelling('EVERMATTER_RECALL_REEMBED')} to let the service finish and cut over.",
             details=state,
         )
     return _check(
@@ -3139,7 +3240,7 @@ def _check_models_cache() -> DoctorCheck:
     expected = [embeddings.MODEL_NAME]
     # The reranker and the torch CLIP are sentence-transformers models. On a lane
     # that withholds torch they can never be cached, so listing them as misses is
-    # a WARN no action can clear — and `exomem warm`, the remediation, cannot
+    # a WARN no action can clear — and `evermatter warm`, the remediation, cannot
     # fetch them either. The ONNX image tower is expected only where Pillow can
     # decode images; warm skips it otherwise.
     if _serves_reranker_and_clip(backend):
@@ -3300,13 +3401,15 @@ def _check_ocr_second_reader() -> list[DoctorCheck]:
         )
         for name in diagnosis.unshipped
     ]
+    # The value that keeps only the scripts that run; `off` when none does.
+    runnable_value = ",".join(diagnosis.runnable) or "off"
     remedies = {
         "extra": f"Install the `{ocr_second_reader.EXTRA}` extra of the Evermatter package (a managed service gets it with the `media` profile), then restart.",
         "version": f"Install the `{ocr_second_reader.EXTRA}` extra, which pins the RapidOCR version the entry was measured on, then restart.",
         "model-file": f"Reinstall the `{ocr_second_reader.EXTRA}` extra so the RapidOCR wheel's model files are the pinned ones.",
         "artifact": (
             "Run `evermatter warm` to fetch the served artifact now; otherwise the reader fetches it for the first picture "
-            f"that needs it. If this host cannot reach the served-model release, set {variable} to name only the scripts that run."
+            f"that needs it. If this host cannot reach the served-model release, set {variable} to `{runnable_value}`."
         ),
         "always-read": f"Set {always} to installed Tesseract models, because the second reader reads after that pass.",
         "cloud": f"Remove {variable} from the cell's environment.",
@@ -3492,15 +3595,15 @@ def _check_remote_owner_former_audience(vault_root: Path | None) -> list[DoctorC
 
 
 def _check_ha_env() -> list[DoctorCheck]:
+    from .remote_oauth_storage import storage_endpoint
     from .writer_lease import LeaseConfig
 
     checks: list[DoctorCheck] = []
     try:
-        config = LeaseConfig.from_env()
+        LeaseConfig.from_env()
     except ValueError as error:
-        config = None
         checks.append(_check("ha.config", "fail", str(error), "Fix the writer-lease environment configuration."))
-    shared_auth = config is None or config.topology != "single-host" or bool(os.environ.get("EVERMATTER_OAUTH_STORAGE_URL", "").strip())
+    shared_auth = _ha_auth_configured()
     required = {
         "EVERMATTER_BASE_URL": "Set the stable public OAuth origin.",
         "EVERMATTER_JWT_SIGNING_KEY": "Set the stable durable-session signing root.",
@@ -3556,216 +3659,30 @@ def _check_ha_env() -> list[DoctorCheck]:
         else "EVERMATTER_GITHUB_USER_ID is missing or invalid.",
         None if valid_user_id else "Set a positive numeric EVERMATTER_GITHUB_USER_ID.",
     ))
-    credential_values = [
-        os.environ.get("EVERMATTER_LEASE_COORDINATOR_TOKEN", "").strip(),
-        os.environ.get("EVERMATTER_WRITER_LEASE_TOKEN", "").strip(),
-        os.environ.get("EVERMATTER_OAUTH_STORAGE_TOKEN", "").strip(),
-    ]
-    credentials_match = all(credential_values) and len(set(credential_values)) == 1
     if shared_auth:
+        coordinator = os.environ.get("EVERMATTER_LEASE_COORDINATOR_TOKEN", "").strip()
+        writer = os.environ.get("EVERMATTER_WRITER_LEASE_TOKEN", "").strip()
+        storage = os.environ.get("EVERMATTER_OAUTH_STORAGE_TOKEN", "").strip()
+        try:
+            shared = storage_endpoint(os.environ.get("EVERMATTER_WRITER_LEASE_URL", "")) == storage_endpoint(
+                os.environ.get("EVERMATTER_OAUTH_STORAGE_URL", "")
+            )
+        except ValueError:
+            checks.append(_check(
+                "ha.auth.endpoint", "fail", "A coordinator URL is invalid.",
+                "Use HTTP or HTTPS with an optional path. Remove user information, queries and fragments.",
+            ))
+            return checks
+        credentials_match = bool(writer and storage and coordinator == writer and (not shared or storage == writer))
         checks.append(_check(
             "ha.auth.credentials_match",
             "pass" if credentials_match else "fail",
-            "HA coordinator credentials are present and match."
+            "Each endpoint has consistent credentials."
             if credentials_match
-            else "HA coordinator credentials are missing or do not match.",
+            else "An endpoint has missing or conflicting credentials.",
             None if credentials_match else (
-                "Use one bearer value for writer lease, OAuth storage, and the coordinator."
+                "Match the lease token to the coordinator. Set the OAuth token for its storage endpoint."
             ),
-        ))
-    if config is not None and config.topology == "single-host":
-        return checks
-    raw_contracts = os.environ.get("EVERMATTER_HA_SUPPORTED_RUNTIME_CONTRACTS", "").strip()
-    try:
-        contracts = _parse_runtime_contracts(raw_contracts)
-    except ValueError as exc:
-        checks.append(_check(
-            "ha.supported_contracts",
-            "fail",
-            str(exc),
-            "Set EVERMATTER_HA_SUPPORTED_RUNTIME_CONTRACTS to comma-separated positive integers.",
-        ))
-    else:
-        checks.append(_check(
-            "ha.supported_contracts",
-            "pass",
-            f"Accepted runtime contracts: {', '.join(map(str, sorted(contracts)))}.",
-        ))
-    return checks
-
-
-def _parse_runtime_contracts(raw: str = "") -> set[int]:
-    from .runtime_readiness import RUNTIME_CONTRACT
-
-    if not raw:
-        return {RUNTIME_CONTRACT}
-    values: set[int] = set()
-    for part in raw.split(","):
-        text = part.strip()
-        if not text:
-            continue
-        try:
-            value = int(text)
-        except ValueError:
-            raise ValueError(f"Invalid HA runtime contract {text!r}.") from None
-        if value <= 0:
-            raise ValueError(f"Invalid HA runtime contract {text!r}.")
-        values.add(value)
-    if not values:
-        raise ValueError("No valid HA runtime contracts were configured.")
-    return values
-
-
-def _ha_replica_urls(explicit: list[str] | tuple[str, ...] | None) -> list[str]:
-    raw_values = list(explicit or ())
-    if not raw_values:
-        raw_values = os.environ.get("EVERMATTER_HA_REPLICA_URLS", "").split(",")
-    urls: list[str] = []
-    for raw in raw_values:
-        value = raw.strip().rstrip("/")
-        if not value:
-            continue
-        parsed = urllib.parse.urlsplit(value)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError(f"Invalid HA replica URL {value!r}.")
-        if parsed.username or parsed.password or parsed.query or parsed.fragment:
-            raise ValueError(f"HA replica URL must be a credential-free origin: {value!r}.")
-        if parsed.path not in {"", "/"}:
-            raise ValueError(f"HA replica URL must not include a path: {value!r}.")
-        origin = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "", "", ""))
-        if origin not in urls:
-            urls.append(origin)
-    return urls
-
-
-def _evaluate_ha_readiness(
-    body: object, *, supported_contracts: set[int]
-) -> tuple[list[str], dict[str, object]]:
-    from .runtime_readiness import HTTP_TRANSPORT, SERVICE_NAMES
-
-    if not isinstance(body, dict):
-        return ["invalid readiness payload"], {}
-    reasons: list[str] = []
-    if body.get("status") != "ready" or body.get("service") not in SERVICE_NAMES:
-        reasons.append("runtime is not ready")
-    contract = body.get("runtime_contract")
-    if isinstance(contract, bool) or not isinstance(contract, int) or contract not in supported_contracts:
-        reasons.append("runtime contract is unsupported")
-    if body.get("transport") != HTTP_TRANSPORT:
-        reasons.append("HTTP transport is not stateless")
-    replica_id = body.get("replica_id")
-    if not isinstance(replica_id, str) or not replica_id:
-        reasons.append("replica identity is missing")
-    coordination = body.get("coordination")
-    if not isinstance(coordination, dict) or coordination.get("enabled") is not True:
-        reasons.append("writer coordination is disabled")
-    elif coordination.get("coordinator_healthy") is not True:
-        reasons.append("writer coordinator is unavailable")
-    if body.get("takeover_eligible") is not True:
-        reasons.append("replica is not takeover eligible")
-    release = body.get("release")
-    if not isinstance(release, str) or not release:
-        reasons.append("release identity is missing")
-    return reasons, {
-        "replica_id": replica_id,
-        "release": release,
-        "runtime_contract": contract,
-        "transport": body.get("transport"),
-    }
-
-
-def _check_ha_probes(replica_urls: list[str]) -> list[DoctorCheck]:
-    if len(replica_urls) < 2:
-        return [_check(
-            "ha.replica_urls",
-            "fail",
-            "HA probing requires at least two explicit replica origins.",
-            "Pass --replica-url once per replica or set EVERMATTER_HA_REPLICA_URLS.",
-        )]
-    try:
-        supported = _parse_runtime_contracts(
-            os.environ.get("EVERMATTER_HA_SUPPORTED_RUNTIME_CONTRACTS", "").strip()
-        )
-    except ValueError as exc:
-        return [_check("ha.compatibility", "fail", str(exc))]
-
-    checks: list[DoctorCheck] = []
-    identities: list[str] = []
-    releases: list[str] = []
-    failed = False
-    for index, origin in enumerate(replica_urls, start=1):
-        url = f"{origin}/health/ready"
-        try:
-            status, body = _probe_get(url)
-        except Exception as exc:  # noqa: BLE001 - network failure is a diagnostic result
-            checks.append(_check(
-                f"ha.replica.{index}",
-                "fail",
-                f"Could not reach runtime readiness at {origin}: {exc}",
-                "Start or upgrade the replica and verify its private/public origin routing.",
-            ))
-            failed = True
-            continue
-        reasons, details = _evaluate_ha_readiness(body, supported_contracts=supported)
-        if status != 200:
-            reasons.insert(0, f"readiness returned HTTP {status}")
-        if reasons:
-            checks.append(_check(
-                f"ha.replica.{index}",
-                "fail",
-                f"Replica {origin} is ineligible: {', '.join(reasons)}.",
-                "Upgrade or repair this replica before enabling HA failover.",
-                details=details,
-            ))
-            failed = True
-            continue
-        replica_id = str(details["replica_id"])
-        release = str(details["release"])
-        identities.append(replica_id)
-        releases.append(release)
-        checks.append(_check(
-            f"ha.replica.{index}",
-            "pass",
-            f"Replica {replica_id} at {origin} is runtime-compatible (release {release}).",
-            details=details,
-        ))
-
-    duplicates = len(identities) != len(set(identities))
-    if duplicates:
-        failed = True
-    checks.append(_check(
-        "ha.compatibility",
-        "fail" if failed else "pass",
-        (
-            "HA replicas are not safely compatible."
-            if failed
-            else "All HA replicas are compatible and have unique identities."
-        ),
-        (
-            "Fix failing replica checks and ensure every replica ID is unique."
-            if failed
-            else None
-        ),
-    ))
-    if duplicates:
-        checks.append(_check(
-            "ha.replica_identity",
-            "fail",
-            "Two or more ready replicas report the same replica identity.",
-            "Set a unique EVERMATTER_WRITER_LEASE_REPLICA_ID on every replica.",
-        ))
-    if len(set(releases)) > 1:
-        checks.append(_check(
-            "ha.release_drift",
-            "warn",
-            f"Compatible replicas run different releases: {', '.join(sorted(set(releases)))}.",
-            "Finish the rolling deployment when convenient; exact release equality is not required.",
-        ))
-    elif releases:
-        checks.append(_check(
-            "ha.release_drift",
-            "pass",
-            f"All ready replicas run release {releases[0]}.",
         ))
     return checks
 
@@ -3779,22 +3696,6 @@ def _probe_get(url: str) -> tuple[int, object]:
     import httpx
 
     resp = httpx.get(url, timeout=5.0, follow_redirects=False)
-    try:
-        body: object = resp.json()
-    except Exception:  # noqa: BLE001 — non-JSON bodies are fine for probes
-        body = resp.text
-    return resp.status_code, body
-
-
-def _probe_get_authorized(url: str, token: str) -> tuple[int, object]:
-    """Authenticated GET with a short timeout; returns (status, parsed-JSON-or-text).
-
-    Module-level seam so tests fake the transport, mirroring `_probe_get`.
-    """
-    import httpx
-
-    headers = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
-    resp = httpx.get(url, headers=headers, timeout=5.0, follow_redirects=False)
     try:
         body: object = resp.json()
     except Exception:  # noqa: BLE001 — non-JSON bodies are fine for probes
@@ -3841,6 +3742,12 @@ def _check_ha_auth_probes(*, prefix: str = "ha.auth") -> list[DoctorCheck]:
             "Set EVERMATTER_OAUTH_STORAGE_URL, its namespace, and EVERMATTER_OAUTH_STORAGE_TOKEN.",
         )]
 
+    from .remote_oauth_storage import storage_endpoint
+
+    try:
+        storage_endpoint(url)
+    except ValueError as error:
+        return [_check(f"{prefix}.storage_credential", "fail", "The OAuth storage URL is invalid.", str(error))]
     checks: list[DoctorCheck] = []
     try:
         anonymous_status, _ = _probe_state(url, namespace, None)
@@ -3889,7 +3796,7 @@ def _check_ha_auth_probes(*, prefix: str = "ha.auth") -> list[DoctorCheck]:
                 f"{prefix}.storage_credential",
                 "fail",
                 "Coordinator rejected the configured auth-storage credential.",
-                "Set the same bearer on coordinator, writer lease, and OAuth storage.",
+                "Set EVERMATTER_OAUTH_STORAGE_TOKEN to the bearer required by the OAuth storage endpoint.",
             ))
         elif authenticated_status == 200:
             checks.append(_check(
@@ -3909,19 +3816,10 @@ def _check_ha_auth_probes(*, prefix: str = "ha.auth") -> list[DoctorCheck]:
 
 
 def _ha_auth_configured() -> bool:
-    """Whether this environment declares any part of a replica/HA topology."""
-    from .writer_lease import LeaseConfig
+    """Whether the service shares sign-in state through the coordinator, by the rule the service applies."""
+    from .remote_oauth_storage import configured_storage_url
 
-    try:
-        config = LeaseConfig.from_env()
-    except ValueError:
-        return True  # The environment checks report the invalid configuration.
-    if config.topology == "single-host":
-        return bool(os.environ.get("EVERMATTER_OAUTH_STORAGE_URL", "").strip())
-    return any(
-        os.environ.get(key, "").strip()
-        for key in HA_AUTH_ENV_KEYS
-    )
+    return bool(configured_storage_url())
 
 
 def _check_probe_local(port: int = 8765) -> DoctorCheck:
@@ -4088,7 +3986,7 @@ def _check_probe_oauth_discovery(base_url: str) -> DoctorCheck:
 def _check_probe_protected_resource(base_url: str) -> DoctorCheck:
     """The claude.ai registration gate: the connector probes the BARE
     /.well-known/oauth-protected-resource path, and a 404 there aborts the
-    connect flow with `mcp_registration_failed`. exomem serves the path; this
+    connect flow with `mcp_registration_failed`. evermatter serves the path; this
     proves it is live through the actual tunnel."""
     url = f"{base_url}/.well-known/oauth-protected-resource"
     try:
@@ -4146,153 +4044,6 @@ def _check_remote_probes() -> list[DoctorCheck]:
                 "Set EVERMATTER_BASE_URL to the public HTTPS origin, e.g. https://kb.example.com.",
             ))
     return checks
-
-
-_REPLICA_ORIGIN_VARS = {
-    "DESKTOP_REPLICA_ID": "DESKTOP_ORIGIN",
-    "LAPTOP_REPLICA_ID": "LAPTOP_ORIGIN",
-}
-
-
-def _check_edge_ingress_worker_fronting(base_url: str, vault_id: str) -> DoctorCheck:
-    """Unauthenticated GET on a coordinator path must return the worker's 401
-    shape — proves the worker (not a tunnel-direct origin) fronts the apex for
-    coordinator paths (design.md Decision 3, check 1)."""
-    url = f"{base_url}/v1/vaults/{urllib.parse.quote(vault_id, safe='')}/lease"
-    try:
-        status, body = _probe_get(url)
-    except Exception as e:  # noqa: BLE001 - network diagnostic boundary
-        return _check(
-            "edge_ingress.worker_fronting",
-            "fail",
-            f"Could not reach {url}: {e}",
-            "Check DNS binding, tunnel ingress hostname, and worker route coverage for "
-            "the public apex.",
-        )
-    if status == 401 and isinstance(body, dict) and body.get("error") == "unauthorized":
-        return _check(
-            "edge_ingress.worker_fronting",
-            "pass",
-            "Public apex answers the worker's unauthenticated 401 shape on the "
-            "coordinator path.",
-        )
-    return _check(
-        "edge_ingress.worker_fronting",
-        "fail",
-        f"{url} answered status={status} body={body!r}, expected the worker's "
-        "401 {'error': 'unauthorized'} shape.",
-        "The public apex may be served tunnel-direct instead of by the HA worker. Check "
-        "DNS binding, tunnel ingress hostname, and worker route coverage.",
-    )
-
-
-def _check_edge_ingress_provenance(base_url: str, config: LeaseConfig) -> DoctorCheck:
-    """Authenticated GET /__version must succeed and its `deployed_vars` must not
-    have drifted from this origin's expectations (design.md Decision 3, check 2)."""
-    url = f"{base_url}/__version"
-    try:
-        status, body = _probe_get_authorized(url, config.token or "")
-    except Exception as e:  # noqa: BLE001 - network diagnostic boundary
-        return _check(
-            "edge_ingress.provenance",
-            "fail",
-            f"Could not reach {url}: {e}",
-            "Check DNS binding, tunnel ingress hostname, and worker route coverage for "
-            "the public apex.",
-        )
-    if status != 200 or not isinstance(body, dict) or not isinstance(body.get("deployed_vars"), dict):
-        return _check(
-            "edge_ingress.provenance",
-            "fail",
-            f"{url} answered status={status}, expected an authenticated 200 with a "
-            "deployed_vars payload.",
-            "The public apex may not be served by the HA worker beyond /v1/*. Check "
-            "DNS binding, tunnel ingress hostname, and worker route coverage.",
-        )
-    deployed_vars = body["deployed_vars"]
-    drift: list[str] = []
-    timeout_ms = deployed_vars.get("MCP_TOOL_TIMEOUT_MS")
-    if not isinstance(timeout_ms, (int, float)) or isinstance(timeout_ms, bool) or timeout_ms < 60000:
-        drift.append(f"MCP_TOOL_TIMEOUT_MS={timeout_ms!r} is below the 60000ms floor")
-    if not deployed_vars.get("REQUIRE_COORDINATION"):
-        drift.append("REQUIRE_COORDINATION is not truthy")
-    replica_id = config.replica_id or ""
-    replica_configured = any(
-        deployed_vars.get(replica_var) == replica_id and deployed_vars.get(origin_var)
-        for replica_var, origin_var in _REPLICA_ORIGIN_VARS.items()
-    )
-    if not replica_configured:
-        drift.append(
-            f"this origin's replica id {replica_id!r} is not present among the worker's "
-            "replica-id vars with an origin configured"
-        )
-    git_sha = body.get("git_sha")
-    if git_sha == "unlabeled":
-        drift.append("worker was deployed without a labeled git_sha")
-    if drift:
-        return _check(
-            "edge_ingress.provenance",
-            "warn",
-            f"Worker deploy provenance drift: {'; '.join(drift)}.",
-            "Redeploy the worker with the deploy helper and verify MCP_TOOL_TIMEOUT_MS, "
-            "REQUIRE_COORDINATION, and the replica-id/origin vars.",
-            details={"git_sha": git_sha, "deployed_vars": deployed_vars},
-        )
-    return _check(
-        "edge_ingress.provenance",
-        "pass",
-        f"Worker deploy provenance is current (git_sha={git_sha!r}).",
-        details={"git_sha": git_sha},
-    )
-
-
-def _check_edge_ingress_read_routing(base_url: str, config: LeaseConfig) -> DoctorCheck:
-    """Public /health/ready must agree with the coordinator's current lease holder —
-    proves holder-first read routing is intact (design.md Decision 3, check 3)."""
-    from .writer_lease import LeaseCoordinatorClient
-
-    url = f"{base_url}/health/ready"
-    try:
-        status, body = _probe_get(url)
-    except Exception as e:  # noqa: BLE001 - network diagnostic boundary
-        return _check(
-            "edge_ingress.read_routing",
-            "fail",
-            f"Could not reach {url}: {e}",
-            "Check DNS binding, tunnel ingress hostname, and worker route coverage for "
-            "the public apex.",
-        )
-    if not isinstance(body, dict):
-        return _check(
-            "edge_ingress.read_routing",
-            "fail",
-            f"{url} answered status={status} with a non-JSON body.",
-        )
-    reported_replica = body.get("replica_id")
-    try:
-        record = LeaseCoordinatorClient(config).status()
-    except OpError as e:
-        return _check(
-            "edge_ingress.read_routing",
-            "fail",
-            f"Could not confirm the coordinator's current lease holder: {e}",
-            "Check the writer-lease coordinator URL, credentials, and health.",
-        )
-    if reported_replica == record.holder:
-        return _check(
-            "edge_ingress.read_routing",
-            "pass",
-            f"Public /health/ready replica ({reported_replica!r}) matches the "
-            "coordinator's current lease holder.",
-        )
-    return _check(
-        "edge_ingress.read_routing",
-        "fail",
-        f"Public /health/ready reports replica {reported_replica!r}, but the "
-        f"coordinator's current lease holder is {record.holder!r}.",
-        "Investigate holder-first read routing at the HA edge worker.",
-        details={"reported_replica": reported_replica, "lease_holder": record.holder},
-    )
 
 
 def _check_latency() -> DoctorCheck:
@@ -4728,6 +4479,30 @@ def _check_unattended_upgrade() -> DoctorCheck:
             f"the last unattended install {refreshed}completed",
             details=report,
         )
+    if report.get("outcome") == "deferred":
+        # scripts/_unattended-upgrade.sh writes `deferred` for a run that waited for a busy service and changed nothing,
+        # with `deferred_since` from the first deferral in a row.
+        since = report.get("deferred_since")
+        try:
+            hours = (time.time() - calendar.timegm(time.strptime(since, "%Y-%m-%dT%H:%M:%SZ"))) / 3600
+        except (TypeError, ValueError):
+            hours = None
+        if hours is not None and hours >= _UNATTENDED_DEFERRAL_WARN_HOURS:
+            return _check(
+                "upgrade.unattended",
+                "warn",
+                f"the unattended install has deferred since {since} ({hours:.0f} h) because background work did not "
+                "pause within the wait; the service stays on its current release",
+                "Run `bash scripts/upgrade.sh --unattended` at a quiet time; the report's detail names the work "
+                "that held it.",
+                details=report,
+            )
+        return _check(
+            "upgrade.unattended",
+            "pass",
+            "the last unattended install waited for the busy service and changed nothing; the next run retries",
+            details=report,
+        )
     step = report.get("step") or "an unnamed step"
     if report.get("outcome") == "running":
         message = (
@@ -4790,10 +4565,11 @@ def _check_unattended_upgrade() -> DoctorCheck:
 def _check_legacy_tool_references() -> DoctorCheck:
     """Warn about permission rules and hooks of the user's that no server answers any more.
 
-    A rule that names `mcp__exomem__` matches while the client holds an `exomem` server, and one
-    that names the plugin's `mcp__plugin_exomem_exomem__` matches while an `exomem` plugin is
-    enabled. Each is dead once nothing answers it. A warning, never a failure: the install works
-    either way. Read-only; setup never edits what the user wrote.
+    A rule that names `client_config.LEGACY_TOOL_PREFIX` matches while the client holds a
+    `client_config.LEGACY_SERVER_NAME` server, and one that names
+    `client_config.LEGACY_PLUGIN_TOOL_PREFIX` matches while a `client_config.LEGACY_SERVER_NAME`
+    plugin is enabled. Each is dead once nothing answers it. A warning, never a failure: the
+    install works either way. Read-only; setup never edits what the user wrote.
     """
     from . import client_config
     from .install_skill import client_home
@@ -4819,10 +4595,11 @@ def _check_legacy_tool_references() -> DoctorCheck:
             "migration.tool_prefix",
             "pass",
             f"checked {checked}: no permission rule or hook there names "
-            f"`{client_config.LEGACY_TOOL_PREFIX}` in a client without an `exomem` server, or "
-            f"`{client_config.LEGACY_PLUGIN_TOOL_PREFIX}` in a Claude Code without an `exomem` "
-            "plugin. A rule that still names one matches that server or plugin. "
-            "Rules kept anywhere else are not read.",
+            f"`{client_config.LEGACY_TOOL_PREFIX}` in a client without an "
+            f"`{client_config.LEGACY_SERVER_NAME}` server, or "
+            f"`{client_config.LEGACY_PLUGIN_TOOL_PREFIX}` in a Claude Code without an "
+            f"`{client_config.LEGACY_SERVER_NAME}` plugin. A rule that still names one matches "
+            "that server or plugin. Rules kept anywhere else are not read.",
         )
     listed = "; ".join(f"{ref.kind} {ref.name} in {ref.path}" for ref in dead)
     return _check(
@@ -4850,20 +4627,20 @@ def _check_legacy_tool_references() -> DoctorCheck:
     )
 
 
-def _check_edge_ingress(*, probe: bool) -> list[DoctorCheck]:
-    """Doctor's `edge-ingress` section (design.md Decision 3): verifies the public
-    apex is fronted by the HA edge worker rather than tunnel-direct. Skipped
-    entirely when writer-lease coordination is disabled; single-host probes only its coordinator."""
+def _check_writer_lease(*, probe: bool) -> list[DoctorCheck]:
+    """Doctor's writer-lease section: the lease settings and, with --probe, the local coordinator.
+
+    Skipped entirely when writer-lease coordination is not configured."""
     if not (os.environ.get("EVERMATTER_WRITER_LEASE_URL", "").strip()
             or os.environ.get("EVERMATTER_WRITER_LEASE_TOPOLOGY", "").strip()):
         return []
-    from .writer_lease import LeaseConfig
+    from .writer_lease import LeaseConfig, LeaseCoordinatorClient
 
     try:
         config = LeaseConfig.from_env()
     except ValueError as e:
         return [_check(
-            "edge_ingress.config",
+            "writer_lease.config",
             "fail",
             str(e),
             "Fix the writer-lease environment configuration.",
@@ -4874,7 +4651,7 @@ def _check_edge_ingress(*, probe: bool) -> list[DoctorCheck]:
     checks: list[DoctorCheck] = []
     if config.ttl_seconds < 30:
         checks.append(_check(
-            "edge_ingress.lease_ttl",
+            "writer_lease.lease_ttl",
             "warn",
             f"EVERMATTER_WRITER_LEASE_TTL is {config.ttl_seconds:g}s, below the supported "
             "floor of 30s.",
@@ -4882,7 +4659,7 @@ def _check_edge_ingress(*, probe: bool) -> list[DoctorCheck]:
         ))
     else:
         checks.append(_check(
-            "edge_ingress.lease_ttl",
+            "writer_lease.lease_ttl",
             "pass",
             f"EVERMATTER_WRITER_LEASE_TTL is {config.ttl_seconds:g}s (>= 30s floor).",
         ))
@@ -4890,45 +4667,27 @@ def _check_edge_ingress(*, probe: bool) -> list[DoctorCheck]:
     if not probe:
         return checks
 
-    if config.topology == "single-host":
-        from .writer_lease import LeaseCoordinatorClient
-
-        client = LeaseCoordinatorClient(config)
-        try:
-            client.status()
-        except OpError as error:
-            checks.append(_check("writer_lease.coordinator", "fail", str(error),
-                                 "Check the local coordinator service and writer credential."))
-        else:
-            checks.append(_check("writer_lease.coordinator", "pass", "The local coordinator answers the lease status request."))
-        # A reachable coordinator can still leave writer authority unauthenticated.
-        try:
-            status = client.anonymous_status_code()
-        except OpError as error:
-            checks.append(_check("writer_lease.anonymous_rejected", "fail", str(error),
-                                 "Check the local coordinator before verifying anonymous rejection."))
-        else:
-            checks.append(_check(
-                "writer_lease.anonymous_rejected", "pass" if status == 401 else "fail",
-                "The local coordinator rejects anonymous lease status requests (HTTP 401)."
-                if status == 401 else f"The local coordinator returned HTTP {status} for anonymous lease status; expected HTTP 401.",
-                None if status == 401 else "Require the writer bearer credential on the local coordinator.",
-            ))
-        return checks
-
-    base_url = os.environ.get("EVERMATTER_BASE_URL", "").strip().rstrip("/")
-    if not base_url:
+    client = LeaseCoordinatorClient(config)
+    try:
+        client.status()
+    except OpError as error:
+        checks.append(_check("writer_lease.coordinator", "fail", str(error),
+                             "Check the local coordinator service and writer credential."))
+    else:
+        checks.append(_check("writer_lease.coordinator", "pass", "The local coordinator answers the lease status request."))
+    # A reachable coordinator can still leave writer authority unauthenticated.
+    try:
+        status = client.anonymous_status_code()
+    except OpError as error:
+        checks.append(_check("writer_lease.anonymous_rejected", "fail", str(error),
+                             "Check the local coordinator before verifying anonymous rejection."))
+    else:
         checks.append(_check(
-            "edge_ingress.base_url",
-            "fail",
-            "EVERMATTER_BASE_URL is not set; cannot probe the public ingress.",
-            "Set EVERMATTER_BASE_URL to the public HTTPS origin.",
+            "writer_lease.anonymous_rejected", "pass" if status == 401 else "fail",
+            "The local coordinator rejects anonymous lease status requests (HTTP 401)."
+            if status == 401 else f"The local coordinator returned HTTP {status} for anonymous lease status; expected HTTP 401.",
+            None if status == 401 else "Require the writer bearer credential on the local coordinator.",
         ))
-        return checks
-
-    checks.append(_check_edge_ingress_worker_fronting(base_url, config.vault_id or ""))
-    checks.append(_check_edge_ingress_provenance(base_url, config))
-    checks.append(_check_edge_ingress_read_routing(base_url, config))
     return checks
 
 
@@ -5007,7 +4766,6 @@ def doctor(
     vault: str | None = None,
     profile: Profile | None = None,
     probe: bool = False,
-    replica_urls: list[str] | tuple[str, ...] | None = None,
     canary_observes_another_service: bool = False,
 ) -> DoctorReport:
     profile = resolve_profile(profile)
@@ -5020,7 +4778,6 @@ def doctor(
         vault_check,
         profile=profile,
         probe=probe,
-        replica_urls=replica_urls,
         canary_observes_another_service=canary_observes_another_service,
     )
 
@@ -5028,7 +4785,7 @@ def doctor(
 # The resolved vault must cover the complete report, including nested census reads.
 @ownership_reader
 def _doctor_report(
-    vault_root, vault_check, *, profile, probe, replica_urls, canary_observes_another_service=False
+    vault_root, vault_check, *, profile, probe, canary_observes_another_service=False
 ):
     lock_parity = _check_editable_lock_parity(profile)
     checks: list[DoctorCheck] = [
@@ -5071,6 +4828,9 @@ def _doctor_report(
     store_case_twins = _check_store_case_twins(vault_root)
     if store_case_twins is not None:
         checks.append(store_case_twins)
+    sensitivity_lineage = _check_sensitivity_lineage(vault_root)
+    if sensitivity_lineage is not None:
+        checks.append(sensitivity_lineage)
     runtime_processes = _check_runtime_processes()
     if runtime_processes is not None:
         checks.append(runtime_processes)
@@ -5146,27 +4906,10 @@ def _doctor_report(
         if probe:
             if _ha_auth_configured():
                 checks.extend(_check_ha_auth_probes())
-            from .writer_lease import LeaseConfig
-
-            try:
-                config = LeaseConfig.from_env()
-            except ValueError:
-                pass  # The environment and coordinator sections expose this failure.
-            else:
-                if config.topology != "single-host":
-                    try:
-                        urls = _ha_replica_urls(replica_urls)
-                    except ValueError as exc:
-                        checks.append(_check(
-                            "ha.replica_urls", "fail", str(exc),
-                            "Pass credential-free replica origins such as https://replica.example.com.",
-                        ))
-                    else:
-                        checks.extend(_check_ha_probes(urls))
 
     # Not profile-gated: any profile can run with writer-lease coordination
-    # enabled, and the section self-skips when it is not (design.md Decision 3).
-    checks.extend(_check_edge_ingress(probe=probe))
+    # enabled, and the section self-skips when it is not.
+    checks.extend(_check_writer_lease(probe=probe))
     checks.append(_check_observability())
     checks.append(_check_latency())
     checks.append(_check_mcp_clients())

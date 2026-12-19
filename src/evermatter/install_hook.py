@@ -4,9 +4,9 @@ Ships two bundled hooks (each a Python script + a bash wrapper) and registers th
 in the target client's hook config, so a friend gets the full reliable KB loop
 with one command:
 
-- `_hooks/exomem_capture_nudge.py`  (via `exomem-capture-nudge.sh`)  → a `Stop` hook (WRITE):
+- `_hooks/evermatter_capture_nudge.py`  (via `evermatter-capture-nudge.sh`)  → a `Stop` hook (WRITE):
   captures durable conclusions at stepping-stones instead of waiting to be told.
-- `_hooks/exomem_retrieve_nudge.py` (via `exomem-retrieve-nudge.sh`) → a `UserPromptSubmit`
+- `_hooks/evermatter_retrieve_nudge.py` (via `evermatter-retrieve-nudge.sh`) → a `UserPromptSubmit`
   hook (READ): reminds the agent to consult the KB before answering.
 
 The registered command is **machine-agnostic** — `bash ~/.claude/hooks/<name>.sh`,
@@ -61,15 +61,26 @@ from .hook_stamp import STAMP_NAME
 _HOOK_DIR_SRC = Path(__file__).parent / "_hooks"
 # (python script, bash wrapper, hook event) — the hooks this installs.
 _HOOK_SPECS = (
-    ("exomem_capture_nudge.py", "exomem-capture-nudge.sh", "Stop"),
-    ("exomem_retrieve_nudge.py", "exomem-retrieve-nudge.sh", "UserPromptSubmit"),
+    ("evermatter_capture_nudge.py", "evermatter-capture-nudge.sh", "Stop"),
+    ("evermatter_retrieve_nudge.py", "evermatter-retrieve-nudge.sh", "UserPromptSubmit"),
 )
-_CONTINUATION_SCRIPT = "exomem_continuation_checkpoint.py"
-_LOCAL_CREDENTIAL_SCRIPT = "exomem_local_credentials.py"
-_CONTINUATION_WRAPPER = "exomem-continuation-checkpoint.sh"
+_CONTINUATION_SCRIPT = "evermatter_continuation_checkpoint.py"
+_LOCAL_CREDENTIAL_SCRIPT = "evermatter_local_credentials.py"
+_CONTINUATION_WRAPPER = "evermatter-continuation-checkpoint.sh"
 _CONTINUATION_LEGACY = (
     "kb_continuation_checkpoint.py",
     "kb-continuation-checkpoint.sh",
+)
+# The names this hook shipped under before the Evermatter rename; installed copies keep them.
+_CONTINUATION_PREVIOUS = (
+    "exomem_continuation_checkpoint.py",
+    "exomem-continuation-checkpoint.sh",
+)
+# The (script, wrapper) pairs the retrieve hook shipped under before the rename, in
+# newest-first order. Pruning matches the installed script path, so render an
+# expected entry for each name a prior release used.
+_RETRIEVE_PREVIOUS_NAMES = (
+    ("exomem_retrieve_nudge.py", "exomem-retrieve-nudge.sh"),
 )
 _CONTINUATION_EVENTS = {
     "claude": (
@@ -82,6 +93,12 @@ _CONTINUATION_EVENTS = {
         ("SessionStart", "compact|resume"),
     ),
 }
+# The retrieve hook's session-start entry (`_session_start_item`). Claude Code sends the first
+# prompt once synchronous SessionStart hooks end. Codex runs them after the prompt is submitted and waits for them.
+SESSION_START_FLAG = "--session-start"
+_SESSION_START_CLIENTS = ("claude", "codex")
+# Above the hook's 7 s session-start budget, with room for the interpreter start.
+SESSION_START_TIMEOUT = 10
 DEFAULT_CLIENT = "claude"
 SUPPORTED_CLIENTS = ("claude", "codex")
 SUPPORTED_ACTIVATION_MODES = ("mcp", "working-set")
@@ -124,19 +141,25 @@ def _is_conventional_hook_dir(hook_dir: Path, client: str) -> bool:
 
 # Substrings identifying a previously-installed nudge entry, so re-running is
 # idempotent and supersedes older entries (incl. the absolute-python-path form).
-# BOTH the legacy `kb_*`/`kb-*` names AND the current `exomem_*`/`exomem-*` names are
-# listed, so re-running install-hook cleanly migrates a machine off the old kb entry.
-_MARKERS = (
-    "kb_capture_nudge",
-    "kb_retrieve_nudge",
-    "kb-capture-nudge",
-    "kb-retrieve-nudge",
+# The legacy `kb_*`/`kb-*` names and the previous `exomem_*`/`exomem-*` names stay
+# listed beside the current `evermatter_*`/`evermatter-*` names: a machine installed
+# under either old name keeps entries and files by those names until a re-run of
+# install-hook (or the upgrade refresh) moves it, and uninstall must still find them.
+_LEGACY_MARKERS = ("kb_capture_nudge", "kb_retrieve_nudge", "kb-capture-nudge", "kb-retrieve-nudge")
+_PREVIOUS_MARKERS = (
     "exomem_capture_nudge",
     "exomem_retrieve_nudge",
     "exomem-capture-nudge",
     "exomem-retrieve-nudge",
 )
-_LEGACY_MARKERS = ("kb_capture_nudge", "kb_retrieve_nudge", "kb-capture-nudge", "kb-retrieve-nudge")
+_MARKERS = (
+    *_LEGACY_MARKERS,
+    *_PREVIOUS_MARKERS,
+    "evermatter_capture_nudge",
+    "evermatter_retrieve_nudge",
+    "evermatter-capture-nudge",
+    "evermatter-retrieve-nudge",
+)
 
 
 def _normalize_client(client: str) -> str:
@@ -165,8 +188,15 @@ def _default_home(client: str) -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")).expanduser()
 
 
+# Codex runs its hooks with `-s -E`: the bundled scripts need only the standard library, and a user's site
+# packages or PYTHONPATH must not shadow it inside a hook.
+_CODEX_PYTHON_FLAGS = "-s -E"
+# `-E` also drops PYTHONUTF8, so a Windows hook would read a non-ASCII prompt in the locale's code page.
+_CODEX_WINDOWS_PYTHON_FLAGS = f"{_CODEX_PYTHON_FLAGS} -X utf8"
+
+
 def _windows_python_command(script: Path) -> str:
-    return f'python "{script}"'
+    return f'python {_CODEX_WINDOWS_PYTHON_FLAGS} "{script}"'
 
 
 def _quote_unix(value: str) -> str:
@@ -185,6 +215,16 @@ def _activation_mode(value: str | None) -> str | None:
     if value is not None and value not in SUPPORTED_ACTIVATION_MODES:
         raise ValueError(f"unsupported activation mode {value!r}; expected {SUPPORTED_ACTIVATION_MODES}")
     return value
+
+
+def _is_implicit_home(client: str, hook_home: Path | None) -> bool:
+    """True when the hook would resolve *hook_home* by itself, with no `--hook-home` argument.
+
+    A shared home set in the installing shell may be absent where the client runs its hooks, so it never counts.
+    """
+    if hook_home is None or os.environ.get("EVERMATTER_HOOK_HOME") or os.environ.get("EXOMEM_HOOK_HOME"):
+        return False
+    return Path(hook_home).expanduser().absolute() == _default_home(client).absolute()
 
 
 def _profile_home(client: str, settings_path: Path | None) -> Path:
@@ -220,7 +260,7 @@ def _command_for(
     if activation_mode is not None:
         name = script or wrapper.removesuffix(".sh").replace("-", "_") + ".py"
         command = (
-            f"python3 {shlex.quote((hook_dir / name).absolute().as_posix())}"
+            f"python3 {_CODEX_PYTHON_FLAGS} {shlex.quote((hook_dir / name).absolute().as_posix())}"
             if client == "codex"
             else f"bash {shlex.quote((hook_dir / wrapper).absolute().as_posix())}"
         )
@@ -231,8 +271,8 @@ def _command_for(
     if client == "codex":
         py_name = script or wrapper.removesuffix(".sh").replace("-", "_") + ".py"
         if _is_conventional_hook_dir(hook_dir, "codex"):
-            return f"python3 ~/.codex/hooks/{py_name}"
-        return f'python3 {_quote_unix((hook_dir / py_name).as_posix())}'
+            return f"python3 {_CODEX_PYTHON_FLAGS} ~/.codex/hooks/{py_name}"
+        return f'python3 {_CODEX_PYTHON_FLAGS} {_quote_unix((hook_dir / py_name).as_posix())}'
     if _is_conventional_hook_dir(hook_dir, "claude"):
         return f"bash ~/.claude/hooks/{wrapper}"
     return f'bash {_quote_unix((hook_dir / wrapper).as_posix())}'
@@ -248,15 +288,14 @@ def _command_windows_for(
 ) -> str | None:
     if _normalize_client(client) != "codex":
         return None
+    # Only a Windows host knows its own native paths: from any other host this would be a POSIX path that cannot
+    # run on Windows. `_merged_config` keeps the owner's existing Windows command instead.
+    if os.name != "nt":
+        return None
     if activation_mode is not None:
-        try:
-            script_arg = _quote_windows(str((Path(hook_dir).expanduser() / script).absolute()))
-            home_arg = _quote_windows(str(hook_home))
-        except ValueError:
-            if os.name == "nt":
-                raise
-            return None
-        command = f"python {script_arg} --client {client} --hook-home {home_arg}"
+        script_arg = _quote_windows(str((Path(hook_dir).expanduser() / script).absolute()))
+        home_arg = _quote_windows(str(hook_home))
+        command = f"python {_CODEX_WINDOWS_PYTHON_FLAGS} {script_arg} --client {client} --hook-home {home_arg}"
         if script != _CONTINUATION_SCRIPT:
             command += f" --activation-mode {activation_mode}"
         return command
@@ -341,7 +380,7 @@ def _require_trusted_directory(directory) -> None:
     """
     if os.name == "nt":
         return
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     absolute = directory.path.absolute()
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -440,7 +479,7 @@ def _is_alternate_link_value(name: str, value: str) -> bool:
     that was already trusted, so an absolute value, a parent-directory value,
     and any other separator are all rejected here rather than resolved.
     """
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     try:
         safe._validate_child_name(value)
@@ -462,7 +501,7 @@ def _resolved_config_name(directory, name: str, display_path: Path) -> str:
     parent directory, not `##`-suffixed, missing, or itself a link -- the last
     because `_existing_kind` reports the link rather than what it points at.
     """
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     kind = safe._existing_kind(directory, name)
     if kind is None or not stat.S_ISLNK(kind):
@@ -484,7 +523,7 @@ def _resolved_config_name(directory, name: str, display_path: Path) -> str:
 
 
 def _read_json(path: Path) -> tuple[dict | None, str | None]:
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     try:
         with safe._open_secure_directory(path.parent, create=False) as directory:
@@ -575,7 +614,7 @@ def _continuation_command(
             script=_CONTINUATION_SCRIPT,
         )
         windows = _command_windows_for(_CONTINUATION_SCRIPT, hook_dir, client=client)
-        return f"{command} --client codex", f"{windows} --client codex"
+        return f"{command} --client codex", (f"{windows} --client codex" if windows is not None else None)
     command = _command_for(_CONTINUATION_WRAPPER, hook_dir, client=client)
     return f"{command} {CLAUDE_CONTINUATION_CLIENT_ARG}", None
 
@@ -598,6 +637,7 @@ def _continuation_items(
             "command": command,
             "commandWindows": command_windows,
             "timeout": 5,
+            "implicit_home": activation_mode is not None and _is_implicit_home(client, hook_home),
         }
         for event, matcher in _CONTINUATION_EVENTS[client]
     ]
@@ -627,17 +667,25 @@ def _nudge_item(
             hook_home=hook_home, activation_mode=activation_mode,
         ),
         "timeout": timeout,
+        "implicit_home": activation_mode is not None and _is_implicit_home(client, hook_home),
     }
 
 
-def _refresh_items(hook_dir: Path, client: str, home: Path) -> list[dict]:
-    from ._hooks import exomem_retrieve_nudge as retrieve
+def _refresh_items(
+    hook_dir: Path,
+    client: str,
+    home: Path,
+    *,
+    script: str = "evermatter_retrieve_nudge.py",
+    wrapper: str = "evermatter-retrieve-nudge.sh",
+) -> list[dict]:
+    from ._hooks import evermatter_retrieve_nudge as retrieve
 
     items = []
     for event in retrieve.REFRESH_HOST_CONTRACTS[client]["events"]:
         item = _nudge_item(
-            "exomem_retrieve_nudge.py",
-            "exomem-retrieve-nudge.sh",
+            script,
+            wrapper,
             event,
             hook_dir,
             client,
@@ -657,6 +705,26 @@ def _refresh_items(hook_dir: Path, client: str, home: Path) -> list[dict]:
     return items
 
 
+def _session_start_item(
+    hook_dir: Path,
+    client: str,
+    home: Path,
+    *,
+    script: str = "evermatter_retrieve_nudge.py",
+    wrapper: str = "evermatter-retrieve-nudge.sh",
+) -> dict:
+    """The retrieve hook's synchronous `SessionStart` entry for every source, which fetches the session context.
+
+    Separate from the refresh entry on the same event: each entry keeps one job (`_is_matching_entry`).
+    """
+    item = _nudge_item(script, wrapper, "SessionStart", hook_dir, client, home, "mcp", SESSION_START_TIMEOUT)
+    item.update(kind="session_start", activation_mode="mcp")
+    item["command"] += f" {SESSION_START_FLAG}"
+    if item.get("commandWindows"):
+        item["commandWindows"] += f" {SESSION_START_FLAG}"
+    return item
+
+
 def _command_basenames(command: str) -> set[str]:
     return set(re.findall(r"[A-Za-z0-9_.-]+(?:\.py|\.sh)(?=[\"'\s]|$)", command))
 
@@ -668,8 +736,12 @@ def _has_client_arg(command: str, client: str) -> bool:
 def _is_matching_entry(hook: dict, item: dict) -> bool:
     command = f"{hook.get('command', '')} {hook.get('commandWindows', '')}"
     if item.get("kind") != "continuation":
+        # The session-start entry shares the retrieve script and the SessionStart event with the refresh entry; its
+        # own flag keeps the two from replacing each other. Prompt and refresh entries still replace each other.
+        if (SESSION_START_FLAG in command.split()) != (item.get("kind") == "session_start"):
+            return False
         # Closed installed script names distinguish retrieval from capture on shared events.
-        stem = Path(item["script"]).stem.removeprefix("exomem_")
+        stem = Path(item["script"]).stem.removeprefix("evermatter_")
         return any(
             marker in command
             for marker in _MARKERS
@@ -678,7 +750,7 @@ def _is_matching_entry(hook: dict, item: dict) -> bool:
     names = _command_basenames(command)
     if names.intersection(_CONTINUATION_LEGACY):
         return True
-    current = {_CONTINUATION_SCRIPT, _CONTINUATION_WRAPPER}
+    current = {_CONTINUATION_SCRIPT, _CONTINUATION_WRAPPER, *_CONTINUATION_PREVIOUS}
     return bool(current.intersection(names)) and _has_client_arg(command, item["client"])
 
 
@@ -713,6 +785,62 @@ def _configured_item(data: dict | None, item: dict) -> bool:
             )
             for group in groups
         )
+    return _holds_one_exact_entry(groups, item)
+
+
+def _hook_argv(command: object) -> tuple[list[str], list[str]] | None:
+    """Split a hook command into its launch (interpreter, flags, script) and the hook's own arguments."""
+    if not isinstance(command, str):
+        return None
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return None
+    for index, token in enumerate(argv):
+        if token.endswith((".py", ".sh")):
+            return argv[: index + 1], argv[index + 1 :]
+    return None
+
+
+def _without_home(arguments: list[str]) -> list[str]:
+    if "--hook-home" not in arguments:
+        return arguments
+    at = arguments.index("--hook-home")
+    return arguments[:at] + arguments[at + 2 :]
+
+
+def _windows_command_fits(command_windows: object, item: dict) -> bool:
+    """True when an owner's Windows command runs isolated and passes the hook what the item's command passes.
+
+    Off Windows the installer cannot write a Windows command, so it keeps the owner's only when it does the same
+    job; a stale one (another mode, no isolation flags) is dropped and the Windows host writes a fresh one.
+    """
+    windows, expected = _hook_argv(command_windows), _hook_argv(item.get("command"))
+    if windows is None or expected is None:
+        return False
+    launch, arguments = windows
+    return {"-s", "-E"} <= set(launch[1:-1]) and _without_home(arguments) == _without_home(expected[1])
+
+
+def _same_command(command: object, item: dict) -> bool:
+    """True when *command* runs what the item's command runs.
+
+    An owner's entry may leave out `--hook-home` when the home is the one the hook resolves by itself;
+    rewriting it would dirty a tracked config for no change in behaviour.
+    """
+    expected = item.get("command")
+    if command == expected:
+        return True
+    if not item.get("implicit_home"):
+        return False
+    found, rendered = _hook_argv(command), _hook_argv(expected)
+    if found is None or rendered is None:
+        return False
+    launch, arguments = rendered
+    return "--hook-home" in arguments and found == (launch, _without_home(arguments))
+
+
+def _holds_one_exact_entry(groups: list, item: dict) -> bool:
     owned = 0
     exact = 0
     for group in groups:
@@ -728,13 +856,17 @@ def _configured_item(data: dict | None, item: dict) -> bool:
             if not isinstance(entry, dict) or not _is_matching_entry(entry, item):
                 continue
             owned += 1
-            command_windows_exact = entry.get("commandWindows") == item.get("commandWindows")
-            if item.get("commandWindows") is None:
-                command_windows_exact = command_windows_exact and "commandWindows" not in entry
+            # With no Windows command of its own (any client but Codex on Windows), the installer has no opinion on
+            # the entry's: an owner's Windows command written on that host stands.
+            command_windows_exact = (
+                entry.get("commandWindows") == item["commandWindows"]
+                if item.get("commandWindows") is not None
+                else "commandWindows" not in entry or _windows_command_fits(entry["commandWindows"], item)
+            )
             if (
                 matcher_exact
                 and entry.get("type") == "command"
-                and entry.get("command") == item.get("command")
+                and _same_command(entry.get("command"), item)
                 and command_windows_exact
                 and entry.get("timeout") == item.get("timeout")
             ):
@@ -763,6 +895,7 @@ def _file_mtime(path: Path) -> float | None:
 
 
 def _cache_summary(client: str, home: Path | None = None) -> dict:
+    # Keeps the pre-rename name; a separate change renames the state directories with migration.
     cache = (home or _default_home(client)) / ".cache" / "exomem-nudge"
     entries: list[Path] = []
     try:
@@ -781,7 +914,10 @@ def _cache_summary(client: str, home: Path | None = None) -> dict:
 
 def _log_summary(client: str, kind: str, home: Path | None = None) -> dict:
     home = home or _default_home(client)
-    path = home / f"exomem-{kind}-nudge.log"
+    path = home / f"evermatter-{kind}-nudge.log"
+    if not path.exists() and (home / f"exomem-{kind}-nudge.log").exists():
+        # A hook installed before the rename keeps logging under the old name until it is refreshed.
+        path = home / f"exomem-{kind}-nudge.log"
     mtime = _file_mtime(path)
     return {
         "path": str(path),
@@ -791,7 +927,7 @@ def _log_summary(client: str, kind: str, home: Path | None = None) -> dict:
 
 
 def _script_status(hook_dir: Path, script: str, wrapper: str) -> dict:
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     items = {}
     directory = None
@@ -846,7 +982,7 @@ def _script_status(hook_dir: Path, script: str, wrapper: str) -> dict:
 
 
 def _safe_file_status_at(directory, name: str, display_path: Path) -> dict:
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     safe_regular = False
     mode_ok = False
@@ -896,7 +1032,7 @@ def _path_mode_ok(path: Path, expected: int, *, directory: bool) -> bool:
 
 
 def _metadata_log_runtime_summary(root: Path) -> dict:
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     path = root / "events.log"
     if not path.exists() and not path.is_symlink():
@@ -932,7 +1068,7 @@ def _metadata_log_runtime_summary(root: Path) -> dict:
 
 
 def _continuation_runtime_summary(client: str, home: Path | None = None) -> dict:
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     home = home or _default_home(client)
     root = home / ".cache" / "exomem-continuation" / client
@@ -1185,7 +1321,7 @@ def check_hooks(
             )
 
         if activation_mode is not None:
-            from ._hooks import exomem_continuation_checkpoint as safe
+            from ._hooks import evermatter_continuation_checkpoint as safe
 
             try:
                 safe.validate_nudge_home(home, client)
@@ -1231,7 +1367,7 @@ def check_hooks(
 
         scripts = {}
         if activation_mode is not None and activation_mode != "mcp":
-            from ._hooks import exomem_retrieve_nudge as retrieve
+            from ._hooks import evermatter_retrieve_nudge as retrieve
 
             refresh = retrieve.refresh_capabilities(client, "disabled")
         else:
@@ -1298,6 +1434,17 @@ def check_hooks(
                         "pass" if configured else "fail",
                         f"{item['event']} checkpoint interception is {'configured' if configured else 'unavailable'}",
                     )
+
+        if activation_mode == "mcp" and client in _SESSION_START_CLIENTS:
+            if data is None:
+                unevaluated("config.SessionStart.session_context")
+            else:
+                configured = _configured_item(data, _session_start_item(hd, client, home))
+                add(
+                    "config.SessionStart.session_context",
+                    "pass" if configured else "fail",
+                    f"the session-start fetch is {'configured' if configured else 'not configured'}",
+                )
 
         continuation_items = _continuation_items(hd, client, home, activation_mode)
         for item in continuation_items:
@@ -1427,7 +1574,10 @@ def check_hooks(
                 "activation_mode": activation_mode or "legacy",
                 "runtime_activation": "unverified",
                 "refresh": refresh,
-                "windows_command_supported": all(item.get("commandWindows") is not None for item in continuation_items) if client == "codex" else None,
+                "windows_command_supported": (
+                    all(item.get("commandWindows") is not None for item in continuation_items)
+                    if client == "codex" and os.name == "nt" else None
+                ),
                 "scripts": scripts,
                 "logs": logs,
                 "cache": cache,
@@ -1476,7 +1626,7 @@ def snippet(installed: list[dict], timeout: int = 10) -> str:
 
 
 def _deploy_file(source: Path, destination: Path) -> None:
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     with safe._open_secure_directory(destination.parent, create=True) as parent:
         _require_trusted_directory(parent)
@@ -1509,7 +1659,7 @@ def _deploy_file(source: Path, destination: Path) -> None:
 
 
 def _snapshot_config_at(directory, name: str, display_path: Path) -> dict:
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     kind = safe._existing_kind(directory, name)
     if kind is None:
@@ -1565,7 +1715,7 @@ def _snapshot_config_at(directory, name: str, display_path: Path) -> dict:
 
 
 def _snapshot_config(path: Path) -> dict:
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     try:
         with safe._open_secure_directory(path.parent, create=False) as directory:
@@ -1609,9 +1759,12 @@ def _merged_config(source: dict, installed: list[dict], timeout: int) -> dict:
             raise ValueError(f"invalid hook config: hooks.{event} is not a list")
         else:
             groups = existing
+        if item.get("command") is not None and _holds_one_exact_entry(groups, item):
+            continue  # Already wired as this install would wire it: leave the owner's entry as written.
         kept: list = []
         inserted = False
-        replacement: dict = {"hooks": [_hook_entry(item, timeout)]}
+        entry = _hook_entry(item, timeout)
+        replacement: dict = {"hooks": [entry]}
         if item.get("matcher") is not None:
             replacement["matcher"] = item["matcher"]
         for group in groups:
@@ -1619,11 +1772,13 @@ def _merged_config(source: dict, installed: list[dict], timeout: int) -> dict:
                 kept.append(group)
                 continue
             original = group["hooks"]
-            remaining = [
-                hook
-                for hook in original
-                if not (isinstance(hook, dict) and _is_matching_entry(hook, item))
-            ]
+            remaining = []
+            for hook in original:
+                if not (isinstance(hook, dict) and _is_matching_entry(hook, item)):
+                    remaining.append(hook)
+                elif "commandWindows" not in entry and _windows_command_fits(hook.get("commandWindows"), item):
+                    # This host cannot write a Windows command; keep the one the owner set on a Windows host.
+                    entry["commandWindows"] = hook["commandWindows"]
             removed = len(remaining) != len(original)
             if remaining:
                 kept.append({**group, "hooks": remaining})
@@ -1678,7 +1833,7 @@ def _is_backup_name(name: str) -> bool:
 
 
 def _write_unique_at(directory, name: str, raw: bytes, mode: int) -> None:
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     fd = safe._open_secure_file_at(
         directory,
@@ -1715,7 +1870,7 @@ def _rewrite_hooks(path: Path, transform, *, create: bool = True) -> dict:
     the next alternate selection anyway. `path` in the returned report is
     therefore the file that was actually written.
     """
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     path = Path(path).expanduser()
     with safe._open_secure_directory(path.parent, create=create) as parent:
@@ -1835,14 +1990,15 @@ def _mark_restart_pending(hook_dir: Path) -> None:
     fresh install the Stop nudge fires immediately and asks for `remember`,
     `edit_memory` and `connect_memory` — all MCP-only, none of which exist yet,
     and the write side has no CLI fallback. The nudge reads this marker and
-    stays silent until an exomem tool proves the server is loaded.
+    stays silent until an Evermatter tool proves the server is loaded.
 
     Best-effort: a marker that cannot be written costs a premature nudge, never
     a failed install, so this must not raise into the install path.
     """
+    # Keeps the pre-rename name; a separate change renames the state directories with migration.
     marker = hook_dir.parent / ".cache" / "exomem-nudge" / "pending-restart"
     try:
-        from ._hooks import exomem_continuation_checkpoint as safe
+        from ._hooks import evermatter_continuation_checkpoint as safe
 
         safe.write_nudge_file(marker, str(time.time()).encode("utf-8"))
     except OSError:
@@ -1850,7 +2006,7 @@ def _mark_restart_pending(hook_dir: Path) -> None:
 
 
 def _refresh_check(hook_dir: Path, home: Path, client: str, data: dict | None) -> dict:
-    from ._hooks import exomem_retrieve_nudge as retrieve
+    from ._hooks import evermatter_retrieve_nudge as retrieve
 
     metadata, classification = retrieve.refresh_metadata(hook_dir, client, home)
     report = retrieve.refresh_capabilities(client, classification)
@@ -1877,8 +2033,8 @@ def _refresh_metadata(
 ) -> dict:
     """Generate the static bridge from the maintained command and compiler sources."""
     from . import __version__, commands, working_set
-    from ._hooks import exomem_continuation_checkpoint as safe
-    from ._hooks import exomem_retrieve_nudge as retrieve
+    from ._hooks import evermatter_continuation_checkpoint as safe
+    from ._hooks import evermatter_retrieve_nudge as retrieve
 
     prefixes = []
     for binding in bindings:
@@ -1915,8 +2071,8 @@ def _refresh_metadata(
     source_paths = {
         "commands.py": Path(commands.__file__),
         "working_set.py": Path(working_set.__file__),
-        "exomem_retrieve_nudge.py": _HOOK_DIR_SRC / "exomem_retrieve_nudge.py",
-        "exomem_continuation_checkpoint.py": _HOOK_DIR_SRC / _CONTINUATION_SCRIPT,
+        "evermatter_retrieve_nudge.py": _HOOK_DIR_SRC / "evermatter_retrieve_nudge.py",
+        "evermatter_continuation_checkpoint.py": _HOOK_DIR_SRC / _CONTINUATION_SCRIPT,
     }
     return {
         "schema_version": 1,
@@ -1992,14 +2148,14 @@ def install_hook(
         for name in bundled:
             _quote_windows(str((hook_dir / name).absolute()))
         _quote_windows(str(home))
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     if activation_mode is not None:
         safe.validate_nudge_home(home, client)
     refresh_report = {"classification": "disabled"}
     metadata = None
     if activation_mode == "mcp" and specs is _HOOK_SPECS:
-        from ._hooks import exomem_retrieve_nudge as retrieve
+        from ._hooks import evermatter_retrieve_nudge as retrieve
 
         # Reinstallation preserves a prior explicit profile-local selection. It
         # never discovers bindings from tool names or enables a legacy profile.
@@ -2025,6 +2181,8 @@ def install_hook(
         installed.append(
             _nudge_item(py_name, sh_name, event, hook_dir, client, home, activation_mode, timeout)
         )
+    if specs is _HOOK_SPECS and activation_mode == "mcp" and client in _SESSION_START_CLIENTS:
+        installed.append(_session_start_item(hook_dir, client, home))
     if specs is _HOOK_SPECS:
         _deploy_file(_HOOK_DIR_SRC / _LOCAL_CREDENTIAL_SCRIPT, hook_dir / _LOCAL_CREDENTIAL_SCRIPT)
         _deploy_file(_HOOK_DIR_SRC / _CONTINUATION_SCRIPT, hook_dir / _CONTINUATION_SCRIPT)
@@ -2042,24 +2200,35 @@ def install_hook(
     remove_refresh = activation_mode != "mcp" and specs is _HOOK_SPECS
     prior_refresh_items = None
     if remove_refresh:
-        from ._hooks import exomem_retrieve_nudge as retrieve
+        from ._hooks import evermatter_retrieve_nudge as retrieve
 
         # Legacy mode uses a different home; ownership still follows the prior MCP profile.
         refresh_home = home if activation_mode is not None else _profile_home(client, settings_path)
         prior_refresh_items = _refresh_items(hook_dir, client, refresh_home)
-        try:
-            safe.unlink_nudge_file(hook_dir / retrieve.REFRESH_METADATA_NAME)
-        except FileNotFoundError:
-            pass
-        except OSError:
-            # The selected mode disables leftover metadata even when safe removal is unavailable.
-            refresh_report["metadata_cleanup"] = "unavailable"
+        if client in _SESSION_START_CLIENTS:
+            # The session-start entry fetches only in native activation, so another mode prunes it too.
+            prior_refresh_items.append(_session_start_item(hook_dir, client, refresh_home))
+        for script, wrapper in _RETRIEVE_PREVIOUS_NAMES:
+            prior_refresh_items += _refresh_items(
+                hook_dir, client, refresh_home, script=script, wrapper=wrapper
+            )
+        for metadata_name in (
+            retrieve.REFRESH_METADATA_NAME,
+            retrieve._PREVIOUS_REFRESH_METADATA_NAME,
+        ):
+            try:
+                safe.unlink_nudge_file(hook_dir / metadata_name)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                # The selected mode disables leftover metadata even when safe removal is unavailable.
+                refresh_report["metadata_cleanup"] = "unavailable"
 
     if activation_mode != "mcp":
         _mark_restart_pending(home / "hooks" if activation_mode else hook_dir)
 
     result = {
-        "installed": installed,
+        "installed": [{key: value for key, value in item.items() if key != "implicit_home"} for item in installed],
         "wired": False,
         "settings": None,
         "client": client,
@@ -2069,6 +2238,7 @@ def install_hook(
         "config_changed": False,
         "backup": None,
         "alternates": [],
+        "superseded": [],
     }
     if wire:
         sp = (
@@ -2096,6 +2266,14 @@ def install_hook(
             for source in _alternate_sources(sp)
             if source.name != written
         ]
+        if specs is _HOOK_SPECS:
+            # Upgrade cleanup: copies deployed under the pre-rename names would
+            # otherwise stay live beside the new ones. Runs only after the settings
+            # merge succeeds: a failed merge must never leave settings pointing at
+            # script names this cleanup already deleted.
+            result["superseded"] = _remove_deployed_scripts(
+                hook_dir, names=_SUPERSEDED_DEPLOYED_NAMES
+            )
         result["stamp"] = _record_stamp(hook_dir, sp, client, activation_mode, home)
     return result
 
@@ -2158,7 +2336,12 @@ def install_all_hooks(
 #: Marks a `UserPromptSubmit` entry as the retrieve nudge, for deciding whether
 #: a profile already wires hooks at all -- narrower than `_MARKERS`, which also
 #: matches the capture/continuation hooks a profile could have without this one.
-_RETRIEVE_HOOK_MARKERS = ("exomem-retrieve-nudge", "exomem_retrieve_nudge")
+_RETRIEVE_HOOK_MARKERS = (
+    "evermatter-retrieve-nudge",
+    "evermatter_retrieve_nudge",
+    "exomem-retrieve-nudge",
+    "exomem_retrieve_nudge",
+)
 _UPGRADE_REFRESH_BUDGET_SECONDS = 30.0
 _UPGRADE_REFRESH_MAX_PROFILES = 32
 
@@ -2238,9 +2421,11 @@ def discover_wired_profiles(
 ) -> list[dict]:
     """Local Claude Code profiles already wired to the retrieve nudge hook.
 
-    Only a profile whose settings already point at `exomem-retrieve-nudge.sh`
-    is returned: a managed upgrade refreshes hooks a profile already wired,
-    never one that never asked for them.
+    Only a profile whose settings already point at the retrieve hook is
+    returned — under any name it has deployed as, matched through
+    `_RETRIEVE_HOOK_MARKERS` (`evermatter-retrieve-nudge.sh` and the pre-rename
+    `exomem-*` spellings): a managed upgrade refreshes hooks a profile already
+    wired, never one that never asked for them.
     """
     try:
         resolved_home = Path(home).expanduser() if home is not None else Path.home()
@@ -2264,13 +2449,14 @@ def discover_wired_profiles(
 
 
 def _upgrade_refresh_report_path(home: Path) -> Path:
+    # Keeps the pre-rename name; a separate change renames the state directories with migration.
     return home / ".cache" / "exomem-nudge" / "upgrade-refresh.json"
 
 
 def _write_upgrade_refresh_report(home: Path, report: dict) -> None:
     """Best-effort: a report that fails to persist costs `doctor` a stale view
     of the last refresh, never the managed upgrade that triggered it."""
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     path = _upgrade_refresh_report_path(home)
     try:
@@ -2323,9 +2509,11 @@ def refresh_wired_profiles(
     activation/profile bindings are retained only within the discovered home.
     """
     if os.environ.get("EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH"):
+        from .doctor import _setting_spelling
+
         report = {
             "skipped": True,
-            "reason": "EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH is set",
+            "reason": f"{_setting_spelling('EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH')} is set",
             "profiles": [],
             "success": True,
         }
@@ -2459,7 +2647,7 @@ def read_last_upgrade_refresh(home: Path | None = None) -> dict | None:
     except RuntimeError:
         return None
     try:
-        from ._hooks import exomem_continuation_checkpoint as safe
+        from ._hooks import evermatter_continuation_checkpoint as safe
 
         path = _upgrade_refresh_report_path(resolved_home)
         with safe._open_secure_directory(path.parent, create=False) as directory:
@@ -2486,26 +2674,45 @@ def read_last_upgrade_refresh(home: Path | None = None) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+# The file names this build deploys under `specs is _HOOK_SPECS`.
+_CURRENT_DEPLOYED_NAMES = (
+    *(name for py_name, sh_name, _event in _HOOK_SPECS for name in (py_name, sh_name)),
+    _CONTINUATION_SCRIPT,
+    _CONTINUATION_WRAPPER,
+    _LOCAL_CREDENTIAL_SCRIPT,
+    "evermatter_refresh_metadata.v1.json",
+    STAMP_NAME,
+)
+
 # Every file name install-hook has ever deployed, current and legacy. Uninstall
 # has to know the legacy names too: a machine installed before the kb -> exomem
 # rename still has those scripts on disk and those entries in its config, and an
 # uninstall that leaves them behind has not uninstalled anything the user can see.
 _DEPLOYED_NAMES = (
-    *(name for py_name, sh_name, _event in _HOOK_SPECS for name in (py_name, sh_name)),
-    _CONTINUATION_SCRIPT,
-    _CONTINUATION_WRAPPER,
-    _LOCAL_CREDENTIAL_SCRIPT,
-    "exomem_refresh_metadata.v1.json",
-    STAMP_NAME,
+    *_CURRENT_DEPLOYED_NAMES,
     *_CONTINUATION_LEGACY,
+    *_CONTINUATION_PREVIOUS,
+    "exomem_capture_nudge.py",
+    "exomem-capture-nudge.sh",
+    "exomem_retrieve_nudge.py",
+    "exomem-retrieve-nudge.sh",
+    "exomem_local_credentials.py",
+    "exomem_refresh_metadata.v1.json",
     "kb_capture_nudge.py",
     "kb-capture-nudge.sh",
     "kb_retrieve_nudge.py",
     "kb-retrieve-nudge.sh",
 )
 
+# Names this build no longer deploys. An upgrade leaves the old copies on disk
+# beside the new ones unless the install removes them; the list is closed, so
+# only copies this installer itself can have written are unlinked.
+_SUPERSEDED_DEPLOYED_NAMES = tuple(
+    name for name in _DEPLOYED_NAMES if name not in _CURRENT_DEPLOYED_NAMES
+)
 
-def _is_exomem_entry(hook: dict) -> bool:
+
+def _is_evermatter_entry(hook: dict) -> bool:
     """True for an entry install-hook wrote, in any shape it has ever written.
 
     Deliberately wider than `_is_matching_entry`, which asks "is this the entry
@@ -2518,41 +2725,46 @@ def _is_exomem_entry(hook: dict) -> bool:
     if _contains_any(hook, _MARKERS):
         return True
     command = f"{hook.get('command', '')} {hook.get('commandWindows', '')}"
-    continuation = {_CONTINUATION_SCRIPT, _CONTINUATION_WRAPPER, *_CONTINUATION_LEGACY}
+    continuation = {
+        _CONTINUATION_SCRIPT,
+        _CONTINUATION_WRAPPER,
+        *_CONTINUATION_LEGACY,
+        *_CONTINUATION_PREVIOUS,
+    }
     return bool(_command_basenames(command).intersection(continuation))
 
 
-def _is_refresh_entry(hook: dict, expected: list[dict]) -> bool:
-    if hook.get("type") != "command":
+def _runs_as(command: object, item: dict, field: str) -> bool:
+    """True when *command* runs the item's hook with the item's arguments, as any release wrote it.
+
+    Releases differ in interpreter flags. An entry without `--hook-home` still belongs to this script
+    when the current install shell selects a shared home. An explicit home must match.
+    """
+    found, expected = _hook_argv(command), _hook_argv(item.get(field))
+    if found is None or expected is None:
         return False
-    commands = {}
-    # These native command fields are closed; complete renderer-produced argv defines ownership.
-    for field in ("command", "commandWindows"):
-        if field not in hook:
-            continue
-        command = hook[field]
-        if not isinstance(command, str):
-            return False
-        try:
-            commands[field] = shlex.split(command)
-        except ValueError:
-            return False
-        if not commands[field]:
-            return False
-    return "command" in commands and any(
-        all(
-            isinstance(item.get(field), str) and argv == shlex.split(item[field])
-            for field, argv in commands.items()
-        )
+    (launch, arguments), (want_launch, want_arguments) = found, expected
+    if (launch[0], launch[-1]) != (want_launch[0], want_launch[-1]):
+        return False
+    return arguments == want_arguments or arguments == _without_home(want_arguments)
+
+
+def _is_refresh_entry(hook: dict, expected: list[dict]) -> bool:
+    if hook.get("type") != "command" or not isinstance(hook.get("command"), str):
+        return False
+    fields = [field for field in ("command", "commandWindows") if field in hook]
+    # A field the expected item does not render (a Windows command, off Windows) cannot decide ownership.
+    return any(
+        all(_runs_as(hook[field], item, field) for field in fields if isinstance(item.get(field), str))
         for item in expected
     )
 
 
-def _pruned_config(source: dict, *, matches=_is_exomem_entry) -> tuple[dict, int]:
+def _pruned_config(source: dict, *, matches=_is_evermatter_entry) -> tuple[dict, int]:
     """Drop every entry we own, and only the containers that became ours-only.
 
     Walks every event rather than the events the current specs name, because a
-    config wired by an older exomem carries events this build no longer
+    config wired by an older Evermatter carries events this build no longer
     installs -- Claude's `SessionEnd`, the legacy `kb_*` nudges -- and those are
     exactly the entries a user uninstalling cannot find by hand.
 
@@ -2670,7 +2882,9 @@ def _prune_one_config(path: Path) -> dict:
     return report
 
 
-def _remove_deployed_scripts(hook_dir: Path) -> list[dict]:
+def _remove_deployed_scripts(
+    hook_dir: Path, names: tuple[str, ...] = _DEPLOYED_NAMES
+) -> list[dict]:
     """Remove the scripts we deployed, one name at a time, never the directory.
 
     The hook directory is shared with every other hook the user runs, so this
@@ -2678,12 +2892,12 @@ def _remove_deployed_scripts(hook_dir: Path) -> list[dict]:
     is not a regular file, which also means a yadm-linked hook tree is reported
     rather than broken.
     """
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     removed: list[dict] = []
     try:
         with safe._open_secure_directory(hook_dir, create=False) as directory:
-            for name in _DEPLOYED_NAMES:
+            for name in names:
                 if safe._existing_kind(directory, name) is None:
                     continue
                 entry: dict = {
@@ -2706,7 +2920,7 @@ def _remove_deployed_scripts(hook_dir: Path) -> list[dict]:
 
 
 def _remove_learning_instruction(client: str, settings_path: Path | None) -> dict:
-    """Remove the learning-instruction span `exomem setup` placed for this client.
+    """Remove the learning-instruction span `evermatter setup` placed for this client.
 
     The instruction file sits in the client's config home, beside the settings
     file, and never in a shared hook home. Reports rather than raises, like the
@@ -2738,7 +2952,7 @@ def uninstall_hook(
     Removes only what this installer wrote -- recognised the same way the
     idempotent install recognises its own entries -- so a hand-written hook
     sitting in the same group survives, and so does the rest of the config.
-    It also removes the learning-instruction span `exomem setup` placed in the
+    It also removes the learning-instruction span `evermatter setup` placed in the
     client's instruction file, and only that span.
 
     Returns {"client", "settings", "config_changed", "removed_entries",
@@ -2854,7 +3068,7 @@ def list_continuation_checkpoints(
     Continue surface, not an auditor (`install-hook --check` owns auditing),
     and it never writes to the checkpoint store.
     """
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     entries: list[dict] = []
     for client in clients:
@@ -2895,7 +3109,7 @@ def render_continuation_packet(entry: dict) -> str:
     Fails soft on malformed entries — a viewer surface must degrade to a
     message, never a traceback.
     """
-    from ._hooks import exomem_continuation_checkpoint as safe
+    from ._hooks import evermatter_continuation_checkpoint as safe
 
     checkpoint = entry.get("checkpoint")
     if not isinstance(checkpoint, dict) or "structural" not in checkpoint:

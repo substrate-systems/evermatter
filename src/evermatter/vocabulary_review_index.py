@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from . import context_refs, deferred_index
+from . import context_refs, deferred_index, freshness
 from .governance.principal import effective_principal
 
 log = logging.getLogger(__name__)
@@ -52,7 +52,13 @@ def _signature(path: Path) -> tuple[int, int, int, int, int] | None:
         stat = path.lstat()
     except FileNotFoundError:
         return None
-    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    return (
+        freshness.stored_file_number(stat.st_dev),
+        freshness.stored_file_number(stat.st_ino),
+        stat.st_size,
+        stat.st_mtime_ns,
+        stat.st_ctime_ns,
+    )
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
@@ -451,7 +457,11 @@ def _served_view(
     visible: Callable[[Mapping[str, Any]], bool] | None,
 ) -> dict[str, Any] | None:
     from . import review_state
-    from .vocabulary_notifications import origin_review_binding, origin_review_status, review_families
+    from .vocabulary_notifications import (
+        origin_review_binding,
+        origin_review_status,
+        review_families,
+    )
 
     dispositions = {}
     for family in review_families(str(view["family"]), str(view["signal"])):

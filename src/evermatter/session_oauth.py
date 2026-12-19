@@ -54,6 +54,7 @@ from .governance.principal import (
 
 logger = logging.getLogger(__name__)
 
+# The scope names stay `exomem:*` (D0): registered clients and stored consents hold them.
 OAUTH_AUTHORIZATION_SCOPES = ("offline_access", "exomem:read", "exomem:write")
 OAUTH_RESOURCE_SCOPES = ("exomem:read", "exomem:write")
 # A colon is outside the connector transaction ID's URL-safe alphabet.
@@ -70,7 +71,7 @@ class _ReviewTransaction(BaseModel):
     owner_id: int | None = None
 
 
-class ExomemSessionAccessToken(AccessToken):
+class EvermatterSessionAccessToken(AccessToken):
     """An access token this install's durable session authority validated.
 
     The marker is the token's provenance: only `load_access_token` below
@@ -78,7 +79,7 @@ class ExomemSessionAccessToken(AccessToken):
     from a raw bearer header, another verifier, or copied claims.
     """
 
-    EXOMEM_SESSION_PROVENANCE: ClassVar[bool] = True
+    EVERMATTER_SESSION_PROVENANCE: ClassVar[bool] = True
     origin_session: OriginSessionBinding | None = None
     # The authority that verified this bearer, so the request revalidates its
     # origin through the same store and stale-grace cache. Never serialized.
@@ -112,7 +113,7 @@ class SessionStoreUnavailableMiddleware:
             await response(scope, receive, send)
 
 
-class ExomemSessionOAuthProxy(OAuthProxy):
+class EvermatterSessionOAuthProxy(OAuthProxy):
     """Use GitHub once for identity, then issue and validate Evermatter sessions."""
 
     def __init__(
@@ -223,7 +224,7 @@ class ExomemSessionOAuthProxy(OAuthProxy):
             logger.info("event=credential_presented outcome=rejected")
             return None
         logger.debug("event=credential_presented outcome=accepted")
-        verified = ExomemSessionAccessToken(
+        verified = EvermatterSessionAccessToken(
             token=token,
             client_id=record.client_id,
             origin_session=OriginSessionBinding(

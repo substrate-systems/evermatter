@@ -23,6 +23,7 @@ from evermatter import (
     memory_refs,
     read_next_action,
     served_context,
+    serving_vault,
     stance,
     unit_corrections,
 )
@@ -557,7 +558,7 @@ runpy.run_module("evermatter", run_name="__main__")
 
 
 def test_hook_uses_supplied_or_generated_moves_and_stance_generation():
-    from evermatter._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
 
     old = {"abstained": True, "abstention": {"reason": "ambiguous"},
            "ambiguity": [{"title": "Sample", "ref": "sample.md"}]}
@@ -670,6 +671,9 @@ def test_owner_cli_and_rest_read_the_same_retained_row(stance_vault, monkeypatch
             run_middleware=False,
         )).structured_content
     )
+    # The MCP seam adds the `store` block that names the serving vault after the leaf measured its packet, as it
+    # adds the notices (name-the-serving-vault D7), so `serialized_chars` measures the packet without it.
+    assert packet.pop("store")["kind"] == "personal"
     activated = client.post("/api/activate_context", json={"turn": "Keep a source"},
                             headers={"Authorization": "Bearer sekret"})
     assert activated.status_code == 200, activated.text
@@ -731,10 +735,10 @@ def test_final_size_includes_a_late_collection_store_notice(stance_vault, monkey
 
     original = preview.note_withheld_pages
 
-    def unavailable_notice(command, packet, root):
+    def unavailable_notice(command, packet, root, **request):
         with monkeypatch.context() as terminal:
             terminal.setattr(preview, "pages_unavailable", lambda _root: True)
-            return original(command, packet, root)
+            return original(command, packet, root, **request)
 
     monkeypatch.setattr(preview, "note_withheld_pages", unavailable_notice)
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
@@ -753,10 +757,10 @@ def test_the_terminal_store_stamp_reaches_limits_and_the_summary(stance_vault, m
 
     original = preview.note_withheld_pages
 
-    def unavailable_notice(command, packet, root):
+    def unavailable_notice(command, packet, root, **request):
         with monkeypatch.context() as terminal:
             terminal.setattr(preview, "pages_unavailable", lambda _root: True)
-            return original(command, packet, root)
+            return original(command, packet, root, **request)
 
     monkeypatch.setattr(preview, "note_withheld_pages", unavailable_notice)
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
@@ -764,7 +768,13 @@ def test_the_terminal_store_stamp_reaches_limits_and_the_summary(stance_vault, m
 
     assert packet["generation"]["collection_store"] == "unavailable"
     assert any("pages kept in Records" in limit for limit in packet["limits"])
-    assert packet["user_summary"].endswith("Memory could not search everything; see limits.")
+    # The recall summary ends with the vault's name in parentheses (name-the-serving-vault D8).
+    # Recall found nothing with the store closed, so the summary says the search did not finish.
+    unfinished = (
+        "Memory did not finish searching, so it cannot say whether it holds this; see limits. "
+        "Call search_memory with the names or key words in the message before you answer."
+    )
+    assert packet["user_summary"].endswith(f"{unfinished} {serving_vault.summary_suffix(mark_read_only=True)}")
 
 
 def test_canonical_stance_does_not_depend_on_a_status_overlay(stance_vault):
@@ -815,7 +825,7 @@ def test_method_reset_stance_and_move_fit_the_minimum_public_cap(stance_vault, m
 
 def test_hook_keeps_reset_stance_and_move_when_optional_routes_cannot_fit():
     """Hook framing must not swallow an invalidation while it remembers a fresh token."""
-    from evermatter._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
 
     packet = {
         "map": {"generation": "map", "ref": "exomem://map", "items": [
@@ -964,7 +974,7 @@ def test_a_ready_stance_takes_nothing_from_the_turn_allowance(stance_vault, monk
 def test_the_hook_renders_the_same_working_set_with_the_stance_on_or_off(stance_vault, monkeypatch):
     """A first-turn render of a real packet: the stance once took the hook's room and cut the map and the slice."""
     from evermatter import commands, working_set_runtime
-    from evermatter._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
     from evermatter.writer_lease import invoke_command
 
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
@@ -990,7 +1000,7 @@ def test_the_hook_renders_the_same_working_set_with_the_stance_on_or_off(stance_
 def test_the_hook_stance_cap_is_the_most_a_vault_may_set():
     """A vault budget above the hook's cap would have the hook cut a well-formed stance and re-send it forever."""
     from evermatter import activation_conventions
-    from evermatter._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
 
     assert hook._STANCE_MAX_CHARS == activation_conventions.BUDGET_BOUNDS["stance_max_chars"][1]
 

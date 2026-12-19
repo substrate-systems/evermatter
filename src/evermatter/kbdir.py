@@ -15,7 +15,7 @@ The helpers take an optional layout. An explicit layout decides for that call. `
 managed root that the process has bound (``bind``): the layout and unmanaged entries of the vault the
 process serves, which is ``nested`` with no unmanaged entries until a vault is bound, so a process that
 never serves a ``root`` vault gets today's strings exactly. In ``root`` the vault root is the managed
-root: there is no wrapper to add or remove, and a path whose first component sits outside Exomem's care
+root: there is no wrapper to add or remove, and a path whose first component sits outside Evermatter's care
 (a dot folder, the import staging folder or an entry that the layout record lists as unmanaged) is
 outside the managed root.
 """
@@ -302,6 +302,13 @@ def managed_form(path: str, *, layout: Layout | str | None = None) -> str:
         return path
     prefix = kb_prefix()
     return path if path.startswith(prefix) else prefix + path
+
+
+def stays_in_vault(path: str) -> bool:
+    """Whether a link's path can name a vault page: one that leaves the vault names none, also when its file exists."""
+    # A text check before resolution: a Windows path may use backslashes and a drive, so both count.
+    parts = path.replace("\\", "/").split("/")
+    return not path.startswith(("/", "\\")) and ":" not in parts[0] and ".." not in parts
 
 
 def managed_relative(path: str, *, layout: Layout | str | None = None) -> str:

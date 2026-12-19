@@ -133,6 +133,23 @@ def _create(client: _ASGIClient, data: bytes, *, sha256: str | None = None) -> t
     return created.headers["location"], created.headers["exomem-upload-secret"]
 
 
+def test_a_created_session_returns_its_secret_under_one_spelling(vault, monkeypatch) -> None:
+    """Defect: a second spelling of the secret reaches the client beside the value the Cloud gateway rewrote,
+    so attach reads a conflicting pair and refuses the session."""
+    client = _client(vault, monkeypatch)
+    data = b"secret-bearing upload"
+    metadata = {"filename": "samples.json", "scope": "Device", "category": "Uploads",
+                "sha256": hashlib.sha256(data).hexdigest()}
+    created = client.request("POST", "/upload/sessions", headers={
+        **TUS, "Upload-Length": str(len(data)),
+        "Upload-Metadata": ",".join(
+            f"{key} {base64.b64encode(value.encode()).decode()}" for key, value in metadata.items()),
+    })
+    assert created.status_code == 201, created.text
+    assert created.headers["exomem-upload-secret"]
+    assert "evermatter-upload-secret" not in created.headers
+
+
 def _patch(client: _ASGIClient, location: str, secret: str, offset: int, chunk: bytes) -> httpx.Response:
     return client.request(
         "PATCH",
@@ -691,7 +708,7 @@ if kind == "standby":
 mcp = server.build_server(require_auth=False)
 if kind != "stdio":
     mcp.http_app()  # what an HTTP listener serves; a stdio server never builds it
-activation = mcp._exomem_local_runtime_activation
+activation = mcp._evermatter_local_runtime_activation
 activation.start()  # what liveness or the fallback timer does; a standby defers it
 if activation._thread is not None:
     activation._thread.join(120)
@@ -1031,6 +1048,29 @@ def test_a_commit_that_stays_busy_is_committed_again_by_the_server_under_the_tra
     stored = vault / record()["receipt"]["path"]
     assert stored.read_bytes() == data
     assert [(seen.surface, seen.resolved) for seen in principals] == [("transfer", False)]
+
+
+def test_an_evidence_commit_whose_outcome_is_unknown_retries_itself(vault, monkeypatch) -> None:
+    """The server rechecks a committed-but-unaccounted Evidence save with no further client request."""
+    monkeypatch.setattr(upload_sessions, "REATTEMPT_INITIAL_SECONDS", 0.05)
+    session, secret = _verified(vault, b"evidence bytes")
+    calls = []
+
+    def commit(_part, _record):
+        calls.append(session.id)
+        if len(calls) == 1:
+            raise upload_sessions.CommitFailed(
+                "EVIDENCE_OUTCOME_UNKNOWN", "the Evidence outcome is unknown", retryable=True,
+            )
+        return {"state": "stored", "path": "Evidence/example.bin"}
+
+    upload_sessions.start_commit(upload_sessions.open_session(vault, session.id, secret), commit)
+    _wait_for(
+        lambda: upload_sessions.open_session(vault, session.id, secret).record["state"]
+        == upload_sessions.COMMITTED,
+        "the server's own re-attempt",
+    )
+    assert len(calls) == 2
 
 
 def test_a_session_commit_waiting_on_the_boundary_does_not_refuse_a_request_write(

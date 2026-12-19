@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import yaml
 
 if TYPE_CHECKING:
+    from ..vault import PathGuard
     from ..vault_store.read import PageMeta
 
 PACK_SCHEMA_VERSION = 1
@@ -193,6 +194,9 @@ class RegistrySpec:
     #: Generic fields a delta may carry, and the attributes it may set.
     fields: frozenset[str]
     attributes: frozenset[str] = frozenset()
+    #: The attributes only the owner's own settings tool sets: `contract.propose` and `contract.save`
+    #: refuse a delta that names one unless the caller passes `owner_setting`.
+    owner_attributes: frozenset[str] = frozenset()
     #: Fields fixed once an entry exists: `parent` and `attributes.<name>` rows.
     immutable: frozenset[str] = frozenset()
     #: Every deprecation names an active replacement, except where `root_revert` lets a revert
@@ -226,6 +230,8 @@ class RegistrySpec:
     #: Whether a page's derived rows read this registry. False: a store commit that changes only
     #: its overlay derives no page again, because nothing derived from a page reads it.
     page_input: bool = True
+    #: Refuses a save that only the owner may make, from the overlay text before and after, before anything is written.
+    commit_guard: Callable[[Path, str | None, str], None] | None = None
     instance_id: str = PUBLIC_INSTANCE
     binding_revision: str | None = None
 
@@ -455,6 +461,13 @@ def _stat_key(path: Path) -> tuple[int, ...] | None:
     return (info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_ino)
 
 
+def _overlay_guard(root: Path, relative: str) -> PathGuard:
+    """The guard that ``load`` holds while it trusts a file overlay: the overlay and every folder above it."""
+    from .. import vault
+
+    return vault.PathGuard.capture(root, relative, leaf_policy="stable")
+
+
 def _build(spec: RegistrySpec, text: str | None) -> Snapshot:
     digest = content_hash(text) if text is not None else NO_OVERLAY_HASH
     typed = spec.adapter.parse(text, digest)
@@ -481,26 +494,44 @@ def effective_entries(spec: RegistrySpec, text: str | None) -> Mapping[str, Entr
 def load(
     spec: RegistrySpec, vault_root: Path | None, *,
     configured: Callable[[], dict[str, Any] | None] | None = None,
+    authorize_overlay: Callable[[str, str], None] | None = None,
 ) -> Snapshot:
     """The current snapshot of one registry for one vault (pack only without a vault)."""
     if vault_root is None:
         return _pack_only(spec)
-    from .. import registry_history, vault
     from . import instances
 
     if spec.binding_revision is None and spec.instance_id == PUBLIC_INSTANCE:
         spec = instances.select(Path(vault_root), spec, configured=configured)
     if spec.binding_revision is not None:
         instances.recheck(Path(vault_root), spec, configured=configured)
-    root = Path(vault_root)
-    path = spec.overlay(root)
-    key = _cache_key(vault_root, spec)
+    return _load_selected(spec, Path(vault_root), authorize_overlay=authorize_overlay)
+
+
+def _load_selected(
+    spec: RegistrySpec, root: Path, *, authorize_overlay: Callable[[str, str], None] | None = None,
+) -> Snapshot:
+    """Read the selected registry after admission or inside its shared compiler's owner boundary.
+
+    Every input that decides whether the cached snapshot still holds belongs in
+    ``overlay_identities`` too: callers key their own caches on it.
+    """
+    from .. import registry_history
     from ..vault_store import read
 
+    path = spec.overlay(root)
+    key = _cache_key(root, spec)
     relative = path.relative_to(root).as_posix()
+
+    def admitted(snapshot: Snapshot) -> Snapshot:
+        # A disclosure check must use the selected instance's path and the same retained text it produced.
+        if authorize_overlay is not None and snapshot.overlay_text is not None:
+            authorize_overlay(relative, snapshot.overlay_text)
+        return snapshot
+
     stored = read.from_store(root, relative, lambda: _load_stored(spec, root, key, relative))
     if stored is not None:
-        return stored
+        return admitted(stored)
     stat = _stat_key(path)
     if stat is None:
         # A fresh leaf miss reads no override bytes; only shipped data may return.
@@ -514,13 +545,11 @@ def load(
     with _CACHE_LOCK:
         cached = _CACHE.get(key)
     # A matching leaf fingerprint cannot admit a replaced or aliased ancestor.
-    guard = vault.PathGuard.capture(
-        root, path.relative_to(root).as_posix(), leaf_policy="stable"
-    )
+    guard = _overlay_guard(root, relative)
     if cached is not None and cached.stat == stat:
         guard.recheck(root)
         if _stat_key(path) == stat:
-            return cached.snapshot
+            return admitted(cached.snapshot)
     try:
         text, _ = registry_history.read_previous(root, path, max_bytes=MAX_OVERLAY_BYTES)
     except registry_history.RegistryFileTooLarge as error:
@@ -535,7 +564,7 @@ def load(
     stat = after if after == stat else None
     guard.recheck(root)
     _remember(key, _Cached(stat, snapshot))
-    return snapshot
+    return admitted(snapshot)
 
 
 def _oversized_registry(spec: RegistrySpec) -> RegistryError:
@@ -553,6 +582,35 @@ def store_overlay_needs_body(root: Path, spec: RegistrySpec, meta: PageMeta | No
     with _CACHE_LOCK:
         cached = _CACHE.get(_cache_key(root, spec))
     return cached is None or cached.stat != _store_stamp(meta)
+
+
+def overlay_identities(vault_root: Path, specs: Iterable[RegistrySpec]) -> tuple[tuple[object, ...], ...]:
+    """Each overlay's identity as ``load`` trusts it, by registry name: when it moves, ``load`` reads anew.
+
+    A stored overlay's identity is the stamp that ``load`` caches, or None for a page the store lacks.
+    A file overlay's is its stat key and, for a present file, the identity of the vault root and every
+    folder above it, as ``load``'s guard captures them. It raises what ``load`` raises for an overlay
+    that it refuses or cannot read: ``OSError``, ``PathGuardError`` or ``CollectionStoreError``.
+    """
+    from ..vault_store import read
+
+    root = Path(vault_root)
+    overlays = {spec.name: spec.overlay(root).relative_to(root).as_posix() for spec in specs}
+    served = read.serves_many(root, overlays.values())
+    metas: Mapping[str, PageMeta] = {}
+    if any(served.values()):
+        with read.snapshot(root) as view:
+            metas = view.page_metas([rel for rel, held in served.items() if held])
+    identities: list[tuple[object, ...]] = []
+    for name, rel in sorted(overlays.items()):
+        if served[rel]:
+            meta = metas.get(rel)
+            identities.append((name, rel, None if meta is None else _store_stamp(meta)))
+            continue
+        stat_key = _stat_key(root / rel)
+        ancestors = None if stat_key is None else _overlay_guard(root, rel).ancestors
+        identities.append((name, rel, stat_key, ancestors))
+    return tuple(identities)
 
 
 def _load_stored(
@@ -1039,6 +1097,8 @@ def commit(
     if spec.binding_revision is None and spec.instance_id == PUBLIC_INSTANCE:
         spec = instances.select(root, spec, authoring=True)
     path = spec.overlay(root)
+    if spec.commit_guard is not None:
+        spec.commit_guard(root, previous, rendered)
     # Preserve the history writer's held bootstrap before binding an absent root.
     vault._create_parent_dirs_held(root, root, [])
     admission = contract.capture_admission(

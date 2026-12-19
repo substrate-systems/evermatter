@@ -16,9 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import mode, prominence
-from evermatter._hooks import exomem_capture_nudge as capture_hook
-from evermatter._hooks import exomem_retrieve_nudge as retrieve_hook
+from evermatter import client_config, mode, prominence
+from evermatter._hooks import evermatter_capture_nudge as capture_hook
+from evermatter._hooks import evermatter_retrieve_nudge as retrieve_hook
 
 
 @pytest.fixture
@@ -295,8 +295,8 @@ def test_the_deployed_copy_matches_the_packaged_hook() -> None:
     no longer says.
     """
     root = Path(__file__).resolve().parents[1]
-    packaged = root / "src" / "evermatter" / "_hooks" / "exomem_capture_nudge.py"
-    deployed = root / "plugins" / "claude-code" / "hooks" / "exomem_capture_nudge.py"
+    packaged = root / "src" / "evermatter" / "_hooks" / "evermatter_capture_nudge.py"
+    deployed = root / "plugins" / "claude-code" / "hooks" / "evermatter_capture_nudge.py"
 
     assert deployed.read_bytes() == packaged.read_bytes()
 
@@ -309,16 +309,52 @@ def test_every_guide_shows_the_packaged_learning_instruction() -> None:
     showing an older wording would give hosted clients a different request.
     """
     root = Path(__file__).resolve().parents[1]
-    fence = f"```text\n{prominence.LEARNING_INSTRUCTION}\n```"
     guides = ("docs/ai-assistant-guide.md", "docs/remote-quickstart.md", "docs/prominence.md")
 
     differing = [
-        guide for guide in guides if fence not in (root / guide).read_text(encoding="utf-8")
+        (guide, name)
+        for name in ("SKILLS_INSTRUCTION", "LEARNING_INSTRUCTION")
+        for guide in guides
+        if f"```text\n{getattr(prominence, name)}\n```" not in (root / guide).read_text(encoding="utf-8")
     ]
 
-    assert differing == [], (
-        f"{differing} do not show evermatter.prominence.LEARNING_INSTRUCTION as a ```text block"
-    )
+    assert differing == [], f"{differing}: these guides do not show the packaged text as a ```text block"
+
+
+@pytest.mark.reads_repository_docs
+def test_the_assistant_instructions_data_follows_the_package_and_the_guide() -> None:
+    """Home builds each paste from docs/assistant-instructions.json, not from this module.
+
+    A level whose gate changes would otherwise keep its old order on Home; a place,
+    field limit or rules file changed in the guide or the code would keep its old
+    value there, and a wrong limit makes an assistant cut the end of the paste.
+    """
+    root = Path(__file__).resolve().parents[1]
+    data = json.loads((root / "docs" / "assistant-instructions.json").read_text(encoding="utf-8"))
+    texts = {"skills": prominence.SKILLS_INSTRUCTION, "learning": prominence.LEARNING_INSTRUCTION}
+
+    assert set(data["before_level"]) == set(prominence.CANON)
+    for level, parts in data["before_level"].items():
+        assert "\n\n".join(texts[part] for part in parts) == prominence.user_instruction(level), level
+
+    guide = (root / "docs" / "prominence.md").read_text(encoding="utf-8")
+    places = guide.split("Paste it into:", 1)[1].split("\n\n", 2)[1]
+    bullets = [" ".join(item.split()) for item in places.split("\n- ")]
+    matched = []
+    for assistant in data["assistants"]:
+        name = assistant["id"]
+        assert assistant["context"] == prominence.context_for_surface(name), name
+        assert "where" in assistant or "file" in assistant, name
+        if "file" in assistant:
+            assert assistant["file"] == client_config.instruction_file(name, root).name, name
+        if "where" in assistant:
+            *path, field = assistant["where"]
+            place = " → ".join(path) + f' → *"{field}"*'
+            [bullet] = [bullet for bullet in bullets if place in bullet]
+            limit = assistant.get("field_limit")
+            assert (f"around {limit} characters" in bullet) if limit else ("characters" not in bullet), name
+            matched.append(bullet)
+    assert sorted(matched) == sorted(bullets), "the guide lists a place the data does not"
 
 
 # --- the capture predicate has to cover lifecycle consequences ---------------
@@ -509,11 +545,12 @@ def saved():
 #: the agent reads out to its user: a test that asserts `X == X` would pass
 #: through any rewording, including one that stopped being true.
 EXPECTED_HOOK_CADENCE = {
-    "reads": "operator environment, then this client machine's exomem configuration file",
-    "saved_preference_reaches_hooks": False,
+    "reads": (
+        "environment, then the saved level (hooks in MCP activation mode), then this machine's config"
+    ),
     "change_with": (
-        "evermatter prominence <level> on the client machine "
-        "(changes hook cadence only; a saved preference still decides what is served)"
+        "evermatter prominence <level> on the hook machine "
+        "(hook cadence only, below a saved level; a saved preference still decides what is served)"
     ),
 }
 
@@ -579,7 +616,7 @@ def test_the_cadence_block_is_told_even_when_the_saved_level_won(config, saved, 
 
     assert payload["level"] == "off"
     assert payload["source"] == "preference"
-    assert payload["hook_cadence"]["saved_preference_reaches_hooks"] is False
+    assert payload["hook_cadence"] == EXPECTED_HOOK_CADENCE
 
 
 @pytest.mark.parametrize("surface", sorted(prominence.HOOKLESS_SURFACES))

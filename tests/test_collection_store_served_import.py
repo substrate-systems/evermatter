@@ -525,8 +525,8 @@ def test_an_import_whose_coordinator_is_lost_after_its_commit_names_why_until_th
         arrived, monkeypatch, capsys):
     """Defect: a finish that cannot reach the coordinator leaves writes busy with no surface naming the pending
     import and its cause, or with no step that ends it once the cause is fixed."""
-    # The operation, not the store thread's retry, ends this import once the coordinator is back.
-    monkeypatch.setattr(runtime, "IMPORT_RETRY_SECONDS", 3600.0)
+    # Reserve the finish for the maintenance operation when the coordinator returns.
+    monkeypatch.setattr(served_import, "owns_finish", lambda _server: True)
     hold_a = served_import._hold_a
     fence = writer_lease.LeaseCoordinatorClient.collection_store_fence
 
@@ -713,6 +713,8 @@ def test_a_held_file_written_before_a_pending_finish_is_recorded_once_and_stays_
         arrived, monkeypatch, capsys, caplog):
     """Defect: a held file written while an import waits on its finish is lost without a trace, a file whose
     inode alone changed is reported as lost, or the record vanishes on restart or on acknowledgement."""
+    from evermatter.public_surface import public_surface
+
     caplog.set_level(logging.INFO, logger=served_import.__name__)
     failing = failing_install(monkeypatch, WORK)
     with serving(arrived):
@@ -753,17 +755,29 @@ def test_a_held_file_written_before_a_pending_finish_is_recorded_once_and_stays_
     assert gap_keys(arrived) == [f"{served_import.GAP}:{CID}:1"]
 
     with serving(arrived):
-        preview = owner(arrived, "maintain_memory", mode=MODE, dry_run=True)
+        surface = public_surface()
+        listed = commands.product_commands_for("mcp")
+        inspect, preview_arguments = surface.resolve(
+            "inspect_memory", {"operation": served_import.OPERATION}, listed, strict=True, passthrough=frozenset(),
+        )
+        preview = owner(arrived, inspect.name, **preview_arguments)
         assert [gap["collection_id"] for gap in preview["import_gaps"]] == [CID]
         assert [gap["paths"] for gap in served_import.status(arrived)["gaps"]] == [[added]]
         (hint,) = [step["args"] for step in preview["next"] if step["args"].get("acknowledge_skipped")]
-        acknowledged = owner(arrived, "maintain_memory", **{**hint, "why": "kept on disk on purpose"})
+        manage, acknowledgement_arguments = surface.resolve(
+            "manage_memory", {"operation": served_import.OPERATION, "arguments": {
+                "dry_run": False, "acknowledge_skipped": True, "collection": hint["collection"],
+                "plan_id": hint["plan_id"], "why": "kept on disk on purpose",
+            }}, listed, strict=True, passthrough=frozenset(),
+        )
+        acknowledged = owner(arrived, manage.name, **acknowledgement_arguments)
         job = ended(arrived, acknowledged["run_id"])
 
     assert job["state"] == maintenance_jobs.COMPLETED, job
     assert gap_keys(arrived) == [f"{served_import.GAP_ACK}:{CID}:1", f"{served_import.GAP}:{CID}:1"]
     assert attention.attention(arrived, categories=["collection_import_gaps"]).items == []
     assert served_import.status(arrived)["gaps"] == []
+    assert (arrived / added).read_bytes() == added_bytes and (arrived / moved).read_bytes() == same
 
 
 def test_a_held_file_written_while_hold_a_checks_its_sources_is_imported_or_recorded(arrived, monkeypatch):

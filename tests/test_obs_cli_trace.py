@@ -1,6 +1,6 @@
-"""`exomem trace <request_id>` joins the server log, queries/writes/reads.jsonl,
+"""`evermatter trace <request_id>` joins the server log, queries/writes/reads.jsonl,
 mutations.jsonl, and the call ledger for one request id, time-ordered.
-`exomem logs tail|grep|verify` reads the per-process JSONL files directly."""
+`evermatter logs tail|grep|verify` reads the per-process JSONL files directly."""
 
 from __future__ import annotations
 

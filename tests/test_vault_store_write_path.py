@@ -12,8 +12,9 @@ import io
 import os
 import sqlite3
 import sys
+import threading
 import time
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 
 import pytest
 from test_artifact_census_publication import _gate, _withhold_from_external
@@ -33,6 +34,7 @@ from evermatter import (
     note,
     request_budget,
     workflow_contracts,
+    writer_lease,
 )
 from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
@@ -62,6 +64,29 @@ def served(stored, writer):  # noqa: F811
         yield stored
     finally:
         preview._BOUND.reset(token)
+
+
+@contextmanager
+def held_elsewhere(root, *, seconds=None):
+    """Another thread of this process holds the vault's mutation boundary, as a background holder
+    does: until the block ends, or for `seconds`."""
+    taken, release = threading.Event(), threading.Event()
+
+    def hold():
+        with writer_lease.get_manager().mutation_guard(root, operation="another_holder", holder_kind="background"):
+            taken.set()
+            release.wait(60)
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    assert taken.wait(30), "the other holder took the boundary"
+    if seconds is not None:
+        threading.Timer(seconds, release.set).start()
+    try:
+        yield release
+    finally:
+        release.set()
+        holder.join(30)
 
 
 def tree(root):
@@ -113,6 +138,36 @@ def planned(root, rel, text, **keywords):
     return vault_module.PlannedWrite(root / rel, text, **keywords)
 
 
+def test_settings_count_only_present_pages_without_opening_a_database_per_review_item(served, monkeypatch):
+    from evermatter import due_state, memory_settings
+
+    # A settings change returns this count while other saves wait for the writer.
+    missing = [f"Knowledge Base/Notes/Removed-{i}.md" for i in range(32)]
+    pages = {
+        path: {"open": [{"path": path, "item_id": f"item-{i}", "due_since": "2025-01-01",
+                         "ref": f"item-{i}", "fingerprint": f"version-{i}"}]}
+        for i, path in enumerate([ALPHA, BETA, *missing])
+    }
+    assert due_state.save(served, {
+        "version": due_state.SCHEMA_VERSION, "categories": {"prediction_window": pages},
+    })
+    opens = 0
+    database = connection.store_path(served).name
+    connect = sqlite3.connect
+
+    def counted(path, *args, **kwargs):
+        nonlocal opens
+        if database in str(path):
+            opens += 1
+        return connect(path, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", counted)
+    reply = memory_settings.op_memory_settings(served)
+
+    assert any("2 items" in sentence and "review" in sentence for sentence in reply["state"])
+    assert opens < len(missing)
+
+
 def test_source_metadata_between_request_checkouts_uses_canonical_store_without_a_projection(served, writer):  # noqa: F811
     from evermatter import memory_refs, source_custody, writer_lease
 
@@ -138,17 +193,23 @@ def test_source_metadata_between_request_checkouts_uses_canonical_store_without_
     assert not source_custody.manifest_path(served, reference).exists()
 
 
+@pytest.mark.parametrize("neutral_scope", [False, True], ids=["plain", "with-class-scope"])
 def test_source_capture_stores_sealed_original_declarations_without_manifest_files(
-        served, writer, source_schema, selected_store, monkeypatch):  # noqa: F811
+        served, writer, source_schema, selected_store, monkeypatch, neutral_scope):  # noqa: F811
+    from test_governance_egress import write_neutral_class_scope
     from test_media_store import _offload
 
     from evermatter import add, media_bindings, media_store, source_custody, writer_lease
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    if neutral_scope:
+        write_neutral_class_scope(served)
     original = b"Sealed transcript retained by the canonical store.\n"
     manager = writer_lease.active_manager()
     with manager.mutation_guard(served):
         saved = add.add(served, source_schema, title="Stored attachment", content="", source_type="session",
+            sensitivity=["health"],
             artifact=add.SourceArtifact(io.BytesIO(original), "transcript.txt", "text/plain"),
             source_identity={"system": "archive", "record_id": "stored-attachment", "revision": "one"})
         manifest, _ = source_custody.read_manifest(served, saved.ref)
@@ -159,6 +220,9 @@ def test_source_capture_stores_sealed_original_declarations_without_manifest_fil
     assert not source_custody.manifest_path(served, saved.ref).exists()
     with read.snapshot(served) as view:
         assert view.page(saved.path).body
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")), read.request_snapshot(served):
+        released = commands.op_read_memory(served, path=saved.path, frontmatter_only=True)
+    assert released["path"] == saved.path
     retained, _ = source_custody.read_manifest(served, saved.ref)
     assert retained.originals == manifest.originals
     path = served / saved.artifact_path
@@ -1143,6 +1207,233 @@ def test_a_stored_split_is_merged_into_its_canonical_spelling(served, writer):  
     ]
     rows = store_rows(served, "SELECT path FROM store_pages WHERE path LIKE ?", "Knowledge Base/Notes/%Epsilon.md")
     assert rows == [("Knowledge Base/Notes/Stored Only/Epsilon.md",)]
+
+
+@pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
+def test_a_stored_split_merges_a_subfolder_that_only_the_other_spelling_holds(served, writer):  # noqa: F811
+    """The case check refused each move that opened a subfolder inside an existing split."""
+    from evermatter import path_variants
+
+    _store_pages(served, "Knowledge Base/Notes/Stored Only", ["Gamma", "Delta"])
+    trip = [f"Knowledge Base/Notes/stored only/Trip/{stem}.md" for stem in ("Epsilon", "Zeta")]
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR,
+            "an outside edit that splits a folder",
+            puts=tuple(write.PagePut(rel, GAMMA_TEXT.encode()) for rel in trip),
+        ),
+    )
+
+    preview = path_variants.preview(served)
+    result = path_variants.apply(served, plan_id=preview["plan_id"], why="merge the stored split")
+
+    assert (preview["split_count"], preview["move_count"]) == (1, 2)
+    assert (result["outcome"], result["moved_count"], result["skipped"]) == ("committed", 2, [])
+    rows = store_rows(served, "SELECT path FROM store_pages WHERE path LIKE ? ORDER BY path", "Knowledge Base/Notes/%/Trip/%")
+    assert rows == [(rel.replace("stored only", "Stored Only"),) for rel in trip]
+    assert path_variants.preview(served)["split_count"] == 0
+
+
+def _split_with_two_moves(served, writer):  # noqa: F811
+    """A folder split that the store holds, whose merge moves two pages: their sources, in plan order."""
+    from evermatter import path_variants
+
+    _store_pages(served, "Knowledge Base/Notes/Stored Only", ["Gamma", "Delta"])
+    trip = [f"Knowledge Base/Notes/stored only/Trip/{stem}.md" for stem in ("Epsilon", "Zeta")]
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR,
+            "an outside edit that splits a folder",
+            puts=tuple(write.PagePut(rel, GAMMA_TEXT.encode()) for rel in trip),
+        ),
+    )
+    preview = path_variants.preview(served)
+    assert preview["move_count"] == 2
+    return preview["plan_id"], [unit["from"] for unit in preview["moves"]]
+
+
+def _stored_paths(root, folder):
+    # GLOB, not LIKE: the folder's two spellings differ only in case, which LIKE ignores.
+    return [path for (path,) in store_rows(root, "SELECT path FROM store_pages WHERE path GLOB ? ORDER BY path", f"{folder}*")]
+
+
+@pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
+def test_a_merge_whose_next_commit_finds_the_vault_busy_ends_with_what_it_moved(served, writer, monkeypatch):  # noqa: F811
+    """Failure caught: a merge whose second move found the vault busy raised that refusal past the first
+    move, which had committed, so the job ended with an uncertain outcome and no account of what had
+    moved. It ends partial: the first move moved, the second and the folder clean-up not attempted."""
+    from evermatter import maintenance_jobs, path_variants
+
+    plan_id, (first, second) = _split_with_two_moves(served, writer)
+    monkeypatch.setattr(maintenance_jobs, "BUSY_BUDGET_SECONDS", 0.0)
+    monkeypatch.setattr(writer_lease.get_manager(), "_mutation_timeout_seconds", 0.1)
+    moving, holders = path_variants._move, []
+
+    with ExitStack() as stack:
+        def move_then_hold_the_boundary(root, unit):
+            outcome = moving(root, unit)
+            if not holders:
+                # Taken after the first move committed: the second move's preview holds no boundary, its commit does.
+                holders.append(stack.enter_context(held_elsewhere(root)))
+            return outcome
+
+        monkeypatch.setattr(path_variants, "_move", move_then_hold_the_boundary)
+        result = path_variants.apply(served, plan_id=plan_id, why="merge the stored split")
+
+    assert (result["outcome"], result["moved_count"], result["skipped_count"]) == ("partial", 1, 1)
+    assert result["moved"] == [{"from": first, "to": first.replace("stored only", "Stored Only")}]
+    [left] = result["skipped"]
+    assert (left["path"], left["code"]) == (second, "MUTATION_BUSY") and "not attempted" in left["reason"]
+    assert result["stopped"]["code"] == "MUTATION_BUSY" and result["next"]["args"]["mode"] == "path-variants"
+    assert "folder clean-up was not attempted" in result["stopped"]["reason"]
+    assert _stored_paths(served, "Knowledge Base/Notes/stored only/Trip/") == [second]
+
+
+@pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
+def test_a_merge_whose_next_preview_finds_the_derived_store_behind_skips_only_that_move(served, writer, monkeypatch, caplog):  # noqa: F811
+    """Failure caught: the preview of a merge's second move refused as derived-behind, which was not a
+    move refusal, so it ended the whole job past the first move's commit. It skips that move with the
+    refusal's own code, and the merge ends partial."""
+    from evermatter import move_file, path_variants
+
+    plan_id, (_, second) = _split_with_two_moves(served, writer)
+    previewing = move_file.move_file
+
+    def derived_behind_for_the_second(root, *, old_path, **keywords):
+        if keywords.get("preview") and old_path == second:
+            raise OpError(read.DERIVED_BEHIND, "the references are being derived", "Retry shortly.")
+        return previewing(root, old_path=old_path, **keywords)
+
+    monkeypatch.setattr(move_file, "move_file", derived_behind_for_the_second)
+    result = path_variants.apply(served, plan_id=plan_id, why="merge the stored split")
+
+    assert (result["outcome"], result["moved_count"], result["skipped_count"]) == ("partial", 1, 1)
+    [left] = result["skipped"]
+    assert (left["path"], left["code"]) == (second, read.DERIVED_BEHIND)
+    assert _stored_paths(served, "Knowledge Base/Notes/stored only/Trip/") == [second]
+    # The skip is logged with its code and the refusal's class, so a vault that keeps skipping is visible.
+    assert any(
+        read.DERIVED_BEHIND in record.getMessage() and "OpError" in record.getMessage() for record in caplog.records
+    )
+
+
+@pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
+@pytest.mark.parametrize(
+    ("already_moved", "legacy"), [(False, False), (True, False), (False, True)],
+    ids=["pair", "original-left-behind", "legacy-companion"],
+)
+def test_merging_a_split_keeps_a_protected_markdown_original_with_its_page(
+    stored, already_moved, legacy, tmp_path,  # noqa: F811
+):
+    """A merge repointed the companion but left the original under its old store key."""
+    from test_vault_store_import_release import exported_tree
+
+    from evermatter import writer_lease
+    from evermatter.collection_store.writer import CollectionWriter
+
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        owner = CollectionWriter(stored, handle)
+        with preview.offline_owner(stored, owner, production=False):
+            new, new_page, original = _merge_markdown_pair(stored, owner, already_moved, legacy)
+    if not legacy and not already_moved:
+        writer_lease.reset_managers_for_tests()
+        exported = exported_tree(stored, tmp_path / "export")
+        assert (exported / new).read_bytes() == original
+        assert (exported / new_page).read_bytes() == (stored / new_page).read_bytes()
+
+
+def _merge_markdown_pair(served, writer, already_moved, legacy):  # noqa: F811
+    from evermatter import memory_refs, path_variants
+    from evermatter.governance import raw_protection
+    from evermatter.vault_store import importer, projector
+
+    folder = "Knowledge Base/Evidence/Garden"
+    old = f"Knowledge Base/Evidence/garden/{raw_protection.PREFIX}rain.md"
+    new = old.replace("garden/", "Garden/")
+    old_page = old.removesuffix(".md") + "-notes.md" if legacy else old + ".md"
+    new_page = old_page.replace("garden/", "Garden/")
+    link = old.removeprefix("Knowledge Base/").removesuffix(".md")
+    original = f"---\ntitle: Field log\n---\n# Field log\n\nRain overnight. [[{link}]]\n".encode()
+    page = raw_protection.protect(
+        f"---\n{memory_refs.ID_FIELD}: {memory_refs.new_id()}\n---\n# Field log\n",
+        artifact_path=old,
+        digest=hashlib.sha256(original).hexdigest(),
+    )
+    puts = [write.PagePut(old, original)]
+    if not already_moved:
+        puts.append(write.PagePut(old_page, page.encode()))
+    write.commit(writer, write.StoreChange(write.Origin.OUTSIDE_EDITOR, "an earlier capture", puts=tuple(puts)))
+    assert projector.drain(served, writer) == {}
+    (served / folder).mkdir()
+    paths = [f"{folder}/{stem}.md" for stem in ("Gamma", "Delta", "Epsilon")]
+    for path in paths:
+        (served / path).write_text(GAMMA_TEXT)
+    importer.Importer(served, run=lambda work: work(writer)).import_paths(paths)
+    if already_moved:
+        write.commit(writer, write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR, "the page moved alone",
+            puts=(write.PagePut(new_page, page.replace(old, new).encode()),),
+        ))
+    companion = (new_page if already_moved else old_page).removeprefix("Knowledge Base/")
+    links = f"[[{link}]] [[{companion}|companion]]\n"
+    vault_module.batch_atomic_write(
+        [planned(served, GAMMA, GAMMA_TEXT + links, create_only=True)],
+        vault_root=served, post_commit_fanout=False,
+    )
+    preview = path_variants.preview(served)
+    assert preview["move_count"] == 1
+    result = path_variants.apply(served, plan_id=preview["plan_id"], why="merge the stored pair")
+    assert result["skipped"] == []
+    if not already_moved:
+        assert result["moved"][0]["original"] == {"from": old, "to": new}
+    assert read.owned_bytes(served, new) == original
+    # The projector has not yet retired the old files. They must not move again.
+    before_projection = path_variants.preview(served)
+    assert before_projection["split_count"] == 0
+    assert projector.drain(served, writer) == {}
+    assert not (served / old).exists()
+    assert (served / new).read_bytes() == original
+    assert raw_protection.binding(served, new)[1] == new_page
+    assert memory_refs.ref_from_markdown((served / new_page).read_text()) == memory_refs.ref_from_markdown(page)
+    from evermatter import obsidian_links
+
+    rewritten = (served / GAMMA).read_text()
+    assert f"[[{link.replace('garden/', 'Garden/')}]]" in rewritten
+    page_link = obsidian_links.page_text(new_page.removeprefix("Knowledge Base/"))
+    assert f"[[{page_link}|companion]]" in rewritten
+    remaining = path_variants.preview(served)
+    assert remaining["move_count"] == 0
+    if remaining["folder_count"]:
+        path_variants.apply(served, plan_id=remaining["plan_id"], why="remove the empty spelling")
+    return new, new_page, original
+
+
+@pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
+def test_a_stored_split_moves_an_ordinary_capture_once_and_keeps_an_orphan_verbatim(served, writer):  # noqa: F811
+    from evermatter import path_variants, preserve
+    from evermatter.governance import raw_protection
+    from evermatter.vault_store import projector
+
+    data = "---\ntitle: Weather\n---\n# Rain\n"
+    capture = preserve.preserve(served, scope="garden", category="logs", filename="rain.md", content=data)
+    orphan = f"Knowledge Base/Evidence/garden/logs/{raw_protection.PREFIX}wind.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "a missing companion and a split",
+        puts=(write.PagePut(orphan, data.encode()), *(
+            write.PagePut(f"Knowledge Base/Evidence/garden/Logs/{name}.md", GAMMA_TEXT.encode())
+            for name in ("North", "South", "East", "West")
+        )),
+    ))
+    plan = path_variants.preview(served)
+    assert {unit["from"] for unit in plan["moves"]} == {capture.sidecar_path, orphan}
+    result = path_variants.apply(served, plan_id=plan["plan_id"], why="merge the stored capture")
+    assert result["skipped"] == []
+    assert projector.drain(served, writer) == {}
+    for path in (capture.path, orphan):
+        assert read.owned_bytes(served, path.replace("/logs/", "/Logs/")) == data.encode()
+        assert not (served / path).exists()
 
 
 def _store_pages(root, folder, stems):

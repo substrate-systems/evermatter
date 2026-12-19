@@ -1,4 +1,4 @@
-"""`exomem import` stages a folder from outside the vault so adoption can scan it."""
+"""`evermatter import` stages a folder from outside the vault so adoption can scan it."""
 from __future__ import annotations
 
 import datetime as dt

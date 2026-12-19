@@ -294,6 +294,7 @@ def scope_of(root: Path, rel_path: str, frontmatter: Mapping[str, Any]) -> tuple
     from .vocabulary import instances
 
     return (
-        membership.prospective_scopes(root, rel_path, frontmatter),
+        # A class follows the item, not the path: both placements of these bytes hold the same classes.
+        membership.prospective_scopes(root, rel_path, frontmatter, classes=()),
         instances.page_scope(root, rel_path, dict(frontmatter), prospective=True),
     )

@@ -2292,14 +2292,14 @@ def test_recall_walk_prunes_reserved_trees_before_enumerating_children(
     private.mkdir(parents=True)
     (private / "private.md").write_text("# Private\n", encoding="utf-8")
 
-    real_iterdir = Path.iterdir
+    real_scandir = os.scandir
 
-    def guarded_iterdir(path: Path):
-        if path == private:
+    def guarded_scandir(path):
+        if Path(path) == private:
             pytest.fail("reserved tree reached corpus child enumeration")
-        return real_iterdir(path)
+        return real_scandir(path)
 
-    monkeypatch.setattr(Path, "iterdir", guarded_iterdir)
+    monkeypatch.setattr(os, "scandir", guarded_scandir)
 
     assert list(find_corpus.walk_md(kb)) == [visible]
 
@@ -2512,9 +2512,9 @@ def test_video_frames_hides_private_hardlink_before_media_probe(
     except OSError:
         pytest.skip("hard links are unavailable")
     monkeypatch.setattr(
-        video_frames,
-        "_probe_duration",
-        lambda _source: pytest.fail("private aliases must be refused before media probing"),
+        video_frames.frame_decode,
+        "open_timeline",
+        lambda *_args, **_kwargs: pytest.fail("private aliases must be refused before media probing"),
     )
 
     with pytest.raises(video_frames.VideoFramesError) as error:
@@ -4265,9 +4265,11 @@ def test_readonly_sqlite_connections_retain_their_owner_target_through_open(
         descriptor_id: str,
         *,
         create: bool,
+        read_only: bool = False,
     ):
         assert reserved_paths.owner_authorized(descriptor_id)
-        assert reserved_paths._identity_coordination_active(vault_root)
+        # A read-only open of the governance store takes no identity domain; every other opener holds its own.
+        assert read_only or reserved_paths._identity_coordination_active(vault_root)
         observed.append((descriptor_id, create))
         yield Path(database)
 
@@ -4338,10 +4340,12 @@ def test_private_sqlite_read_probes_retain_their_named_owner_targets(
         descriptor_id: str,
         *,
         create: bool,
+        read_only: bool = False,
     ):
         assert not create
         assert reserved_paths.owner_authorized(descriptor_id)
-        assert reserved_paths._identity_coordination_active(vault_root)
+        # A read-only open of the governance store takes no identity domain; every other opener holds its own.
+        assert read_only or reserved_paths._identity_coordination_active(vault_root)
         observed.append(descriptor_id)
         yield Path(database)
 
@@ -4925,6 +4929,10 @@ def test_every_command_and_finite_selector_has_total_path_role_metadata() -> Non
         },
         "query_dataset": {"path"},
         "read_media": {"path", "paths"},
+        "read_guarded_note": {"path"},
+        "create_guarded_note": {"sources"},
+        "supersede_guarded_note": {"path", "sources"},
+        "set_guarded_note_status": {"path"},
     }
 
     for command in (*commands.COMMANDS, *commands.PRODUCT_COMMANDS):

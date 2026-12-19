@@ -1,5 +1,5 @@
 """A write refusal that reaches a caller is in the mutation journal once, and only
-a refusal that reaches a caller moves `exomem_mutation_busy_total`.
+a refusal that reaches a caller moves `evermatter_mutation_busy_total`.
 
 Each case holds the vault's mutation boundary from another thread with
 `VaultMutationCoordinator.hold`, as a graph drain or another write would, and
@@ -69,7 +69,7 @@ def _busy_total() -> int:
     return sum(
         counter["value"]
         for counter in metrics.snapshot()["counters"]
-        if counter["name"] == "exomem_mutation_busy_total"
+        if counter["name"] == "evermatter_mutation_busy_total"
     )
 
 

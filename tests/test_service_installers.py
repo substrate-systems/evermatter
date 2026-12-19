@@ -81,7 +81,7 @@ def _fake_python(path: Path) -> None:
             exec(compile(program, "<managed_bootstrap_record>", "exec"), {"__name__": "__main__"})
             raise SystemExit(0)
 
-        if len(sys.argv) == 7 and sys.argv[1] == "-" and Path(sys.argv[2]).name == "managed-install.json":
+        if len(sys.argv) >= 3 and sys.argv[1] == "-" and Path(sys.argv[2]).name == "managed-install.json":
             program = sys.stdin.read()
             sys.argv = sys.argv[1:]
             exec(compile(program, "<managed_install_manifest>", "exec"), {"__name__": "__main__"})
@@ -295,9 +295,26 @@ def _fixture(tmp_path: Path, *, os_name: str = "Linux", arch: str = "x86_64") ->
             grep -Fx "$expected" "$FAKE_SERVICE_ENV_FILE" >/dev/null || exit 1
         fi
         printf 'uv %s\n' "$*" >> "$TRACE_FILE"
-        if [ "$1" = "venv" ] && [ -n "${FAKE_NEW_VENV_PYTHON:-}" ]; then
-            mkdir -p "$2/bin"
-            cp "$FAKE_NEW_VENV_PYTHON" "$2/bin/python"
+        if [ "$1" = "venv" ]; then
+            venv=""
+            shift
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --python) shift 2 ;;
+                    -*) shift ;;
+                    *) venv="$1"; shift ;;
+                esac
+            done
+            if [ -n "${FAKE_NEW_VENV_PYTHON:-}" ]; then
+                mkdir -p "$venv/bin"
+                cp "$FAKE_NEW_VENV_PYTHON" "$venv/bin/python"
+            elif [ "$(basename "$venv")" = "lock-probe" ]; then
+                # The managed install reads the release's lock from a scratch venv. The probe prints
+                # FAKE_RELEASE_LOCK; printing nothing is a release without locks, so the install resolves.
+                mkdir -p "$venv/bin"
+                printf '#!/bin/sh\nprintf "%%s" "${FAKE_RELEASE_LOCK:-}"\n' > "$venv/bin/python"
+                chmod +x "$venv/bin/python"
+            fi
         fi
         if [ -n "${FAKE_UV_FAIL_ONCE_MARKER:-}" ] \
             && [ ! -e "$FAKE_UV_FAIL_ONCE_MARKER" ]; then
@@ -809,7 +826,7 @@ def test_ss_socket_without_visible_pid_is_not_reported_unbound(tmp_path: Path) -
                 builtin command "$@"
             }
             . "$1"
-            exomem_assert_listener_unbound 8765
+            evermatter_assert_listener_unbound 8765
             ''',
             "listener-proof",
             str(COMMON_SH),
@@ -854,7 +871,7 @@ def test_ss_mixed_visible_and_hidden_listeners_are_not_a_complete_pid_proof(
                 builtin command "$@"
             }
             . "$1"
-            exomem_listener_pids 8765
+            evermatter_listener_pids 8765
             ''',
             "ambiguous-listener-proof",
             str(COMMON_SH),
@@ -933,9 +950,9 @@ def test_posix_resume_refuses_a_detached_non_listening_writer_until_it_exits(
     assert created.returncode == 0, created.stderr
     driver = """
         . "$1"
-        exomem_service_is_stopped() { return 0; }
-        exomem_listener_pids() { return 0; }
-        exomem_assert_stopped_resume_authority \
+        evermatter_service_is_stopped() { return 0; }
+        evermatter_listener_pids() { return 0; }
+        evermatter_assert_stopped_resume_authority \
             "$2" "$3" exomem "$4" "$5" "$6" 8765
     """
 
@@ -1054,11 +1071,11 @@ def test_posix_failed_start_publishes_new_listener_before_resume_can_be_authoriz
     assert transitioned.returncode == 0, transitioned.stderr
     publish_driver = r'''
         . "$1"
-        exomem_listener_pids() {
+        evermatter_listener_pids() {
             [[ "$1" == 8765 ]] && printf '%s\n' "$LISTENER_PID"
             return 0
         }
-        exomem_publish_failed_transition_receipt \
+        evermatter_publish_failed_transition_receipt \
             "$2" "$3" exomem "$4" "$5" "$6" 8765 "$TARGET_WORKER_PID"
     '''
     env = os.environ.copy()
@@ -1097,9 +1114,9 @@ def test_posix_failed_start_publishes_new_listener_before_resume_can_be_authoriz
 
     resume_driver = r'''
         . "$1"
-        exomem_service_is_stopped() { return 0; }
-        exomem_listener_pids() { return 0; }
-        exomem_assert_stopped_resume_authority \
+        evermatter_service_is_stopped() { return 0; }
+        evermatter_listener_pids() { return 0; }
+        evermatter_assert_stopped_resume_authority \
             "$2" "$3" exomem "$4" "$5" "$6" 8765
     '''
 
@@ -1199,14 +1216,14 @@ def test_posix_failed_start_proof_failure_retains_preaccepted_phase(
         driver = r'''
             . "$1"
             if [[ "$FAILURE_MODE" == unavailable ]]; then
-                exomem_listener_pids() { return 2; }
+                evermatter_listener_pids() { return 2; }
             elif [[ "$FAILURE_MODE" == unattributable ]]; then
-                exomem_listener_pids() { printf 'hidden\n'; return 0; }
+                evermatter_listener_pids() { printf 'hidden\n'; return 0; }
             else
-                exomem_listener_pids() { return 0; }
-                exomem_update_transition_receipt() { return 1; }
+                evermatter_listener_pids() { return 0; }
+                evermatter_update_transition_receipt() { return 1; }
             fi
-            exomem_publish_failed_transition_receipt \
+            evermatter_publish_failed_transition_receipt \
                 "$2" "$3" exomem "$4" "$5" "$6" 8765 2147482999
         '''
         env = os.environ.copy()
@@ -1238,9 +1255,9 @@ def test_posix_failed_start_proof_failure_retains_preaccepted_phase(
                 "-c",
                 r'''
                 . "$1"
-                exomem_service_is_stopped() { return 0; }
-                exomem_listener_pids() { return 0; }
-                exomem_assert_stopped_resume_authority \
+                evermatter_service_is_stopped() { return 0; }
+                evermatter_listener_pids() { return 0; }
+                evermatter_assert_stopped_resume_authority \
                     "$2" "$3" exomem "$4" "$5" "$6" 8765
                 ''',
                 "posix-failed-start-resume-refusal",
@@ -1331,6 +1348,35 @@ def test_seamless_bootstrap_keeps_installed_environment_authoritative(tmp_path: 
     assert rejected.returncode != 0
     assert "managed" in rejected.stderr.lower()
     assert trace.read_text(encoding="utf-8") == ""
+
+
+def test_seamless_install_installs_the_lock_its_release_carries(tmp_path: Path) -> None:
+    """A managed install that resolved dependencies afresh could run other pins than the release was built with."""
+    require_posix_executable_scripts()
+    env, service_root, env_file = _fixture(tmp_path)
+    first = _invoke(env, service_root, env_file, "--profile", "lean")
+    assert first.returncode == 0, first.stderr
+    env["FAKE_RELEASE_LOCK"] = str(tmp_path / "release" / "pylock.lean.toml")
+    trace = Path(env["TRACE_FILE"])
+    trace.write_text("", encoding="utf-8")
+
+    seamless = subprocess.run(
+        ["bash", str(INSTALL_SH), "--release", "--seamless", "--profile", "lean", "--service-root", str(service_root)],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert seamless.returncode == 0, seamless.stderr
+    steps = trace.read_text(encoding="utf-8").splitlines()
+    installs = [line for line in steps if line.startswith("uv pip install")]
+    assert any("--no-deps exomem" in line for line in installs), installs
+    assert any(f"--requirements {env['FAKE_RELEASE_LOCK']}" in line for line in installs), installs
+    # The lock is read while the old service still serves: the stopped unit waits on no probe.
+    probe = next(i for i, line in enumerate(steps) if line.startswith("uv venv") and "lock-probe" in line)
+    assert probe < steps.index("systemctl --user stop evermatter"), steps
 
 
 @pytest.mark.parametrize("failure", ["preflight-helper", "install-helper"])
@@ -1901,7 +1947,7 @@ def test_managed_runtime_dir_decodes_unit_quoting(tmp_path: Path, isolation_flag
         encoding="utf-8",
     )
     result = subprocess.run(
-        ["bash", "-c", '. "$1"; exomem_managed_runtime_dir "$2" "$3"', "bash", str(COMMON_SH), str(unit), sys.executable],
+        ["bash", "-c", '. "$1"; evermatter_managed_runtime_dir "$2" "$3"', "bash", str(COMMON_SH), str(unit), sys.executable],
         text=True,
         capture_output=True,
         check=False,
@@ -2039,13 +2085,13 @@ def test_windows_installer_gates_remote_and_verifies_before_success() -> None:
     # upgrade.ps1 performs them identically instead of duplicating them.
     common = (ROOT / "scripts" / "_service-common.ps1").read_text(encoding="utf-8")
 
-    assert "Install-ExomemPackage" in text
+    assert "Install-EvermatterPackage" in text
     assert '[string]$Profile = "standard"' in text
     assert '"uv", "pip", "install", "--upgrade", "--refresh-package", "exomem", "--python", $Python, $pkg' in common
     assert '"[embeddings,media]"' in common
     # #578: installing is not deploying. The installer shares this helper, so a
     # fresh venv that ends up with nothing in it has to fail here too.
-    assert "Assert-ExomemInstallApplied" in common
+    assert "Assert-EvermatterInstallApplied" in common
     assert "function Test-McpEndpoint" in text
     assert "-SkipHttpErrorCheck" in text
     assert "OAuth is not enforced" in text
@@ -2161,11 +2207,89 @@ def test_existing_service_rebinds_the_vault_when_opted_in(tmp_path: Path) -> Non
         encoding="utf-8",
     )
 
+    manifest = _manifest_naming(env, tmp_path / "vault")
+    before = json.loads(manifest.read_text(encoding="utf-8"))
+
     moved = _invoke(env, service_root, env_file, "--profile", "lean", "--rebind-vault")
 
     assert moved.returncode == 0, moved.stderr
     service_env = Path(env["XDG_CONFIG_HOME"]) / "evermatter" / "service.env"
     assert f'EVERMATTER_VAULT_PATH="{other_vault}"' in service_env.read_text(encoding="utf-8")
+    # `evermatter intake` and the CLI writers' read-only fallback follow the manifest's vault; the CLI's
+    # route and version are upgrade.sh's to write, so the installer leaves every other field as it was.
+    assert json.loads(manifest.read_text(encoding="utf-8")) == {**before, "vault_root": str(other_vault)}
+
+
+def _manifest_naming(env: dict[str, str], vault: Path) -> Path:
+    """The default service's manifest, as upgrade.sh writes it, naming `vault`."""
+    manifest = Path(env["XDG_CONFIG_HOME"]) / "evermatter" / "managed-install.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(
+        json.dumps({"schema_version": 1, "service_target": "http://127.0.0.1:8765", "vault_root": str(vault)}),
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def test_a_rebind_from_a_crlf_dotenv_names_the_vault_the_service_serves(tmp_path: Path) -> None:
+    """Defect this prevents: the shell's read of a CRLF dotenv put a carriage return into the manifest's vault."""
+    require_posix_executable_scripts()
+    env, service_root, env_file = _fixture(tmp_path)
+    assert _invoke(env, service_root, env_file, "--profile", "lean").returncode == 0
+    other_vault = tmp_path / "other-vault"
+    other_vault.mkdir()
+    text = env_file.read_text(encoding="utf-8").replace(
+        f"EVERMATTER_VAULT_PATH={tmp_path / 'vault'}", f"EVERMATTER_VAULT_PATH={other_vault}"
+    )
+    env_file.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+    manifest = _manifest_naming(env, tmp_path / "vault")
+
+    moved = _invoke(env, service_root, env_file, "--profile", "lean", "--rebind-vault")
+
+    assert moved.returncode == 0, moved.stderr
+    assert json.loads(manifest.read_text(encoding="utf-8"))["vault_root"] == str(other_vault)
+
+
+def test_an_install_leaves_the_manifest_of_another_service(tmp_path: Path) -> None:
+    """Defect this prevents: the manifest named a second service's address beside the default service's vault."""
+    require_posix_executable_scripts()
+    env, service_root, env_file = _fixture(tmp_path)
+    manifest = Path(env["XDG_CONFIG_HOME"]) / "evermatter" / "managed-install.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    original = json.dumps({"schema_version": 1, "service_target": "http://127.0.0.1:8766", "vault_root": "/vaults/client"})
+    manifest.write_text(original, encoding="utf-8")
+
+    installed = _invoke(env, service_root, env_file, "--profile", "lean")
+
+    assert installed.returncode == 0, installed.stderr
+    assert manifest.read_text(encoding="utf-8") == original
+
+
+def test_a_resumed_rebind_moves_the_manifest(tmp_path: Path) -> None:
+    """Defect this prevents: a rebind that failed once rewrote service.env, so its resume never moved the manifest."""
+    require_posix_executable_scripts()
+    env, service_root, env_file = _fixture(tmp_path)
+    assert _invoke(env, service_root, env_file, "--profile", "lean").returncode == 0
+    other_vault = tmp_path / "other-vault"
+    other_vault.mkdir()
+    env_file.write_text(
+        env_file.read_text(encoding="utf-8").replace(
+            f"EVERMATTER_VAULT_PATH={tmp_path / 'vault'}", f"EVERMATTER_VAULT_PATH={other_vault}"
+        ),
+        encoding="utf-8",
+    )
+    manifest = _manifest_naming(env, tmp_path / "vault")
+    env["FAKE_DOCTOR_FAIL_PROFILE"] = "lean"
+    assert _invoke(env, service_root, env_file, "--profile", "lean", "--rebind-vault").returncode != 0
+    assert json.loads(manifest.read_text(encoding="utf-8"))["vault_root"] == str(tmp_path / "vault")
+    del env["FAKE_DOCTOR_FAIL_PROFILE"]
+
+    resumed = _invoke(
+        env, service_root, env_file, "--profile", "lean", "--rebind-vault", "--resume-stopped-transition"
+    )
+
+    assert resumed.returncode == 0, resumed.stderr
+    assert json.loads(manifest.read_text(encoding="utf-8"))["vault_root"] == str(other_vault)
 
 
 def test_fresh_install_is_unaffected_by_the_vault_rebinding_refusal(

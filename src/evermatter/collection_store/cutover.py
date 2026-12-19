@@ -1,4 +1,4 @@
-"""`exomem collections cutover`: every structured collection to SQLite-only storage (design §17, C3.1).
+"""`evermatter collections cutover`: every structured collection to SQLite-only storage (design §17, C3.1).
 
 The preview reads the C0.1 inventory and names, per collection, the steps the apply takes and
 every blocker with its fix. It changes nothing and returns the ``plan_id`` that the apply quotes.

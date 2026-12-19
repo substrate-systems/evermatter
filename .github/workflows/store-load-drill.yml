@@ -2,7 +2,7 @@
 # 10,000 pages link to) read by an owner and by restricted callers, judged against the
 # `store-load-*` bars in src/evermatter/request_latency_contract.json.
 #
-# Dispatch it by hand, at most once a week. It has no schedule and no pull_request trigger: one
+# Dispatch it by hand, at most once a week; `drills: records` leaves the store-mode drill out. It has no schedule and no pull_request trigger: one
 # run holds a hosted runner for hours, and hosted runners are a shared, finite pool. It gates no pull request
 # and no release. A dispatch on a branch runs the drill twice on the same runner, once on the branch and once on
 # the merge base with main, with this branch's drill module in both, and judges every cell against main, bar or no bar:
@@ -13,13 +13,25 @@
 # log names it. The branch always runs first; any bias from that order is not measured.
 # A dispatch on main has no other baseline, so it keeps the absolute judgement: it fails when a budgeted cell is
 # over its bar. Either way it fails when a cell that a bar declares was not judged or when the run is below the
-# load target, and it uploads both full reports. The log and the report's `budgets.target_reached` say whether
-# the run reached the target.
+# load target. The public log shows only the outcome. A recipient lets the job upload encrypted reports and logs.
+# The report's `budgets.target_reached` says whether the run reached the target.
 #
 # The second job is the Records contention drill: a Records collection at 5,000 and 100,000 rows read by eight
 # clients, one of them restricted, while a synthetic maintenance job holds the store thread and saves arrive at
-# the vault rate. It reports each measurement and asserts none. A dispatch on main records the "after" of S1 and
-# the "before" of the later stages of openspec/changes/serve-records-reads-from-the-last-commit (task 1.6).
+# the vault rate. Its create cells come last: they move the vault's pages into the store, add the served save drill's
+# page saves at its contended rate, and make a routine create of a new collection with its first row under that load
+# (openspec/changes/publish-collection-creates-off-boundary, task 5.1). It reports each measurement and asserts
+# none. A dispatch on main records the "after" of S1 and the "before" of the later stages of
+# openspec/changes/serve-records-reads-from-the-last-commit (task 1.6). A dispatch on a branch also runs this
+# branch's drill module on the merge base with main, on the same runner, and uploads that report as the "before".
+# A dispatch that names `records_base`, on main too, runs that "before" on the named ref instead, such as the
+# released package's tag.
+# The store-mode Records job compares edits and imports with the merge base on the same runner. It also measures
+# a restricted query at both sizes with a quarter of the rows bound to a classified Source.
+#
+# A dispatch that names `skills_report_recipient` runs only the skills job: the skills list, a cold list page,
+# a held list and a skill page read at the load target, on the branch and on the merge base, on one runner.
+# It encrypts both reports to that age recipient before upload, so the measurements stay private.
 name: Store load drill
 
 on:
@@ -37,6 +49,29 @@ on:
         description: Samples per cell. A dispatch with fewer than the store-load bars' min_samples is refused.
         type: number
         default: 3
+      skills_report_recipient:
+        description: Supply a public age recipient to run only the skills comparison and encrypt the measurements.
+        type: string
+        default: ""
+      records_base:
+        description: >-
+          The ref that the Records drill's "before" runs on, such as a release tag. Empty means the merge base with
+          main, and a dispatch on main then runs no "before".
+        type: string
+        default: ""
+      drills:
+        description: >-
+          Which drills run. `records` runs only the Records contention drill and the served save drill, and leaves
+          out the store-mode drill, which holds a runner for hours.
+        type: choice
+        options: [all, records]
+        default: all
+      report_recipient:
+        description: Optional age public key. Leave blank for the outcome alone.
+        type: string
+
+env:
+  REPORT_RECIPIENT: ${{ inputs.report_recipient }}
 
 permissions:
   contents: read
@@ -46,17 +81,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  store-load-drill:
-    name: store-mode load drill
+  repeats:
+    # One check before every drill job, so a dispatch with too few repeats starts no drill.
+    name: check the dispatch's repeats
     runs-on: ubuntu-24.04
-    # Hosted runners end a job at 360 minutes, so each of the two drill runs gets 170 and the rest
-    # covers setup, the base worktree, judging and uploads.
-    timeout-minutes: 360
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-        with:
-          # The store suites compare against the schema that a tagged release created.
-          fetch-depth: 0
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
@@ -80,6 +111,25 @@ jobs:
                   "every budgeted cell insufficient, so nothing would be judged"
               )
           EOF
+
+  store-load-drill:
+    if: &all-drills inputs.skills_report_recipient == '' && inputs.drills != 'records'
+    name: store-mode load drill
+    needs: repeats
+    runs-on: ubuntu-24.04
+    # Hosted runners end a job at 360 minutes, so each of the two drill runs gets 170 and the rest
+    # covers setup, the base worktree, judging and uploads.
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The store suites compare against the schema that a tagged release created.
+          fetch-depth: 0
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          prune-cache: true
       - name: Run the drill on this ref
         timeout-minutes: 170
         env:
@@ -98,6 +148,7 @@ jobs:
           EVERMATTER_ADMISSION_DRILL_TIMEOUT_SECONDS: "10200"
           EVERMATTER_ADMISSION_DRILL_REPORT: ${{ runner.temp }}/store-load-drill.json
         run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run store-load-drill-head
           uv run --frozen --python 3.13 python -m pytest tests/test_vault_store_graph_readers.py
           -k restricted_admission_drill -p no:randomly -q -rP
       - name: Add a worktree of the merge base with main
@@ -125,6 +176,7 @@ jobs:
           EVERMATTER_ADMISSION_DRILL_TIMEOUT_SECONDS: "10200"
           EVERMATTER_ADMISSION_DRILL_REPORT: ${{ runner.temp }}/store-load-drill-base.json
         run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run store-load-drill-base
           uv run --frozen --python 3.13 python -m pytest tests/test_vault_store_graph_readers.py
           -k restricted_admission_drill -p no:randomly -q -rP
       - name: Judge the run against main's merge base
@@ -132,29 +184,41 @@ jobs:
           EVERMATTER_DRILL_REPORT: ${{ runner.temp }}/store-load-drill.json
           EVERMATTER_DRILL_BASE_REPORT: ${{ github.ref != 'refs/heads/main' && format('{0}/store-load-drill-base.json', runner.temp) || '' }}
         run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run store-load-drill-comparison
           uv run --frozen --python 3.13 python -m pytest tests/test_vault_store_graph_readers.py
           -k store_load_drill_acceptance -p no:randomly -q -rP
+      - name: Encrypt the store load reports
+        if: always() && inputs.report_recipient != ''
+        run: bash scripts/ci-store-load-proof.sh seal "$RUNNER_TEMP"/store-load-drill*.json "$RUNNER_TEMP"/store-load-drill*.log
       - name: Upload the report
-        if: always()
+        if: always() && inputs.report_recipient != ''
         uses: actions/upload-artifact@v4
         with:
           name: store-load-drill
-          path: ${{ runner.temp }}/store-load-drill.json
+          path: |
+            ${{ runner.temp }}/store-load-drill.json.age
+            ${{ runner.temp }}/store-load-drill-head.log.age
+            ${{ runner.temp }}/store-load-drill-comparison.log.age
           if-no-files-found: warn
           # The report is read in the days after a dispatch; the 90-day default keeps it for nothing.
           retention-days: 7
       - name: Upload the merge base report
-        if: always() && github.ref != 'refs/heads/main'
+        if: always() && inputs.report_recipient != '' && github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
           name: store-load-drill-base
-          path: ${{ runner.temp }}/store-load-drill-base.json
+          path: |
+            ${{ runner.temp }}/store-load-drill-base.json.age
+            ${{ runner.temp }}/store-load-drill-base.log.age
           if-no-files-found: warn
           retention-days: 7
 
   records-contention-drill:
+    if: &include-records inputs.skills_report_recipient == ''
     name: Records contention drill
+    needs: repeats
     runs-on: ubuntu-24.04
+    # Each of the two drill runs gets 110 minutes; the rest covers setup, the base worktree and uploads.
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
@@ -165,8 +229,8 @@ jobs:
         with:
           enable-cache: true
           prune-cache: true
-      - name: Run the contended and idle Records cells
-        timeout-minutes: 230
+      - name: Run the contended, idle and create Records cells
+        timeout-minutes: 110
         env:
           EVERMATTER_DISABLE_CLIP: "1"
           EVERMATTER_DISABLE_EMBEDDINGS: "1"
@@ -177,19 +241,148 @@ jobs:
           EVERMATTER_RECORDS_DRILL_REPEATS: ${{ inputs.repeats }}
           EVERMATTER_RECORDS_DRILL_REPORT: ${{ runner.temp }}/records-contention-drill.json
         run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run records-contention-drill
           uv run --frozen --python 3.13 python -m pytest tests/test_records_contention_drill.py
-          -p no:randomly -q -rP --timeout 13800
+          -p no:randomly -q -rP --timeout 6600
+      - name: Add a worktree of the "before" ref
+        # Also after a failed run, so the base still measures; never after a cancel.
+        if: ${{ !cancelled() && (github.ref != 'refs/heads/main' || inputs.records_base != '') }}
+        # The base runs this ref's drill module on the base's code, so both runs measure each cell the same way.
+        env:
+          BASE: ${{ inputs.records_base }}
+        run: |
+          if [ -z "$BASE" ]; then
+            echo "::notice title=Records drill before::The before runs on the merge base with main, which already publishes routine creates off the vault boundary. Name a release before that change in records_base to measure a create under the boundary."
+          fi
+          git worktree add --detach "${{ runner.temp }}/base" "${BASE:-$(git merge-base HEAD origin/main)}"
+          cp tests/test_records_contention_drill.py "${{ runner.temp }}/base/tests/"
+      - name: Run the same cells on the "before" ref
+        # Also after a failed run, so the base still measures; never after a cancel.
+        if: ${{ !cancelled() && (github.ref != 'refs/heads/main' || inputs.records_base != '') }}
+        timeout-minutes: 110
+        # The base's code and lockfile with this ref's drill module (copied in the step above).
+        working-directory: ${{ runner.temp }}/base
+        env:
+          EVERMATTER_DISABLE_CLIP: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
+          PYTHONDONTWRITEBYTECODE: "1"
+          EVERMATTER_RECORDS_DRILL_ROWS: "5000,100000"
+          EVERMATTER_RECORDS_DRILL_SECONDS: "60"
+          EVERMATTER_RECORDS_DRILL_REPEATS: ${{ inputs.repeats }}
+          EVERMATTER_RECORDS_DRILL_REPORT: ${{ runner.temp }}/records-contention-drill-base.json
+        run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run records-contention-drill-base
+          uv run --frozen --python 3.13 python -m pytest tests/test_records_contention_drill.py
+          -p no:randomly -q -rP --timeout 6600
+      - name: Encrypt the contention reports
+        if: always() && inputs.report_recipient != ''
+        run: bash scripts/ci-store-load-proof.sh seal "$RUNNER_TEMP"/records-contention-drill{,-base}.{json,log}
       - name: Upload the report
-        if: always()
+        if: always() && inputs.report_recipient != ''
         uses: actions/upload-artifact@v4
         with:
           name: records-contention-drill
-          path: ${{ runner.temp }}/records-contention-drill.json
+          path: |
+            ${{ runner.temp }}/records-contention-drill.json.age
+            ${{ runner.temp }}/records-contention-drill.log.age
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload the "before" report
+        if: always() && inputs.report_recipient != '' && (github.ref != 'refs/heads/main' || inputs.records_base != '')
+        uses: actions/upload-artifact@v4
+        with:
+          name: records-contention-drill-base
+          path: |
+            ${{ runner.temp }}/records-contention-drill-base.json.age
+            ${{ runner.temp }}/records-contention-drill-base.log.age
+          if-no-files-found: warn
+          retention-days: 7
+
+  store-records-drill:
+    name: Store-mode Records drill
+    needs: repeats
+    if: *all-drills
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      EVERMATTER_DISABLE_CLIP: "1"
+      EVERMATTER_DISABLE_EMBEDDINGS: "1"
+      EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      EVERMATTER_RECORDS_DRILL_REPEATS: ${{ inputs.repeats }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install uv
+        id: setup_uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          prune-cache: true
+      - name: Measure Records edits and imports on this branch
+        timeout-minutes: 70
+        env:
+          EVERMATTER_STORE_RECORDS_DRILL_REPORT: ${{ runner.temp }}/store-records-drill.json
+        run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run store-records-drill-head
+          uv run --frozen --python 3.13 python -m pytest tests/test_records_contention_drill.py
+          -k store_records_without_class_scope -p no:randomly -q -rP --timeout 4000
+      - name: Add a worktree of the merge base with main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          git worktree add --detach "${{ runner.temp }}/base" "$(git merge-base HEAD origin/main)"
+          cp tests/test_records_contention_drill.py "${{ runner.temp }}/base/tests/"
+      - name: Measure the same Records edits and imports on the merge base
+        if: github.ref != 'refs/heads/main'
+        timeout-minutes: 70
+        working-directory: ${{ runner.temp }}/base
+        env:
+          EVERMATTER_STORE_RECORDS_DRILL_REPORT: ${{ runner.temp }}/store-records-drill-base.json
+        run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run store-records-drill-base
+          uv run --frozen --python 3.13 python -m pytest tests/test_records_contention_drill.py
+          -k store_records_without_class_scope -p no:randomly -q -rP --timeout 4000
+      - name: Judge the Records cells against the merge base
+        if: github.ref != 'refs/heads/main'
+        env:
+          EVERMATTER_STORE_RECORDS_DRILL_REPORT: ${{ runner.temp }}/store-records-drill.json
+          EVERMATTER_STORE_RECORDS_DRILL_BASE_REPORT: ${{ runner.temp }}/store-records-drill-base.json
+        run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run store-records-drill-comparison
+          uv run --frozen --python 3.13 python -m pytest tests/test_records_contention_drill.py
+          -k store_records_merge_base_acceptance -p no:randomly -q -rP
+      - name: Measure the restricted Records query at both sizes
+        if: ${{ !cancelled() && steps.setup_uv.outcome == 'success' }}
+        timeout-minutes: 200
+        env:
+          EVERMATTER_STORE_RECORDS_CLASS_REPORT: ${{ runner.temp }}/store-records-class.json
+        run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run store-records-drill-class
+          uv run --frozen --python 3.13 python -m pytest tests/test_records_contention_drill.py
+          -k store_records_class_dense -p no:randomly -q -rP --timeout 11900
+      - name: Encrypt the Records reports
+        if: always() && inputs.report_recipient != ''
+        run: >-
+          bash scripts/ci-store-load-proof.sh seal "$RUNNER_TEMP"/store-records-drill*.json
+          "$RUNNER_TEMP"/store-records-class-*.json "$RUNNER_TEMP"/store-records-drill*.log
+      - name: Upload the Records reports
+        if: always() && inputs.report_recipient != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: store-records-drill
+          path: |
+            ${{ runner.temp }}/store-records-drill*.json.age
+            ${{ runner.temp }}/store-records-class-*.json.age
+            ${{ runner.temp }}/store-records-drill*.log.age
           if-no-files-found: warn
           retention-days: 7
 
   served-write-load:
+    if: *include-records
     name: served save load drill
+    needs: repeats
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -215,13 +408,71 @@ jobs:
           EVERMATTER_SERVED_WRITE_DRILL_TIMEOUT_SECONDS: "13800"
           EVERMATTER_SERVED_WRITE_DRILL_REPORT: ${{ runner.temp }}/served-write-load.json
         run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci-store-load-proof.sh" run served-write-load
           uv run --frozen --python 3.13 python -m pytest tests/test_served_write_load.py
           -p no:randomly -q -rP
+      - name: Encrypt the served save report
+        if: always() && inputs.report_recipient != ''
+        run: bash scripts/ci-store-load-proof.sh seal "$RUNNER_TEMP"/served-write-load.{json,log}
       - name: Upload the served save report
-        if: always()
+        if: always() && inputs.report_recipient != ''
         uses: actions/upload-artifact@v4
         with:
           name: served-write-load
-          path: ${{ runner.temp }}/served-write-load.json
+          path: |
+            ${{ runner.temp }}/served-write-load.json.age
+            ${{ runner.temp }}/served-write-load.log.age
           if-no-files-found: warn
+          retention-days: 7
+
+  skills-load:
+    if: inputs.skills_report_recipient != ''
+    needs: repeats
+    runs-on: ubuntu-24.04
+    timeout-minutes: 270
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - run: scripts/ci-install-age.sh
+      - name: Measure skills on this ref and its merge base with separate derived stores
+        env:
+          EVERMATTER_DISABLE_CLIP: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
+          EVERMATTER_READERS_DRILL_PAGES: ${{ inputs.pages }}
+          EVERMATTER_ADMISSION_DRILL_LINKS: ${{ inputs.hub_links }}
+          EVERMATTER_ADMISSION_DRILL_REPEATS: ${{ inputs.repeats }}
+          EVERMATTER_SKILL_DRILL_REQUIRE_TARGET: "1"
+          REPORT_RECIPIENT: ${{ inputs.skills_report_recipient }}
+        run: |
+          age -r "$REPORT_RECIPIENT" </dev/null >/dev/null
+          base=$(git merge-base HEAD origin/main)
+          trees=("$GITHUB_WORKSPACE")
+          if [[ "$base" != "$GITHUB_SHA" ]]; then
+            git worktree add --detach "$RUNNER_TEMP/base" "$base"
+            cp tests/test_skills_load_drill.py "$RUNNER_TEMP/base/tests/"
+            trees+=("$RUNNER_TEMP/base")
+          fi
+          status=0
+          for tree in "${trees[@]}"; do
+            cd "$tree" || exit 1
+            revision=$(git rev-parse HEAD)
+            export EVERMATTER_SKILL_DRILL_REPORT="$RUNNER_TEMP/skills-$revision.json"
+            uv run --frozen --python 3.13 python -m pytest tests/test_skills_load_drill.py -q --tb=short || status=1
+            if [[ -f "$EVERMATTER_SKILL_DRILL_REPORT" ]]; then
+              age -r "$REPORT_RECIPIENT" -o "$EVERMATTER_SKILL_DRILL_REPORT.age" "$EVERMATTER_SKILL_DRILL_REPORT"
+            else
+              status=1
+            fi
+          done
+          exit "$status"
+      - name: Upload only encrypted skills reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: skills-load
+          path: ${{ runner.temp }}/skills-*.json.age
+          if-no-files-found: error
           retention-days: 7

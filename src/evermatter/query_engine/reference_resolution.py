@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from functools import partial
@@ -22,7 +22,7 @@ from typing import Any
 
 from .. import state_paths
 from .. import structured_collections as collections
-from ..collection_store import derived_rows, governance
+from ..collection_store import derived_rows, governance, reference_declarations, typed_storage
 from .errors import QueryError
 
 #: Key values matched by one SQL statement, which keeps each statement's parameters few.
@@ -44,8 +44,11 @@ def unresolved_values(pairs: Counter) -> dict:
 
     ``pairs`` counts the rows holding each pair. The result also holds how many pairs there are.
     """
-    entries = [{"reference": name, "value": value, "rows": rows} for (name, value), rows in pairs.items()]
-    entries.sort(key=lambda item: (-item["rows"], item["reference"], item["value"]))
+    ranked = sorted(pairs.items(), key=lambda item: (-item[1], item[0][0], collections.reference_sort_key(item[0][1])))
+    entries = [{"reference": name, "value": collections.reference_text(value), "rows": rows,
+                # A composite value adds what each key field held, so one shelfmark in two libraries lists twice.
+                **({"key": dict(value.parts)} if isinstance(value, collections.ReferenceValue) else {})}
+               for (name, value), rows in ranked]
     return {"values": entries[:MAX_UNRESOLVED_VALUES],
             "truncated": len(entries) > MAX_UNRESOLVED_VALUES, "total": len(entries)}
 
@@ -58,14 +61,13 @@ def row_released(session, lookup, item_key: str) -> bool:
     """
     if lookup.uniform:
         return True
-    return _row_decided(session._authorization, session.connection, lookup.collection_id, item_key, session.check)
+    return _row_decided(session._authorization, lookup.collection_id, item_key, session.check)
 
 
-def _row_decided(operation, connection, collection_id: str, item_key: str, check: Callable[[], None]) -> bool:
+def _row_decided(operation, collection_id: str, item_key: str, check: Callable[[], None]) -> bool:
     check()
     try:
-        with closing(governance.iter_subjects(connection, collection_id, operation.logical_vault_id,
-                                              row_key=item_key, include_held=False)) as subjects:
+        with closing(operation.iter_subjects(collection_id, row_key=item_key, include_held=False)) as subjects:
             subject = next(subjects, None)
         return subject is not None and operation.decision(subject).level >= 6
     except (ValueError, TypeError, collections.CollectionError):
@@ -137,8 +139,7 @@ def decide_release(operation, connection, collection_id: str, wanted: list[int],
             check()
             return released
     try:
-        with closing(governance.iter_subjects(connection, collection_id, operation.logical_vault_id,
-                                              row_ids=wanted, include_held=False)) as subjects:
+        with closing(operation.iter_subjects(collection_id, row_ids=wanted, include_held=False)) as subjects:
             for subject in subjects:
                 check()
                 decided.add(subject.row_id)
@@ -152,7 +153,7 @@ def decide_release(operation, connection, collection_id: str, wanted: list[int],
         f"SELECT row_id, item_key FROM {items} WHERE row_id IN (SELECT value FROM json_each(?))",
         (json.dumps(left),)).fetchall())
     return released | {row_id for row_id in left
-                       if row_id in keys and _row_decided(operation, connection, collection_id, keys[row_id], check)}
+                       if row_id in keys and _row_decided(operation, collection_id, keys[row_id], check)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,17 +237,20 @@ def bind(session, source_collection_id: str, dotted_path: str) -> BoundReference
     declaration = next((found for found in collections.declared_references(source.manifest.schema)
                         if found.dotted == dotted_path), None)
     # An undeclared path and a withheld one read the same, so the error tells nothing about hidden fields.
-    if declaration is None or not source.plan.admits_member_path(declaration.path):
+    if declaration is None or not source.plan.admits_reference(declaration):
         raise QueryError("QUERY_FIELD_UNAVAILABLE", "this field is not available to resolve")
     target = session.admit_lookup(declaration.collection)
     if target.plan.natural_key_withheld:
         raise QueryError("QUERY_FIELD_UNAVAILABLE", "this field is not available to resolve")
-    key = target.manifest.schema.natural_key
     # A target whose key has changed since the declaration was accepted is no longer one this resolver can match.
-    if (len(key) != 1 or target.manifest.schema.fields[key[0]].type not in collections.REFERENCE_KEY_TYPES
-            or target.source is not derived_rows.STORE):
+    try:
+        reference_declarations.require_target_shape(
+            target.manifest, declaration, derived=False, field=declaration.location)
+    except collections.CollectionError:
+        raise QueryError("QUERY_UNAVAILABLE", "this reference's target can no longer be matched by key") from None
+    if target.source is not derived_rows.STORE:
         raise QueryError("QUERY_UNAVAILABLE", "this reference's target can no longer be matched by key")
-    return BoundReference(session, declaration, target, key[0])
+    return BoundReference(session, declaration, target)
 
 
 class BoundReference:
@@ -256,12 +260,11 @@ class BoundReference:
     declared field holds several values per source row.
     """
 
-    def __init__(self, session, declaration: collections.ReferenceDeclaration, target, key_field: str):
+    def __init__(self, session, declaration: collections.ReferenceDeclaration, target):
         self.session = session
         self.declaration = declaration
         self._target = target
-        self._key_field = key_field
-        self._found: dict[str, Target | None] = {}
+        self._found: dict[str | collections.ReferenceValue, Target | None] = {}
         self._links = None
 
     @property
@@ -281,7 +284,9 @@ class BoundReference:
     def many(self) -> bool:
         return self.declaration.many
 
-    def resolve(self, values: Iterable[str]) -> dict[str, Target | None]:
+    def resolve(
+        self, values: Iterable[str | collections.ReferenceValue],
+    ) -> dict[str | collections.ReferenceValue, Target | None]:
         """Map each distinct value to the target row it names, or None when no row it names is released.
 
         A value matches the target's natural key, exactly: case and spaces count, and text is
@@ -302,10 +307,37 @@ class BoundReference:
         A field that the caller may not read raises QUERY_FIELD_UNAVAILABLE. A link in a field is
         dropped when the caller may not read the page it names, as in any other query.
         """
+        return self._readable(self.session.lookup_values(self.collection_id, target.row_id, fields))
+
+    def read_many(self, targets: Sequence[Target], fields: Sequence[str]) -> Iterator[tuple[Target, dict]]:
+        """Each of ``targets`` with what `read` gives for it, from one statement instead of one for each row.
+
+        A filter through a link reads every row it resolves to, and a statement a row ran out of the
+        interactive time at a few thousand rows. Rows come one by one, so the caller can stop at its bound.
+        """
+        if not targets:
+            return
+        from . import reductions
+
+        by_row = {target.row_id: target for target in targets}
+        sql, decode = reductions._scan_sql(
+            self.session, self.collection_id, self._target.layout,
+            "i.row_id IN (SELECT value FROM json_each(?))", tuple(sorted(fields)), with_row_id=True)
+        self.session.check()
+        with closing(self.session.connection.execute(sql, (self.collection_id, json.dumps(list(by_row))))) as rows:
+            for raw in rows:
+                try:
+                    row_id, values = decode(raw)
+                except (typed_storage.TypedStorageError, ValueError, TypeError) as error:
+                    raise QueryError("QUERY_UNAVAILABLE") from error
+                yield by_row[row_id], self._readable(values)
+        self.session.check()
+
+    def _readable(self, values: dict) -> dict:
+        """``values`` of a target row without the links to pages that the caller may not read."""
         # Lazy, as in `route.run`: that module imports the whole record layer.
         from ..record_governance import _LinkProjector
 
-        values = self.session.lookup_values(self.collection_id, target.row_id, fields)
         schema = self.manifest.schema.fields
         if any(_LinkProjector.carries_links(schema[name]) for name in values):
             if self._links is None:
@@ -318,22 +350,22 @@ class BoundReference:
             values = self._links(values)
         return values
 
-    def _lookup(self, values: list[str]) -> dict[str, Target | None]:
-        found: dict[str, Target | None] = dict.fromkeys(values)
-        by_item_key: dict[str, list[str]] = {}
-        by_natural_key: dict[str, list[str]] = {}
+    def _lookup(self, values: list[str | collections.ReferenceValue]) -> dict[
+            str | collections.ReferenceValue, Target | None]:
+        found: dict[str | collections.ReferenceValue, Target | None] = dict.fromkeys(values)
+        by_item_key: dict[str, list] = {}
+        by_natural_key: dict[str, list] = {}
         for value in values:
-            ref = collections.parse_row_ref(value)
+            ref = collections.parse_row_ref(value) if isinstance(value, str) else None
             if ref is not None:
                 # A row reference to another collection is not a key that happens to spell like one.
                 if ref[:2] == (self.manifest.semantic_profile, self.collection_id):
                     by_item_key.setdefault(ref[2], []).append(value)
                 continue
-            try:
-                serialized = collections.manifest_natural_key(self.manifest, {self._key_field: value})
-            except (ValueError, collections.CollectionError):
-                continue  # text that cannot be this key's type names no row
-            by_natural_key.setdefault(serialized, []).append(value)
+            # The inverse index builds this key with the same function, so the two cannot name different rows.
+            serialized = collections.reference_natural_key(self.manifest.schema, value)
+            if serialized is not None:  # a value that cannot be this key names no row
+                by_natural_key.setdefault(serialized, []).append(value)
         for column, wanted in (("item_key", by_item_key), ("natural_key", by_natural_key)):
             for matched, row_id, item_key in self._rows(column, list(wanted)):
                 if self._released(item_key):
@@ -369,7 +401,7 @@ def bind_inverse(session, source_id: str, dotted: str, queried_id: str) -> Bound
     declaration = next((found for found in collections.declared_references(source.manifest.schema)
                         if found.dotted == dotted), None)
     if (declaration is None or declaration.collection != queried_id
-            or not source.plan.admits_member_path(declaration.path)):
+            or not source.plan.admits_reference(declaration)):
         raise QueryError("QUERY_FIELD_UNAVAILABLE", "this field is not available to resolve")
     if session._field_plans[queried_id].natural_key_withheld:
         raise QueryError("QUERY_FIELD_UNAVAILABLE", "this field is not available to resolve")

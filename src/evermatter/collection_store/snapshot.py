@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .. import held_fs, reserved_paths
 from ..cli_ops import OpError
-from . import authority, connection, legacy_originals, schema, tokens
+from . import authority, connection, legacy_originals, reader_gate, schema, tokens
 
 _PREFIX = ".exomem-collection-snapshot-"
 _TOKEN = re.compile(r"[0-9a-f]{32}", re.ASCII)
@@ -199,6 +199,11 @@ def _quoted(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+#: The holder label of a collection copy's read snapshot (``connection.pinned_read``). While one is open,
+#: the store thread's WAL bound skips its truncating attempt, which cannot finish past that snapshot.
+COPY_HOLDER = "collection store copy"
+
+
 def _collection_fill(source_path: Path):
     """The collection copy: every table of the live store except what store mode adds to it.
 
@@ -215,7 +220,8 @@ def _collection_fill(source_path: Path):
         # An expression index reads its operands' metadata from the copy's own tables, so it binds to "main".
         register_native_operands(destination, databases={FileRole.STORE: "main"})
         destination.execute("ATTACH DATABASE ? AS live", (f"{Path(source_path).resolve().as_uri()}?mode=ro",))
-        with connection.checked_sql(destination, paced_check):
+        with (reader_gate.gate_for(source_path).collection_copy(check),
+              connection.pinned_read(source_path, COPY_HOLDER), connection.checked_sql(destination, paced_check)):
             destination.execute("BEGIN")
             # The first read pins one snapshot of the live store for everything below.
             found = int(destination.execute(
@@ -263,6 +269,8 @@ def _collection_fill(source_path: Path):
             # declarations copy as warming so the restored store's backfill builds them.
             if "item_reference_state" in copied:
                 destination.execute("UPDATE item_reference_state SET built_through=0, ready=0")
+            if "item_date_state" in copied:
+                destination.execute("UPDATE item_date_state SET built_through=0, ready=0")
             # An AUTOINCREMENT counter outlives the rows it numbered (a dropped rollup keeps its id), so a copy that
             # derived it from its rows would reissue an id. The counters of the tables left empty stay out with them.
             destination.execute("DELETE FROM main.sqlite_sequence")
@@ -443,6 +451,10 @@ def staged_collection_snapshot(
         yield artifact
 
 
+class DeadlineElapsed(TimeoutError):
+    """A staged copy passed its deadline (``COLLECTION_SNAPSHOT_DEADLINE``); a later copy can still finish."""
+
+
 @contextmanager
 def _staged_copy(
     fill: Callable[[sqlite3.Connection, Callable[[], None], Callable[[], None]], None],
@@ -467,7 +479,7 @@ def _staged_copy(
     ``deadline`` is an absolute monotonic cooperative limit; OS I/O can block.
     ``cancelled`` (the caller's custody and fencing check) may raise its own error.
     It runs at every phase boundary, and at most every ``_RECHECK_SECONDS`` within a
-    phase. A passed deadline raises ``TimeoutError`` (COLLECTION_SNAPSHOT_DEADLINE),
+    phase. A passed deadline raises ``DeadlineElapsed``, a ``TimeoutError`` (COLLECTION_SNAPSHOT_DEADLINE),
     never COLLECTION_SNAPSHOT_INVALID.
     ``fill`` opens and closes whatever it reads the live store through: a reader for the backup, an attached
     database for the collection copy. This function owns only the scratch database's connection.
@@ -483,7 +495,7 @@ def _staged_copy(
     def check() -> None:
         nonlocal checked_at
         if time.monotonic() >= deadline:
-            raise TimeoutError("COLLECTION_SNAPSHOT_DEADLINE: snapshot staging deadline elapsed")
+            raise DeadlineElapsed("COLLECTION_SNAPSHOT_DEADLINE: snapshot staging deadline elapsed")
         if cancelled is not None and cancelled():
             raise connection.CollectionStoreError(
                 "COLLECTION_SNAPSHOT_CANCELLED", "snapshot staging was cancelled"
@@ -493,7 +505,7 @@ def _staged_copy(
     def paced_check() -> None:
         now = time.monotonic()
         if now >= deadline:
-            raise TimeoutError("COLLECTION_SNAPSHOT_DEADLINE: snapshot staging deadline elapsed")
+            raise DeadlineElapsed("COLLECTION_SNAPSHOT_DEADLINE: snapshot staging deadline elapsed")
         if now - checked_at >= _RECHECK_SECONDS:
             check()
 

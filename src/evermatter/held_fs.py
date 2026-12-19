@@ -13,6 +13,7 @@ import re
 import secrets
 import sys
 import threading
+import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Set
 from dataclasses import dataclass, field
@@ -49,6 +50,27 @@ class HeldFsError(Exception):
 
     def __str__(self) -> str:
         return f"{self.code}: {self.detail}"
+
+
+#: The code of a held copy that stopped between chunks at its ``deadline`` or its ``cancelled`` check.
+COPY_STOPPED = "COPY_STOPPED"
+
+
+class CopyStopped(OSError):
+    """A held copy reached its deadline (``errno.ETIMEDOUT``) or its cancellation (``errno.ECANCELED``)."""
+
+
+def require_copy_time(deadline: float | None, cancelled: Callable[[], bool] | None) -> None:
+    """Raise ``CopyStopped`` once a held copy's deadline has passed or its ``cancelled`` check is true."""
+    if deadline is not None and time.monotonic() >= deadline:
+        raise CopyStopped(errno.ETIMEDOUT, "copy deadline expired")
+    if cancelled is not None and cancelled():
+        raise CopyStopped(errno.ECANCELED, "copy was cancelled")
+
+
+def copy_stopped_error(error: CopyStopped) -> HeldFsError:
+    """The refusal of a copy that stopped at its bound, apart from a disk's own ``IO_REFUSED``."""
+    return HeldFsError(COPY_STOPPED, "the copy stopped at its deadline or cancellation", error)
 
 
 class CustodyAcknowledgementPending(RuntimeError):
@@ -365,6 +387,10 @@ class HeldFilesystem:
     ) -> HeldResult[None]:
         raise NotImplementedError
 
+    def relative_spelling(self, entry: HeldFile | HeldDirectory) -> HeldResult[str]:
+        """Return the named entry opened by this handle, relative to the held root."""
+        raise NotImplementedError
+
     def read(self, file: HeldFile, *, max_bytes: int | None = None) -> HeldResult[bytes]:
         raise NotImplementedError
 
@@ -413,7 +439,9 @@ class HeldFilesystem:
         destination_parent: HeldDirectory,
         destination_leaf: str,
         *, max_bytes: int | None = None, deadline: float | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> HeldResult[None]:
+        """Copy ``source`` to a new name; between chunks, a passed ``deadline`` or a true ``cancelled`` stops it as ``COPY_STOPPED``."""
         raise NotImplementedError
 
     def children(
@@ -729,6 +757,7 @@ def install_temporary(
 
     `temporary` must still be the file of `expected_identity`, so a swapped temporary is
     refused. The caller owns the temporary until this succeeds; afterwards its name is gone.
+    A create moves the temporary with a no-replace rename, which every default acquisition proves.
     A replacement requires the destination's exact retained version. The caller holds its
     writer boundary and binds a completed content verification to both supplied versions.
     ``before_install`` rechecks the owner's publication right at the native effect boundary.
@@ -779,9 +808,11 @@ def install_temporary(
                 before = staged.version()
                 if expected_version is not None and before != expected_version:
                     return HeldResult(error=HeldFsError("IDENTITY_CHANGED", "temporary version changed"))
-                failure = _link_without_replace(filesystem, parent, staged, leaf, publication_error)
-                if failure is not None:
-                    return failure
+                # A no-replace rename, not a hard link: a link gives the file a second name until its temporary name
+                # goes, and every reserved-path guard refuses a two-named file, so a reader then finds no original.
+                moved = filesystem.rename(staged, parent, leaf, replace=False)
+                if not moved.ok:
+                    return publication_error(moved.error)
             else:
                 assert existing is not None
                 if existing.version() != expected_destination:

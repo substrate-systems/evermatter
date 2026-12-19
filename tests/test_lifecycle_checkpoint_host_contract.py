@@ -15,8 +15,8 @@ from benchmark_capabilities import require_posix_file_modes
 
 from evermatter import commands, working_set
 from evermatter import install_hook as installer
-from evermatter._hooks import exomem_continuation_checkpoint as continuation
-from evermatter._hooks import exomem_retrieve_nudge as retrieve
+from evermatter._hooks import evermatter_continuation_checkpoint as continuation
+from evermatter._hooks import evermatter_retrieve_nudge as retrieve
 
 
 @pytest.fixture(autouse=True)
@@ -630,7 +630,7 @@ def test_unavailable_bridge_never_denies_a_native_read(tmp_path, damage):
     elif damage == "invalid":
         path.write_text("{}")
     elif damage == "stale":
-        script = profile / "hooks" / "exomem_retrieve_nudge.py"
+        script = profile / "hooks" / "evermatter_retrieve_nudge.py"
         script.write_text(script.read_text() + "\n# A changed deployed copy.\n")
     elif damage == "symlink":
         target = tmp_path / "metadata-target"
@@ -854,7 +854,7 @@ def test_changing_activation_mode_removes_only_owned_refresh_configuration(tmp_p
             hook["command"] for group in configuration["hooks"][event] for hook in group["hooks"]
         ]
         assert commands and all(
-            "exomem_continuation_checkpoint.py" in command for command in commands
+            "evermatter_continuation_checkpoint.py" in command for command in commands
         )
     continuation.write_nudge_file(bridge, prior_bridge)
     if mode is not None:
@@ -885,9 +885,9 @@ def test_independent_hook_registrations_survive_refresh_mode_cleanup(tmp_path):
     profile = tmp_path / "profile"
     install(profile, "codex")
     settings = profile / "hooks.json"
-    audit = tmp_path / "audit_exomem_retrieve_nudge.py"
+    audit = tmp_path / "audit_evermatter_retrieve_nudge.py"
     audit.write_text("print('Independent audit hook.')\n")
-    other = tmp_path / "other" / "exomem_retrieve_nudge.py"
+    other = tmp_path / "other" / "evermatter_retrieve_nudge.py"
     other.parent.mkdir()
     other.write_text("print('Separate audit hook.')\n")
     independent = [
@@ -899,10 +899,10 @@ def test_independent_hook_registrations_survive_refresh_mode_cleanup(tmp_path):
             "type": "command",
             "command": f"python3 {shlex.quote(str(other))} --refresh-event PreToolUse",
         },
-        {"type": "command", "command": "echo exomem_retrieve_nudge.py --refresh-event PreToolUse"},
+        {"type": "command", "command": "echo evermatter_retrieve_nudge.py --refresh-event PreToolUse"},
         {
             "type": "command",
-            "command": "python3 'exomem_retrieve_nudge.py --refresh-event PreToolUse",
+            "command": "python3 'evermatter_retrieve_nudge.py --refresh-event PreToolUse",
         },
     ]
     configuration = json.loads(settings.read_text())

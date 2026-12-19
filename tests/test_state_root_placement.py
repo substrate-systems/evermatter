@@ -666,11 +666,11 @@ def test_tui_runtime_requires_ready_state_before_background_warm(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from evermatter import state_migration, warmup
-    from evermatter.tui.backend import ExomemBackend
+    from evermatter.tui.backend import EvermatterBackend
 
     vault = tmp_path / "vault"
     events: list[tuple[str, Path]] = []
-    backend = ExomemBackend(str(vault))
+    backend = EvermatterBackend(str(vault))
     backend._vault = vault
 
     monkeypatch.setattr(backend, "_apply_lean_fallback", lambda: None)

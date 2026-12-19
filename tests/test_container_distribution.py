@@ -40,13 +40,13 @@ def test_dockerfile_has_a_fixed_nonroot_immutable_cloud_target() -> None:
         "FROM python:3.12-slim AS lean", 1
     )[0]
 
-    assert "ARG EXOMEM_RELEASE_BUILD_TIME" in cell
-    assert 'test -n "$EXOMEM_RELEASE_BUILD_TIME"' in cell
-    assert "EVERMATTER_RELEASE_BUILD_TIME=${EXOMEM_RELEASE_BUILD_TIME}" in cell
+    assert "ARG EVERMATTER_RELEASE_BUILD_TIME" in cell
+    assert 'test -n "$EVERMATTER_RELEASE_BUILD_TIME"' in cell
+    assert "EVERMATTER_RELEASE_BUILD_TIME=${EVERMATTER_RELEASE_BUILD_TIME}" in cell
     assert "EVERMATTER_CONTAINER_VARIANT=cloud" in cell
     assert "PYTHONDONTWRITEBYTECODE=1" in cell
     assert "USER 10001:10001" in cell
-    assert "ENTRYPOINT [\"exomem\"]" in cell
+    assert "ENTRYPOINT [\"evermatter\"]" in cell
     assert "VOLUME" not in cell
 
 
@@ -331,7 +331,7 @@ def test_windows_service_installer_supports_release_env_and_cuda() -> None:
 
     assert "[switch]$Release" in install
     assert "exomem-service-release" in install
-    assert "Install-ExomemPackage" in install
+    assert "Install-EvermatterPackage" in install
     assert "Repair-TorchCuda" in install
     assert "AppEnvironmentExtra" in install
     assert "Test-McpEndpoint -HostName $BindHost -EndpointPort $Port" in install
@@ -367,7 +367,7 @@ def test_installer_reuses_the_venv_the_service_already_runs() -> None:
     install = _read("scripts/install-service.ps1")
     common = _read("scripts/_service-common.ps1")
 
-    assert "Get-ExomemServiceRoot" in install
+    assert "Get-EvermatterServiceRoot" in install
     assert "Parameters" in common and "Application" in common
 
 
@@ -385,7 +385,7 @@ def test_upgrade_script_verifies_the_live_version_after_restart() -> None:
     version, or the restart silently came back on the old code."""
     upgrade = _read("scripts/upgrade.ps1")
 
-    assert "Install-ExomemPackage" in upgrade
+    assert "Install-EvermatterPackage" in upgrade
     assert "Repair-TorchCuda" in upgrade
     assert "/health" in upgrade
     assert "Version mismatch" in upgrade
@@ -401,13 +401,13 @@ def test_upgrade_script_verifies_the_live_version_after_restart() -> None:
 def test_unix_upgrade_script_exists_and_verifies_the_live_version() -> None:
     upgrade = _read("scripts/upgrade.sh")
 
-    assert "exomem_service_python" in upgrade
+    assert "evermatter_service_python" in upgrade
     assert "doctor --profile" in upgrade
     assert "/health" in upgrade
     assert "version mismatch" in upgrade
-    assert 'exomem_stop_service "$SERVICE_ID"' in upgrade
-    assert 'exomem_start_service "$UNIT_FILE" "$SERVICE_ID"' in upgrade
-    assert 'exomem_assert_service_restarted "$WORKER_BEFORE" "$WORKER_AFTER"' in upgrade
+    assert 'evermatter_stop_service "$SERVICE_ID"' in upgrade
+    assert 'evermatter_start_service "$UNIT_FILE" "$SERVICE_ID"' in upgrade
+    assert 'evermatter_assert_service_restarted "$WORKER_BEFORE" "$WORKER_AFTER"' in upgrade
 
     # Both service managers remain behind the selected-identity helper.
     common = _read("scripts/_service-common.sh")
@@ -419,7 +419,7 @@ def test_unix_restart_gates_doctor_on_the_service_venv() -> None:
     """restart.sh used to restart blind - no preflight at all."""
     restart = _read("scripts/restart.sh")
 
-    assert "exomem_service_python" in restart
+    assert "evermatter_service_python" in restart
     assert "doctor --profile" in restart
     assert "service NOT restarted" in restart
     # Must not gate the repo venv: a release install never runs it. Checked against

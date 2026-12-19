@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -555,9 +556,17 @@ def test_the_queue_reads_the_gate_and_workflow_names_that_ci_yml_declares():
     controller = yaml.safe_load((ROOT / ".github/workflows/merge-queue.yml").read_text())
 
     assert workflow["jobs"]["gate"]["name"] == queue.PR_GATE
+    # The queue dates a head by this workflow's newest check suite, so it must run only when a head enters.
+    assert workflow["name"] == queue.CI_WORKFLOW
+    assert workflow[True]["pull_request"]["types"] == ["opened", "synchronize", "reopened"]
     assert [job["name"] for job in title["jobs"].values()] == [queue.TITLE_CHECK]
     # PyYAML reads the bare `on` key as True. The controller wakes when either required check finishes.
     assert controller[True]["workflow_run"]["workflows"] == [workflow["name"], title["name"]]
+    # A renamed export would silently restore the workflow bypass even with the App installed.
+    advance = next(
+        step for step in controller["jobs"]["advance"]["steps"] if step.get("run") == "python3 scripts/merge_queue.py advance"
+    )
+    assert queue.PUSHES_WORKFLOWS in advance["env"]
     # Failure attribution reads these names back: a rename must fail this test, not the queue.
     assert workflow["jobs"]["merge-queue-verdict"]["name"] == queue.VERDICT_JOB
     assert workflow["jobs"]["core-tests"]["name"].startswith(queue.CORE_JOB)
@@ -568,6 +577,70 @@ def test_the_queue_reads_the_gate_and_workflow_names_that_ci_yml_declares():
             step.get("uses", "").startswith("actions/upload-artifact") and step["with"]["name"].endswith(queue.JUNIT_SUFFIX)
             for step in steps
         )
+
+
+def test_frozen_verifier_excludes_pushes_to_merge_queue_branches():
+    """Catches a candidate push rerunning the verifier that already checked its PR."""
+    import yaml
+
+    verifier = yaml.safe_load((ROOT / ".github/workflows/frozen-verifier.yml").read_text())
+    assert f"{queue.BRANCH_PREFIX}**" in verifier[True]["push"]["branches-ignore"]
+
+
+@pytest.mark.parametrize(
+    ("status", "ended_minutes_ago", "attempt", "reran"),
+    [
+        ("completed", 5, 2, True),
+        ("in_progress", 5, 2, False),
+        # It ended after the queue read the statuses, so its verdict may be there already.
+        ("completed", -1, 2, False),
+        # Its verdict job never works, so only the testing timeout moves the queue on.
+        ("completed", 5, 4, False),
+    ],
+)
+def test_a_queue_run_that_ended_without_a_verdict_is_rerun(monkeypatch, status, ended_minutes_ago, attempt, reran):
+    """A run that ends with no verdict, as when its verdict job fails too, must not leave the queue waiting forever."""
+    ended = (NOW - timedelta(minutes=ended_minutes_ago)).isoformat()
+    page = "https://github.com/owner/repo/actions/runs/7"
+    found = {"id": 7, "status": status, "updated_at": ended, "run_attempt": attempt, "html_url": page}
+    replies = {
+        "actions/workflows/ci.yml/runs?branch=merge-queue/abc-1&per_page=1": {"workflow_runs": [found]},
+        "actions/runs/7": found,
+    }
+    commands, posted = [], []
+    monkeypatch.setattr(queue, "repository", lambda: "owner/repo")
+    monkeypatch.setattr(queue, "api", lambda path: replies[path])
+    monkeypatch.setattr(queue, "run", lambda *args: commands.append(args))
+    monkeypatch.setattr(queue, "set_status", lambda *args: posted.append(args))
+    testing = _status("pending", f"{queue.TESTING} on main abc with #1 #2")
+    for url in (f"{page.rsplit('/', 2)[0]}/workflows/ci.yml?query=branch%3Amerge-queue/abc-1", page):
+        commands.clear()
+        posted.clear()
+        pulls = [_pull(number, status=replace(testing, target_url=url)) for number in (1, 2)]
+
+        queue.rerun_failed_jobs(pulls, NOW)
+
+        assert bool(commands) is reran
+        assert posted == ([(pull.head, "pending", testing.description, page) for pull in pulls] if reran else [])
+
+
+def test_a_pass_that_reran_a_queue_run_starts_no_second_batch(monkeypatch):
+    """The rerun's members looked timed out to the same pass, so it would have queued them twice."""
+    page = "https://github.com/owner/repo/actions/runs/7"
+    long_ago = datetime.now(timezone.utc) - queue.TESTING_TIMEOUT - timedelta(minutes=1)
+    found = {"id": 7, "status": "completed", "updated_at": long_ago.isoformat(), "run_attempt": 1, "html_url": page}
+    testing = replace(_status("pending", f"{queue.TESTING} on main abc alone"), target_url=page, created=long_ago)
+    commands = []
+    monkeypatch.setattr(queue, "repository", lambda: "owner/repo")
+    monkeypatch.setattr(queue, "api", lambda path: found)
+    monkeypatch.setattr(queue, "run", lambda *args: commands.append(args[:4]))
+    monkeypatch.setattr(queue, "set_status", lambda *args: None)
+    monkeypatch.setattr(queue, "open_pulls", lambda: ("a" * 40, [_pull(1, status=testing)]))
+    monkeypatch.setattr(queue, "main_state", lambda *args: pytest.fail("the pass went on to start a batch"))
+
+    queue.advance()
+
+    assert commands == [("gh", "run", "rerun", "7"), ("gh", "workflow", "run", "merge-queue.yml")]
 
 
 def test_red_mode_reads_each_queued_pull_requests_changed_files_from_git(tmp_path, monkeypatch):
@@ -590,3 +663,127 @@ def test_red_mode_reads_each_queued_pull_requests_changed_files_from_git(tmp_pat
 
     assert [pull.files for pull in filled] == [("tests/test_x.py",), ()]
     assert queue.fixes_main(filled[0], frozenset({("tests.test_x", "test_y")}))
+
+
+def test_open_pulls_reads_queue_status_by_name_and_checks_across_pages(monkeypatch):
+    # The named status survives a changing rollup. Required checks can still be on a later page.
+    head = "f" * 40
+    first = {
+        "pageInfo": {"hasNextPage": True, "endCursor": "page-2"},
+        "nodes": [{"__typename": "CheckRun", "name": f"job {i}", "conclusion": "SUCCESS"} for i in range(100)],
+    }
+    second = {
+        "pageInfo": {"hasNextPage": False, "endCursor": None},
+        "nodes": [
+            {
+                "__typename": "CheckRun", "name": queue.PR_GATE, "conclusion": "SUCCESS",
+                "checkSuite": {"createdAt": "2026-11-23T10:40:00Z", "workflowRun": {"workflow": {"name": queue.CI_WORKFLOW}}},
+            },
+            {
+                "__typename": "CheckRun", "name": queue.TITLE_CHECK, "conclusion": "SUCCESS",
+                "checkSuite": {"createdAt": "2026-11-23T10:50:00Z", "workflowRun": {"workflow": {"name": "PR title"}}},
+            },
+        ],
+    }
+    commit = {
+        "oid": head,
+        "status": {
+            "context": {
+                "state": "PENDING",
+                "description": f"{queue.TESTING} on main abc1234 alone",
+                "createdAt": "2026-11-23T11:50:00Z",
+                "targetUrl": "https://example.invalid/runs/7",
+            },
+        },
+        "statusCheckRollup": {"contexts": first},
+    }
+    pull = {
+        "number": 7, "title": "fix: a change", "isDraft": False, "isCrossRepository": False,
+        "headRefOid": head, "headRefName": "fix/a-change", "labels": {"nodes": []},
+        "autoMergeRequest": {"enabledAt": "2026-11-23T11:00:00Z"},
+        "commits": {"nodes": [{"commit": commit}]},
+    }
+    def gh(*args):
+        if "contexts=page-2" in args:
+            assert f"oid={head}" in args
+            return json.dumps({"data": {"repository": {"object": {"statusCheckRollup": {"contexts": second}}}}})
+        assert f"queueContext={queue.CONTEXT}" in args
+        page = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [pull]}
+        return json.dumps({"data": {"repository": {"ref": {"target": {"oid": "a" * 40}}, "pullRequests": page}}})
+
+    monkeypatch.setattr(queue, "repository", lambda: "owner/repo")
+    monkeypatch.setattr(queue, "run", gh)
+
+    _, pulls = queue.open_pulls()
+
+    assert pulls[0].checks_passed
+    assert pulls[0].queue.state == "pending" and pulls[0].queue.description.startswith(queue.TESTING)
+    assert queue.busy(pulls, NOW) == "#7 is in a queue run"
+    # The CI workflow's check suite dates the head's push; a title edit reruns only the title workflow.
+    assert pulls[0].head_since == datetime(2026, 11, 23, 10, 40, tzinfo=timezone.utc)
+
+
+def test_a_head_pushed_after_auto_merge_was_enabled_waits_for_auto_merge_again(monkeypatch):
+    # Auto-merge was enabled on a reviewed head; a later push kept it enabled, and the
+    # queue tested the new head before its review came back. Only the merge guard
+    # checks a review, when auto-merge is enabled, so the queue takes only a head
+    # that auto-merge was enabled on.
+    armed = NOW - timedelta(hours=3)
+    pushed = NOW - timedelta(minutes=40)
+    moved = replace(_pull(5), auto_merge=armed, head_since=pushed)
+    ready = replace(_pull(12), auto_merge=pushed + timedelta(minutes=30), head_since=pushed)
+    assert queue.plan([moved, ready], NOW).members == (ready,)
+
+    posted = []
+    monkeypatch.setattr(queue, "set_status", lambda sha, state, description, url="": posted.append((sha, state, description)))
+    monkeypatch.setattr(queue, "open_pulls", lambda: ("a" * 40, [moved, ready]))
+    monkeypatch.setattr(queue, "busy", lambda pulls, now: "a run is in progress")
+    queue.advance()
+    monkeypatch.undo()
+
+    assert posted == [(moved.head, "failure", posted[0][2])]
+    assert posted[0][2].startswith(f"{queue.FAILED}: auto-merge was enabled before this head")
+    told = replace(moved, queue=_status("failure", posted[0][2]))
+    assert queue.stale_arms([told]) == []
+    enabled_again = replace(told, auto_merge=NOW)
+    assert queue.plan([enabled_again], NOW).members == (enabled_again,)
+
+
+def test_a_branch_moved_back_to_an_older_commit_is_dated_by_its_latest_push(monkeypatch):
+    # A commit first pushed before auto-merge was enabled and pushed again after it
+    # (a force-push back to it) has its own early check suites; only the gate's
+    # newest suite shows that it entered the pull request after the review's check.
+    head = "c" * 40
+
+    def run_at(name, conclusion, created, workflow):
+        suite = {"createdAt": created, "workflowRun": {"workflow": {"name": workflow}} if workflow else None}
+        return {"__typename": "CheckRun", "name": name, "conclusion": conclusion, "checkSuite": suite}
+
+    # Pushed again at 11:00: the new CI run has started but has not reached its gate,
+    # so the only gate run on the head is still the passed one from the first push.
+    contexts = {
+        "pageInfo": {"hasNextPage": False, "endCursor": None},
+        "nodes": [
+            run_at("secret scan", "SUCCESS", "2026-11-23T08:00:00Z", None),
+            run_at(queue.PR_GATE, "SUCCESS", "2026-11-23T08:00:00Z", queue.CI_WORKFLOW),
+            run_at(queue.TITLE_CHECK, "SUCCESS", "2026-11-23T11:00:00Z", "PR title"),
+            run_at("scope", "SUCCESS", "2026-11-23T11:00:00Z", queue.CI_WORKFLOW),
+            run_at("core tests", None, "2026-11-23T11:00:00Z", queue.CI_WORKFLOW),
+        ],
+    }
+    pull = {
+        "number": 7, "title": "fix: a change", "isDraft": False, "isCrossRepository": False,
+        "headRefOid": head, "headRefName": "fix/a-change", "labels": {"nodes": []},
+        "autoMergeRequest": {"enabledAt": "2026-11-23T10:00:00Z"},
+        "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"contexts": contexts}}}]},
+    }
+    page = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [pull]}
+    reply = {"data": {"repository": {"ref": {"target": {"oid": "a" * 40}}, "pullRequests": page}}}
+    monkeypatch.setattr(queue, "repository", lambda: "owner/repo")
+    monkeypatch.setattr(queue, "run", lambda *args: json.dumps(reply))
+
+    _, pulls = queue.open_pulls()
+
+    assert pulls[0].head_since == datetime(2026, 11, 23, 11, 0, tzinfo=timezone.utc)
+    assert not queue.armed_on_head(pulls[0])
+    assert queue.plan(pulls, NOW).members == ()

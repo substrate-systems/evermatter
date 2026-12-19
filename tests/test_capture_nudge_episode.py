@@ -23,8 +23,8 @@ import pytest
 from hook_requests import answer_requests
 
 from evermatter import episode_capture, prominence
-from evermatter._hooks import exomem_capture_nudge as hook
-from evermatter._hooks import exomem_retrieve_nudge as retrieve_hook
+from evermatter._hooks import evermatter_capture_nudge as hook
+from evermatter._hooks import evermatter_retrieve_nudge as retrieve_hook
 
 SESSION = "session-episode-under-test"
 SUBSTANTIVE = "We compared the two lamps and settled the finish. " + "x" * 400
@@ -329,8 +329,8 @@ def test_the_episode_ask_is_its_own_text_with_a_key_slot() -> None:
 
 def test_the_deployed_capture_hook_matches_the_packaged_one() -> None:
     root = Path(__file__).resolve().parents[1]
-    packaged = root / "src" / "evermatter" / "_hooks" / "exomem_capture_nudge.py"
-    deployed = root / "plugins" / "claude-code" / "hooks" / "exomem_capture_nudge.py"
+    packaged = root / "src" / "evermatter" / "_hooks" / "evermatter_capture_nudge.py"
+    deployed = root / "plugins" / "claude-code" / "hooks" / "evermatter_capture_nudge.py"
     assert deployed.read_bytes() == packaged.read_bytes()
 
 
@@ -1224,6 +1224,28 @@ class TestCaptureReminderLandingGate:
     ) -> None:
         turn = _claude_turn(tmp_path, "Pushed.", PUSH, ("mcp__exomem__create_note", {"text": "decision"}, False))
         assert _stop(monkeypatch, capsys, turn) is None
+
+    @pytest.mark.parametrize("client", ["claude", "codex"])
+    @pytest.mark.parametrize("saved", [False, True])
+    def test_only_a_refresh_that_saved_the_connection_silences_a_landing_without_new_plays(
+        self, monkeypatch, capsys, tmp_path, client, saved,
+    ):
+        args = {"operation": "records.refresh_source", "connection": {"provider": "listenbrainz"}}
+        reply = {"outcome": "up_to_date", "saved_to_vault": saved}
+        tool = "mcp__evermatter__manage_memory"
+        if client == "claude":
+            turn = _claude_turn(tmp_path, "Pushed.", PUSH, (tool, args, False))
+            lines = [json.loads(line) for line in turn.read_text().splitlines()]
+            lines[-1]["message"]["content"][-1]["content"] = [{"type": "text", "text": json.dumps(reply)}]
+        else:
+            turn = _codex_turn(tmp_path, "exec-command", "git push")
+            lines = [json.loads(line) for line in turn.read_text().splitlines()]
+            lines.extend([
+                {"type": "function_call", "name": tool, "arguments": json.dumps(args), "call_id": "refresh"},
+                {"type": "function_call_output", "call_id": "refresh", "output": "Output: " + json.dumps(reply)},
+            ])
+        turn.write_text("\n".join(map(json.dumps, lines)))
+        assert _is_capture_reminder(_stop(monkeypatch, capsys, turn)) is not saved
 
     @pytest.mark.parametrize("shape", ["exec-cell", "exec-command"])
     def test_a_codex_landing_fires(

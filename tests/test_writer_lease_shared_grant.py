@@ -138,7 +138,8 @@ def test_service_release_cannot_revoke_a_cli_curation_grant(
     """Idle/shutdown release must spare a peer; a real takeover must still fence its seal."""
     note_path = _seed_note(vault, "independent-edit", "Keep the original observation.")
     for name, value in {
-        "EVERMATTER_WRITER_LEASE_URL": "http://localhost",
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1",
         "EVERMATTER_WRITER_LEASE_VAULT_ID": "shared-vault",
         "EVERMATTER_WRITER_LEASE_REPLICA_ID": "shared-replica",
         "EVERMATTER_WRITER_LEASE_TOKEN": "lease",

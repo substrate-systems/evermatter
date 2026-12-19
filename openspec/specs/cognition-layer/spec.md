@@ -2,7 +2,9 @@
 
 ## Purpose
 Describe Exomem as a durable-cognition model of sources, proof, history, decisions, records, review and compiled knowledge, spoken in simple product language. It also defines scan-first, non-destructive adoption of an existing vault with explicit safe modes, and extensible knowledge packs.
+
 ## Requirements
+
 ### Requirement: Exomem exposes a simple durable-cognition model
 The product documentation and agent bootstrap SHALL describe Exomem as a durable
 knowledge base for sources, proof, history, decisions, records, review, and
@@ -59,13 +61,7 @@ advanced-only and never the default.
 - **AND** the operation logs the reason and created paths
 
 ### Requirement: Knowledge packs are extensible schema/workflow bundles
-The system SHALL support declarative knowledge packs that compose durable
-primitives such as sources, compiled knowledge, entities, decisions, evidence,
-records, assets, projects/cases, and review state. Packs SHALL define purpose,
-audience, beginner-facing description, agent-facing instructions, default note
-types, default entity types, default block types, suggested folders, suggested
-workflows, routing hints, examples, and structural signals for a domain without
-requiring a new storage engine or a hard-coded top-level folder per domain.
+The system SHALL support one pack concept. A guidance pack SHALL be a shipped, declarative bundle that defines purpose, audience, beginner and agent descriptions, default note, entity and block types, suggested folders and workflows, routing hints, examples, and structural signals, composing durable primitives without a new storage engine or a fixed top-level folder per domain. A domain pack SHALL be a bundle of vault parts that a confirmed install copies, as `domain-packs` specifies.
 
 #### Scenario: Built-in packs expose product metadata
 - **WHEN** the system lists available knowledge packs
@@ -82,15 +78,16 @@ requiring a new storage engine or a hard-coded top-level folder per domain.
 - **AND** each pack declares its primitives, actions, and examples
 
 #### Scenario: Selected packs persist as governed guidance
-- **WHEN** setup or another front-door action selects one or more packs
+- **WHEN** setup or another front-door action selects one or more guidance packs
 - **THEN** Exomem records the selection under the governed Knowledge Base layer
 - **AND** selection does not create suggested folders, rewrite old notes, or
   compile content by itself
 
 #### Scenario: Custom pack validates
-- **WHEN** a user or deployment adds a custom pack file
-- **THEN** Exomem validates required metadata and rejects malformed packs with a
+- **WHEN** a user adds a domain pack zip to the vault and asks to install it
+- **THEN** `pack.preview` validates the pack and refuses a malformed pack with a
   stable error code and remediation
+- **AND** only the product release adds a guidance pack
 
 ### Requirement: Evidence is treated as case-bound proof
 The product model SHALL distinguish raw Sources from Evidence. A Source is raw

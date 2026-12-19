@@ -23,7 +23,7 @@ from hook_requests import answer_requests
 
 import evermatter
 
-RETRIEVE_SCRIPT = Path(evermatter.__file__).parent / "_hooks" / "exomem_retrieve_nudge.py"
+RETRIEVE_SCRIPT = Path(evermatter.__file__).parent / "_hooks" / "evermatter_retrieve_nudge.py"
 LOCAL_TOKEN = "exo_s1.synthetic-local-client-token"
 HITS = [{"path": "Notes/local.md", "type": "note", "updated": "2026-09-01"}]
 

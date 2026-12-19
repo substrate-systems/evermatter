@@ -11,6 +11,7 @@ import json
 import multiprocessing
 import os
 import sqlite3
+import time
 from contextlib import closing, contextmanager
 
 import pytest
@@ -19,16 +20,16 @@ from test_collection_store_writer import CID, OTHER
 from test_connector_boundary import PRIVATE, PUBLIC, RESIDUAL, configured_boundary  # noqa: F401
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_admission_batches import apply_case, exception_corpus
-from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
+from test_vault_store_migration import DIAGRAM, build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_served import store_thread
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import call_spans, context_refs, semantic_contract, writer_lease
+from evermatter import call_spans, context_refs, move_file, semantic_contract, writer_lease
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import connection, export, preview, runtime
+from evermatter.collection_store import connection, export, preview, replica, runtime, schema
 from evermatter.collection_store import governance as store_governance
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import egress, lifecycle
@@ -38,7 +39,7 @@ from evermatter.governance.principal import (
     owner_principal,
     request_scope,
 )
-from evermatter.vault_store import write
+from evermatter.vault_store import importer, projector, rederive, scope_pass, write
 
 OPEN = "Knowledge Base/Notes/Open.md"
 VIDEO = "Knowledge Base/Evidence/Video/clip.mp4.md"
@@ -340,6 +341,29 @@ def test_a_save_after_a_save_decides_no_collection_view_again(served, writer, mo
     assert edit_2n - edit_n <= 2, report
 
 
+@pytest.mark.timeout(300)
+def test_an_owners_corpus_admission_decides_no_collection_view_when_the_store_kept_no_decision(
+    served, writer, monkeypatch  # noqa: F811
+):
+    """Defect: a bound store hands the owner a release filter too, so the corpus that an owner's store-thread
+    save builds decided every collection view of the vault again whenever a commit had dropped the kept
+    decisions, which took minutes on a large vault while the saves queued behind it were refused as busy.
+    The owner is withheld nothing from its corpus, so building it decides no view, however the kept
+    decisions stand. (The views that a save itself changes are decided elsewhere, a constant few.)"""
+    write_cost.grow(writer, 1, 8, on_disk=served)
+    runtime._SERVING.pop(served, None)
+    grow_rows(writer, 100, 16)
+    views = len(collection_views(served))
+    writer.handle.release_cache.clear()  # nothing kept: each view that the build decides is decided afresh
+    made = projection_decisions(monkeypatch)
+
+    with request_scope(owner_principal(surface="mcp")):
+        semantic_contract.build_corpus_context_with_census(served)
+
+    assert views >= 16
+    assert not made, f"the owner's corpus build decided {len(made)} of {views} views"
+
+
 def settle_views(store):
     """Run the views tick as the serving store thread does: one path per transaction until none is pending."""
     after = ""
@@ -380,6 +404,122 @@ def test_a_record_write_to_one_collection_decides_no_view_of_another_again(serve
     writer.handle.release_cache.clear()
     assert kept == {name: admit(served, who, paths, kept=True) for name, who in callers.items()}
     assert kept["restricted"] < kept["owner"], "the restricted caller is still withheld views of other collections"
+
+
+@pytest.mark.timeout(300)
+def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_again(served, writer, monkeypatch):  # noqa: F811
+    """Defect: the store thread's own bookkeeping of the vault store (the importer's sweep record, the projector's
+    record of a held edit, a move or a removal, the writer's drop of a binary move's record, the scope pass, the replica publisher's record of a step) wrote the
+    writer connection with no accounting.
+    The release cache read each as an unrecorded write and dropped every kept view decision, so the next save
+    decided every collection view again while other work waited for the store.
+
+    Each caller's admission is warm. Each job runs through its production path. The next admission decides no
+    view again and the cache drops nothing; each caller's admission is the one that an empty release cache
+    gives. The views tick, which does change one collection's views, decides that collection's views again
+    and says which it wrote; so does a batch of the derived index backfill, which writes one collection's
+    index rows. A write that changes a collection's rows, made inside a collection-free transaction, still drops the kept decisions of every collection.
+    """
+    grow_rows(writer, 100, 3)
+    settle_views(writer)
+    restrict_external(served, "tags: [secret]")
+    held, moved = "Knowledge Base/Notes/Held.md", "Knowledge Base/Notes/Moved.md"
+    archived = "Knowledge Base/Notes/Archive/Moved.md"
+    for path in (held, moved):
+        write.commit(writer, put(path, page("title: Note\n")))
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    importing = importer.Importer(served, run=lambda work: work(writer))
+    projecting.run_pass()
+    callers = {
+        "owner": owner_principal(surface="mcp"),
+        "restricted": RequestPrincipal(audience_id=EXTERNAL.audience_id, surface="mcp"),
+    }
+    paths = collection_views(served)
+    cache = writer.handle.release_cache
+    made = projection_decisions(monkeypatch)
+    retry = scope_pass.Retry()
+
+    def scope_pass_to_the_end():
+        while scope_pass.settle(served, writer, retry) == rederive.ADVANCED:
+            pass
+
+    def hold_a_persons_edit():
+        (served / held).write_bytes(page("title: Note\nby: hand\n"))
+        write.commit(writer, put(held, page("title: Note\nby: store\n")))
+        assert projecting.run_pass().held == 1
+
+    def move_a_page():
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", moves=(write.PageMove(moved, archived),)))
+        projecting.run_pass()
+        assert (served / archived).is_file() and not (served / moved).exists()
+
+    def remove_a_page():
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", deletes=(write.PageDelete(archived),)))
+        projecting.run_pass()
+        assert not (served / archived).exists()
+
+    def move_a_binary():
+        # The writer's own rename and its record's drop, after a binary's move commits.
+        move_file.move_file(served, old_path=DIAGRAM, new_path="Knowledge Base/Notes/Archive/diagram.bin")
+        assert (served / "Knowledge Base/Notes/Archive/diagram.bin").is_file()
+
+    def record_replica_bookkeeping():
+        # The replica publisher's own record of a publication step, which writes only `store_meta`.
+        publisher = replica._Publisher(served, writer.handle, lambda: True, time.monotonic() + 600, None)
+        publisher.bookkeeping({schema.META_ADOPTED_FOREIGN_REPLICA: "0" * 64})
+        publisher.bookkeeping({schema.META_ADOPTED_FOREIGN_REPLICA: None})
+
+    def write_a_row_in_a_free_transaction():
+        with writer.handle.transaction(collection_free=True):
+            writer._execute("UPDATE item_rows SET body = body WHERE item_key = ?", (row_key(101),))
+
+    background = {
+        "the importer's sweep": importing.sweep,
+        "the projector holds a person's edit": hold_a_persons_edit,
+        "the projector moves a file": move_a_page,
+        "the projector removes a file": remove_a_page,
+        "the scope pass": scope_pass_to_the_end,
+        "the writer moves a binary": move_a_binary,
+        "the replica publisher's bookkeeping": record_replica_bookkeeping,
+    }
+
+    def publish_views_of_one_collection():
+        # The views tick: it records what it wrote, naming each collection whose views it changed.
+        writer.invalidate_history_pages()
+        settle_views(writer)
+
+    def backfill_derived_rows_of_one_collection():
+        writer.backfill_derived(CID, limit=1)
+
+    # The first batch of a build creates its tables, a schema change that drops every decision; later batches write rows.
+    writer.backfill_derived(CID, limit=1)
+    wrong = []
+    scoped = ("the views tick", "the derived index backfill")
+    named = {
+        "the views tick": publish_views_of_one_collection,
+        "the derived index backfill": backfill_derived_rows_of_one_collection,
+        "a collection write in a collection-free transaction": write_a_row_in_a_free_transaction,
+    }
+    for event, action in {**background, **named}.items():
+        for _ in range(2):
+            for who in callers.values():
+                admit(served, who, paths, kept=True)
+        cache.last_drop = None
+        made.clear()
+        action()
+        kept = {name: admit(served, who, paths, kept=True) for name, who in callers.items()}
+        decided_again, dropped = list(made), cache.last_drop
+        writer.handle.release_cache.clear()
+        assert kept == {name: admit(served, who, paths, kept=True) for name, who in callers.items()}, event
+        if event in background and (decided_again or dropped):
+            wrong.append((event, "decided again", len(decided_again), "dropped by", dropped))
+        elif event == "the views tick" and not (0 < len(decided_again) < len(paths) and dropped.startswith("view write ")):
+            wrong.append((event, "decided again", len(decided_again), "of", len(paths), "dropped by", dropped))
+        elif event == "the derived index backfill" and not (len(decided_again) < len(paths) and str(dropped).startswith("view write ")):
+            wrong.append((event, "decided again", len(decided_again), "of", len(paths), "dropped by", dropped))
+        elif event not in background and event not in scoped and not set(decided_again) >= set(paths):
+            wrong.append((event, "decided again", len(decided_again), "of", len(paths)))
+    assert not wrong, "\n".join(map(str, wrong))
 
 
 @pytest.mark.timeout(300)
@@ -784,6 +924,48 @@ def test_a_read_that_begins_while_a_commit_is_in_flight_shares_only_what_the_com
     assert during == [(0, [path])], "a read beside the discard decides the hold's view again"
 
 
+@contextmanager
+def store_without_background_commits(root, monkeypatch):
+    # Scope and date-index batches invalidate kept decisions. These comparisons require two reads at one commit.
+    monkeypatch.setattr(runtime.StoreServer, "_scopes_tick", lambda server: runtime.SCOPES_IDLE_SECONDS)
+    monkeypatch.setattr(runtime.StoreServer, "_backfill_tick", lambda server: runtime.IMPORT_IDLE_SECONDS)
+    with store_thread(root):
+        yield
+
+
+@pytest.mark.timeout(300)
+def test_activation_log_distinguishes_kept_views_from_answers_replayed_within_one_call(
+        stored, monkeypatch, tmp_path):  # noqa: F811
+    """A session fetch can decide views where a turn replays them. Both used to look unmeasured off MCP."""
+    import json
+
+    from test_context_catalogue import _built
+    from test_vault_store_served import call
+
+    from evermatter import query_log
+
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(query_log, "_disabled", lambda: False)
+    with store_without_background_commits(stored, monkeypatch):
+        _built(stored).close()
+        for turn in ("", "", "How did the lights change?"):
+            packet = call(stored, "activate_context", turn=turn)
+            assert packet["skills"]["state"] == "ready"
+            assert "timings" not in packet
+    rows = (tmp_path / "logs" / "activations.jsonl").read_text().splitlines()
+    first, second, subject = [
+        span["fields"] for row in rows for span in json.loads(row)["spans"] if span["name"] == "working_set.skills"
+    ]
+    # The listing compiles before every stage that reads the turn, so each call's skills span is its first reader
+    # whether or not the turn names a subject: one store trip decides or serves the views, and its other pages replay.
+    assert first["views_decided"] > 0 and first["store_reads"] > 0 and first["store_replays"] > 0
+    assert first["views_kept"] == 0
+    for later in (second, subject):
+        assert later["views_kept"] > 0 and later["views_decided"] == 0
+        assert later["store_reads"] > 0 and later["store_replays"] > 0
+
+
 @pytest.mark.timeout(300)
 def test_the_service_read_beside_its_store_thread_serves_the_view_decisions_an_earlier_read_kept(
         stored, monkeypatch):  # noqa: F811
@@ -797,10 +979,7 @@ def test_the_service_read_beside_its_store_thread_serves_the_view_decisions_an_e
     paths = collection_views(stored)
     owner = owner_principal(surface="mcp")
     counts = (call_spans.VIEWS_DECIDED, call_spans.VIEWS_KEPT)
-    # A newly opened store derives its scope rows in batches whose transactions name no collection, so each batch
-    # drops every kept decision until the pass is done. The pass stays idle here.
-    monkeypatch.setattr(runtime.StoreServer, "_scopes_tick", lambda server: runtime.SCOPES_IDLE_SECONDS)
-    with store_thread(stored):
+    with store_without_background_commits(stored, monkeypatch):
         server = runtime._server(stored)
         reads = []
         with request_scope(owner):
@@ -848,9 +1027,10 @@ def test_a_request_that_fails_its_ownership_proof_keeps_no_view_decision(served,
 
 @pytest.mark.timeout(300)
 def test_a_restricted_client_never_reads_what_the_owners_save_admitted(vault, configured_boundary, monkeypatch):  # noqa: F811
-    """Drill: the owner's save keeps a verdict for every page; a connector client denied a scope then builds
-    its corpus under the same bound writer, and the host changes the client's ceiling between its builds.
-    The client's corpus admits only what a fresh decision admits for it, after each change."""
+    """Drill: the owner's save builds the corpus of every page and decides none; a connector client denied a
+    scope then builds its corpus under the same bound writer, and the host changes the client's ceiling
+    between its builds. The client's corpus admits only what a fresh decision admits for it, after each
+    change."""
     config, authenticate = configured_boundary
     build_indexes(vault)
     assert migrate_apply(vault) == 0
@@ -882,8 +1062,10 @@ def test_a_restricted_client_never_reads_what_the_owners_save_admitted(vault, co
         config.write_text(json.dumps(data))
 
     with bound(vault):
-        pages, owners = corpus(owner_principal(surface="mcp"))
-        assert {PUBLIC, PRIVATE} <= pages and {PUBLIC, PRIVATE} <= owners
+        admitted.clear()
+        with request_scope(owner_principal(surface="mcp")):
+            owners = semantic_contract.build_corpus_context_with_census(vault)[0]
+        assert {PUBLIC, PRIVATE} <= owners.pages.keys() and not admitted, "the owner is withheld nothing"
         _, first = corpus(limited)
         assert PUBLIC in first and PRIVATE not in first
         calls = decided_paths(monkeypatch)

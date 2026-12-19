@@ -1,6 +1,6 @@
 {
   "add_observation": {
-    "description": "Add one line (an observation) to an existing note.",
+    "description": "Add one line (an observation) to an existing note. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "note": {
@@ -12,7 +12,7 @@
           "type": "string"
         },
         "text": {
-          "description": "The observation, on one line.",
+          "description": "The observation, on one line. Wikilink each person or thing the text names that could have an Entity page, even with no page yet; if the text is about one with no page, resolve it and create its Entity, as capture allows.",
           "type": "string"
         },
         "tags": {
@@ -96,7 +96,7 @@
     }
   },
   "add_plan_item": {
-    "description": "Add an item to a plan the person owns.",
+    "description": "Add an item to a plan the person owns. A day or period sets window_start and window_end. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -129,7 +129,7 @@
     }
   },
   "add_record": {
-    "description": "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep what the user stated, your proposals and outside claims in separate fields.",
+    "description": "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep what the user stated, your proposals and outside claims in separate fields. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -229,14 +229,14 @@
     }
   },
   "create_note": {
-    "description": "Save a conclusion as a note. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits.",
+    "description": "Save a conclusion as a note, or a method assistants should follow as type skill. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "title": {
           "type": "string"
         },
         "content": {
-          "description": "Markdown body with a `## Observations` section of `- [category] text` lines. Link a page with [[Title]].",
+          "description": "Markdown body with a `## Observations` section of `- [category] text` lines. Link a page with [[Title]]. Wikilink each person or thing the text names that could have an Entity page, even with no page yet; if the text is about one with no page, resolve it and create its Entity, as capture allows.",
           "type": "string"
         },
         "type": {
@@ -355,10 +355,11 @@
         "outcome": {
           "enum": [
             "landed",
-            "not_landed"
+            "not_landed",
+            "superseded"
           ],
           "type": "string",
-          "description": "For settle, whether the person found the save."
+          "description": "For settle, the earlier save's outcome. Use superseded for a read-first save only when a new message asks for the change again or says to drop it, after you have told the person what the target holds."
         },
         "until": {
           "type": "string",
@@ -422,7 +423,7 @@
     }
   },
   "edit_note": {
-    "description": "Change a note with one action. To change a conclusion, supersede it so the old one stays readable: supersede_observation, or supersede_note for a whole note. Fields by action: replace_text takes old_text, new_text, replace_all or edits; replace_section takes heading, new_text, position and create_missing; replace_body takes note (the page id from a fresh read_page) and body; set_tags takes tags; set_fields takes fields; fill_row takes row, take and overwrite; edit_observation and remove_observation take observation; supersede_observation, assess_observation and link_observation take unit or span.",
+    "description": "Change a note with one action. To change a conclusion, supersede it so the old one stays readable: supersede_observation, or supersede_note for a whole note. Fields by action: replace_text takes old_text, new_text, replace_all or edits; replace_section takes heading, new_text, position and create_missing; replace_body takes note (the page id from a fresh read_page) and body; set_tags takes tags; set_fields takes fields; fill_row takes row, take and overwrite; edit_observation and remove_observation take observation; supersede_observation, assess_observation and link_observation take unit or span. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "note": {
@@ -444,7 +445,8 @@
             "remove_observation",
             "supersede_observation",
             "assess_observation",
-            "link_observation"
+            "link_observation",
+            "revert"
           ],
           "type": "string"
         },
@@ -529,7 +531,11 @@
             "type": "string"
           },
           "type": "array",
-          "description": "For a body edit: unit references it may remove."
+          "description": "Body edit or revert: unit refs it may remove."
+        },
+        "revision": {
+          "type": "string",
+          "description": "For revert: a version from read_page part history."
         },
         "unit": {
           "type": "string",
@@ -612,7 +618,7 @@
     }
   },
   "edit_plan_item": {
-    "description": "Change one plan item, or move it to a new status with `status`.",
+    "description": "Change one plan item, or move it to a new status with `status`. A day or period goes in window_start and window_end.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -735,6 +741,7 @@
             "media.video",
             "media.image",
             "media.preview",
+            "media.audio",
             "media.status",
             "review.item_context",
             "review.item",
@@ -751,6 +758,8 @@
             "connections.inbound_links",
             "connections.resolve_entity",
             "connections.resolve_relation",
+            "observations.embed",
+            "observations.move",
             "files.list",
             "files.trash",
             "files.reclassify",
@@ -759,6 +768,8 @@
             "files.move",
             "files.classify",
             "faces.status",
+            "pack.list",
+            "pack.preview",
             "episodes.material",
             "episodes.inspect",
             "episodes.candidates",
@@ -844,6 +855,10 @@
           "type": "array",
           "description": "Keep only these kinds of item."
         },
+        "continuation": {
+          "type": "string",
+          "description": "Held packs: last reply's continuation."
+        },
         "limit": {
           "type": "integer"
         }
@@ -852,7 +867,7 @@
     }
   },
   "manage_memory": {
-    "description": "Change files, schema, sharing, imports, repairs, connections, media, or collection and plan structure when no other tool fits. Preview with the matching inspect_memory operation.",
+    "description": "Change files (a skill's page and its reference files), schema, sharing, imports, repairs, connections, media, or collection and plan structure when no other tool fits. Pull new items from a connected service such as a listening history, or send a list to one (records.refresh_source, records.deliver_list). Preview with the matching inspect_memory operation.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -866,6 +881,8 @@
             "records.revise",
             "records.rebaseline",
             "records.import",
+            "records.refresh_source",
+            "records.deliver_list",
             "plans.create",
             "plans.revise",
             "plans.rebaseline",
@@ -888,6 +905,7 @@
             "media.replicate",
             "media.attach_speech",
             "media.rename_speakers",
+            "media.attach_readings",
             "review.decide_vocabulary",
             "review.redeem_save",
             "review.question",
@@ -909,6 +927,11 @@
             "faces.set",
             "faces.name",
             "faces.delete",
+            "pack.install",
+            "pack.upgrade",
+            "pack.disable",
+            "pack.enable",
+            "pack.export",
             "episodes.input",
             "episodes.prepare",
             "episodes.disposition",
@@ -986,9 +1009,13 @@
     "description": "See and change how Evermatter works for the person, and what it is doing for them now. Call it with nothing to show the settings and the current state; change or reset a setting only when the person asks.",
     "inputSchema": {
       "properties": {
+        "more": {
+          "type": "string",
+          "description": "Continuation token."
+        },
         "change": {
           "type": "object",
-          "description": "Settings to change, by name, such as {\"involvement\": \"light\"}. Only when the person asks."
+          "description": "Settings to change, by name, such as {\"involvement\": \"light\"}."
         },
         "reset": {
           "items": {
@@ -1003,11 +1030,15 @@
             "conversation"
           ],
           "type": "string",
-          "description": "conversation or coding: change only that context's involvement; without it the change applies everywhere."
+          "description": "Limit an involvement change to conversation or coding."
         },
         "why": {
           "type": "string",
-          "description": "Why the person wants it; kept with a notice change."
+          "description": "Why the person wants it; kept with a notice or domain change."
+        },
+        "domain": {
+          "type": "string",
+          "description": "A domain, to reset its saving value."
         },
         "detail": {
           "enum": [
@@ -1359,12 +1390,11 @@
     }
   },
   "save_episode": {
-    "description": "Save a recap of this session: what was worked on, decided and left open. Give at least one of the three. Call once at a stopping point when policy allows.",
+    "description": "Save a recap of this session: what was worked on, decided, left open or said. Give at least one. Call once at a stopping point when policy allows. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "summary": {
-          "description": "One line, at most 180 characters.",
-          "maxLength": 180,
+          "description": "One short line.",
           "type": "string"
         },
         "episode": {
@@ -1378,45 +1408,38 @@
         },
         "worked_on": {
           "items": {
-            "maxLength": 200,
             "type": "string"
           },
-          "maxItems": 5,
           "type": "array",
           "description": "What was worked on, one item per line."
         },
         "decided": {
           "items": {
-            "maxLength": 200,
             "type": "string"
           },
-          "maxItems": 5,
+          "maxItems": 20,
           "type": "array",
           "description": "What was decided, one item per line."
         },
         "open": {
           "items": {
-            "maxLength": 200,
             "type": "string"
           },
-          "maxItems": 5,
           "type": "array",
           "description": "What was left open."
         },
         "said": {
           "items": {
-            "maxLength": 300,
             "type": "string"
           },
-          "maxItems": 3,
           "type": "array",
-          "description": "Up to three facts the person stated."
+          "description": "Facts the person stated, one per line."
         },
         "about": {
           "items": {
             "type": "string"
           },
-          "maxItems": 3,
+          "maxItems": 12,
           "type": "array",
           "description": "evermatter://memory/<id> page refs only; not project: anchors or map refs."
         },
@@ -1446,7 +1469,7 @@
     }
   },
   "save_evidence": {
-    "description": "Keep proof as append-only evidence in the turn it arrives: text with a name, or attached files.",
+    "description": "Keep proof as append-only evidence in the turn it arrives: text with a name, files, or upload={path}. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "scope": {
@@ -1506,6 +1529,26 @@
           "type": "array",
           "description": "Attached files, up to eight."
         },
+        "upload": {
+          "additionalProperties": false,
+          "description": "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes it, so you do not. Run the reply's send.shell as given; it sends the file and saves it on arrival. Excludes files, text and the options passages, adoption, archive and transcriptions.",
+          "properties": {
+            "path": {
+              "description": "Absolute path, starting with /.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "filename": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Name to keep; default the path's last segment."
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        },
         "description": {
           "type": "string"
         },
@@ -1536,7 +1579,7 @@
     }
   },
   "save_source": {
-    "description": "Keep original material unchanged. Attach files in files; never retype them. To fetch a web page, document or audio file, send only title and its https url.",
+    "description": "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); never a repository file you work on, nor one holding a secret such as a key, token or card code. Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. To fetch a web page, document or audio file, send only title and its https url. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "title": {
@@ -1594,6 +1637,26 @@
           "type": "array",
           "description": "Attached files, up to eight."
         },
+        "upload": {
+          "additionalProperties": false,
+          "description": "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes it, so you do not. Run the reply's send.shell as given; it sends the file and saves it on arrival. Excludes files, content and the options passages, adoption, archive and transcriptions.",
+          "properties": {
+            "path": {
+              "description": "Absolute path, starting with /.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "filename": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Name to keep; default the path's last segment."
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        },
         "domain": {
           "type": "string"
         },
@@ -1625,7 +1688,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity."
+          "description": "raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity, link (post record), derivative (image views)."
         },
         "detail": {
           "enum": [
@@ -1712,7 +1775,7 @@
     }
   },
   "supersede_note": {
-    "description": "Replace a changed conclusion, keeping the old note linked and readable. For one claim inside a note, use edit_note.",
+    "description": "Replace a changed conclusion, keeping the old note linked and readable. For one claim inside a note, use edit_note. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "note": {
@@ -1806,7 +1869,7 @@
     }
   },
   "upload_files": {
-    "description": "For a Source or Evidence file on disk, give `expected_sha256`, `size_bytes`, and `filename`. Follow the reply to send it. Attached evidence with scope and category saves on arrival. Use save_source or save_evidence for other attachments.",
+    "description": "For several files or an archive import, give `expected_sha256`, `size_bytes`, and `filename`. Follow the reply to send it. Evidence with scope and category saves on arrival. One file: save_source or save_evidence with upload={path}. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "lane": {

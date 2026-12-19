@@ -8,10 +8,14 @@ the files that it does not own. The cost gate is ``test_vault_store_write_cost``
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import hashlib
 import os
 import shutil
 import stat
+import threading
+import time
 import types
 from contextlib import closing
 from pathlib import Path
@@ -24,19 +28,26 @@ from test_collection_link_values import ALPHA as TARGET_ID
 from test_collection_link_values import _ready, append, log_text
 from test_collection_row_references import path as collection_path
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_vault_store_migration import ALPHA, build_indexes, migrate_apply, rollback_apply
-from test_vault_store_migration import vault  # noqa: F401  (the fixture that `stored` builds on)
+from test_vault_store_migration import (
+    ALPHA,
+    build_indexes,
+    migrate_apply,
+    rollback_apply,
+    vault,  # noqa: F401  (the fixture that `stored` builds on)
+)
 from test_vault_store_served import worker_writes
 from test_vault_store_write_cost import create, edit, grow
 
 from evermatter import (
     commands,
     find,
+    find_corpus,
     foreground_priority,
     freshness,
     page_citations,
     page_names,
     relation_registry,
+    request_budget,
     semantic_contract,
     semantic_language_registry,
     writer_lease,
@@ -421,6 +432,289 @@ def test_a_reader_advances_by_the_audit_log_when_no_hook_ran(warm, writer, monke
     assert resident.as_dict() == full_build(warm, monkeypatch).as_dict()
 
 
+def test_a_save_does_not_wait_for_a_reader_that_holds_the_resolver_lock(served, writer):  # noqa: F811
+    """Defect that this guards: the commit hook waited for the resolver lock, which a whole-vault resolver
+    build holds for the whole build, so the save, and each save queued behind it on the store thread, waited
+    for the build. The hook leaves the resolver while another thread holds the lock, and the next reader
+    gets a resolver that holds the saved page."""
+    with read.request_snapshot(served):
+        find.recall_resolver_snapshot(served)  # a resident resolver for the save to move
+    holding, release, released = threading.Event(), threading.Event(), threading.Event()
+
+    def build():  # a reader's whole-vault build, which holds the lock until it ends
+        with find._RESOLVER_LOCK:
+            holding.set()
+            release.wait(10)
+        released.set()
+
+    reader = threading.Thread(target=build, daemon=True)
+    reader.start()
+    assert holding.wait(10)
+    page = f"{KB}/Notes/Saved during a build.md"
+    try:
+        write.commit(writer, read_write.put(page, b"---\ntitle: Saved during a build\n---\n# Saved during a build\n"))
+        assert not released.is_set(), "the save waited for the reader's resolver build"
+    finally:
+        release.set()
+        reader.join(10)
+
+    with read.request_snapshot(served):
+        resolver = find.recall_resolver_snapshot(served)
+    assert page.removesuffix(".md") in resolver.full_paths
+
+
+def test_a_save_beside_a_readers_short_hold_moves_the_resolver_instead_of_leaving_a_rebuild(
+    served, writer, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: the store thread's hook skipped the resolver whenever any reader held its lock,
+    even for a moment. The next reader then rebuilt the whole resolver on its own thread. A short hold ends
+    within the hook's wait, so the hook moves the resolver and no reader rebuilds it."""
+    from evermatter.vault import WikilinkResolver
+
+    with read.request_snapshot(served):
+        find.recall_resolver_snapshot(served)  # a resident resolver for the save to move
+    builds = []
+    from_entries = WikilinkResolver.from_entries.__func__
+
+    def counted(cls, *arguments, **keywords):
+        builds.append(arguments)
+        return from_entries(cls, *arguments, **keywords)
+
+    monkeypatch.setattr(WikilinkResolver, "from_entries", classmethod(counted))
+    readers = []
+
+    def short_hold(holding):  # a reader that forks the cached resolver: a hold well within the hook's wait
+        with find._RESOLVER_LOCK:
+            holding.set()
+            time.sleep(find._STORE_HOOK_RESOLVER_WAIT_SECONDS / 5)
+
+    advance = find._advance_recall_resolver
+
+    def advance_beside_a_short_hold(*arguments, **keywords):  # the hold starts just as the hook runs
+        holding = threading.Event()
+        reader = threading.Thread(target=short_hold, args=(holding,), daemon=True)
+        reader.start()
+        readers.append(reader)
+        assert holding.wait(10)
+        return advance(*arguments, **keywords)
+
+    monkeypatch.setattr(find, "_advance_recall_resolver", advance_beside_a_short_hold)
+    page = f"{KB}/Notes/Saved beside a short hold.md"
+    write.commit(writer, read_write.put(page, b"---\ntitle: Saved beside a short hold\n---\n# Saved beside a short hold\n"))
+    for reader in readers:
+        reader.join(10)
+    assert readers, "the store thread's hook never ran, so this proved nothing"
+    builds.clear()  # the save's own work may build resolvers of its own; only the read's build counts
+
+    with read.request_snapshot(served):
+        resolver = find.recall_resolver_snapshot(served)
+    assert page.removesuffix(".md") in resolver.full_paths
+    assert builds == [], "a reader rebuilt the whole resolver after a save that met a short hold"
+
+
+@contextlib.contextmanager
+def corpus_lock_held():
+    """Another thread updates a corpus for the length of the block. Yields the event that its end sets."""
+    holding, release, released = threading.Event(), threading.Event(), threading.Event()
+
+    def update():  # a reader that publishes a corpus, which holds the lock until it ends
+        with semantic_contract._CORPUS_CONTEXT_UPDATE_LOCK:
+            holding.set()
+            release.wait(10)
+        released.set()
+
+    reader = threading.Thread(target=update, daemon=True)
+    reader.start()
+    assert holding.wait(10)
+    try:
+        yield released
+    finally:
+        release.set()
+        reader.join(10)
+
+
+@pytest.mark.parametrize("switch", [True, False], ids=["worker-writes", "switch-off"])
+def test_a_save_does_not_wait_for_a_thread_that_updates_the_corpus(
+    warm, writer, monkeypatch, switch  # noqa: F811
+):
+    """Defect that this guards: the commit hook waited for the corpus lock, so the save, and each save queued
+    behind it on the store thread, waited for whoever was updating the corpus. The corpus still moves with the
+    save, so a consumer that only borrows it is not refused."""
+    worker_writes(monkeypatch, switch)
+    semantic_contract.build_corpus_context(warm)
+    page = f"{KB}/Notes/Saved during an update.md"
+    with corpus_lock_held() as released:
+        write.commit(writer, read_write.put(page, b"---\ntitle: Saved during an update\n---\n# Saved\n"))
+        assert not released.is_set(), "the save waited for the thread that held the corpus lock"
+        assert semantic_contract.borrow_published_corpus(warm)._corpus.pages[page].title == "Saved during an update"
+
+    resident = semantic_contract.build_corpus_context(warm)
+    assert resident.pages[page].title == "Saved during an update"
+    assert resident.as_dict() == full_build(warm, monkeypatch).as_dict()
+
+
+def test_a_worker_promoted_from_standby_looks_names_up_without_the_corpus_lock(warm):
+    """Defect that this guards: a standby's warm-up leaves a live file registry, so once promoted, each lookup on
+    the store thread waited for whoever was updating the corpus, and the saves queued behind it waited too."""
+    semantic_contract.build_corpus_context(warm)
+    freshness.rebaseline(warm)  # as `service_standby.warm` does
+    assert freshness.is_live(warm, "vault")
+    with corpus_lock_held() as released:
+        semantic_contract.current_reference_identity_snapshot(warm)
+        semantic_contract.current_writer_resolver_entries(warm)
+        assert not released.is_set(), "a lookup waited for the thread that held the corpus lock"
+
+
+SAVED_MEANWHILE = f"{KB}/Notes/Saved meanwhile.md"
+
+
+def save_meanwhile(writer, outside=None):
+    """Commit a page, with the refresh of ``outside``, a file that the store does not own and that changed just before."""
+    change = read_write.put(SAVED_MEANWHILE, b"# Saved meanwhile\n")
+    if outside is not None:
+        outside.write_text("# Changed meanwhile\n", encoding="utf-8")
+        change = dataclasses.replace(change, refresh=(f"{outside.parent.name}/{outside.name}",))
+    write.commit(writer, change)
+
+
+def read_beside_a_save(monkeypatch, writer, reads, name, *, outside=None):
+    """What ``reads`` answers on another thread when a save commits as its first call of ``semantic_contract.name`` ends."""
+    real, reached, saved, got = getattr(semantic_contract, name), threading.Event(), threading.Event(), []
+
+    def overlapped(*arguments, **keywords):
+        answer = real(*arguments, **keywords)
+        if threading.current_thread() is reader and not reached.is_set():
+            reached.set()
+            saved.wait(10)  # bounded: a save that waits for this reader must fail its test, not hang it
+        return answer
+
+    monkeypatch.setattr(semantic_contract, name, overlapped)
+    reader = threading.Thread(target=lambda: got.append(reads()), daemon=True)
+    reader.start()
+    assert reached.wait(60)
+    save_meanwhile(writer, outside)
+    saved.set()
+    reader.join(60)
+    return got[0]
+
+
+@pytest.mark.parametrize("switch", [True, False], ids=["worker-writes", "switch-off"])
+def test_a_reader_pinned_before_a_save_leaves_the_newer_corpus(warm, writer, monkeypatch, switch):  # noqa: F811
+    """Defect that this guards: a request that reads the store as it was before a save builds its corpus from
+    that older state and caches it over the corpus that the save moved, so each borrower loses the page."""
+    worker_writes(monkeypatch, switch)
+    semantic_contract.build_corpus_context(warm)
+    pinned, saved, got = threading.Event(), threading.Event(), []
+
+    def read_late():
+        with read.request_snapshot(warm):
+            pinned.set()
+            saved.wait(30)
+            got.append(semantic_contract.build_corpus_context(warm))
+
+    reader = threading.Thread(target=read_late, daemon=True)
+    reader.start()
+    assert pinned.wait(30)
+    save_meanwhile(writer)
+    saved.set()
+    reader.join(60)
+
+    assert SAVED_MEANWHILE not in got[0].pages, "the request was not pinned before the save"
+    assert SAVED_MEANWHILE in semantic_contract.borrow_published_corpus(warm)._corpus.pages
+
+
+@pytest.mark.parametrize("switch", [True, False], ids=["worker-writes", "switch-off"])
+@pytest.mark.parametrize("step", ["_reconcile_markdown_delta", "_deferred_corpus_census"], ids=["deriving", "confirming"])
+def test_a_reader_gets_each_outside_file_that_its_walk_saw(warm, writer, monkeypatch, switch, step):  # noqa: F811
+    """Defect that this guards: a save replaces the corpus while a reader takes in a large outside change. The
+    reader then answers from the save's corpus, which lacks every one of those files."""
+    worker_writes(monkeypatch, switch)
+    semantic_contract.build_corpus_context(warm)
+    outside = {f"Reference/Bulk {number}.md" for number in range(semantic_contract._PAGE_DELTA_LIMIT + 5)}
+    for page in outside:
+        keep_file(warm, page)
+
+    answer = read_beside_a_save(monkeypatch, writer, lambda: semantic_contract.build_corpus_context(warm), step)
+    assert outside <= set(answer.pages)
+
+
+def test_a_whole_build_outlives_a_save_during_its_last_census(warm, writer, monkeypatch):  # noqa: F811
+    """Defect that this guards: a save replaces the old corpus while a whole build confirms itself. The build is
+    then dropped, and the next reader reads every page again."""
+    worker_writes(monkeypatch)
+    os.chmod(warm / "Reference/Manual.md", 0o644)  # whatever the umask gave it
+    semantic_contract.build_corpus_context(warm)
+    os.chmod(warm / "Reference/Manual.md", 0o600)  # a mode change is no page delta, so the next reader builds
+    builds, build = [], semantic_contract._build_corpus_context_uncached
+    monkeypatch.setattr(
+        semantic_contract, "_build_corpus_context_uncached",
+        lambda *arguments, **keywords: builds.append(arguments) or build(*arguments, **keywords),
+    )
+    read_beside_a_save(
+        monkeypatch, writer, lambda: semantic_contract.build_corpus_context(warm), "_deferred_corpus_census"
+    )
+    assert len(builds) == 1
+
+    semantic_contract.build_corpus_context(warm)
+    assert len(builds) == 1
+
+
+@pytest.mark.parametrize(("build", "step"), [
+    (semantic_contract.publish_store_corpus, "collect_store_corpus"),
+    (semantic_contract.build_corpus_context, "_deferred_corpus_census"),
+], ids=["builder", "reader"])
+def test_the_first_corpus_holds_what_committed_while_it_was_built(warm, writer, monkeypatch, build, step):  # noqa: F811
+    """Defect that this guards: a commit's hook finds no corpus to move while the first one is built. The build
+    then publishes without the commit's pages, and no later hook names a file that the store does not own."""
+    worker_writes(monkeypatch)
+    semantic_contract.reset_corpus_context_cache()
+    outside = "Reference/Changed meanwhile.md"
+    read_beside_a_save(monkeypatch, writer, lambda: build(warm), step, outside=warm / outside)
+
+    assert {SAVED_MEANWHILE, outside} <= set(semantic_contract.borrow_published_corpus(warm)._corpus.pages)
+
+
+def test_a_build_answers_when_its_catch_up_runs_out_of_budget(warm, writer, monkeypatch):  # noqa: F811
+    """Defect that this guards: a whole build spends most of a read's budget, and the advance after it spends the
+    rest. The read then fails although its corpus is complete."""
+    worker_writes(monkeypatch)
+    semantic_contract.reset_corpus_context_cache()
+
+    def spent(*_arguments):
+        raise request_budget.ReadBudgetExhausted()
+
+    monkeypatch.setattr(semantic_contract, "_moved_unowned_pages", spent)
+    assert "Reference/Manual.md" in semantic_contract.build_corpus_context(warm).pages
+
+
+@pytest.mark.parametrize("switch", [True, False], ids=["worker-writes", "switch-off"])
+def test_a_save_whose_corpus_another_thread_replaces_still_moves_it(warm, writer, monkeypatch, switch):  # noqa: F811
+    """Defect that this guards: another thread publishes a corpus while the hook derives the save's pages, and
+    the hook gives up. No audit row names a file that the store does not own, so nothing would add it later."""
+    worker_writes(monkeypatch, switch)
+    semantic_contract.build_corpus_context(warm)
+    key = semantic_contract._corpus_cache_key(warm)
+    page, outside = f"{KB}/Notes/Raced save.md", "Reference/Raced reference.md"
+    keep_file(warm, outside)
+    derive, replaced = semantic_contract._reconcile_markdown_delta, []
+
+    def raced(*arguments, **keywords):
+        context = derive(*arguments, **keywords)
+        if not replaced:
+            with semantic_contract._CORPUS_CONTEXT_CACHE_LOCK:
+                census, published = semantic_contract._CORPUS_CONTEXT_CACHE[key]
+                semantic_contract._CORPUS_CONTEXT_CACHE[key] = (census, published)
+            replaced.append(True)
+        return context
+
+    monkeypatch.setattr(semantic_contract, "_reconcile_markdown_delta", raced)
+    change = read_write.put(page, b"---\ntitle: Raced save\n---\n# Raced\n")
+    write.commit(writer, dataclasses.replace(change, refresh=(outside,)))
+
+    assert replaced
+    assert {page, outside} <= set(semantic_contract.borrow_published_corpus(warm)._corpus.pages)
+
+
 @pytest.mark.parametrize("switch", [True, False], ids=["worker-writes", "switch-off"])
 def test_a_commit_that_this_process_never_saw_is_not_served_stale(
     warm, writer, monkeypatch, switch  # noqa: F811
@@ -677,6 +971,82 @@ def test_a_save_that_names_its_page_by_title_reads_no_page_of_the_vault(
     assert builds == [], "the save read every page of the vault to find the page its title names"
 
 
+def test_a_read_under_a_request_budget_finds_its_page_by_title_in_the_resident_corpus(
+    warm, writer, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: a request may not build the title resolver, so a title read that skipped the
+    resident corpus would answer every title in a store vault with a retry, or build from every page again."""
+    worker_writes(monkeypatch)
+    path = create(warm, "Probe page")
+    builds = count_resolver_builds(monkeypatch)
+    token = request_budget.set_current(
+        request_budget.RequestBudget(seconds=request_budget.MCP_REQUEST_BUDGET_SECONDS)
+    )
+    try:
+        read = commands.op_read_memory(warm, path="Probe page")
+    finally:
+        request_budget.reset_current(token)
+
+    assert read["path"] == path
+    assert builds == [], "the read built the title resolver inside its request"
+
+
+def test_an_edit_after_a_new_file_the_store_does_not_own_reads_no_page_of_the_vault(
+    warm, writer, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: a file that the store does not own, written after the corpus was warmed,
+    failed the writer's disk proof, so the next edit rebuilt the writer's resolver from every stored page
+    on the store thread. The resident corpus advances by that file instead. The edit's link to the file
+    and the file's link to a stored page resolve as a build from nothing resolves them."""
+    worker_writes(monkeypatch)
+    path = create(warm, "Probe page")
+    atlas = "Reference/Tide Atlas.md"
+    keep_file(warm, atlas, "---\ntitle: The tide atlas\n---\n# The tide atlas\n\nIt charts [[Probe page]].\n")
+    builds = count_resolver_builds(monkeypatch)
+
+    commands.op_edit_memory(
+        warm, path=path, why="cite the atlas",
+        operation={
+            "kind": "replace_string", "old_string": "Revision 0",
+            "new_string": "Revision 1, charted in [[The tide atlas]],",
+        },
+    )
+
+    assert builds == [], "the edit rebuilt the writer's resolver from every page of the vault"
+    with read.snapshot(warm) as view:
+        assert "[[Reference/Tide Atlas" in view.page(path).body.decode()
+    resident = semantic_contract.current_store_writer_resolver(warm)
+    assert resident is not None, "the corpus did not stay resident"
+    assert maps(resident) == maps(vault_module.WikilinkResolver(warm))
+    assert vault_module.normalize_wikilink("Probe page", warm, resolver=resident)[0] == path.removesuffix(".md")
+    context, walks = resident_build(warm, monkeypatch)
+    assert walks == 0, "the reader walked the vault, so the advance left the corpus behind"
+    assert context.pages[atlas].title == "The tide atlas"
+    assert context.as_dict() == full_build(warm, monkeypatch).as_dict()
+
+
+def test_the_writers_shared_resolver_after_a_commit_reads_no_page_of_the_vault(
+    warm, writer, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: the writer's shared resolver is keyed on the store revision that every commit
+    moves, so after every save its next caller (a writer, or the query-resolver warm-up beside requests) read
+    every page of the vault again. It now takes the resident corpus's maps, which equal a build from the store."""
+    worker_writes(monkeypatch)
+    first = create(warm, "Probe page")
+    find.shared_resolver(warm)
+    builds = count_resolver_builds(monkeypatch)
+
+    second = create(warm, "Second probe")
+    edit(warm, first)
+    move(warm, second)
+    shared = find.shared_resolver(warm)
+
+    assert builds == [], "a commit left the writer's resolver to a whole-vault rebuild"
+    built = vault_module.WikilinkResolver(warm)
+    assert maps(shared) == maps(built)
+    assert shared.link_index == built.link_index
+
+
 def twin_pages(writer):
     """Two pages that share one title."""
     for folder in ("Notes", "Insights"):
@@ -895,6 +1265,24 @@ class ListedWithAttributes:
         return types.SimpleNamespace(**{**fields, "st_file_attributes": marked})
 
 
+class ListingWithAttributes:
+    """A folder's listing as Windows gives it, of ``ListedWithAttributes`` entries. Like ``os.scandir``, it is read
+    as it is or in a ``with`` block, which closes it."""
+
+    def __init__(self, directory, reparse):
+        self._listing = os.scandir(directory)
+        self._reparse = reparse
+
+    def __iter__(self):
+        return (ListedWithAttributes(entry, self._reparse) for entry in self._listing)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exception):
+        self._listing.close()
+
+
 def test_a_folder_replaced_by_a_junction_reaches_the_writers_resolver(warm, monkeypatch):  # noqa: F811
     """Defect that this guards: a census that enters a Windows junction, which the vault walk leaves out as a
     reparse point, so that a folder replaced by a junction to a copy with the same file stats leaves the census
@@ -905,18 +1293,22 @@ def test_a_folder_replaced_by_a_junction_reaches_the_writers_resolver(warm, monk
     junctions = set()
     listing = types.SimpleNamespace(**{name: getattr(os, name) for name in dir(os) if not name.startswith("__")})
     listing.stat_result = types.SimpleNamespace(st_file_attributes=0)
-    listing.scandir = lambda directory: (ListedWithAttributes(entry, junctions) for entry in os.scandir(directory))
+    listing.scandir = lambda directory: ListingWithAttributes(directory, junctions)
     monkeypatch.setattr(semantic_contract, "os", listing)
-    lstat = Path.lstat
+    path_lstat, os_lstat = Path.lstat, os.lstat
 
-    def walk_lstat(self, *args, **kwargs):
-        info = lstat(self, *args, **kwargs)
-        if str(self) not in junctions:
+    def marked(path, info):
+        if os.fspath(path) not in junctions:
             return info
         fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
         return types.SimpleNamespace(**{**fields, "st_file_attributes": stat.FILE_ATTRIBUTE_REPARSE_POINT})
 
-    monkeypatch.setattr(Path, "lstat", walk_lstat)
+    # The shared corpus walker takes `os.lstat`; other readers take `Path.lstat`, which no longer calls it.
+    monkeypatch.setattr(Path, "lstat", lambda self, *args, **kwargs: marked(self, path_lstat(self, *args, **kwargs)))
+    monkeypatch.setattr(os, "lstat", lambda path, *args, **kwargs: marked(path, os_lstat(path, *args, **kwargs)))
+    # The shared corpus walker lists in `find_corpus`, and the page census judges a listed folder by its listing.
+    listing.lstat = os.lstat
+    monkeypatch.setattr(find_corpus, "os", listing)
     resolver_follows_the_disk_across(warm, lambda: junctions.add(str(folder)))
     assert "Reference/Folder/Manual" not in vault_module.WikilinkResolver(warm).full_paths, "the walk left the junction out"
 

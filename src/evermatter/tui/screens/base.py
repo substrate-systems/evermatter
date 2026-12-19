@@ -12,7 +12,7 @@ from ..backend import BackendError
 from ..widgets import AppFooter
 
 
-class ExomemScreen(Screen):
+class EvermatterScreen(Screen):
     """Responsive base for every screen.
 
     Breakpoints follow the drawn frames: below 100 columns everything is a

@@ -287,6 +287,8 @@ def test_an_invalid_binding_is_unevaluated_not_guessed(
     unevaluated = (report.metadata or {})[FAMILY]["unevaluated"]
     assert [entry["collection"] for entry in unevaluated] == [INCIDENTS_PATH]
     assert unevaluated[0]["reason"] == reason
+    # The worklist and the review pass read the family's coverage, not its metadata.
+    assert report.metadata["coverage"][FAMILY] == "unknown"
 
 
 def test_a_binding_on_a_non_records_profile_is_unevaluated(tmp_path: Path) -> None:
@@ -1256,7 +1258,8 @@ def _served_incident_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     state_migration.require_vault_state_ready(root)
     for name, value in {
         "EVERMATTER_VAULT_PATH": str(root),
-        "EVERMATTER_WRITER_LEASE_URL": "http://localhost",
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1",
         "EVERMATTER_WRITER_LEASE_VAULT_ID": "gate",
         "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
         "EVERMATTER_WRITER_LEASE_TOKEN": "lease",

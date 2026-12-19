@@ -8,12 +8,48 @@ session collections bypass that cache and remain remote-canonical.
 from __future__ import annotations
 
 import contextvars
+import os
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, SupportsFloat
 
 import httpx
+
+
+def storage_endpoint(url: str) -> tuple[str, str, int | None, bytes]:
+    """Validate the base before any client sends a bearer and compare the effective state routes."""
+    from ipaddress import ip_address
+    from urllib.parse import urlsplit
+
+    base = url.strip()
+    try:
+        parts = urlsplit(base)
+        if not parts.hostname or parts.username is not None or "?" in base or "#" in base:
+            raise ValueError
+        # HTTPX normalises dot segments after the state client appends its route.
+        request = httpx.URL(f"{base.rstrip('/')}/v1/state")
+        if request.scheme not in {"http", "https"} or not request.host:
+            raise ValueError
+        # Never resolve a hostname to share a credential. DNS can point distinct services at one address.
+        host = request.host
+        if ":" in host:
+            host = str(ip_address(host))
+        return request.scheme, host, request.port, request.raw_path
+    except (ValueError, httpx.InvalidURL):
+        # A parser error can quote user information from the authority in startup logs.
+        raise ValueError("Set EVERMATTER_OAUTH_STORAGE_URL to an HTTP or HTTPS base without credentials, "
+                         "query or fragment.") from None
+
+
+def configured_storage_url() -> str:
+    """The shared storage URL that the environment sets, or "" when it sets none.
+
+    The URL alone selects shared storage: the service and doctor both read it here, so a namespace or
+    token without it keeps local storage in both.
+    """
+    return os.environ.get("EVERMATTER_OAUTH_STORAGE_URL", "").strip()
+
 
 _COORDINATOR_USER_AGENT = (
     "Mozilla/5.0 (compatible; Exomem-Coordinator/1.0; +https://github.com/substrate-systems/evermatter)"
@@ -39,7 +75,8 @@ class RemoteOAuthStorage:
         cache_ttl: float = 300.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
-        self.url = url.rstrip("/")
+        storage_endpoint(url)
+        self.url = url.strip().rstrip("/")
         self.namespace = namespace
         self.token = token
         self.timeout = timeout

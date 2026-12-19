@@ -1,8 +1,8 @@
 """Operator CLI for local client tokens and the attach helper.
 
-`exomem auth issue-local` mints a local-ingress session into an exclusive 0600
-file and never prints the token; `exomem auth sessions`, `revoke <id>` and
-`revoke --all` cover those sessions; `exomem attach` sends bytes, never a
+`evermatter auth issue-local` mints a local-ingress session into an exclusive 0600
+file and never prints the token; `evermatter auth sessions`, `revoke <id>` and
+`revoke --all` cover those sessions; `evermatter attach` sends bytes, never a
 path, to the local listener. All tokens and ids are synthetic.
 """
 

@@ -9,7 +9,7 @@ check compares one cell answer with what the fixture says it must be: the Source
 eligible file, with its `collection_path`, `file_modified` and origin fields), the files it listed as left
 with their reasons, and the counts, which add up to the files of the tree.
 
-The run sends the tree with `exomem cloud import --no-wait`: the CLI writes `filing: cell` and the origin into
+The run sends the tree with `evermatter cloud import --no-wait`: the CLI writes `filing: cell` and the origin into
 the stage's series file, makes no `file` call and exits. A rehearsal cell has no media store, so the tree goes
 as one import and the CLI says `cell_filing: asked`. A cell start, which the harness causes with one pod
 deletion, finds the series file and registers the stage. The restart that proves exactly-once filing is a
@@ -66,7 +66,7 @@ MAILBOX_RUN_BUDGET_SECONDS = 100 * 60
 # Read in the pod from the stage's series file, with the product's own names for the file and the keys. It writes nothing.
 READ_SERIES_SCRIPT = """import json, sys
 from pathlib import Path
-from exomem import import_stage
+from evermatter import import_stage
 path = Path('/data/vault') / import_stage.STAGE_DIR / sys.argv[1] / import_stage.SERIES_FILE
 document = json.loads(path.read_text())
 print(json.dumps({'filing': document.get('filing'), 'cell_value': import_stage.FILING_CELL,

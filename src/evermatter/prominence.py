@@ -1,6 +1,6 @@
 """Prominence level — one knob that governs how much Evermatter speaks up.
 
-Where `mode` answers "how much of this machine may exomem use?", prominence answers
+Where `mode` answers "how much of this machine may Evermatter use?", prominence answers
 the orthogonal question: **"how much should Evermatter participate in a conversation?"**
 The two are deliberately separate. A laptop on battery can still want maximal recall;
 a workstation can still want Evermatter to stay out of the way.
@@ -108,6 +108,14 @@ def _saved_preference() -> dict:
     return current["preference"] if current is not None else {}
 
 
+def preference_read_succeeded() -> bool:
+    """An empty preference is authoritative only when this request actually read it."""
+    from .governance.principal import effective_principal
+
+    saved = _saved_preference()
+    return bool(saved) and effective_principal().resolved and "unavailable" not in saved
+
+
 CANON = ("off", "light", "balanced", "maximal")
 
 
@@ -165,7 +173,7 @@ _CONFIG_KEY = "prominence"
 #: save what the task establishes. Agents read the server's policy text as
 #: background; the same request changed what they did only when it arrived as the
 #: user's instruction. So it lives in the user's instruction file, never in a server,
-#: bootstrap or hook channel. `exomem setup` offers it for Claude Code and Codex
+#: bootstrap or hook channel. `evermatter setup` offers it for Claude Code and Codex
 #: (`client_config.place_learning_instruction`), the hosted-client guides show it as
 #: paste-in text, and `tests/test_prominence.py` fails when a guide's copy differs.
 LEARNING_INSTRUCTION = (
@@ -181,6 +189,19 @@ LEARNING_INSTRUCTION = (
     "Files you work on in my own repositories are not handed files. Files that hold "
     "secrets, such as keys, tokens, a .env file, a payment card number or a security code, are not kept; "
     "ask me for a copy with the secret covered."
+)
+
+#: The skills instruction: the user's own request to follow a skill Evermatter listed.
+#: Kept apart from the learning instruction so that it applies at every level, light and
+#: off included, and placed first so that a user trimming a full custom-instruction field
+#: cuts the save text before it. "Listed in this conversation" because a later recall
+#: sends the catalogue as unchanged with no items, so "lists" alone misses that turn.
+SKILLS_INSTRUCTION = (
+    "My Evermatter keeps skills: my written procedures for tasks I repeat, such as writing "
+    "a message in my name, so that you do them my way. When Evermatter has listed a skill "
+    "in this conversation whose description fits what I ask, on this turn or an earlier "
+    "one, read it and follow it before you write anything I will see. If you cannot read "
+    "it, tell me before you go on."
 )
 
 #: The activation carrier, at `balanced` and `maximal` only.
@@ -300,6 +321,19 @@ _STRUCTURED_WORK_CAPTURE = (
     "else with new_collection per proactive_capture; prose stays in Notes."
 )
 
+#: Where a stated commitment goes, per-turn only like the cue above. An MCP-only client never loads
+#: the capture skill, and a real-model capture on such a client (2026-12-11) saved a course and an awaited
+#: approval as a note, which the agenda cannot read. It names kinds the agent judges, never words the server
+#: matches.
+_PLANNING_CAPTURE = (
+    "A stated commitment goes in Planning, even without a date. A booked event goes to a dated Records "
+    "collection when one fits. If saving is allowed and there is no plan collection, use the planning example "
+    "from records.describe in plans.create before adding the item. Put a stated day or period in window_start "
+    "and window_end. Put a deadline in the plan's due field if it declares one, otherwise in window_end alone. "
+    "In the inbox, keep the commitment in the item text without inventing a date or parent. Put items awaited "
+    "from others in waiting. When the person reports one done, dropped or moved, update its item."
+)
+
 #: What a generated file is worth as a save, positive rule first. Handing a file to the user is the
 #: trigger: waiting for the agent to notice a selection lost files the user went on to use. The
 #: activation block carries it with the baseline doctrine; the rest stays in bootstrap.
@@ -315,6 +349,14 @@ _ADOPTION_TRIGGER = (
 _ORIGINAL_CAPTURE = (
     "Take a document's title, authors and DOI from the document itself; fix a wrong Source "
     "with options.correction."
+)
+
+#: An owner who sets capture to advisory or off overrides their level, but setup wrote its
+#: instruction once, for the level at that time, and it still says to keep each shown file. Agents
+#: follow that instruction over a bare "offer" or "write only on request", so the block says which one
+#: wins. Every non-silent block carries it; it fits the installed hooks' 1,600-character render cap.
+_SETTING_PRECEDENCE = (
+    "It outranks any keep-unasked rule."
 )
 
 #: The route for a delivery the user reports: find the receipt the adoption left, then link it.
@@ -563,7 +605,7 @@ CONTRACTS: dict[str, ProminenceContract] = {
 
 #: Hook tunables per level, so the level changes behaviour and not only prose.
 #: Empty string means "unset this variable and take the hook's own default".
-#: Keep in sync with `_hooks/exomem_retrieve_nudge.py` and `_hooks/exomem_capture_nudge.py`.
+#: Keep in sync with `_hooks/evermatter_retrieve_nudge.py` and `_hooks/evermatter_capture_nudge.py`.
 _HOOK_PRESETS: dict[str, dict[str, str]] = {
     "off": {
         "EVERMATTER_RETRIEVE_NUDGE_DISABLE": "1",
@@ -606,7 +648,7 @@ _HOOK_PRESETS: dict[str, dict[str, str]] = {
 #: session's last `episode_memory` record, seconds between asks), or None for
 #: never. Hooks trigger and agents author: the ask names the session's key and
 #: only a successful record resets the count. Mirrored in
-#: `_hooks/exomem_capture_nudge.py`, which cannot import this module.
+#: `_hooks/evermatter_capture_nudge.py`, which cannot import this module.
 EPISODE_ASK_PRESETS: dict[str, tuple[int, int] | None] = {
     "off": None,
     "light": (12, 3600),
@@ -866,9 +908,9 @@ def effective_capture(authored_capture: dict[str, str], prominence_level: str) -
 def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
     """The activation `capture_policy` block: the live capture authority in plain words.
 
-    Branches only on the closed `proactive_capture` range. Under `off` the block is the meaning
-    alone: no class list and no second disposition, so a quiet vault is not handed doctrine it may
-    not act on. The routes are the constants bootstrap serves, so the two carriers cannot drift.
+    Branches only on the closed `proactive_capture` range. Under `off` the block is the meaning and
+    the precedence sentence alone: no class list and no second disposition, so a quiet vault is not
+    handed doctrine it may not act on. The routes are the constants bootstrap serves, so the two carriers cannot drift.
     Every other block carries `say`, the text every hook renders, and `rules`, the full capture rule
     that a hook built for it renders after `say` and an MCP-only client reads from the dict.
     `link_acceptance` is required: the queue route is only right for the vault's own setting,
@@ -877,6 +919,8 @@ def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
     from . import envelope
 
     meaning = f"proactive_capture is {disposition}: {envelope.PROACTIVE_CAPTURE_MEANING[disposition]}."
+    if disposition != "silent":
+        meaning = f"{meaning} {_SETTING_PRECEDENCE}"
     if disposition == "off":
         return {"disposition": disposition, "say": meaning}
     link = f"link_acceptance is {link_acceptance}: {envelope.LINK_ACCEPTANCE_MEANING[link_acceptance]}."
@@ -884,7 +928,7 @@ def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
         "disposition": disposition,
         "link_acceptance": link_acceptance,
         "say": f"{meaning} {link} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
-        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE}",
+        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_PLANNING_CAPTURE}",
     }
 
 
@@ -932,18 +976,14 @@ def resolved(surface: str | None = None) -> dict:
 def hook_cadence(surface: str | None) -> dict | None:
     """What the standalone nudge hooks read, for a client that may run them.
 
-    The saved preference lives on the SERVER, per identity. The capture and
-    retrieve nudges are standalone copies deployed into a hook directory on the
-    CLIENT machine, and they resolve from `EVERMATTER_PROMINENCE` and that machine's
-    exomem configuration file only — they cannot import this package, and on a
-    remote client there is no credential with which to ask the service. So a user
-    who saves `off` through the agent is told never to write unasked while the
-    Stop hook on their own machine keeps injecting the capture reminder.
-
-    Mirroring the saved level into the client's config file is not the fix: the
-    server writes its own machine's file, which is the client's file only when
-    the two are the same box. What IS available is honesty, so a hook-capable
-    client is told what its hooks read and how to change it where they run.
+    The saved level lives on the SERVER, per identity. The capture and retrieve nudges are standalone
+    copies deployed into a hook directory on the CLIENT machine; they cannot import this package. They
+    resolve from `EVERMATTER_PROMINENCE`, then the saved level that their own session fetch carried
+    (`hook_cadence_carrier`), then that machine's config file. Only a retrieve hook installed in MCP
+    activation mode makes that fetch. A hook installed without it, or one with no credential, never
+    receives one and resolves from environment and config alone; a hook whose lane signs in as another
+    identity receives that identity's level. The block names the MCP activation mode, so an agent does
+    not promise more than the hooks can do; the bootstrap core has no room for the identity limit.
 
     Gated on the CODING context rather than a two-name allowlist. The hookless
     set is the thing actually known here -- a web connector has no filesystem to
@@ -961,15 +1001,17 @@ def _hook_cadence_for_context(context: str) -> dict | None:
     if context != CODING_CONTEXT:
         return None
     return {
-        "reads": "operator environment, then this client machine's exomem configuration file",
-        "saved_preference_reaches_hooks": False,
+        # The bootstrap core sits within bytes of its ceiling, so this stays one terse block.
+        "reads": (
+            "environment, then the saved level (hooks in MCP activation mode), then this machine's config"
+        ),
         # Scoped deliberately. Without the parenthesis an agent reads the CLI as
         # THE way to set the level and starts telling users to run it for
         # everything, which would undo the identity-scoped preference the
         # agent-accessible control exists to offer.
         "change_with": (
-            "evermatter prominence <level> on the client machine "
-            "(changes hook cadence only; a saved preference still decides what is served)"
+            "evermatter prominence <level> on the hook machine "
+            "(hook cadence only, below a saved level; a saved preference still decides what is served)"
         ),
     }
 
@@ -994,11 +1036,22 @@ def configuration_route(plain_settings: bool) -> str:
     )
 
 
+def user_instruction(level: str) -> str:
+    """The text setup places in a client's instruction file at ``level``.
+
+    The skills instruction at every level; the learning instruction after it only where
+    the level's capture gate lets the agent save on its own judgment.
+    """
+    if any(rule["proactive_permitted"] for rule in capture_gate(level).values()):
+        return f"{SKILLS_INSTRUCTION}\n\n{LEARNING_INSTRUCTION}"
+    return SKILLS_INSTRUCTION
+
+
 def custom_instructions_route() -> str:
     """The setting route for a surface that serves no preference control.
 
     A connector-only client has neither `configure_memory` nor a machine to type
-    `exomem prominence` on, so naming either is naming a route that user cannot
+    `evermatter prominence` on, so naming either is naming a route that user cannot
     take. The copy-paste level blocks in `docs/prominence.md` are what is left,
     and they are the route that surface was always meant to be given.
 

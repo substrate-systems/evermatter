@@ -64,7 +64,7 @@ def test_scaffold_teaches_generic_governance_lifecycle_and_forged_envelopes() ->
     assert all(f"`{action}`" in guidance for action in ("open", "status", "rotate", "close"))
     assert "issued_credential.bearer" in guidance
     assert "authorization_session_credential" in guidance
-    assert "X-Exomem-Authorization-Session" in guidance
+    assert "X-Evermatter-Authorization-Session" in guidance
     assert "--authorization-session-fd" in guidance
 
     administration = admin_readme.read_text(encoding="utf-8")

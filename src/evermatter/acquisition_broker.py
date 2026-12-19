@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 
 import jwt
 
-from . import acquisition_fetch
+from . import acquisition_fetch, wire_headers
 from . import acquisition_policy as policy
 from . import client_artifacts as artifacts
 from .cloud_artifact_transport import (
@@ -315,7 +315,7 @@ class AcquisitionBroker:
             headers = [
                 *artifact_head_headers(staged),
                 *_origin_headers(fetch.status, fetch.headers),
-                (ORIGIN_URL_HEADER.encode(), fetch.final_url.encode("utf-8")[:2048]),
+                *wire_headers.write_pairs([(ORIGIN_URL_HEADER.encode(), fetch.final_url.encode("utf-8")[:2048])]),
             ]
             # The cell may wait for its large lane once it has the head: the send may take as long as the grant's
             # window, plus the transfer of the staged bytes at the floor rate.
@@ -390,19 +390,19 @@ class AcquisitionBroker:
             ("acquire_pool_in_use", "gauge", dict(self.pools.in_use)),
             ("acquire_pool_waiting", "gauge", dict(self.pools.waiting)),
         ):
-            lines.append(f"# TYPE exomem_artifact_broker_{metric} {kind}")
-            lines.extend(f'exomem_artifact_broker_{metric}{{pool="{name}"}} {value}' for name, value in values.items())
+            lines.append(f"# TYPE evermatter_artifact_broker_{metric} {kind}")
+            lines.extend(f'evermatter_artifact_broker_{metric}{{pool="{name}"}} {value}' for name, value in values.items())
         grants_recent = self.grants.full_at is not None and time.monotonic() - self.grants.full_at < ACQUIRE_WINDOW_SECONDS
         saturated = {name: self.pools.saturated(name) for name in _POOLS} | {"grants": grants_recent}
-        lines.append("# TYPE exomem_artifact_broker_acquire_saturated gauge")
+        lines.append("# TYPE evermatter_artifact_broker_acquire_saturated gauge")
         lines.extend(
-            f'exomem_artifact_broker_acquire_saturated{{pool="{name}"}} {int(value)}' for name, value in saturated.items()
+            f'evermatter_artifact_broker_acquire_saturated{{pool="{name}"}} {int(value)}' for name, value in saturated.items()
         )
         lines += [
-            "# TYPE exomem_artifact_broker_acquire_grants_used gauge",
-            f"exomem_artifact_broker_acquire_grants_used {len(self.grants)}",
-            "# TYPE exomem_artifact_broker_acquire_grants_capacity gauge",
-            f"exomem_artifact_broker_acquire_grants_capacity {self.grants.capacity}",
+            "# TYPE evermatter_artifact_broker_acquire_grants_used gauge",
+            f"evermatter_artifact_broker_acquire_grants_used {len(self.grants)}",
+            "# TYPE evermatter_artifact_broker_acquire_grants_capacity gauge",
+            f"evermatter_artifact_broker_acquire_grants_capacity {self.grants.capacity}",
         ]
         return ("\n".join(lines) + "\n").encode()
 
@@ -423,7 +423,7 @@ def _origin_headers(status: int | None, headers: Mapping[str, str]) -> list[tupl
             # A header value never carries a control character into the response head.
             clean = "".join(char for char in value if char >= " " and char != "\x7f")[:512]
             found.append(((ORIGIN_HEADER_PREFIX + name).encode(), clean.encode("latin-1", errors="replace")))
-    return found
+    return wire_headers.write_pairs(found)
 
 
 class _EndedAtHop(Exception):

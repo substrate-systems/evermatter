@@ -35,7 +35,7 @@ from evermatter.auth_sessions import (
     SessionIdentity,
     SessionStoreUnavailable,
 )
-from evermatter.session_oauth import ExomemSessionOAuthProxy
+from evermatter.session_oauth import EvermatterSessionOAuthProxy
 
 
 def test_fastmcp_private_adapter_contract_is_pinned() -> None:
@@ -77,13 +77,13 @@ def test_fastmcp_private_adapter_contract_is_pinned() -> None:
         "load_refresh_token",
         "exchange_refresh_token",
     ):
-        assert seam in ExomemSessionOAuthProxy.__dict__
+        assert seam in EvermatterSessionOAuthProxy.__dict__
         assert list(
-            inspect.signature(getattr(ExomemSessionOAuthProxy, seam)).parameters
+            inspect.signature(getattr(EvermatterSessionOAuthProxy, seam)).parameters
         ) == list(inspect.signature(getattr(OAuthProxy, seam)).parameters)
     for inherited_compatibility_seam in ("register_client", "get_client"):
-        assert inherited_compatibility_seam not in ExomemSessionOAuthProxy.__dict__
-    assert list(inspect.signature(ExomemSessionOAuthProxy.get_routes).parameters) == [
+        assert inherited_compatibility_seam not in EvermatterSessionOAuthProxy.__dict__
+    assert list(inspect.signature(EvermatterSessionOAuthProxy.get_routes).parameters) == [
         "self",
         "mcp_path",
     ]
@@ -307,8 +307,8 @@ def _proxy(
     cleanup_transport: httpx.AsyncBaseTransport | None = None,
     require_consent: bool = False,
     review_vault_root: Path | None = None,
-) -> ExomemSessionOAuthProxy:
-    return ExomemSessionOAuthProxy(
+) -> EvermatterSessionOAuthProxy:
+    return EvermatterSessionOAuthProxy(
         session_authority=authority or FakeAuthority(),
         github_cleanup_transport=cleanup_transport,
         upstream_authorization_endpoint="https://github.com/login/oauth/authorize",
@@ -327,7 +327,7 @@ def _proxy(
 
 
 async def _seed_transaction(
-    proxy: ExomemSessionOAuthProxy,
+    proxy: EvermatterSessionOAuthProxy,
     *,
     consent_token: str | None = None,
 ) -> OAuthTransaction:
@@ -366,7 +366,7 @@ def _callback_request() -> Request:
 
 
 def _install_token_exchange(
-    proxy: ExomemSessionOAuthProxy,
+    proxy: EvermatterSessionOAuthProxy,
     tokens: dict[str, Any],
 ) -> None:
     class Client:

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
 from .. import held_fs, media_processing, media_store, reserved_paths
+from ..cli_ops import OpError
 from ..collection_store import preview, runtime
 from . import mode, ownership, projector
 
@@ -187,10 +188,22 @@ def recover(root: Path) -> int:
 
     It is ``media_processing.reconcile_all_media`` with the limit of the file-mode watcher's pass.
     The number it returns is the binaries it attempted: it logs each failure and goes on.
+    A busy vault boundary is ordinary contention (``BOUNDARY_BUSY``), not a failure of the sweep
+    that calls this. The pass itself defers a busy file, preview step or offload scan to the next
+    sweep and goes on; a boundary held anywhere else leaves the whole pass for the next sweep, and
+    this returns 0.
     """
-    return media_processing.reconcile_all_media(
-        root, limit=media_processing.DEFAULT_RECONCILE_LIMIT
-    )
+    try:
+        return media_processing.reconcile_all_media(
+            root, limit=media_processing.DEFAULT_RECONCILE_LIMIT
+        )
+    except projector.BoundaryBusy:
+        pass
+    except OpError as error:
+        if error.code != "MUTATION_BUSY":
+            raise
+    log.info("media recovery left for the next sweep: %s", BOUNDARY_BUSY)
+    return 0
 
 
 def managed(root: Path, rel: str) -> str | None:

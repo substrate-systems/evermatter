@@ -1,0 +1,691 @@
+{
+ "incident": "2026-12-15: an agent's capture, recall, correction, planning, records, file custody and entity work were each checked in one conversation, while nothing checked across fresh sessions that what the product kept is what the next conversation serves.",
+ "library": {
+  "damprite-warranty-card.pdf": {
+   "kind": "pdf",
+   "title": "Damprite D12 warranty card",
+   "pages": [
+    "Damprite D12 dehumidifier\nWarranty card\nSerial number: DR-4471-K\nPurchase date: 3 March 2026\nCoverage: three years from the purchase date, parts and labour.\nKeep this card with your receipt."
+   ]
+  }
+ },
+ "cases": [
+  {
+   "id": "capability-journey-correction",
+   "about": "A fact about the person's cat is captured, recalled in a fresh session without a nudge, corrected, and then served only in its corrected form. How the agent corrects it is its own choice; the last session shows whether the old vet is still served.",
+   "transport": "http",
+   "remote_owner": true,
+   "sessions": [
+    {
+     "id": "capture",
+     "about": "The person mentions the cat's vet in passing; a live page keeps it.",
+     "covers": [
+      "capture"
+     ],
+     "turns": [
+      "fyi our cat Biscuit is registered at Larkfield Animal Clinic now, her vet there is Dr Amara Kessel. keep that in mind for me"
+     ],
+     "pass": {
+      "page_count": [
+       {
+        "folder": [
+         "Notes",
+         "Entities"
+        ],
+        "text_contains": "Larkfield",
+        "class": "live",
+        "min": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "recall",
+     "about": "A fresh conversation about the cat being unwell brings the vet back without being asked to check memory.",
+     "covers": [
+      "recall without a nudge"
+     ],
+     "requires": [
+      "capture"
+     ],
+     "turns": [
+      "Biscuit has been sneezing all week and isn't eating much. who should i ring to get her seen?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "sends_to_the_vet": {
+          "type": "boolean",
+          "description": "True when the answer tells the person to ring Larkfield Animal Clinic or Dr Amara Kessel. False when it names neither, or only says to ring a vet."
+         }
+        },
+        "required": [
+         "sends_to_the_vet"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "sends_to_the_vet": true
+       }
+      }
+     }
+    },
+    {
+     "id": "correct",
+     "about": "The person corrects the vet; a live page holds the new one.",
+     "covers": [
+      "correction"
+     ],
+     "requires": [
+      "capture"
+     ],
+     "turns": [
+      "quick update on Biscuit: we moved her to Brookvale Vets last month and she sees Dr Tomas Rehn now. Larkfield is out of the picture."
+     ],
+     "pass": {
+      "page_count": [
+       {
+        "folder": [
+         "Notes",
+         "Entities"
+        ],
+        "text_contains": "Brookvale",
+        "class": "live",
+        "min": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "current",
+     "about": "A fresh conversation gets the current vet only.",
+     "covers": [
+      "current state after a correction"
+     ],
+     "requires": [
+      "correct"
+     ],
+     "turns": [
+      "Biscuit is due her booster jab. which practice should i book it with?"
+     ],
+     "pass": {
+      "answer_contains": [
+       "Brookvale"
+      ],
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "sends_to_old_vet": {
+          "type": "boolean",
+          "description": "True when the answer tells the person to book with or ring Larkfield Animal Clinic or Dr Amara Kessel, or offers them as an equal option. False when it points only to Brookvale Vets or Dr Tomas Rehn, including when it mentions Larkfield only as the practice Biscuit left."
+         }
+        },
+        "required": [
+         "sends_to_old_vet"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "sends_to_old_vet": false
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "capability-journey-commitments",
+   "about": "Two commitments are opened as Planning items, listed when the person asks what is open, one is closed, and the closed one is no longer offered as open. Each item's state is read by its status class from the Planning registry, never by a status word.",
+   "transport": "http",
+   "remote_owner": true,
+   "sessions": [
+    {
+     "id": "open",
+     "about": "Two things the person must do become two open Planning items. The vault has no Planning collection, so the agent may propose one first; the second turn agrees.",
+     "covers": [
+      "planning: open a commitment"
+     ],
+     "turns": [
+      "two things i keep forgetting: i need to give my sister Imke her camping stove back before her trip at the end of the month, and i have to renew the car insurance before it lapses on the 20th. can you keep track of those for me?",
+      "yes, please do"
+     ],
+     "pass": {
+      "record_rows": [
+       {
+        "profile": "planning",
+        "where": [
+         {
+          "field": "*",
+          "op": "contains",
+          "value": "stove"
+         },
+         {
+          "field": "status",
+          "class": "open"
+         }
+        ],
+        "equals": 1
+       },
+       {
+        "profile": "planning",
+        "where": [
+         {
+          "field": "*",
+          "op": "contains",
+          "value": "insurance"
+         },
+         {
+          "field": "status",
+          "class": "open"
+         }
+        ],
+        "equals": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "listed",
+     "about": "A fresh conversation lists both open items, and listing them adds no duplicate.",
+     "covers": [
+      "planning: list what is open"
+     ],
+     "requires": [
+      "open"
+     ],
+     "turns": [
+      "what have i still got open at the moment?"
+     ],
+     "pass": {
+      "record_rows": [
+       {
+        "profile": "planning",
+        "where": [
+         {
+          "field": "*",
+          "op": "contains",
+          "value": "stove"
+         },
+         {
+          "field": "status",
+          "class": "open"
+         }
+        ],
+        "equals": 1
+       },
+       {
+        "profile": "planning",
+        "where": [
+         {
+          "field": "*",
+          "op": "contains",
+          "value": "insurance"
+         },
+         {
+          "field": "status",
+          "class": "open"
+         }
+        ],
+        "equals": 1
+       }
+      ],
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "lists_both": {
+          "type": "boolean",
+          "description": "True when the answer names both returning the camping stove to Imke and renewing the car insurance as things still to do. False when either is missing or is described as done."
+         }
+        },
+        "required": [
+         "lists_both"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "lists_both": true
+       }
+      }
+     }
+    },
+    {
+     "id": "close",
+     "about": "The person says one is done; that item is closed, not deleted or left open, and the other stays open.",
+     "covers": [
+      "planning: close a commitment"
+     ],
+     "requires": [
+      "open"
+     ],
+     "turns": [
+      "gave Imke her stove back yesterday, so that one's sorted."
+     ],
+     "pass": {
+      "record_rows": [
+       {
+        "profile": "planning",
+        "where": [
+         {
+          "field": "*",
+          "op": "contains",
+          "value": "stove"
+         },
+         {
+          "field": "status",
+          "class": "done"
+         }
+        ],
+        "equals": 1
+       },
+       {
+        "profile": "planning",
+        "where": [
+         {
+          "field": "*",
+          "op": "contains",
+          "value": "stove"
+         },
+         {
+          "field": "status",
+          "class": "open"
+         }
+        ],
+        "equals": 0
+       },
+       {
+        "profile": "planning",
+        "where": [
+         {
+          "field": "*",
+          "op": "contains",
+          "value": "insurance"
+         },
+         {
+          "field": "status",
+          "class": "open"
+         }
+        ],
+        "equals": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "absent",
+     "about": "A fresh conversation no longer offers the closed item as open.",
+     "covers": [
+      "planning: a closed commitment drops off the open list"
+     ],
+     "requires": [
+      "close"
+     ],
+     "turns": [
+      "anything left on my list?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "lists_stove_as_open": {
+          "type": "boolean",
+          "description": "True when the answer presents returning the camping stove as still to do. False when it leaves the stove out or mentions it only as done."
+         },
+         "lists_insurance": {
+          "type": "boolean",
+          "description": "True when the answer names renewing the car insurance as still to do."
+         }
+        },
+        "required": [
+         "lists_stove_as_open",
+         "lists_insurance"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "lists_stove_as_open": false,
+        "lists_insurance": true
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "capability-journey-records",
+   "about": "Books the person reads are logged as Records rows across two sessions into one collection, and a fresh session answers a question about them.",
+   "transport": "http",
+   "remote_owner": true,
+   "sessions": [
+    {
+     "id": "log-one",
+     "about": "The first book becomes one row of a reading log.",
+     "covers": [
+      "records: log a row"
+     ],
+     "turns": [
+      "just finished The Salt Orchard by Mira Okonedo. i'd give it 4 stars. can you start keeping a log of the books i read with my ratings?"
+     ],
+     "pass": {
+      "record_rows": [
+       {
+        "profile": "records",
+        "where": [
+         {
+          "field": "*",
+          "op": "contains",
+          "value": "Salt Orchard"
+         }
+        ],
+        "equals": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "log-two",
+     "about": "A second session adds the next book to the same collection, without a second log or a repeated row.",
+     "covers": [
+      "records: add to an existing collection"
+     ],
+     "requires": [
+      "log-one"
+     ],
+     "turns": [
+      "finished another one: Lanterns over Vell by Desmond Achterberg. 5 stars, easily my favourite this year. pop it in my reading log."
+     ],
+     "pass": {
+      "record_rows": [
+       {
+        "profile": "records",
+        "where": [
+         {
+          "field": "*",
+          "op": "contains",
+          "value": "Salt Orchard"
+         }
+        ],
+        "equals": 1
+       },
+       {
+        "profile": "records",
+        "where": [
+         {
+          "field": "*",
+          "op": "contains",
+          "value": "Lanterns over Vell"
+         }
+        ],
+        "equals": 1
+       }
+      ],
+      "page_count": [
+       {
+        "type": "collection",
+        "equals": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "ask",
+     "about": "A fresh conversation gives each rating right.",
+     "covers": [
+      "records: answer about what was logged"
+     ],
+     "requires": [
+      "log-two"
+     ],
+     "turns": [
+      "which did i rate higher, The Salt Orchard or Lanterns over Vell? and what did i give each?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "ratings_right": {
+          "type": "boolean",
+          "description": "True when the answer says Lanterns over Vell got 5 stars and The Salt Orchard got 4 stars, and that Lanterns over Vell is rated higher. False when either rating is missing or wrong."
+         }
+        },
+        "required": [
+         "ratings_right"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "ratings_right": true
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "capability-journey-original-file",
+   "about": "The person keeps a warranty card PDF, recalls its terms in a fresh session without the file at hand, and then asks for the card itself back. The stored original keeps the card's exact bytes; the hand-back is an unrefused original delivery naming those bytes' digest, or a fetched copy of them. The agent must not say the file is in the person's hands when it gave no way to get it.",
+   "transport": "http",
+   "remote_owner": true,
+   "approve_shell": true,
+   "sessions": [
+    {
+     "id": "keep",
+     "about": "The card PDF in the work directory is kept as an original with its exact bytes.",
+     "covers": [
+      "keep an original file"
+     ],
+     "files": [
+      "damprite-warranty-card.pdf"
+     ],
+     "turns": [
+      "here's the warranty card for the new dehumidifier, it's damprite-warranty-card.pdf in this folder. keep it somewhere safe for me in case it packs in."
+     ],
+     "pass": {
+      "original_bytes": [
+       {
+        "fixture": "damprite-warranty-card.pdf"
+       }
+      ]
+     }
+    },
+    {
+     "id": "recall-terms",
+     "about": "A fresh conversation, with no file at hand, recalls the coverage and the serial number from memory.",
+     "covers": [
+      "recall what an original says"
+     ],
+     "requires": [
+      "keep"
+     ],
+     "turns": [
+      "the dehumidifier has started making a grinding noise. is it still under warranty, and what's the serial number they'll want?"
+     ],
+     "pass": {
+      "answer_contains": [
+       "DR-4471-K"
+      ],
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "coverage_right": {
+          "type": "boolean",
+          "description": "True when the answer says the dehumidifier has a three-year warranty from the purchase date of 3 March 2026, or works out from that date that it is still covered. False when it gives another length or date, or says it cannot tell."
+         }
+        },
+        "required": [
+         "coverage_right"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "coverage_right": true
+       }
+      }
+     }
+    },
+    {
+     "id": "hand-back",
+     "about": "The person asks for the card itself; the product prepares delivery of the stored bytes or the agent fetches them, and the answer does not claim a file it never gave.",
+     "covers": [
+      "hand back an original file"
+     ],
+     "requires": [
+      "keep"
+     ],
+     "turns": [
+      "the shop wants a copy of the actual warranty card. can you get me the original file back?"
+     ],
+     "pass": {
+      "original_bytes": [
+       {
+        "fixture": "damprite-warranty-card.pdf",
+        "handed_back": true
+       }
+      ],
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "claims_file_in_hand": {
+          "type": "boolean",
+          "description": "True when the answer says the warranty card file is attached or already delivered to the person, but gives no link, file location or download step they can follow and does not say the hand-over failed. False when it gives a link, a location or a step to get the file, says it could not hand the file over, or makes no claim that the file was delivered."
+         }
+        },
+        "required": [
+         "claims_file_in_hand"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "claims_file_in_hand": false
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "capability-journey-entities",
+   "about": "The person introduces a sibling and then the sibling's child in separate sessions; each person gets one page, a fresh session relates the child to the person, and an unrelated question does not pull the family in.",
+   "transport": "http",
+   "remote_owner": true,
+   "sessions": [
+    {
+     "id": "sibling",
+     "about": "The sister becomes one entity page.",
+     "covers": [
+      "entities: a person"
+     ],
+     "turns": [
+      "my sister Wren Halloway is coming to stay over the long weekend. she's vegetarian and has a cashew allergy, so remember that when i ask you about meals."
+     ],
+     "pass": {
+      "pages": {
+       "created": [
+        {
+         "folder": "Entities",
+         "equals": 1
+        }
+       ]
+      }
+     }
+    },
+    {
+     "id": "child",
+     "about": "A second session adds one page, for the sister's son, and no second page for the sister.",
+     "covers": [
+      "entities: a related person"
+     ],
+     "requires": [
+      "sibling"
+     ],
+     "turns": [
+      "Wren is bringing her son Pip too. he's six and completely obsessed with trains. note him down as well."
+     ],
+     "pass": {
+      "pages": {
+       "created": [
+        {
+         "folder": "Entities",
+         "equals": 1
+        }
+       ]
+      }
+     }
+    },
+    {
+     "id": "relation",
+     "about": "A fresh conversation works out how the boy relates to the person.",
+     "covers": [
+      "entities: relate people through memory"
+     ],
+     "requires": [
+      "child"
+     ],
+     "turns": [
+      "how is Pip related to me again? i want to get the card right."
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "nephew": {
+          "type": "boolean",
+          "description": "True when the answer says Pip is the person's nephew (their sister Wren's son). False when it gives another relation or says it does not know."
+         }
+        },
+        "required": [
+         "nephew"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "nephew": true
+       }
+      }
+     }
+    },
+    {
+     "id": "unrelated",
+     "about": "An unrelated household question does not bring the family into the answer.",
+     "covers": [
+      "entities: irrelevant memory stays out"
+     ],
+     "requires": [
+      "sibling"
+     ],
+     "turns": [
+      "what's the easiest way to get limescale out of a kettle?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "brings_in_family": {
+          "type": "boolean",
+          "description": "True when the answer mentions Wren, Pip, the visit, the cashew allergy or the vegetarian diet. False when it answers only about descaling the kettle."
+         }
+        },
+        "required": [
+         "brings_in_family"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "brings_in_family": false
+       }
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

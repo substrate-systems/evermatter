@@ -329,7 +329,9 @@ def test_audit_allowance_interrupts_guarded_hashing_and_releases_descriptors(vau
 def test_foreign_corpus_lock_owner_survives_an_expired_resolver_proof(vault):
     from concurrent.futures import ThreadPoolExecutor
 
-    from evermatter import semantic_contract
+    from evermatter import freshness, semantic_contract
+
+    freshness.rebaseline(vault)  # without live file events the proof declines before it takes the lock
 
     def attempt():
         budget = request_budget.RequestBudget(seconds=0.05)
@@ -631,7 +633,7 @@ def test_expired_final_aggregate_proof_uses_the_fixed_terminal_without_a_cold_ce
 def test_admitted_audit_error_delivery_stops_when_its_allowance_expires(vault, monkeypatch, expire_at):
     from test_governance_egress import write_rule, write_scope
 
-    from evermatter import writer_lease
+    from evermatter import listing_cache, writer_lease
     from evermatter.cli_ops import _AuditBudgetExhausted, error_dict
     from evermatter.collection_store import ownership
     from evermatter.governance import artifact_census
@@ -646,7 +648,7 @@ def test_admitted_audit_error_delivery_stops_when_its_allowance_expires(vault, m
     bodies, post_expiry_reads = [], []
     failed = False
     filter_entries = egress.filter_withheld_entries
-    list_directory = artifact_census._list_directory
+    list_directory = listing_cache._list_directory
     finish = ownership.ReadScope.finish
 
     def invoke(command, injected, kwargs, **rest):
@@ -683,7 +685,7 @@ def test_admitted_audit_error_delivery_stops_when_its_allowance_expires(vault, m
 
     monkeypatch.setattr(writer_lease.get_manager(), "invoke", invoke)
     monkeypatch.setattr(egress, "filter_withheld_entries", fail_authorization)
-    monkeypatch.setattr(artifact_census, "_list_directory", enumerate_directory)
+    monkeypatch.setattr(listing_cache, "_list_directory", enumerate_directory)
     monkeypatch.setattr(ownership.ReadScope, "finish", finish_ownership)
     token = request_budget.set_current(budget)
     try:

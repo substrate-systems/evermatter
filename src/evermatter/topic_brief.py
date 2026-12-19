@@ -59,11 +59,11 @@ if TYPE_CHECKING:
 
 #: The shipped traversal profile whose relation families the member walk follows.
 PROFILE = "brief"
-#: The brief's own metric series. A brief read is also a `read_page` call that `exomem_tool_*` already counts, so a series
+#: The brief's own metric series. A brief read is also a `read_page` call that `evermatter_tool_*` already counts, so a series
 #: of its own, not a second `tool` label on that one, keeps a sum over `tool` equal to the calls served.
-READS = "exomem_brief_reads_total"
-FAILURES = "exomem_brief_failures_total"
-DURATION = "exomem_brief_read_duration_ms"
+READS = "evermatter_brief_reads_total"
+FAILURES = "evermatter_brief_failures_total"
+DURATION = "evermatter_brief_read_duration_ms"
 
 #: Resource bounds of the brief contract (spec: "Brief members are bounded"), not vault vocabulary.
 MAX_HOPS = 2
@@ -394,10 +394,7 @@ def _resolve_subject(root: Path, subject: str) -> str:
     """Resolve the same titles within the request's remaining time."""
     from .find import shared_resolver
 
-    check = request_budget.current_checkpoint()
-    if check is None and (budget := request_budget.current()) is not None:
-        check = request_budget.ReadCheckpoint(budget)
-    with request_budget.checking(check):
+    with request_budget.checking(request_budget.nearest_checkpoint()):
         request_budget.checkpoint()
         path = page_names.resolve_page(
             root, subject, serve_stale=True,
@@ -624,6 +621,8 @@ class _Compiled:
     units: tuple[str, ...]
     #: A member page's bytes differ from what the index holds, so this compile is never kept.
     stale: bool
+    #: The pages whose names the items show in place of their links (`_Names.named`).
+    named: frozenset[str] = frozenset()
 
 
 def _read_page(root: Path, path: str) -> tuple[str, Any]:
@@ -677,6 +676,45 @@ def _unlinked(text: str) -> str:
     return egress.without_wikilinks(text)
 
 
+class _Names:
+    """A member's text with its wikilinks shown by the names the reader sees, else served without them.
+
+    As a served connection quotes a line (`working_set._connection_why`), a name is shown only to a caller with
+    unrestricted source access and only when every link in the text resolves to a page that caller sees, or, for a
+    caller with no release filter, to no page at all: the resolver decides a bare name over every page, so for anyone
+    else a withheld namesake could move a byte.
+    """
+
+    def __init__(self, root: Path, caller: context_views.CallerView, seen: Callable[[str], bool]) -> None:
+        from . import find
+
+        self.root = root
+        self.seen = seen
+        self.unrestricted = egress.unrestricted_source_access(root, purpose=caller.purpose)
+        self.sees_all = caller.visible is None
+        self.resolver = find.borrow_query_resolver(root) if self.unrestricted else None
+        #: The pages whose names the compile shows, which a kept compile may show again only while the caller sees them.
+        self.named: set[str] = set()
+
+    def __call__(self, text: str) -> str:
+        unlinked = _unlinked(text)
+        if unlinked == text or not self.unrestricted:
+            return unlinked
+        if self.resolver is None:
+            return unlinked
+        targets = working_set.released_link_targets(
+            self.root, text, resolver=self.resolver, seen=self.seen, sees_all=self.sees_all,
+        )
+        if targets is None:
+            return unlinked
+        shown = working_set.link_display_prose(self.root, text, resolver=self.resolver)
+        # The opener is a fixed syntax token: a code-span link keeps its raw name through the display pass.
+        if "[[" in shown:
+            return unlinked
+        self.named.update(targets)
+        return shown
+
+
 @dataclass(slots=True)
 class _Candidate:
     item: working_set.LaneItem
@@ -689,7 +727,7 @@ class _Candidate:
 
 def _compile(
     root: Path, caller: context_views.CallerView, walk: _Walk, closing: Sequence[tuple[str, str, str]],
-    *, today: date,
+    *, today: date, names: _Names,
 ) -> tuple[_Compiled, date | None]:
     """Read the members once and assemble the three sections; the date is when the result stops being current."""
     from . import audit
@@ -723,7 +761,7 @@ def _compile(
         summary = page.frontmatter.get("summary") or page.frontmatter.get("question") or ""
         headers[node.path] = {
             "section": CONCLUSIONS, "kind": "note", "ref": node.ref, "path": node.path, "updated": node.updated,
-            "title": _unlinked(page.title), "text": _unlinked(str(summary)), "distance": distance,
+            "title": _unlinked(page.title), "text": names(str(summary)), "distance": distance,
             "omitted": {"superseded": 0, "closed": 0, "expired": 0},
         }
         for link in _external_links(text_hash, page.body):
@@ -756,7 +794,7 @@ def _compile(
             candidates.append(_Candidate(
                 working_set.LaneItem(
                     role="", level="unit", ref=unit.unit_ref, path=node.path, title=page.title,
-                    text=working_set.bounded_text(_unlinked(unit.content)), lifecycle=page.status or "",
+                    text=working_set.bounded_text(names(unit.content)), lifecycle=page.status or "",
                     updated=unit.as_of or "", anchor=node.path,
                     provenance=currency_boundary.unit_provenance(unit, registry=relations),
                 ),
@@ -827,14 +865,17 @@ def _compile(
     for served, wire in questions:
         items.append(served)
         unit_wires.append(wire)
-    return _Compiled(tuple(items), tuple(unit_wires), tuple(units), stale), min(boundaries) if boundaries else None
+    compiled = _Compiled(tuple(items), tuple(unit_wires), tuple(units), stale, frozenset(names.named))
+    return compiled, min(boundaries) if boundaries else None
 
 
 def _compiled(
     root: Path, caller: context_views.CallerView, walk: _Walk, closing: Sequence[tuple[str, str, str]], registries: str,
+    seen: Callable[[str], bool],
 ) -> _Compiled:
     """The compiled brief for these members: from the cache when its key still holds, else compiled and kept."""
     today = date.today()
+    names = _Names(root, caller, seen)
     members = [(node.id, node.content_hash, node.lifecycle, node.path, distance) for node, distance in walk.notes]
     sources = [(node.id, node.content_hash, node.lifecycle, node.path) for node in walk.sources]
     key = (
@@ -842,6 +883,9 @@ def _compiled(
         _digest([
             walk.seed.path, members, sources, list(closing), registries,
             [PROFILE, MAX_HOPS, SECOND_HOP_CAP, NOTE_CAP, SOURCE_CAP],
+            # A compile made while no resolver is resident serves no names; keyed apart, it is kept without hiding the
+            # named compile that the resolver's return makes possible (store mode loses it with every commit).
+            names.resolver is not None,
         ]),
     )
     with _LOCK:
@@ -851,14 +895,17 @@ def _compiled(
             cached = held[1]
         else:
             cached = None
-    # A release decision can change with no member changing, so the cached units are decided again, without a page read.
+    # A release decision can change with no member changing, so the cached units are decided again, without a page read,
+    # and so is each page whose name the items show.
     if cached is not None and all(
         verdict == egress.UNIT_KEPT for verdict in egress.classify_units(
             root, [wire for wire in cached.wires if wire is not None], purpose=caller.purpose,
         )
-    ):
+    ) and (not cached.named or (
+        egress.unrestricted_source_access(root, purpose=caller.purpose) and all(seen(path) for path in cached.named)
+    )):
         return copy.deepcopy(cached)
-    compiled, expires = _compile(root, caller, walk, closing, today=today)
+    compiled, expires = _compile(root, caller, walk, closing, today=today, names=names)
     if not compiled.stale:
         with _LOCK:
             _CACHE[key] = (expires, copy.deepcopy(compiled))
@@ -1071,7 +1118,7 @@ def _serve(root: Path, subject: str, continuation: str | None, purpose: str | No
         registries = _registry_digest(root)
         walk, closing = _members(root, caller, graph, seed, registries)
         try:
-            compiled = _compiled(root, caller, walk, closing, registries)
+            compiled = _compiled(root, caller, walk, closing, registries, graph.sees)
         except working_set_currency.CurrencyUnavailable:
             return _abstain(root, caller, ref, UNAVAILABLE)
         # Inside the graph's snapshot: a stored member that left the brief is looked up in it, and decided for the caller.

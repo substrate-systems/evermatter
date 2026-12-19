@@ -75,7 +75,7 @@ def _view_is_stamped(path):
 
 
 def run_export(root, *flags, operator=True):
-    """`exomem collections export`, the operator credential set only in the apply shell."""
+    """`evermatter collections export`, the operator credential set only in the apply shell."""
     with pytest.MonkeyPatch.context() as shell:
         if operator:
             shell.setenv(OPERATOR, "operator")

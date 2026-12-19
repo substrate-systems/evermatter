@@ -1,0 +1,73 @@
+{
+  "notes": [
+    "Each row sizes the images that one class of client receives. The class is a hint read from the MCP clientInfo name, else the User-Agent; it grants nothing.",
+    "`clients` holds name prefixes, compared case-folded; the longest matching prefix wins, so `claude-code` takes its own row before `claude`. The names clients send are not documented by the providers, so the prefixes are unverified hints, except `claude-code`, which the measurement below saw in clientInfo; a client that matches no row takes `default`.",
+    "`tile_side` is the longest square side that the client's models take without resampling. `inline_bytes` is the base64 one image block may carry, `inline_side` the longest side one image may have, and `call_bytes` the base64 one call returns.",
+    "`passes_unchanged` is true only where a measurement, named in `source.measured`, showed that the client hands an image within `inline_bytes` and `inline_side` to its model as sent. A row without it may have its images re-encoded or shrunk by the client, so a reply says so.",
+    "A measured row records client behaviour, not a published limit: it holds for the client release, as of the date, and the transport that `source.measured` names, and is measured again when the client changes.",
+    "The documentation states sizes in MB without saying whether a MB is 10^6 or 2^20 bytes, so the smaller reading is kept.",
+    "A deployment's image_view_inline_max_bytes, image_view_inline_max_side and image_view_max_call_bytes settings override these values on that machine.",
+    "`default` keeps the smallest value of the documented rows, so an unknown client's images are not resampled or refused by either provider. A measured row is one client's own behaviour, so `default` does not take its values.",
+    "The Claude page applies a stricter per-image side limit to a request that holds more than 20 images; tiles stay well below it, and `inline_side` is the limit for fewer images."
+  ],
+  "classes": [
+    {
+      "name": "claude-code",
+      "clients": ["claude-code"],
+      "tile_side": 1092,
+      "inline_bytes": 640000,
+      "inline_side": 2576,
+      "call_bytes": 15000000,
+      "passes_unchanged": true,
+      "source": {
+        "url": "https://platform.claude.com/docs/en/build-with-claude/vision",
+        "section": "Resolution and token cost, for tile_side; the other values are measured",
+        "read": "2026-12-13",
+        "measured": "Checked against the Claude Code CLI release of that date over stdio on 2026-12-13. These are the client's own behaviour, not a published limit. The HTTP transport is unchecked; this row's smaller values hold for this client name on any transport.",
+        "derivation": "call_bytes stays below the reply size at which the client closes its stdio connection, with room left for the reply's text. inline_bytes stays below the image size at which the client re-encodes an image, with a margin, and inline_side below the side at which it resamples one. The thresholds themselves stay in private evidence. tile_side is the claude row's documented value."
+      }
+    },
+    {
+      "name": "claude",
+      "clients": ["claude"],
+      "tile_side": 1092,
+      "inline_bytes": 5000000,
+      "inline_side": 8000,
+      "call_bytes": 20971520,
+      "source": {
+        "url": "https://platform.claude.com/docs/en/build-with-claude/vision",
+        "section": "Resolution and token cost; image size limits",
+        "read": "2026-12-13",
+        "derivation": "The standard tier takes 1,568 visual tokens of 28 x 28 px; a 1092 x 1092 px image is 1,521 tokens and is not resized. The strictest per-image limit named is 5 MB of base64 (Amazon Bedrock). The call keeps well inside the request limit, which the whole conversation shares."
+      }
+    },
+    {
+      "name": "openai",
+      "clients": ["openai", "chatgpt", "codex"],
+      "tile_side": 768,
+      "inline_bytes": 5000000,
+      "inline_side": 8000,
+      "call_bytes": 20971520,
+      "source": {
+        "url": "https://developers.openai.com/api/docs/guides/images-vision",
+        "section": "Calculating costs; image input requirements",
+        "read": "2026-12-13",
+        "derivation": "At high detail an image whose shortest side exceeds 768 px is scaled down to 768 px, so a 768 px square is not resampled. The page names no per-image byte limit below its request limit, so the byte values are the Claude row's."
+      }
+    },
+    {
+      "name": "default",
+      "clients": [],
+      "tile_side": 768,
+      "inline_bytes": 5000000,
+      "inline_side": 8000,
+      "call_bytes": 20971520,
+      "source": {
+        "url": "https://platform.claude.com/docs/en/build-with-claude/vision",
+        "section": "the smallest value of the rows above",
+        "read": "2026-12-13",
+        "derivation": "The smallest tile side and byte limits of the documented rows."
+      }
+    }
+  ]
+}

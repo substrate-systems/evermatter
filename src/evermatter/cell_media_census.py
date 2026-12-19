@@ -1,4 +1,4 @@
-"""`exomem cell-media-census`: the cell's drain record, for the backup report (D12).
+"""`evermatter cell-media-census`: the cell's drain record, for the backup report (D12).
 
 The nightly backup Job runs this beside its use figure. It prints the record line, `<count> <bytes> <census
 time>`, that the cell wrote when it last counted its evicted originals. When the record is missing or malformed it

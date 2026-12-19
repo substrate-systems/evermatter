@@ -177,7 +177,12 @@ def tick(state: AutoQuietState | None = None, *, now: float | None = None) -> Au
         restore_after=_float_env(_RESTORE_ENV, _DEFAULT_RESTORE_SECONDS),
     )
     if decision.action in {"enter_quiet", "restore"} and decision.target_mode:
-        mode.write_mode(decision.target_mode)
+        try:
+            mode.write_mode(decision.target_mode)
+        except mode.UnreadableConfig as error:
+            # A background writer has no caller to tell, so the owner reads the refusal in the service log.
+            log.warning("auto-quiet could not %s: %s (%s)", decision.action, error, error.path)
+            return decision
         try:
             mode.apply_live()
         except Exception:  # noqa: BLE001

@@ -185,7 +185,7 @@ def test_the_retrieve_nudge_regex_is_cited_as_the_sibling_and_not_reused() -> No
 
     source = CORPUS_MODULE.read_text(encoding="utf-8")
     assert "_KB_BEARING_RE" in source
-    assert "src/evermatter/_hooks/exomem_retrieve_nudge.py" in source
+    assert "src/evermatter/_hooks/evermatter_retrieve_nudge.py" in source
     for admitted in ("earlier", "previous", "history", "decision"):
         assert re.search(STORE_BEARING_RE, admitted) is None
 
@@ -955,7 +955,7 @@ def _fabricated_hook_stream(session_id: str = "s") -> str:
     a fixture is a live capture masquerading as a unit test.
     """
 
-    from evermatter._hooks.exomem_capture_nudge import REMINDER_SHORT
+    from evermatter._hooks.evermatter_capture_nudge import REMINDER_SHORT
 
     def pair(hook: str, output: str) -> list[str]:
         started = {

@@ -5,7 +5,8 @@ remediation prose, and whatever operational details the refusing layer attached.
 keep that block. An MCP agent needs less: what happened to its data, and the exact call that can
 succeed. This module turns the public block into that, once, for every tool.
 
-Compact result: `{"error": {"code", "message", "retry"?, "candidates"?}}`.
+Compact result: `{"error": {"code", "message", "user_summary"?, "retry"?, "candidates"?}}`.
+`user_summary`, when the producer states one, is the outcome in words the agent can repeat to the person.
 `message` says what was refused. When there is no `retry`, it carries the whole remediation next,
 because that text is the only fix the agent gets. A refused write ends it with what happened to the
 data.
@@ -30,7 +31,14 @@ import math
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from . import capabilities, mutation_lock
+from . import (
+    capabilities,
+    mutation_journal,
+    mutation_lock,
+    relation_options,
+    serving_vault,
+    write_intake_kept,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -42,7 +50,7 @@ MAX_FIELDS = 3
 _UMBRELLA_CODE = "SEMANTIC_CONTRACT_BLOCKED"
 _BUSY_CODE = "MUTATION_BUSY"
 
-_NOTHING_SAVED = "Nothing was saved."
+NOTHING_SAVED = "Nothing was saved."
 #: The lead of a refused save's reply once the seam has kept its input or said why not.
 _NOT_SAVED_LEAD = "Not saved:"
 #: What a save the answer budget ended says it was: busy, so the same call can run again.
@@ -52,6 +60,10 @@ _SAVE_UNKNOWN = "Whether it was saved is not known."
 _NOTHING_READ = "Nothing was read or changed."
 
 _PENDING_CODE = "MUTATION_ACKNOWLEDGEMENT_PENDING"
+#: The codes whose refusal never says whether the write was saved; a caller that counts saves keeps them apart.
+#: A refusal under another code with `committed: null` is unknown too, and its message says so, but the compact
+#: error carries no field for it, so a caller that reads only the code counts it as refused.
+UNKNOWN_FATE_CODES = frozenset({write_intake_kept.OUTCOME_UNKNOWN, _PENDING_CODE})
 
 #: The refusals the seam renders by code: many producers raise them, so the agent-facing message
 #: lives here and the producer's own text moves to diagnostics and the log. The second item is the
@@ -81,6 +93,18 @@ _RELATION_DECISION_MESSAGES = {
     ),
 }
 _UNLINKED_REASON = "<why this page stands alone>"
+
+
+def _relation_routes(relations: Collection[str]) -> str:
+    """What settles a relation decision besides its retry, naming the relations the finding lists.
+
+    The retry carries only the reviewed-none decision, so without this sentence an agent whose page has a
+    relation would never learn which ones qualify, nor that a prose link counts too.
+    """
+    return (
+        "Link a related page with a prose link or a specific relation that the evidence states"
+        f"{relation_options.such_as(relations)}, or send the retry with the reason."
+    )
 
 
 def _sentence(text: object) -> str:
@@ -154,11 +178,11 @@ def _fate(refusal: Mapping[str, Any], *, write: bool) -> str | None:
         return _SAVED if outcome.get("committed") is True else None
     if "committed" not in refusal:
         # A coded refusal a write leaf raises comes before its commit, so nothing changed.
-        return _NOTHING_SAVED
+        return NOTHING_SAVED
     committed = refusal["committed"]
     if committed is True:
         return _SAVED
-    return _NOTHING_SAVED if committed is False else _SAVE_UNKNOWN
+    return NOTHING_SAVED if committed is False else _SAVE_UNKNOWN
 
 
 def _after_seconds(refusal: Mapping[str, Any]) -> int | None:
@@ -173,16 +197,23 @@ def _after_seconds(refusal: Mapping[str, Any]) -> int | None:
     return max(1, math.ceil(wait / 1000))
 
 
-def _busy_diagnostics(refusal: Mapping[str, Any]) -> dict[str, Any]:
-    holder = _mapping(refusal.get("holder")) or {}
+def _busy_diagnostics(refusal: Mapping[str, Any], error: BaseException | None) -> dict[str, Any]:
+    # The holder is read once, for the journal and the ledger too: the cause chain can name one the refusal lost.
+    holder = mutation_journal.refusal_holder(error, refusal) or {}
     diagnostics = {}
     if (operation := holder.get("operation")) and operation != mutation_lock.UNKNOWN_LABEL:
         diagnostics["holder_operation"] = operation
-    # An unverified holder is the lock's placeholder for another process's hold: its age is not measured.
-    age = holder.get("age_seconds") if holder.get("verified", True) is not False else None
+    if (kind := holder.get("holder_kind")) and kind != mutation_lock.UNKNOWN_LABEL:
+        diagnostics["holder_kind"] = kind
+    for name, key in (
+        ("holder_command", "command"), ("queued_requests", "queued_requests"),
+        ("busy_wait", "wait"), ("busy_cause", "cause"),
+    ):
+        if (value := holder.get(key)) is not None:
+            diagnostics[name] = value
     # These fields and units belong to the mutation-lock diagnostics contract.
     for name, value, scale in (
-        ("holder_age_seconds", age, 1),
+        ("holder_age_seconds", holder.get("held_ms"), 1000),
         ("caller_wait_seconds", refusal.get("waited_ms", refusal.get("wait_ms")), 1000),
     ):
         if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
@@ -329,6 +360,7 @@ def reply(
     """
     called = _plain(called)
     code = str(refusal.get("code") or "OP_ERROR")
+    relations: tuple[str, ...] = ()
     message = _located(_sentence(refusal.get("message")), refusal)
     patch, call = _mapping(refusal.get("retry_with")), _mapping(refusal.get("retry_call"))
     fix = _sentence(refusal.get("remediation"))
@@ -340,13 +372,17 @@ def reply(
         if code in _RELATION_DECISION_MESSAGES:
             message = _RELATION_DECISION_MESSAGES[code]
             patch = _relation_decision(parameters, called)
+            relations = tuple(getattr(finding, "options", ()))
+            if patch is not None:
+                # A retry drops the remediation below, so the message keeps the other ways to settle the finding.
+                message = f"{message} {_relation_routes(relations)}"
     fate = _sentence(refusal.get("fate")) or _fate(refusal, write=write)
     kept_diagnostics = _mapping(refusal.get("kept_diagnostics")) or {}
     partly_saved = "files_saved" in kept_diagnostics
     producer_message = None
     producer_remediation = None
     wait_seconds = None
-    cloud_unknown = False
+    unknown_outcome = False
     if code in _COMPOSED_REFUSALS:
         producer_message = message
         producer_remediation = fix or None
@@ -363,15 +399,14 @@ def reply(
             fate = _NOTHING_READ
         if default_after is not None:
             wait_seconds = _after_seconds(refusal) or default_after
-    if code == "MUTATION_OUTCOME_UNKNOWN":
-        from . import write_intake_kept
-
-        cloud_unknown = not write_intake_kept.person_parts_on()
-        if cloud_unknown:
-            producer_remediation = None
-            patch, call = None, None
-            if not refusal.get("fate"):
-                fix = write_intake_kept.cloud_unknown_help(listed=False)
+    if code == write_intake_kept.OUTCOME_UNKNOWN:
+        # One next step on every cell (OpenSpec settle-unknown-save-outcomes, decision 7): the seam's fate carries it
+        # for a save that the intake keeps, and a call that it cannot keep leads with the producer's read. A reply
+        # that runs nothing builds no retry.
+        unknown_outcome = True
+        patch, call = None, None
+        if not refusal.get("fate"):
+            fix = producer_remediation or ""
     if partly_saved:
         # The keeper supplies the remaining files' fate. A full resend includes spent handles.
         patch, call, fix = None, None, ""
@@ -389,8 +424,8 @@ def reply(
             retry = {"tool": tool, "arguments": _without_nulls(spelled)}
         except ValueError:
             retry = None
-    after = None if cloud_unknown or partly_saved else _after_seconds(refusal) or wait_seconds
-    if retry is None and not (cloud_unknown or partly_saved) and (
+    after = None if unknown_outcome or partly_saved else _after_seconds(refusal) or wait_seconds
+    if retry is None and not (unknown_outcome or partly_saved) and (
         refusal.get("status") == "retryable" or refusal.get("retryable") is True or after is not None
     ):
         # A refusal that advises a wait (`retry_after_ms`) is retryable by definition: warming
@@ -417,11 +452,20 @@ def reply(
     elif kept is not None:
         # The write-intake seam kept this refused save, or said why it could not (`write_intake_kept.mark`).
         message = f"{refusal.get('kept_lead') or _NOT_SAVED_LEAD} {message}"
-    sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate)
+    # Rule 2 rides every failed write, where it applies. A read-only refusal carries rule 1 instead,
+    # and a write whose change was saved did not fail.
+    failed_write = write and code not in serving_vault.READ_ONLY_CODES and fate != _SAVED
+    rule = serving_vault.FAILED_WRITE_RULE if failed_write else None
+    sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate, rule)
     body: dict[str, Any] = {"code": code, "message": " ".join(filter(None, sentences))}
-    diagnostics = {}
+    if isinstance(summary := refusal.get("user_summary"), str) and summary:
+        # The producer's sentence for the person, which `message` cannot be when it carries rules for the agent.
+        body["user_summary"] = summary
+    diagnostics = dict(kept_diagnostics)
+    # A producer's own diagnostics are what its caller needs to act, such as a vocabulary preparation.
+    diagnostics.update(_mapping(refusal.get("diagnostics")) or {})
     if code in _COMPOSED_REFUSALS:
-        diagnostics = _busy_diagnostics(refusal)
+        diagnostics.update(_busy_diagnostics(refusal, error))
         if producer_message:
             diagnostics["producer_message"] = producer_message
         if producer_remediation:
@@ -430,13 +474,15 @@ def reply(
         if isinstance(kept, Mapping) or kept == "unavailable":
             # A busy answer's reply is the same envelope with no new field: what was kept rides in the diagnostics.
             (diagnostics if busy_answer else body)["kept"] = kept
-        diagnostics.update(kept_diagnostics)
     if diagnostics:
         body["diagnostics"] = diagnostics
     if retry is not None:
         body["retry"] = retry
-    if candidates := _candidates(refusal):
+    if candidates := _candidates(refusal) or list(relations):
         body["candidates"] = candidates[:MAX_CANDIDATES]
+    if code in serving_vault.READ_ONLY_CODES and isinstance(primary := refusal.get("primary"), Mapping):
+        # Rule 1 of the read-only refusal needs the vault that takes writes; the agent resends its own call.
+        body["primary"] = dict(primary)
     result: dict[str, Any] = {"error": body}
     if full:
         result["diagnostics"] = dict(envelope)

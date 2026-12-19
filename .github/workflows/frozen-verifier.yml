@@ -63,7 +63,7 @@ jobs:
     timeout-minutes: 20
     env:
       HF_HOME: /tmp/exomem-frozen-verifier-hf
-      EXOMEM_DISABLE_EMBEDDINGS: "1"
+      EVERMATTER_DISABLE_EMBEDDINGS: "1"
       CUDA_VISIBLE_DEVICES: ""
       OMP_NUM_THREADS: "2"
       TOKENIZERS_PARALLELISM: "false"
@@ -107,11 +107,11 @@ jobs:
           PY
       - name: Exercise production admission against the exact local bytes
         env:
-          EXOMEM_CLAIM_POLARITY_NLI: "1"
-          EXOMEM_RUN_REAL_NLI: "1"
+          EVERMATTER_CLAIM_POLARITY_NLI: "1"
+          EVERMATTER_RUN_REAL_NLI: "1"
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
-          EXOMEM_TEST_NLI_ADMISSION_OUTPUT: ${{ runner.temp }}/sensing-admission.json
+          EVERMATTER_TEST_NLI_ADMISSION_OUTPUT: ${{ runner.temp }}/sensing-admission.json
         run: >-
           uv run --frozen --extra nli python -m pytest
           tests/test_frozen_verifier_real.py tests/test_sensing_real_pin.py -q -vv -s

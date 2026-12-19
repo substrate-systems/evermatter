@@ -24,7 +24,7 @@ from textual.command import DiscoveryHit, Hit, Hits, Provider
 from textual.reactive import reactive
 
 from . import theme as theme_module
-from .backend import ExomemBackend, VaultState
+from .backend import EvermatterBackend, VaultState
 from .screens import (
     AdoptScreen,
     AskScreen,
@@ -38,7 +38,7 @@ from .screens import (
     StatusScreen,
     VoiceScreen,
 )
-from .screens.base import ExomemScreen
+from .screens.base import EvermatterScreen
 from .screens.home import ACTIONS, DESTINATIONS
 from .widgets import ConfirmModal, HelpModal
 
@@ -84,7 +84,7 @@ class GotoCommands(Provider):
                 )
 
 
-class ExomemTuiApp(App):
+class EvermatterTuiApp(App):
     TITLE = "evermatter"
     CSS = theme_module.APP_CSS
     COMMANDS = App.COMMANDS | {GotoCommands}
@@ -99,7 +99,7 @@ class ExomemTuiApp(App):
 
     context_label: reactive[str] = reactive("", init=False)
 
-    SECTION_FACTORIES: dict[str, type[ExomemScreen]] = {
+    SECTION_FACTORIES: dict[str, type[EvermatterScreen]] = {
         "continue": ContinueScreen,
         "ask": AskScreen,
         "capture": CaptureScreen,
@@ -113,7 +113,7 @@ class ExomemTuiApp(App):
 
     def __init__(
         self,
-        backend: ExomemBackend | None = None,
+        backend: EvermatterBackend | None = None,
         *,
         vault: str | None = None,
         glyphs: dict[str, str] | None = None,
@@ -122,7 +122,7 @@ class ExomemTuiApp(App):
         mouse: bool = True,
     ):
         super().__init__()
-        self.backend = backend if backend is not None else ExomemBackend(vault)
+        self.backend = backend if backend is not None else EvermatterBackend(vault)
         if glyphs is None:
             glyphs = theme_module.pick_glyphs(getattr(sys.stdout, "encoding", None))
         if color is None:
@@ -138,7 +138,7 @@ class ExomemTuiApp(App):
         self.session_receipts: list[SessionReceipt] = []
         #: Snapshot tests pin this so stored frames do not diff on timing.
         self.fixed_elapsed_ms: float | None = None
-        self._sections: dict[str, ExomemScreen] = {}
+        self._sections: dict[str, EvermatterScreen] = {}
         self._home = HomeScreen()
         self._vault_state: VaultState | None = None
         self._first_run_offered = False
@@ -156,7 +156,7 @@ class ExomemTuiApp(App):
         variables = super().get_css_variables()
         variables["selection-bg"] = (
             theme_module.LIGHT_SELECTION_BG
-            if self.theme == "exomem-light"
+            if self.theme == "evermatter-light"
             else theme_module.SELECTION_BG
         )
         return variables
@@ -167,8 +167,8 @@ class ExomemTuiApp(App):
 
     def on_mount(self) -> None:
         self.register_theme(theme_module.dark_theme(truecolor=self.truecolor))
-        self.register_theme(theme_module.EXOMEM_LIGHT)
-        self.theme = "exomem-dark"
+        self.register_theme(theme_module.EVERMATTER_LIGHT)
+        self.theme = "evermatter-dark"
         if not self.mouse:
             self._release_mouse()
         self.run_worker(self._startup, thread=True, group="startup", exclusive=True)
@@ -315,7 +315,7 @@ class ExomemTuiApp(App):
         screen = self.screen
         rows: list[tuple[str, str]] = []
         title = "evermatter"
-        if isinstance(screen, ExomemScreen):
+        if isinstance(screen, EvermatterScreen):
             title = screen.SCREEN_TITLE or title
             rows.extend(screen.help_rows())
         rows.extend(GLOBAL_HELP_ROWS)
@@ -329,11 +329,11 @@ class ExomemTuiApp(App):
         dropped and the current one is reopened; leaving half the UI in the
         previous palette would be a toggle that only pretends to work.
         """
-        if self.theme == "exomem-dark":
-            self.theme = "exomem-light"
+        if self.theme == "evermatter-dark":
+            self.theme = "evermatter-light"
             self.skin = replace(self.skin, **theme_module.LIGHT_SKIN_OVERRIDES)
         else:
-            self.theme = "exomem-dark"
+            self.theme = "evermatter-dark"
             self.skin = theme_module.make_skin(
                 self.glyphs, color=self.skin.color, truecolor=self.truecolor
             )
@@ -368,6 +368,6 @@ class ExomemTuiApp(App):
 
 
 def run_tui(*, vault: str | None = None, mouse: bool = True) -> int:
-    app = ExomemTuiApp(vault=vault, mouse=mouse)
+    app = EvermatterTuiApp(vault=vault, mouse=mouse)
     app.run()
     return app.return_code or 0

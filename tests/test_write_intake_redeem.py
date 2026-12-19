@@ -51,7 +51,7 @@ from evermatter import (
 )
 from evermatter import write_intake_kept as kept
 from evermatter.cli_ops import OpError
-from evermatter.governance.principal import local_owner_principal
+from evermatter.governance.principal import local_owner_principal, request_scope
 
 
 def _rows(vault: Path) -> list[tuple]:
@@ -191,6 +191,19 @@ def test_a_record_key_redeem_requires_the_version_seen_when_the_edit_was_kept(
     assert error["kept"]["current_values"] == {"word_count": count}
     assert _ledger_rows(mcp)["quarterly-note"]["id"] == current["id"]
     assert _rows(vault) == [("kept", 1, 1)]
+
+
+def test_a_refused_record_key_edit_keeps_the_supplied_version_in_its_retry(vault, monkeypatch):
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    ref = _keep_ledger_edit(mcp, _ledger_rows(mcp)["quarterly-note"]["record_id"])
+    overrides = {"record": added["id"], "options": {"shade": "blue"}}
+
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))["error"]
+
+    assert error["kept"]["redeem"]["arguments"] == _redeem(ref, overrides)
+    assert "set `record`" not in error["message"]
 
 
 def test_a_record_key_redeem_only_applies_after_the_caller_supplies_the_recorded_id(
@@ -415,6 +428,85 @@ def test_a_redeem_refused_again_returns_the_same_entry_to_kept_with_the_new_refu
     assert _rows(vault) == [("kept", 2, 1)]
 
 
+def test_a_retry_never_offers_a_credential_or_its_redaction_as_an_override(vault: Path, monkeypatch) -> None:
+    from test_governance_postfilter import AWS_KEY
+
+    mcp, ref = _kept_record(vault, monkeypatch)
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, {"note_type": AWS_KEY}))["error"]
+
+    assert AWS_KEY not in str(error)
+    assert error["kept"]["ref"] == ref
+    assert error["kept"]["overrides_not_kept"]
+    assert "redeem" not in error["kept"]
+
+
+def test_a_refused_redeem_offers_itself_again_with_the_overrides_it_sent(vault: Path, monkeypatch) -> None:
+    """Defect: a refused redeem offered a redeem of its ref alone, as the row keeps only the original input, so an
+    agent that sent that redeem lost every override it had sent, such as a project added to the save."""
+    mcp, ref = _kept_record(vault, monkeypatch)
+    overrides = {"options": {"shade": "blue"}, "why": "record the corrected entry"}
+
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))["error"]
+
+    assert error["kept"]["redeem"]["arguments"] == _redeem(ref, overrides)
+
+
+@pytest.mark.parametrize("retry_receipt", [False, True])
+def test_a_kept_save_whose_redeem_was_refused_with_overrides_says_wherever_it_is_listed_that_they_are_not_kept(
+    vault: Path, monkeypatch, retry_receipt: bool,
+) -> None:
+    """Defect: after a redeem with overrides was refused, the kept save's receipt and the later replies that list it
+    offered a redeem of its ref alone and said nothing of those overrides, so an agent sent it without its corrections.
+    A refused redeem that sent no overrides leaves nothing to say."""
+    mcp, ref = _kept_record(vault, monkeypatch)
+    owner = local_owner_principal(surface="mcp")
+
+    def offered() -> list[dict]:
+        with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            conn.execute("UPDATE intake SET told_at = ?", (0,))
+        with request_scope(owner):
+            receipt = write_intake.read(vault, ref=ref)["queued_write"]
+            listed = write_intake.with_unsettled_writes(vault, {"user_summary": "Recalled."})["unsettled_writes"]
+        return [receipt, *listed["saves"]]
+
+    correction = _redeem(ref, {"options": {"shade": "blue"}, "why": "record the corrected entry"})
+    if retry_receipt:
+        # A failed save can still retain its arguments. Its next refusal must report the new state.
+        with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            conn.execute("UPDATE intake SET state = ? WHERE state = ?", (write_intake.FAILED, kept.KEPT))
+
+        def unavailable(*_args, **_kwargs):
+            raise sqlite3.OperationalError("receipt unavailable")
+
+        with monkeypatch.context() as blocked:
+            blocked.setattr(write_intake_redeem, "_end", unavailable)
+            _mcp_call(mcp, "manage_memory", correction)
+    reply = _mcp_call(mcp, "manage_memory", correction)
+    with_overrides = offered()
+    if retry_receipt:
+        assert reply["redeemed"]["state"] == with_overrides[0]["state"] == kept.KEPT
+    _mcp_call(mcp, "manage_memory", _redeem(ref, {}))
+    without = offered()
+
+    assert [(save["redeem"]["arguments"]["arguments"], save.get("overrides_not_kept")) for save in with_overrides] == [
+        ({"ref": ref}, True), ({"ref": ref}, True)]
+    assert [save.get("overrides_not_kept") for save in without] == [None, None]
+
+
+def test_an_applied_save_keeps_nothing_of_the_overrides_that_a_refused_redeem_sent(vault: Path, monkeypatch) -> None:
+    """Defect: the row kept a refused redeem's overrides after a later redeem applied the save, although an applied
+    save drops its input."""
+    mcp, ref = _kept_record(vault, monkeypatch)
+    _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": {"shade": "blue"}, "why": "record the corrected entry"}))
+
+    applied = _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": None}))
+
+    assert applied["redeemed"]["state"] == "applied"
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        stored = conn.execute("SELECT * FROM intake").fetchall()
+    assert [value for row in stored for value in row if "corrected entry" in str(value)] == []
+
+
 def test_a_busy_redeem_is_refused_kept_and_never_queued_then_lands_once(
     vault: Path, managers, drainer, monkeypatch
 ) -> None:
@@ -550,6 +642,88 @@ def _kept_remember(vault: Path, number: int) -> str:
         _send(_command("remember"), vault,
               {**_remember_kwargs(vault, number), "note_type": "no-such-type"})
     return refused.value.kept["ref"]
+
+
+def test_an_unconfirmed_kept_save_does_not_advise_a_redeem_that_will_be_refused(vault: Path, monkeypatch) -> None:
+    mcp = _mcp(monkeypatch)
+    ref = _kept_remember(vault, 90)
+    request = _redeem(ref, {"note_type": None})
+    invoke = writer_lease.invoke_command
+
+    def interrupted(command, *args, **kwargs):
+        if command.name == "remember":
+            raise OpError(
+                "MUTATION_ACKNOWLEDGEMENT_PENDING", "The save has not answered.",
+                details={"status": "uncertain", "committed": None, "retry_after_ms": 500},
+            )
+        return invoke(command, *args, **kwargs)
+
+    with monkeypatch.context() as paused:
+        paused.setattr(writer_lease, "invoke_command", interrupted)
+        first = _mcp_call(mcp, "manage_memory", request)["error"]
+    repeated = _mcp_call(mcp, "manage_memory", request)["error"]
+    assert first["code"] == "MUTATION_ACKNOWLEDGEMENT_PENDING", first
+    assert repeated["code"] == "KEPT_SAVE_NEEDS_OWNER", repeated
+    assert "retry" not in first and "retry" not in repeated, (first, repeated)
+    assert "decide_review_item" in first["message"] and "same call again" not in first["message"], first
+    # A save whose target cannot have changed ends on the redeem that the settled row accepts, not on a resend.
+    step = write_intake_settle.unknown_step("Note", read_first=False, redeemed=True)
+    assert "redeem the kept save" in step and "same call again" not in step
+
+
+def test_a_redeem_that_committed_part_of_its_save_keeps_its_own_next_step(vault: Path, monkeypatch) -> None:
+    """A committed partial result is not an unknown outcome: the redeem must not tell the agent to resend it whole."""
+    mcp = _mcp(monkeypatch)
+    ref = _kept_remember(vault, 88)
+    invoke = writer_lease.invoke_command
+
+    def partly_applied(command, *args, **kwargs):
+        if command.name == "remember":
+            raise writer_lease._PartialResultLost(None)  # noqa: SLF001
+        return invoke(command, *args, **kwargs)
+
+    monkeypatch.setattr(writer_lease, "invoke_command", partly_applied)
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, {"note_type": None}))["error"]
+    assert "send only what it lacks" in error["message"], error
+    assert "Whether it was saved is not known" not in error["message"], error
+    assert "redeem the kept save" not in error["message"], error
+
+
+def test_a_redeem_whose_head_report_is_owed_does_not_advise_the_refused_retry(vault: Path, monkeypatch) -> None:
+    """A head report still owed asks for a same-identity retry, which a second redeem refuses."""
+    mcp = _mcp(monkeypatch)
+    ref = _kept_remember(vault, 87)
+    invoke = writer_lease.invoke_command
+    owed = writer_lease.head_unreported(
+        message="The save committed, and its head is not recorded yet.",
+        remediation="Send the same call again shortly with the same request identity.",
+        fate="Its save is held until the head is recorded.",
+        binding={"store_id": "s", "commit_seq": 1, "head_hash": "0" * 64},
+    )
+
+    def unreported(command, *args, **kwargs):
+        if command.name == "remember":
+            raise owed
+        return invoke(command, *args, **kwargs)
+
+    monkeypatch.setattr(writer_lease, "invoke_command", unreported)
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, {"note_type": None}))["error"]
+    assert "same request identity" not in error["message"], error
+    assert "decide_review_item" in error["message"], error
+
+
+def test_a_refused_note_type_is_not_kept_in_the_validation_message(vault: Path, monkeypatch) -> None:
+    mcp = _mcp(monkeypatch)
+    ref = _kept_remember(vault, 89)
+    correction = "rejected-override-type"
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, {"note_type": correction}))["error"]
+    assert correction in error["message"]
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert correction not in str(conn.execute("SELECT * FROM intake").fetchall())
+    applied = _mcp_call(mcp, "manage_memory", _redeem(ref, {"note_type": None}))
+    assert applied["redeemed"]["state"] == "applied"
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert correction not in str(conn.execute("SELECT * FROM intake").fetchall())
 
 
 def test_a_preview_override_leaves_the_original_save_available_to_redeem(vault: Path, monkeypatch) -> None:
@@ -1096,9 +1270,9 @@ def test_the_sweep_returns_an_unknown_redeem_that_wrote_nothing_and_stops_readin
     reads = []
     read_claim = writer_lease.IdempotencyStore.dead_redeem_claim
 
-    def counted(store, key, evidence):  # noqa: ANN001, ANN202
+    def counted(store, key, evidence, **options):  # noqa: ANN001, ANN003, ANN202
         reads.append(key)
-        return read_claim(store, key, evidence)
+        return read_claim(store, key, evidence, **options)
 
     monkeypatch.setattr(writer_lease.IdempotencyStore, "dead_redeem_claim", counted)
 

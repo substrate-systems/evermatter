@@ -104,7 +104,7 @@ def test_the_fleet_counters_are_served_only_on_the_metrics_app(broker):
 
     assert asyncio.run(get(broker)).status_code == 404
     served = asyncio.run(get(broker_module.MetricsApp(broker)))
-    assert served.status_code == 200 and "exomem_artifact_broker_acquire_saturated" in served.text
+    assert served.status_code == 200 and "evermatter_artifact_broker_acquire_saturated" in served.text
 
 
 def test_the_broker_refuses_a_grant_signed_for_another_address(broker, gateway, origin):
@@ -147,7 +147,7 @@ def test_a_full_used_grant_table_ends_busy_and_leaves_file_grants_alone(
     metrics = broker.acquisition.metrics().decode()
 
     assert full.status_code == 503 and full.json()["cause"] == "busy"
-    assert 'exomem_artifact_broker_acquire_saturated{pool="grants"} 1' in metrics
+    assert 'evermatter_artifact_broker_acquire_saturated{pool="grants"} 1' in metrics
     file_grant = jwt.encode({
         "v": 1, "aud": "exomem-artifact-broker", "sub": CELL, "op": "save_evidence", "jti": str(uuid.uuid4()),
         "issued_ms": int(time.time() * 1000), "exp": int(time.time()) + 60,
@@ -190,7 +190,7 @@ def test_a_job_ends_busy_when_no_slot_frees_before_the_grant_window_ends(broker,
     response = asyncio.run(call())
 
     assert response.status_code == 503 and response.json()["cause"] == "busy"
-    assert 'exomem_artifact_broker_acquire_saturated{pool="small"} 1' in broker.acquisition.metrics().decode()
+    assert 'evermatter_artifact_broker_acquire_saturated{pool="small"} 1' in broker.acquisition.metrics().decode()
     assert origin.requests == []
 
 
@@ -703,10 +703,11 @@ def test_a_broker_that_emits_the_renamed_headers_still_saves(cell, upload_env, o
     """Every reader goes through wire_headers: a head spelled `x-evermatter-*` parses exactly the same."""
     real_head = acquisition_broker.artifact_head_headers
     real_origin = acquisition_broker._origin_headers
+    # The broker writes both spellings; drop the legacy ones so only the renamed spelling reaches the cell.
     monkeypatch.setattr(acquisition_broker, "artifact_head_headers", lambda staged: [
-        (name.replace(b"x-exomem-", b"x-evermatter-"), value) for name, value in real_head(staged)])
+        (name, value) for name, value in real_head(staged) if not name.startswith(b"x-exomem-")])
     monkeypatch.setattr(acquisition_broker, "_origin_headers", lambda status, headers: [
-        (name.replace(b"x-exomem-", b"x-evermatter-"), value) for name, value in real_origin(status, headers)])
+        (name, value) for name, value in real_origin(status, headers) if not name.startswith(b"x-exomem-")])
     monkeypatch.setattr(acquisition_broker, "ORIGIN_URL_HEADER", "x-evermatter-origin-url")
     origin.serve("/article", ARTICLE)
     cell.sign(origin.url("/article"))

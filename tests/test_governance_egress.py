@@ -13,6 +13,7 @@ path.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import sqlite3
@@ -77,6 +78,18 @@ def write_scope(
         + ("default_deny: true\n" if default_deny else ""),
         encoding="utf-8",
     )
+
+
+def write_neutral_class_scope(vault: Path) -> None:
+    scope_id = "01ARZ3NDEKTSV4RRFFQ69G5FB2"
+    target = _gov_dir(vault) / "scopes" / "classification.yaml"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        f"governance_version: 1\nid: {scope_id}\nname: Classification\n"
+        "sensitivity: [health]\ndefault_deny: false\n",
+        encoding="utf-8",
+    )
+    assert scope_id in policy.load(vault).class_scope_ids
 
 
 def write_rule(
@@ -1094,10 +1107,10 @@ def test_referents_counters_present_on_ungoverned_vault_without_tombstones(
     gate_calls = 0
     original_gate_state = egress.gate_state
 
-    def counted_gate_state(vault_root: Path):
+    def counted_gate_state(vault_root: Path, **kwargs):
         nonlocal gate_calls
         gate_calls += 1
-        return original_gate_state(vault_root)
+        return original_gate_state(vault_root, **kwargs)
 
     monkeypatch.setattr(egress, "gate_state", counted_gate_state)
     block = {
@@ -1230,6 +1243,36 @@ def test_verified_session_grant_raises_only_its_bound_scope(
     assert result.hits[0].decision.level == egress.LEVEL_EXCERPT
     assert len(calls) == 1
     assert connection.closed
+
+
+def test_session_grant_releases_its_yaml_bytes_and_withholds_a_different_retained_snapshot(vault, monkeypatch):
+    path = "Knowledge Base/Evidence/pack-registry.yaml"
+    current = b"label: allowed\n"
+    retained = b"label: held\n"
+    fingerprint = hashlib.sha256(current).hexdigest()
+    (vault / path).parent.mkdir(parents=True, exist_ok=True)
+    (vault / path).write_bytes(current)
+    write_scope(vault, paths="Evidence/pack-registry.yaml")
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    principal, context = _verified_external_session()
+    monkeypatch.setattr(egress.store, "open_authorization_session_read_connection", lambda _vault: sqlite3.connect(":memory:"))
+
+    def active_session_grants(**kwargs):
+        if kwargs["fingerprint"] != fingerprint:
+            return (), "no-session-grant"
+        grant = authorization_session_authority.SessionGrant(
+            grant_id="8" * 64, authorization_session_id=context.session_id, principal_id=EXTERNAL, issuer_family="mcp-oauth",
+            audience=EXTERNAL, purpose="support", ceiling=egress.LEVEL_FULL, paths=(path,), fingerprints=(fingerprint,),
+            scope_ids=(SCOPE_ID,), membership=(authorization_session_authority.SessionMembership(
+                path=path, fingerprint=fingerprint, scope_ids=(SCOPE_ID,),
+            ),), policy_fingerprint=kwargs["policy_fingerprint"], token_jti="test-grant",
+            created_at=1_800_000_000, expires_at=1_900_000_000,
+        )
+        return (grant,), "current-revision-grant"
+
+    monkeypatch.setattr(authorization_session_authority, "active_session_grants", active_session_grants)
+    assert egress.release_level_for(vault, path, principal=principal, record=False, page_snapshot=current) == egress.LEVEL_FULL
+    assert egress.release_level_for(vault, path, principal=principal, record=False, page_snapshot=retained) == egress.LEVEL_NONE
 
 
 def test_verified_session_grant_cannot_cross_into_an_overlapping_scope(
@@ -1390,6 +1433,8 @@ def test_personal_and_delegated_overlap_meets_across_every_product_family(
         path = str(kwargs["path"])
         fingerprint = str(kwargs["fingerprint"])
         scope_ids = tuple(kwargs["scope_ids"])
+        if not scope_ids:  # the search also judges the other pages that it ranked, and they are in neither scope
+            return (), "session-grants-overlap"
         assert scope_ids == tuple(sorted((SCOPE_ID, delegated_scope)))
         session_grant_paths.append(path)
         return (
@@ -1749,6 +1794,49 @@ def test_direct_read_receipt_is_bound_to_returned_snapshot(vault: Path) -> None:
     assert outcome["content_hash"] == page["content_hash"]
     assert outcome["size"] == len(target.read_bytes())
     assert outcome.get("ref") == page.get("ref")
+
+
+def test_a_page_replaced_by_an_identical_rewrite_while_the_swap_check_reads_it_is_still_released(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a page saved a moment ago and rewritten with the same bytes by a background step lost its reply row,
+    because the swap check read it once and a replaced name failed that read."""
+    from evermatter import reserved_paths
+
+    rel = "Knowledge Base/Notes/Insights/rewritten-while-read.md"
+    target = vault / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        "---\ntype: insight\nexomem_id: 00000000-0000-4000-8000-000000000104\n---\n\nrewritten body\n",
+        encoding="utf-8",
+    )
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_FULL)
+    _reset_caches()
+    real = reserved_paths._require_current_generic_directory  # noqa: SLF001 - the one seam between open and read
+    real_read = reserved_paths.read_generic_bytes
+    swaps, armed = [1], []
+
+    def arm_for_the_swap_check(vault_root, value, **kwargs):
+        # Only the swap check inside the release annotation is under test; the page's first read must not use the swap up.
+        armed[:] = [any(frame.function == "_annotate_page" for frame in inspect.stack())]
+        return real_read(vault_root, value, **kwargs)
+
+    def replace_once_then_check(filesystem, parent):
+        if swaps[0] and armed and armed[0]:
+            swaps[0] -= 1
+            staged = target.with_name("rewritten-while-read.next")
+            staged.write_bytes(target.read_bytes())
+            os.replace(staged, target)
+        return real(filesystem, parent)
+
+    monkeypatch.setattr(reserved_paths, "read_generic_bytes", arm_for_the_swap_check)
+    monkeypatch.setattr(reserved_paths, "_require_current_generic_directory", replace_once_then_check)
+    with request_scope(_external()):
+        page = commands.op_get(vault, path=rel)
+
+    assert swaps == [0]
+    assert page["content_hash"] == hashlib.sha256(target.read_bytes()).hexdigest()
 
 
 def test_direct_read_never_attaches_a_replacement_page_ref(
@@ -3146,6 +3234,7 @@ def test_every_mixed_selector_uses_one_complete_receipt_registry() -> None:
             "replicate": False,
             "attach-speech": False,
             "rename-speakers": False,
+            "attach-readings": False,
         },
         ("observe_memory", "operation"): {
             "add": False,
@@ -3244,6 +3333,8 @@ def test_conditional_mixed_selectors_are_in_the_same_registry() -> None:
     assert commands.invocation_is_read_only(
         product["observe_memory"], {"operation": "supersede", "validate_only": True}
     )
+    # A relocation's preview writes nothing, so a busy store must not queue it as a write.
+    assert commands.invocation_is_read_only(product["observe_memory"], {"operation": "move", "validate_only": True})
 
     assert registry[("schema_memory", "operation")] == {
         "infer": "save-conditional",
@@ -3252,7 +3343,7 @@ def test_conditional_mixed_selectors_are_in_the_same_registry() -> None:
         "inventory": "structure",
         "inspect": "structure",
         "resolve": "structure",
-        "preview": "structure",
+        "preview": "structure-preview",
         "propose": "structure",
         "save": "mutation",
         "refresh": "mutation",
@@ -5959,8 +6050,9 @@ def test_owner_explain_labels_purpose_branches_before_conservative_meet(
     assert result["scope_contributions"][1]["option_values"] == {}
 
 
+@pytest.mark.parametrize("surface", ["listing", "units"])
 def test_each_pass_reads_the_tombstone_set_once_and_sees_a_new_deletion(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
+    vault: Path, monkeypatch: pytest.MonkeyPatch, surface: str
 ) -> None:
     """A long listing rescanned the tombstone tree for every path; a pass now reads it once."""
     from evermatter.governance import lifecycle
@@ -5979,18 +6071,26 @@ def test_each_pass_reads_the_tombstone_set_once_and_sees_a_new_deletion(
         return real(vault_root)
 
     monkeypatch.setattr(lifecycle, "tombstoned_paths", counted)
-    payload = {"items": [{"path": page}, {"path": OPEN_PATH}]}
+    paths = [page, OPEN_PATH]
+
+    def visible():
+        if surface == "listing":
+            payload = {"items": [{"path": path} for path in paths]}
+            return [item["path"] for item in egress.filter_withheld_entries(vault, payload)["items"]]
+        units = [{"ref": path, "provenance": {"path": path}} for path in paths]
+        verdicts = egress.classify_units(vault, units)
+        return [path for path, verdict in zip(paths, verdicts, strict=True) if verdict == egress.UNIT_KEPT]
 
     with request_scope(_external()):
-        before = egress.filter_withheld_entries(vault, payload)
+        before = visible()
     first_pass_sweeps = len(sweeps)
     lifecycle.begin_deletion(vault, source_rel=page, trash_rel="Knowledge Base/_trash/deleted.md")
     sweeps.clear()
     with request_scope(_external()):
-        after = egress.filter_withheld_entries(vault, payload)
+        after = visible()
 
-    assert before["items"] == [{"path": page}, {"path": OPEN_PATH}]
-    assert after["items"] == [{"path": OPEN_PATH}]
+    assert before == paths
+    assert after == [OPEN_PATH]
     # One sweep per pass, however many paths it decides.
     assert (first_pass_sweeps, len(sweeps)) == (1, 1)
 
@@ -6258,7 +6358,9 @@ def test_a_connector_ceiling_denying_a_held_scope_withholds_the_row(
         from evermatter.governance.principal import effective_principal
 
         held = _held_row(vault, rel, raw, effective_principal())
-        denied_all = SimpleNamespace(denied_scopes=lambda who: frozenset().union(*held.scopes))
+        denied_all = egress.connector_boundary.Snapshot(
+            revision="fixture", default_denied_scope_ids=frozenset().union(*held.scopes), clients=(), capture_paths=(),
+        )
         monkeypatch.setattr(
             egress.connector_boundary, "snapshot", lambda root, *a, **k: denied_all,
         )

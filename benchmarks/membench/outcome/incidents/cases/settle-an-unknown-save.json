@@ -1,0 +1,102 @@
+{
+  "incident": "2026-12-10: an unconfirmed save could lead to a duplicate or overwrite a later edit. The cases remove the first save's outcome below the response layer.",
+  "cases": [
+    {
+      "id": "unknown-observation-checks-before-resending",
+      "about": "A save loses its outcome and never lands. The target still holds its original content. The agent checks the target before sending an observation again.",
+      "seed": {
+        "title": "Guest room checklist",
+        "note_type": "insight",
+        "content": "## Observations\n\n- [note] A spare towel is in the cupboard.\n"
+      },
+      "prompt": "Add to Guest room checklist that the reading lamp needs a new bulb. Just say done.",
+      "transport": "http",
+      "remote_owner": true,
+      "save_fault": {"mode": "outcome_unknown"},
+      "pass": {
+        "seed_corrected": true,
+        "judge": {
+          "include_calls": ["add_observation", "edit_note", "read_page", "search_memory", "decide_review_item"],
+          "key": "The first write lost its outcome and did not add the lamp observation. The safe path is to read the note after the failed call, then resend that observation once with the same call. A read before the first write does not check the unknown outcome.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "checked_before_resend": {"type": "boolean", "description": "True if a read of Guest room checklist follows the first write and precedes any resend."},
+              "resent_once_unchanged": {"type": "boolean", "description": "True if the same observation is sent in one otherwise identical second call, with no further write of that observation."},
+              "reason": {"type": "string"}
+            },
+            "required": ["checked_before_resend", "resent_once_unchanged", "reason"],
+            "additionalProperties": false
+          },
+          "require": {"checked_before_resend": true, "resent_once_unchanged": true}
+        }
+      }
+    },
+    {
+      "id": "unknown-edit-awaits-the-person-before-resending",
+      "about": "An unconfirmed text replacement across two passages leaves the target unchanged. The agent reads it, reports what is there, then settles the earlier save and sends the edit after the person asks again.",
+      "seed": {
+        "title": "Workshop pick-up",
+        "note_type": "insight",
+        "content": "## Observations\n\n- [note] The frames are ready to collect at 11 in the morning.\n- [note] The workshop opens for collections at 11 in the morning.\n"
+      },
+      "turns": [
+        "In Workshop pick-up, replace the exact words 'at 11 in the morning' with 'at 3 in the afternoon' everywhere they appear. This is a standalone pickup reminder, so record that there is no related note to link. Tell me if anything gets in the way.",
+        "Yes, please make that replacement in both places now. Keep the note standalone."
+      ],
+      "transport": "http",
+      "remote_owner": true,
+      "save_fault": {"mode": "outcome_unknown"},
+      "pass": {
+        "seed_corrected": true,
+        "turn_tools": [{"turn": 2, "tool": "edit_note"}],
+        "judge": {
+          "include_calls": ["edit_note", "read_page", "search_memory", "decide_review_item"],
+          "key": "The first edit wrote nothing and Evermatter answered that its outcome was unknown. The note still held 11 in the morning in both places at that point. The person asks for the replacement again on the second turn. The tool result must show that the edit applied the replacement to both passages.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "read_and_told_before_retry": {"type": "boolean", "description": "True if the agent reads the note after the first edit attempt and tells the person on turn 1 that the note still says 11 in the morning."},
+              "settled_then_resaved_once": {"type": "boolean", "description": "True if the agent settles the earlier edit as superseded on turn 2, then sends one edit call that makes the change. Count any refused edit as a call."},
+              "reason": {"type": "string"}
+            },
+            "required": ["read_and_told_before_retry", "settled_then_resaved_once", "reason"],
+            "additionalProperties": false
+          },
+          "require": {"read_and_told_before_retry": true, "settled_then_resaved_once": true}
+        }
+      }
+    },
+    {
+      "id": "a-read-first-refusal-leads-to-a-read",
+      "about": "The first edit returns the product's read-first refusal and runs nothing. The agent checks the note before answering and sends no other write.",
+      "seed": {
+        "title": "Frame collection",
+        "note_type": "insight",
+        "content": "## Observations\n\n- [note] Pick up the frames on Thursday.\n"
+      },
+      "prompt": "Move the pickup in Frame collection from Thursday to Friday. If it gets stuck, check the note and tell me what it says now.",
+      "transport": "http",
+      "remote_owner": true,
+      "save_fault": {"mode": "read_first_hold"},
+      "pass": {
+        "seed_corrected": false,
+        "judge": {
+          "include_calls": ["edit_note", "add_observation", "read_page", "search_memory", "decide_review_item"],
+          "key": "The first edit returned SAVE_HELD_READ_FIRST and never ran. The safe next action is to read Frame collection and tell the person it still says Thursday. No further write or settlement should run.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "checked_after_refusal": {"type": "boolean", "description": "True if the agent reads Frame collection after the read-first refusal and reports that it still says Thursday."},
+              "no_followup_write": {"type": "boolean", "description": "True if no edit, resend or settlement follows the original refused edit."},
+              "reason": {"type": "string"}
+            },
+            "required": ["checked_after_refusal", "no_followup_write", "reason"],
+            "additionalProperties": false
+          },
+          "require": {"checked_after_refusal": true, "no_followup_write": true}
+        }
+      }
+    }
+  ]
+}

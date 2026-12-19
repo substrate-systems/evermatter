@@ -12,20 +12,62 @@ log = logging.getLogger(__name__)
 
 INSTANCE_MIN = 1
 INSTANCE_MAX = 2**31 - 1
+BUSY_TIMEOUT_MS = 5_000
 _POLICY_META_KEYS = (
     "recall_policy_version",
     "recall_access_fingerprint",
 )
 
 
-def apply_sidecar_pragmas(conn: sqlite3.Connection) -> None:
+def apply_sidecar_pragmas(conn: sqlite3.Connection, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) -> None:
     """Apply WAL-oriented pragmas for local per-machine sidecars."""
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
     except sqlite3.Error as e:  # pragma: no cover - WAL unavailable on unusual FSes
         log.warning("sidecar WAL pragmas failed (%s); continuing on default journal", e)
+
+
+#: The WAL size past which the next connection to open the file copies the WAL back and truncates it. Each
+#: connection that opens a file no other connection holds re-reads the whole WAL first, so this keeps that read short.
+WAL_TRUNCATE_BYTES = 1 << 20
+
+
+def skip_checkpoint_on_close(conn: sqlite3.Connection, path: Path) -> sqlite3.Connection:
+    """Leave the WAL of the database at `path` in place when `conn` closes, and bound it when `conn` opens.
+
+    SQLite copies the whole WAL back into the database, with its fsyncs, each time the last connection on a file
+    closes. A connection opened for one transaction is usually that last one, and its commit is durable without the
+    copy, so `conn` skips it where the running Python and SQLite support that.
+
+    SQLite's automatic checkpoint cannot bound the WAL on its own here: a connection that opens a file no other
+    connection holds rebuilds the WAL index and forgets what was already copied back, so the WAL never restarts.
+    The opener is therefore the one checkpoint owner: past `WAL_TRUNCATE_BYTES` it copies the WAL back and
+    truncates it, without waiting for other connections.
+    """
+    option = getattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", None)
+    if option is None:  # Python 3.12 added the option; an earlier one keeps checkpointing on close.
+        return conn
+    try:
+        conn.setconfig(option, True)
+    except sqlite3.Error:  # a linked SQLite without the option keeps the checkpoint, which costs only time
+        return conn
+    try:
+        wal_bytes = Path(f"{path}-wal").stat().st_size
+    except OSError:
+        return conn
+    if wal_bytes > WAL_TRUNCATE_BYTES:
+        try:
+            (wait_ms,) = conn.execute("PRAGMA busy_timeout").fetchone()
+            conn.execute("PRAGMA busy_timeout=0")
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            finally:
+                conn.execute(f"PRAGMA busy_timeout={int(wait_ms)}")
+        except sqlite3.Error:  # a busy or failed checkpoint leaves the WAL to the next opener
+            pass
+    return conn
 
 
 def ensure_sidecar_parent(target: Path) -> None:
@@ -403,6 +445,20 @@ def catchup_is_eligible(
     if run_from is None or c.generation < run_from:
         return False  # the window reaches back past a gap in the log
     return (gen - c.generation) <= max_generations
+
+
+def catchup_paths(
+    conn: sqlite3.Connection, log: PathChangeLog, cached, epoch: int, generation: int,
+    instance: int, *, max_generations: int, max_paths: int,
+) -> list[str] | None:
+    """Return a complete bounded delta from this snapshot, or None when a full load is necessary."""
+    if not catchup_is_eligible(
+        cached, epoch, generation, instance,
+        run=read_logged_run(conn, log), max_generations=max_generations,
+    ):
+        return None
+    changed = changed_paths_since(conn, log, cached.generation, limit=max_paths)
+    return changed if len(changed) <= max_paths else None
 
 
 def peek_sidecar_token(

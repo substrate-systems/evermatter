@@ -636,6 +636,11 @@ _DECLARED_UNBOUNDED_JOINS = {
         "process.wait",
     ): "offer Job reaping the restic dump it has just killed, outside request serving",
     (
+        "managed_stop.py",
+        "main",
+        "StopDrain(args.directory, worker, args.seconds, unit_descriptor=args.descriptor).wait",
+    ): "the upgrade's drain-unit command; StopDrain.poll raises BackgroundWorkBusy once --seconds pass, outside request serving",
+    (
         "cloud_export_client.py",
         "_run_age",
         "process.wait",
@@ -791,6 +796,11 @@ _DECLARED_UNBOUNDED_JOINS = {
         "helper.wait",
     ): "the backup's staging thread reaps a copier it has just killed, before it removes the copy the "
     "copier was writing; a bounded wait would let a late write reach the snapshot; not a request path",
+    (
+        "image_view.py",
+        "_release_decode_child.reap",
+        "child.wait",
+    ): "the background reaper holds the decode slot until the signalled child exits; the request has already yielded",
     (
         "writer_lease.py",
         "LeaseManager.writer_authority_guard",

@@ -259,11 +259,11 @@ class _Metrics:
     def __init__(self, registry: prometheus_client.CollectorRegistry) -> None:
         # The buckets span the route's own budget: 3.5 s before signing and 2 s to consume.
         self.latency = prometheus_client.Histogram(
-            "exomem_executor_restore_permission_seconds", "Time to answer a restore permission request.",
+            "evermatter_executor_restore_permission_seconds", "Time to answer a restore permission request.",
             buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.5, 5.5), registry=registry,
         )
         self.outcomes = prometheus_client.Counter(
-            "exomem_executor_restore_permission_total", "Restore permission requests by outcome.", ["outcome"],
+            "evermatter_executor_restore_permission_total", "Restore permission requests by outcome.", ["outcome"],
             registry=registry,
         )
 
@@ -272,11 +272,11 @@ class _RegistrationMetrics:
     def __init__(self, registry: prometheus_client.CollectorRegistry) -> None:
         # The buckets end at the route's own 3 s deadline.
         self.latency = prometheus_client.Histogram(
-            "exomem_executor_import_registration_seconds", "Time to answer a serving registration request.",
+            "evermatter_executor_import_registration_seconds", "Time to answer a serving registration request.",
             buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0), registry=registry,
         )
         self.outcomes = prometheus_client.Counter(
-            "exomem_executor_import_registration_total", "Serving registration requests by outcome.", ["outcome"],
+            "evermatter_executor_import_registration_total", "Serving registration requests by outcome.", ["outcome"],
             registry=registry,
         )
 
@@ -293,23 +293,23 @@ class _ExportMetrics:
     def __init__(self, registry: prometheus_client.CollectorRegistry) -> None:
         # The buckets end at the seal's 30 s completion deadline; a JSON step's own budget is 3 s.
         self.latency = prometheus_client.Histogram(
-            "exomem_executor_export_seconds", "Time to answer a protected export step.", ["step"],
+            "evermatter_executor_export_seconds", "Time to answer a protected export step.", ["step"],
             buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 10.0, 20.0, 30.0), registry=registry,
         )
         self.outcomes = prometheus_client.Counter(
-            "exomem_executor_export_total", "Protected export steps by outcome.", ["step", "outcome"],
+            "evermatter_executor_export_total", "Protected export steps by outcome.", ["step", "outcome"],
             registry=registry,
         )
         self.relayed = prometheus_client.Counter(
-            "exomem_executor_export_relay_bytes_total", "Ciphertext bytes relayed for a pack's readback.",
+            "evermatter_executor_export_relay_bytes_total", "Ciphertext bytes relayed for a pack's readback.",
             registry=registry,
         )
         self.overdue = prometheus_client.Gauge(
-            "exomem_executor_export_cleanup_overdue", "Export cleanup that is overdue, by what is waiting.", ["kind"],
+            "evermatter_executor_export_cleanup_overdue", "Export cleanup that is overdue, by what is waiting.", ["kind"],
             registry=registry,
         )
         self.swept = prometheus_client.Counter(
-            "exomem_executor_export_sweep_total", "Sweeper work by action.", ["action"], registry=registry,
+            "evermatter_executor_export_sweep_total", "Sweeper work by action.", ["action"], registry=registry,
         )
 
     def observe(self, step: str, outcome: ExportOutcome, seconds: float, relayed: int) -> None:

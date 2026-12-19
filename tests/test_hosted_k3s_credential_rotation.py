@@ -1031,6 +1031,36 @@ def test_step17_fails_unless_the_old_token_is_refused(tmp_path: Path, shm_workdi
         assert sentinel not in _recorded_argv(fixture)
 
 
+def test_step15_hands_the_runner_only_the_new_tmpfs_name_when_the_parent_holds_the_earlier_one(
+    tmp_path: Path, shm_workdir: Path
+) -> None:
+    """Defect: the child keeps a stale earlier name, so the runner sees two different values and refuses to converge."""
+    repo = _make_repo(tmp_path)
+    node, _fixture = _make_node(tmp_path)
+    escrow = _plain_escrow(tmp_path)
+    seen = tmp_path / "runner-environment.json"
+    _write_executable(
+        repo / "infra/scripts/ansible_with_sops.sh",
+        "#!/usr/bin/env python3\nimport json, os, pathlib\n"
+        f"pathlib.Path({str(seen)!r}).write_text(json.dumps({{k: v for k, v in os.environ.items() if 'SECRET_TMPFS_DIR' in k}}))\n",
+    )
+    subprocess.run(["git", "commit", "-am", "record the runner environment"], cwd=repo, check=True, capture_output=True)
+    args = _base_args(repo, shm_workdir, node, escrow, state_dir=tmp_path / "rotation-state")
+    env = {
+        **_tool_stubs(tmp_path),
+        "TF_CLOUD_ORGANIZATION": "test-org",
+        "TF_TOKEN_app_terraform_io": "test-token",
+        "EXOMEM_SECRET_TMPFS_DIR": str(tmp_path / "stale"),
+    }
+    assert _invoke(["run", *args], env).returncode == 0
+    assert _invoke(["step", "14-rotate-server-token", *args], env).returncode == 0
+
+    result = _invoke(["run", *args], env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(seen.read_text(encoding="utf-8")) == {"EVERMATTER_SECRET_TMPFS_DIR": str(shm_workdir)}
+
+
 def _state_file(state_dir: Path) -> Path:
     return state_dir / "rotate-k3s-credentials.state.json"
 

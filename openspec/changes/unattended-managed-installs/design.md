@@ -90,7 +90,7 @@ So the stop runs only when every check below passes. The requirement "An unatten
 5. The unit's main PID is the only listener on the service port.
 6. No full lexical repair is running.
 7. A dry-run install of the serving release into the launcher resolves (`uv pip install --dry-run`).
-8. The rollback install works offline. The run freezes the launcher's current package set, installs it with `uv pip install --offline` into a throwaway venv under the run's own scratch directory, then deletes that venv. A dry run would prove nothing: the launcher already holds those versions, so uv never reads the cache. A failed install means no stop.
+8. The installer rebuilds the launcher's complete package set offline from the private cache described below. A failed proof leaves the unit running.
 9. The backup of D4 succeeds and verifies.
 10. Ingress is quiet: consecutive status reads over a bounded window show active 0 and queued 0. Otherwise the run stops nothing.
 
@@ -113,11 +113,116 @@ The run uses the unit's vault and state paths. It takes `EXOMEM_VAULT_BACKUP_CON
 
 An unconfigured backup means no stop. A refresh with no restorable snapshot would risk the vault on a maintenance that a person did not watch.
 
+### D4a. Keep the installed launcher as a private local cache
+
+A freeze loses the wheel source. Even an exact pin from the original index can supply different files today. The installed files supply the rollback set. The shared uv cache can disappear during recovery.
+
+1. Check that the launcher has a dedicated virtual environment and a stable base interpreter.
+2. Exclude the worker, vault, state, service configuration and runtime from that directory.
+3. Exchange disposable directories in the launcher parent and runtime to prove the actual rename boundary.
+4. Check free blocks and inodes before copying. Allocate a private recovery reserve before the stop.
+5. Copy the environment into private scratch. Use copy-on-write where available and independent copies otherwise.
+6. Compare the original and copied trees by relative path, type, permissions, link target and file content.
+7. Verify the copied interpreter, complete freeze and launcher version offline.
+8. Flush each copied file and its directories from the leaves up.
+9. Publish the copy, tree digest, directory identity, version and freeze in the private runtime.
+10. Flush the record and both parent directories before recording the stop.
+
+Keep the existing forward dry run. The new preflight makes no package download or full profile install. Its only large write is the copy. Count the launcher's entries and round each file up to filesystem blocks, including independent copies of hard links. Allow for directory entries and filesystem metadata. Require room for the copy, the recovery reserve and another launcher of headroom for ongoing writes. Recheck that headroom after copying and clean up incomplete copies on failure.
+
+Take the operator lock before copying and check that no transition or stop already has authority.
+Record the launcher, private scratch and copy directory identities before copying any package.
+On the next fresh run, reclaim only abandoned copies whose identities still match.
+Read the offline inventory without the forward install's package configuration or cache.
+
+The dry run proves resolution only. A larger incoming profile can exhaust disk space after the stop. Treat that as a failed forward install. Protect recovery independently of the size of the incoming profile. Preallocate space for the receipt and report in the private runtime, including spare directory entries for temporary files. Release it before recording a forward success, starting offline rollback or writing the failure record on a signal. On explicit resume release it before the first runtime write. Recreate it before retrying a forward install. If that fails, restore offline. The exchange needs no second copy. Test a larger profile failing with a full volume. The old launcher must still start and the failure must remain visible.
+
+This reserve protects the recovery writes on the runtime volume. It cannot cover arbitrary concurrent writes, other volumes or a service that requires extra space to start. D8 reports a failed restart.
+
+Preserve internal links and the base interpreter binding. Refuse editable installs, external import and package namespace paths, external package links, special files and nested mounts. Never share writable file inodes with the launcher or uv. Keep the copy until the transition closes. Insufficient space, unsupported layouts and failed checks leave the service running. The operator must replace unsupported packages before retrying. This prevents a false restoration when the original source disappears. A refresh needs up to one extra environment on disk.
+
+A custom finder can load external code only when the launcher first imports a package.
+Reject additional path hooks and package finders except the virtual environment and distutils shims from uv and setuptools.
+Do not treat third-party packages under the base interpreter as standard library namespaces.
+
+Copy and verify both trees before reserving the worker. During the reservation, read both trees again before publication. This catches changes during the backup and quiet checks. The reservation lasts longer for large launchers.
+
+After a failed install, verify the saved identity and digest. Exchange the stopped launcher with the copy in one Linux rename operation. The original path keeps its interpreter, entry points and absolute references.
+Check all bytes before exchange. A failed start can populate the Python bytecode cache.
+Keep its digest separate. If only that cache changes, invalidate cached bytecode with a verified source file before restarting.
+Include temporary cache files left by an interrupted Python write. Treat sourceless bytecode as installed package content.
+On stopped resume, disable site initialization until the active worker can read the settings and verify the binding.
+Check the restored copy before loading any launcher packages.
+Flush both parent directories after the exchange, including on resume. Verify the restored tree, complete freeze and version before recording rollback and starting the service.
+
+Use the same recovery in the script and in the operator's explicit resume. Read resume settings from the active worker because an interrupted install can leave the launcher without its package. Verify the restored tree and package set even when a receipt already records the rollback and the unit remains stopped. If an interruption left the saved directory at the launcher path, finish verification there. Never exchange it back or retry the forward install over that copy. Keep the unit stopped and report any failed verification. Older transitions with only a freeze retain their existing offline recovery.
+
+A reboot can start the restored launcher before the script records the exchange.
+Verify the serving generation, the exchange identities, installed files and package list without clearing live caches.
+Report the failed install and restored version even when the new boot supersedes the stop.
+
+Update the failed-refresh requirement, task 4.4 and the managed upgrade runbook together. Direct the operator to explicit resume for a private copy. Reserve offline uv commands for older freeze-only transitions.
+
+Prove the restore with real packages from different sources. Include an extra package and a changed profile. Remove the shared cache and indexes, replace a wheel with another build of the same version and leave an extra file. Verify the original contents and absence of the extra file. Interrupt recovery after exchange and resume it. A damaged copy must prevent startup.
+
+#### D4b. Establish the unit state before inspecting the launcher on resume
+
+An unavailable unit state says nothing about whether a replacement runs.
+Even reading the installed version can load stale startup bytecode.
+Keep the launcher's path as the unit identity. Use the independent worker for every status request during resume.
+Read its path from the existing active record with site initialization disabled.
+Require a separate worker environment as at preflight.
+
+Keep every observation before proof independent of launcher startup, including nested subprocesses.
+The hosted-root validator always runs under the same worker interpreter that checked placement, including with a positive supervisor PID.
+
+First resolve outstanding stop reservations under D13. In particular, a supervisor in cleanup-held has no ready worker.
+Verify the exact held cleanup intent, supervisor and binding with the worker interpreter.
+Retire only that matching intent and wait for the supervisor to admit a worker.
+If a proof fails, leave the intent alone. A later timeout preserves the transition receipt for retry.
+This step permits no launcher inspection.
+
+Then choose one path before reading the launcher version, revision or imports.
+
+1. For a stopped unit, prove stop authority, empty processes and listeners, and the original binding.
+   For an installed rollback, verify the restored copy and discard changed source-backed caches under D4a.
+   For an incomplete exchange, identify the two directories before deciding whether to finish the exchange.
+   Keep the existing forward-install and legacy receipt checks.
+2. Otherwise, obtain ready status through the worker interpreter. Match its release, runtime, launcher, port and worker to the receipt and unit.
+   Require a positive supervisor PID and prove the replacement through the existing independent unit and worker checks.
+   Check the listener and readiness. Recheck the same worker generation through the worker interpreter.
+   Only then inspect launcher imports and identity. Retain the final generation and import checks before acceptance.
+   Never clean caches or start the unit on this path.
+3. If neither proof succeeds, report unknown state and leave the receipt, image and unit alone.
+   A transient manager failure costs the operator another resume attempt. It cannot authorize launching unchecked code.
+
+Use the same worker status path when retiring an obsolete stop or resuming cleanup.
+Keep the existing start and final readiness checks. Do not retry an installation merely to resolve an uncertain observation.
+
+Exercise a stopped rollback with a failed state lookup and a stale startup cache.
+Verify no launcher startup, no restart and an intact rollback receipt. Restore observation and resume successfully.
+Exercise the running replacement, held cleanup and previous-boot cases with the same status reader.
+Verify hosted placement with an unavailable launcher and a working validator in the independent interpreter.
+
+#### D4c. Retire the published copy only on a proven launcher
+
+The published copy and its rollback set in the runtime directory are retired by one check. The exit trap's scratch removal and the reclaim of abandoned, never-published copies stay outside it.
+
+The proof is one fact: the installed half of the launcher's digest equals a digest that the rollback set records. Only the installed half counts, because the serving interpreter writes bytecode and a stopped restore clears caches; both change only the generated half. The rollback set records the snapshot's digest when it is published. When the receipt records `forward_install` and the started launcher's readiness is verified, the script syncs the launcher and appends its installed digest to the same record; one walk serves both the append and the check. The supersede path records no forward install, so it appends nothing. The proof therefore lives as long as the copy, survives the receipt clear, and lets the next fresh run retire a copy that no receipt owns. A file that vanishes during the walk counts as generated when it is a source cache, and otherwise makes the check retry once.
+
+Each caller runs the check before it marks or clears the receipt. On success it marks the receipt `copy_retired`, retires the copy and set, and then clears the receipt. A missing copy and set pass the check. Resume reads the rollback set only when the receipt lacks that mark, so a crash after retirement leaves a receipt that resume finishes for a forward install and for a rollback alike. On failure under a receipt nothing changes: the copy, the rollback set and the receipt stay, and the run reports a failed refresh whose next step is the explicit resume. Two callers retire the copy and name the failed check in the report instead, because no install can have run before them: a withdraw that finds a captured receipt whose stop was prepared but never armed, and a supersede while an ordinary stop record is still outstanding. An install runs only after its stop record is cleared.
+
+When the receipt records `forward_install` but no digest was appended, because a reboot or crash came before acceptance, resume verifies the serving launcher's readiness and installed package set, then appends its digest and retires the copy as the success path does. Otherwise the explicit resume, never the timer, finishes that state. When a verified replacement serves a launcher that matches no recorded digest, resume decides before it marks the receipt superseded. It runs the exact-worker protected stop of D13 on that replacement and continues down the stopped path: verify the copy, restore it, start and verify. The script already stops a proved replacement unattended after a failed refresh (D5), so the same stop serves here. That decision lives only in the run. If the resume dies after the stop and before the restore, the next resume takes the ordinary stopped path and installs forward, as after a crash during an install. It ends on a verified launcher whose digest the set then records.
+
+A rollback set from an older release that holds only a freeze records no digest. Resume keeps the older freeze-only recovery for it. A fresh run retires any published copy and set, with a digest or freeze-only, when no receipt or stop record exists, because no transition owns it and nothing can restore from a set without a receipt. When the launcher's installed files match no digest that the set records, the report names that mismatch, so the unknown state stays visible.
+
+Why: the review findings about the copy were interrupted steps that left states no path owned, in both directions. One deleted the copy while a changed launcher served. Others left copies behind until space ran out. A proof kept with the copy, checked before the receipt changes, serves both: it never retires a copy that a changed launcher still needs, and every copy has a path that retires it.
+
 ### D5. The maintenance as code
 
 The maintenance is the runbook's offline procedure, run by the script:
 
-1. Record the launcher's frozen package set and version as the rollback set.
+1. Record the launcher's version and the proved rollback set from D4a.
 2. Record the transition receipt in the installed unit's private runtime directory.
 3. Stop the unit with the sequence of D3. Prove that the main PID, the listener and the whole service cgroup are gone.
 4. Back up `service.env` and the unit file beside themselves.
@@ -125,7 +230,7 @@ The maintenance is the runbook's offline procedure, run by the script:
 6. Reload the user manager, verify the loaded binding, and start the unit.
 7. Check the running binding, `--status`, `/health/ready`, and the unauthenticated `/mcp` returns 401.
 
-When step 5 fails, the run reinstalls the rollback set with `uv pip install --offline`, then starts and verifies the recorded worker. Precondition 8 already proved that this install works without an index. A failure during startup or verification stops a proved replacement with the protected stop. Report the unit stopped after proving exit. If proof is missing, preserve the unit and report its observed state with the explicit recovery step.
+When step 5 fails, the run restores the launcher from D4a's private cache, then starts and verifies the recorded worker. Precondition 8 already proved that this install works without an index. A failure during startup or verification stops a proved replacement with the protected stop. Report the unit stopped after proving exit. If proof is missing, preserve the unit and report its observed state with the explicit recovery step.
 
 ### D6. Wait for full warm before staging
 
@@ -240,6 +345,8 @@ A file-mode worker can record deferred repair while it shuts down. When the curr
 Use real process locks and barriers before either stop can send a signal. Prove the version pairings, both orders of acquisition and file-mode targeted escalation, with publication after withdrawal and after promotion. Kill the worker during its escalation decision and after its durable deferral. In an isolated systemd unit, prove replacement, missing helpers, cancellation in `prepared`, and launcher loss before and after the stop job reaches systemd. Exercise a late call that outlasts the worker's timeout but finishes within the supervisor's grace. Race an operator rebind against dispatch and against a lost-reply recovery after killing the launcher. Measure identity and durable record time inside the stop budget, with health sampled during lock contention. Run the store-mode load proof at 20,000 pages and 2.4 saves per second. Run the real lexical repair proof in file mode. [Store-mode load target](../make-vault-store-canonical/design.md#d13-store-page-facts-decide-admission-by-scope-set)
 
 ## Risks / Trade-offs
+
+- The D4c check reads the whole launcher once more on the rare withdraw path while the exclusive stop lock is held, delaying matrix loads and lexical flights for one read. Clearing the stop record first would leave a captured receipt that resume cannot finish, so the read stays inside the lock.
 
 - A refresh fires and the start fails, so the service stays down until the operator returns. Mitigation: the preconditions, the offline rollback install and the report of D8.
 - A retained standby holds memory after a failure until `--resume` or shutdown. Mitigation: the service already budgets two workers for the standby warm.

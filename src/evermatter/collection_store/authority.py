@@ -13,7 +13,16 @@ from pathlib import Path
 
 from .. import capabilities, collection_profiles, held_fs, memory_refs, vault
 from .. import structured_collections as collections
-from ..kbdir import managed_respell, managed_root, managed_root_rel
+from ..kbdir import (
+    Layout,
+    Managed,
+    bound,
+    managed_join,
+    managed_respell,
+    managed_root,
+    managed_root_rel,
+    managed_split,
+)
 from .connection import CollectionStoreError
 
 PENDING_CREATE = "pending_collection_create"
@@ -25,12 +34,12 @@ PROFILES = tuple(collection_profiles.PROFILES)
 MARKER_REQUIRED = "collection_store_marker_required"
 
 
-def marker_path(root):
-    return managed_root(Path(root)) / "_Collections" / "mode.json"
+def marker_path(root, *, layout: Layout | None = None):
+    return managed_root(Path(root), layout=layout) / "_Collections" / "mode.json"
 
 
-def read_marker(root):
-    path = marker_path(root).relative_to(root)
+def read_marker(root, *, layout: Layout | None = None):
+    path = marker_path(root, layout=layout).relative_to(root)
     with held_fs.acquire(root).require() as fs:
         parent = fs.parent(path.parent.as_posix())
         if parent.error is not None and parent.error.code == "MISSING":
@@ -56,22 +65,24 @@ def _object(pairs):
     return result
 
 
-def parse_marker(root, raw, *, check=None):
+def parse_marker(root, raw, *, check=None, managed: Managed | None = None):
     """Validate the file-default marker and its complete version-two ownership namespace.
 
     Recall checks ownership for every hit and due entry, so validation runs once per
     marker spelling. Every caller still gets its own copy to change.
     """
+    namespace = bound() if managed is None else managed
+    inputs = (str(root), managed_root_rel(layout=Layout.NESTED), namespace, raw)
     if check is not None or not isinstance(raw, (str, bytes)):
         # Anything else, a missing marker included, is refused exactly as before, uncached.
-        return _parsed_marker.__wrapped__(str(root), managed_root_rel(), raw, check)
-    return copy.deepcopy(_parsed_marker(str(root), managed_root_rel(), raw))
+        return _parsed_marker.__wrapped__(*inputs, check)
+    return copy.deepcopy(_parsed_marker(*inputs))
 
 
-# Validation reads only the raw bytes, the root and the kb folder name, so those are the key.
+# A parse depends on the raw bytes and the complete managed namespace it names.
 # A vault has one current marker; a few slots also cover a pending target and its predecessor.
 @functools.lru_cache(maxsize=8)
-def _parsed_marker(root, _kb_dirname, raw, check=None):
+def _parsed_marker(root, _kb_dirname, managed, raw, check=None):
     try:
         marker = json.loads(raw, object_pairs_hook=_object)
     except (ValueError, UnicodeError, TypeError) as error:
@@ -100,7 +111,7 @@ def _parsed_marker(root, _kb_dirname, raw, check=None):
             _invalid()
         cid, path = entry.get("collection_id"), entry.get("manifest_path")
         if (not isinstance(cid, str) or memory_refs.normalize_id(cid) != cid
-                or not isinstance(path, str) or collections._reference_key(Path(root), path) != path
+                or not isinstance(path, str) or collections._reference_key(Path(root), path, managed=managed) != path
                 or Path(path).name != "_collection.md"
                 or entry.get("authority") != "store" or entry.get("store_id") != sid
                 or entry.get("semantic_profile") not in (None, *PROFILES)):
@@ -113,16 +124,11 @@ def _parsed_marker(root, _kb_dirname, raw, check=None):
         if marker["version"] == 2:
             # The store schema fixes these layouts; dataset collections retain file authority.
             source = entry.get("source_path")
-            if (not isinstance(source, str) or collections._reference_key(Path(root), source) != source
+            if (not isinstance(source, str) or collections._reference_key(Path(root), source, managed=managed) != source
                     or entry.get("layout") not in ("markdown-items", "markdown-log")):
                 _invalid()
-    if marker["version"] == 2:
-        for index, entry in enumerate(marker["collections"]):
-            if check is not None:
-                check()
-            for other in marker["collections"][:index]:
-                if _overlap(entry, other):
-                    raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "collection ownership namespaces overlap")
+    if marker["version"] == 2 and _namespaces_overlap(marker["collections"], check):
+        raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "collection ownership namespaces overlap")
     return marker
 
 
@@ -193,6 +199,30 @@ def _owns(entry, path):
 
 def _entry_regions(entry):
     return _region_keys(entry["manifest_path"], entry["source_path"], entry["layout"])
+
+
+def _namespaces_overlap(entries, check):
+    """Index the folded roots once, then check only possible owners of each path."""
+    roots = {}
+    for entry in entries:
+        if check is not None:
+            check()
+        regions = _entry_regions(entry)
+        for key in regions[0]:
+            if key in roots:
+                return True
+            roots[key] = regions
+
+    for key, regions in roots.items():
+        if check is not None:
+            check()
+        # A folder or log owns descendants only at these boundaries. _owns_key checks the log item key.
+        for offset, separator in enumerate(key):
+            if separator in "/#":
+                owner = roots.get(key[:offset])
+                if owner is not None and owner is not regions and _owns_key(owner, key):
+                    return True
+    return False
 
 
 # One entry's namespace, folded once: recall asks about thousands of paths per call.
@@ -302,6 +332,27 @@ def upgraded_marker(root, conn, marker):
     return parse_marker(root, json.dumps(result))
 
 
+def relayout_marker(marker, source: Layout, target: Layout):
+    """Rebase a verified marker's namespaces while retaining its store and writer fence."""
+    _require_current_marker(marker)
+
+    def destination(path: str) -> str:
+        below = managed_split(path, layout=source)
+        if not below:
+            raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "ownership is outside the relayout source")
+        return managed_join(below, layout=target)
+
+    # The layout changes the ownership paths even though the same writer still owns the store.
+    return {
+        **marker,
+        "authority_epoch": marker["authority_epoch"] + 1,
+        "collections": [
+            {**entry, "manifest_path": destination(entry["manifest_path"]), "source_path": destination(entry["source_path"])}
+            for entry in marker["collections"]
+        ],
+    }
+
+
 def routes(entry, collection_id, manifest_path, store_id):
     """Whether ``entry`` routes this collection, at this path, to this store.
 
@@ -328,7 +379,8 @@ def selected_entry(root, marker, selector):
                      == collections._portable_path_key(path))), None)
 
 
-def require_selected(conn, marker, entry, *, root):
+def require_selected(conn, marker, entry, *, root, managed: Managed | None = None):
+    """Prove this marker entry against the current canonical manifest, then return its exact declaration."""
     sid = conn.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()
     row = conn.execute(
         "SELECT c.manifest_path,m.manifest_text,c.source_path,c.layout FROM collections c JOIN collection_manifests m "
@@ -338,14 +390,22 @@ def require_selected(conn, marker, entry, *, root):
     # Missing canon cannot verify routing or profile; a false refusal delays C, while A/B remain available.
     if sid is None or sid[0] != marker["store_id"] or row is None or row[0] != entry["manifest_path"]:
         raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "store differs from authority marker")
-    manifest = collections.parse_manifest_bytes(root, row[0], row[1].encode())
-    if (row[2:] != (manifest.storage.source, store_layout(manifest.storage.strategy)) or
-            marker["version"] == 2 and row[2:] != (entry["source_path"], entry["layout"])):
+    manifest = collections.parse_manifest_bytes(root, row[0], row[1].encode(), managed=managed)
+    if row[2:] != (manifest.storage.source, store_layout(manifest.storage.strategy)):
         raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "marker ownership differs from canonical storage")
-    if entry.get("semantic_profile") is not None:
-        if manifest.semantic_profile != entry["semantic_profile"]:
-            # A false refusal costs a marker repair; accepting hides rows from profile sweeps.
-            raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "marker profile differs from canonical manifest")
+    require_declaration(marker, entry, marker_entry(
+        manifest.collection_id, row[0], sid[0], manifest.semantic_profile, *row[2:]))
+    return manifest, row[1]
+
+
+def require_declaration(marker, entry, actual):
+    """Match one route to a verified declaration from this snapshot, including legacy markers."""
+    if actual is None or not routes(entry, actual["collection_id"], actual["manifest_path"], actual["store_id"]):
+        raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "store differs from authority marker")
+    if marker["version"] == 2 and (entry["source_path"], entry["layout"]) != (actual["source_path"], actual["layout"]):
+        raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "marker ownership differs from canonical storage")
+    if entry.get("semantic_profile") is not None and actual["semantic_profile"] != entry["semantic_profile"]:
+        raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "marker profile differs from canonical manifest")
 
 
 def require_marker(conn, marker, *, root):
@@ -372,16 +432,21 @@ def projection_ownership(marker):
                                       entry.get("layout")) for entry in marker["collections"])
 
 
-def require_projection_ownership(conn, marker, *, root):
-    """Check projections against ownership that the current canonical marker already proved."""
+def _routed_projection_paths(conn, marker):
+    """The persisted paths that a collection under this marker owns."""
     routed = {entry["collection_id"] for entry in marker["collections"]}
-    owner = None
     for cid, path in conn.execute(
             "SELECT collection_id,path FROM projection_state UNION "
             "SELECT collection_id,view_path FROM items UNION SELECT collection_id,view_path FROM held_candidates"):
-        if cid not in routed or path is None:
-            continue
-        reference = collections._reference_key(Path(root), path)
+        if cid in routed and path is not None:
+            yield cid, path
+
+
+def require_projection_ownership(conn, marker, *, root, managed: Managed | None = None):
+    """Check projections against ownership that the current canonical marker already proved."""
+    owner = None
+    for cid, path in _routed_projection_paths(conn, marker):
+        reference = collections._reference_key(Path(root), path, managed=managed)
         if reference is None:
             # A legacy marker is refused for its version before the path, as `owned_entry` does.
             _require_current_marker(marker)
@@ -392,6 +457,26 @@ def require_projection_ownership(conn, marker, *, root):
         found = owner(collections._portable_path_key(reference))
         if found is None or found["collection_id"] != cid:
             raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "projection lies outside canonical ownership")
+
+
+def relayout_projection_paths(conn, previous, target, *, root, source: Managed, destination: Managed):
+    """Prove that a relayout preserves ownership of each persisted collection view."""
+    before = _folder_owners(previous)
+    after = _folder_owners(target)
+    moved = {}
+    for cid, old in _routed_projection_paths(conn, previous):
+        relative = managed_split(old, layout=source.layout, unmanaged=source.unmanaged)
+        if not relative or collections._reference_key(Path(root), old, managed=source) != old:
+            raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "invalid original projection path")
+        new = managed_join(relative, layout=destination.layout)
+        if collections._reference_key(Path(root), new, managed=destination) != new:
+            raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "invalid destination projection path")
+        old_owner = before(collections._portable_path_key(old))
+        new_owner = after(collections._portable_path_key(new))
+        if old_owner is None or new_owner is None or (old_owner["collection_id"], new_owner["collection_id"]) != (cid, cid):
+            raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "relayout changes projection ownership")
+        moved[old] = new
+    return moved
 
 
 def _folder_owners(marker):
@@ -588,6 +673,17 @@ def first_import_fence_matches(intent, target, fence):
             fence.enrolled and fence.store_id == predecessor["store_id"]
             and fence.generation == predecessor["generation"]))
     return matching and (not fence.enrolled or fence.capability == target["collection_store_fence"]["capability"])
+
+
+def routine_create(intent):
+    """Whether ``intent`` is a create that adds one collection to a store that a marker already names.
+
+    Such a create neither starts a store instance or lineage nor supersedes one, so a tenure that
+    admitted its store under an enrolled fence keeps that admission while it publishes; the caller
+    checks the tenure and the fence. The intent names no instance, so an adopting tenure inherits it.
+    """
+    return (intent is not None and intent["kind"] == CREATE and intent["expected_marker"] is not None
+            and intent.get("supersedes") is None)
 
 
 def marker_status(writer, intent):

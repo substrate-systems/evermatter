@@ -16,7 +16,8 @@ from dataclasses import dataclass
 from numbers import Real
 from types import MappingProxyType
 
-from .. import bm25, transcript_passages
+from .. import bm25, request_budget, transcript_passages
+from ..find_results import literal_needles
 from . import projection_store, projections, transcript_banks
 
 _HEX = frozenset("0123456789abcdef")
@@ -819,22 +820,18 @@ class ProjectedLexicalIndex:
 
         limit = _result_limit(k)
         documents = self._selected_documents(authorization)
-        query_tokens = (
-            tuple(token for token in query.casefold().split() if token)
-            if isinstance(query, str)
-            else ()
-        )
-        if not query_tokens:
+        needles = literal_needles(query.casefold()) if isinstance(query, str) else []
+        if not needles:
             return ()
-        exact_query_tokens = frozenset(query_tokens)
+        whole_words = frozenset(needles)
         # One result per item before the cap: the lowest part that matches, its own fields first.
         first_match: dict[str, _SelectedDocument] = {}
         for document in documents:
             identity = document.variant.item_identity
             if identity in first_match:
                 continue
-            if exact_query_tokens.issubset(document.keyword_tokens) or all(
-                token in document.folded for token in query_tokens
+            if whole_words.issubset(document.keyword_tokens) or all(
+                needle in document.folded for needle in needles
             ):
                 first_match[identity] = document
         matches = list(first_match.values())
@@ -1290,6 +1287,9 @@ class ProjectedReranker:
         try:
             raw_scores = scorer(query, passages)
             scores = tuple(raw_scores)  # type: ignore[arg-type]
+        except request_budget.BlockingCallTimeout:
+            # A budget or busy-slot outcome, which the caller reports as such; not a scorer failure.
+            raise
         except Exception as error:
             raise ProjectedLaneUnavailable("projected rerank scorer failed") from error
         if len(scores) != len(variants):

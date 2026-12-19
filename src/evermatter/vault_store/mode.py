@@ -223,6 +223,30 @@ def _stored_row(vault_root: Path, statement: str) -> tuple | None:
 UNHELD_INTENT = (
     "NOT EXISTS (SELECT 1 FROM store_held h WHERE h.path = q.path OR h.path = q.from_path)"
 )
+
+
+def queued_projections(vault_root: Path) -> tuple[int | None, int | None]:
+    """Queued intents as `(pending, held)` for the read-only drain counts; `(0, 0)` outside store mode.
+
+    `(None, None)` when the vault records the store but its queue cannot be read yet (store file absent, schema
+    pending, mode row absent): unknown never reads as 0.
+
+    An intent under a hold waits for keep-mine or keep-store, so it is held. The projector releases a case-twin
+    hold by itself on its next pass, so such an intent shows as held for at most that pass.
+    """
+    if not state_migration.vault_store_recorded(vault_root):
+        return 0, 0
+    row = _stored_row(
+        vault_root,
+        "SELECT (SELECT mode FROM store_mode WHERE id = 1), "
+        f"(SELECT COUNT(*) FROM store_projection_queue q WHERE {UNHELD_INTENT}), "
+        f"(SELECT COUNT(*) FROM store_projection_queue q WHERE NOT {UNHELD_INTENT})",
+    )
+    if row is None:
+        return None, None
+    return (int(row[1]), int(row[2])) if row[0] == STORE_MODE else (0, 0)
+
+
 #: What ``status`` reports for a record it cannot read: never a zero, which would pass for empty.
 UNKNOWN = "unknown"
 #: The report's own field names for a store-mode vault: the figures that it adds to mode and gate.
@@ -244,6 +268,9 @@ STORE_FIGURES = (
     "owner_schema",
     "parser_version",
     "required_parser_version",
+    "admission_version",
+    "required_admission_version",
+    "parser_pass",
     "unowned_rows_as_of",
     "derived",
     "derived_pending",
@@ -254,8 +281,10 @@ STORE_FIGURES = (
     "name_changes_failed",
     "unit_anchors",
     "case_twins",
+    "sensitivity_lineage",
     "wal",
     "collection_import",
+    "listing_cache",
 )
 
 #: The case twins that a status, the doctor or the migration preflight names; the count says how many more there are.
@@ -280,7 +309,12 @@ def status(vault_root: Path) -> dict:
     ``owner_schema`` is ``behind`` while the store lacks derived objects that this build adds, which
     the registry pass creates and fills (``registry`` is then ``unknown``), else ``current``.
     ``parser_version`` names the completed full-pass parser input; ``required_parser_version``
-    names this build's parser input. A mismatch keeps semantic answers unavailable during repair.
+    names this build's parser input. ``parser_pass`` reports ``running`` during a compatible upgrade,
+    ``current`` when the versions match, and ``unknown`` otherwise. A running pass reports
+    ``pages_done`` and ``pages_total`` when the last batch covers this revision.
+    ``admission_version`` and ``required_admission_version`` say the same of the page admission rules, which carry
+    the project membership rule: an admission change starts a pass with the parser versions equal, and a project
+    filter refuses as warming until the pass records this build's version.
     ``unowned_rows_as_of`` is when the importer's last complete sweep began to read the files that
     the store does not own, whose rows are as fresh as that sweep (None when no sweep is recorded).
     ``derived`` says whether the search, identity and graph rows follow every committed page
@@ -295,6 +329,9 @@ def status(vault_root: Path) -> dict:
     one. A store thread that starts after a stop that left frames waiting writes the clear record on its
     first turns. A null ``oldest_pin`` beside waiting frames means a reader outside the service holds
     them, or a records query reader of the service, which the registry of read snapshots does not name.
+    ``listing_cache`` is this process's listing cache (``listing_cache.status``): a server process's state,
+    probe, lease and counts, each "unknown" before its first measurement, or a statement that this process's
+    reads take no cache; and the vault's mismatch record, which every process shows.
     ``collection_import`` is the service's import of file collections (``served_import.status``): the
     ``pending`` import that has not finished, with the code and reason it waits on, and the ``gaps``, the
     held files that an import did not take, until the owner acknowledges them.
@@ -337,8 +374,10 @@ def _reason(error: Exception) -> str:
 
 
 def _store_figures(vault_root: Path) -> dict:
+    from .. import listing_cache
     from ..collection_store import served_import
-    from . import derivation, read, rederive, unit_anchors, wal_record
+    from ..governance import page_admission
+    from . import derivation, read, rederive, sensitivity_lineage, unit_anchors, wal_record
 
     reader, _ = connection._open_read_only(
         connection.store_path(vault_root), connection.BUSY_TIMEOUT_MS
@@ -376,6 +415,7 @@ def _store_figures(vault_root: Path) -> dict:
             reader.execute("SELECT kind, COUNT(*) FROM store_held GROUP BY kind").fetchall()
         )
         unowned = read.unowned_sweep(reader)
+        mismatch = listing_cache.record_from(read.listing_mismatch_value(reader))
         wal = wal_record.read(reader)
         anchors = (
             unit_anchors.figures(vault_root, reader)
@@ -383,6 +423,13 @@ def _store_figures(vault_root: Path) -> dict:
         )
         # Counted at this call, from the stored case keys, as of their last refresh (``case_twin_figure``).
         twins = case_twin_figure(reader) if "store_path_keys" in present else UNKNOWN
+        lineage = sensitivity_lineage.figures(reader)
+        # Status already reports the two parser versions at the top level.
+        parser_pass = {
+            key: value
+            for key, value in read.ParserPass.of(registry, reader, revision).figures().items()
+            if key in ("state", "pages_done", "pages_total")
+        }
     return {
         "revision": revision,
         "release": release,
@@ -405,11 +452,18 @@ def _store_figures(vault_root: Path) -> dict:
         "owner_schema": "behind" if registry.owner_schema_behind else "current",
         "parser_version": registry.parser_version if registry.parser_version is not None else UNKNOWN,
         "required_parser_version": semantic_index.PARSER_VERSION,
+        "admission_version": registry.admission_version if registry.admission_version is not None else UNKNOWN,
+        "required_admission_version": page_admission.FACTS_VERSION,
+        "parser_pass": parser_pass,
         "unowned_rows_as_of": unowned.get("at"),
         "unit_anchors": anchors,
         "case_twins": twins,
+        # Whether the store can prove each item's sensitivity classes, and what it cannot prove, by cause.
+        "sensitivity_lineage": lineage,
         "wal": wal,
         "collection_import": served_import.status(vault_root),
+        # This process's own listing cache, and the vault's mismatch record that every server process honours.
+        "listing_cache": listing_cache.status(vault_root, mismatch),
     }
 
 
@@ -443,8 +497,8 @@ def case_twin_figure(reader: sqlite3.Connection) -> dict:
         "shown": [list(twin.spellings) for twin in twins[:CASE_TWINS_SHOWN]],
         "as_of": "the last key refresh",
         "fix": (
-            "Preview and apply the path-variants merge for folders, and rename files by hand; "
-            "a governed write adds no new twin."
+            "Preview and apply the path-variants merge for folders. Rename files by hand. "
+            "A partial merge can leave more matching subfolders until it finishes."
             if twins else None
         ),
     }

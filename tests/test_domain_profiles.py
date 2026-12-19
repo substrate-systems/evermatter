@@ -19,7 +19,14 @@ import pytest
 import yaml
 from conftest import initialize_vault_state_offline
 from test_activation_log import activation_log as activation_log
-from test_activation_related_pages import AXIS, FINGERPRINT, _passages, _planted_vault, _random_unit, _toward_turn
+from test_activation_related_pages import (
+    AXIS,
+    FINGERPRINT,
+    _passages,
+    _planted_vault,
+    _random_unit,
+    _toward_turn,
+)
 from test_context_catalogue import _built, _page, _write
 from test_episode_nudge import _as_mcp_caller
 from test_governance_egress import _external, _gov_dir, _reset_caches
@@ -31,14 +38,14 @@ from evermatter import (
     commands,
     context_catalogue,
     context_views,
+    domain_profile_selection,
     domain_profiles,
     dreamer,
     embeddings,
-    epistemic_graph,
     episode_nudge,
+    epistemic_graph,
     lexstore,
     note_types,
-    domain_profile_selection,
     ranking_config,
     readiness,
     recall_policy,
@@ -47,10 +54,11 @@ from evermatter import (
     served_context,
     source_taxonomy,
     stance,
+    unit_corrections,
     working_set_index,
     working_set_runtime,
 )
-from evermatter._hooks import exomem_retrieve_nudge as hook
+from evermatter._hooks import evermatter_retrieve_nudge as hook
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import ownership
 from evermatter.governance import egress, principal
@@ -204,6 +212,13 @@ def _seed_profiles(root: Path) -> None:
     _profile(root, "global", None, _rule("global"))
     for domain in ("media", "games", "music", "cooking"):
         _profile(root, domain, [domain], _rule(domain))
+
+
+@pytest.fixture(autouse=True)
+def _roomy_replacement_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These tests check which profile a turn selects, not how fast: under parallel CI load the replacement
+    # coverage overran its 0.1 s deadline (`budget_exhausted`) and the block came back "unavailable".
+    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)
 
 
 @pytest.fixture
@@ -867,6 +882,51 @@ def test_the_profile_keyword_query_does_not_start_with_less_than_a_stage_reserve
     assert started == []
     assert selection.evidence == domain_profile_selection.NONE
     assert "working_set.profiles" in budget.truncated
+
+
+def test_expiry_during_profile_selection_keeps_the_packet_and_stops_before_page_admission(
+    profiles_vault, monkeypatch,
+) -> None:
+    """A slow profile selection must leave the task's positions complete and stop before profile admission."""
+    from evermatter import positions
+
+    compile_positions = positions.compile_block
+    select = domain_profile_selection.select
+    completed_positions = []
+
+    def read_positions(*args, **kwargs):
+        block = compile_positions(*args, **kwargs)
+        completed_positions.append(block["state"])
+        return block
+
+    def finish_late(*args, **kwargs):
+        chosen = select(*args, **kwargs)
+        assert chosen.pages
+        assert completed_positions
+        request_budget.current().deadline = 0.0
+        return chosen
+
+    monkeypatch.setattr(positions, "compile_block", read_positions)
+    monkeypatch.setattr(domain_profile_selection, "select", finish_late)
+    with request_budget.bound_to(50) as budget:
+        packet = _activate(profiles_vault, GAMES_TURN)
+
+    assert packet["domain_profiles"]["state"] == "unavailable"
+    assert packet["domain_profiles"]["omitted"] is None
+    assert domain_profile_selection.BUDGET_STAGE in budget.truncated
+    assert not packet["abstained"]
+
+
+def test_recurrence_cannot_spend_the_time_to_serve_standing_profiles(profiles_vault, monkeypatch) -> None:
+    def slow_recurrence(*args, **kwargs):
+        request_budget.current().deadline = 0.0
+
+    monkeypatch.setattr(context_views, "_recurrence_block", slow_recurrence)
+    with request_budget.bound_to(50) as budget:
+        packet = _activate(profiles_vault, GAMES_TURN)
+
+    assert "games" in _served(packet)
+    assert "working_set.recurrence" in budget.truncated
 
 
 def test_a_follow_up_without_content_words_still_needs_a_snapshot_to_read_profiles(profiles_vault) -> None:

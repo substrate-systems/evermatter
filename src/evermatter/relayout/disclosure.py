@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import bisect
 import dataclasses
+import hashlib
+import json
 import posixpath
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -34,13 +36,17 @@ from .. import (
     kbdir,
     layout,
     project_keys,
+    reserved_paths,
     topic_carriers,
 )
-from ..governance import connector_boundary, membership
+from ..cli_ops import OpError
+from ..governance import connector_boundary, lifecycle, membership
 from ..governance import policy as governance_policy
 from ..held_fs import vault_name_key
 from ..vocabulary import instances
+from . import path_authority, payload_proof
 from .facts import COMPANION_FIELDS, PARENT_MEDIA, PageFact
+from .inventory import open_inventory
 from .sampled import SAMPLE_LIMIT, Sampled
 
 if TYPE_CHECKING:
@@ -75,7 +81,7 @@ DOES_NOT_MAP = "does_not_map"
 HOLDS_NO_FILES = "holds_no_files"
 
 #: The `Scope` fields that hold path text, each with the kernel rule that reads it. The scope schema fixes them.
-_SELECTOR_FIELDS: tuple[tuple[str, Callable[[tuple[str, ...], str], bool]], ...] = (
+_SELECTOR_FIELDS: tuple[tuple[str, Callable[[tuple[str, ...], str, layout.Layout], bool]], ...] = (
     ("paths", membership.path_selector_matches),
     ("exclude_paths", membership.path_selector_matches),
     ("refs", membership.ref_selector_matches),
@@ -121,7 +127,7 @@ class Untranslatable:
 
 @dataclass(slots=True)
 class ScopeDiff:
-    """A single scope's member counts today and after, who enters and leaves, and what flattening would add."""
+    """A scope's member counts before and after the move, and who enters or leaves."""
 
     scope: str
     name: str | None
@@ -131,8 +137,6 @@ class ScopeDiff:
     leaving: int = 0
     entering_sample: list[dict[str, str]] = field(default_factory=list)
     leaving_sample: list[dict[str, str]] = field(default_factory=list)
-    under_flatten: int = 0
-    under_flatten_sample: list[dict[str, str]] = field(default_factory=list)
 
     @property
     def changed(self) -> bool:
@@ -149,6 +153,7 @@ class BoundValue:
     files_today: int
     files_after: int
     state: str
+    member_digest: str
 
 
 @dataclass(slots=True)
@@ -179,6 +184,7 @@ class Tiers:
     changes: dict[tuple[str, str], TierChange] = field(default_factory=dict)
     changed_files: int = 0
     prefixes: Group = field(default_factory=lambda: Group(STATE_NONE))
+    membership: str | None = None
 
     @property
     def tiers_changed(self) -> int:
@@ -199,7 +205,11 @@ class Disclosure:
     bindings: dict[str, Group]
     not_evaluated: dict[str, int]
     items_evaluated: int
-    flatten_scopes_changed: int | None
+    authority: path_authority.Comparison
+    basis: dict[str, str | None] = field(default_factory=dict)
+    scope_membership: str | None = None
+    # Class scopes follow the classes each file holds, which a move keeps; the plan does not count them.
+    class_scopes: list[str] = field(default_factory=list)
 
     @property
     def scopes_changed(self) -> int | None:
@@ -210,13 +220,17 @@ class Disclosure:
     @property
     def differences(self) -> int | None:
         """Scopes and tiers whose member sets change, broken edges and untranslatable selectors; None when a source is unknown."""
-        if self.policy_state == STATE_UNKNOWN or self.tiers.state == STATE_UNKNOWN:
+        if (self.policy_state == STATE_UNKNOWN or self.tiers.state == STATE_UNKNOWN
+                or self.authority.unresolved is not None
+                or any(group.state == STATE_UNKNOWN for group in self.bindings.values())):
             return None
         return (
             (self.scopes_changed or 0)
             + self.tiers.tiers_changed
             + len(self.broken_edges)
             + len(self.untranslatable or ())
+            + len(self.authority.changes)
+            + sum(value.state == DOES_NOT_MAP for group in self.bindings.values() for value in group.values)
         )
 
     def unevaluated_governed(self) -> int:
@@ -229,7 +243,6 @@ class Disclosure:
         return (
             skipped[FROM_CONTAINER]
             + skipped[FROM_COMPANION]
-            + skipped["registry_bound"]
             + skipped["membership_unresolved_today"]
             + skipped["membership_unresolved_after"]
         )
@@ -246,6 +259,12 @@ class Disclosure:
             "untranslatable_selectors": None
             if self.untranslatable is None
             else len(self.untranslatable),
+        }
+
+    def binding_membership(self, target: layout.Layout) -> dict[str, str]:
+        return {
+            kbdir.managed_form(value.translated, layout=target): value.member_digest
+            for group in self.bindings.values() for value in group.values
         }
 
 
@@ -274,40 +293,76 @@ def _load_policy(root: Path) -> tuple[str, governance_policy.Policy | None, str]
     return STATE_EVALUATED, loaded, f"{len(loaded.scopes)} scopes"
 
 
-def _translate(values: Iterable[str], registry: layout.Registry) -> tuple[str, ...]:
-    return tuple(layout.translate_path(value, layout.Layout.ROOT, registry) for value in values)
+def _translate(values: Iterable[str], registry: layout.Registry, target: layout.Layout) -> tuple[str, ...]:
+    return tuple(layout.translate_path(value, target, registry) for value in values)
 
 
 def _translated_policy(
-    policy: governance_policy.Policy, registry: layout.Registry
+    policy: governance_policy.Policy, registry: layout.Registry, target: layout.Layout,
 ) -> governance_policy.Policy:
-    """The policy as the root layout would read it: every path selector value translated."""
+    """The policy as the requested layout reads each path selector."""
     scopes = {
         scope_id: dataclasses.replace(
             scope,
-            paths=_translate(scope.paths, registry),
-            exclude_paths=_translate(scope.exclude_paths, registry),
-            refs=_translate(scope.refs, registry),
-            exclude_refs=_translate(scope.exclude_refs, registry),
+            paths=_translate(scope.paths, registry, target),
+            exclude_paths=_translate(scope.exclude_paths, registry, target),
+            refs=_translate(scope.refs, registry, target),
+            exclude_refs=_translate(scope.exclude_refs, registry, target),
         )
         for scope_id, scope in policy.scopes.items()
+        # A move does not change which classes a file holds, so class scopes stay out of the path comparison.
+        if not scope.sensitivity
     }
     return dataclasses.replace(policy, scopes=scopes)
 
 
-def _load_access(root: Path) -> tuple[str, dict[str, list[str]], str]:
+def _load_access(root: Path) -> tuple[str, dict[str, list[str]], str, str | None]:
     """The `_access.yaml` tiers, read from the bytes on disk, with their state."""
     nothing: dict[str, list[str]] = {"readonly": [], "excluded": []}
     try:
         raw = access.access_config_path(root).read_bytes()
     except FileNotFoundError:
-        return STATE_NONE, nothing, f"no {access.ACCESS_FILENAME}"
+        return STATE_NONE, nothing, f"no {access.ACCESS_FILENAME}", None
     except OSError as error:
-        return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} could not be read: {type(error).__name__}"
+        return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} could not be read: {type(error).__name__}", None
     try:
-        return STATE_EVALUATED, access.parse_config(raw), access.ACCESS_FILENAME
+        return STATE_EVALUATED, access.parse_config(raw), access.ACCESS_FILENAME, hashlib.sha256(raw).hexdigest()
     except (UnicodeError, yaml.YAMLError) as error:
-        return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} did not parse: {type(error).__name__}"
+        return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} did not parse: {type(error).__name__}", None
+
+
+def _basis(
+    policy: governance_policy.Policy | None, access_digest: str | None, requirement: dict | None,
+    tombstones: lifecycle.TombstoneSnapshot,
+) -> dict[str, str | None]:
+    return {
+        "policy": policy.fingerprint if policy is not None else None,
+        "access": access_digest,
+        "lifecycle": tombstones.fingerprint,
+        "connector": None if requirement is None else hashlib.sha256(
+            json.dumps(requirement, sort_keys=True, separators=(",", ":")).encode(),
+        ).hexdigest(),
+    }
+
+
+def current_basis(root: Path) -> dict[str, str | None] | None:
+    """The exact policy inputs to the disclosure proof, or unknown if any cannot be read."""
+    policy_state, policy, _ = _load_policy(root)
+    access_state, _, _, access_digest = _load_access(root)
+    if policy_state == STATE_UNKNOWN or access_state == STATE_UNKNOWN:
+        return None
+    tombstones = lifecycle.tombstone_snapshot(root)
+    if lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones.paths:
+        return None
+    try:
+        return _basis(policy, access_digest, connector_boundary.read_requirement(root), tombstones)
+    except connector_boundary.BoundaryUnavailable:
+        return None
+
+
+def require_basis(root: Path, expected: dict[str, str | None] | None) -> None:
+    if expected is None or current_basis(root) != expected:
+        raise OpError("RELAYOUT_DISCLOSURE_CHANGED", "Restore the governance, access, connector and lifecycle inputs proved by relayout --plan.")
 
 
 # --------------------------------------------------------------------------- #
@@ -327,40 +382,70 @@ class _World:
         facts: Mapping[str, PageFact],
         paths: Mapping[str, str] | None,
         edges: Mapping[str, Inherit],
+        translated_for: layout.Layout,
+        assigned: Callable[[str], frozenset[str] | None],
+        public: Callable[[str], bool],
+        proofs: payload_proof.Proofs,
     ) -> None:
         self._policy = policy
         self._facts = facts
         self._paths = paths
         self._edges = edges
+        self._layout = translated_for
+        self._assigned = assigned
+        self._public = public
+        self._proofs = proofs
+        self._resolved: dict[str, frozenset[str] | None] = {}
 
-    def _own(self, item: str) -> frozenset[str] | None:
-        """The scopes of the file's own path and metadata, by the kernel; None when membership is unresolved."""
+    def _own(self, item: str) -> frozenset[str]:
+        """The file's selector membership, using held bytes for a binary's attributed scopes."""
         path = item if self._paths is None else self._paths[item]
         fact = self._facts.get(item)
-        carried = fact.subject if fact is not None else None
-        subject = (
-            dataclasses.replace(carried, path=path)
-            if carried is not None
-            else membership.MarkdownSubject(path=path)
+        assigned = self._assigned(path)
+        public = self._public(item)
+        if fact is not None and fact.subject is not None:
+            return membership.evaluate_subject(
+                None, dataclasses.replace(fact.subject, path=path), self._policy, assigned,
+                translated_for=self._layout, public_storage=public,
+            )
+        if fact is not None:
+            raise membership.MembershipUnresolved("the page metadata is unreadable")
+        return membership.evaluate_binary_subject(
+            path, self._policy, assigned=assigned, translated_for=self._layout,
+            inherited=self._container(item), classified_registry=public,
+            companion=lambda: self._proofs.companion(item, projected=self._paths is not None),
         )
-        try:
-            # No root and no registry assignment: this evaluates path, ref and metadata selectors and the residual scope only.
-            return membership.evaluate_subject(None, subject, self._policy, None)
-        except membership.MembershipUnresolved:
-            return None
+
+    def _container(self, item: str) -> frozenset[str]:
+        parents = self._proofs.container(item, projected=self._paths is not None)
+        if parents is None:
+            return frozenset()
+        artifact, page = parents
+        if artifact == item or page == item or page not in self._facts or (self._paths is not None and artifact not in self._paths):
+            raise membership.MembershipUnresolved("the container parent is outside the planned files")
+        return self._own(page) | self._own(artifact)
 
     def scopes(self, item: str) -> frozenset[str] | None:
-        """The file's scopes as `membership.evaluate` reads them: a part takes its Source's, a frame adds its video's."""
-        edge = self._edges.get(item, NO_EDGE)
-        if edge.unresolved or (edge.kind is not None and edge.target is None):
+        """A part takes its source's membership. Frames and payloads also use their proven parent."""
+        if item not in self._resolved:
+            self._resolved[item] = None  # An inheritance cycle cannot prove membership.
+            self._resolved[item] = self._scopes(item)
+        return self._resolved[item]
+
+    def _scopes(self, item: str) -> frozenset[str] | None:
+        try:
+            edge = self._edges.get(item, NO_EDGE)
+            if edge.unresolved or (edge.kind is not None and edge.target is None):
+                return None
+            inherited = self.scopes(edge.target) if edge.target is not None else frozenset()
+            if inherited is None or edge.kind == PART:
+                return inherited
+            own = self._own(item)
+            if item in self._facts:
+                own |= self._container(item)
+            return own | inherited
+        except (membership.MembershipUnresolved, ValueError):
             return None
-        if edge.kind == PART and edge.target is not None:
-            return self._own(edge.target)
-        own = self._own(item)
-        if edge.kind == FRAME and edge.target is not None:
-            inherited = self._own(edge.target)
-            return None if own is None or inherited is None else own | inherited
-        return own
 
 
 def _edge(
@@ -454,24 +539,23 @@ def _breaks(
 # --------------------------------------------------------------------------- #
 
 
-def _untranslatable(
-    policy: governance_policy.Policy, registry: layout.Registry, moved: Mapping[str, str]
-) -> list[Untranslatable]:
+def _untranslatable(policy: governance_policy.Policy, plan: RelayoutPlan) -> list[Untranslatable]:
     """Selector values that match a renamed file today and cannot match it after the move."""
     renamed = [
         (current, new)
-        for current, new in sorted(moved.items())
+        for current, new in sorted(plan.moved.items())
         if posixpath.basename(current) != posixpath.basename(new)
     ]
     found: list[Untranslatable] = []
     for scope_id, scope in sorted(policy.scopes.items()):
         for field_name, matches in _SELECTOR_FIELDS:
             for value in getattr(scope, field_name):
-                translated = layout.translate_path(value, layout.Layout.ROOT, registry)
+                original = layout.translate_path(value, plan.current, plan.registry)
+                translated = layout.translate_path(value, plan.target, plan.registry)
                 lost = [
                     current
                     for current, new in renamed
-                    if matches((value,), current) and not matches((translated,), new)
+                    if matches((original,), current, plan.current) and not matches((translated,), new, plan.target)
                 ]
                 if lost:
                     found.append(
@@ -495,31 +579,35 @@ def _untranslatable(
 class _Tree:
     """The files of a single layout, to count what a folder value holds under the vault's name comparison."""
 
-    def __init__(self, paths: Iterable[str]) -> None:
-        self._keys = sorted(vault_name_key(path) for path in paths)
+    def __init__(self, paths: Iterable[tuple[str, str]]) -> None:
+        entries = sorted((vault_name_key(path), identity) for path, identity in paths)
+        self._keys = [path for path, _ in entries]
+        self._identities = [identity for _, identity in entries]
 
-    def holds(self, value: str) -> int:
-        """The files at `value` or below it; a value that names no path holds none."""
+    def members(self, value: str) -> frozenset[str]:
+        """The file identities at `value` or below it."""
         key = vault_name_key(value.strip("/"))
         if not key:
-            return 0
-        below = bisect.bisect_left(self._keys, key + "0") - bisect.bisect_left(
-            self._keys, key + "/"
-        )
-        return below + bisect.bisect_right(self._keys, key) - bisect.bisect_left(self._keys, key)
+            return frozenset()
+        start = bisect.bisect_left(self._keys, key)
+        end = bisect.bisect_right(self._keys, key)
+        below = bisect.bisect_left(self._keys, key + "/")
+        limit = bisect.bisect_left(self._keys, key + "0")
+        return frozenset((*self._identities[start:end], *self._identities[below:limit]))
 
 
 def _bound(
-    owner: str, value: str, registry: layout.Registry, today: _Tree, after: _Tree
+    owner: str, value: str, plan: RelayoutPlan, today: _Tree, after: _Tree,
 ) -> BoundValue:
-    translated = layout.translate_path(value, layout.Layout.ROOT, registry)
-    files_today = today.holds(kbdir.managed_form(value, layout=kbdir.Layout.NESTED))
-    files_after = after.holds(translated)
-    if files_today == 0:
-        state = HOLDS_NO_FILES
-    else:
-        state = MAPS if files_after == files_today else DOES_NOT_MAP
-    return BoundValue(owner, value, translated, files_today, files_after, state)
+    original = layout.translate_path(value, plan.current, plan.registry)
+    translated = layout.translate_path(value, plan.target, plan.registry)
+    files_today = today.members(kbdir.managed_form(original, layout=plan.current))
+    files_after = after.members(kbdir.managed_form(translated, layout=plan.target))
+    state = DOES_NOT_MAP if files_today != files_after else MAPS if files_today else HOLDS_NO_FILES
+    return BoundValue(
+        owner, value, translated, len(files_today), len(files_after), state,
+        _member_digest(sorted(plan.moved.get(path, path) for path in files_after)),
+    )
 
 
 def _vocabulary_paths(document: Mapping[str, object]) -> list[str]:
@@ -538,11 +626,11 @@ def _vocabulary_paths(document: Mapping[str, object]) -> list[str]:
 
 
 def _bindings(
-    root: Path, registry: layout.Registry, today: _Tree, after: _Tree
-) -> tuple[dict[str, Group], bool]:
-    """The path values of the registries, with whether each translates; and whether a version 2 vocabulary binding exists."""
+    root: Path, plan: RelayoutPlan, today: _Tree, after: _Tree,
+) -> tuple[dict[str, Group], dict | None]:
+    """Read the registry bindings and the armed connector's requirement once for both layouts."""
     groups: dict[str, Group] = {}
-    armed = False
+    requirement = None
     try:
         requirement = connector_boundary.read_requirement(root)
     except connector_boundary.BoundaryUnavailable:
@@ -554,17 +642,22 @@ def _bindings(
         group = Group(STATE_EVALUATED if armed else STATE_NONE)
         if armed and requirement is not None:
             group.values = [
-                _bound("vocabulary_instances", value, registry, today, after)
+                _bound("vocabulary_instances", value, plan, today, after)
                 for value in _vocabulary_paths(requirement["vocabulary"])
             ]
         groups["vocabulary_instances"] = group
+        if requirement is not None:
+            groups["connector_capture_folders"] = Group(STATE_EVALUATED, values=[
+                _bound("connector_capture_folders", value, plan, today, after)
+                for value in requirement["capture_paths"]
+            ])
 
     carriers = topic_carriers.load(root)
     group = Group(STATE_UNKNOWN if carriers.findings else STATE_EVALUATED)
     if carriers.findings:
         group.detail = "the topic-carriers overlay is invalid"
     group.values = [
-        _bound("topic_carrier_folders", carrier.match, registry, today, after)
+        _bound("topic_carrier_folders", carrier.match, plan, today, after)
         for carrier in carriers.of_kind(topic_carriers.KIND_FOLDER)
     ]
     groups["topic_carrier_folders"] = group
@@ -574,8 +667,7 @@ def _bindings(
     if home_set.findings:
         group.detail = "the homes overlay is invalid"
     group.values = [
-        # The plan refuses a vault that is already `root`, so the homes it reads sit in `nested`.
-        _bound("homes", layout.home_folder(home, layout.Layout.NESTED), registry, today, after)
+        _bound("homes", layout.home_folder(home, layout.Layout.NESTED), plan, today, after)
         for home in home_set.homes
         if home.active
     ]
@@ -587,12 +679,12 @@ def _bindings(
         STATE_EVALUATED,
         f"{sum(1 for folder in folders if '/' not in folder)} folders are names that hold no path",
         [
-            _bound("project_key_folders", folder, registry, today, after)
+            _bound("project_key_folders", folder, plan, today, after)
             for folder in folders
             if "/" in folder
         ],
     )
-    return groups, armed
+    return groups, requirement
 
 
 # --------------------------------------------------------------------------- #
@@ -612,24 +704,32 @@ def _note(sample: list[dict[str, str]], entry: dict[str, str]) -> None:
         sample.append(entry)
 
 
+def _disclosure_paths(plan: RelayoutPlan) -> dict[str, str]:
+    # Unmanaged files keep their locations, but the live policy still evaluates paths to them.
+    return {**plan.moved, **{path: path for path in plan.outside_files}}
+
+
 def _tiers(
     cfg_state: str,
     cfg_detail: str,
     cfg: dict[str, list[str]],
-    registry: layout.Registry,
-    moved: Mapping[str, str],
+    plan: RelayoutPlan,
     today: _Tree,
     after: _Tree,
 ) -> Tiers:
     result = Tiers(cfg_state, cfg_detail)
     if cfg_state == STATE_UNKNOWN:
         return result
-    translated = {name: list(_translate(cfg[name], registry)) for name in ("readonly", "excluded")}
-    for current, new in sorted(moved.items()):
-        before_tier = access.tier_in(cfg, current)
-        after_tier = access.tier_in(translated, new)
+    original = {name: list(_translate(cfg[name], plan.registry, plan.current)) for name in ("readonly", "excluded")}
+    translated = {name: list(_translate(cfg[name], plan.registry, plan.target)) for name in ("readonly", "excluded")}
+    members = {}
+    for current, new in sorted(_disclosure_paths(plan).items()):
+        before_tier = access.tier_in(original, current, translated_for=plan.current)
+        after_tier = access.tier_in(translated, new, translated_for=plan.target)
         result.before[before_tier] += 1
         result.after[after_tier] += 1
+        if _governed_path(current):
+            members[new] = after_tier
         if before_tier != after_tier:
             result.changed_files += 1
             change = result.changes.setdefault((before_tier, after_tier), TierChange())
@@ -638,11 +738,12 @@ def _tiers(
     result.prefixes = Group(
         STATE_EVALUATED,
         values=[
-            _bound(name, prefix, registry, today, after)
+            _bound(name, prefix, plan, today, after)
             for name in ("readonly", "excluded")
             for prefix in cfg[name]
         ],
     )
+    result.membership = _member_digest(sorted(members.items()))
     return result
 
 
@@ -653,24 +754,29 @@ class _Reading:
     plan: RelayoutPlan
     root: Path
     policy: governance_policy.Policy
-    candidates: Mapping[str, PageFact]
-    edits: Mapping[tuple[str, str], str]
     edges_today: Mapping[str, Inherit]
     edges_after: Mapping[str, Inherit]
-    armed: bool
+    requirement: dict | None
 
 
 def build(plan: RelayoutPlan, vault_root: Path) -> Disclosure:
     """The disclosure diff of a built `plan` over the vault at `vault_root`. Nothing is written."""
     root = Path(vault_root)
-    facts, moved, registry = plan.facts, plan.moved, plan.registry
+    facts, moved = {**plan.facts, **plan.outside_facts}, _disclosure_paths(plan)
     policy_state, policy, policy_detail = _load_policy(root)
-    cfg_state, cfg, cfg_detail = _load_access(root)
+    cfg_state, cfg, cfg_detail, access_digest = _load_access(root)
+    tombstones = lifecycle.tombstone_snapshot(root)
+    authority = path_authority.compare(
+        root, {current: new for current, new in moved.items() if _governed_path(current)},
+        {edit.page for edits in (plan.links.edits, plan.collection_links.edits, plan.pointers.edits, plan.collection_pointers)
+         for edit in edits},
+        policy, tombstones,
+    )
 
-    today_tree = _Tree([*moved, *(item.current_path for item in plan.unmappable)])
-    after_tree = _Tree(moved.values())
-    bindings, armed = _bindings(root, registry, today_tree, after_tree)
-    tiers = _tiers(cfg_state, cfg_detail, cfg, registry, moved, today_tree, after_tree)
+    today_tree = _Tree((path, path) for path in (*moved, *(item.current_path for item in plan.unmappable)))
+    after_tree = _Tree((new, old) for old, new in moved.items())
+    bindings, requirement = _bindings(root, plan, today_tree, after_tree)
+    tiers = _tiers(cfg_state, cfg_detail, cfg, plan, today_tree, after_tree)
 
     candidates = {
         path: fact
@@ -700,22 +806,21 @@ def build(plan: RelayoutPlan, vault_root: Path) -> Disclosure:
         "not_governed_content": 0,
         FROM_CONTAINER: 0,
         FROM_COMPANION: 0,
-        "registry_bound": 0,
         "membership_unresolved_today": 0,
         "membership_unresolved_after": 0,
-        "outside_the_managed_folder": sum(entry.files for entry in plan.outside),
+        "outside_the_managed_folder": sum(entry.files for entry in plan.outside) - len(plan.outside_files),
     }
     scopes: list[ScopeDiff] = []
     evaluated = 0
+    scope_membership = _scope_digest({})
+    class_scopes: list[str] = []
     untranslatable: list[Untranslatable] | None = None
-    flatten_changed: int | None = None
     if policy is not None:
-        untranslatable = _untranslatable(policy, registry, moved)
-        flatten_changed = 0
+        untranslatable = _untranslatable(policy, plan)
     if policy_state == STATE_EVALUATED and policy is not None:
-        reading = _Reading(plan, root, policy, candidates, edits, edges_today, edges_after, armed)
-        evaluated, scopes = _count_members(reading, not_evaluated)
-        flatten_changed = sum(1 for scope in scopes if scope.under_flatten)
+        reading = _Reading(plan, root, policy, edges_today, edges_after, requirement)
+        evaluated, scopes, scope_membership = _count_members(reading, not_evaluated)
+        class_scopes = sorted(scope_id for scope_id, scope in policy.scopes.items() if scope.sensitivity)
     return Disclosure(
         policy_state,
         policy_detail,
@@ -726,69 +831,144 @@ def build(plan: RelayoutPlan, vault_root: Path) -> Disclosure:
         bindings,
         not_evaluated,
         evaluated,
-        flatten_changed,
+        authority,
+        _basis(policy, access_digest, requirement, tombstones),
+        scope_membership,
+        class_scopes,
     )
 
 
-def _count_members(reading: _Reading, not_evaluated: dict[str, int]) -> tuple[int, list[ScopeDiff]]:
-    """Each scope's members today, after the move and under O1's flat paths; and the files evaluated."""
+def _member_digest(members: list) -> str:
+    return hashlib.sha256(json.dumps(members, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def _scope_digest(paths: Mapping[str, frozenset[str]]) -> str:
+    return _member_digest([(path, sorted(scopes)) for path, scopes in sorted(paths.items()) if scopes])
+
+
+def _governed_path(item: str) -> bool:
+    return not (governance_policy.is_governance_path(item) or governance_policy.is_workflow_state_path(item)
+                or reserved_paths.classify_logical(item).disposition is reserved_paths.PathDisposition.RESERVED)
+
+
+def _assignment(
+    root: Path, policy: governance_policy.Policy, requirement: dict | None,
+    registry: layout.Registry, target: layout.Layout,
+):
+    storage = None if requirement is None else requirement.get("vocabulary")
+    bound = None if storage is None else instances.prepare_bound_storage(
+        root, storage, lambda value: layout.translate_path(value, target, registry), layout=target,
+    )
+
+    def assigned(path: str) -> frozenset[str] | None:
+        return None if bound is None else instances.scopes_from_storage(bound, path, policy)
+
+    def public(item: str) -> bool:
+        # Default public overlays and history move with the schema. An armed binding is classified by its own paths.
+        return bound is None and policy.residual_scope_id is not None and instances.public_storage(root, item)
+
+    return assigned, public
+
+
+def require_membership(root: Path, audit: dict, destinations: Collection[str]) -> None:
+    """Check the actual memberships of the moved files, excluding new owner-generated receipts."""
+    state, compiled, _ = _load_policy(root)
+    cfg_state, cfg, _, _ = _load_access(root)
+    if compiled is None or cfg_state == STATE_UNKNOWN:
+        raise OpError("RELAYOUT_DISCLOSURE_UNVERIFIED", "Resolve the unreadable governance policy before verifying the relayout.")
+    selected = layout.of(root)
+    registry = layout.load_registry(root)
+    requirement = connector_boundary.read_requirement(root)
+    with open_inventory(root) as inventory:
+        moved = set(destinations)
+        present = [item.path for item in inventory.managed if item.path in moved]
+        # The retained wrapper can hold private rollback receipts. The scope test excludes those by name.
+        outside = [path for path in inventory.outside_files() if _governed_path(path)]
+        present.extend(outside)
+        eligible = [path for path in present if _governed_path(path)]
+        tombstones = lifecycle.tombstone_snapshot(root)
+        if (lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones.paths
+                or path_authority.membership(eligible, tombstones) != audit["path_authority"]):
+            raise OpError("RELAYOUT_DISCLOSURE_CHANGED", "Resolve the changes to RAW or lifecycle protection before serving the move.")
+        tree = _Tree((path, path) for path in present)
+        for path, digest in audit["binding_membership"].items():
+            if _member_digest(sorted(tree.members(path))) != digest:
+                raise OpError("RELAYOUT_DISCLOSURE_CHANGED", f"The binding for {path} reaches different files after relayout.")
+        translated = {name: list(_translate(cfg[name], registry, selected)) for name in ("readonly", "excluded")}
+        tiers = [(path, access.tier_in(translated, path, translated_for=selected)) for path in sorted(eligible)]
+        if _member_digest(tiers) != audit["tier_membership"]:
+            raise OpError("RELAYOUT_DISCLOSURE_CHANGED", "The committed layout has different access tiers.")
+        members = {}
+        if state != STATE_NONE:
+            facts, unreadable = inventory.page_facts()
+            outside_facts, unreadable_outside = inventory.outside_facts()
+            facts.update(outside_facts)
+            unreadable.extend(path for path in unreadable_outside if _governed_path(path))
+            if unreadable:
+                raise OpError("RELAYOUT_DISCLOSURE_UNVERIFIED", f"Restore the unreadable page {unreadable[0]}.")
+            assigned, public = _assignment(root, compiled, requirement, registry, selected)
+            proofs = payload_proof.Proofs(root, facts, {}, (), source=selected)
+            scopes = _World(
+                _translated_policy(compiled, registry, selected), facts, None, _edges_before(facts, facts),
+                selected, assigned, public, proofs,
+            )
+            with proofs.prefetch(eligible):
+                for path in eligible:
+                    holding = scopes.scopes(path)
+                    if holding is None:
+                        raise OpError("RELAYOUT_DISCLOSURE_UNVERIFIED", f"Resolve the scope membership of {path}.")
+                    if holding:
+                        members[path] = holding
+    if _scope_digest(members) != audit["scope_membership"]:
+        raise OpError("RELAYOUT_DISCLOSURE_CHANGED", "The committed layout has different scope members.")
+
+
+def _count_members(reading: _Reading, not_evaluated: dict[str, int]) -> tuple[int, list[ScopeDiff], str]:
+    """Each scope's members before and after the move, and the number of files evaluated."""
     plan, policy = reading.plan, reading.policy
-    facts, moved = plan.facts, plan.moved
-    translated = _translated_policy(policy, plan.registry)
-    today = _World(policy, facts, None, reading.edges_today)
-    after = _World(translated, facts, moved, reading.edges_after)
-    flat_paths = {**moved, **plan.flattened}
-    flat = (
-        _World(
-            translated,
-            facts,
-            flat_paths,
-            _edges_after(reading.candidates, flat_paths, reading.edits),
-        )
-        if plan.flattened
-        else None
+    facts, moved = {**plan.facts, **plan.outside_facts}, _disclosure_paths(plan)
+    original = _translated_policy(policy, plan.registry, plan.current)
+    translated = _translated_policy(policy, plan.registry, plan.target)
+    assigned_before, public_before = _assignment(reading.root, policy, reading.requirement, plan.registry, plan.current)
+    assigned_after, public_after = _assignment(reading.root, policy, reading.requirement, plan.registry, plan.target)
+    proofs = payload_proof.Proofs(
+        reading.root, facts, moved, plan.pointers.edits, source=plan.current, target=plan.target,
     )
-    diffs = {scope_id: ScopeDiff(scope_id, scope.name) for scope_id, scope in policy.scopes.items()}
+    today = _World(original, facts, None, reading.edges_today, plan.current, assigned_before, public_before, proofs)
+    after = _World(translated, facts, moved, reading.edges_after, plan.target, assigned_after, public_after, proofs)
+    diffs = {scope_id: ScopeDiff(scope_id, scope.name) for scope_id, scope in original.scopes.items()}
+
+    def diff(scope_id: str) -> ScopeDiff:
+        # A registry binding can place a file in a class scope by path; that part is measured, so it is counted.
+        return diffs.setdefault(scope_id, ScopeDiff(scope_id, policy.scopes[scope_id].name))
     evaluated = 0
     elsewhere = _scoped_elsewhere(moved, facts, reading.edges_today)
-    for item in sorted(moved):
-        if governance_policy.is_governance_path(item) or governance_policy.is_workflow_state_path(
-            item
-        ):
-            not_evaluated["not_governed_content"] += 1
-            continue
-        if item in elsewhere:
-            not_evaluated[elsewhere[item]] += 1
-            continue
-        if reading.armed:
-            bound = _registry_bound(reading.root, item, policy)
-            if bound is None or bound:
-                not_evaluated[
-                    "membership_unresolved_today" if bound is None else "registry_bound"
-                ] += 1
+    members = {}
+    with proofs.prefetch(sorted(moved)):
+        for item in sorted(moved):
+            if not _governed_path(item):
+                not_evaluated["not_governed_content"] += 1
                 continue
-        before, then = today.scopes(item), after.scopes(item)
-        if before is None or then is None:
-            unresolved = "membership_unresolved_" + ("today" if before is None else "after")
-            not_evaluated[unresolved] += 1
-            continue
-        evaluated += 1
-        who = _identity(facts.get(item), item)
-        for scope_id in before:
-            diffs[scope_id].before += 1
-        for scope_id in then:
-            diffs[scope_id].after += 1
-        for scope_id in then - before:
-            diffs[scope_id].entering += 1
-            _note(diffs[scope_id].entering_sample, who)
-        for scope_id in before - then:
-            diffs[scope_id].leaving += 1
-            _note(diffs[scope_id].leaving_sample, who)
-        flatter = flat.scopes(item) if flat is not None else then
-        for scope_id in (flatter ^ then) if flatter is not None else ():
-            diffs[scope_id].under_flatten += 1
-            _note(diffs[scope_id].under_flatten_sample, who)
-    return evaluated, list(diffs.values())
+            before, then = today.scopes(item), after.scopes(item)
+            if before is None or then is None:
+                unresolved = elsewhere.get(item, "membership_unresolved_" + ("today" if before is None else "after"))
+                not_evaluated[unresolved] += 1
+                continue
+            evaluated += 1
+            if then:
+                members[moved[item]] = then
+            who = _identity(facts.get(item), item)
+            for scope_id in before:
+                diff(scope_id).before += 1
+            for scope_id in then:
+                diff(scope_id).after += 1
+            for scope_id in then - before:
+                diff(scope_id).entering += 1
+                _note(diff(scope_id).entering_sample, who)
+            for scope_id in before - then:
+                diff(scope_id).leaving += 1
+                _note(diff(scope_id).leaving_sample, who)
+    return evaluated, list(diffs.values()), _scope_digest(members)
 
 
 def _scoped_elsewhere(
@@ -823,17 +1003,6 @@ def _scoped_elsewhere(
     return found
 
 
-def _registry_bound(root: Path, item: str, policy: governance_policy.Policy) -> bool | None:
-    """Whether a version 2 vocabulary binding assigns the file its scope, which no path selector decides.
-
-    None when the binding cannot be read: the kernel then leaves the file's membership unresolved.
-    """
-    try:
-        return instances.bound_scopes(root, item, policy) is not None
-    except ValueError:
-        return None
-
-
 # --------------------------------------------------------------------------- #
 # The report
 # --------------------------------------------------------------------------- #
@@ -849,7 +1018,10 @@ def _group_report(group: Group) -> dict[str, object]:
         DOES_NOT_MAP: held[DOES_NOT_MAP],
         HOLDS_NO_FILES: held[HOLDS_NO_FILES],
         "values_that_do_not_map": Sampled(
-            [dataclasses.asdict(value) for value in group.values if value.state == DOES_NOT_MAP]
+            [
+                {name: item for name, item in dataclasses.asdict(value).items() if name != "member_digest"}
+                for value in group.values if value.state == DOES_NOT_MAP
+            ]
         ),
     }
 
@@ -884,6 +1056,8 @@ def report(disclosure: Disclosure) -> dict[str, object]:
         scope_section |= {
             "changed": figures["scopes_changed"],
             "evaluated": len(disclosure.scopes),
+            # Named, not counted as 0: their members follow each file's classes, which the move keeps.
+            "not_evaluated_class_scopes": list(disclosure.class_scopes),
             "items": Sampled([_scope_report(scope) for scope in changed_first]),
         }
     tier_section: dict[str, object] = {"state": tiers.state, "detail": tiers.detail}
@@ -907,10 +1081,15 @@ def report(disclosure: Disclosure) -> dict[str, object]:
         }
     return {
         "differences": figures["differences"],
-        "counted": "scopes and tiers whose member sets change, broken inheritance edges and untranslatable selectors",
+        "counted": "changed scopes, tiers, bindings, exact releases, path protections, and unresolved inheritance or selectors",
         "figures": figures,
         "scopes": scope_section,
         "access_tiers": tier_section,
+        "path_authority": {
+            "state": STATE_UNKNOWN if disclosure.authority.unresolved else STATE_EVALUATED,
+            "detail": disclosure.authority.unresolved,
+            "changes": Sampled([dataclasses.asdict(item) for item in disclosure.authority.changes]),
+        },
         "broken_inheritance_edges": Sampled(
             [dataclasses.asdict(edge) for edge in disclosure.broken_edges]
         ),
@@ -921,30 +1100,8 @@ def report(disclosure: Disclosure) -> dict[str, object]:
         "files_evaluated": disclosure.items_evaluated,
         "files_not_evaluated": dict(disclosure.not_evaluated),
         "limits": [
-            "A file that is not a page is evaluated by its path and refs, unless a companion page or a document container gives it scopes; those files are counted under files_not_evaluated, because the plan does not read the bindings.",
-            "Files outside the managed folder carry no scopes today and are governed content in the root layout; they are counted, not evaluated.",
-            "A version 2 vocabulary binding assigns scopes to its storage files; those files are counted, not evaluated, and the binding's own path values are listed under bindings.",
-            "The O1 count reads the translated policy at the flattened paths, with the pointer edits of the primary plan.",
+            "The plan checks a file's scopes from its path and references or from its verified companion or container. Files with unresolved membership appear under files_not_evaluated.",
+            "Files outside the managed folder keep their locations. The plan checks their scopes and access tiers under both layouts.",
+            "The plan uses an armed vocabulary's storage bindings to evaluate scopes. The path values and any changes appear under bindings.",
         ],
-    }
-
-
-def flatten_report(disclosure: Disclosure) -> dict[str, object] | str:
-    """The scopes whose members change if the partition folders are flattened (O1); "unknown" when the policy did not load."""
-    if disclosure.flatten_scopes_changed is None:
-        return STATE_UNKNOWN
-    return {
-        "count": disclosure.flatten_scopes_changed,
-        "reads": "the translated policy at the flattened paths, against the primary plan's paths",
-        "scopes": Sampled(
-            [
-                {
-                    "scope": scope.scope,
-                    "files_that_change_membership": scope.under_flatten,
-                    "sample": scope.under_flatten_sample,
-                }
-                for scope in disclosure.scopes
-                if scope.under_flatten
-            ]
-        ),
     }

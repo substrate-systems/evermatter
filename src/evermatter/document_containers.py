@@ -393,7 +393,7 @@ def _parent_binding_for_page(root: Path, path: str, frontmatter: Mapping, *, art
         if type(binding[key]) is not int or binding[key] < 0:
             raise ValueError("container member size is invalid")
     staged_parent = _OVERLAY.get().get(parent_page)
-    parent_text = staged_parent if isinstance(staged_parent, str) else reserved_paths.read_generic_bytes(root, parent_page).data.decode("utf-8")
+    parent_text = staged_parent if isinstance(staged_parent, str) else reserved_paths.read_generic_bytes(root, parent_page, retries=reserved_paths.FLOOR_READ_RETRIES).data.decode("utf-8")
     parent_fm = parse_frontmatter(parent_text, strict=True)[0]
     if parent_fm.get("evidence_file") != parent:
         descriptor = parent_fm.get("governance_companion", {})
@@ -533,6 +533,7 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
         and not vault_store_read.serves(root, claim_page_path(path))
         and _remembered_unclaimed(root, path)
     ):
+        state_paths.note_live_read()  # that memo is validated by the file's stat, which no request scope pins
         return None
     # Supplied bytes for a page spelling are the bytes parsed below, never the disk, so the same path with
     # the same bytes always answers the same and no file version or racy window is involved. The digest is
@@ -551,8 +552,7 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
     path = PurePosixPath(path.replace("\\", "/")).as_posix()
     classified = reserved_paths.classify_logical(path)
     if classified.disposition is reserved_paths.PathDisposition.ORDINARY:
-        parent, leaf = reserved_paths._leaf_spelling(path)
-        path = PurePosixPath(parent, leaf).as_posix()
+        path = reserved_paths.open_spelling(path)
         classified = reserved_paths.classify_logical(path)
     page_path = claim_page_path(path)
     staged = _OVERLAY.get().get(page_path)
@@ -562,6 +562,7 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
     # Store metadata proves only absence of this schema key; claims and unknown metadata still parse.
     if not _OVERLAY.get() and artifact_copy is None and _stored_unclaimed(root, page_path, supplied_digest, content):
         return None
+    state_paths.note_live_read()  # only the request's stored claim metadata is pinned; the rest reads files, originals and overlays
     remembered_read = None
     if raw is None:
         if classified.disposition is not reserved_paths.PathDisposition.ORDINARY:
@@ -573,15 +574,27 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
         # A page that the store serves has no file to probe: the store says whether it exists, so no
         # projection (absent, damaged or linked elsewhere) can clear or change its claim.
         stored = vault_store_read.serves(root, page_path)
+        # Read-only: a kept name opens by the name found in its folder, so a Mac (NFD) spelling of it is read too;
+        # opening `page_path` as written missed that file and served it as making no claim. A writer refuses the name.
+        kept = reserved_paths.kept_as_written(page_path)
+        disk_path = page_path
+        if kept:
+            try:
+                disk_path = reserved_paths.resolve_physical_relative(root, page_path)
+            except reserved_paths.ReservedPathLeafError as error:
+                if error.code != "MISSING":
+                    raise
         # A cold inventory cannot classify an absent ordinary companion.
         if not stored and not in_subtree and not reserved_paths.identity_catalogue_ready(root):
             try:
-                (root / page_path).lstat()
+                (root / disk_path).lstat()
             except FileNotFoundError:
                 return None
         try:
             started_ns = time.time_ns()
-            read = reserved_paths.read_generic_bytes(root, page_path)
+            read = reserved_paths.read_generic_bytes(
+                root, disk_path, retries=reserved_paths.FLOOR_READ_RETRIES, physical=kept,
+            )
             raw = read.data
             remembered_read = (read, started_ns) if memoable else None
         except (reserved_paths.ReservedPathLeafError, RuntimeError) as error:
@@ -598,7 +611,7 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
             # Inventory loss can precede a typed read error; only physical absence clears an ordinary claim.
             if not in_subtree:
                 try:
-                    (root / page_path).lstat()
+                    (root / disk_path).lstat()
                 except FileNotFoundError:
                     return None
             raise
@@ -629,7 +642,10 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
         if source_path is None or extraction_parts.part_number(Path(page_path)) is None:
             raise ValueError("container extraction part has an invalid source")
         page_path = source_path.as_posix()
-        fm = parse_frontmatter(reserved_paths.read_generic_bytes(root, page_path).data.decode("utf-8"), strict=True)[0]
+        fm = parse_frontmatter(
+            reserved_paths.read_generic_bytes(root, page_path, retries=reserved_paths.FLOOR_READ_RETRIES).data.decode("utf-8"),
+            strict=True,
+        )[0]
     return _parent_binding_for_page(root, page_path, fm, artifact_copy=artifact_copy)
 
 

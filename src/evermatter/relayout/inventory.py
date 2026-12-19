@@ -3,8 +3,8 @@
 A file-mode vault is read from its files. A store-mode vault is read from the store's
 snapshot for every file that the store owns, and from the disk for the files that it does
 not own (collection layers, reserved families, hidden part folders) and for everything
-outside the managed root. Both modes list the same files for the same vault, so a plan does
-not depend on the mode. Nothing here writes.
+outside the managed root. A current collection declaration still belongs to the plan when its
+projected file is absent. Nothing here writes.
 """
 
 from __future__ import annotations
@@ -16,9 +16,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import extraction_parts, kbdir
+from .. import extraction_parts, kbdir, layout, relayout_record
+from ..cli_ops import OpError
 from ..find_corpus import EntryKind, entry_kind, is_sync_conflict_copy
 from ..vault_store import mode, ownership, read
+from . import journal
+from .facts import PageFact, read_fact
 
 SKIPPED_CONFLICT_COPY = "conflict_copy"
 SKIPPED_UNREADABLE = "unreadable"
@@ -78,6 +81,20 @@ class Inventory:
     _view: read.StoreSnapshot | None = None
     #: The size in bytes of each page that the store holds, by path.
     _stored: Mapping[str, int] = field(default_factory=dict)
+    collection_declarations: Mapping[str, bytes] = field(default_factory=dict)
+    _unmaterialized_declarations: frozenset[str] = frozenset()
+
+    def prior_layout_move(self) -> tuple[str, tuple[relayout_record.OperationRow, ...], dict]:
+        """The active forward move from the same snapshot as this root vault's content."""
+        if self._view is not None:
+            held = journal.latest_audit(self._view)
+            if held is not None:
+                operation, audit = held
+                record = self._view.page(f"{layout.schema_folder(layout.Layout.ROOT)}/{relayout_record.RECORD_NAME}")
+                if (record is not None and audit.get("source") == layout.Layout.NESTED
+                        and audit.get("target") == layout.Layout.ROOT):
+                    return operation, relayout_record.operation_rows(record.body, operation), audit
+        raise OpError("RELAYOUT_REVERT_MISSING", "Revert requires a committed move from the nested layout.")
 
     def read(self, rel: str) -> bytes | None:
         """The bytes of the file at `rel`, from the store when it holds the page, else from the disk.
@@ -90,6 +107,8 @@ class Inventory:
         return self._read_disk(rel)
 
     def _read_disk(self, rel: str) -> bytes | None:
+        if rel in self._unmaterialized_declarations:
+            return self.collection_declarations[rel]
         try:
             return (self.root / rel).read_bytes()
         except OSError:
@@ -123,6 +142,29 @@ class Inventory:
             else:
                 yield rel, self._read_disk(rel)
 
+    def page_facts(self) -> tuple[dict[str, PageFact], list[str]]:
+        """The planner's first pass over managed Markdown; store-owned bytes come from this snapshot."""
+        facts = {}
+        unreadable = []
+        for path, data in self.read_all(item.path for item in self.managed if item.markdown):
+            if data is None:
+                unreadable.append(path)
+            facts[path] = read_fact(path, data)
+        return facts, unreadable
+
+    def outside_files(self) -> tuple[str, ...]:
+        return tuple(path for entry in self.outside.values() for path in (*entry.markdown, *entry.attachments))
+
+    def outside_facts(self) -> tuple[dict[str, PageFact], list[str]]:
+        facts = {}
+        unreadable = []
+        pages = (path for entry in self.outside.values() for path in entry.markdown)
+        for path, data in self.read_all(pages):
+            if data is None:
+                unreadable.append(path)
+            facts[path] = read_fact(path, data)
+        return facts, unreadable
+
 
 def _scan(directory: Path) -> list[os.DirEntry[str]] | None:
     try:
@@ -151,6 +193,7 @@ def _walk_managed(
     rel_dir: str,
     skipped: Counter[str],
     hidden: list[str],
+    selected: kbdir.Managed,
     *,
     in_part_folder: bool = False,
 ) -> Iterator[ManagedFile]:
@@ -164,29 +207,31 @@ def _walk_managed(
         skipped[f"managed:{SKIPPED_UNREADABLE}"] += 1
         return
     for entry in entries:
-        rel = f"{rel_dir}/{entry.name}"
+        rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+        if not rel_dir and not entry.name.startswith(".") and _outside_root(entry.name, selected):
+            continue
         try:
             info = os.lstat(entry.path)
         except OSError:
             skipped[f"managed:{SKIPPED_UNREADABLE}"] += 1
             continue
-        kind = entry_kind(entry.path, info)
+        kind = entry_kind(info)
         if entry.name.startswith(".") and not in_part_folder:
             if kind is EntryKind.DIRECTORY and _is_part_folder(entry.name):
                 yield from _walk_managed(
-                    Path(entry.path), rel, skipped, hidden, in_part_folder=True
+                    Path(entry.path), rel, skipped, hidden, selected, in_part_folder=True
                 )
             else:
                 hidden.append(rel)
             continue
         if kind is EntryKind.DIRECTORY:
             yield from _walk_managed(
-                Path(entry.path), rel, skipped, hidden, in_part_folder=in_part_folder
+                Path(entry.path), rel, skipped, hidden, selected, in_part_folder=in_part_folder
             )
         elif is_sync_conflict_copy(entry.name):
             skipped[f"managed:{SKIPPED_CONFLICT_COPY}"] += 1
         elif kind is EntryKind.REGULAR:
-            yield ManagedFile(rel, ownership.is_markdown(rel), ownership.classify(rel))
+            yield ManagedFile(rel, ownership.is_markdown(rel), ownership.classify(rel, selected))
         else:
             skipped[f"managed:{_KIND_REASON[kind]}"] += 1
 
@@ -204,7 +249,7 @@ def _walk_outside(
             continue
         rel = f"{rel_dir}/{child.name}"
         try:
-            kind = entry_kind(child.path, os.lstat(child.path))
+            kind = entry_kind(os.lstat(child.path))
         except OSError:
             skipped[f"outside:{SKIPPED_UNREADABLE}"] += 1
             continue
@@ -219,7 +264,14 @@ def _walk_outside(
             skipped[f"outside:{_KIND_REASON[kind]}"] += 1
 
 
-def _list_vault(root: Path, view: read.StoreSnapshot | None) -> Inventory:
+def _outside_root(name: str, selected: kbdir.Managed) -> bool:
+    # The former wrapper can still hold the replica that tells older hosts this is a store vault.
+    return kbdir.is_managed_root_name(name, layout=kbdir.Layout.NESTED) or kbdir.outside_managed_root(
+        name, layout=selected.layout, unmanaged=selected.unmanaged,
+    )
+
+
+def _list_vault(root: Path, view: read.StoreSnapshot | None, selected: kbdir.Managed) -> Inventory:
     skipped: Counter[str] = Counter()
     hidden: list[str] = []
     managed: dict[str, ManagedFile] = {}
@@ -227,17 +279,24 @@ def _list_vault(root: Path, view: read.StoreSnapshot | None) -> Inventory:
     top = _scan(root)
     if top is None:
         raise OSError(f"the vault root {root} cannot be listed")
+    at_root = selected.layout is kbdir.Layout.ROOT
+    if at_root:
+        for item in _walk_managed(root, "", skipped, hidden, selected):
+            if view is None or not item.owned:
+                managed[item.path] = item
     for entry in top:
         if entry.name.startswith("."):
             continue
-        if kbdir.is_managed_root_name(entry.name, layout=kbdir.Layout.NESTED):
-            for item in _walk_managed(Path(entry.path), entry.name, skipped, hidden):
+        if at_root and not _outside_root(entry.name, selected):
+            continue
+        if not at_root and kbdir.is_managed_root_name(entry.name, layout=kbdir.Layout.NESTED):
+            for item in _walk_managed(Path(entry.path), entry.name, skipped, hidden, selected):
                 # A store serves the files it owns, so the disk's copy of them is not the listing.
                 if view is None or not item.owned:
                     managed[item.path] = item
             continue
         try:
-            kind = entry_kind(entry.path, os.lstat(entry.path))
+            kind = entry_kind(os.lstat(entry.path))
         except OSError:
             skipped[f"outside:{SKIPPED_UNREADABLE}"] += 1
             continue
@@ -256,16 +315,25 @@ def _list_vault(root: Path, view: read.StoreSnapshot | None) -> Inventory:
             continue
         outside[entry.name] = record
     stored: dict[str, int] = {}
+    declarations: dict[str, bytes] = {}
+    unmaterialized = frozenset()
     if view is not None:
-        prefix = kbdir.managed_join("", layout=kbdir.Layout.NESTED)
+        prefix = kbdir.managed_join("", layout=selected.layout)
         pages = {meta.path: meta.size for meta in view.pages(prefix)}
         for rel in sorted(pages):
-            managed[rel] = ManagedFile(rel, ownership.is_markdown(rel), ownership.classify(rel))
+            managed[rel] = ManagedFile(rel, ownership.is_markdown(rel), ownership.classify(rel, selected))
         for binary in view.binaries(prefix):
             managed[binary.path] = ManagedFile(
-                binary.path, ownership.is_markdown(binary.path), ownership.classify(binary.path)
+                binary.path, ownership.is_markdown(binary.path), ownership.classify(binary.path, selected)
             )
         stored = pages
+        declarations = {path: data.encode() for path, data in view.connection.execute(
+            "SELECT c.manifest_path, m.manifest_text FROM collections c JOIN collection_manifests m "
+            "ON m.collection_id = c.collection_id AND m.manifest_version = c.manifest_version",
+        )}
+        # A current declaration still moves and carries disclosure rules without its projected file.
+        unmaterialized = frozenset(declarations.keys() - managed.keys())
+        managed.update({rel: ManagedFile(rel, True, ownership.Ownership.NONE) for rel in unmaterialized})
     return Inventory(
         root,
         [managed[path] for path in sorted(managed)],
@@ -275,6 +343,8 @@ def _list_vault(root: Path, view: read.StoreSnapshot | None) -> Inventory:
         view.revision if view is not None else None,
         view,
         stored,
+        declarations,
+        unmaterialized,
     )
 
 
@@ -286,8 +356,9 @@ def open_inventory(vault_root: Path) -> Iterator[Inventory]:
     revision that the listing saw.
     """
     root = Path(vault_root)
+    selected = layout.managed_of(root)
     if mode.store_mode_for_reads(root):
-        with read.snapshot(root) as view:
-            yield _list_vault(root, view)
+        with read.snapshot(root) as view, read.pinned(root, view):
+            yield _list_vault(root, view, selected)
     else:
-        yield _list_vault(root, None)
+        yield _list_vault(root, None, selected)

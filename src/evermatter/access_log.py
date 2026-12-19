@@ -1,7 +1,7 @@
 """Pure-ASGI access log: one structured record per HTTP request.
 
-Modeled on `edge_ingress.py`'s pure-ASGI middleware style so it can be
-installed in the same `middleware=` list FastMCP passes to uvicorn/Starlette,
+Pure ASGI so it can be
+installed in the `middleware=` list FastMCP passes to uvicorn/Starlette,
 without depending on FastMCP's own request lifecycle. It resolves one request
 id per request — from the inbound `x-exomem-request-id` header when it is
 UUIDv4-shaped, else a freshly minted one — injects it as a request header
@@ -111,9 +111,10 @@ class AccessLogMiddleware:
                 spelling.encode("latin-1")
                 for spelling in wire_headers.spellings(_REQUEST_ID_HEADER.decode("latin-1"))
             }
+            # The minted id is stamped under both spellings.
             headers = [
                 *[pair for pair in headers if pair[0].lower() not in spellings],
-                (_REQUEST_ID_HEADER, request_id.encode("latin-1")),
+                *wire_headers.write_pairs([(_REQUEST_ID_HEADER, request_id.encode("latin-1"))]),
             ]
             scope = {**scope, "headers": headers}
         scope[ACCESS_REQUEST_ID_SCOPE_KEY] = request_id
@@ -138,7 +139,7 @@ class AccessLogMiddleware:
                 response_status["status"] = int(message.get("status", 0))
                 response_headers = [
                     *(message.get("headers") or []),
-                    (_REQUEST_ID_HEADER, request_id.encode("latin-1")),
+                    *wire_headers.write_pairs([(_REQUEST_ID_HEADER, request_id.encode("latin-1"))]),
                 ]
                 message = {**message, "headers": response_headers}
             await send(message)
@@ -204,7 +205,7 @@ class AccessLogMiddleware:
                 from . import metrics
 
                 metrics.inc_counter(
-                    "exomem_http_requests_total",
+                    "evermatter_http_requests_total",
                     {"status": str(response_status.get("status") or 0)},
                 )
             except Exception:  # noqa: BLE001 - observability must never break a request

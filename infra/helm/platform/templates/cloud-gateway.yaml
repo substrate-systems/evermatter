@@ -5,13 +5,13 @@
 {{- end }}
 {{- include "exomem.requirePrivateRangesDenied" (dict "root" . "feature" "cloudGateway.transferTools") }}
 {{- end }}
-{{- if .Values.cloudGateway.uploadCellIds }}
+{{- if include "exomem.uploadCells" . }}
 {{- if not .Values.cloudGateway.enabled }}
-{{- fail "cloudGateway.uploadCellIds requires cloudGateway.enabled" }}
+{{- fail "cloudGateway.uploadCellIds or cloudGateway.uploadAllCells requires cloudGateway.enabled" }}
 {{- end }}
 {{- /* Without cellctl no cell receives the public key, so the gateway would select cells that cannot verify a handoff. */}}
 {{- if not .Values.cellctl.enabled }}
-{{- fail "cloudGateway.uploadCellIds requires cellctl.enabled, which gives the listed cells their public key" }}
+{{- fail "cloudGateway.uploadCellIds or cloudGateway.uploadAllCells requires cellctl.enabled, which gives the selected cells their public key" }}
 {{- end }}
 {{- end }}
 {{- if .Values.cloudGateway.enabled }}
@@ -95,13 +95,18 @@ spec:
                   name: {{ .Values.cloudGateway.artifactSigningKeySecretName }}
                   key: {{ .Values.cloudGateway.artifactSigningKeySecretKey }}
             {{- end }}
-            {{- if .Values.cloudGateway.uploadCellIds }}
+            {{- if include "exomem.uploadCells" . }}
             # The same list cellctl reads (CELLCTL_UPLOAD_CELL_IDS), as the JSON array
             # of cell IDs that the gateway parses.
             - name: {{ include "exomem.settingPrefix" $ }}CLOUD_UPLOAD_ENABLED
               value: "true"
             - name: {{ include "exomem.settingPrefix" $ }}CLOUD_UPLOAD_CELL_IDS
               value: {{ .Values.cloudGateway.uploadCellIds | toJson | quote }}
+            {{- if .Values.cloudGateway.uploadAllCells }}
+            # Every cell is selected for uploads; the gateway ignores the list above.
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_UPLOAD_ALL_CELLS
+              value: "true"
+            {{- end }}
             {{- if and .Values.cloudGateway.uploadSessions .Values.cloudGateway.uploadSessions.cellIds }}
             # add-cloud-upload-sessions: the gateway serves /upload/sessions
             # once any cell serves sessions; a cell outside the list answers them 404 itself.
@@ -145,18 +150,27 @@ spec:
             - name: {{ include "exomem.settingPrefix" $ }}GATEWAY_INTERNAL_ORIGIN
               value: {{ printf "http://exomem-cloud-gateway.%s.svc.cluster.local:8080" .Values.cellctl.namespace | quote }}
             # D11: the Cloud ingress sets this header on every request it
-            # forwards (cloud-ingress.yaml), which is what makes the gateway
-            # apply its per-IP bucket to X-Real-Ip.
+            # forwards (cloud-ingress.yaml), so a request that carries the
+            # configured value came through that route. The gateway still
+            # requires both variables at startup but no longer acts on them:
+            # its per-address throttle was removed upstream on 2026-12-05.
             - name: {{ include "exomem.settingPrefix" $ }}GATEWAY_TRUSTED_INGRESS_SOURCE_HEADER
               value: {{ .Values.cloudGateway.trustedIngressSourceHeader | quote }}
             - name: {{ include "exomem.settingPrefix" $ }}GATEWAY_TRUSTED_INGRESS_SOURCE_VALUE
               value: {{ .Values.cloudGateway.trustedIngressSourceValue | quote }}
             - name: {{ include "exomem.settingPrefix" $ }}CLOUD_MCP_URL
               value: {{ printf "https://%s%s" .Values.cloudGateway.hostname .Values.cloudGateway.mcpPath | quote }}
+            {{- $hosts := prepend (default (list) .Values.cloudGateway.additionalHostnames) .Values.cloudGateway.hostname }}
+            {{- with .Values.cloudGateway.preferredMcpHostname }}
+            {{- if not (has . $hosts) }}
+            {{- fail "cloudGateway.preferredMcpHostname must be cloudGateway.hostname or one of cloudGateway.additionalHostnames" }}
+            {{- end }}
+            {{- /* Discovery order changes independently of the primary ingress and control URL. */}}
+            {{- $hosts = prepend (without $hosts .) . }}
+            {{- end }}
             {{- if .Values.cloudGateway.additionalHostnames }}
-            {{- /* Every resource URL the gateway accepts, in order: the first is the one discovery offers new clients. Unset, only the CLOUD_MCP_URL setting above is accepted. */}}
-            {{- $mcpUrls := list (printf "https://%s%s" .Values.cloudGateway.hostname .Values.cloudGateway.mcpPath) }}
-            {{- range .Values.cloudGateway.additionalHostnames }}
+            {{- $mcpUrls := list }}
+            {{- range $hosts }}
             {{- $mcpUrls = append $mcpUrls (printf "https://%s%s" . $.Values.cloudGateway.mcpPath) }}
             {{- end }}
             - name: {{ include "exomem.settingPrefix" $ }}CLOUD_MCP_URLS

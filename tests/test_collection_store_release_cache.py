@@ -2,6 +2,8 @@
 
 import json
 import sqlite3
+from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 from granted_writer import grant_writer
@@ -12,7 +14,7 @@ from test_governance_egress import SCOPE_ID, _external, write_rule, write_scope
 from evermatter import context_refs
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import governance
+from evermatter.collection_store import connection, governance
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance import connector_boundary, membership
 from evermatter.governance.principal import request_scope
@@ -682,3 +684,35 @@ def test_a_commit_from_another_connection_after_a_rolled_back_write_is_decided_a
         assert elsewhere
         assert store.inspect_collection(CID)["coverage"]["committed"] == 1
         assert record_memory(store.root, "query", collection=CID)["total_matched"] == 1
+
+
+def test_a_drop_names_the_code_whose_write_the_cache_did_not_account(store):
+    """A write that nothing accounted drops every kept view decision. A log that says only "unrecorded write"
+    hides which job made it, so the drop names the package site or says the write bypassed managed accounting."""
+    store.create_collection(manifest_path(), manifest_text(), why="create")
+    store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
+    cache = store.handle.release_cache
+
+    with store._mutation():
+        store.connection.execute("UPDATE item_rows SET body = body WHERE item_key = ?", (KEY,))
+    assert cache.last_drop.startswith("unrecorded write in collection_store.writer:_mutation:")
+
+    store.connection.execute("BEGIN")
+    try:
+        store.connection.execute("UPDATE item_rows SET body = body WHERE item_key = ?", (KEY,))
+        cache.check()
+        assert cache.last_drop == "unrecorded write outside a managed transaction"
+    finally:
+        store.connection.rollback()
+
+
+def test_a_write_commits_when_frame_diagnostics_are_unavailable(store, monkeypatch):
+    def frame_access_denied(*_args):
+        raise RuntimeError("frame inspection is disabled")
+
+    monkeypatch.setattr(connection, "sys", SimpleNamespace(_getframe=frame_access_denied))
+    store.create_collection(manifest_path(), manifest_text(), why="create")
+    store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
+
+    with closing(connection.open_reader(store.handle.path)) as reader:
+        assert reader.execute("SELECT item_key FROM item_rows WHERE item_key = ?", (KEY,)).fetchone() == (KEY,)

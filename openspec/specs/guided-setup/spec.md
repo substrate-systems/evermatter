@@ -112,7 +112,7 @@ choices and persist selected packs under the governed Knowledge Base layer.
   types
 
 ### Requirement: Setup offers the learning instruction
-`exomem setup` SHALL offer to place Exomem's learning instruction in the user-level instruction file of each client that it wires: `CLAUDE.md` in the Claude Code configuration root and `AGENTS.md` in the Codex home. Setup SHALL show the text and ask before it writes. It SHALL write the text between named begin and end markers and change nothing outside them. A non-interactive run SHALL write the text only when an explicit flag asks for it. Setup SHALL NOT offer the step while the effective prominence is `off` or `light`. Uninstall SHALL remove only the marked span.
+`exomem setup` SHALL offer to place Exomem's instruction in the user-level instruction file of each client it wires: `CLAUDE.md` in the Claude Code configuration root and `AGENTS.md` in the Codex home. It SHALL show the text and ask before it writes, write it between named markers, and change nothing outside them. A non-interactive run SHALL write only when a flag asks. At `off` and `light` the text SHALL be the skills instruction alone; at other levels the skills instruction, then the learning instruction. Uninstall SHALL remove only the marked span.
 
 #### Scenario: Interactive setup places the instruction after consent
 - **WHEN** a user runs `exomem setup` interactively with Claude Code detected and the effective prominence is `balanced`
@@ -131,8 +131,17 @@ choices and persist selected packs under the governed Knowledge Base layer.
 
 #### Scenario: Quiet prominence is respected
 - **WHEN** the effective prominence is `off` or `light`
-- **THEN** setup does not offer the learning instruction
+- **THEN** setup offers the skills instruction without the learning instruction
 
 #### Scenario: Uninstall removes only the marked span
 - **WHEN** the user removes Exomem's client integration
 - **THEN** the marked span is gone and every other line of the file is unchanged
+
+### Requirement: Setup lists guidance packs and installed domain packs together
+
+Setup and the TUI SHALL show one pack list read from the guidance-pack selection file, the shipped catalogue and the record of installed packs: each guidance pack with whether it is selected, and each installed domain pack with its version and state. Setup SHALL NOT change a domain pack or the record of installed packs.
+
+#### Scenario: Installed domain packs appear in the same list
+- **WHEN** setup runs against a vault that holds one installed and one disabled domain pack
+- **THEN** the pack list shows both with their version and state beside the guidance packs
+- **AND** setup changes neither domain pack, and the record of installed packs is unchanged

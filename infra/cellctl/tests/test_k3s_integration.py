@@ -4938,8 +4938,14 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
                             archive_bytes=64, archive_sha256="a" * 64, archive_version_id="example-version")
     registration_workload = render_statefulset(registration_spec)
     session_workload = render_statefulset(session_spec)
+    # name-the-serving-vault D4: a cell's label, primary vault and read-only switch, all four names at once.
+    serving_vault_workload = render_statefulset(replace(
+        ordinary_spec, operator_read_only=True,
+        serving_vault=(("EXOMEM_VAULT_LABEL", "Old memory"), ("EXOMEM_PRIMARY_VAULT_LABEL", "Home"),
+                       ("EXOMEM_PRIMARY_VAULT_ADDRESS", "https://memory.example/mcp"),
+                       ("EXOMEM_PRIMARY_VAULT_ID", "cccccccccccccccc"))))
     operations = [render_statefulset(spec), render_statefulset(ordinary_spec), registration_workload, registration_egress,
-                  session_workload,
+                  session_workload, serving_vault_workload,
                   render_prepare_job(spec, node=k3s.name, image=image),
                   render_catalogue_build_job(spec, deadline_seconds=60, node=k3s.name), backup, restore_point, restore,
                   clone_restore,
@@ -6014,11 +6020,11 @@ def _executor_outcomes(k3s_name: str, counter: str) -> dict[str, float]:
 
 
 def _permission_outcomes(k3s_name: str) -> dict[str, float]:
-    return _executor_outcomes(k3s_name, "exomem_executor_restore_permission_total")
+    return _executor_outcomes(k3s_name, "evermatter_executor_restore_permission_total")
 
 
 def _registration_outcomes(k3s_name: str) -> dict[str, float]:
-    return _executor_outcomes(k3s_name, "exomem_executor_import_registration_total")
+    return _executor_outcomes(k3s_name, "evermatter_executor_import_registration_total")
 
 
 def _substrate_requests(env: ProtectedExecutor) -> list[dict[str, Any]]:
@@ -6277,7 +6283,7 @@ def test_a_serving_pod_reaches_registration_and_unverifiable_storage_never_regis
 
 
 def _export_outcomes(k3s_name: str) -> dict[str, float]:
-    return _executor_outcomes(k3s_name, "exomem_executor_export_total")
+    return _executor_outcomes(k3s_name, "evermatter_executor_export_total")
 
 
 def _age_recipient(image_tag: str) -> str:

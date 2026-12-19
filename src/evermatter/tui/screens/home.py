@@ -31,7 +31,7 @@ from ..widgets import (
     continuation,
     receipt,
 )
-from .base import ExomemScreen
+from .base import EvermatterScreen
 
 DESTINATIONS: tuple[tuple[str, str, str, str], ...] = (
     ("continue", "1", "Continue", "pick up recent work and checkpoints"),
@@ -105,10 +105,12 @@ def health_lines(sections: dict[str, Any], skin: Skin, budget: int) -> list[Text
 
     attention = section_data(sections, "attention")
     if attention is not None:
-        total = attention.get("all_total", attention.get("total", 0)) or 0
+        total = attention.get("all_total", attention.get("total", 0))
         states = attention.get("state_summary") or {}
         right = f"{states.get('open', total)} open" if total else ""
-        if total:
+        if total is None:
+            lines.append(receipt(skin, "warn", "review", "queue total unknown", budget=budget, label_width=NOW_FIELD))
+        elif total:
             lines.append(
                 receipt(
                     skin, "warn", "review", f"{total} items need attention", right=right, budget=budget, label_width=NOW_FIELD
@@ -181,8 +183,10 @@ def status_lines(sections: dict[str, Any], skin: Skin, budget: int) -> list[Text
 
     attention = section_data(sections, "attention")
     if attention is not None:
-        total = attention.get("all_total", attention.get("total", 0)) or 0
-        if total:
+        total = attention.get("all_total", attention.get("total", 0))
+        if total is None:
+            lines.append(receipt(skin, "warn", "review", "queue total unknown", budget=budget))
+        elif total:
             states = attention.get("state_summary") or {}
             lines.append(
                 receipt(
@@ -197,13 +201,13 @@ def status_lines(sections: dict[str, Any], skin: Skin, budget: int) -> list[Text
     return lines
 
 
-class HomeScreen(ExomemScreen):
+class HomeScreen(EvermatterScreen):
     SCREEN_TITLE = "Home"
 
     FOOTER_KEYS = (("1-8", "open"), ("enter", "open"), ("u", "refresh"), ("q", "quit"))
 
     BINDINGS = [
-        *ExomemScreen.BINDINGS,
+        *EvermatterScreen.BINDINGS,
         *[
             Binding(key, f"open('{name}')", title, show=False)
             for name, key, title, _ in (*DESTINATIONS, *ACTIONS)

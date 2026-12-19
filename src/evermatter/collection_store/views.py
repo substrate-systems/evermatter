@@ -242,10 +242,13 @@ class PublicationBatch:
                     if original[0] == current["manifest_version"]:
                         self.source_manifests[key] = self.writer._collection_manifest(current)[0]
                     else:
+                        from .. import relayout_record
                         from .. import structured_collections as collections
 
+                        origin = relayout_record.collection_manifest_origin(conn, cid, original[0])
+                        path, managed = origin if origin is not None else (current["manifest_path"], None)
                         self.source_manifests[key] = collections.parse_manifest_bytes(
-                            self.writer.root, current["manifest_path"], original[1].encode()
+                            self.writer.root, path, original[1].encode(), managed=managed,
                         )
                 manifest = self.source_manifests[key]
                 if governance.row_metadata(manifest.schema, json.loads(row[2]), original[2]) != metadata:
@@ -382,6 +385,22 @@ class PublicationBatch:
             self.pending = True
             self.recovered_inputs[path] = None
         return previous
+
+    def move_captured(self, old, new):
+        """Carry a proved predecessor with the directory that holds its bytes."""
+        previous = self.captured[old]
+        if previous is not None:
+            descriptor = json.loads(_moved_descriptor(previous["install_json"], old, new))
+            previous = {
+                **previous, "path": new,
+                "install_json": json.dumps(descriptor, separators=(",", ":")),
+                "source_contexts": [
+                    moved for context in previous["source_contexts"]
+                    if (moved := _moved_context(context, old, new)) is not None
+                ],
+            }
+        self.captured[new] = previous
+        self.recovered_inputs[new] = self.recovered_inputs[old]
 
     def bind(self, response):
         self.responses.append(response)
@@ -1010,7 +1029,7 @@ def _manifest_view(text: str, view_stamp: Mapping[str, str | int]) -> str:
     frontmatter, body, _ = vault.parse_frontmatter(text, strict=True)
     for name in ("record_audit", "plan_audit"):
         frontmatter.pop(name, None)
-    frontmatter["exomem_view"] = dict(view_stamp)
+    frontmatter[record_formats.VIEW_STAMP_FIELD] = dict(view_stamp)
     return (
         "---\n"
         + vault.serialize_frontmatter(frontmatter)
@@ -1034,6 +1053,67 @@ def owned_view_paths(conn, candidates: tuple[str, ...]) -> frozenset[str]:
     ))
     request_budget.checkpoint()
     return paths
+
+
+def drain_pending(writer, *, limit=64, stop=None, missing_ready=None):
+    """Install pending collection views and acknowledge their installed bytes."""
+    after, passes = None, 0
+    while passes < 2 and (stop is None or not stop()):
+        if writer.connection.execute("SELECT 1 FROM projection_state WHERE state='pending' LIMIT 1").fetchone() is None:
+            return
+        after = writer.reconcile_views(
+            limit=limit, after=after, pending_only=True, stop=stop, missing_ready=missing_ready,
+        )["next_path"]
+        passes += after is None
+
+
+def _moved_context(context, old, new):
+    if isinstance(context, dict) and context.get("path") == old:
+        return {**context, "path": new}
+    return None
+
+
+def _moved_descriptor(raw, old, new):
+    if raw is None:
+        return None
+    descriptor = json.loads(raw)
+    for source in (descriptor, *descriptor.get("preserved", ())):
+        if "source_contexts" in source:
+            source["source_contexts"] = [
+                moved for context in source["source_contexts"]
+                if (moved := _moved_context(context, old, new)) is not None
+            ]
+        if "render_context" in source:
+            if (context := _moved_context(source["render_context"], old, new)) is None:
+                source.pop("render_context")
+            else:
+                source["render_context"] = context
+    return json.dumps(descriptor, separators=(",", ":"))
+
+
+def rekey_layout_paths(writer, paths):
+    """Transfer settled view paths and path-bound render evidence under the caller's store transaction."""
+    if not writer.handle._owns_transaction:
+        raise RuntimeError("relayout needs the collection store's write transaction")
+    writer.handle.require_write_authority()
+    plan = json.dumps(paths)
+    edits = []
+    for old, new, state, descriptor in writer.connection.execute(
+        "SELECT view.path, moved.value, view.state, view.install_json "
+        "FROM json_each(?) moved JOIN projection_state view ON view.path = moved.key",
+        (plan,),
+    ):
+        if state != "current":
+            raise connection.CollectionStoreError("RELAYOUT_PROJECTION_QUEUED", f"Finish projecting {old} before relayout")
+        edits.append((new, _moved_descriptor(descriptor, old, new), old))
+    writer._execute(
+        "UPDATE item_rows SET view_path = moved.value "
+        "FROM json_each(?) moved WHERE item_rows.view_path = moved.key", (plan,),
+    )
+    writer._execute(
+        "UPDATE projection_state SET path = ?, install_json = ?, stat_identity = NULL WHERE path = ?",
+        edits, many=True,
+    )
 
 
 def presentation_wikilinks(operation, *, fresh=False):
@@ -1234,7 +1314,7 @@ def held_view(held, identity):
         "attempted_action": "view-edit",
         "held_at": held["updated_at"],
         "diagnostics": held["diagnostics_json"],
-        "exomem_view": stamp(identity, 1, _digest(held["held_bytes"])),
+        record_formats.VIEW_STAMP_FIELD: stamp(identity, 1, _digest(held["held_bytes"])),
         **json.loads(held["governance_json"]),
     }
     return (

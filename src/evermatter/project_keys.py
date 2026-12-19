@@ -269,6 +269,9 @@ class ProjectBindings:
     repositories: Mapping[str, str]
     workspaces: Mapping[str, str]
     keys: Mapping[str, str]
+    #: Each registered key's display name: the last segment of its registered folder. No default: a mappingproxy
+    #: default is refused by dataclasses before Python 3.12, and `of` always passes it.
+    labels: Mapping[str, str]
 
     @classmethod
     def of(cls, registry: ProjectRegistry) -> ProjectBindings:
@@ -280,23 +283,29 @@ class ProjectBindings:
             }),
             workspaces=MappingProxyType(dict(registry.binding_owners(BINDING_WORKSPACES))),
             keys=MappingProxyType({key.casefold(): key for key in registry.keys}),
+            labels=MappingProxyType({
+                key: str(registry.folder_for(key) or key).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or key
+                for key in registry.keys
+            }),
         )
 
-    def working_projects(self, *, repository: str | None, workspace: str | None) -> tuple[str, ...]:
-        """The projects a request works on: the one that lists its repository, then the one its workspace names.
+    def working_subjects(self, *, repository: str | None, workspace: str | None) -> tuple[tuple[str, str], ...]:
+        """Each project a request works on with how it was found, each once.
 
-        `repository` is a key or a remote URL, which `repository_identity.repository_key_of` turns into a key. A
-        workspace names a project when it equals the project's registered key (compared case-insensitively) or is a
-        working-folder key that the project lists.
+        `repository` is a key or a remote URL, which `repository_identity.repository_key_of` turns into a key: `how`
+        is `repository`. A workspace equal to a registered key (compared case-insensitively) gives `workspace`; a
+        working-folder key that a project lists gives `folder`.
         """
-        found: dict[str, None] = {}
+        found: dict[str, str] = {}
         key = repository_identity.repository_key_of(repository) if repository else None
         if key and (owner := self.repositories.get(key)):
-            found.setdefault(owner)
-        named = workspace.strip().casefold() if workspace else ""
-        if named and (project := self.keys.get(named) or self.workspaces.get(named)):
-            found.setdefault(project)
-        return tuple(found)
+            found.setdefault(owner, "repository")
+        typed = workspace.strip().casefold() if workspace else ""
+        if typed and (project := self.keys.get(typed)):
+            found.setdefault(project, "workspace")
+        elif typed and (project := self.workspaces.get(typed)):
+            found.setdefault(project, "folder")
+        return tuple(found.items())
 
 
 #: Keep only the immutable bindings for one current store file per vault we serve.
@@ -590,13 +599,19 @@ class InvalidProjectFolderError(ValueError):
 def require_portable_folder(folder: object) -> str:
     """`folder` when it is the name the vault's own writer would give it, else refuse.
 
-    The rule is the note writer's (`vault.corrected_title_name`): one segment, NFC, no character
+    The rule is the note writer's (`vault.corrected_title_name`): one segment, NFKC, no character
     a platform or the wikilink grammar refuses, no leading dot, no trailing dot or space, and no
-    reserved device name.
+    reserved device name. A refusal names the spelling the writer would use, when there is one.
     """
-    if not isinstance(folder, str) or not folder or corrected_title_name(folder).name != folder:
+    if not isinstance(folder, str) or not folder:
         raise InvalidProjectFolderError(
             f"INVALID_PROJECT_FOLDER: project folder {folder!r} is not one portable folder name"
+        )
+    portable = corrected_title_name(folder).name
+    if portable != folder:
+        hint = f"; name it {portable!r} instead" if portable else ""
+        raise InvalidProjectFolderError(
+            f"INVALID_PROJECT_FOLDER: project folder {folder!r} is not one portable folder name{hint}"
         )
     return folder
 
@@ -673,7 +688,7 @@ def _closest_existing_key(
 def _bootstrap_registry_text() -> str:
     lines = [
         "# Project keys for research-notes and cross-cutting projects: list.",
-        "# exomem loads this at startup and auto-appends new keys on use.",
+        "# Evermatter loads this at startup and auto-appends new keys on use.",
         "",
         "projects:",
     ]
@@ -773,7 +788,7 @@ def plan_project_keys(
         # A caller may name the folder, so it is written as a quoted scalar.
         folder = yaml.safe_dump(item.folder, default_style='"', allow_unicode=True, width=1 << 16)
         text += (
-            "\n  # auto-registered by exomem\n"
+            "\n  # auto-registered by evermatter\n"
             f"  {item.key}:\n"
             f"    folder: {folder.strip()}\n"
             f"    category: {item.category}\n"

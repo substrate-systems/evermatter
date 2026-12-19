@@ -34,6 +34,7 @@ from __future__ import annotations
 import enum
 import json
 import logging
+import os
 import sqlite3
 import stat
 import threading
@@ -83,6 +84,10 @@ MEDIA_STORE_UNREADABLE = "the media store could not say whether this original wa
 #: contention, which the next event or sweep settles.
 BOUNDARY_BUSY = "the vault boundary was busy; the next event or sweep settles it"
 RENAME_PENDING = "the exact outside rename is waiting for revalidation"
+
+#: How often a periodic sweep hashes every owned file, whatever its version shows: an edit that keeps
+#: identity, size, modification time and change time is settled within this time.
+FULL_HASH_SECONDS = 86_400.0
 
 #: Paths settled by one store-thread job. A job holds the store thread, so a large change (a git
 #: pull) is cut into jobs that let a governed write run between them; each path is its own commit.
@@ -288,6 +293,13 @@ def _version(version: held_fs.FileVersion | None) -> str | None:
     return json.dumps(asdict(version), sort_keys=True, separators=(",", ":"))
 
 
+def _walk_matches(info: os.stat_result, version: held_fs.FileVersion) -> bool:
+    # On Windows the walk reports creation time in st_ctime, which survives an in-place edit.
+    return vault.STAT_GENERATION_TRUSTED and held_fs.stat_witness(info) == (
+        version.identity.device, version.identity.inode, version.size, version.mtime_ns, version.change_time_ns,
+    )
+
+
 def _still_settling(version: held_fs.FileVersion | None) -> bool:
     """Whether the file's bytes may still be moving: the ordinary import path's settle rule."""
     if version is None:
@@ -315,8 +327,16 @@ class Importer:
         #: The hash of each unowned Markdown file whose refresh left it with no row, because recall
         #: policy withholds it. Set only after that refresh committed.
         self._rowless: dict[str, str] = {}
-        #: The version and hash of each binary that the last sweep found equal to its record.
-        self._clean: dict[str, tuple[held_fs.FileVersion, str]] = {}
+        #: A stable held version and the hash that matched the store. A reliable walk can verify
+        #: that version without opening the file. On Windows only an open handle can do so.
+        self._hashed: dict[str, tuple[held_fs.FileVersion, str]] = {}
+        #: When the last sweep that trusted no kept version began (``time.monotonic``), None before the first.
+        self._full_hash_at: float | None = None
+        #: Each stored path that the media store keeps as an evicted or pooled original, with the
+        #: hashes that the store recorded for it when a sweep found it missing and the media store
+        #: answered SUPPRESS. A later sweep that is not full does not settle it again until its
+        #: hashes change or a file with one of them arrives.
+        self._evicted: dict[str, frozenset[str]] = {}
         self._rename_cursor = 0
         self._name_advice_cursor = ""
 
@@ -334,7 +354,7 @@ class Importer:
 
         A move event is a hint that pairs two paths; it never decides alone. A rename is imported as
         a rename only when the old file is gone and the new file holds the old file's exact bytes.
-        An event always hashes the file: only a sweep trusts a binary's unchanged version.
+        An event always hashes the file: only a sweep trusts a file's unchanged version.
         """
         report = ImportReport()
         with self._exclusive, self._filesystem() as filesystem:
@@ -343,47 +363,83 @@ class Importer:
             self._derive_media(report)
         return report
 
-    def sweep(self) -> ImportReport:
+    def sweep(self, *, on_listing: Callable[..., None] | None = None) -> ImportReport:
         """Hash every file that the store owns and settle what differs from the store's records.
 
-        The hash is the only test for a page, so an edit that keeps a file's size and modification
-        time is caught as any other. A binary that still shows the version that the last sweep
-        hashed (identity, size, modification and change time) is not read again: a binary can be
-        large, and its change time moves with every write. A stored path with no file is judged
+        A file whose walk shows the version that an earlier sweep hashed (identity, size,
+        modification and change time) is not opened again: its kept hash stands for its bytes, and is
+        still compared with the store's record and held deletes. An unreliable walk opens binaries
+        to check their native change time and hashes other files again. An edit that keeps
+        every field is caught by the full pass that trusts no kept version, once in
+        ``FULL_HASH_SECONDS``. A stored path with no file is judged
         missing only when the walk that looked for it was whole: a folder or file that the walk
-        could not read leaves its paths as they are.
+        could not read leaves its paths as they are. ``on_listing`` hears of each owned folder's listing
+        (``ownership.iter_owned``), which the listing cache compares with what it holds.
         """
         report = ImportReport()
         skipped: list[ownership.Skipped] = []
+        began = time.monotonic()
+        full = self._full_hash_at is None or began - self._full_hash_at >= FULL_HASH_SECONDS
         with self._exclusive, self._filesystem() as filesystem:
             self._retry_renames(filesystem, report)
             known = self._known_hashes()
             held_deletes = self._held_deletes()
             seen: set[str] = set()
-            clean: dict[str, tuple[held_fs.FileVersion, str]] = {}
+            hashed: dict[str, tuple[held_fs.FileVersion, str]] = {}
             differing: list[str] = []
-            owned_files = ownership.iter_owned(self._root, on_skip=skipped.append, include_relations=True)
+            arrived: set[str] = set()
+            owned_files = ownership.iter_owned(
+                self._root, on_skip=skipped.append, include_relations=True, on_listing=on_listing
+            )
             # Inside a periodic sweep's bulk pass, give way to requests between files (file_watcher).
             for owned in foreground_priority.yielding_in_bulk(owned_files):
                 rel = owned.rel
                 seen.add(rel)
-                binary = ownership.classify(rel) is ownership.Ownership.BINARY
-                disk = self._observe(
-                    filesystem, rel, report, trusted=self._clean.get(rel) if binary else None
-                )
-                if disk is None:
-                    continue
+                kept = None if full else self._hashed.get(rel)
+                if kept is None or not _walk_matches(owned.stat, kept[0]):
+                    binary = owned.ownership is ownership.Ownership.BINARY
+                    hashed_at = time.time_ns()
+                    disk = self._observe(filesystem, rel, report, trusted=kept if binary else None)
+                    if disk is None:
+                        continue
+                    sha256, version = disk.sha256, disk.version
+                    kept = None
+                    if version is not None and (binary or _walk_matches(owned.stat, version)):
+                        # The held change time is reliable even when the walk's change time is not.
+                        newest = max(version.mtime_ns, version.change_time_ns)
+                        if hashed_at - newest > vault.GENERATION_RACY_WINDOW_NS:
+                            kept = (version, sha256)
+                else:
+                    sha256 = kept[1]
                 # A held delete is settled even when the file is back with the recorded bytes: only
                 # the settle can tell a person's restore from a file that was never missing.
-                if disk.sha256 in known.get(rel, ()) and rel not in held_deletes:
+                if sha256 in known.get(rel, ()) and rel not in held_deletes:
                     report.unchanged += 1
-                    if binary and disk.version is not None:
-                        clean[rel] = (disk.version, disk.sha256)
+                    if kept is not None:
+                        hashed[rel] = kept
                 else:
                     differing.append(rel)
-            self._clean = clean
-            missing = [rel for rel in known if rel not in seen and not _below_any(rel, skipped)]
+                    arrived.add(sha256)
+            self._hashed = hashed
+            if full:
+                self._full_hash_at = began
+                self._evicted = {}
+            # An evicted original has no file, so without this memo every sweep re-settles it; the
+            # removal of a row whose binding vanished while its file stays absent waits for the
+            # next full pass. A file that arrived with its bytes may be its rename, which pairs
+            # only inside the settle, so that sweep settles it again.
+            carried: dict[str, frozenset[str]] = {}
+            missing: list[str] = []
+            for rel, hashes in known.items():
+                if rel in seen:
+                    continue
+                if self._evicted.get(rel) == hashes and not hashes & arrived:
+                    carried[rel] = hashes
+                elif not _below_any(rel, skipped):
+                    missing.append(rel)
             self._settle(filesystem, sorted({*differing, *missing}), {}, report)
+            suppressed = set(report.managed)
+            self._evicted = {**carried, **{rel: known[rel] for rel in missing if rel in suppressed}}
             unowned_from = datetime.now(UTC).isoformat(timespec="seconds")
             left_before = set(report.unjudged)
             self._sweep_unowned(filesystem, report)
@@ -699,23 +755,31 @@ class Importer:
     ) -> None:
         looks: dict[str, _Look] = {}
         pending = self._pending_endpoints(rels)
-        for rel in rels:
-            if rel in pending:
-                report.unjudged.setdefault(rel, RENAME_PENDING)
-            if rel in report.unjudged:
+        # A yield sits between chunks, never between a file's read and the read of its facts, which
+        # must stay close together.
+        for chunk in foreground_priority.yielding_in_bulk(_chunks(rels, APPLY_BATCH)):
+            observed: dict[str, OnDisk | None] = {}
+            for rel in chunk:
+                if rel in pending:
+                    report.unjudged.setdefault(rel, RENAME_PENDING)
+                if rel in report.unjudged:
+                    continue
+                if not self.takes(rel):
+                    self._judge_unowned(filesystem, rel, report)
+                    continue
+                disk = self._observe(filesystem, rel, report)
+                if rel not in report.unjudged:
+                    observed[rel] = disk
+            if not observed:
                 continue
-            if not self.takes(rel):
-                self._judge_unowned(filesystem, rel, report)
-                continue
-            disk = self._observe(filesystem, rel, report)
-            if rel in report.unjudged:
-                continue
-            facts = projector.read_facts(self._root, rel)
-            verdict = judge(facts, disk)
-            if verdict is Verdict.OWN:
-                report.unchanged += 1
-            else:
-                looks[rel] = _Look(rel, facts, disk, verdict)
+            batch = projector.observed_facts(self._root, observed)
+            for rel, disk in observed.items():
+                facts = batch[rel]
+                verdict = judge(facts, disk)
+                if verdict is Verdict.OWN:
+                    report.unchanged += 1
+                else:
+                    looks[rel] = _Look(rel, facts, disk, verdict)
         renames = _pair_renames(
             {rel: look for rel, look in looks.items() if ownership.relation_source(rel) is None}, moves,
         )
@@ -732,12 +796,12 @@ class Importer:
                 [rel for rename in refused for rel in (rename.src, rename.dst)], report
             )
         )
-        for chunk in _chunks(sorted(singles), APPLY_BATCH):
-            units: list[tuple[str, OnDisk | None]] = []
+        for chunk in foreground_priority.yielding_in_bulk(_chunks(sorted(singles), APPLY_BATCH)):
+            units: list[tuple[_Look, OnDisk | None]] = []
             for rel in chunk:
                 disk = self._bytes_to_keep(filesystem, looks[rel], report)
                 if rel not in report.unjudged:
-                    units.append((rel, disk))
+                    units.append((looks[rel], disk))
             self._apply(filesystem, units, report)
 
     def _case_only_renames(
@@ -799,7 +863,7 @@ class Importer:
         mode keeps it: a person's delete of a stored original reads the same way.
         """
         settled: list[str] = []
-        for rel in rels:
+        for rel in foreground_priority.yielding_in_bulk(rels):
             if ownership.relation_source(rel) is not None:
                 settled.append(rel)
                 continue
@@ -987,26 +1051,39 @@ class Importer:
     def _apply(
         self,
         filesystem: held_fs.HeldFilesystem,
-        units: list[tuple[str, OnDisk | None]],
+        units: list[tuple[_Look, OnDisk | None]],
         report: ImportReport,
     ) -> None:
-        def settle(writer: CollectionWriter, unit: tuple[str, OnDisk | None]) -> None:
+        def settle(writer: CollectionWriter, unit: tuple[_Look, OnDisk | None]) -> None:
             self._settle_one(writer, filesystem, *unit, report)
 
-        for rel, _disk in self._in_holds(units, settle):
-            report.unjudged[rel] = BOUNDARY_BUSY
+        for look, _disk in self._in_holds(units, settle):
+            report.unjudged[look.rel] = BOUNDARY_BUSY
 
     def _settle_one(
         self,
         writer: CollectionWriter,
         filesystem: held_fs.HeldFilesystem,
-        rel: str,
+        look: _Look,
         disk: OnDisk | None,
         report: ImportReport,
     ) -> None:
         """Decide one path inside the store thread's job, from facts read now: commit or hold."""
+        rel = look.rel
         facts = projector.read_facts(self._root, rel)
         verdict = judge(facts, disk)
+        # Rebuilding a relations block can scan every edge of a hub. Retry outside the writer hold
+        # if the queued rendering or the observed bytes changed since the first look.
+        if (
+            verdict is Verdict.ADOPT and facts.page is not None and facts.intent is not None
+            and facts.intent.operation == "write" and disk is not None
+            and (
+                facts != look.facts or look.disk is None or disk.version != look.disk.version
+                or disk.size != look.disk.size or disk.sha256 != look.disk.sha256
+            )
+        ):
+            report.deferred.append(rel)
+            return
         if verdict is Verdict.OWN:
             report.unchanged += 1
             return
@@ -1200,7 +1277,8 @@ class Importer:
 
     @staticmethod
     def _clear_held_delete(writer: CollectionWriter, rel: str) -> None:
-        with writer.handle.transaction() as tx:
+        # A hold is the vault store's own row: no collection's release reads it.
+        with writer.handle.transaction(collection_free=True) as tx:
             tx.execute("DELETE FROM store_held WHERE path = ? AND kind = ?", (rel, HELD_DELETE))
 
     def _hold(
@@ -1217,7 +1295,8 @@ class Importer:
         revision = stored.revision if stored is not None else None
         if ownership.relation_source(rel) is not None and facts.manifest is not None:
             revision = facts.manifest.revision
-        with writer.handle.transaction() as tx:
+        # A hold is the vault store's own row: no collection's release reads it.
+        with writer.handle.transaction(collection_free=True) as tx:
             projector.record_held(
                 tx,
                 rel,
@@ -1383,7 +1462,8 @@ class Importer:
         """
 
         def work(writer: CollectionWriter) -> None:
-            with writer.handle.transaction() as tx:
+            # The sweep's record is the vault store's own `store_meta` key: no collection's release reads it.
+            with writer.handle.transaction(collection_free=True) as tx:
                 row = tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()
                 record = {
                     "revision": None if row is None else row[0],

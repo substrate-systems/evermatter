@@ -3,7 +3,7 @@
 # scripts/install-service.sh renders and installs this unit.
 
 [Unit]
-Description=exomem: managed Knowledge Base MCP server
+Description=Evermatter: managed Knowledge Base MCP server
 After=network-online.target
 Wants=network-online.target
 

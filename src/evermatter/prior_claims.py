@@ -13,15 +13,23 @@ An unavailable or older index claims nothing: no read scans the vault for lineag
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Mapping
+from itertools import islice
 from pathlib import Path
 from typing import TypeVar
 
+from . import request_budget
 from .governance import trusted_views
 
 _T = TypeVar("_T")
+_CLAIMANT_BATCH = 32
+
+
+class _AdmissionError(Exception):
+    """Keep admission failures outside the prior index's unavailable-index handling."""
 
 
 def _index_files(vault_root: Path) -> tuple[bool, Path]:
@@ -174,8 +182,10 @@ class PriorClaims:
     def _reservations(self) -> dict[str, tuple[str, ...]]:
         if self._reserved is None:
             reserved: dict[str, list[str]] = {}
-            for key, paths in self._by_key.items():
-                reserved.setdefault(reservation_key(key), []).extend(paths)
+            # From the raw prior paths, through the one function that `reserving` looks up with: the `_by_key`
+            # keys have lost one case-sensitive `.md` already, so a second strip made `X.md.md` reserve `X.md`.
+            for prior, path, _stem in self._rows:
+                reserved.setdefault(reservation_key(prior), []).append(path)
             self._reserved = {key: tuple(dict.fromkeys(value)) for key, value in reserved.items()}
         return self._reserved
 
@@ -230,6 +240,64 @@ def from_connection(vault_root: Path, conn: sqlite3.Connection) -> PriorClaims:
     return PriorClaims(vault_root, True, [(str(a), str(b), str(c)) for a, b, c in rows], conn)
 
 
+def claimants_for_keys(
+    vault_root: Path,
+    keys: Iterable[str],
+    visible: Callable[[set[str]], set[str]],
+) -> dict[str, set[str]]:
+    """Read two live, visible claimants per key at most, in bounded batches."""
+    from .collection_store.connection import CollectionStoreError
+
+    spellings = {key + ".md": key for key in keys}
+    # Older lineage entries can omit the Markdown suffix. A key ending in .md names a doubled suffix.
+    spellings.update((key, key) for key in tuple(spellings.values()) if not key.endswith(".md"))
+    if not spellings:
+        return {}
+
+    def query(conn: sqlite3.Connection) -> dict[str, set[str]]:
+        paths = trusted_views.source(conn, "prior_paths")
+        if not conn.in_transaction:
+            conn.execute("BEGIN")
+        witnesses = {key: set() for key in spellings.values()}
+        active = dict.fromkeys(sorted(spellings), "")
+        while active:
+            request_budget.checkpoint()
+            window = dict(islice(active.items(), _CLAIMANT_BATCH))
+            rows = conn.execute(  # noqa: S608 - the table is a trusted schema source.
+                f"SELECT p.prior_path,p.path FROM json_each(?) r CROSS JOIN {paths} p "
+                "WHERE p.prior_path = json_extract(r.value, '$[0]') "
+                f"AND p.path IN (SELECT w.path FROM {paths} w "
+                "WHERE w.prior_path = json_extract(r.value, '$[0]') "
+                "AND w.path > json_extract(r.value, '$[1]') ORDER BY w.path LIMIT ?) "
+                "ORDER BY p.prior_path,p.path",
+                (json.dumps(list(window.items())), _CLAIMANT_BATCH),
+            ).fetchall()
+            try:
+                admitted = visible({path for _prior, path in rows}) if rows else set()
+            except (sqlite3.Error, CollectionStoreError) as error:
+                raise _AdmissionError from error
+            grouped = {prior: [] for prior in window}
+            for prior, path in rows:
+                grouped[prior].append(path)
+                found = witnesses[spellings[prior]]
+                if path in admitted and len(found) < 2:
+                    found.add(path)
+            for prior in window:
+                del active[prior]
+            active.update({
+                prior: max(batch)
+                for prior, batch in grouped.items()
+                if len(batch) == _CLAIMANT_BATCH and len(witnesses[spellings[prior]]) < 2
+            })
+        return witnesses
+
+    stored, _ = _index_files(vault_root)
+    try:
+        return _read(vault_root, stored, query) or {}
+    except _AdmissionError as error:
+        raise error.__cause__ or error from None
+
+
 _CACHE: dict[str, tuple[tuple[object, ...], PriorClaims]] = {}
 _CACHE_LOCK = threading.Lock()
 
@@ -277,17 +345,16 @@ def _live(vault_root: Path, rel: str) -> bool:
 
 
 def reserved_claimants(
-    vault_root: Path, rel: str, *, own: str | None = None, newest: bool = False
+    vault_root: Path, rel: str, *, own: str | Iterable[str] | None = None, newest: bool = False
 ) -> tuple[str, ...]:
     """The live pages that claim `rel`, in any spelling of its name, as a prior path.
 
-    None when `own` is one of them: `own` is the current path of a page that moves to `rel`, and
-    a move back into the page's own lineage takes the path it left.
+    None when `own` is one of them: `own` is the current path of a page that moves to `rel`, or of
+    each page that one move carries, and a move back into their own lineage takes the path it left.
     """
     claimants = current(vault_root, newest=newest).reserving(rel)
-    if not claimants or (
-        own is not None and reservation_key(own) in {reservation_key(path) for path in claimants}
-    ):
+    owned = {reservation_key(path) for path in ((own,) if isinstance(own, str) else own or ())}
+    if not claimants or owned & {reservation_key(path) for path in claimants}:
         return ()
     return tuple(path for path in claimants if _live(vault_root, path))
 
@@ -302,7 +369,7 @@ class ReservedPathError(ValueError):
 
 
 def require_unreserved(
-    vault_root: Path, rel: str, *, own: str | None = None, newest: bool = True
+    vault_root: Path, rel: str, *, own: str | Iterable[str] | None = None, newest: bool = True
 ) -> None:
     """Refuse a write that would take `rel` while a live page claims it as a prior path.
 
@@ -339,7 +406,7 @@ def require_unreserved(
 def reserved_names(vault_root: Path, folder_rel: str) -> frozenset[str]:
     """The name keys (`reservation_key` plus `.md`) of claimed prior paths in `folder_rel`.
 
-    `unique_path` compares a candidate file name by the same key.
+    `unique_path` folds these keys to NFKC, as it does a candidate's, before it compares them.
     """
     return current(vault_root).names_in(folder_rel)
 

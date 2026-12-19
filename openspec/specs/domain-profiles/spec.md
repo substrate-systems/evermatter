@@ -93,7 +93,8 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 - **WHEN** the response assembles the profile block
 - **THEN** Every line SHALL pass the same unit and terminal egress checks as stance lines.
 - **AND** A caller-withheld page or unit SHALL affect no count and no generation.
-- **AND** State SHALL be `ready` when at least one profile is served or `unchanged`, `empty` when the turn touches no domain with a profile, and `unavailable` when compilation fails or, for a non-empty turn, no reading could run while profile pages exist.
+- **AND** State SHALL be `ready` when at least one profile is served or `unchanged`, `empty` when the turn touches no domain with a profile, and `unavailable` when compilation fails or, for a non-empty turn, no reading could run while profile pages exist and no working subject's domain has a profile page the caller sees.
+- **AND** When no reading could run and such a subject exists, the block SHALL serve the subject's domains with `selection` `none`.
 - **AND** A compilation failure SHALL leave the map, stance, skills and turn context available.
 
 #### Scenario: A gaming question carries the gaming profile
@@ -146,6 +147,22 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 
 - **WHEN** the same turn is compiled once with profiles on and once with them off
 - **THEN** the map, the turn slice, the task candidates and `budget.used_chars` are the same
+
+#### Scenario: A known subject's goals survive an unrun selection
+
+- **WHEN** a non-empty turn carries a `workspace` that equals a registered project key, the project's domain has a visible profile page, and neither selection reading can run
+- **THEN** `selection` is `none`, the block is `ready`, and the project's profile is served
+
+#### Scenario: A known subject whose profile admits no line stays unknown
+
+- **WHEN** a non-empty turn carries a known project, neither selection reading can run, and the project's visible profile page admits no line
+- **THEN** the block is `unavailable`, not `empty`
+
+#### Scenario: The reply says the turn's own topics were not read
+
+- **WHEN** the block is `ready` with `selection` `none` for a non-empty turn, whether the profile is served or `unchanged`
+- **THEN** `limits` states that the turn's own topics were not checked and only the project's goals were looked up
+- **AND** an empty turn adds no such limit
 
 ### Requirement: Profiles are session context
 
@@ -354,3 +371,24 @@ A block that carries no `about`, as an older service sends, SHALL render under t
 #### Scenario: An older service's block renders under a bare label
 - **WHEN** the hook renders a served profile whose block carries no `about`
 - **THEN** the first line is `- profiles:` alone, followed by the profile lines
+
+### Requirement: A profile names the project it came from
+
+Each served or omitted profile entry that a working subject brought SHALL carry `subjects`: one `{label, how}` per such subject.
+`how` SHALL be `repository`, `workspace` or `folder`.
+
+An entry that the turn selected on its own, or that is an ancestor, SHALL carry no `subjects` key.
+With `budgets.profile_subject_domains_max` at 0, no entry SHALL name a project.
+The block itself SHALL carry no `subjects` key.
+
+#### Scenario: A subject says what found it
+- **WHEN** a recall's repository key matches project `atlas`, whose domain has a visible profile
+- **THEN** that domain's entry carries `subjects` with `atlas`'s label and `how` `repository`
+
+#### Scenario: Only the project's own profile names it
+- **WHEN** a games turn carries `workspace` `atlas`, whose domain is `cooking`
+- **THEN** the `cooking` entry names `atlas`, and the `games` entry and its ancestor carry no `subjects` key
+
+#### Scenario: A hidden profile names no project
+- **WHEN** the bound project's domain has no profile page the caller can see
+- **THEN** no entry carries `subjects`

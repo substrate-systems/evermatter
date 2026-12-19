@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
-from evermatter import command_surface, metrics, runtime_resources, server
+from evermatter import command_surface, metrics, runtime_resources, server, serving_vault
 from evermatter import server as server_module
 from evermatter.cli_ops import OpError
 from evermatter.governance import principal as principal_module
@@ -72,8 +72,8 @@ def test_successful_call_bumps_success_counter_exactly_once(monkeypatch: pytest.
 
     assert result == {"ok": True}
     counters = _counters(metrics.snapshot())
-    assert counters[("exomem_tool_calls_total", (("outcome", "success"), ("tool", "mutate")))] == 1
-    assert ("exomem_tool_calls_total", (("outcome", "failure"), ("tool", "mutate"))) not in counters
+    assert counters[("evermatter_tool_calls_total", (("outcome", "success"), ("tool", "mutate")))] == 1
+    assert ("evermatter_tool_calls_total", (("outcome", "failure"), ("tool", "mutate"))) not in counters
 
 
 def test_op_error_logs_tool_failure_and_bumps_metrics(
@@ -89,9 +89,9 @@ def test_op_error_logs_tool_failure_and_bumps_metrics(
     caplog.set_level(logging.WARNING)
     result = bound()
 
-    assert set(result) == {"error"}
+    assert set(result) == {"error", "store"}
     assert result["error"]["code"] == "MUTATION_BUSY"
-    assert result["error"]["message"].endswith("Nothing was saved.")
+    assert result["error"]["message"].endswith(f"Nothing was saved. {serving_vault.FAILED_WRITE_RULE}")
 
     record = next(r for r in caplog.records if getattr(r, "event", None) == "tool_failure")
     assert record.fields["tool"] == "mutate"
@@ -103,8 +103,8 @@ def test_op_error_logs_tool_failure_and_bumps_metrics(
 
     snap = metrics.snapshot()
     counters = {(c["name"], tuple(sorted(c["labels"].items()))): c["value"] for c in snap["counters"]}
-    assert counters[("exomem_tool_calls_total", (("outcome", "failure"), ("tool", "mutate")))] == 1
-    assert counters[("exomem_tool_failures_total", (("code", "MUTATION_BUSY"), ("tool", "mutate")))] == 1
+    assert counters[("evermatter_tool_calls_total", (("outcome", "failure"), ("tool", "mutate")))] == 1
+    assert counters[("evermatter_tool_failures_total", (("code", "MUTATION_BUSY"), ("tool", "mutate")))] == 1
 
 
 def test_op_error_message_truncated_to_300_chars(
@@ -378,7 +378,7 @@ def test_rest_op_error_logs_rest_failure_and_bumps_metrics(
     snap = metrics.snapshot()
     counters = {(c["name"], tuple(sorted(c["labels"].items()))): c["value"] for c in snap["counters"]}
     assert counters[
-        ("exomem_tool_failures_total", (("code", payload["error"]["code"]), ("tool", "remember")))
+        ("evermatter_tool_failures_total", (("code", payload["error"]["code"]), ("tool", "remember")))
     ] == 1
 
 
@@ -396,10 +396,10 @@ def test_rest_success_bumps_success_counter_exactly_once(
     assert response.status_code == 200, response.text
     counters = _counters(metrics.snapshot())
     assert counters[
-        ("exomem_tool_calls_total", (("outcome", "success"), ("tool", "ask_memory")))
+        ("evermatter_tool_calls_total", (("outcome", "success"), ("tool", "ask_memory")))
     ] == 1
     assert (
-        "exomem_tool_calls_total",
+        "evermatter_tool_calls_total",
         (("outcome", "failure"), ("tool", "ask_memory")),
     ) not in counters
 

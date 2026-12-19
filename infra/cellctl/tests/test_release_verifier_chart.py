@@ -10,7 +10,13 @@ import pytest
 from keycustodian.cells import LEGACY_NAMESPACE_PREFIX
 
 from .test_key_custodian_chart import _namespace_pattern, _scope_rule
-from .test_platform_chart_headers import HELM, _find, _helm_template, _helm_template_result
+from .test_platform_chart_headers import (
+    HELM,
+    PLATFORM_CHART,
+    _find,
+    _helm_template,
+    _helm_template_result,
+)
 
 pytestmark = pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 
@@ -36,6 +42,7 @@ def test_the_verifier_renders_nothing_until_it_is_switched_on() -> None:
 
 def test_the_verifier_takes_the_repository_pairs_the_workflow_and_the_family_from_the_values_the_cluster_admits() -> None:
     """Defect: the verifier checks a list of its own, so it qualifies images that the cell admission refuses or skips one it admits."""
+    profile = json.loads((PLATFORM_CHART / "files/image-admission-v1.json").read_text(encoding="utf-8"))
     pairs = [{"repository": "ghcr.io/example/cell", "builder": "example/cell"},
              {"repository": "ghcr.io/example/older", "builder": "Example/older"}]
     job = _cron_job("--set-json", f"cellctl.cellImageRepositories={json.dumps(pairs)}",
@@ -47,9 +54,8 @@ def test_the_verifier_takes_the_repository_pairs_the_workflow_and_the_family_fro
         "--repository=ghcr.io/example/older=Example/older",
         "--workflow=.github/workflows/ship.yml",
         "--family=runtime",
-        "--predicate-type=https://evermatter.ai/attestations/image-family/v1",
-        # Last: an older verifier image keeps only the last one, and the signer still emits this type.
-        "--predicate-type=https://exomem.dev/attestations/image-family/v1",
+        # Last: an older verifier image keeps only the last one, and the signer emits that type.
+        *(f"--predicate-type={kind}" for kind in profile["acceptedFamilyPredicateTypes"]),
         "--deadline-seconds=240",
     ]
 

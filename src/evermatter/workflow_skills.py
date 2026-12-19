@@ -1,7 +1,7 @@
 """Workflow-skill manifest helpers.
 
 The canonical skill documents live inside the shipped `_Schema/` scaffold so
-`exomem init`, `exomem install-skill`, and `bootstrap()` all describe the same
+`evermatter init`, `evermatter install-skill`, and `bootstrap()` all describe the same
 product surface.
 """
 
@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +23,6 @@ CORE_SKILL_NAME = "evermatter"
 LEGACY_SKILL_NAME = "exomem"
 WORKFLOW_SKILLS_DIR = Path(__file__).parent / "_scaffold" / "_Schema" / "workflow-skills"
 WORKFLOW_SKILLS_INDEX = WORKFLOW_SKILLS_DIR / "index.yaml"
-_SKILL_CONTRACT_LINE = re.compile(r"(?m)^  skill_contract: [^\r\n]*(?:\r?\n)?")
 
 
 def _schema_root(schema_root: Path | None = None) -> Path:
@@ -64,78 +62,43 @@ def _frontmatter_parts(text: str, source: Path) -> tuple[str, str, str]:
     return text[:4], text[4:end], text[end:]
 
 
-def _metadata_contract_line(lines: list[str]) -> int | None:
-    in_metadata = False
-    for index, line in enumerate(lines):
-        if line == "metadata:\n":
-            in_metadata = True
-            continue
-        if in_metadata and line and not line[0].isspace():
-            return None
-        if in_metadata and _SKILL_CONTRACT_LINE.fullmatch(line):
-            return index
-    return None
+def skills_digest(schema_root: Path | None = None) -> str:
+    """Hash the text of every skill, so that evaluation evidence names the exact text it ran on.
 
-
-def _contract_text(source: Path) -> str:
-    text = source.read_text(encoding="utf-8").replace("\r\n", "\n")
-    if source.name != "SKILL.md":
-        return text
-    prefix, frontmatter, body = _frontmatter_parts(text, source)
-    lines = frontmatter.splitlines(keepends=True)
-    contract_line = _metadata_contract_line(lines)
-    if contract_line is not None:
-        del lines[contract_line]
-    return prefix + "".join(lines) + body
-
-
-def skill_contract(schema_root: Path | None = None) -> str:
-    """Hash the canonical operating rules without their self-referential stamp."""
-    payload = {relative: _contract_text(source) for relative, source in contract_sources(schema_root)}
+    No skill carries this value: one edited word would change it in every skill, and any two branches that edit a
+    skill would conflict.
+    """
+    payload = {
+        relative: source.read_text(encoding="utf-8").replace("\r\n", "\n")
+        for relative, source in contract_sources(schema_root)
+    }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def refresh_skill_contract_stamps(schema_root: Path | None = None) -> str:
-    """Stamp each canonical SKILL.md with the current contract digest."""
-    root = _schema_root(schema_root)
-    digest = skill_contract(root)
-    for _, source in contract_sources(root):
+def skill_contract() -> str | None:
+    """The ``metadata.skill_contract`` of a skill packaged with this server: its release.
+
+    None when the install names no release; then no skill can prove that it is this server's.
+    """
+    from . import package_skills
+
+    release = package_skills.release_version()
+    return None if release == package_skills.RELEASE_PLACEHOLDER else release
+
+
+def validate_skill_contract(schema_root: Path | None = None) -> None:
+    """Reject a source skill that does not leave its ``metadata.skill_contract`` for packaging to fill."""
+    from .package_skills import RELEASE_PLACEHOLDER
+
+    for _, source in contract_sources(schema_root):
         if source.name != "SKILL.md":
             continue
         text = source.read_text(encoding="utf-8").replace("\r\n", "\n")
-        prefix, frontmatter, body = _frontmatter_parts(text, source)
-        lines = frontmatter.splitlines(keepends=True)
-        replacement = f"  skill_contract: {digest}\n"
-        contract_line = _metadata_contract_line(lines)
-        if contract_line is not None:
-            lines[contract_line] = replacement
-        else:
-            try:
-                metadata_line = lines.index("metadata:\n")
-            except ValueError as error:
-                raise ValueError(f"{source}: missing metadata frontmatter") from error
-            lines.insert(metadata_line + 1, replacement)
-        source.write_text(prefix + "".join(lines) + body, encoding="utf-8", newline="\n")
-    return digest
-
-
-def validate_skill_contract(schema_root: Path | None = None) -> str:
-    """Reject a packaged skill set whose stamped sources no longer match."""
-    root = _schema_root(schema_root)
-    digest = skill_contract(root)
-    for _, source in contract_sources(root):
-        if source.name != "SKILL.md":
-            continue
-        text = source.read_text(encoding="utf-8").replace("\r\n", "\n")
-        if not text.startswith("---\n") or "\n---\n" not in text[4:]:
-            raise ValueError(f"{source}: missing frontmatter")
-        raw_frontmatter = text[4 : text.index("\n---\n", 4)]
-        frontmatter = yaml.safe_load(raw_frontmatter) or {}
+        frontmatter = yaml.safe_load(_frontmatter_parts(text, source)[1]) or {}
         metadata = frontmatter.get("metadata") if isinstance(frontmatter, dict) else None
-        if not isinstance(metadata, dict) or metadata.get("skill_contract") != digest:
-            raise ValueError(f"{source}: skill contract stamp is stale")
-    return digest
+        if not isinstance(metadata, dict) or metadata.get("skill_contract") != RELEASE_PLACEHOLDER:
+            raise ValueError(f"{source}: metadata.skill_contract must be {RELEASE_PLACEHOLDER}")
 
 
 def load_index() -> dict[str, Any]:
@@ -152,14 +115,21 @@ def load_index() -> dict[str, Any]:
     return data
 
 
-def legacy_skill_name(name: str) -> str:
-    """The name that the core or a workflow skill ``name`` carried before the rename."""
-    return LEGACY_SKILL_NAME + name.removeprefix(CORE_SKILL_NAME)
-
-
 def list_skills() -> list[dict[str, Any]]:
     """Return workflow-skill manifest entries in configured order."""
     return list(load_index()["skills"])
+
+
+def earlier_skill_names(name: str) -> list[str]:
+    """Every name that an installed copy of the core or workflow skill ``name`` may still carry.
+
+    These are its ``former_names`` in the index, oldest first, and the ``exomem`` spelling of its
+    oldest name. A later name never shipped under ``exomem``, so a folder that carries it is the
+    user's own.
+    """
+    former = [str(old) for skill in list_skills() if skill["name"] == name for old in skill.get("former_names", [])]
+    oldest = former[0] if former else name
+    return [*former, LEGACY_SKILL_NAME + oldest.removeprefix(CORE_SKILL_NAME)]
 
 
 def source_dir(name: str) -> Path:

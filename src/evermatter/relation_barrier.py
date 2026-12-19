@@ -24,7 +24,7 @@ absent one, and the menu is built from the writer's own page and the pages the w
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
@@ -92,13 +92,14 @@ FALLBACK_PROSE_CLAUSE = (
     " When the evidence states no relation at all, drop the edge and keep the link in the body "
     "as a prose link."
 )
-#: What a preview that lists weak relations tells the agent to do next.
-WEAK_PREVIEW_NEXT_ACTION = (
+#: What a preview that lists weak relations tells the agent to do next; `call` and `proof` name the call that commits.
+_WEAK_PREVIEW_STEP = (
     "This write adds a weak relation, which says the least that could be true. Read `weak_relations`: "
-    "each lists the relations that could replace it. Send the same call with `review` set to this "
-    "preview's `review_token` only when the weak relation is the truest one; otherwise name a listed "
-    "relation instead."
+    "each lists the relations that could replace it. Send {call} with {proof} only when the weak "
+    "relation is the truest one; otherwise name a listed relation instead."
 )
+WEAK_PREVIEW_PROOF = "`review` set to this preview's `review_token`"
+WEAK_PREVIEW_NEXT_ACTION = _WEAK_PREVIEW_STEP.format(call="the same call", proof=WEAK_PREVIEW_PROOF)
 #: The remediation each refusal code carries when its refusal does not state its own.
 REMEDIATIONS = {
     CODE: REMEDIATION,
@@ -111,19 +112,55 @@ REMEDIATIONS = {
 UNTYPED_CODES = frozenset({CODE, ENTITY_CODE, PLAIN_LINK_CODE})
 
 
-def is_untyped_refusal(error: BaseException | None) -> bool:
-    """Whether `error`, or the error that it was raised from, is the barrier's refusal of a generic relation or a plain link.
+def generic_lines_refusal(
+    registry: relation_registry.RelationRegistry,
+    lines: Iterable[tuple[str, str]],
+    *,
+    writer: str | None = None,
+) -> Refusal | None:
+    """The refusal of a write for the generic relations among its own relation lines, or None.
 
-    A writer wraps the barrier's `SemanticWriteError` in its own error type (`NoteError`, `EditError`),
-    and the surface wraps that again, so the code is read down the `__cause__` chain.
+    `lines` are the (relation, target) pairs that the write authors. `evaluate` refuses a generic relation
+    whatever its target, even a page that does not exist yet, so these lines and the registry decide it. The
+    caller vouches for what else `evaluate` reads: the page is live and is not an entity, and every edge is new.
+    The reason and remediation are the commit's. The options are the registry's menu with neither page known,
+    where the commit ranks the menu for both pages.
+    """
+    generic: dict[tuple[str, str], None] = {}
+    for relation, target in lines:
+        canonical = registry.resolve(relation).canonical
+        if canonical is not None and registry.is_generic(canonical):
+            generic.setdefault((relation, target), None)
+    if not generic:
+        return None
+    relation, target = next(iter(generic))
+    return Refusal(
+        relation_options.ranked_options(registry, None, None, None),
+        relation,
+        target,
+        len(generic),
+        registry.link_key,
+        writer,
+        named=relation_options.named_relations(registry),
+    )
+
+
+def causes(error: BaseException | None) -> Iterator[BaseException]:
+    """`error` and the errors it was raised from, each once.
+
+    A writer wraps a refusal in its own error type (`NoteError`, `EditError`, `ObserveMemoryError`), and the surface
+    wraps that again, so a refusal's code is read down the `__cause__` chain.
     """
     seen: set[int] = set()
     while error is not None and id(error) not in seen:
-        if getattr(error, "code", None) in UNTYPED_CODES:
-            return True
         seen.add(id(error))
+        yield error
         error = error.__cause__
-    return False
+
+
+def is_untyped_refusal(error: BaseException | None) -> bool:
+    """Whether `error`, or the error that it was raised from, is the barrier's refusal of a generic relation or a plain link."""
+    return any(getattr(cause, "code", None) in UNTYPED_CODES for cause in causes(error))
 
 
 #: A `## Relations` bullet and a `related:` entry both author a plain link; a body wikilink (a prose
@@ -138,10 +175,12 @@ MAX_LISTED_EDGES = 8
 Weak = Literal["refuse", "list", "skip"]
 
 
-def weak_preview_next_action(edges: Sequence[WeakEdge]) -> str:
+def weak_preview_next_action(
+    edges: Sequence[WeakEdge], proof: str = WEAK_PREVIEW_PROOF, call: str = "the same call",
+) -> str:
     """What a preview that lists these weak relations tells the agent to do next."""
     prose = any(not edge.entities for edge in edges)
-    return WEAK_PREVIEW_NEXT_ACTION + (FALLBACK_PROSE_CLAUSE if prose else "")
+    return _WEAK_PREVIEW_STEP.format(call=call, proof=proof) + (FALLBACK_PROSE_CLAUSE if prose else "")
 
 
 def _edge(writer: str | None, key: str, target: str) -> str:
@@ -218,6 +257,9 @@ class Refusal:
     code: str = CODE
     #: Whether both pages are entities, so no prose link answers the edge.
     entities: bool = False
+    #: The relations the reason names, from the registry alone (`relation_options.named_relations`), so a refusal at
+    #: the call says what the commit says. An edge between two entities names the top of its ranked menu instead.
+    named: tuple[str, ...] = ()
 
     def details(self) -> dict[str, Any]:
         return {
@@ -243,13 +285,14 @@ class Refusal:
         kind = "a plain link" if self.code != CODE else "a generic relation"
         edges = kind if self.count == 1 else f"{self.count} {kind.removeprefix('a ')}s"
         if self.entities:
+            listed = relation_options.such_as(agent_refusal.ranked_without_link(self.options, self.link))
             return (
                 f"the write adds {edges} between two entities; name a "
-                "specific relation, propose one, or leave the edge out"
+                f"specific relation that the evidence states{listed}, propose one, or leave the edge out"
             )
         return (
-            f"the write adds {edges}; name a specific relation, propose one, or keep the "
-            "link in the body as a prose link"
+            f"the write adds {edges}; name a specific relation that the evidence states"
+            f"{relation_options.such_as(self.named)}, propose one, or keep the link in the body as a prose link"
         )
 
     def _routes(self) -> dict[str, Any]:
@@ -683,6 +726,7 @@ def evaluate(
                     writer,
                     code=code,
                     entities=code == ENTITY_CODE or _between_entities(page, corpus, fact),
+                    named=relation_options.named_relations(registry),
                 )
             )
     if not weak_edges:

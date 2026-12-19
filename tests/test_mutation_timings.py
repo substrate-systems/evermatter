@@ -11,7 +11,7 @@ These tests pin the write-side instrument:
 * the response staying byte-identical when the instrument is not asked for,
 * a forced validity-stamp mismatch showing up as a real `commit.revalidate`
   span rather than silently doubling the write,
-* the unconditional `exomem_write_*` service histograms — including the one
+* the unconditional `evermatter_write_*` service histograms — including the one
   emitted when the mutation boundary is never acquired at all,
 * the phase label that keeps a revalidation's nested preflight from being
   double-counted as a second first-attempt preflight,
@@ -247,22 +247,22 @@ def test_write_emits_the_write_service_histograms(tmp_path: Path) -> None:
     histograms = _histograms()
     names = {name for name, _ in histograms}
     assert {
-        "exomem_write_preflight_ms",
-        "exomem_write_corpus_context_ms",
-        "exomem_write_boundary_acquire_ms",
-        "exomem_write_commit_ms",
+        "evermatter_write_preflight_ms",
+        "evermatter_write_corpus_context_ms",
+        "evermatter_write_boundary_acquire_ms",
+        "evermatter_write_commit_ms",
     } <= names
-    assert "exomem_write_revalidate_ms" not in names
+    assert "evermatter_write_revalidate_ms" not in names
     # Underscore names, never dots: dots are illegal in Prometheus/OpenMetrics
-    # and the rest of the registry is already `exomem_*`.
+    # and the rest of the registry is already `evermatter_*`.
     assert not any(name.startswith(("write.", "corpus.")) for name in names)
     ok = (("operation", "edit"), ("outcome", "ok"), ("phase", "initial"))
-    assert ("exomem_write_commit_ms", ok) in histograms
-    assert ("exomem_write_preflight_ms", ok) in histograms
+    assert ("evermatter_write_commit_ms", ok) in histograms
+    assert ("evermatter_write_preflight_ms", ok) in histograms
 
     metrics_module.reset()
     _direct_write(tmp_path / "stale", bump=True, timings=None)
-    assert "exomem_write_revalidate_ms" in {
+    assert "evermatter_write_revalidate_ms" in {
         name for name, _ in _histograms()
     }
 
@@ -283,14 +283,14 @@ def test_revalidation_preflight_is_labelled_apart_from_the_first_attempt(
     phases = {
         labels
         for name, entry in _histograms()
-        if name == "exomem_write_preflight_ms"
+        if name == "evermatter_write_preflight_ms"
         for labels in [dict(entry).get("phase")]
     }
     assert phases == {"initial", "revalidate"}
     corpus_phases = {
         dict(entry).get("phase")
         for name, entry in _histograms()
-        if name == "exomem_write_corpus_context_ms"
+        if name == "evermatter_write_corpus_context_ms"
     }
     assert corpus_phases == {"initial", "revalidate"}
 
@@ -313,7 +313,7 @@ def test_validate_only_preflight_is_labelled_a_preview(tmp_path: Path) -> None:
     phases = {
         dict(entry).get("phase")
         for name, entry in _histograms()
-        if name.startswith("exomem_write_")
+        if name.startswith("evermatter_write_")
     }
     assert phases == {"preview"}
 
@@ -354,8 +354,8 @@ def test_boundary_acquire_is_measured_even_when_acquisition_fails(
 
     histograms = _histograms()
     failed = (("operation", "edit"), ("outcome", "error"), ("phase", "initial"))
-    assert ("exomem_write_boundary_acquire_ms", failed) in histograms
-    assert ("exomem_write_commit_ms", failed) in histograms
+    assert ("evermatter_write_boundary_acquire_ms", failed) in histograms
+    assert ("evermatter_write_commit_ms", failed) in histograms
     # The wait is on the collector too, not only in the histogram.
     boundary = timings.as_dict()
     assert isinstance(boundary["boundary"]["waited_ms"], float)
@@ -602,10 +602,10 @@ def test_corpus_metrics_carry_caller_and_outcome(tmp_path: Path, monkeypatch) ->
         (item["name"], item["labels"].get("caller"), item["labels"].get("outcome"))
         for item in metrics_module.snapshot()["histograms"]
     }
-    assert ("exomem_corpus_census_walk_ms", "unknown", "rebuild") in observed
-    assert ("exomem_corpus_build_ms", "unknown", "rebuild") in observed
-    assert ("exomem_corpus_census_walk_ms", "write", "hit") in observed
-    assert ("exomem_corpus_build_ms", "write", "rebuild") not in observed
+    assert ("evermatter_corpus_census_walk_ms", "unknown", "rebuild") in observed
+    assert ("evermatter_corpus_build_ms", "unknown", "rebuild") in observed
+    assert ("evermatter_corpus_census_walk_ms", "write", "hit") in observed
+    assert ("evermatter_corpus_build_ms", "write", "rebuild") not in observed
 
 
 def test_a_walk_nobody_consumed_is_not_reported_as_a_rebuild(
@@ -634,9 +634,9 @@ def test_a_walk_nobody_consumed_is_not_reported_as_a_rebuild(
         (item["name"], item["labels"].get("outcome"))
         for item in metrics_module.snapshot()["histograms"]
     }
-    assert ("exomem_corpus_census_walk_ms", "aborted") in observed
-    assert ("exomem_corpus_census_walk_ms", "rebuild") not in observed
-    assert ("exomem_corpus_build_ms", "rebuild") not in observed
+    assert ("evermatter_corpus_census_walk_ms", "aborted") in observed
+    assert ("evermatter_corpus_census_walk_ms", "rebuild") not in observed
+    assert ("evermatter_corpus_build_ms", "rebuild") not in observed
 
 
 _DRAFT_ID = "00000000-0000-4000-8000-0000000005b2"

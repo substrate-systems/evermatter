@@ -14,9 +14,10 @@ import re
 import stat
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
+from itertools import islice
 from pathlib import Path
 from typing import TypeVar
 
@@ -24,6 +25,7 @@ from . import (
     access,
     deferred_index,
     document_containers,
+    foreground_priority,
     held_fs,
     media_engines,
     media_jobs,
@@ -34,6 +36,7 @@ from . import (
     rename_journal,
     reserved_paths,
     sensitivity_classes,
+    serving_vault,
     speech_tracks,
     temporal,
 )
@@ -390,6 +393,11 @@ def reconcile_media(
     sidecar; a plan that writes one still takes `commit_guard`.
     """
     vault = Path(vault_root).resolve()
+    if serving_vault.frozen(vault):
+        # A read-only process queues no new media job (D12); a writable process finds the file on its next pass.
+        if explicit:
+            raise serving_vault.refusal(vault)
+        return None
     binary = Path(binary_path)
     if not binary.is_absolute():
         binary = vault / binary
@@ -834,14 +842,38 @@ def reconcile_all_media(
     if isinstance(limit, bool) or limit <= 0:
         raise ValueError("media reconciliation limit must be a positive integer")
     vault = Path(vault_root).resolve()
+    if serving_vault.frozen(vault):
+        # The pass queues media jobs and offloads, which are new work; a read-only process starts none (D12).
+        return 0
+
+    def deferring_busy(step: str, run: Callable[[], object]) -> None:
+        # Contention defers a whole-vault step to the next pass, as it defers one file below;
+        # raising here would fail every caller's pass, such as the watcher's store sweep.
+        try:
+            run()
+        except BoundaryBusy as busy:
+            if propagate_transient_errors:
+                raise OpError(
+                    "MUTATION_BUSY",
+                    f"another write holds the vault, so the {step} did not run",
+                    "Run this command again once the current write finishes.",
+                    details={"committed": False},
+                ) from busy
+            log.info("%s deferred: the vault is busy", step)
+        except OpError as error:
+            if propagate_transient_errors or error.code not in _TRANSIENT_COORDINATION_CODES:
+                raise
+            log.info("%s deferred (%s)", step, error.code)
+
     try:
-        media_previews.reconcile(vault)
+        deferring_busy("preview reconciliation", lambda: media_previews.reconcile(vault))
     except (OSError, ValueError) as error:
         log.warning("preview reconciliation deferred (%s)", type(error).__name__)
-    if originals.binding_for(vault) is not None:
+    selected = originals.binding_for(vault)
+    if selected is not None:
         from . import media_store
 
-        media_store.enqueue_offloads(vault, limit=limit)
+        deferring_busy("media offload scan", lambda: media_store.enqueue_offloads(vault, limit=limit))
     reconcile_one = reconcile_one or (
         lambda binary: reconcile_media(vault, binary, explicit=False, enqueue_preview=False)
     )
@@ -858,15 +890,13 @@ def reconcile_all_media(
     last_examined: Path | None = None
     held = False
     preview_intents: dict[Path, tuple[Path, str]] | None = {} if media_engines.preview_generation_enabled() else None
-    for binary in _iter_rotating_governed_media(
-        vault,
-        kb,
-        after=store.discovery_cursor() if store is not None else None,
-    ):
+    cursor = store.discovery_cursor() if store is not None else None
+    walk = _PAUSED_WALKS.pop(vault, None)
+    if walk is None or (walk.cursor, walk.selected) != (cursor, selected):
+        walk = _RotatingWalk(vault, kb, cursor, selected)
+    for binary in foreground_priority.yielding_in_bulk(islice(walk, limit)):
         if store is None:
             store = media_jobs.MediaJobStore(vault)
-        if examined >= limit:
-            break
         examined += 1
         if preview_intents is None:
             needs_reconcile = _needs_reconciliation(vault, binary, store)
@@ -909,7 +939,56 @@ def reconcile_all_media(
         )
     if last_examined is not None and store is not None:
         store.set_discovery_cursor(last_examined)
+        if examined == limit and not held:
+            walk.pause(last_examined)
+            _PAUSED_WALKS[vault] = walk
     return attempted
+
+
+class _RotatingWalk:
+    """The governed media after a cursor, which passes take in turn for one rotation at most.
+
+    To find its cursor, a new walk reads every page that binds an original, so a pass goes on with the
+    walk that the last one left. What that walk listed may be old by then: when it fails, or has nothing
+    left, a new one starts from the cursor.
+    """
+
+    def __init__(self, vault: Path, kb_root: Path, cursor: str | None, selected: originals.StoreBinding | None):
+        self.cursor, self.selected = cursor, selected
+        self._roots = vault, kb_root
+        self._start()
+
+    def _start(self) -> None:
+        self._items = _iter_rotating_governed_media(*self._roots, after=self.cursor)
+        self._resumed = self._went_on = False
+
+    def pause(self, last: Path) -> None:
+        """Leave the rest to the next pass, whose cursor is ``last``."""
+        self.cursor = last.relative_to(self._roots[0]).as_posix()
+        self._resumed, self._went_on = True, False
+
+    def __iter__(self) -> Iterator[Path]:
+        return self
+
+    def __next__(self) -> Path:
+        try:
+            binary = next(self._items)
+        except StopIteration:
+            if not self._resumed or self._went_on:
+                raise
+        except Exception:  # noqa: BLE001 - an old listing proves no failure; the new walk raises a real one
+            if not self._resumed:
+                raise
+            log.info("media recovery walks again from its cursor", exc_info=True)
+        else:
+            self._went_on = True
+            return binary
+        self._start()
+        return next(self._items)
+
+
+#: The walk that each vault's last pass left at its limit, by resolved vault.
+_PAUSED_WALKS: dict[Path, _RotatingWalk] = {}
 
 
 def _iter_rotating_governed_media(
@@ -924,6 +1003,8 @@ def _iter_rotating_governed_media(
 
     found_cursor = False
     for binary in _iter_governed_media(vault, kb_root):
+        # Asked at each file, not once: a paused walk is resumed by later passes, inside a bulk scope or not.
+        foreground_priority.yield_in_bulk()
         relative = binary.relative_to(vault).as_posix()
         if found_cursor:
             yield binary
@@ -1519,27 +1600,34 @@ def _enqueue(
 _LANGUAGE_CODE_RE = re.compile(r"[a-z]{2,16}")
 
 
-def declared_language(language: str | None, multilingual: bool) -> tuple[str | None, str | None]:
-    """The speech language or mode a request declares, as the job stores it: `(code, mode)`.
+def declared_language(
+    language: str | None, multilingual: bool, languages: Sequence[str] | None = None
+) -> tuple[str | None, str | None]:
+    """The speech language, set of languages or mode a request declares, as the job stores it: `(language, mode)`.
 
-    A request gives one language code or the multilingual mode, never both. It declares
-    nothing when both are empty, and the mode is then None.
+    A request gives one language code, a set of codes (`languages`) or the multilingual mode, never two of
+    them. A queued job's stored set returns here as `language` with its codes separated by commas. A set of one code is a language. A set of two or
+    more is stored as its codes separated by commas, with the multilingual mode, and this function returns
+    the same pair when given it again. It declares nothing when everything is empty, and the mode is then None.
     """
     from . import extract
 
-    hint = extract.language_code(language)
-    if hint is not None and multilingual:
+    codes = extract.language_codes(language)
+    if (codes and (multilingual or languages)) or (languages and multilingual):
         raise MediaProcessingError(
             "LANGUAGE_MODE_CONFLICT",
-            "give either one language code or the multilingual mode, not both",
+            "give one language code, a set of language codes or the multilingual mode, not more than one of them",
         )
-    if hint is not None and _LANGUAGE_CODE_RE.fullmatch(hint) is None:
+    codes = codes or extract.language_codes(languages)
+    if any(_LANGUAGE_CODE_RE.fullmatch(code) is None for code in codes):
         raise MediaProcessingError(
-            "INVALID_LANGUAGE", "language must be a short alphabetic code, as the speech model names it"
+            "INVALID_LANGUAGE", "each language must be a short alphabetic code, as the speech model names it"
         )
+    if len(codes) >= 2:
+        return extract.LANGUAGE_SET_SEPARATOR.join(codes), LANGUAGE_MODE_MULTILINGUAL
     if multilingual:
         return None, LANGUAGE_MODE_MULTILINGUAL
-    return (hint, LANGUAGE_MODE_SINGLE) if hint is not None else (None, None)
+    return (codes[0], LANGUAGE_MODE_SINGLE) if codes else (None, None)
 
 
 def reprocess_media(
@@ -1681,7 +1769,9 @@ def _queue_extraction(
 
 def wants_frame_vectors(media_type: str) -> bool:
     """Whether a recording of this kind gets visual (frame-vector) indexing: a visual kind, unless the operator turned it off."""
-    from . import embeddings  # numpy loads with it, which a caller that never reads frames need not pay for
+    from . import (
+        embeddings,  # numpy loads with it, which a caller that never reads frames need not pay for
+    )
 
     return media_type in media_types.VISUAL_KINDS and embeddings.clip_enabled()
 
@@ -1905,6 +1995,8 @@ def _render_pending_sidecar(
     provenance: _BinaryProvenance,
     original: str | None,
 ) -> str:
+    from . import media_readings, transcript_links
+
     preserve = _preserve_module()
     existing_id: str | None = None
     preserved_notes: str | None = None
@@ -1936,9 +2028,10 @@ def _render_pending_sidecar(
                 if unread == original:
                     return unread
             return render(provenance)
-        preserved_notes = _preservable_notes(
-            body if raw_frontmatter is not None else original
-        )
+        # The readings block moves as it stands (`media_readings.carried`); as notes, its history would be searched.
+        page_text = body if raw_frontmatter is not None else original
+        kept = media_readings.without_block(page_text, frontmatter)
+        preserved_notes = _preservable_notes(page_text if kept is None else kept)
 
     tree, scope, category = preserve.artifact_location(provenance.relative_path)
     rendered = preserve._render_sidecar(
@@ -1961,12 +2054,13 @@ def _render_pending_sidecar(
     if existing_id is not None:
         rendered = preserve._set_frontmatter_field(rendered, *memory_refs.identity_entry(existing_id))
     if original is not None:
-        rendered = preserve.set_diarize_pin(rendered, preserve.diarize_pin(original))
-        # The tracks are a declaration, not an extraction fact: new bytes keep them, as an upload does.
-        rendered = preserve.set_speech_tracks_pin(rendered, preserve.declared_speech_tracks(original))
+        # The label choice, the declared tracks and the pinned language are requests, not extraction facts:
+        # new bytes keep them, as an upload does.
+        rendered = preserve.keep_speech_pins(rendered, original)
         from . import transcript_links
 
         rendered = transcript_links.with_kept_links(rendered, original)
+        rendered = media_readings.carried(rendered, original)
     rendered = _set_fields(rendered, _pending_fields(provenance))
     if preserved_notes:
         rendered = (

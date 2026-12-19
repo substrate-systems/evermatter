@@ -63,7 +63,21 @@ def relation_review_stable_id_remediation() -> str:
 
 
 def _not_found_remediation() -> str:
-    return f"Check the path; try `{_listed_tool('ask_memory')}` to locate it."
+    # `_listed_tool` falls back to the grouped command's own name, which a surface that lists no tool for it
+    # cannot call, so this names only a tool that the serving surface lists.
+    if tools := capabilities.active_tools("ask_memory"):
+        return f"Check the path; try `{'/'.join(tools)}` to locate it."
+    if tools := capabilities.active_tools("read_memory"):
+        return f"Check the path; try `{'/'.join(tools)}` with the page's title or id."
+    return "Check the path."
+
+
+def find_or_create_note_steps() -> str:
+    """What to do about a note that a call names and the vault does not hold, in the tools the serving surface lists."""
+    return (
+        f"Find the note with {capabilities.active_tools_text('ask_memory')}, or create it first with "
+        f"{capabilities.active_tools_text('remember')}, then send the call again."
+    )
 
 
 def _unresolved_source_remediation() -> str:
@@ -129,10 +143,6 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
     "WRITER_FENCED": (
         "Retry the mutation; the retry runs under whichever lease is current now, "
         "which may be this process's own renewed lease."
-    ),
-    "INGRESS_BYPASSED": (
-        "Public traffic must enter via the HA edge hostname; check DNS, tunnel ingress, "
-        "and worker route coverage, or set EVERMATTER_EDGE_STAMP_ENFORCE=0 to break glass."
     ),
     "MUTATION_BUSY": "Retry after the active vault mutation finishes.",
     "MUTATION_WARMING": "Retry after semantic corpus warm-up completes.",
@@ -365,6 +375,13 @@ class OpError(Exception):
             )
         return f"{self.code}: {self.message}"
 
+
+class LeafRefusal(OpError, ValueError):
+    """A writer's refusal with its own remediation, for a path whose callers catch ``ValueError``.
+
+    The writers refuse with ``ValueError("CODE: message")``, so a plain ``OpError`` there would pass their
+    callers' handlers.
+    """
 
 
 class _AuditBudgetExhausted(OpError):
@@ -633,8 +650,6 @@ def http_status_for(code: str) -> int:
         return 409
     if code in _SERVICE_UNAVAILABLE_CODES:
         return 503
-    if code == "INGRESS_BYPASSED":
-        return 403
     return 400
 
 

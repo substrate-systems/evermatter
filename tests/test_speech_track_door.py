@@ -216,6 +216,32 @@ def test_a_recording_whose_bytes_change_keeps_its_declaration_and_is_read_by_its
     assert pinned(sidecar) == PINNED
 
 
+def test_a_hand_edited_declaration_that_cannot_be_read_stays_on_the_page_when_the_bytes_change(
+    vault: Path, engine: Engine
+) -> None:
+    relative, binary, sidecar = recording(vault, "interview.m4a")
+    commands.op_process_media(vault, path=relative, operation="process", tracks=HOST_AND_GUEST)
+    work(vault)
+    mistyped = "Host on stream 0\nGuest on stream 1\n"
+    page = sidecar.read_text(encoding="utf-8")
+    [line] = [line for line in page.splitlines() if line.startswith("speech_tracks:")]
+    sidecar.write_text(page.replace(line, "speech_tracks: |\n  Host on stream 0\n  Guest on stream 1"), encoding="utf-8")
+    identity = parse_frontmatter(page)[0]["evermatter_id"]
+
+    binary.write_bytes(b"the same interview, re-exported")
+    media_processing.reconcile_media(vault, binary)
+
+    assert pinned(sidecar) == mistyped
+    work(vault)
+    assert engine.asked[-1] == mistyped  # the extraction reads it, and its refusal names the mistake
+
+    # The repair that the refusal asks for replaces the whole value, and the page stays sound.
+    commands.op_process_media(vault, path=relative, operation="reprocess", tracks=HOST_AND_GUEST)
+    work(vault)
+    assert pinned(sidecar) == PINNED
+    assert parse_frontmatter(sidecar.read_text(encoding="utf-8"))[0]["evermatter_id"] == identity
+
+
 @pytest.mark.parametrize(
     ("tracks", "refusal"),
     [
@@ -406,3 +432,19 @@ def test_a_job_whose_stored_declaration_cannot_be_read_fails_alone_and_the_queue
     assert failed["processing_next_action"] == "reprocess the recording with its tracks"
     assert preserve.extracted_text(following_page.read_text(encoding="utf-8")) == "[0:00] One voice."
     assert engine.asked == [None]
+
+
+def test_a_hand_edited_declaration_that_cannot_be_read_names_reprocess_with_its_tracks_as_the_way_out(vault: Path) -> None:
+    # The real extraction reads the declaration before it loads any model, and refuses this one.
+    relative, _binary, sidecar = recording(vault, "interview.m4a")
+    commands.op_process_media(vault, path=relative, operation="process")
+    page = sidecar.read_text(encoding="utf-8")
+    sidecar.write_text(page.replace("---\n", "---\nspeech_tracks: |\n  Host on stream 0\n  Guest on stream 1\n", 1), encoding="utf-8")
+
+    work(vault)
+
+    failed = parse_frontmatter(sidecar.read_text(encoding="utf-8"))[0]
+    assert failed["processing_state"] == "failed"
+    assert failed["processing_next_action"] == "reprocess the recording with its tracks"
+    assert failed["processing_retryable"] is False
+    assert failed["processing_error"].endswith("; reprocess the recording with its tracks")

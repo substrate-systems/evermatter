@@ -5,7 +5,7 @@ In store mode, the vault's pages, their derived rows and their admission facts l
 ## ADDED Requirements
 
 ### Requirement: One canonical store per vault
-In store mode, each vault SHALL have one SQLite database, the per-vault collection store database, that is the single source of truth for every text file a governed write commits: pages, navigation indexes, logs, compiled history and the governed schema overlay. The database SHALL hold each such file's exact bytes, its parsed frontmatter, the structured collection tables, the lexical catalogue rows, the epistemic graph rows, an audit trail and a projection manifest. Binary media SHALL stay files that the store references by path and content hash. Dataset files that the structured-collections contract keeps file-canonical, and vault content outside the managed root, SHALL stay outside the store.
+In store mode, each vault SHALL have one SQLite database, the per-vault collection store database, that is the single source of truth for every page a governed write commits: Markdown pages, navigation indexes, logs, compiled history and the governed schema overlay. The database SHALL hold each such file's exact bytes, its parsed frontmatter, the structured collection tables, the lexical catalogue rows, the epistemic graph rows, an audit trail and a projection manifest. Binary media, and machine-readable settings files outside the schema overlay such as the selected-packs manifest and the access policy file, SHALL stay files that the store references by path and content hash, and the file on disk SHALL stay the authority for their bytes. Dataset files that the structured-collections contract keeps file-canonical, and vault content outside the managed root, SHALL stay outside the store.
 
 #### Scenario: A page has one authoritative copy
 - **WHEN** a reader asks for a page in a store-mode vault
@@ -16,6 +16,12 @@ In store mode, each vault SHALL have one SQLite database, the per-vault collecti
 - **WHEN** a governed write preserves a binary Evidence file
 - **THEN** the file stays on disk and is durable before the transaction that records its path and content hash commits
 - **AND** the store records that path and hash in the same transaction as the page that cites it
+
+#### Scenario: A settings file stays canonical on disk
+- **WHEN** setup saves the selected knowledge packs in a store-mode vault
+- **THEN** the manifest file on disk holds the saved bytes, and the store records its path and content hash
+- **AND** the store holds no page for that path
+- **AND** a reader of the saved packs reads the file on disk
 
 #### Scenario: A governed move of a binary records it, then renames it
 - **WHEN** a delete, a move or a recovery in store mode moves a binary file
@@ -69,12 +75,12 @@ A governed write in store mode SHALL commit every file it changes, one audit row
 - **AND** reconcile settles a kill on either side of the transaction from the store, never from the Markdown projection
 
 ### Requirement: Derived rows follow their page's derivation intent
-In store mode, the store thread SHALL derive the rows of each path that a derivation intent names, from its stored bytes or its unowned file, with the code that file mode uses. Each transaction SHALL take whole revisions in order, up to 32 pages unless one revision holds more, delete their intents, re-derive the graph rows of pages whose links they re-resolve, and advance the store revision. The store thread SHALL derive due intents before other work, without the vault mutation boundary.
+In store mode, the store thread SHALL derive the rows of each path that an intent names, from its stored bytes or unowned file, with file mode's code. Each transaction SHALL take up to 32 pages in revision order, whole revisions where they fit and larger ones only as the next requirement allows, delete their intents, re-derive the graph rows of pages whose links they re-resolve, and advance the store revision. Due intents SHALL derive before other work, outside the vault mutation boundary.
 
 #### Scenario: An intent that failed before runs apart from a later write
 - **WHEN** an intent whose derivation failed before falls due beside the intents of a later write
 - **THEN** it derives in a transaction of its own
-- **AND** the later write's pages derive together in one transaction
+- **AND** the later write's pages derive without it, together in one transaction when they fit in one
 
 #### Scenario: A write can cite the page that the write before it created
 - **WHEN** a governed write creates a Source and the next governed write cites it by its reference
@@ -88,6 +94,41 @@ In store mode, the store thread SHALL derive the rows of each path that a deriva
 - **WHEN** the store's write-ahead log passes the size at which SQLite would copy it into the store
 - **THEN** the store thread copies it between its work
 - **AND** no governed write's commit runs that copy
+
+### Requirement: A drain splits only a revision larger than a slice
+A drain SHALL keep one or two fresh pending paths of a revision together. Failed intents and resumable dependency work SHALL run individually. It MAY split larger revisions only above one full slice's estimated capacity. Otherwise it SHALL start a fresh stretch if needed and take the revision whole. It SHALL keep an upload’s or governed transition’s own revision whole, all revisions through an offline commit’s own, and every revision without a deadline.
+
+#### Scenario: A two-path move is first after a restart or an expensive page
+- **WHEN** the next revision contains only the two fresh paths of one move and the estimate allows only one page
+- **THEN** the store thread derives both paths in one transaction on a fresh turn
+
+#### Scenario: A move also updates a log and links
+- **WHEN** a background drain meets a move whose revision includes other paths and exceeds a full slice's capacity
+- **THEN** it may derive the source and destination on separate turns
+- **AND** readers see the committed bytes and apply the pending-page rules to paths that still await derivation
+
+#### Scenario: A save that fits a slice but not the time left waits for the next turn
+- **WHEN** a turn has derived one save and the next save fits in one slice but not in the time left
+- **THEN** the turn stops before that save
+- **AND** the next turn derives that save in one transaction
+
+#### Scenario: A request queued behind a large revision is served before the revision is derived
+- **WHEN** the store thread derives one revision with more pages than one slice derives
+- **THEN** it derives that revision over several turns
+- **AND** a request queued meanwhile is served while pages of that revision are still due
+
+#### Scenario: A stop meets a partly derived revision
+- **WHEN** the service stops while the store thread has derived part of a revision
+- **THEN** the stop applies the same sizing rules to the remaining paths and finishes the transaction in progress
+- **AND** it starts no further batch past its deadline and leaves pending paths due for the next start
+
+### Requirement: A stretch of derivation fits its slice
+A timed drain SHALL size each batch from the last batch's selection and derivation time per page. A new writer SHALL estimate one page. The whole-revision rules take precedence. An ordinary turn starting with time left SHALL take at least one due page. After selection, a stop SHALL defer even its first batch if time expired. Individual retries SHALL wait if the failed batch exhausted the deadline.
+
+#### Scenario: A turn after a start derives one slice of a large backlog
+- **WHEN** the store thread starts with due intents that take many slices to derive, one of them failed before
+- **THEN** each turn sizes its transactions to the remaining time, except for work it must keep whole
+- **AND** later turns derive the rest, and the failed intent runs alone
 
 ### Requirement: Link and identity reads do not trust rows that lag their page
 While a page's derivation intent is pending or failed, every store-mode read of inbound-link or identity rows SHALL take that page's rows from its stored bytes by the rule that its derivation applies, in place of the rows that the store holds for it. No link check, link rewrite or reference resolution then trusts a row that the page no longer gives.
@@ -197,6 +238,12 @@ In store mode, Exomem SHALL write each committed file to the vault as a byte-exa
 - **AND** every projected file's bytes equal the store's bytes for that file, apart from one managed relations block
 - **AND** no temporary projection file remains
 
+#### Scenario: A watcher sees a projected block before its manifest commit
+- **WHEN** a queued write installs a page with a managed relations block and stops before recording its hash
+- **AND** the file matches the complete rendering of the still queued write
+- **THEN** the watcher, rollback preview and projector recognise that file without holding it
+- **AND** a self-consistent block alone never proves that Evermatter wrote the file
+
 #### Scenario: Exomem's own projection is not an outside edit
 - **WHEN** the watcher or reconcile sees a file whose hash equals the manifest hash
 - **THEN** Exomem treats the file as unchanged and imports nothing
@@ -223,7 +270,8 @@ In store mode, Exomem SHALL write each committed file to the vault as a byte-exa
 - **AND** a folder that holds something no queued intent moved stays
 
 ### Requirement: Outside edits return through a base-revision check
-In store mode, a file the store owns whose hash differs from the projection manifest, or a new text file of a kind the store owns, SHALL be treated as an outside edit. When the store revision of that file equals the manifest revision and no projection intent is queued for it, Exomem SHALL import the file as a governed write with outside-editor provenance. Otherwise Exomem SHALL keep the outside bytes as a held correction for review and SHALL NOT overwrite either version. An outside delete of a page SHALL become a held deletion, never a silent delete of canonical content. A binary file is canonical on disk and the store records only its hash and size, so an outside change, delete or rename of a binary SHALL import as an audited record change; Exomem SHALL hold a binary only when an Exomem delete of it is queued and the file differs.
+In store mode, Evermatter SHALL recognise the exact complete rendering of a queued page write even before the manifest records its hash.
+For other files, Evermatter SHALL treat a manifest mismatch or a new managed text file as an outside edit. When the store revision of that file equals the manifest revision and no projection intent is queued for it, Exomem SHALL import the file as a governed write with outside-editor provenance. Otherwise Exomem SHALL keep the outside bytes as a held correction for review and SHALL NOT overwrite either version. An outside delete of a page SHALL become a held deletion, never a silent delete of canonical content. A binary file is canonical on disk and the store records only its hash and size, so an outside change, delete or rename of a binary SHALL import as an audited record change; Exomem SHALL hold a binary only when an Exomem delete of it is queued and the file differs.
 
 #### Scenario: A clean outside edit imports
 - **WHEN** a person edits a projected page in Obsidian and no Exomem write to that page is pending
@@ -569,8 +617,17 @@ A store-mode vault SHALL import a collection that still lives in files through t
 - **THEN** it refuses in one line with `VAULT_STORE_CLI_REFUSED` and names `maintenance.collections`
 
 #### Scenario: Store mode does not wait for file collections
-- **WHEN** an owner runs `store-mode migrate` on a file-mode vault that holds a file collection
-- **THEN** the vault enters store mode, and the result names the collection and `maintenance.collections`
+- **WHEN** an owner runs `store-mode migrate` on a file-mode vault that has a collection store and holds a file collection
+- **THEN** the vault enters store mode, and the result's `file_collections` names the collection and `maintenance.collections`
+
+#### Scenario: The default migration does not wait for a blocked collection
+- **WHEN** the default migration runs on a file-mode vault that has no collection store, and one file collection fails its proof
+- **THEN** the vault enters store mode with a collection store that routes no collection
+- **AND** the `collections` report names the blocked collection with its failed check, and the result names each file collection and `maintenance.collections`
+
+#### Scenario: The owner's store-mode migration still needs a collection store
+- **WHEN** an owner runs `store-mode migrate` on a file-mode vault that has no collection store
+- **THEN** it refuses and names `collections migrate`
 
 ### Requirement: A change to the schema overlay settles the registry state in the background
 In store mode, a commit that changes a source of the schema overlay (a page under `_Schema/` or the access policy file) SHALL record its revision and return without deriving every page again. A background job SHALL then derive the stored pages again, one bounded transaction per batch, and SHALL record the overlay revision that the derived rows reflect. Status SHALL report `rebuilding` with the target revision while the rows reflect an older overlay, `current` when they reflect the latest, and `unknown` when no record says or the record of the last overlay change cannot be read, and SHALL count the overlay paths that wait for the projector or a hold. No batch of the job SHALL take the vault's mutation boundary, and a batch SHALL run only while no derivation intent is due. A batch and its cursor SHALL commit together, so a kill leaves the rows behind the store and never ahead of it, and the next start SHALL resume at the cursor. The job SHALL run on the store thread's scheduler and SHALL add no thread. The same job SHALL give a store that an older build set up the derived tables that this build adds: until it has created them and derived every page, status SHALL report `unknown` with `owner_schema` as `behind`, and a reader of rows that the store does not hold yet SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` and SHALL NOT answer as if no row matched. The job SHALL record the tables it creates, so a rollback drops them.
@@ -701,7 +758,7 @@ The store SHALL key each stored page path and binary path with one fold: Unicode
 - **THEN** the commit is refused with `CASE_COLLISION`, naming `files` and `Files`
 
 ### Requirement: A governed commit refuses a case twin of a path it newly occupies
-A governed commit SHALL check each path it newly occupies (a created page, a moved page's destination, a new binary record, a moved binary's destination) and each folder spelling that one of them introduces. It SHALL refuse with `CASE_COLLISION` when a key equals that of another remaining spelling or of another new path of the commit. It SHALL NOT check an edit of an existing path. A case-only rename SHALL succeed.
+A governed commit SHALL check each new page or binary path, each move destination and each folder spelling that these introduce. The store SHALL refuse a matching key with a different spelling that remains or that the commit adds, except under “Both spellings of a split folder accept matching subfolders” and “A store that already holds case twins stays usable”. The refusal SHALL use `CASE_COLLISION`. The store SHALL skip edits to existing paths and allow case-only renames.
 
 #### Scenario: A create beside a page that differs only by case is refused
 - **WHEN** a governed commit creates `Notes/foo.md` while the store holds `Notes/Foo.md` (commit level)
@@ -723,9 +780,9 @@ A governed commit SHALL check each path it newly occupies (a created page, a mov
 - **AND** one commit that renames the folder `Garden` to `garden` with every page below it succeeds too
 
 ### Requirement: The case check's work does not grow with the store
-The case check SHALL read rows by key. For each new path it SHALL read the rows that share its key, and for each new folder spelling the rows below its key range. The work SHALL depend on the depth of each new path and never on the number of pages or binaries in the store.
+The case check SHALL read rows by key. For each new path it SHALL read the rows that share its key, and for each new folder spelling the rows below its key range. The work SHALL depend only on the new paths, their depth and the rows in those key ranges. Within an existing split the check MAY read every row under the matching subfolder spelling. Unrelated paths SHALL add no work.
 
-#### Scenario: A write costs the same on a larger store
+#### Scenario: A write costs the same when unrelated paths increase
 - **WHEN** one create in a new folder, then one move of a 200-page folder, run on a store of 300 paths and on a store of 10,200 paths, both holding that folder
 - **THEN** the check runs the same number of SQLite steps on both
 - **AND** each query of the check searches the key index
@@ -770,8 +827,18 @@ The store SHALL keep the keys in a side table with one row for each stored page 
 - **WHEN** a build that predates the table creates one page and deletes another, and a build with the table then starts on the store
 - **THEN** the store starts, keys the new page and drops the key of the deleted page before it serves a write
 
+### Requirement: Both spellings of a split folder accept matching subfolders
+The store SHALL allow an ordinary write or a merge to open a matching subfolder when only an ancestor differs in case. Both ancestor spellings SHALL already exist before the write. A difference in the subfolder name itself SHALL still count as a new split.
+
+#### Scenario: A merge opens a matching subfolder under an existing split
+- **WHEN** the store holds `Garden/a.md`, `garden/Trip/b.md` and `garden/Trip/c.md`
+- **AND** a governed move takes `garden/Trip/b.md` to `Garden/Trip/b.md`
+- **THEN** the move succeeds while `garden/Trip/c.md` remains
+- **AND** a new file under `Garden/Trip/` also passes the folder check
+- **AND** opening `Garden/TRIP/` instead fails with `CASE_COLLISION`
+
 ### Requirement: A store that already holds case twins stays usable
-A store that holds case twins SHALL start. A write into either existing spelling SHALL proceed, as SHALL a path-variants move into the canonical spelling and a commit that moves both spellings of a pair. A governed commit that adds a third spelling or a new full-path twin SHALL be refused. `store-mode status` and the doctor SHALL count the twins from the case keys as of their last refresh, naming the pairs and the fix. A store without keys SHALL read as not counted yet, not as a failure.
+A store with twins SHALL start and allow writes in either spelling, moves into the canonical spelling and commits that move both twins. It SHALL refuse a third spelling of the differing folder name or a new file twin. `store-mode status` and the doctor SHALL report the count as of the last key refresh, with the pairs and fix. Without keys they SHALL report an unknown count.
 
 #### Scenario: A store that already holds case twins starts and stays usable
 - **WHEN** a store that an older build wrote holds `x.md` beside `X.md` and `Garden/a.md` beside `garden/b.md`, all with no keys
@@ -946,7 +1013,7 @@ The derivation SHALL compute the scope set with the unchanged membership evaluat
 
 ### Requirement: A scope set answers only under its currency proof
 
-A row SHALL answer a request only while its path and hash match the page at the request's snapshot, its epoch equals the request's epoch, which the request takes from the same basis that wrote the rows, over the resolved vault root, its parent hash matches the parent's current hash, and its path is not in the scope-set queue. Under a policy with a sensitivity selector, the further requirement on sensitivity proofs SHALL also hold. A stale row SHALL never answer.
+A row SHALL answer a request only while its path and hash match the page at the request's snapshot, its epoch equals the request's epoch, which the request takes from the same basis that wrote the rows, over the resolved vault root, its parent hash matches the parent's current hash, and its path is not in the scope-set queue. A stale row SHALL never answer.
 
 #### Scenario: A parent change re-derives its children
 
@@ -960,31 +1027,25 @@ A row SHALL answer a request only while its path and hash match the page at the 
 - **THEN** the parent's derivation adds no child whose row was derived against those bytes to the scope-set queue
 - **AND** each child's row answers as it did before the pass
 
-### Requirement: A row under a sensitivity policy also proves its generation
+### Requirement: A change to a page's effective classes queues its row
 
-Under a policy with a sensitivity selector, a row SHALL answer only while its sensitivity generation equals the page's published generation and the page lies outside the pending lineage set.
+The store transaction that changes a page's effective sensitivity classes, as `derive-sensitivity-lineage` defines them, SHALL add the page's path and the paths of its scope children to the scope-set queue, so the queue check of the currency proof refuses the row until the scope-set pass re-derives it. The row SHALL record the page's lineage generation in `sensitivity_generation` for inspection only; no read SHALL probe it.
 
-#### Scenario: The terms keep the meaning that the sensitivity change gives them
+#### Scenario: An inherited class arrives with no byte change
 
-- **WHEN** a reader applies the proof above
-- **THEN** a sensitivity selector is a scope selector over a page's effective sensitivity class, and the published generation is the page's generation in `page_sensitivity`, which rises whenever its effective value changes
-- **AND** the pending lineage set holds the pages that a commit marks pending under the requirement "A commit marks affected lineage pending" of the sensitivity propagation change
-
-#### Scenario: A sensitivity publication re-derives the row
-
-- **WHEN** a derivation publication changes a page's effective sensitivity under a policy that selects by sensitivity
-- **THEN** the same transaction re-derives that page's row with the new generation
-- **AND** no request reads the page's old scope set with its new sensitivity
+- **WHEN** a derivation gives a note a new inherited class and the note's bytes do not change
+- **THEN** the same transaction adds the note's path to the scope-set queue
+- **AND** a filtering caller finds the note absent until the scope-set pass re-derives its row with the new class
 
 #### Scenario: A parent's class rises with no byte change
 
-- **WHEN** a derivation publication raises a parent's effective class under a sensitivity policy and the parent's bytes do not change
+- **WHEN** a derivation raises a parent's effective classes and the parent's bytes do not change
 - **THEN** the same transaction adds the parent's scope children to the scope-set queue
 - **AND** a filtering caller finds a part absent until the scope-set pass re-derives its row
 
 ### Requirement: The stale route covers only a simple page whose epoch moved
 
-The stale route SHALL apply only to a simple page, one whose admission fact `simple` is 1, whose admission facts are current and whose row fails only the epoch check, under a policy with no sensitivity selector. It SHALL evaluate the stored subject through the membership evaluation and recompute no recall-exclusion flag. It SHALL read no page and run no SQL.
+The stale route SHALL apply only to a simple page, one whose admission fact `simple` is 1, whose admission facts are current and whose row fails only the epoch check. Under a class policy it SHALL take the page's stored effective classes. It SHALL evaluate the stored subject through the membership evaluation and recompute no recall-exclusion flag. It SHALL read no page and run no SQL.
 
 #### Scenario: A policy-document edit starts a background pass
 
@@ -1017,9 +1078,9 @@ The stale route SHALL apply only to a simple page, one whose admission fact `sim
 - **THEN** the parent's derivation adds the child's path to the scope-set queue
 - **AND** the scope-set pass derives the row that the membership evaluation gives the child
 
-#### Scenario: A page in pending lineage is absent on every route
+#### Scenario: A page with unproven lineage is absent on every route
 
-- **WHEN** a page is in the pending lineage set
+- **WHEN** under a class policy a page's effective classes are unproven
 - **THEN** it is absent for a filtering caller
 - **AND** the stale route never evaluates it
 
@@ -1035,7 +1096,7 @@ A page that the stale route does not cover SHALL be a named exception, decided b
 
 #### Scenario: Three cases are absent until derived
 
-- **WHEN** a filtering caller reads a page with a pending derivation intent, a page in the pending lineage set, or a part, frame or inheriting page whose row fails its proof
+- **WHEN** a filtering caller reads a page with a pending derivation intent, a page with unproven lineage under a class policy, or a part, frame or inheriting page whose row fails its proof
 - **THEN** the page is absent until the store derives its row
 - **AND** a RAW-marked page is absent for a caller that is not the owner, unless it has RAW authority or a release grant that names the path
 

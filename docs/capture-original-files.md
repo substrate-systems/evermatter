@@ -36,7 +36,7 @@ After an upload loses its reply, obtain a fresh handoff; the unused hold expires
 
 ## Sandbox clients
 
-A chat client with a code sandbox and no local `exomem` install can use the same handoff on a personal server or on Evermatter Cloud.
+A chat client with a code sandbox and no local `evermatter` install can use the same handoff on a personal server or on Evermatter Cloud.
 This covers claude.ai, Claude desktop chat and Cowork. It needs the user's opt-in: code execution on, and the Evermatter host allowed for network access.
 It needs no user token.
 
@@ -80,7 +80,7 @@ On Cloud, `upload_files` prepares held uploads only. It does not issue download 
 Capture an ASiC-E `.asice` file through the same original-file interfaces.
 Evermatter preserves the container unchanged and gives each supported DOCX or PDF payload its own unchanged original and searchable companion.
 The initial container and payloads publish together. Each payload records the container's path and SHA-256, its member path, and its own SHA-256 and size.
-Use `transfer_artifact(operation="download", artifact=path)` to retrieve each exact original through the existing download interface.
+Use `download_files(pages=[path])` to retrieve each exact original through the existing download interface.
 
 Structural inspection does not verify signatures, certificates, signer identity or trust.
 The companion and capture receipt report `signature_verification: not_verified`, including when signature material is malformed.

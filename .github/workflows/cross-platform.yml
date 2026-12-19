@@ -38,8 +38,8 @@ env:
   EXOMEM_TEST_OLDER_READER_VERSION: "0.106.0"
   EXOMEM_TEST_OLDER_READER_SHA256: "a3d18d3abbfcf93b4831950c033197b5ca3f6aecdd89756e6359ca5b51cba626"
   # The newest release one store schema back; move it to the next one with each schema bump.
-  EXOMEM_TEST_PREVIOUS_SCHEMA_VERSION: "0.226.0"
-  EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256: "222452c9ce3a291349123841c69ed61d7c162cdecb1abce4a0c9a66d174f60e7"
+  EXOMEM_TEST_PREVIOUS_SCHEMA_VERSION: "0.236.0"
+  EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256: "4ab540af0397c8cce1c2940bcd377d99cab070a496763ac7d58cea113dce103e"
 
 jobs:
   suite:
@@ -84,9 +84,9 @@ jobs:
         shell: bash
         run: |
           uv run --no-project --python 3.13 scripts/ci_install_release.py "$EXOMEM_TEST_OLDER_READER_VERSION" \
-            "$RUNNER_TEMP/older-reader" "$EXOMEM_TEST_OLDER_READER_SHA256" EXOMEM_TEST_OLDER_READER_PYTHON
+            "$RUNNER_TEMP/older-reader" "$EXOMEM_TEST_OLDER_READER_SHA256" EVERMATTER_TEST_OLDER_READER_PYTHON
           uv run --no-project --python 3.13 scripts/ci_install_release.py "$EXOMEM_TEST_PREVIOUS_SCHEMA_VERSION" \
-            "$RUNNER_TEMP/previous-schema" "$EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256" EXOMEM_TEST_PREVIOUS_SCHEMA_PYTHON
+            "$RUNNER_TEMP/previous-schema" "$EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256" EVERMATTER_TEST_PREVIOUS_SCHEMA_PYTHON
       # The latency gate is dropped here for two reasons. It asserts *scaling*,
       # which a shared runner cannot measure meaningfully, and this lane exists
       # to expose platform behaviour rather than performance -- it already has
@@ -146,8 +146,8 @@ jobs:
       # here.
       - name: Run tests (lean — BM25/keyword, server media extraction off)
         env:
-          KB_MCP_DISABLE_EMBEDDINGS: "1"
-          KB_MCP_DISABLE_MEDIA_EXTRACTION: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
           PYTHONDONTWRITEBYTECODE: "1"
         run: >-
           uv run --frozen --python 3.13 python -m pytest -q

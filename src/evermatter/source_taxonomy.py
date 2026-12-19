@@ -37,6 +37,7 @@ from typing import Any
 import yaml
 from slugify import slugify as _slugify
 
+from . import envelope
 from .kbdir import Layout, managed_root
 from .project_keys import _closest_existing_key, _title_case_slug
 from .vault import (
@@ -198,6 +199,10 @@ class Definition:
     sensitivity: tuple[str, ...] = ()
     #: The domain this one sits under (domains only): its profile is served after this domain's own.
     parent: str | None = None
+    #: The most this domain lets the agent save without asking (domains only), one of
+    #: `envelope.RANGES["proactive_capture"]`. It only lowers the vault-wide value;
+    #: `capture_scopes` reads it.
+    proactive_capture: str | None = None
 
     def as_dict(self) -> dict[str, object]:
         out: dict[str, object] = {
@@ -444,6 +449,17 @@ class SourceTaxonomy:
     kind_aliases: Mapping[str, str] = field(default_factory=dict)
     domain_aliases: Mapping[str, str] = field(default_factory=dict)
     findings: tuple[str, ...] = ()
+    #: False when the overlay could not be parsed, so this is the built-ins alone and an
+    #: owner's row may be missing.
+    readable: bool = True
+    #: Domain keys whose row holds a saving value that cannot be read: a row of the wrong
+    #: shape or a `proactive_capture` that is not one of the closed range. `capture_scopes`
+    #: resolves each to ask-first.
+    unreadable_domains: frozenset[str] = frozenset()
+    #: Values derived from this snapshot, kept with it. A copy made by `replace` shares the
+    #: dict, and a new snapshot starts empty, so an entry is never read after the overlay
+    #: changed.
+    derived: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
     selected_spec: vocabulary_registry.RegistrySpec | None = field(
         default=None, compare=False, repr=False
     )
@@ -662,6 +678,7 @@ def _unreadable(exc: Exception) -> SourceTaxonomy:
         kind_aliases=dict(_builtin_kind_aliases()),
         domain_aliases=dict(_builtin_domain_aliases()),
         findings=(f"{_REGISTRY_FILENAME} is unreadable: {exc}",),
+        readable=False,
     )
 
 
@@ -691,12 +708,14 @@ def taxonomy_from_data(data: object, *, governed: bool = False) -> SourceTaxonom
             kind_aliases=dict(_builtin_kind_aliases()),
             domain_aliases=dict(_builtin_domain_aliases()),
             findings=(f"{_REGISTRY_FILENAME} is not a mapping",),
+            readable=False,
         )
     kinds = _merge_section(
         "source_kind", builtin_kinds(), data.get(_KIND_SECTION), findings
     )
+    unread: set[str] = set()
     domains = _merge_section(
-        "domain", builtin_domains(), data.get(_DOMAIN_SECTION), findings
+        "domain", builtin_domains(), data.get(_DOMAIN_SECTION), findings, unread
     )
     domains = _validate_parents(domains, findings)
     _report_segment_collisions("source_kind", kinds, findings)
@@ -711,12 +730,17 @@ def taxonomy_from_data(data: object, *, governed: bool = False) -> SourceTaxonom
                         findings.append(
                             f"{axis} alias {alias!r} names both {owner!r} and {definition.key!r}"
                         )
+    section = data.get(_DOMAIN_SECTION)
     return SourceTaxonomy(
         kinds=kinds,
         domains=domains,
         kind_aliases=_alias_table(kinds.values()),
         domain_aliases=_alias_table(domains.values()),
         findings=tuple(findings),
+        # A domains section that is not a mapping may hold any owner's value, so nothing in it
+        # can be told apart.
+        readable=section is None or isinstance(section, dict),
+        unreadable_domains=frozenset(unread),
     )
 
 
@@ -725,8 +749,14 @@ def _merge_section(
     builtins: Mapping[str, Definition],
     section: object,
     findings: list[str],
+    unread: set[str] | None = None,
 ) -> dict[str, Definition]:
+    """Overlay one axis's rows on the built-ins.
+
+    `unread` collects each domain row that holds a value it cannot read.
+    """
     merged = dict(builtins)
+    unread = set() if unread is None else unread
     if section is None:
         return merged
     if not isinstance(section, dict):
@@ -744,12 +774,16 @@ def _merge_section(
             entry = {}
         if not isinstance(entry, dict):
             findings.append(f"{axis} {key!r} entry is not a mapping; ignored")
+            if axis == "domain":
+                unread.add(key)  # a row of the wrong shape may have held the owner's value
             continue
         existing = merged.get(key)
         try:
-            merged[key] = _definition_from_entry(axis, key, entry, existing, findings)
+            merged[key] = _definition_from_entry(axis, key, entry, existing, findings, unread)
         except TaxonomyError as exc:
             findings.append(str(exc))
+            if axis == "domain" and "proactive_capture" in entry:
+                unread.add(key)  # the row is dropped whole, and its value with it
     return merged
 
 
@@ -792,6 +826,7 @@ def _definition_from_entry(
     entry: Mapping[str, object],
     existing: Definition | None,
     findings: list[str],
+    unread: set[str],
 ) -> Definition:
     label = str(entry.get("label") or "").strip()
     if not label:
@@ -848,6 +883,21 @@ def _definition_from_entry(
             parent = normalize(entry["parent"], axis="domain")
         except TaxonomyError as exc:
             findings.append(f"domain {key!r} parent is ignored: {exc}")
+    proactive_capture = existing.proactive_capture if existing else None
+    if axis == "domain" and "proactive_capture" in entry:
+        stated = entry["proactive_capture"]
+        if stated is None:
+            proactive_capture = None
+        elif str(stated).strip() in envelope.RANGES["proactive_capture"]:
+            proactive_capture = str(stated).strip()
+        else:
+            findings.append(
+                f"domain {key!r} proactive_capture is ignored: {stated!r} is not one of "
+                f"{', '.join(envelope.RANGES['proactive_capture'])}"
+            )
+            # YAML 1.1 reads an unquoted off as false: the value is the owner's, so it asks
+            # first, not silent.
+            unread.add(key)
     return Definition(
         key=key,
         label=label,
@@ -864,6 +914,7 @@ def _definition_from_entry(
         working_context=bool(existing.working_context) if existing else False,
         sensitivity=sensitivity,
         parent=parent,
+        proactive_capture=proactive_capture,
     )
 
 
@@ -1175,7 +1226,7 @@ def _append_introductions(
             _KIND_SECTION if introduction.axis == "source_kind" else _DOMAIN_SECTION
         )
         entry = (
-            "# auto-registered by exomem",
+            "# auto-registered by evermatter",
             f"{introduction.key}:",
             f"  label: {introduction.label}",
             f"  path_label: {introduction.path_label}",
@@ -1302,6 +1353,8 @@ class _Adapter:
                 attributes["working_context"] = True
             if definition.sensitivity:
                 attributes["sensitivity"] = list(definition.sensitivity)
+            if definition.proactive_capture:
+                attributes["proactive_capture"] = definition.proactive_capture
             out[key] = vocabulary_registry.Entry(
                 key=key,
                 label=definition.label,
@@ -1371,10 +1424,39 @@ class _Adapter:
             row["requires_url"] = True
         if entry.attributes.get("sensitivity"):
             row["sensitivity"] = list(entry.attributes["sensitivity"])
+        if entry.attributes.get("proactive_capture"):
+            row["proactive_capture"] = entry.attributes["proactive_capture"]
         document[self.section][key] = row
 
     def remove(self, document: dict[str, Any], key: str) -> None:
         document[self.section].pop(key, None)
+
+    def owner_note(
+        self, previous: vocabulary_registry.Entry, entry: vocabulary_registry.Entry | None
+    ) -> str | None:
+        """Where the owner's value on a key went when the key was deprecated or removed.
+
+        None when the key held no value.
+        """
+        value = previous.attributes.get("proactive_capture")
+        if self.axis != "domain" or not value:
+            return None
+        from . import capture_scopes
+
+        return capture_scopes.carried_note(
+            value, entry.replaced_by if entry else None, removed=entry is None
+        )
+
+    def owner_changes(self, before: SourceTaxonomy, after: SourceTaxonomy) -> list[str]:
+        """What a restore did to the owner's domain values, longest sentence first.
+
+        Empty when it touched none.
+
+        Both axes share one overlay, so a restore through either axis can change a domain's value.
+        """
+        from . import capture_scopes
+
+        return capture_scopes.restore_notes(before, after)
 
     def render(self, document: Mapping[str, Any]) -> str:
         header = "".join(
@@ -1454,7 +1536,10 @@ DOMAIN_SPEC = vocabulary_registry.RegistrySpec(
     adapter=_Adapter("domain", _DOMAIN_SECTION),
     # A domain may name its parent: profile serving reads the chain nearest first.
     fields=_LABEL_FIELDS | {"parent"},
-    attributes=frozenset({"path_label"}),
+    attributes=frozenset({"path_label", "proactive_capture"}),
+    # A value the owner did not set would change the owner's saving setting unasked;
+    # `memory_settings` writes it.
+    owner_attributes=frozenset({"proactive_capture"}),
     immutable=frozenset({"attributes.path_label"}),
     promotion="auto-register",
     cap=512,

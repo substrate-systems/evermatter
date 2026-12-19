@@ -1013,6 +1013,39 @@ def test_preserve_refuses_preexisting_companion_without_writing_artifact(
     assert exc.value.code == "COMPANION_EXISTS"
     assert not (folder / "collision.bin").exists()
     assert companion.read_text(encoding="utf-8") == "existing companion"
+    # The refusal names the one change that lets a corrected retry land.
+    assert "filename='collision-2.bin'" in exc.value.reason
+
+
+def test_a_companion_whose_file_is_gone_is_never_reported_as_saved_and_the_free_name_lands(
+    vault: Path,
+) -> None:
+    """A page that records the same bytes does not prove its file is kept, so the refusal must not say
+    "saved". It names the free name, which a retry then stores."""
+    import hashlib
+
+    data = b"the same bytes"
+    folder = vault / "Knowledge Base" / "Evidence" / "Private" / "files"
+    folder.mkdir(parents=True)
+    (folder / "same.bin.md").write_text(
+        f"---\nbinary_sha256: {hashlib.sha256(data).hexdigest()}\n---\nexisting companion\n", encoding="utf-8"
+    )
+    # A name that is taken in another letter case is a case twin, not a free name.
+    (folder / "Same-2.bin").write_bytes(b"other")
+
+    with pytest.raises(preserve_module.PreserveError) as exc:
+        preserve_module.preserve_bytes(
+            vault, scope="Private", category="files", filename="same.bin", data=data, today=TODAY
+        )
+
+    assert exc.value.code == "COMPANION_EXISTS"
+    assert "saved" not in exc.value.reason
+    free = exc.value.reason.split("filename='")[1].split("'")[0]
+    assert free.casefold() not in {"same.bin", "same-2.bin"}
+    stored = preserve_module.preserve_bytes(
+        vault, scope="Private", category="files", filename=free, data=data, today=TODAY
+    )
+    assert (vault / stored.path).read_bytes() == data
 
 
 def test_preserve_with_text_writes_searchable_sidecar(vault: Path) -> None:

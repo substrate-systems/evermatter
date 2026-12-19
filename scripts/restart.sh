@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the D5 removal review flips it.
-# Restart the exomem background service after a .env edit.
+# Restart the Evermatter background service after a .env edit.
 #   macOS -> the decided launchd agent;  Linux -> the decided systemd --user service.
 # Truncates logs/exomem.log so the post-restart tail shows only this session,
 # then tails it. Cross-platform counterpart to scripts/restart.ps1 (Windows).
@@ -15,11 +15,11 @@ LOG="$REPO_ROOT/logs/exomem.log"
 
 . "$SCRIPT_DIR/_service-common.sh"
 
-LABEL="$(exomem_label)"
-SERVICE_NAME="$(exomem_service_name)"
+LABEL="$(evermatter_label)"
+SERVICE_NAME="$(evermatter_service_name)"
 
 # The profile may be named under any of its names in the process environment.
-PROFILE="$(exomem_process_setting EVERMATTER_PROFILE)"
+PROFILE="$(evermatter_process_setting EVERMATTER_PROFILE)"
 PROFILE="${PROFILE:-hybrid}"
 
 # --- Preflight against the venv the service ACTUALLY runs ------------------------
@@ -28,11 +28,11 @@ PROFILE="${PROFILE:-hybrid}"
 # worse than refusing to restart, because the failure surfaces later and elsewhere.
 # Gate the interpreter recorded in the installed unit, never "$REPO_ROOT/.venv" --
 # a release install does not run the repo venv.
-SERVICE_PY="$(exomem_service_python || true)"
+SERVICE_PY="$(evermatter_service_python || true)"
 if [[ -n "$SERVICE_PY" && -x "$SERVICE_PY" ]]; then
     DOCTOR_ARGS=(-m exomem doctor --profile "$PROFILE")
-    VAULT="$(exomem_dotenv_value "$REPO_ROOT" EVERMATTER_VAULT_PATH)"
-    [[ -z "$VAULT" ]] && VAULT="$(exomem_process_setting EVERMATTER_VAULT_PATH)"
+    VAULT="$(evermatter_dotenv_value "$REPO_ROOT" EVERMATTER_VAULT_PATH)"
+    [[ -z "$VAULT" ]] && VAULT="$(evermatter_process_setting EVERMATTER_VAULT_PATH)"
     [[ -n "$VAULT" ]] && DOCTOR_ARGS+=(--vault "$VAULT")
     echo "Preflight: evermatter doctor --profile $PROFILE..."
     if ! "$SERVICE_PY" "${DOCTOR_ARGS[@]}"; then
@@ -45,23 +45,23 @@ else
 fi
 
 if [[ "$(uname -s)" == Linux ]]; then
-    UNIT_FILE="$(exomem_unit_file)"
-    if exomem_service_is_managed "$UNIT_FILE"; then
+    UNIT_FILE="$(evermatter_unit_file)"
+    if evermatter_service_is_managed "$UNIT_FILE"; then
         if [[ -z "$SERVICE_PY" || ! -x "$SERVICE_PY" ]]; then
             echo "Could not verify the installed launcher. The managed unit was not restarted." >&2
             exit 1
         fi
-        RUNTIME_DIR="$(exomem_managed_runtime_dir "$UNIT_FILE" "$SERVICE_PY")"
-        SERVICE_ID="$(exomem_service_id "$UNIT_FILE")"
-        if [[ -z "$RUNTIME_DIR" ]] || ! exomem_lock_managed_operator "$RUNTIME_DIR" MANAGED_OPERATOR_FD; then
+        RUNTIME_DIR="$(evermatter_managed_runtime_dir "$UNIT_FILE" "$SERVICE_PY")"
+        SERVICE_ID="$(evermatter_service_id "$UNIT_FILE")"
+        if [[ -z "$RUNTIME_DIR" ]] || ! evermatter_lock_managed_operator "$RUNTIME_DIR" MANAGED_OPERATOR_FD; then
             echo "Could not reserve the managed unit. Retry after the other managed operation finishes." >&2
             exit 1
         fi
         "$SERVICE_PY" -I "$EXOMEM_MANAGED_STOP_TOOL" verify-unit-runtime \
             "$RUNTIME_DIR" "$SERVICE_ID" "$UNIT_FILE" "$SERVICE_PY"
         STOP_INTENT="$("$SERVICE_PY" -I "$EXOMEM_MANAGED_STOP_TOOL" status "$RUNTIME_DIR")"
-        TRANSITION_RECEIPT="$(exomem_transition_receipt_path "$SERVICE_ID")"
-        if ! exomem_assert_no_launcher_recovery "$SERVICE_PY" "$RUNTIME_DIR"; then
+        TRANSITION_RECEIPT="$(evermatter_transition_receipt_path "$SERVICE_ID")"
+        if ! evermatter_assert_no_launcher_recovery "$SERVICE_PY" "$RUNTIME_DIR"; then
             echo "The launcher refresh needs recovery. Run scripts/upgrade.sh --refresh-launcher --resume-stopped-transition before restarting." >&2
             exit 1
         fi

@@ -24,6 +24,7 @@ from . import (
     state_paths,
     vault,
 )
+from .project_membership import page_projects as page_projects
 from .vocabulary import instances
 
 # Matching source bytes must not reuse an older parser's interpretation.
@@ -34,7 +35,13 @@ from .vocabulary import instances
 # v11 reads a fence behind repeated byte-order marks as ambiguous metadata, so a store that kept the
 # empty metadata of the earlier reading derives its page rows again.
 # v12 counts a rich body of unreserved `Label: text` rows as content, so such units index again.
-PARSER_VERSION = 12
+# v13 derives page-admission facts again at facts version 3, whose project subjects
+# `find_corpus.all_projects` now reads item by item; this file's own `page_projects` is unchanged.
+# v14 derives page rows again under the bounded YAML merge reader, with facts version 4.
+# v15 resolves the same project keys in every language and routing projection.
+# v16 derives each skill page's type columns from `vault_skills.implied_type` when the page declares no `type`,
+# and its title columns and title link key from the skill's `name` when it has no frontmatter `title`.
+PARSER_VERSION = 16
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _GENERATION_SCHEMA = "exomem.semantic-unit.parent-generation.v5"
 _ACTIVE_PARENT_STATES: ContextVar[Mapping[str, SemanticParentIndexState] | None] = ContextVar(
@@ -390,7 +397,7 @@ def build_parent_index_state(
         parser_version=PARSER_VERSION,
         document=document, body=body, frontmatter=frontmatter, candidates=candidates,
         prose_carriers=neutral.prose_carriers,
-        source_body_start=len(source.replace("\r\n", "\n")) - len(body),
+        source_body_start=neutral.source_body_start,
     )
 
 
@@ -547,6 +554,7 @@ def from_semantic_page_state(
         body=state.body, frontmatter=state.frontmatter, candidates=candidates,
         prose_carriers=getattr(state, "prose_carriers", None),
         audit_occurrence_keys=state.audit_occurrence_keys,
+        source_body_start=state.source_body_start,
     )
 
 
@@ -815,7 +823,10 @@ class AdmittedParents:
     `{path: summary}` for each stored page, so serving rows from many pages
     never costs one query per page. A page `allowed` refuses is never read or
     interpreted for this operation. `unavailable` holds the admitted pages
-    whose selected coverage is incomplete here.
+    whose selected coverage is incomplete here. While a registry pass records
+    the running parser (`parser_pass`), a page whose complete summary predates
+    that parser answers only as a page hit. Leave it out of both the
+    interpreted parents and the incomplete pages.
     """
 
     def __init__(
@@ -826,9 +837,13 @@ class AdmittedParents:
         interpretations: Interpretations,
         admitted: dict[str, bool] | None = None,
         allowed_many: Callable[[list[str]], Mapping[str, bool]] | None = None,
+        parser_pass: bool = False,
     ) -> None:
         self.interpretations = interpretations
         self.unavailable: set[str] = set()
+        self.awaiting_parser: set[str] = set()
+        #: Whether a registry pass is still recording the running parser, which this operation serves through.
+        self.parser_pass = parser_pass
         self._load = load
         self._allowed = allowed
         #: ``allowed`` for many pages in one pass, so a prefetch decides them with one store read.
@@ -886,13 +901,22 @@ class AdmittedParents:
         if self.allowed(path):
             self.prefetch([path])
             summary = self._stored.pop(path, None)
-            try:
-                if summary is not None:
-                    selected = self.interpretations.parent(path, summary)
-            except (ValueError, KeyError, TypeError):
-                selected = None
-            if selected is None or not selected.structure.complete:
-                self.unavailable.add(path)
+            # The pass has not re-derived this page: its units belong to an earlier parser and its identity
+            # may differ from the current parse, so no unit of it is returned and none is re-parsed here.
+            earlier = (
+                self.parser_pass and summary is not None and summary.get("structural_complete") is True
+                and type(summary.get("parser_version")) is int and 0 < summary["parser_version"] < PARSER_VERSION
+            )
+            if earlier:
+                self.awaiting_parser.add(path)
+            else:
+                try:
+                    if summary is not None:
+                        selected = self.interpretations.parent(path, summary)
+                except (ValueError, KeyError, TypeError):
+                    selected = None
+                if selected is None or not selected.structure.complete:
+                    self.unavailable.add(path)
         self._parents[path] = selected
         return selected
 
@@ -914,19 +938,6 @@ def current_registry_identity(vault_root: Path) -> tuple[int, str, str]:
         relation_registry.core_registry(),
     )
     return (PARSER_VERSION, *hashes)
-
-
-def page_projects(frontmatter: Mapping[Any, Any]) -> tuple[str, ...]:
-    projects: set[str] = set()
-    project = frontmatter.get("project")
-    if project:
-        projects.add(str(project))
-    attached = frontmatter.get("projects")
-    if isinstance(attached, (list, tuple)):
-        projects.update(str(value) for value in attached if str(value))
-    elif attached:
-        projects.add(str(attached))
-    return tuple(sorted(projects))
 
 
 def _rows_by_parent(

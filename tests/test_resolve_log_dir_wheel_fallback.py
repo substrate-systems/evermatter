@@ -210,7 +210,7 @@ def test_win32_fallback_uses_hardcoded_programdata_when_both_env_vars_unset(
 def test_win32_fallback_never_touches_the_user_profile(monkeypatch: pytest.MonkeyPatch) -> None:
     """The defect this guards: a LocalSystem-run service's `%LOCALAPPDATA%`/
     `Path.home()` resolves to `%SystemRoot%/System32/config/systemprofile/...`
-    -- unreadable without elevation, and no operator-run `exomem doctor` can
+    -- unreadable without elevation, and no operator-run `evermatter doctor` can
     ever find it. The win32 branch must not read either signal at all."""
     monkeypatch.setattr(logging_config.sys, "platform", "win32")
     monkeypatch.setenv("PROGRAMDATA", "C:" + r"\ProgramData")

@@ -147,7 +147,7 @@ _SETTLED_JOIN_TIMEOUT_SECONDS = 0.0
 
 #: `reconcile` is an internal registry name, not something a caller can run.
 #: The MCP surface is `maintain_memory(mode="reconcile")` and the CLI dispatches
-#: on the public product names (`exomem maintain --reconcile`); "run reconcile"
+#: on the public product names (`evermatter maintain --reconcile`); "run reconcile"
 #: matched neither, so a user following the remediation got a usage error from
 #: the server argument parser — the same defect as the doctor strings in #479.
 _RECONCILE_CALL = (
@@ -2252,6 +2252,23 @@ class GraphRepairQueued(GraphRebuildInProgress):
         )
 
 
+class GraphRowsInStore(GraphRebuildInProgress):
+    """A store-mode vault keeps its graph rows in the store, so no whole-vault sidecar pass runs (design D9).
+
+    A subclass because it means what `GraphRebuildInProgress` means to every caller: the outcome is pending
+    rather than failed, it may not mark the registry, and the caller keeps its marker, receipts and epoch.
+    They stay for a rollback to file mode, which rebuilds the sidecar.
+    """
+
+    def __init__(self) -> None:
+        GraphRebuildRegistrationError.__init__(
+            self,
+            "GRAPH_SYNC_ROWS_IN_STORE",
+            "This vault's graph rows live in its store, and graph readers read them there; "
+            "a rollback to file mode rebuilds the graph sidecar.",
+        )
+
+
 class GraphSidecarReplaceUnavailable(GraphRebuildRegistrationError):
     """Windows has an open reader; retain the old sidecar and recover later."""
 
@@ -3257,7 +3274,7 @@ def drain_active_rebuilds(timeout: float = _EXIT_DRAIN_SECONDS) -> bool:
     -- the request returns, the rebuild lands moments later, and a reader that
     polls sees it converge. It is wrong for a one-shot CLI process, which exits
     as soon as the command returns and takes the daemon with it. The write would
-    report `pending` and nothing would ever make it true: every `exomem`
+    report `pending` and nothing would ever make it true: every `evermatter`
     invocation would leave the graph a little further behind, and only an
     explicit reconcile would catch up.
 

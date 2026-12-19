@@ -355,7 +355,8 @@ def dotenv_settings(
 ) -> tuple[dict[str, str], list[Conflict]]:
     """The values a `.env` file sets, renamed into `EVERMATTER_X`, with the file's own conflicts.
 
-    The caller passes a path it has already checked with `dotenv_guard`.
+    The caller passes a trusted path: one that `dotenv_guard` checked, or the installer's `service.env`, which
+    `agenda_session` reads.
     """
     import dotenv
 

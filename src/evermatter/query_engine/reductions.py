@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import json
+import re
 from collections import Counter
 from contextlib import closing
 from dataclasses import asdict, dataclass
@@ -38,6 +40,8 @@ from .runtime import MAX_RESULT_BYTES, QueryError, RecordVisitLimit, wire_bytes
 
 _UNSUPPORTED = frozenset({"percentile", "distinct_count"})
 _MAX_DECODE_BYTES = 256 * 1024
+#: A field name that a quoted JSON path holds without escapes; any other name takes the row-by-row reader.
+_PLAIN_MEMBER = re.compile(r"[A-Za-z0-9_-]+")
 #: Rows between deadline and cancellation checks in the Python reduction loop.
 _CHECK_EVERY = 512
 #: Retained bytes charged for each group's accumulators, beyond held extreme values.
@@ -320,20 +324,36 @@ def scan_parts(
     if layout is not None and layout.encoding == typed_storage.TYPED_V2:
         from ..collection_store.native_rows import prepare_dense_selection
 
-        prepared = prepare_dense_selection(session.connection, layout, selection,
-                                           max_bytes=_MAX_DECODE_BYTES, check=session.check, semantic_fields=semantic_fields)
+        # A field that a later revise added has no column: its value is in the row's residual JSON. SQLite hands
+        # over just that member, so the scan stays one statement and decodes no field the caller may not read.
+        added = [name for name in selection if name not in layout.fields]
+        whole = all((selection[name] is True or selection[name] is WHOLE_SUBTREE) and _PLAIN_MEMBER.fullmatch(name)
+                    for name in added)
+        prepared = prepare_dense_selection(
+            session.connection, layout, {name: tree for name, tree in selection.items() if name in layout.fields},
+            max_bytes=_MAX_DECODE_BYTES, check=session.check, semantic_fields=semantic_fields) if whole else None
         if prepared is not None:
             columns, decode_dense, plain_prefix = prepared
+            stored = len(columns)
+            members = tuple(enumerate(added, start=stored))
+            columns = [*columns, *(f"CASE WHEN t.values_bytes BETWEEN 2 AND {_MAX_DECODE_BYTES} "
+                                   f"THEN t.r -> '$.\"{name}\"' END" for name in added)]
 
             def decode_native(cells):
-                values = decode_dense(cells)
+                values = decode_dense(cells[:stored] if members else cells)
                 if values is not None:
+                    for at, name in members:
+                        if cells[at] is not None:
+                            value = json.loads(cells[at])
+                            if selection[name] is True and isinstance(value, dict | list):
+                                raise QueryError("QUERY_UNAVAILABLE")  # the caller's grant admits a scalar here
+                            values[name] = value
                     return values
                 if not allow_row_fallback:
                     raise RecordVisitLimit
                 return session.selected_values(cells[0], layout, fields, max_bytes=_MAX_DECODE_BYTES, check=session.check)
 
-            return (list(columns), f"{layout.items} i LEFT JOIN {layout.current_relation} t ON t.row_id=i.row_id",
+            return (columns, f"{layout.items} i LEFT JOIN {layout.current_relation} t ON t.row_id=i.row_id",
                     decode_native, plain_prefix)
 
     if layout is not None and layout.encoding == typed_storage.TYPED_V1 and all(name in layout.fields and (selection.get(name) is True
@@ -369,13 +389,21 @@ def scan_parts(
                 f"{layout.items} i LEFT JOIN {layout.current_relation} t ON t.row_id=i.row_id", decode_typed, 2)
 
     if not allow_row_fallback:
-        raise RecordVisitLimit
+        # No cheap route reads these fields: one has no stored column, such as a field a later revise added.
+        # That is a fact about the plan, not a busy store, so the ordinary snapshot read answers instead.
+        raise QueryError("QUERY_UNAVAILABLE", "the fast route has no column for one of the fields")
+
+    if layout is None:
+        # The scan restricts i.collection_id to this admission. Reuse its proof for the bounded blob read.
+        def decode_json(cells):
+            return session._selected_json_values(cells[0], selection, max_bytes=_MAX_DECODE_BYTES, check=session.check)
+
+        return ["i.row_id"], "items i", decode_json, 1
 
     def decode(cells):
         return session.selected_values(cells[0], layout, fields, max_bytes=_MAX_DECODE_BYTES, check=session.check)
 
-    items = "items" if layout is None else layout.items  # a derived collection's rows are in its file
-    return ["i.row_id"], f"{items} i", decode, 1
+    return ["i.row_id"], f"{layout.items} i", decode, 1
 
 
 def _iter_rows(session, collection_id: str, shape: _Shape, layout, predicate: str):

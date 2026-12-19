@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Mapping
+from pathlib import Path, PurePosixPath
 
 from . import duplicates, guards, page_fields
 
@@ -18,6 +19,8 @@ _REQUIRED = ("provider", "provider_id", "url")
 #: A single-line value is a frontmatter value, so it stays short; the description has its own limit.
 _MAX_LINE_CHARS = 512
 _MAX_URL_CHARS = 2048
+#: The frontmatter key of the pointer to a Source's discussion page. `page-fields.yaml` declares it a pointer that carries a page link.
+DISCUSSION_FIELD = "discussion"
 
 
 def _refuse(detail: str) -> ValueError:
@@ -88,3 +91,32 @@ def description_block(record: Mapping[str, str]) -> str | None:
         parts.append(f"Description from the provider:\n\n{quoted}")
     return "\n\n".join(parts) or None
 
+
+
+def discussion_link(vault_root: Path, value: object) -> str:
+    """The page link that a Source's `discussion` pointer holds, or a ValueError that names `discussion`.
+
+    `value` is the vault path of an Evidence page that the caller may read in full: any page of the Evidence tree, such
+    as the dataset card that a JSON file gets. The link names that one page by its path, so disclosure removes the
+    pointer for a reader who may not see it.
+    """
+    from . import reserved_paths, vault
+    from .transcript_links import link_to
+
+    if not isinstance(value, str) or not value.strip():
+        raise _refuse_discussion("give the vault path of the Evidence page that keeps the discussion")
+    path = PurePosixPath(value)
+    rel = path.as_posix()
+    if path.is_absolute() or ".." in path.parts or path.suffix != ".md" or vault.in_append_only_tree(rel) != duplicates.EVIDENCE:
+        raise _refuse_discussion("give the vault path of an Evidence page, ending in .md")
+    try:
+        readable = not duplicates.withheld(vault_root, rel) and bool(reserved_paths.read_generic_bytes(vault_root, rel).data)
+    except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
+        readable = False
+    if not readable:
+        raise _refuse_discussion("name an Evidence page that you may read; save the discussion with save_evidence first")
+    return link_to(rel)
+
+
+def _refuse_discussion(detail: str) -> ValueError:
+    return ValueError(f"INVALID_DISCUSSION: `discussion` is refused; {detail}")

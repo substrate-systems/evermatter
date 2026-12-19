@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from fastmcp import Client
 from test_activate_context_maps import _activate
+from test_activate_context_surface import _surface_server
 from test_activate_context_turn_slice import SLED_TURN, _structured
 from test_activation_log import _rows
 from test_activation_log import activation_log as activation_log  # noqa: F401 (the pytest fixture)
@@ -22,10 +25,12 @@ from test_working_set_index import _seed_structure, _write
 
 from evermatter import (
     capabilities,
+    context_fit,
     context_task,
     context_views,
     lexstore,
     read_next_action,
+    recall_summary,
     request_budget,
     skills_context,
     stance,
@@ -160,6 +165,36 @@ def test_a_deadline_while_held_methods_are_rechecked_keeps_them_for_the_next_cal
     assert later["task_context"]["methods"]["reset"] is True
 
 
+def test_a_deadline_after_the_leads_are_projected_keeps_them_and_resets_nothing(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deadline in a stage after projection (method fit, declared methods, context fit, approvals) emptied the
+    block, though every projected lead was complete and the guard had its time kept for them."""
+    _alignment_pages(vault)
+    method, first = _held_method(vault, monkeypatch)
+    found = _activate(vault, turn=ALIGNMENT_TURN, continuity=first["continuity"], max_chars=8000)["task_context"]
+    assert found["candidates"]
+
+    def stops_at_the_budget(*args, **kwargs):
+        raise working_set.BudgetExhausted("working_set.task_context")
+
+    # Only the injected deadline should affect the reply, even on a busy runner.
+    _clock_at(monkeypatch)
+    monkeypatch.setattr(context_fit, "interpret", stops_at_the_budget)
+    packet, _budget = _activate_within(vault, 50, turn=ALIGNMENT_TURN, continuity=first["continuity"], max_chars=8000)
+
+    task = packet["task_context"]
+    served = {item["source_ref"] for item in task["candidates"]}
+    assert {item["source_ref"] for item in found["candidates"]} <= served
+    # No approval was read, so no method is served; the held one stays held for the next call to recheck.
+    assert task["methods"]["items"] == [] and task["methods"]["reset"] is False
+    assert task["state"] == "partial" and {"role": "task_context", "reason": "budget"} in task["missing"]
+    assert _held_after(packet) == [method]
+    assert packet["next_action"]["state"] == "task_refresh"
+    assert recall_summary._LIMIT_OUT_OF_TIME in packet["limits"]
+    assert recall_summary._LIMIT_DID_NOT_FIT not in packet["limits"]
+
+
 def test_a_budget_stop_that_escapes_discovery_cuts_the_block_without_a_reset(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -207,10 +242,7 @@ def test_positions_are_served_when_a_later_block_spends_the_budget(vault: Path, 
 
     assert packet["positions"]["state"] == "ready", (packet["positions"], budget.skipped, budget.truncated)
     assert [unit["ref"] for unit in packet["positions"]["items"]]
-    assert "working_set.profiles" in budget.skipped
-
-
-
+    assert "working_set.recurrence" in budget.truncated
 
 
 def _tool(command: str) -> str:
@@ -315,6 +347,33 @@ def test_a_refresh_the_budget_cut_again_points_at_search_and_not_at_another_refr
     assert "recall again" in again["say"]
 
 
+def test_a_cut_recall_without_a_lead_does_not_tell_the_agent_that_nothing_matches(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Agents repeat the first sentence, so a search that the deadline cut reached the person as "memory has nothing"."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    _lead_linking_to_a_long_page(vault, POSITION)
+    _ready(vault)
+    mcp = _surface_server(monkeypatch)
+
+    def recall() -> dict:
+        async def call() -> dict:
+            async with Client(mcp) as client:
+                # Only a page's body answers this, so no name match gives the cut recall a lead.
+                return (await client.call_tool("recall_context", {"turn": "How slowly should celadon cool?"})).structured_content
+
+        return asyncio.run(call())
+
+    assert recall()["user_summary"].startswith("Memory found")
+    _starve(monkeypatch, "working_set.task_context")
+    reply = recall()
+
+    assert recall_summary._LIMIT_OUT_OF_TIME in reply["limits"]
+    assert reply["user_summary"].startswith("Memory did not finish searching, so it cannot say whether it holds this")
+    assert "Nothing" not in reply["user_summary"] and "search_memory" in reply["user_summary"]
+    assert reply["next_action"]["tool"] == "search_memory" and "recall_context" not in reply["next_action"]["say"]
+
+
 def test_a_method_reset_outranks_the_refresh(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A reset says the held methods are gone, which the agent must act on before it asks again for what was cut."""
     method, first = _held_method(vault, monkeypatch)
@@ -397,7 +456,7 @@ def test_the_carry_reports_its_admission_readiness_and_query_as_spans(
     [
         ("working_set.stance", stance, "compile_block"),
         ("working_set.recurrence", context_views, "_recurrence_block"),
-        ("working_set.skills", skills_context, "compile_block"),
+        ("working_set.skills", skills_context, "compile_listing"),
     ],
 )
 def test_an_optional_block_is_not_started_when_half_a_second_is_left(

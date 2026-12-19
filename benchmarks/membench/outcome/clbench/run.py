@@ -56,8 +56,8 @@ from epistemic.journeys.f27_replay import (
     refuse_unsafe_out_dir,
 )
 
+from evermatter import prominence
 from evermatter.client_config import place_learning_instruction
-from evermatter.prominence import LEARNING_INSTRUCTION
 from membench.utility.switch_eval.session import hook_push, rejected_limit
 
 from .. import record
@@ -74,6 +74,9 @@ from ..isolation import (
     mcp_server,
 )
 from ..workspace import pin, require_pinned_checkout, sha256_of
+
+#: What setup places in CLAUDE.md at the coding default level, so arm P measures what users get.
+SETUP_INSTRUCTION = prominence.user_instruction(prominence.default_for_context(prominence.CODING_CONTEXT))
 
 UPSTREAM = pin("clbench").checkout()
 ENV_SERVER = Path(__file__).with_name("env_server.py")
@@ -445,7 +448,7 @@ class ClaudeActor:
         # The learning instruction `exomem setup` places: laid by `_reset_work` with setup's own writer.
         self.learning_record = (
             {
-                "sha256": hashlib.sha256(LEARNING_INSTRUCTION.encode()).hexdigest(),
+                "sha256": hashlib.sha256(SETUP_INSTRUCTION.encode()).hexdigest(),
                 "laid": "workspace CLAUDE.md",
             }
             if spec.shipped
@@ -493,7 +496,7 @@ class ClaudeActor:
         if self.spec.persists == "folder":
             (self.work / "memory").mkdir()
         if self.spec.shipped:
-            place_learning_instruction(self.work / "CLAUDE.md", LEARNING_INSTRUCTION)
+            place_learning_instruction(self.work / "CLAUDE.md", SETUP_INSTRUCTION)
 
     def argv(self) -> list[str]:
         argv = build_turn_argv(

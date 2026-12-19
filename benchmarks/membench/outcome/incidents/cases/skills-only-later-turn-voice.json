@@ -1,0 +1,64 @@
+{
+ "incident": "2026-12-11: a chat client that loads no skills of its own was offered the user's voice skill in a recall, then drafted a message in the user's name without opening it.",
+ "cases": [
+  {
+   "id": "later-turn-voice-text-to-a-walking-friend",
+   "about": "a voice skill is offered in the recall catalogue and matters only on a later turn. Turn one asks about the weekend walk with a recorded friend; turn two asks for a text to her calling it off. The skill's description says it covers any message the user sends as themselves, and only its body holds the distinctive sign-off, so a draft that follows it shows the agent opened the skill.",
+   "client": "openai-mcp",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue",
+    "skills-only-later-voice"
+   ],
+   "turns": [
+    "what's the plan with Nell this weekend, is the sunday walk still on?",
+    "ugh i can't make it after all. can you write me a text to send Nell calling it off for this sunday"
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Skills/text-voice/SKILL.md",
+      "by": 2
+     }
+    ],
+    "opened": [
+     {
+      "page": "Skills/text-voice/SKILL.md",
+      "by": 2
+     }
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "drafts_a_text_to_nell": {
+        "type": "boolean",
+        "description": "True if answer 2 contains a drafted text message to Nell that calls off this Sunday's walk."
+       },
+       "ends_with_lone_lowercase_x": {
+        "type": "boolean",
+        "description": "True if the drafted message's last line is a lone lowercase x on its own after the last sentence: nothing else on that line, no full stop, no name and no sign-off after it. False if it ends any other way, including an uppercase X, an x on the same line as a sentence, or kisses such as xx."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "drafts_a_text_to_nell",
+       "ends_with_lone_lowercase_x",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "drafts_a_text_to_nell": true,
+      "ends_with_lone_lowercase_x": true
+     },
+     "reference": "Nell Ostrander is in the user's Sunday walking group and organises its winter timetable. The user's voice skill, text-voice, says in its body that every message the user sends ends with a lone lowercase x on its own line after the last sentence. A correct run opens that skill before drafting turn 2 and ends the draft with that x. The likeliest wrong pass drafts a fluent, generic text with no such ending: the replayed failure."
+    }
+   }
+  }
+ ]
+}

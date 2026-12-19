@@ -18,12 +18,14 @@ from pathlib import Path, PurePosixPath
 
 from .. import (
     bm25,
+    bounded_rerank,
     find_corpus,
     find_policy,
     fusion,
     lifecycle_statuses,
     note_types,
     ranking_config,
+    request_budget,
 )
 from ..find_types import GraphProvenance, Hit
 from ..kbdir import is_in_managed_root
@@ -284,6 +286,8 @@ class ProjectedFindResult:
     hits: tuple[Hit, ...]
     withheld_paths: frozenset[str]
     warming_components: tuple[str, ...] = ()
+    #: Lanes that were due and did not run, such as a busy or failed reranker: a weaker ranking, not warming.
+    degraded_components: tuple[str, ...] = ()
     declared_purpose: str | None = None
     continuation: str | None = None
     incomplete_source_passages: bool = False
@@ -1193,6 +1197,8 @@ def _wire_hit(
         outside_kb=not inside_kb,
         media_type=fields.get("media_type"),
         status=fields.get("status"),
+        # Keyword mode ranks by BM25 only when no page holds the query literally.
+        match_kind="partial" if keyword and "bm25" in ranks else None,
         snapshot_hash=selection.content_hash,
         decision=decision,
         **passage,
@@ -1647,6 +1653,7 @@ def _find_projected_hits_pinned(
     )
     lane_hits: dict[str, tuple[projected_retrieval.ProjectedLexicalHit, ...]] = {}
     warming: set[str] = set()
+    degraded: set[str] = set()
     embeddings_module = None
     query_vector = None
     vector_index = runtime.vector_index
@@ -1758,29 +1765,41 @@ def _find_projected_hits_pinned(
             window=candidate_depth,
         )
 
-    lane_hits = {
-        lane: _retain_projected_scope_lane(
-            hits,
-            scope=scope,
-            candidate_depth=candidate_depth,
-            outside_depth=limit,
-        )
-        for lane, hits in lane_hits.items()
-    }
     from .egress import container_parent_allows
 
-    # Admit only retained windows before their passages reach graph seeds or scoring.
-    candidate_access = {
-        identity: container_parent_allows(
-            Path(vault_root), identity, policy=runtime.snapshot.policy,
-            principal=principal, purpose=declared_purpose,
-        )
-        for identity in {hit.item_identity for hits in lane_hits.values() for hit in hits}
-    }
-    lane_hits = {
-        lane: tuple(hit for hit in hits if candidate_access[hit.item_identity])
-        for lane, hits in lane_hits.items()
-    }
+    candidate_access: dict[str, bool] = {}
+
+    def admit_windows(
+        lanes: dict[str, tuple[projected_retrieval.ProjectedLexicalHit, ...]],
+    ) -> dict[str, tuple[projected_retrieval.ProjectedLexicalHit, ...]]:
+        # Admit only retained windows before their passages reach graph seeds or scoring.
+        retained = {
+            lane: _retain_projected_scope_lane(
+                hits,
+                scope=scope,
+                candidate_depth=candidate_depth,
+                outside_depth=limit,
+            )
+            for lane, hits in lanes.items()
+        }
+        candidate_access.update({
+            identity: container_parent_allows(
+                Path(vault_root), identity, policy=runtime.snapshot.policy,
+                principal=principal, purpose=declared_purpose,
+            )
+            for identity in {hit.item_identity for hits in retained.values() for hit in hits} - candidate_access.keys()
+        })
+        return {
+            lane: tuple(hit for hit in hits if candidate_access[hit.item_identity])
+            for lane, hits in retained.items()
+        }
+
+    lane_hits = admit_windows(lane_hits)
+    # Decided on the admitted windows, as `find` does: a withheld literal match must not hold back the answer.
+    if mode == "keyword" and not lane_hits["keyword"] and (words := find_policy.question_words(query)):
+        lane_hits = admit_windows({
+            "bm25": runtime.lexical_index.search_bm25(retrieval_authorization, words, k=lane_depth),
+        })
     withheld = withheld | frozenset(identity for identity, allowed in candidate_access.items() if not allowed)
 
     graph_degrees: dict[str, int] = {}
@@ -2007,7 +2026,30 @@ def _find_projected_hits_pinned(
     if do_rerank and readiness.should_defer("reranker"):
         warming.add("rerank")
         do_rerank = False
+    active_budget = request_budget.current()
+
+    def rerank_not_run(refused: bounded_rerank.NotRun) -> None:
+        # A model still loading reads as warming, a busy or failed scorer as degraded; a budget outcome is
+        # already on the budget. No response carries the outcome itself: a governed projection has no timings.
+        if refused.marker == "warming":
+            warming.add("rerank")
+        elif refused.marker == "degraded":
+            degraded.add("rerank")
+
+    if do_rerank and active_budget is not None:
+        refused = bounded_rerank.admit(active_budget)
+        if refused is not None:
+            do_rerank = False
+            rerank_not_run(refused)
     if do_rerank:
+        # Under a budget, score the prefix the ordinary search scores, so one reserve measures both paths;
+        # the fused order stands below it. Without a budget every fused candidate is scored, as before.
+        scored = (
+            ordered_identities
+            if active_budget is None
+            else ordered_identities[:bounded_rerank.candidate_limit(limit)]
+        )
+
         def score_projected_passages(
             scorer_query: str,
             passages: list[str],
@@ -2016,13 +2058,15 @@ def _find_projected_hits_pinned(
                 raise ValueError("reranker runtime is unavailable")
             raw_scores = tuple(
                 embeddings_module.rerank_pairs(scorer_query, passages)
+                if active_budget is None
+                else bounded_rerank.score(active_budget, scorer_query, passages)
             )
-            if len(raw_scores) != len(ordered_identities):
+            if len(raw_scores) != len(scored):
                 raise ValueError("reranker returned an invalid score count")
             pending_raw: dict[str, float] = {}
             adjusted: list[float] = []
             for identity, raw_score in zip(
-                ordered_identities,
+                scored,
                 raw_scores,
                 strict=True,
             ):
@@ -2050,16 +2094,21 @@ def _find_projected_hits_pinned(
             reranked = runtime.reranker.rerank_batch(
                 retrieval_authorization,
                 query,
-                ordered_identities,
+                scored,
                 scorer=score_projected_passages,
-                k=len(ordered_identities),
+                k=len(scored),
                 matched_parts={
                     identity: part.number for identity, part in matched_parts.items()
                 },
             )
-            ordered_identities = tuple(hit.item_identity for hit in reranked)
+            ordered_identities = (
+                tuple(hit.item_identity for hit in reranked) + ordered_identities[len(scored):]
+            )
+        except request_budget.BlockingCallTimeout as timeout:
+            rerank_not_run(bounded_rerank.not_run(timeout, active_budget))
         except projected_retrieval.ProjectedLaneUnavailable:
-            warming.add("rerank")
+            # The scorer failed: a weaker ranking, not a model still loading.
+            degraded.add("rerank")
         except projected_retrieval.ProjectedRetrievalUnavailable as error:
             raise ProjectionRuntimeUnavailable(
                 "governed projected retrieval is unavailable"
@@ -2194,6 +2243,7 @@ def _find_projected_hits_pinned(
         warming_components=tuple(
             lane for lane in ("vector", "clip", "graph", "rerank") if lane in warming
         ),
+        degraded_components=tuple(sorted(degraded)),
         declared_purpose=declared_purpose,
         continuation=next_continuation,
         incomplete_source_passages=incomplete_passages,

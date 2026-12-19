@@ -582,15 +582,7 @@ class PageTieSelection:
         return project_topics(self._root, self._project_registry_path)
 
     def _domains(self, frontmatter: Mapping[str, Any]) -> tuple[str, ...]:
-        from . import context_catalogue, vocabulary_resolution
-
-        found = list(vocabulary_resolution.declared_topics(frontmatter.get("topics")))
-        projects = sorted(context_catalogue.page_projects(frontmatter))
-        if projects:
-            declared, carried = self._project_topics
-            found.extend(domain for key in projects for domain in declared.get(key, ()))
-            found.extend(domain for key in projects for domain in carried.get(key, ()))
-        return tuple(dict.fromkeys(found))
+        return page_domains(frontmatter, lambda: self._project_topics)
 
     def keys(self, path: str, frontmatter: Mapping[str, Any]) -> frozenset[str]:
         """The tied keys for the page's domains, reusing the request's admitted snapshots."""
@@ -620,6 +612,41 @@ class PageTieSelection:
             except registry.RegistryError:
                 self._views[scope] = None  # The base relation menu remains available without ties.
         return self._views[scope]
+
+
+#: Where a page's domain came from: its own topics, a project's declared domains, or a project's topic carrier.
+FROM_TOPIC, FROM_DECLARED, FROM_CARRIER = "topic", "declared", "carried"
+
+
+def page_domain_origins(
+    frontmatter: Mapping[str, Any],
+    project_topics: Callable[[], tuple[Mapping[str, tuple[str, ...]], Mapping[str, tuple[str, ...]]]],
+) -> dict[str, str]:
+    """A page's domains, each with where it came from: its own topics, then each project's declared and carried domains.
+
+    `project_topics` supplies `(declared, carried)` and is called only when the page names a project, so the
+    caller reads that data as its own admission allows: a request's admitted view, or the resolver's owner read.
+    A domain reached two ways keeps the first.
+    """
+    from . import context_catalogue, vocabulary_resolution
+
+    found = dict.fromkeys(vocabulary_resolution.declared_topics(frontmatter.get("topics")), FROM_TOPIC)
+    projects = sorted(context_catalogue.page_projects(frontmatter))
+    if projects:
+        declared, carried = project_topics()
+        for origin, by_project in ((FROM_DECLARED, declared), (FROM_CARRIER, carried)):
+            for key in projects:
+                for domain in by_project.get(key, ()):
+                    found.setdefault(domain, origin)
+    return found
+
+
+def page_domains(
+    frontmatter: Mapping[str, Any],
+    project_topics: Callable[[], tuple[Mapping[str, tuple[str, ...]], Mapping[str, tuple[str, ...]]]],
+) -> tuple[str, ...]:
+    """A page's domains by the one page-domain rule (`page_domain_origins`), without their origins."""
+    return tuple(page_domain_origins(frontmatter, project_topics))
 
 
 def project_registry_path(root: Path) -> str | None:
@@ -656,11 +683,21 @@ def project_carried_topics(root: Path) -> dict[str, tuple[str, ...]]:
     return {item.match: item.topics for item in topic_carriers.load(root).of_kind(topic_carriers.KIND_PROJECT)}
 
 
-def working_subject_topics(root: Path, *, repository: str | None, workspace: str | None) -> tuple[str, ...]:
-    """The topics of the projects a request works on, resolved as a page's projects are: registry `domain:` entries, then carriers.
+@dataclass(frozen=True, slots=True)
+class WorkingSubject:
+    """One project a request works on: its key, its display name, how it was found and its topics."""
 
-    A project works in the request when it lists the request's repository key, or when its registered key equals the
-    request's workspace. A caller that cannot read the project registry gets none.
+    project: str
+    label: str
+    how: str
+    topics: tuple[str, ...]
+
+
+def working_subjects(root: Path, *, repository: str | None, workspace: str | None) -> tuple[WorkingSubject, ...]:
+    """The projects a request works on, each with its topics resolved as a page's projects are.
+
+    A project works in the request when it lists the request's repository key, when its registered key equals the
+    request's workspace, or when it lists the workspace as a folder key. A caller that cannot read the project registry gets none.
     """
     from . import project_keys
 
@@ -670,13 +707,17 @@ def working_subject_topics(root: Path, *, repository: str | None, workspace: str
     if registry_path is None:
         return ()
     bindings = project_keys.load_project_bindings(root, max_bytes=registry.MAX_OVERLAY_BYTES)
-    projects = bindings.working_projects(repository=repository, workspace=workspace)
-    if not projects:
+    found = bindings.working_subjects(repository=repository, workspace=workspace)
+    if not found:
         return ()
     declared, carried = bindings.domains, project_carried_topics(root)  # the registry is read once per request
-    return tuple(dict.fromkeys(
-        topic for project in projects for topic in (*declared.get(project, ()), *carried.get(project, ()))
-    ))
+    return tuple(
+        WorkingSubject(
+            project, bindings.labels.get(project, project), how,
+            tuple(dict.fromkeys((*declared.get(project, ()), *carried.get(project, ())))),
+        )
+        for project, how in found
+    )
 
 
 class _Adapter(registry.FixedPackAdapter):

@@ -14,6 +14,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+from . import mode, time_zone_setting
 from .cli_ops import OpError
 
 #: The closed set of involvement levels and the one plain sentence each means.
@@ -72,8 +73,22 @@ _ENVELOPE_SETTINGS: dict[str, tuple[str, dict[str, str]]] = {
 #: The reverse map, for the `review.set_envelope` retry: action class -> setting.
 _CLASS_SETTINGS: dict[str, str] = {klass: name for name, (klass, _m) in _ENVELOPE_SETTINGS.items()}
 
+#: What an envelope setting follows, by `envelope.resolved()` provenance: the involvement level derives it,
+#: the person's own setting overrides it, or it is fixed. A closed set `envelope` owns.
+_FOLLOWS: dict[str, str] = {  # nosemgrep: ep-word-dict -- closed envelope provenance values.
+    "derived": "involvement",
+    "override": "your setting",
+    "fixed": "fixed",
+}
+
 #: The setting names `change` and `reset` accept.
-SETTING_NAMES: tuple[str, ...] = ("involvement", "notices", *_ENVELOPE_SETTINGS)
+SETTING_NAMES: tuple[str, ...] = ("involvement", "notices", *_ENVELOPE_SETTINGS, time_zone_setting.SETTING)
+
+#: The change that sets the classes of the names that the owner's lineage view lists under the same key
+#: (`sensitivity_lineage.assess_retired`). It acts on store data and has no default, so `reset` does not take it.
+LINEAGE_CHANGE = "sensitivity_lineage"
+#: The refusal of a change that carries `LINEAGE_CHANGE` with another setting.
+LINEAGE_ALONE_CODE = "SENSITIVITY_LINEAGE_NOT_ALONE"
 
 _REVISION = re.compile(r"(?:missing|[0-9a-f]{64})\Z")
 
@@ -123,9 +138,11 @@ def _fingerprint(vault_root: Path) -> str:
     values = {
         "involvement": {name: levels[name]["level"] for name in CONTEXTS},
         "notices": notices,
+        time_zone_setting.SETTING: time_zone_setting.current(vault_root).name,
     }
     for name, (klass, _meaning) in _ENVELOPE_SETTINGS.items():
         values[name] = classes[klass]["disposition"]
+    values["domains"] = _domain_values_view(vault_root)
     return hashlib.sha256(
         json.dumps(values, sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()
@@ -198,6 +215,171 @@ def _context(value: object) -> str | None:
     return value
 
 
+#: The one setting that also takes a domain; its value is then that domain's and lives on the domain entry.
+DOMAIN_SETTING = "saving_without_asking"
+#: The nested shape of such a change, quoted in the refusals that point to it.
+DOMAIN_VALUE_SHAPE = '{"value": "off|advisory|silent", "domain": "<domain>"}'
+DOMAIN_CHANGE_SHAPE = f'{{"{DOMAIN_SETTING}": {DOMAIN_VALUE_SHAPE}}}'
+
+
+def _domain_refusal(message: str) -> OpError:
+    return OpError("INVALID_SETTINGS_ARGUMENTS", message)
+
+
+def _registered_domain(vault_root: Path, raw: object) -> tuple[str, Any]:
+    """The registry key a `domain` names and its registry entry, or a refusal that names the closest keys."""
+    import difflib
+
+    from . import source_taxonomy
+    from .vocabulary import registry
+
+    spec = source_taxonomy.DOMAIN_SPEC
+    snapshot = registry.load(spec, vault_root)
+    if not isinstance(raw, str) or not raw.strip():
+        raise _domain_refusal(f"domain names a registered domain, as in {DOMAIN_CHANGE_SHAPE}.")
+    try:
+        key = spec.adapter.normalize_key(raw.strip())
+    except registry.RegistryError:
+        key = raw.strip().lower()
+    if key in snapshot.entries:
+        return key, snapshot.entries[key]
+    # difflib over the registry's own keys: a closed list that the owner's registry fixes, not what a word meant.
+    close = difflib.get_close_matches(key, sorted(snapshot.entries), n=3, cutoff=0.5)
+    raise OpError(
+        "UNKNOWN_DOMAIN",
+        f"{raw!r} is not a registered domain, so nothing changed. "
+        + (f"The closest registered domains: {', '.join(close)}." if close
+           else f"Registered domains include {', '.join(sorted(snapshot.entries)[:5])}."),
+        details={"closest": close},
+    )
+
+
+UNREAD = "could not be read"
+
+
+def _domain_change(vault_root: Path, value: object) -> tuple[str, str]:
+    """Validate one `{"value", "domain"}` change; return the domain's key and its value.
+
+    Everything the write would refuse is refused here, so a change that validates also applies.
+    """
+    from . import capture_scopes, envelope
+
+    if not isinstance(value, dict) or set(value) != {"value", "domain"}:
+        raise _domain_refusal(f"a domain's saving value is changed as {DOMAIN_CHANGE_SHAPE}.")
+    chosen = value["value"]
+    if chosen not in envelope.RANGES["proactive_capture"]:
+        raise _domain_refusal(f"saving_without_asking is one of {list(envelope.RANGES['proactive_capture'])}.")
+    key, entry = _registered_domain(vault_root, value["domain"])
+    if entry.status == "deprecated":
+        # The registry snapshot decides, not the list of domains that already carry a value: a retired domain
+        # with no value yet would otherwise take one that its replacement should hold.
+        raise OpError(
+            "DOMAIN_DEPRECATED",
+            f"{key} is deprecated, so nothing changed"
+            + (f"; set the value on {entry.replaced_by} instead." if entry.replaced_by else "."),
+        )
+    wide = capture_scopes.vault_wide()
+    above = capture_scopes.inherited(vault_root, key)
+    # A domain only lowers: it takes the lowest value on its chain, so a set above the vault-wide value, an
+    # ancestor's or a deprecated predecessor's does nothing. The domain that decides is the one named.
+    ceiling = above if above is not None and capture_scopes.rank(above.value) < capture_scopes.rank(wide) else None
+    limit = (ceiling.value if ceiling else wide)
+    if capture_scopes.rank(chosen) > capture_scopes.rank(limit):
+        allowed = " or ".join(v for v in envelope.RANGES["proactive_capture"] if capture_scopes.rank(v) <= capture_scopes.rank(limit))
+        if ceiling is None:
+            raise _domain_refusal(
+                f"the vault-wide saving value is {wide}, and a domain only lowers it, so {chosen} on {key} would do "
+                f"nothing; choose {allowed}, or change the vault-wide value first."
+            )
+        holds = (
+            f"{ceiling.holder}'s saving value could not be read, so it counts as {ceiling.value} for {key}"
+            if ceiling.unreadable else f"{ceiling.holder} holds {ceiling.value} for {key}"
+        )
+        raise _domain_refusal(
+            f"{holds}, and a domain takes the lowest value on its chain, so {chosen} on {key} would do nothing; "
+            f"choose {allowed}, or change {ceiling.holder} first."
+        )
+    return key, chosen
+
+
+def _write_domain_value(vault_root: Path, key: str, value: str | None, why: object) -> None:
+    """Write (or, with None, remove) one domain's value through the registry save, which keeps its history."""
+    from . import source_taxonomy
+    from .vocabulary import contract, registry
+
+    spec = source_taxonomy.DOMAIN_SPEC
+    try:
+        saved = contract.save(
+            vault_root, spec,
+            delta={"upsert": {key: {"attributes": {"proactive_capture": value}}}},
+            expected_hash=registry.load(spec, vault_root).content_hash,
+            why=_why_text(why),
+            owner_setting=True,
+        )
+    except registry.RegistryError as error:
+        code, _, message = str(error).partition(": ")
+        raise OpError(code if code.isupper() else "DOMAIN_SETTING_REFUSED", message or str(error)) from error
+    if not saved.get("saved"):
+        findings = saved.get("findings") or []
+        reason = "; ".join(str(f.get("message", f)) if isinstance(f, dict) else str(f) for f in findings)
+        raise OpError(
+            "DOMAIN_SETTING_REFUSED",
+            f"the domain registry did not take the change{': ' + reason if reason else '.'}",
+        )
+
+
+def _domain_values_view(vault_root: Path) -> list[dict[str, Any]] | str:
+    """Each domain with its own value, the value that applies to it and the domain that holds that.
+
+    The sentence 'could not be read' stands in when the registry cannot be read as a whole.
+    """
+    from . import capture_scopes
+
+    try:
+        if not capture_scopes.readable(vault_root):
+            return f"{UNREAD}. {capture_scopes.REPAIR}"
+        items = capture_scopes.domain_values(vault_root, with_unresolved=True)
+        wide = capture_scopes.vault_wide()
+    except Exception:  # noqa: BLE001 - an unreadable registry is said so, never shown as no domain values
+        return f"{UNREAD}. {capture_scopes.REPAIR}"
+    view = []
+    for item in items:
+        who = item.held_by or "the vault-wide value"
+        if item.state == capture_scopes.UNREADABLE:
+            note = (
+                f"{UNREAD}, so it counts as advisory (ask first). {capture_scopes.REPAIR} "
+                f'Or reset saving_without_asking with domain "{item.key}" to remove it.'
+                + (f" {who} holds {item.applies}, which is lower and applies." if item.held_by != item.key else "")
+            )
+        elif item.state == capture_scopes.RAISES:
+            note = f"not in force: it is above the vault-wide value, {wide}, and a domain only lowers it."
+        elif item.state == capture_scopes.OVERRIDDEN:
+            note = f"not in force: {who} holds {item.applies}, which is lower, and a domain takes the lowest value on its chain."
+        elif item.state == capture_scopes.UNRESOLVED:
+            note = (
+                "not in force: no registered domain has this key now. "
+                f'To remove it, reset saving_without_asking with domain "{item.key}".'
+            )
+        elif item.deprecated:
+            note = "the domain is deprecated; its value still applies to pages tagged with it" + (
+                f" and passes to {item.replaced_by}." if item.replaced_by else "."
+            )
+        else:
+            note = None
+        view.append({
+            "domain": item.key,
+            # The stand-in for a value that could not be read is shown as that, never as a value the owner chose.
+            "value": UNREAD if item.state == capture_scopes.UNREADABLE else item.value,
+            "meaning": SAVING_WITHOUT_ASKING_MEANING[item.value],
+            "state": item.state,
+            "in_force": item.state == capture_scopes.IN_FORCE,
+            "applies": item.applies,
+            "held_by": who,
+            **({"note": note} if note else {}),
+        })
+    return view
+
+
 def _settings_view(vault_root: Path, applied: str) -> list[dict[str, Any]]:
     from . import envelope, prominence, review_state
 
@@ -206,12 +388,29 @@ def _settings_view(vault_root: Path, applied: str) -> list[dict[str, Any]]:
     notices = review_state.disposition_map(saved)
     classes = envelope.resolved()["classes"]
     others = {name: levels[name]["level"] for name in CONTEXTS if name != applied}
+    following = [
+        name for name, (klass, _meanings) in _ENVELOPE_SETTINGS.items()
+        if classes[klass]["provenance"] == "derived"
+    ]
     view = [
         {
             "name": "involvement",
             "value": levels[applied]["level"],
             "meaning": INVOLVEMENT_MEANING[levels[applied]["level"]],
             "choices": dict(INVOLVEMENT_MEANING),
+            # What picking each level changes: its contract summary, and the value each setting that follows
+            # involvement would take. A setting the person set themselves does not move with the level, so it is left out.
+            "choice_effects": {
+                level: {
+                    "summary": prominence.CONTRACTS[level].summary,
+                    "settings": {
+                        name: _ENVELOPE_SETTINGS[name][1].get(derived, derived)
+                        for name in following
+                        for derived in [envelope.derive_envelope(level)[_ENVELOPE_SETTINGS[name][0]]]
+                    },
+                }
+                for level in INVOLVEMENT_MEANING
+            },
             "applies": applied,
             "other_context": others,
         },
@@ -236,9 +435,34 @@ def _settings_view(vault_root: Path, applied: str) -> list[dict[str, Any]]:
                     for value in envelope.RANGES[klass]
                     if value in meanings
                 },
+                "follows": _FOLLOWS.get(classes[klass]["provenance"], classes[klass]["provenance"]),
                 "applies": "every context",
             }
         )
+        if name == DOMAIN_SETTING:
+            domains = _domain_values_view(vault_root)
+            if domains:
+                # The vault-wide value above holds wherever no domain lowers it.
+                view[-1]["domains"] = domains
+            # The tool's schema stays short, so the show reply is where a caller learns the per-domain shapes.
+            view[-1]["by_domain"] = (
+                f"To lower one domain, change saving_without_asking to {DOMAIN_VALUE_SHAPE}; "
+                "to remove that domain's value, reset saving_without_asking with domain."
+            )
+    zone = time_zone_setting.current(vault_root)
+    view.append(
+        {
+            "name": time_zone_setting.SETTING,
+            "value": zone.name,
+            "meaning": (
+                f"Evermatter reads the agenda's days in {zone.name}."
+                if zone.name
+                else f"Evermatter reads the agenda's days by the UTC date, because {zone.why}."
+            ),
+            "choices": "any zone name from the IANA time zone database, such as Europe/Athens",
+            "applies": "every context",
+        }
+    )
     return view
 
 
@@ -246,15 +470,21 @@ def _count(n: int, one: str, many: str | None = None) -> str:
     return f"{n} {one if n == 1 else (many or one + 's')}"
 
 
-def _state_sentences(vault_root: Path) -> list[str]:
-    """Plain sentences for what Evermatter is doing, each naming the call that acts.
+def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tuple[list[str], int]:
+    """Plain sentences for what Evermatter is doing, each naming the call that acts, and how many parts went uncounted.
 
     A producer that cannot be read says so; nothing reports zero for something it
-    did not count (design decision 6).
+    did not count (design decision 6). Its sentence is not an item that needs attention,
+    so the count of those keeps it apart.
     """
     from . import capabilities
 
     sentences: list[str] = []
+    uncounted: list[str] = []
+
+    def not_counted(sentence: str) -> None:
+        sentences.append(sentence)
+        uncounted.append(sentence)
 
     try:
         from . import write_intake
@@ -262,7 +492,7 @@ def _state_sentences(vault_root: Path) -> list[str]:
         status = write_intake.status(vault_root)
         call = capabilities.active_call_text("review_memory", {"mode": "queued-write"})
         if status.get("state") == "unknown":
-            sentences.append(f"Saves waiting to be applied could not be counted; {call} checks them.")
+            not_counted(f"Saves waiting to be applied could not be counted; {call} checks them.")
         else:
             waiting = int(status.get("queued") or 0) + int(status.get("applying") or 0)
             failed = int(status.get("failed") or 0)
@@ -277,13 +507,28 @@ def _state_sentences(vault_root: Path) -> list[str]:
                     f"listed until dismissed; {call} shows {'it' if failed == 1 else 'them'}."
                 )
     except Exception:  # noqa: BLE001 - an unreadable part says so, never a zero
-        sentences.append("Saves waiting to be applied could not be counted.")
+        not_counted("Saves waiting to be applied could not be counted.")
 
     try:
-        from . import due_state
+        from . import due_state, request_budget
+        from .vault_store import read as store_read
 
-        served = due_state.served(vault_root)
         call = capabilities.active_call_text("review_memory", {"mode": "attention"})
+        served = None
+        budget = request_budget.current()
+        try:
+            # The proofs behind this count stop at the deadline only under a bound read checkpoint, as in
+            # bootstrap; without one they wait on a busy link index with no limit. The reserve keeps the rest.
+            with request_budget.leaving(request_budget.DELIVERY_RESERVE_SECONDS):
+                check = request_budget.nearest_checkpoint()
+                # A settings write still holds the writer. Keep the batched page metadata for the whole count.
+                with request_budget.checking(check), store_read.request_snapshot(vault_root, holder="memory_settings"):
+                    served = due_state.served(vault_root)
+        except request_budget.ReadBudgetExhausted:
+            if budget is None:
+                raise
+            budget.note_truncated("memory_settings.due_state")
+            not_counted(f"Items waiting for review could not all be counted in time; {call} lists them.")
         # `total` is the visible subset the named route lists; `outstanding_total`
         # counts dismissed and snoozed rows that list_review_items does not show.
         if served is not None and served.get("total"):
@@ -294,7 +539,7 @@ def _state_sentences(vault_root: Path) -> list[str]:
                 f"review; {call} lists {'it' if total == 1 else 'them'}."
             )
     except Exception:  # noqa: BLE001 - same unreadable-part rule
-        sentences.append("Items waiting for review could not be counted.")
+        not_counted("Items waiting for review could not be counted.")
 
     try:
         from . import held_operation
@@ -309,7 +554,7 @@ def _state_sentences(vault_root: Path) -> list[str]:
                 f"{'it' if total == 1 else 'them'}."
             )
     except Exception:  # noqa: BLE001 - same unreadable-part rule
-        sentences.append("Held items could not be counted.")
+        not_counted("Held items could not be counted.")
 
     try:
         from . import held_uploads
@@ -326,7 +571,16 @@ def _state_sentences(vault_root: Path) -> list[str]:
                 f"to be saved; finish {'it' if uploads == 1 else 'them'} with {call}."
             )
     except Exception:  # noqa: BLE001 - same unreadable-part rule
-        sentences.append("Uploads waiting to be saved could not be counted.")
+        not_counted("Uploads waiting to be saved could not be counted.")
+
+    if isinstance(lineage, Exception):
+        not_counted("Whether connectors can read pages with an inherited sensitivity class could not be checked.")
+    elif lineage is not None:
+        from .vault_store import sensitivity_lineage
+
+        sentence = sensitivity_lineage.owner_sentence(lineage)
+        if sentence:
+            sentences.append(sentence)
 
     lagged = None
     try:
@@ -351,35 +605,57 @@ def _state_sentences(vault_root: Path) -> list[str]:
             "Indexing is behind: recent saves may not be searchable yet; "
             "recall_context reports it in `limits`."
         )
-    return sentences
+    return sentences, len(uncounted)
 
 
-def _show(vault_root: Path, session_id: str | None) -> dict[str, Any]:
+def _show(vault_root: Path, session_id: str | None, *, more: str | None = None) -> dict[str, Any]:
     from . import prominence
 
     applied = prominence._applied_context(None)
-    state = _state_sentences(vault_root)
+    lineage = _lineage_view(vault_root, more=more)
+    state, uncounted = _state(vault_root, lineage)
     if session_id:
         note_shown(session_id, _fingerprint(vault_root))
     level = prominence.levels()[applied]["level"]
-    attention = len(state)
+    attention = len(state) - uncounted
+    parts = []
+    if attention:
+        parts.append(f"{attention} {'thing needs' if attention == 1 else 'things need'} attention")
+    if uncounted:
+        parts.append(f"{_count(uncounted, 'part')} could not be checked")
     user_summary = (
-        f"Involvement is {level} in {applied}. Nothing needs attention."
-        if attention == 0
-        else f"Involvement is {level} in {applied}. "
-             f"{attention} {'thing needs' if attention == 1 else 'things need'} attention; see state."
+        f"Involvement is {level} in {applied}. "
+        + (f"{' and '.join(parts)}; see state." if parts else "Nothing needs attention.")
     )
     reply: dict[str, Any] = {
         "user_summary": user_summary,
         "settings": _settings_view(vault_root, applied),
         "state": state,
     }
-    # The standalone nudge hooks read the client machine, never the saved level, so a
-    # coding-context client is told what they read; a conversation client has no hooks.
+    # The standalone nudge hooks resolve from their environment, the saved level their own session fetch carried,
+    # then the client machine's config, so a coding-context client is told that; a conversation client has no hooks.
     cadence = prominence._hook_cadence_for_context(applied)
     if cadence is not None:
         reply["hook_cadence"] = cadence
+    if isinstance(lineage, dict):
+        reply["sensitivity_lineage"] = lineage
+    from . import client_tool_lists
+
+    tool_list = client_tool_lists.status(vault_root)
+    if tool_list["state"] == "older_than_release":
+        # The person can refresh the connector; an agent with the old list cannot see this release's tools.
+        reply["tool_list"] = tool_list
     return reply
+
+
+def _lineage_view(vault_root: Path, *, more: str | None = None) -> dict[str, Any] | None | Exception:
+    """The owner's lineage diagnostics; None when no rule reads a class, and the error when the read failed."""
+    try:
+        from .vault_store import sensitivity_lineage
+
+        return sensitivity_lineage.owner_view(vault_root, more=more)
+    except Exception as error:  # noqa: BLE001 - an unreadable part says so in `state`, never a zero
+        return error
 
 
 def _why_text(why: object) -> str:
@@ -401,10 +677,53 @@ def _why_text(why: object) -> str:
     return f"intentional: {text}"
 
 
+def _assess_lineage(vault_root: Path, change: dict[str, Any]) -> None:
+    """Set the classes of retired names, as the owner assessed them, in a change of its own.
+
+    An assessment releases citers when it commits, so a later setting that failed would leave it applied: a change
+    that carries another setting is refused before anything is written.
+    """
+    from . import sensitivity_classes
+    from .vault_store import sensitivity_lineage
+
+    if len(change) > 1:
+        raise OpError(
+            LINEAGE_ALONE_CODE,
+            f"{LINEAGE_CHANGE} changes what the store withholds, so it goes in a change of its own; send "
+            f"{sorted(set(change) - {LINEAGE_CHANGE})} in a separate memory_settings call.",
+        )
+    value = change[LINEAGE_CHANGE]
+    if not isinstance(value, dict) or not value or not all(isinstance(key, str) for key in value):
+        raise OpError(
+            "INVALID_SETTINGS_ARGUMENTS",
+            f'Use a listed name_id in {LINEAGE_CHANGE}. Send class keys as a list, [] for none, '
+            'or {"unknown": true} to restore uncertainty.',
+        )
+    try:
+        sensitivity_lineage.assess_retired(vault_root, value)
+    except sensitivity_classes.SensitivityError as error:
+        raise OpError(error.code, error.reason) from error
+
+
+def _unreadable_config(error: Exception) -> OpError:
+    """The settings file holds every machine setting, so a damaged one is refused, not replaced."""
+    return OpError("SETTINGS_CONFIG_UNREADABLE", str(error), "The machine's owner repairs the config file, then "
+                   "retries the change.", details={"status": "refused", "committed": False})
+
+
+def _require_readable_config(names) -> None:
+    """Refuse before any write, so a refusal that says nothing changed holds for every setting in the call."""
+    if any(name in _ENVELOPE_SETTINGS for name in names) and (problem := mode.config_state()[1]) is not None:
+        raise _unreadable_config(mode.UnreadableConfig(mode.config_path(), problem))
+
+
 def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None, why: str | None) -> None:
     """Validate every name, family and value first; only then write anything."""
     from . import envelope, prominence, prominence_preferences, review_state
 
+    if LINEAGE_CHANGE in change:
+        _assess_lineage(vault_root, change)
+        return
     registered = review_state.registered_families()
     for name, value in change.items():
         if name == "involvement":
@@ -430,6 +749,10 @@ def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None,
                         "INVALID_SETTINGS_ARGUMENTS",
                         f"a notice family is one of {sorted(NOTICE_MEANING)}.",
                     )
+        elif name == time_zone_setting.SETTING:
+            time_zone_setting.validate(value)
+        elif name == DOMAIN_SETTING and isinstance(value, dict):
+            _domain_change(vault_root, value)
         elif name in _ENVELOPE_SETTINGS:
             klass, _meanings = _ENVELOPE_SETTINGS[name]
             if value not in envelope.RANGES[klass]:
@@ -440,11 +763,15 @@ def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None,
         else:
             raise OpError(
                 "INVALID_SETTINGS_ARGUMENTS",
-                f"unknown setting {name!r}. Settings are {list(SETTING_NAMES)}.",
+                f"unknown setting {name!r}. Settings are {[*SETTING_NAMES, LINEAGE_CHANGE]}.",
             )
+    _require_readable_config(name for name, value in change.items() if not isinstance(value, dict))
 
     for name, value in change.items():
-        if name == "involvement":
+        if name == DOMAIN_SETTING and isinstance(value, dict):
+            key, domain_value = _domain_change(vault_root, value)
+            _write_domain_value(vault_root, key, domain_value, why)
+        elif name == "involvement":
             revision = prominence_preferences.inspect(vault_root)["revision"]
             # A writer that lands first makes this raise PREFERENCE_CONFLICT, an OpError
             # whose message already names the fix.
@@ -461,10 +788,14 @@ def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None,
                         "INVALID_SETTINGS_ARGUMENTS",
                         f"the notice change was refused ({str(error).split(':', 1)[0]}).",
                     ) from error
+        elif name == time_zone_setting.SETTING:
+            time_zone_setting.set_zone(vault_root, value)
         else:
             klass, _meanings = _ENVELOPE_SETTINGS[name]
             try:
                 envelope.set_disposition(klass, value)
+            except mode.UnreadableConfig as error:
+                raise _unreadable_config(error) from error
             except ValueError as error:
                 raise OpError(
                     "INVALID_SETTINGS_ARGUMENTS",
@@ -472,10 +803,89 @@ def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None,
                 ) from error
 
 
-def _apply_reset(vault_root: Path, reset: list[Any], context: str | None, why: str | None) -> None:
+def _unresolved_value_key(vault_root: Path, raw: object) -> str | None:
+    """The overlay key of a row that holds a value the typed registry cannot carry, as `raw` spells it, or None.
+
+    That is a value on a key no registered domain has, or a value that could not be read: both are removed
+    from the overlay's own row, since a registry save only writes values it reads.
+    """
+    from . import capture_scopes
+
+    if not isinstance(raw, str):
+        return None
+    spelled = {raw.strip(), raw.strip().lower()}
+    try:
+        items = capture_scopes.domain_values(vault_root, with_unresolved=True)
+    except Exception:  # noqa: BLE001 - an overlay that cannot be read holds no row this tool can address
+        return None
+    stranded = (capture_scopes.UNRESOLVED, capture_scopes.UNREADABLE)
+    return next((item.key for item in items if item.state in stranded and item.key in spelled), None)
+
+
+def _drop_unresolved_value(vault_root: Path, key: str, why: object) -> None:
+    """Remove the saving value from an overlay row the registry no longer resolves, keeping the history.
+
+    The registry save addresses entries by their resolved key, so it cannot reach a row that fails the key
+    rules; this writes the one row's attribute through the registry's own commit instead.
+    """
+    from . import source_taxonomy
+    from .vocabulary import contract, registry
+
+    spec = source_taxonomy.DOMAIN_SPEC
+    refusal = contract.raw_registry_refusal(vault_root, spec) or contract.admission_refusal(vault_root, spec)
+    if refusal is not None:
+        raise OpError("DOMAIN_SETTING_REFUSED", "the domain registry did not take the change: this caller may not write it.")
+    snapshot = registry.load(spec, vault_root)
+    document = spec.adapter.document(snapshot.overlay_text)
+    rows = document[source_taxonomy._DOMAIN_SECTION]  # noqa: SLF001
+    row = rows.get(key)
+    if isinstance(row, dict):
+        row.pop("proactive_capture", None)
+        if not row:
+            rows.pop(key)
+    else:
+        rows.pop(key, None)  # a row of the wrong shape holds nothing the registry reads: the reset removes it
+    registry.commit(
+        spec, vault_root, spec.adapter.render(document),
+        operation="save", why=_why_text(why), before_hash=snapshot.content_hash, previous=snapshot.overlay_text,
+    )
+
+
+def _reset_domain(vault_root: Path, domain: object, why: object = None) -> None:
+    """Remove one domain's own saving value, so the domain follows the vault-wide value again.
+
+    A value on a key the registry no longer resolves can be removed too: it shows in the view as not in force.
+    """
+    from . import capture_scopes
+
+    try:
+        key, _entry = _registered_domain(vault_root, domain)
+    except OpError as error:
+        key = None
+        if error.code != "UNKNOWN_DOMAIN":
+            raise
+        stranded = _unresolved_value_key(vault_root, domain)
+        if stranded is None:
+            raise
+    else:
+        stranded = _unresolved_value_key(vault_root, key)
+    if stranded is not None:
+        _drop_unresolved_value(vault_root, stranded, why)
+        return
+    # A domain without a value has nothing to remove; a save would only rewrite its row and add a history version.
+    if any(item.key == key for item in capture_scopes.domain_values(vault_root)):
+        _write_domain_value(vault_root, key, None, why)
+
+
+def _apply_reset(
+    vault_root: Path, reset: list[Any], context: str | None, why: str | None, domain: object = None,
+) -> None:
     """Validate every name first; only then write anything."""
     from . import envelope, prominence_preferences, review_state
 
+    if domain is not None:
+        _reset_domain(vault_root, domain, why)
+        return
     for name in reset:
         if name == "involvement":
             if context is None:
@@ -484,11 +894,12 @@ def _apply_reset(vault_root: Path, reset: list[Any], context: str | None, why: s
                     "resetting involvement returns a context to its default; "
                     "say which context with `context`.",
                 )
-        elif name not in ("notices", *_ENVELOPE_SETTINGS):
+        elif name not in ("notices", time_zone_setting.SETTING, *_ENVELOPE_SETTINGS):
             raise OpError(
                 "INVALID_SETTINGS_ARGUMENTS",
                 f"unknown setting {name!r}. Settings are {list(SETTING_NAMES)}.",
             )
+    _require_readable_config(reset)
 
     for name in reset:
         if name == "involvement":
@@ -513,10 +924,14 @@ def _apply_reset(vault_root: Path, reset: list[Any], context: str | None, why: s
                             "INVALID_SETTINGS_ARGUMENTS",
                             f"the notice reset was refused ({str(error).split(':', 1)[0]}).",
                         ) from error
+        elif name == time_zone_setting.SETTING:
+            time_zone_setting.reset(vault_root)
         else:
             klass, _meanings = _ENVELOPE_SETTINGS[name]
             try:
                 envelope.reset_disposition(klass)
+            except mode.UnreadableConfig as error:
+                raise _unreadable_config(error) from error
             except ValueError as error:
                 raise OpError(
                     "INVALID_SETTINGS_ARGUMENTS",
@@ -530,13 +945,17 @@ def op_memory_settings(
     reset: list[str] | None = None,
     context: str | None = None,
     why: str | None = None,
+    more: str | None = None,
+    domain: str | None = None,
 ) -> dict:
     """See and change how Evermatter works for the person, and what it is doing now.
 
     No arguments: show the settings and the current state. `change` sets settings
     by name, `reset` returns settings to their defaults; together they are refused.
     `context` reaches the other context's involvement. A change replies with the
-    show reply after the change.
+    show reply after the change. Pass ``sensitivity_lineage.more`` alone to see further removals.
+    `domain` goes with a reset of `saving_without_asking` to remove one domain's value; a domain's value is set
+    inside the change, as {"saving_without_asking": {"value": ..., "domain": ...}}.
     """
     from . import prominence_preferences
     from .command_surface import mcp_session_id
@@ -553,15 +972,24 @@ def op_memory_settings(
     if reset is not None and why is not None:
         raise OpError(
             "INVALID_SETTINGS_ARGUMENTS",
-            "why is kept only with a notice change; send reset without it.",
+            "why is kept only with a notice or domain change; send reset without it.",
         )
+    if domain is not None and list(reset or ()) != [DOMAIN_SETTING]:
+        raise _domain_refusal(
+            f"domain goes inside the change, as {DOMAIN_CHANGE_SHAPE}, or with reset "
+            f'["{DOMAIN_SETTING}"] alone to remove that domain\'s value.'
+        )
+    if more is not None:
+        # The cursor holds a resolution bit and the removal's UUID in hexadecimal.
+        if change or reset or not isinstance(more, str) or not re.fullmatch(r"[01][0-9a-f]{32}", more):
+            raise OpError("INVALID_SETTINGS_ARGUMENTS", "Pass sensitivity_lineage.more alone to see more removals.")
     if not change and not reset:
         if context is not None or why is not None:
             raise OpError(
                 "INVALID_SETTINGS_ARGUMENTS",
                 "context and why go with a change or a reset, not a show.",
             )
-        return _show(vault_root, mcp_session_id())
+        return _show(vault_root, mcp_session_id(), more=more)
 
     session_id = mcp_session_id()
     recorded = shown(session_id)
@@ -575,7 +1003,7 @@ def op_memory_settings(
     else:
         stale = False
     call = {key: value for key, value in
-            {"change": change, "reset": reset, "context": context, "why": why}.items()
+            {"change": change, "reset": reset, "domain": domain, "context": context, "why": why}.items()
             if value is not None}
     if stale:
         # The refusal shows the current values, so it IS this session's new show:
@@ -590,13 +1018,24 @@ def op_memory_settings(
         )
     applied_now = _applied()
     prior = _prior_values(vault_root, context or applied_now)
+    scoped = _domain_prior(vault_root, change, domain)
     if change:
         _apply_change(vault_root, dict(change), context, why)
     else:
-        _apply_reset(vault_root, list(reset), context, why)
+        _apply_reset(vault_root, list(reset), context, why, domain)
     reply = _show(vault_root, session_id)
     touched = set(change or reset or ())
-    replaced = {name: prior[name] for name in touched if name in prior}
+    replaced = {name: prior[name] for name in touched if name in prior and name not in scoped}
+    replaced.update(scoped)
+    if scoped:
+        # A domain write is a vault write, so the save projection leads with the leaf's stated `outcome` (named by its
+        # `operation`) and spreads the rest of the leaf; the show's own `user_summary` would otherwise replace the sentence.
+        reply["operation"] = DOMAIN_SETTING
+        from . import capture_scopes
+
+        reply["outcome"] = reply["user_summary"] = _domain_outcome(
+            scoped[DOMAIN_SETTING], change, capture_scopes.applied(vault_root, scoped[DOMAIN_SETTING]["domain"])
+        )
     if change and context is None and "involvement" in change:
         # The identity-wide write landed, but the detected context's own saved
         # override is still in force there — the reply says so.
@@ -609,6 +1048,58 @@ def op_memory_settings(
     if replaced:
         reply["replaced"] = replaced
     return reply
+
+
+def _domain_outcome(prior: dict[str, Any], change: dict[str, Any] | None, now: Any) -> str:
+    """What a domain change or reset did, the value that applies now with the domain holding it, and what it replaced.
+
+    `now` is the resolver's answer after the write (`capture_scopes.Applied`).
+    """
+    from . import capture_scopes
+
+    nested = (change or {}).get(DOMAIN_SETTING)
+    chosen = nested.get("value") if isinstance(nested, dict) else None
+    key = prior["domain"]
+    was = "Its earlier value could not be read." if prior["value"] == UNREAD else f"It was {prior['value'] or 'unset'}."
+    meaning = SAVING_WITHOUT_ASKING_MEANING[now.value]
+    if chosen is not None and now.holder == key:
+        return f"Saving without asking in {key} is now {chosen}: {meaning} {was}"
+    if now.holder is None:
+        applies = f"the vault-wide value, {now.value}, applies"
+    elif now.unreadable:
+        applies = f"{now.holder}'s saving value could not be read, so {now.value} applies"
+    else:
+        applies = f"{now.holder}'s {now.value} {'still ' if chosen is None else ''}applies"
+    head = f"is now {chosen}" if chosen is not None else "is now unset"
+    repair = f" {capture_scopes.REPAIR}" if now.unreadable else ""
+    return f"Saving without asking in {key} {head}, and {applies}: {meaning} {was}{repair}"
+
+
+def _domain_prior(vault_root: Path, change: dict[str, Any] | None, domain: object) -> dict[str, Any]:
+    """What a domain-scoped change or reset replaces: that domain's own value, which is None when it had none.
+
+    It stands in for the vault-wide prior value, which a domain change leaves as it was.
+    """
+    from . import capture_scopes
+
+    nested = (change or {}).get(DOMAIN_SETTING)
+    target = nested.get("domain") if isinstance(nested, dict) else domain
+    if target is None:
+        return {}
+    try:
+        own = {
+            item.key: UNREAD if item.state == capture_scopes.UNREADABLE else item.value
+            for item in capture_scopes.domain_values(vault_root, with_unresolved=True)
+        }
+        try:
+            key, _entry = _registered_domain(vault_root, target)
+        except OpError:
+            key = _unresolved_value_key(vault_root, target)
+            if key is None:
+                return {}
+    except Exception:  # noqa: BLE001 - the change validates and refuses itself; this only reports what it replaced
+        return {}
+    return {DOMAIN_SETTING: {"domain": key, "value": own.get(key)}}
 
 
 def _prior_values(vault_root: Path, applied: str) -> dict[str, Any]:
@@ -630,7 +1121,8 @@ def _prior_values(vault_root: Path, applied: str) -> dict[str, Any]:
         )
     except Exception:  # noqa: BLE001
         notices = {}
-    prior = {"involvement": level, "notices": notices}
+    prior = {"involvement": level, "notices": notices,
+             time_zone_setting.SETTING: time_zone_setting.current(vault_root).name}
     for name, (klass, _meanings) in _ENVELOPE_SETTINGS.items():
         prior[name] = (classes.get(klass) or {}).get("disposition")
     return prior
@@ -642,6 +1134,17 @@ def _applied() -> str:
     return prominence._applied_context(None)
 
 
+def _domain_clause(item: dict[str, Any]) -> str:
+    """One domain's value for a summary: its own when it holds, else what applies and who holds it."""
+    from . import capture_scopes
+
+    if item["state"] == capture_scopes.UNREADABLE:
+        return f"{item['domain']} could not be read, so it asks first"
+    if item["in_force"]:
+        return f"{item['domain']} is {item['value']}"
+    return f"{item['domain']} is {item['value']} but {item['held_by']} holds {item['applies']}"
+
+
 def _current_values_text(vault_root: Path) -> str:
     """The current setting values in one plain clause, for the stale-change refusal."""
     from . import envelope, prominence, review_state
@@ -651,12 +1154,17 @@ def _current_values_text(vault_root: Path) -> str:
     classes = envelope.resolved()["classes"]
     notices = review_state.disposition_map(review_state.ReviewStateStore(vault_root).load())
     quiet = ", ".join(f"{family} is {value}" for family, value in sorted(notices.items()))
+    domains = _domain_values_view(vault_root)
     parts = [
         f"involvement is {level} in {applied}",
         f"saving without asking is {classes['proactive_capture']['disposition']}",
         f"link suggestions are {classes['link_acceptance']['disposition']}",
         f"structure suggestions are {classes['structural_suggestions']['disposition']}",
     ]
+    if isinstance(domains, str):
+        parts.append(f"saving without asking by domain {domains}")
+    elif domains:
+        parts.append("saving without asking by domain: " + ", ".join(_domain_clause(item) for item in domains))
     if quiet:
         parts.append(f"notices: {quiet}")
     return "; ".join(parts) + "."

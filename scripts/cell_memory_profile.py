@@ -764,7 +764,7 @@ async def _cell_scenario(args: argparse.Namespace, points: list[dict], started: 
                     )
                 )
     finally:
-        mcp._exomem_local_runtime_activation._shutdown.set()
+        mcp._evermatter_local_runtime_activation._shutdown.set()
     return bool(ok)
 
 

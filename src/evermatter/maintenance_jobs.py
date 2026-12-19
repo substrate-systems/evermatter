@@ -87,6 +87,10 @@ PREVIEW_JOB_MODES = JOB_MODES - {"collections-store"}  # nosemgrep: ep-word-set 
 #: Marks a preview in a row's flags. It is a flag, not a column, because the dedupe key already includes
 #: the flags (an identical running preview joins, a write never does) and the store needs no migration.
 _PREVIEW_FLAG = "preview"
+# Keep the issuing cell with an operator job, including when its store is restored elsewhere.
+_OPERATOR_CELL = "operator_cell"
+_OPERATOR_TOTALS = "operator_write_totals"
+_OPERATOR_SUMMARY = "identity_rewrite_counts"
 MODE_STATUS = "maintenance-job"
 MODE_CANCEL = "maintenance-job-cancel"
 # Internal job mode. Access is bound to the Source preview admission proof.
@@ -182,6 +186,7 @@ class _Live:
     run_id: str
     vault_root: Path
     mode: str
+    operator: bool = False
     stop: threading.Event = field(default_factory=foreground_priority.StopEvent)
     #: Why ``stop`` was set: ``CANCEL_CODE`` or ``SHUTDOWN_CODE``.
     reason: str | None = None
@@ -541,22 +546,14 @@ def _totals(conn: sqlite3.Connection, run_id: str | None = None) -> dict[str, di
     return totals
 
 
-def _view(
-    conn: sqlite3.Connection, row: sqlite3.Row, counts: Mapping[str, int], *, full: bool
-) -> dict[str, Any]:
+def _job_metadata(row: sqlite3.Row) -> dict[str, Any]:
     mine, state_dir = _owner()
     state = _effective_state(row, mine, state_dir)
     swept = state != row["state"]
-    totals = {
-        "committed": counts.get(_COMMITTED, 0),
-        "skipped_changed": counts.get(_SKIPPED, 0),
-        # A write that was about to start in a job that is no longer running may have happened.
-        _UNKNOWN: counts.get(_PENDING, 0) if state != RUNNING else 0,
-        _PLANNED: counts.get(_PLANNED, 0),
-    }
     flags = json.loads(row["flags"])
     preview = bool(flags.pop(_PREVIEW_FLAG, False))
-    view: dict[str, Any] = {
+    flags.pop(_OPERATOR_CELL, None)
+    return {
         "run_id": row["run_id"],
         "mode": row["mode"],
         "preview": preview,
@@ -574,8 +571,22 @@ def _view(
         "started_at": _iso(row["started_at"]),
         "ended_at": _iso(row["ended_at"]),
         "error_code": OWNER_GONE_CODE if swept else row["error_code"],
-        **totals,
     }
+
+
+def _view(
+    conn: sqlite3.Connection, row: sqlite3.Row, counts: Mapping[str, int], *, full: bool
+) -> dict[str, Any]:
+    view = _job_metadata(row)
+    state = view["state"]
+    totals = {
+        "committed": counts.get(_COMMITTED, 0),
+        "skipped_changed": counts.get(_SKIPPED, 0),
+        # A write that was about to start in a job that is no longer running may have happened.
+        _UNKNOWN: counts.get(_PENDING, 0) if state != RUNNING else 0,
+        _PLANNED: counts.get(_PLANNED, 0),
+    }
+    view.update(totals)
     if full and state != RUNNING:
         stored = json.loads(row["outcome"]) if row["outcome"] else {}
         entries = sum(counts.values())
@@ -602,18 +613,44 @@ def _not_found() -> OpError:
     return OpError("NOT_FOUND", "no maintenance job has this run_id", "List jobs with mode maintenance-job.")
 
 
-def job_status(vault_root: Path, run_id: str, cursor: str | None = None) -> dict[str, Any]:
-    """One job's state, or with a `cursor` one page of the paths its receipt lists."""
+@contextmanager
+def _read_job(vault_root: Path, run_id: str) -> Iterator[tuple[sqlite3.Connection, sqlite3.Row]]:
     require_owner(vault_root)
     try:
         with _LIVE_LOCK, _store(vault_root, create=False) as conn:
             row = conn.execute("SELECT * FROM jobs WHERE run_id = ?", (run_id,)).fetchone()
             if row is None or row["mode"] == _SOURCE_PREVIEW:
                 raise _not_found()
-            view = _job_view(conn, row, full=cursor is None)
-            return view if cursor is None else _page(conn, view, cursor)
+            yield conn, row
     except FileNotFoundError:
         raise _not_found() from None
+
+
+def job_status(vault_root: Path, run_id: str, cursor: str | None = None) -> dict[str, Any]:
+    """One job's state, or with a `cursor` one page of the paths its receipt lists."""
+    with _read_job(vault_root, run_id) as (conn, row):
+        view = _job_view(conn, row, full=cursor is None)
+        return view if cursor is None else _page(conn, view, cursor)
+
+
+def operator_job_status(
+    vault_root: Path, run_id: str, cell_id: str, *, receipt: bool = False, reviewed_plan: bool = False,
+) -> dict[str, Any]:
+    """Read operator progress and the bounded terminal summary from the job row."""
+    from . import identity_rewrite
+
+    with _read_job(vault_root, run_id) as (_, row):
+        issuing_cell = json.loads(row["flags"]).get(_OPERATOR_CELL)
+        if row["surface"] != identity_rewrite.CLOUD_OPERATOR_SURFACE or issuing_cell != cell_id:
+            raise _not_found()
+        view = _job_metadata(row)
+        if receipt and view["state"] != RUNNING:
+            notes = json.loads(row["notes"] or "{}")
+            view["receipt"] = notes.get(_OPERATOR_SUMMARY, {}) if view["state"] == COMPLETED else {}
+            view["receipt"].update(notes.get(_OPERATOR_TOTALS, {}))
+        if reviewed_plan and view["preview"] and view["state"] == COMPLETED:
+            view["plan_id"] = json.loads(row["outcome"])["result"]["plan_id"]
+        return view
 
 
 def _entry_payload(kind: str, path: str, value: str | None, *, chunk: int | None = None) -> dict[str, Any]:
@@ -845,7 +882,10 @@ def source_preview_held_evidence(
     return held
 
 
-def start_leaf(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Callable[..., Any]:
+def start_leaf(
+    command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any], *, run_id: str | None = None,
+    operator_cell: str | None = None,
+) -> Callable[..., Any]:
     """The leaf that replaces a plan-bound command's own on a request-bound surface.
 
     Captures the caller at admission, so the job runs as the principal that was
@@ -860,7 +900,12 @@ def start_leaf(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any
     arguments = dict(kwargs)
 
     def start(*_ignored: Any, **_also_ignored: Any) -> dict[str, Any]:
-        return _start(command, injected, arguments, principal, admitted_surface)
+        from . import identity_rewrite
+
+        if arguments.get("mode") == identity_rewrite.REWRITE_MODE and is_job_write(arguments):
+            # Admission must run before deduplication can return another caller's write handle.
+            identity_rewrite.require_operator_start()
+        return _start(command, injected, arguments, principal, admitted_surface, run_id, operator_cell)
 
     return start
 
@@ -871,6 +916,8 @@ def _start(
     kwargs: dict[str, Any],
     principal: Any,
     admitted_surface: Any,
+    run_id: str | None,
+    operator_cell: str | None,
 ) -> dict[str, Any]:
     from . import capabilities
 
@@ -881,6 +928,9 @@ def _start(
     flags = {name: kwargs[name] for name in JOB_FLAGS[mode] if kwargs.get(name) is not None}
     if preview:
         flags[_PREVIEW_FLAG] = True
+    surface = admitted_surface.surface if admitted_surface is not None else SURFACE
+    if operator_cell is not None:
+        flags[_OPERATOR_CELL] = operator_cell
     job, started = _claim(
         vault_root,
         mode=mode,
@@ -888,9 +938,10 @@ def _start(
         # A preview has no plan_id until it ends and takes no why; the store needs a value in both columns.
         plan_id="" if preview else str(kwargs["plan_id"]),
         why="" if preview else str(kwargs["why"]),
-        surface=admitted_surface.surface if admitted_surface is not None else SURFACE,
+        surface=surface,
         audience=principal.audience_id,
         launch=lambda live: _launch(live, command, injected, kwargs, principal, admitted_surface),
+        run_id=run_id,
     )
     handle = {
         "run_id": job["run_id"],
@@ -914,6 +965,7 @@ def _claim(
     surface: str,
     audience: str,
     launch: Callable[[_Live], threading.Thread],
+    run_id: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Record the one running job, or join an identical one, and launch a new job's thread.
 
@@ -930,7 +982,8 @@ def _claim(
             details={"status": "terminal", "committed": False},
         )
     flags_json = _canonical(flags)
-    run_id = uuid.uuid4().hex
+    caller_supplied_id = run_id is not None
+    run_id = run_id or uuid.uuid4().hex
     source_preview = mode == _SOURCE_PREVIEW
     lock = request_budget.locked(_LIVE_LOCK) if source_preview else _LIVE_LOCK
     with lock, _store(
@@ -939,6 +992,16 @@ def _claim(
         conn.execute("BEGIN IMMEDIATE")
         try:
             _record_orphans(conn)
+            if caller_supplied_id:
+                # Another retry may have claimed this ID while the caller read the preview.
+                previous = conn.execute("SELECT * FROM jobs WHERE run_id = ?", (run_id,)).fetchone()
+                if previous is not None:
+                    if (previous["mode"], previous["flags"], previous["plan_id"], previous["surface"]) != (
+                        mode, flags_json, plan_id, surface,
+                    ):
+                        raise OpError("MAINTENANCE_JOB_ID_CONFLICT", "Take a fresh preview and check it before starting.")
+                    conn.commit()
+                    return _job_metadata(previous), False
             if source_preview:
                 previous = conn.execute(
                     "SELECT run_id, state FROM jobs "
@@ -950,11 +1013,11 @@ def _claim(
                     return dict(previous), False
             running = conn.execute("SELECT * FROM jobs WHERE state = ? ORDER BY seq", (RUNNING,)).fetchall()
             for row in running:
-                if row["mode"] == mode and row["flags"] == flags_json and row["plan_id"] == plan_id:
+                if not caller_supplied_id and row["mode"] == mode and row["flags"] == flags_json and row["plan_id"] == plan_id:
                     conn.commit()
                     if source_preview:
                         return {"run_id": row["run_id"], "state": RUNNING}, False
-                    return _job_view(conn, row, full=False), False
+                    return _job_metadata(row), False
             if running:
                 if source_preview:
                     from .reclassify_source import preview_warming
@@ -979,12 +1042,14 @@ def _claim(
                 )
             if not source_preview:
                 _prune(conn)
+            operator = _OPERATOR_CELL in flags
+            notes = _canonical({_OPERATOR_TOTALS: {_COMMITTED: 0, _SKIPPED: 0, _UNKNOWN: 0}}) if operator else None
             conn.execute(
-                "INSERT INTO jobs (run_id, mode, flags, plan_id, why, surface, audience, owner, state, started_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (run_id, mode, flags_json, plan_id, why, surface, audience, mine, RUNNING, time.time()),
+                "INSERT INTO jobs (run_id, mode, flags, plan_id, why, surface, audience, owner, state, started_at, notes) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (run_id, mode, flags_json, plan_id, why, surface, audience, mine, RUNNING, time.time(), notes),
             )
-            live = _Live(run_id=run_id, vault_root=Path(vault_root).resolve(), mode=mode)
+            live = _Live(run_id=run_id, vault_root=Path(vault_root).resolve(), mode=mode, operator=operator)
             with _LIVE_REGISTRY_LOCK:
                 _LIVE[run_id] = live
             conn.commit()
@@ -1005,7 +1070,7 @@ def _claim(
         if source_preview:
             return {"run_id": run_id, "state": RUNNING}, True
         row = conn.execute("SELECT * FROM jobs WHERE run_id = ?", (run_id,)).fetchone()
-        return _job_view(conn, row, full=False), True
+        return _job_metadata(row), True
 
 
 def _prune(conn: sqlite3.Connection) -> None:
@@ -1130,6 +1195,16 @@ def _source_preview_error_code(code: str | None) -> str:
     return code if code is not None and code in _SOURCE_PREVIEW_PUBLIC_ERRORS else _SOURCE_PREVIEW_FAILED
 
 
+def may_leave_store_thread() -> bool:
+    """Whether a store-mode call may run beside the store thread and visit it for each hold (``in_hold``).
+
+    Not under ``EVERMATTER_WIDE_MUTATION_BOUNDARY``: the dispatch then holds the boundary for the whole call on
+    its own thread, which a hold on another thread could not take (``HopUnderBoundary``). One answer for
+    every route that leaves the store thread, so that none can drift from the switch.
+    """
+    return not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
+
+
 @contextmanager
 def _beside_store_thread(live: _Live, command: Any, kwargs: Mapping[str, Any]) -> Iterator[None]:
     """Keep a job's committing dispatch on the job's own thread in a store-mode vault.
@@ -1139,9 +1214,8 @@ def _beside_store_thread(live: _Live, command: Any, kwargs: Mapping[str, Any]) -
     run: every other request would be refused as busy, and a cancel would wait behind the job that
     it stops. Under ``request_execution`` the dispatcher runs the leaf on this thread, and each
     hold of the leaf visits the store thread as one request (``in_hold``). A preview writes
-    nothing and keeps its route. Under ``EVERMATTER_WIDE_MUTATION_BOUNDARY`` the dispatch holds the
-    boundary for its whole run, which a hold on another thread could not take, so it keeps its
-    route too.
+    nothing and keeps its route, as does a call that may not leave the store thread
+    (``may_leave_store_thread``).
     """
     from .collection_store import runtime as store_runtime
     from .collection_store.source_dependencies import request_execution
@@ -1150,7 +1224,7 @@ def _beside_store_thread(live: _Live, command: Any, kwargs: Mapping[str, Any]) -
     root = Path(live.vault_root).resolve()
     if (
         not is_job_write(kwargs)
-        or os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
+        or not may_leave_store_thread()
         or not store_mode.store_mode_active(root)
     ):
         yield
@@ -1211,17 +1285,16 @@ def _run(
         state, error_code = _stopped(live)
         outcome = {}
     except Exception as error:  # noqa: BLE001 - every leaf failure becomes the job's recorded terminal
-        # Work whose outcome is not known did not fail: it may still run, or it may have committed.
-        state = INTERRUPTED if _outcome_unknown(error) else FAILED
+        state = INTERRUPTED if _needs_reconciliation(error) else FAILED
         error_code, outcome = _error_code(error), {"error": _error_record(error)}
     finally:
         _finish(live, state, error_code, outcome)
 
 
-def _outcome_unknown(error: BaseException) -> bool:
-    """Whether ``error`` says that its work may still run or may have committed (``status: uncertain``)."""
+def _needs_reconciliation(error: BaseException) -> bool:
+    """A writer error can leave the mutation unresolved or committed without a full reply."""
     details = getattr(error, "details", None)
-    return isinstance(details, Mapping) and details.get("status") == "uncertain"
+    return isinstance(details, Mapping) and details.get("status") in ("uncertain", "committed")
 
 
 def _error_code(error: BaseException) -> str:
@@ -1400,6 +1473,10 @@ def note(**fields: Any) -> None:
         conn.execute("UPDATE jobs SET notes = ? WHERE run_id = ?", (_canonical(_bounded(merged)), live.run_id))
 
 
+def note_operator_summary(**counts: int | None) -> None:
+    note(**{_OPERATOR_SUMMARY: counts})
+
+
 def record_paths(paths: Sequence[str], *, committed: bool) -> None:
     """Record pages a leaf wrote outside `commit_pages`, as one chunk, after its write ended.
 
@@ -1428,6 +1505,8 @@ def record_planned(items: Iterable[tuple[str, str | None]], *, kind: str = _PLAN
 def _insert(live: _Live, chunk: int, kind: str, items: Sequence[tuple[str, str | None]]) -> dict[str, int]:
     """Add entries to the job's receipt; return the sequence number of each path."""
     with _write(live.vault_root) as conn:
+        if live.operator and kind == _PENDING:
+            _update_operator_totals(conn, live.run_id, pending=len(items))
         return {
             path: conn.execute(
                 _ENTRY_INSERT,
@@ -1435,6 +1514,19 @@ def _insert(live: _Live, chunk: int, kind: str, items: Sequence[tuple[str, str |
             ).lastrowid
             for path, value in items
         }
+
+
+def _update_operator_totals(
+    conn: sqlite3.Connection, run_id: str, *, pending: int, committed: int = 0, skipped: int = 0,
+) -> None:
+    # Keep the counts in the same transaction as the entries so an interrupted run can still report them.
+    row = conn.execute("SELECT notes FROM jobs WHERE run_id = ?", (run_id,)).fetchone()
+    notes = json.loads(row["notes"])
+    totals = notes[_OPERATOR_TOTALS]
+    totals[_COMMITTED] += committed
+    totals[_SKIPPED] += skipped
+    totals[_UNKNOWN] += pending
+    conn.execute("UPDATE jobs SET notes = ? WHERE run_id = ?", (_canonical(notes), run_id))
 
 
 def _settle(
@@ -1458,10 +1550,21 @@ def _settle(
                 conn.execute("UPDATE entries SET kind = ? WHERE seq = ?", (_SKIPPED, seq))
             elif path not in unknown:
                 conn.execute("DELETE FROM entries WHERE seq = ?", (seq,))
+        if live.operator:
+            window = set(intended)
+            committed_paths = window.intersection(committed)
+            skipped_paths = window.intersection(skipped).difference(committed_paths)
+            still_unknown = window.intersection(unknown).difference(committed_paths, skipped_paths)
+            _update_operator_totals(
+                conn, live.run_id, pending=len(still_unknown) - len(intended),
+                committed=len(committed_paths), skipped=len(skipped_paths),
+            )
 
 
 @contextmanager
-def chunk_hold(vault_root: Path, operation: str, *, stoppable: bool = True) -> Iterator[Any]:
+def chunk_hold(
+    vault_root: Path, operation: str, *, stoppable: bool = True, until: float | None = None
+) -> Iterator[Any]:
     """Hold the mutation boundary for one chunk or one reconcile phase, waiting out a busy boundary for a bounded time.
 
     A busy boundary is another writer's turn, not a failure: the job checks for
@@ -1471,10 +1574,11 @@ def chunk_hold(vault_root: Path, operation: str, *, stoppable: bool = True) -> I
     which says how many writers wait for it (``waiter_count``). A hold that ends while a writer
     waits lets that writer take the boundary before this job asks again (``hand_over``), so a
     writer in another process, which no foreground mark makes the job yield to, is not outrun.
+    ``until`` ends the wait at that monotonic time instead, for a request that is not a job.
     """
     from . import writer_lease
 
-    deadline = time.monotonic() + BUSY_BUDGET_SECONDS
+    deadline = time.monotonic() + BUSY_BUDGET_SECONDS if until is None else until
     with ExitStack() as stack:
         while True:
             if stoppable:
@@ -1511,8 +1615,31 @@ class HoldNotStarted(OpError):
         super().__init__("COLLECTION_STORE_BUSY", message, "Retry shortly.")
 
 
+def _store_server_to_visit(root: Path) -> Any | None:
+    """The store server whose thread a hold of this vault visits, or ``None`` when the hold is this thread's."""
+    from .collection_store import runtime as store_runtime
+    from .vault_store import media as store_media
+
+    return store_runtime._server(root) if store_media.off_store_thread(root) else None  # noqa: SLF001
+
+
+def visits_store_thread(vault_root: Path) -> bool:
+    """Whether ``in_hold`` run on this thread visits the store thread: a store-mode vault served by a service
+    that this thread is not."""
+    return _store_server_to_visit(Path(vault_root).resolve()) is not None
+
+
+class HoldUnavailable(OpError):
+    """``in_hold`` ran nothing of its body: the vault stayed busy for the whole wait.
+
+    A retryable MUTATION_BUSY like any other. A job that has committed units of its own catches it
+    to end with those, instead of waiting out the busy budget once more for each unit that is left.
+    """
+
+
 def in_hold(
-    vault_root: Path, operation: str, body: Callable[[Any], _Held], *, stoppable: bool = True
+    vault_root: Path, operation: str, body: Callable[[Any], _Held], *, stoppable: bool = True,
+    until: float | None = None,
 ) -> _Held:
     """Run ``body(boundary)`` in one hold of the mutation boundary (``chunk_hold``); return its result.
 
@@ -1524,17 +1651,24 @@ def in_hold(
     thread that did not take the hold in time is another request's turn: nothing of ``body`` ran,
     and this thread asks again for up to ``BUSY_BUDGET_SECONDS``, with a check for a stop each
     time. So is a body that raises ``HoldNotStarted``. ``body`` opens the connections that it uses,
-    because a connection belongs to the thread that opened it.
+    because a connection belongs to the thread that opened it. When the budget ends with ``body``
+    never started, the busy refusal is raised as ``HoldUnavailable``; a refusal from ``body`` is not.
+    ``until`` is a monotonic time that ends the wait instead of ``BUSY_BUDGET_SECONDS``: a request that
+    is not a job stops asking when its own caller stops waiting.
     """
-    from .collection_store import runtime as store_runtime
-    from .vault_store import media as store_media
-
     root = Path(vault_root).resolve()
-    server = store_runtime._server(root) if store_media.off_store_thread(root) else None
+    server = _store_server_to_visit(root)
     if server is None:
         # File mode, the store thread itself, or a vault that no service serves: the hold is this thread's.
-        with chunk_hold(vault_root, operation, stoppable=stoppable) as boundary:
-            return body(boundary)
+        began = False
+        try:
+            with chunk_hold(vault_root, operation, stoppable=stoppable, until=until) as boundary:
+                began = True
+                return body(boundary)
+        except OpError as error:
+            if began or error.code != "MUTATION_BUSY":
+                raise
+            raise HoldUnavailable(error.code, error.message, error.remediation, details=error.details) from error
     from . import mutation_lock, writer_lease
     from .vault_store import projector
 
@@ -1560,7 +1694,14 @@ def in_hold(
                 entered = False
                 raise
 
-    boundary, result = _visit_store_thread(server, unit, started=lambda: entered, stoppable=stoppable)
+    try:
+        boundary, result = _visit_store_thread(
+            server, unit, started=lambda: entered, stoppable=stoppable, until=until
+        )
+    except OpError as error:
+        if entered or error.code != "MUTATION_BUSY":
+            raise
+        raise HoldUnavailable(error.code, error.message, error.remediation, details=error.details) from error
     # Released on the store thread. A writer that still waits takes the boundary before the next hold.
     boundary.hand_over()
     return result
@@ -1568,7 +1709,7 @@ def in_hold(
 
 def _visit_store_thread(
     server: Any, unit: Callable[[], _Held], *, started: Callable[[], bool], stoppable: bool,
-    wake_maintenance: bool = True,
+    wake_maintenance: bool = True, until: float | None = None,
 ) -> _Held:
     """Run ``unit`` on the store thread as one request; return its result.
 
@@ -1581,7 +1722,7 @@ def _visit_store_thread(
     from .vault_store import media as store_media
     from .vault_store import projector
 
-    deadline = time.monotonic() + BUSY_BUDGET_SECONDS
+    deadline = time.monotonic() + BUSY_BUDGET_SECONDS if until is None else until
     while True:
         if stoppable:
             raise_if_stopped()
@@ -1772,7 +1913,9 @@ def _commit_chunk(
             batch = window[reached : reached + BATCH_PAGES]
             began = time.monotonic()
             unknown = [rel for rel, _, _ in batch]
-            _write_batch(vault_root, batch, rewrite, receipt_value, wrote, moved, commit)
+            # One scope per batch: the write's index and graph fan-out asks for the vault's canonical path again and again.
+            with state_paths.resolution_scope():
+                _write_batch(vault_root, batch, rewrite, receipt_value, wrote, moved, commit)
             unknown = []
             reached += len(batch)
             slowest = max(slowest, time.monotonic() - began)

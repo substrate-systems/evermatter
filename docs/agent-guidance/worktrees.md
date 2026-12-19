@@ -60,6 +60,22 @@ you must operate on the primary.
   then `git worktree remove ../exomem-<topic>`.
 
 
+## Merging main into a task branch
+
+Two branches that edit the same lines of a skill conflict in its source and in each generated copy. Taking one side's whole source file silently drops the other side's skill text, and every generator check and CI test still passes.
+
+1. Take main's side of the ZIPs and `release.json` at the top of `plugins/cloud/generated/`: only a release writes them. Resolve any other wholly generated file (a bundle zip, anything under `plugins/cloud/generated/` or `plugins/claude-code/`) to either side.
+2. Resolve every hand-authored file hunk by hunk, never by taking one side's whole file.
+3. Run every generator: `scripts/refresh-skill-contract.py`, `scripts/dump-tool-schemas.py`, `scripts/cloud-plugin.py build`, `evermatter package-skills --plugin-root plugins/claude-code` and `scripts/generate-capabilities.py`.
+4. Stage every file the generators changed, then commit the merge.
+5. With `git status --porcelain` empty, run the generator checks and `tests/test_connector_guardrails.py`.
+6. Run `git show --remerge-diff HEAD -- . ':!plugins/cloud/generated' ':!plugins/claude-code' ':!*.zip'`, and confirm that each removed line was meant to go.
+
+Step 5 needs a clean tree because a check reads the working tree, not the commit. Step 6 is the only check that sees text dropped outside a conflict.
+
+Bring such a branch up to date with a merge, not a rebase: a rebase leaves no merge commit for step 6 to read.
+
+
 ## Merging through the merge queue
 
 Once main requires the `merge queue` status, every pull request into main lands
@@ -70,12 +86,14 @@ runs only its changed tests and the guard modules.
 1. Wait until the review note approves the pull request's current patch.
 2. Run `gh pr merge <number> --squash --auto --match-head-commit <head SHA>`, with the head that the review approved.
 3. Read the `merge queue` status on the pull request. "testing" means a queue run is in progress.
-4. If the status is "failed: conflicts with main", rebase onto main and push.
-5. If the status is "failed", fix the cause and push. The queue takes the new head.
-6. If the failure was a flake, run `gh pr merge <number> --disable-auto`, then step 2 again.
+4. If the status is "failed: conflicts with main", rebase onto main and push. Then do step 7.
+5. If the status is "failed", fix the cause and push. Get the new head reviewed, then do step 7.
+6. If the failure was a flake, do step 7.
+7. Run `gh pr merge <number> --disable-auto`, then step 2 again with the current head.
+   The queue tests only a head that auto-merge was enabled on. A head pushed later gets "failed: auto-merge was enabled before this head".
 
-7. If the status is "held" or "waiting: main is red", do nothing; the queue resumes once main is green.
-8. Does the fix for main change no failing test's module? Add the label: `gh pr edit <n> --add-label "merge-queue: fixes main"`.
+8. If the status is "held" or "waiting: main is red", do nothing; the queue resumes once main is green.
+9. Does the fix for main change no failing test's module? Add the label: `gh pr edit <n> --add-label "merge-queue: fixes main"`.
 
 A pull request from a fork cannot join the queue, because its code would run
 with this repository's write token before it lands. Push its branch to this

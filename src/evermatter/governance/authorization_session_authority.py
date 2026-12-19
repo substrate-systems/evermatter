@@ -198,6 +198,20 @@ def _active_context(
     return context
 
 
+def require_active_session_row(
+    connection: sqlite3.Connection,
+    context: object,
+    *,
+    now: int,
+) -> None:
+    """Check the session's own row alone: active, unexpired and matching ``context``.
+
+    Raises `AuthorizationSessionUnavailable` for an ended or mismatched session and
+    `AuthorizationSessionUnreadable` for a failed read. It reads neither the purpose nor the grants.
+    """
+    _active_context(connection, context, now=now)
+
+
 def _claim_value(claim: _TokenClaim) -> dict[str, object]:
     return {
         "audience": claim.audience,

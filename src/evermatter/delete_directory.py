@@ -50,6 +50,7 @@ from .vault import (
     find_inbound_wikilinks,
     in_append_only_tree,
     in_curated_tree,
+    kept_name_refusal,
     missing_path_reason,
     plan_log_entry,
     resolve_under_vault,
@@ -228,7 +229,7 @@ def _log_body(
 ) -> str:
     """The log entry of a folder trash; ``curated`` is the curated tree it was allowed in."""
     log_body = (
-        f"Trashed directory {rel_path!r} → {trash_rel!r} via exomem Tier 2. "
+        f"Trashed directory {rel_path!r} → {trash_rel!r} via evermatter Tier 2. "
         f"files={files}, md_files={md_files}, "
         f"inbound_links_at_trash={inbound}."
     )
@@ -372,6 +373,12 @@ def _delete_directory_local(
                 continue
             if (held := source_custody.erase_refusal(vault_root, markdown)) is not None:
                 raise DeleteDirectoryError(*held)
+    # The Trash folder's name is the path's NFKC form; for such a folder no file may hold it (`Phase 1.`).
+    if (kept := kept_name_refusal(rel_path, action="deleted", leaf_is_folder=True)) is not None and (
+        reserved_paths.classify_logical(planned_trash_path(vault_root, rel_path, now or dt.datetime.now())).disposition
+        is reserved_paths.PathDisposition.INVALID
+    ):
+        raise DeleteDirectoryError("UNSAFE_PATH", kept)
 
     # Inbound-wikilink scan: any .md file inside the tree could have
     # external referents. Aggregate the count across all .md children.

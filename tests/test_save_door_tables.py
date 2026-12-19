@@ -84,7 +84,7 @@ def test_evidence_saved_from_text_with_a_data_file_name_names_its_table(vault, m
 
 
 def test_a_source_sent_to_the_upload_route_names_its_table(vault):
-    """The receipt of a direct or resumable Source upload, which `exomem attach` hands back to the agent."""
+    """The receipt of a direct or resumable Source upload, which `evermatter attach` hands back to the agent."""
     from evermatter import add, schema, server_transfer
 
     with request_scope(local_owner_principal(surface="mcp")):

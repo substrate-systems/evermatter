@@ -196,7 +196,8 @@ def _scan_picture(vault_root: Path, clip_index: Any, page: str) -> bool:
         before = media_processing.held_path(vault_root, binary).stat()
         with media_store.logical_view(vault_root, binary) as view:
             if is_video:
-                keyframes = list(zip(times, embeddings._decode_frames_at(view, times), strict=True)) if times else []
+                images = embeddings._decode_frames_at(view, times, exact=True) if times else []
+                keyframes = list(zip(times or [], images, strict=True))
                 faces = detect(vault_root, view, keyframes)
             else:
                 faces = detect(vault_root, view)

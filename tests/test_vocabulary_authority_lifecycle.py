@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 import test_authorization_session_wire_reconnect as wire
@@ -117,9 +119,27 @@ def _principal(context: authorization_session_lifecycle.AuthorizationSessionCont
     )
 
 
-def test_floor_two_pending_session_activation_and_session_revocation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@dataclass
+class _Activated:
+    """A vault whose vocabulary authority runs v2, with a delegate's open authorization session."""
+
+    vault: Path
+    registry_path: Path
+    registry_before: bytes
+    now: int
+    audience: str
+    bearer: str
+    replica: Any
+    custody: authorization_custody.AuthorizationCustody
+    context: authorization_session_lifecycle.AuthorizationSessionContext
+    principal: RequestPrincipal
+    authority: vocabulary_authority.VocabularyAuthority
+    manager: writer_lease.LeaseManager
+    control: vocabulary_control.VocabularyControl
+
+
+def _activate_v2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Activated:
+    """Activate v2 for a delegate session that the policy withholds the entity type registry from."""
     vault = tmp_path / "vault"
     init.init_vault(vault)
     registry_path = entity_types.extension_registry_path(vault)
@@ -204,6 +224,25 @@ def test_floor_two_pending_session_activation_and_session_revocation(
         ),
     )
     assert control.activate(principal=principal, body={}).mode == "v2"
+    return _Activated(
+        vault, registry_path, registry_before, now, audience, bearer, replica, custody, context, principal, authority,
+        manager, control,
+    )
+
+
+def test_floor_two_pending_session_activation_and_session_revocation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    activated = _activate_v2(tmp_path, monkeypatch)
+    vault, registry_path, registry_before, now = (
+        activated.vault, activated.registry_path, activated.registry_before, activated.now,
+    )
+    audience, bearer, replica, custody, context = (
+        activated.audience, activated.bearer, activated.replica, activated.custody, activated.context,
+    )
+    principal, authority, manager, control = (
+        activated.principal, activated.authority, activated.manager, activated.control,
+    )
 
     with TestClient(replica) as client:
         token = wire._mint_route_grant_token(
@@ -365,3 +404,119 @@ def test_floor_two_pending_session_activation_and_session_revocation(
     with request_scope(_principal(rotated.context)), pytest.raises(vocabulary_authority.VocabularyAuthorityUnavailable):
         authority.check_eligible(eligible, principal=_principal(rotated.context), now=now)
     assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == after_close
+
+
+@dataclass
+class _ClassPolicyDelegate:
+    activated: _Activated
+    schema_command: Any
+
+    def save(self, extension: str, parent: str, alias: str) -> dict:
+        from evermatter import relation_registry
+
+        return {
+            "operation": "save-relations",
+            "subject": "relations",
+            "proposal": {"upsert": {extension: {
+                "parent": parent, "description": f"A {parent} relation", "aliases": [alias],
+            }}},
+            "expected_hash": relation_registry.load_registry(self.activated.vault).extension_hash,
+            "why": "Register the reviewed relation.",
+        }
+
+    def invoke(self, arguments: dict, key: str) -> Any:
+        with request_scope(self.activated.principal):
+            return self.activated.manager.invoke(
+                self.schema_command, (self.activated.vault,), arguments, idempotency_key=key, read_only=False,
+            )
+
+    def refused(self, arguments: dict, key: str) -> Any:
+        from evermatter import sensitivity_classes
+
+        with pytest.raises(sensitivity_classes.SensitivityError) as refused:
+            self.invoke(arguments, key)
+        assert refused.value.code == sensitivity_classes.REMOVAL_CODE
+        return refused.value
+
+    def inherits(self, relation: str) -> bool:
+        from evermatter.vault_store import sensitivity_lineage
+
+        return sensitivity_lineage.claim_rules(self.activated.vault).inherits(relation)
+
+
+def _class_policy_delegate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _ClassPolicyDelegate:
+    """A v2 delegate under a class policy, holding a relation grant, after one save that leaves the claim rules."""
+    from evermatter import relation_registry, sensitivity_classes
+    from evermatter.governance import raw_protection
+    from evermatter.governance.principal import effective_principal
+
+    activated = _activate_v2(tmp_path, monkeypatch)
+    # A class scope compiles only in store mode, which this custody fixture does not run; this stands in for one.
+    monkeypatch.setattr(
+        sensitivity_classes, "owner_must_make", lambda _root: not raw_protection.is_owner(effective_principal()),
+    )
+    activated.control.grant(
+        principal=activated.principal,
+        body={"actions": ["relation_type.add"], "scope": "vault", "expires_at": activated.now + 60},
+    )
+    delegate = _ClassPolicyDelegate(
+        activated, next(command for command in commands.PRODUCT_COMMANDS if command.name == "schema_memory"),
+    )
+    delegate.invoke(delegate.save("science.needs", "depends_on", "needs_result"), "needs-v1")
+    assert relation_registry.load_registry(activated.vault).resolve("needs_result") is not None
+    return delegate
+
+
+def test_a_delegate_without_an_exact_approval_cannot_change_which_relations_carry_a_class(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a delegate refused a claim-rule change could not learn that the owner's exact approval of these
+    bytes admits it, and a relation grant must still not cover it. The owner's own save is proven in
+    `test_sensitivity_lineage`, on a store-mode vault."""
+    delegate = _class_policy_delegate(tmp_path, monkeypatch)
+
+    refusal = delegate.refused(delegate.save("science.quotes", "cites", "quotes_result"), "quotes-v1")
+    assert "exact approval of these registry bytes" in str(refusal)
+    assert "a vocabulary grant does not cover it" in str(refusal)
+    assert refusal.__cause__.details["vocabulary_request_id"] in str(refusal)
+    assert not delegate.inherits("quotes_result")
+
+
+def test_a_delegate_with_the_owners_exact_approval_changes_the_claim_rules_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: in a v2 vault the owner holds no writing session, so refusing every delegate claim-rule change left
+    nobody able to make one, even with the owner's exact approval of the bytes. The retry runs at a later moment, so
+    its history snapshot and log entry differ from the refused attempt's; the approval must still match."""
+    delegate = _class_policy_delegate(tmp_path, monkeypatch)
+    activated = delegate.activated
+    quotes = delegate.save("science.quotes", "cites", "quotes_result")
+    request_id = delegate.refused(quotes, "quotes-v1").__cause__.details["vocabulary_request_id"]
+    with request_scope(activated.principal):
+        approved = activated.authority.inspect_request_for_owner(request_id, principal=activated.principal)
+    activated.control.approve_request(principal=activated.principal, body={"request_id": request_id})
+
+    delegate.invoke(quotes, "quotes-v1")
+    assert delegate.inherits("quotes_result")
+
+    # The approval is spent: its operation reads as committed, and the next claim-rule change needs its own.
+    with request_scope(activated.principal):
+        assert activated.authority.check_eligible(approved, principal=activated.principal) == "committed"
+    delegate.refused(delegate.save("science.echoes", "cites", "echoes_result"), "echoes-v1")
+    assert not delegate.inherits("echoes_result")
+
+
+def test_an_exact_approval_of_other_bytes_does_not_change_the_claim_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: an owner's exact approval of one claim-rule change must not admit a different one."""
+    delegate = _class_policy_delegate(tmp_path, monkeypatch)
+    activated = delegate.activated
+    quotes = delegate.refused(delegate.save("science.quotes", "cites", "quotes_result"), "quotes-v1")
+    activated.control.approve_request(
+        principal=activated.principal, body={"request_id": quotes.__cause__.details["vocabulary_request_id"]},
+    )
+
+    delegate.refused(delegate.save("science.echoes", "cites", "echoes_result"), "echoes-v1")
+    assert not delegate.inherits("echoes_result")
+    assert not delegate.inherits("quotes_result")

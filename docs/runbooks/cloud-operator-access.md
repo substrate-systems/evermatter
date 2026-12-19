@@ -2,6 +2,8 @@
 
 # Cloud operator access
 
+Names that start with `EXOMEM_` in this runbook are secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+
 **Status:** the identity and audit procedures are rehearsed on the disposable
 K3s cluster of the cellctl live suite (`infra/cellctl/tests/test_k3s_integration.py`),
 which runs their marked blocks as written. The log-canary blocks carry the same
@@ -416,6 +418,23 @@ rm -rf -- "$BREAK_GLASS_DIR"
 unset BREAK_GLASS_KUBECONFIG
 ```
 
+## Rename the stored identity field in one cell
+
+Run this procedure after the Cloud host move, during the approved window for one cell. The host move and notice are prerequisites for the write. Use the rehearsal’s per-commit cost to size the window.
+
+1. Send the approved maintenance notice to this cell’s users. Confirm the notice names the identity field and the window.
+2. Open break-glass for this cell. Confirm the currently serving pod is healthy and serves writes.
+3. In the serving container, run `python -m evermatter.cloud_identity_operator <cell-id> preview rewrite-identity`. Retain the run ID.
+4. Run `python -m evermatter.cloud_identity_operator <cell-id> status <run-id>` until the preview completes.
+5. Add `--receipt` to the status command. Check the mode, planned and skipped totals, and `body_scan_unreadable`.
+6. If `body_scan_unreadable` is zero, run `python -m evermatter.cloud_identity_operator <cell-id> start rewrite-identity <run-id> --why "approved identity rename"`. Retain the write run ID.
+7. Read the write run's status until it ends, then read its receipt with `--receipt`.
+8. Before advancing, confirm `completed`, zero unreadable paths, skipped changes and unknown outcomes, and a healthy serving pod.
+
+If the preview could not read some files or folders, restore read access and take a fresh preview. If the start reply is lost, repeat the same start command to recover its run ID. A failed or interrupted run reports what it recorded and which outcomes remain unknown. Keep its receipt and check the cell. After a stale plan, skipped pages or an incomplete run, take a fresh preview before starting again.
+
+If the operator authorises rollback, use `rollback-identity` for both the preview and start. `not_recorded` counts pages the rollback leaves with the current key. Reconcile this count with the forward run before you close the rollback window.
+
 ## Find break-glass use in the audit log
 
 The node's audit policy logs every request at Metadata level: user, groups,
@@ -778,7 +797,7 @@ kept.
 
 ## Cloud compute policy and capacity
 
-The `cloud` image selects `EXOMEM_CLOUD_RESOURCE_POLICY=service-v1`; local and
+The `cloud` image selects `EVERMATTER_CLOUD_RESOURCE_POLICY=service-v1`; local and
 Hosted images retain their existing policy. This profile governs CPU residency,
 thread and recovery budgets. A vault's stored mode and engagement preference
 remain user settings and must match their pre-roll values after deployment.
@@ -792,18 +811,18 @@ recovery owner is running and whether a small or bulk parent is active. Unknown
 counts or ages remain unknown. A resource refusal retains canonical bytes and
 exact queued custody; unchanged refused input is not repeatedly prepared.
 
-Service overrides accept `EXOMEM_EMBED_BATCH` from 1 to 8, `EXOMEM_CPU_THREADS`
-from 1 to 2 and `EXOMEM_SYNC_WORKERS` from 4 to 8. Device overrides require CPU.
+Service overrides accept `EVERMATTER_EMBED_BATCH` from 1 to 8, `EVERMATTER_CPU_THREADS`
+from 1 to 2 and `EVERMATTER_SYNC_WORKERS` from 4 to 8. Device overrides require CPU.
 The core recall encoder stays resident; optional models and large caches retain
 idle reclamation. Whole-model preload and unsafe native-thread overrides are
 rejected. A Cloud cell cannot set these overrides: `cellctl.modelEnvironment`
 accepts only the closed set in `cellctl.manifests.MODEL_ENV_KEYS` and their alias
 names. The chart refuses any other name when it renders, from its copy of the set
 in `files/cell-model-environment-v1.json`, and `cellctl` refuses it at startup. So
-that map cannot select `EXOMEM_CLOUD_*` policy or change state placement. Offline jobs
-using the Cloud image retain `EXOMEM_CLOUD_CELL=1`, as the existing init job does.
+that map cannot select `EVERMATTER_CLOUD_*` policy or change state placement. Offline jobs
+using the Cloud image retain `EVERMATTER_CLOUD_CELL=1`, as the existing init job does.
 
-The `cloud` image sets `EXOMEM_DISABLE_CLIP=1` because it carries no CLIP stack.
+The `cloud` image sets `EVERMATTER_DISABLE_CLIP=1` because it carries no CLIP stack.
 Recall then reports no image-search degradation, and the media worker does not
 attempt CLIP, also for jobs queued before the switch. During an initial
 embedding build, recall answers from the pages built so far and adds

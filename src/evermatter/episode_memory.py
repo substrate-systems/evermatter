@@ -303,6 +303,7 @@ def _revised_text(
     return candidate
 
 
+@call_spans.timed("episode.revise")
 def revise_page(
     vault_root: Path, recap: episode_capture.Recap, *, path: str, expected_hash: str, when: dt.datetime
 ) -> None:
@@ -351,7 +352,10 @@ def revise_page(
     planned = [write for _role, write in activity]
     intents: list[object] = []
     try:
-        with reserved_paths._subsystem_authority_scope("compiled_history"):  # noqa: SLF001 - the store's own scope
+        with (
+            reserved_paths._subsystem_authority_scope("compiled_history"),  # noqa: SLF001 - the store's own scope
+            call_spans.span("source.commit"),
+        ):
             committed = batch_atomic_write(
                 [primary, history, *planned],
                 vault_root=root,
@@ -368,7 +372,8 @@ def revise_page(
         raise
     assert isinstance(committed, list)
     add_module.deferred_fanout(root, committed, created_paths=[history.path], publication_intents=intents)
-    due_state.refresh_after_writes(root, [due_state.PageWrite(path, prior_markdown=before)])
+    with call_spans.span("source.due_state"):
+        due_state.refresh_after_writes(root, [due_state.PageWrite(path, prior_markdown=before)])
 
 
 @call_spans.timed("episode.write")

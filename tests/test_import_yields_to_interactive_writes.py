@@ -72,7 +72,7 @@ def _busy_total() -> int:
     return sum(
         counter["value"]
         for counter in metrics.snapshot()["counters"]
-        if counter["name"] == "exomem_mutation_busy_total"
+        if counter["name"] == "evermatter_mutation_busy_total"
     )
 
 

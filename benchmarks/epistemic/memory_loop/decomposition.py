@@ -453,9 +453,9 @@ LATER_USE = LaterUse(
 # Frozen pins (re-pinned deliberately; the tests refuse drift)
 # --------------------------------------------------------------------------- #
 
-FIXTURE_SHA256 = "0d66a4b2c9ff317da3898fd17cf1343f1578887183770df7884cc40d16fc9a8b"
+FIXTURE_SHA256 = "6aca3caa4af40db961480283625b474824eb7cb1b3304552f8e4508b81614894"
 ACTOR_SHA256 = "5d231888bf6d0dea5fcc4fc91f6522e1147d52540f0e4040394716a49da9ab53"
-EVALUATOR_SHA256 = "4253bb398b0e54770c88dd9704ed2a2f973685bf96140ade9ffd151982b1e2f5"
+EVALUATOR_SHA256 = "3056192682d8e1809c0062320e7afee841f3037dfe224214004bde549d22b703"
 PRE_CAPTURE_SHA256 = "49186c3596cc46383672e7e2d507b455e61c8da9f9dbcfd750b577d0d8dfd0ce"
 
 # --------------------------------------------------------------------------- #

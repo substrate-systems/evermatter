@@ -33,7 +33,7 @@ CLASSES = frozenset({"evidence", "fallback"})
 # nosemgrep: ep-word-set -- the six fields of a calendar time, fixed by the datetime constructor, not vocabulary.
 _TIME_GROUPS = ("year", "month", "day", "hour", "minute", "second")
 _PATTERN_LIMIT = 400
-#: A file name is at most this long on the filesystems Exomem stores, so a pattern only ever reads this much.
+#: A file name is at most this long on the filesystems Evermatter stores, so a pattern only ever reads this much.
 _NAME_LIMIT = 255
 _FIRST_YEAR = 1990
 #: A leading set number such as `01-`: it orders a set of files and never states a date, so it is

@@ -10,23 +10,43 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import sqlite3
+import uuid
+from contextlib import closing
+from dataclasses import replace
 
 import pytest
 from conftest import initialize_vault_state_offline
 from test_collection_rollups import DAILY, FIELDS
 from test_collection_rollups import manifest as rollup_manifest
-from test_collection_store_s1_gate import A_PATH
-from test_collection_store_service import _retitle
+from test_collection_store_s1_gate import A_PATH, _until
+from test_collection_store_service import (
+    Service,
+    _retitle,
+    _store_thread_held_with_intake_on,
+    cutovers_wait,
+    installed,
+    late_clock,
+    published,
+    routed,
+    store_meta,
+    use_adopter_state,
+)
 from test_collection_store_service import call as served_call
 from test_collection_store_service import service as service  # noqa: F401 - the fixture, by name
 from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
 from test_single_purpose_tools_mcp import _call, _session
 from test_single_purpose_tools_mcp import build as build  # noqa: F401 - the fixture, by name
+from test_write_intake import _hold_and_queue, _send, _wait_for_state
+from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
+from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
+from test_write_no_loss import _command
 
-from evermatter import automatic_collection, commands, envelope, prominence
+from evermatter import automatic_collection, commands, envelope, prominence, writer_lease
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import runtime
+from evermatter.collection_store import admission, authority, connection, runtime
+from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.structured_collections import CollectionError
@@ -364,17 +384,44 @@ def test_an_archive_rotated_before_the_window_is_not_read(file_vault):
     assert file_create(file_vault, "Ledger", automatic=True)["automatic"] is True
 
 
-def test_an_inventory_that_cannot_read_all_history_reports_unknown_not_false(file_vault):
+def test_an_inventory_that_cannot_read_all_history_reports_unknown_not_false(file_vault, monkeypatch):
     file_create(file_vault, "Ledger", automatic=True)
     file_create(file_vault, "Notebook", 1)
     archives = file_vault / "Knowledge Base/_archive/logs"
     archives.mkdir(parents=True)
-    for n in range(automatic_collection.INVENTORY_ARCHIVES + 1):
+    monkeypatch.setattr(automatic_collection, "INVENTORY_ARCHIVE_BYTES", len("# rotated\n"))
+    for n in range(2):
         (archives / f"log-{n}.md").write_text("# rotated\n")
 
     listed = {row["title"]: row for row in commands.op_record_memory(file_vault, "inspect")["collections"]}
 
     assert listed["Ledger"]["created_automatically"] is True
+    assert listed["Notebook"]["created_automatically"] is None
+
+
+def test_an_inventory_reads_many_small_archives_whole(file_vault):
+    """Rotation writes one small archive each time it runs, so an inventory that read a fixed count of archives
+    reported every file collection as unknown once a few existed."""
+    file_create(file_vault, "Notebook", 1)
+    archives = file_vault / "Knowledge Base/_archive/logs"
+    archives.mkdir(parents=True)
+    for n in range(8):
+        (archives / f"log-{n}.md").write_text("# rotated\n")
+
+    listed = {row["title"]: row for row in commands.op_record_memory(file_vault, "inspect")["collections"]}
+
+    assert listed["Notebook"]["created_automatically"] is False
+
+
+def test_an_inventory_stops_reading_a_long_history_of_tiny_archives(file_vault):
+    file_create(file_vault, "Notebook", 1)
+    archives = file_vault / "Knowledge Base/_archive/logs"
+    archives.mkdir(parents=True)
+    for n in range(129):
+        (archives / f"log-{n}.md").write_text("# rotated\n")
+
+    listed = {row["title"]: row for row in commands.op_record_memory(file_vault, "inspect")["collections"]}
+
     assert listed["Notebook"]["created_automatically"] is None
 
 
@@ -442,8 +489,8 @@ def test_one_add_record_call_creates_the_collection_and_adds_the_row_on_a_file_o
 def served_ledger(service, **arguments):
     """One `append` that names no collection and carries `new_collection`, on a vault served by its store thread."""
     return served_call(
-        service.root, "record_memory", action="append", collection="Ledger", item=ROW, why=WHY, new_collection=NEW,
-        **arguments,
+        service.root, "record_memory", action="append", **{"collection": "Ledger", "item": ROW, "why": WHY,
+                                                            "new_collection": NEW, **arguments},
     )
 
 
@@ -490,6 +537,451 @@ def test_an_effective_time_the_append_would_refuse_creates_nothing_on_a_served_s
 
     assert error.value.code == "EFFECTIVE_AT_INVALID"
     assert "Ledger" not in served_inventory(service)
+
+
+def _pending(monkeypatch, *, cut_over=False):
+    """Make every publication attempt of a create miss its deadline, as on a loaded host, so the create answers
+    `pending`; the store thread finishes it only once the returned switches turn off (`late`, `waiting`)."""
+    late = [True]
+    monkeypatch.setattr(admission, "time", late_clock(late))
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.5)
+    return late, cutovers_wait(monkeypatch) if not cut_over else [False]
+
+
+def ledger_id(service) -> str:
+    with closing(connection.open_reader(connection.store_path(service.root))) as reader:
+        return reader.execute("SELECT collection_id FROM collections WHERE manifest_path LIKE '%Ledger%'").fetchone()[0]
+
+
+def ledger_rows(service) -> list[str]:
+    return [row["title"] for row in served_call(service.root, "record_memory", action="query", collection="Ledger")["rows"]]
+
+
+def test_a_first_row_whose_head_cannot_be_reported_keeps_a_local_commit_without_promising_a_handoff(service, monkeypatch):
+    late, waiting = _pending(monkeypatch)
+    request = str(uuid.uuid4())
+    renew = service.manager.client.renew
+
+    def disconnected(token, **claims):
+        with closing(connection.open_reader(connection.store_path(service.root))) as reader:
+            if reader.execute("SELECT 1 FROM txns WHERE request_id = ?", (request,)).fetchone():
+                raise OSError("the coordinator is unreachable")
+        return renew(token, **claims)
+
+    with monkeypatch.context() as outage:
+        outage.setattr(service.manager.client, "renew", disconnected)
+        with pytest.raises(OpError) as lost:
+            served_ledger(service, mutation_request_id=request, idempotency_key="interrupted")
+        from evermatter import write_intake_kept
+
+        assert lost.value.code == "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN"
+        assert write_intake_kept.commit_answer(lost.value) is None
+    late[0] = waiting[0] = False
+    collection_id = ledger_id(service)
+    _until(lambda: collection_id in routed(service.root), seconds=60)
+    assert ledger_rows(service) == ["first"]
+
+
+def _coordinator_outage(service, outage):
+    """A coordinator that refuses every renewal while a create is pending, as `outage` stands."""
+    renew = service.manager.client.renew
+
+    def disconnected(token, **claims):
+        if outage[0] and authority.PENDING_CREATE in store_meta(service.root):
+            raise OSError("the coordinator is unreachable")
+        return renew(token, **claims)
+
+    return disconnected
+
+
+@pytest.mark.parametrize("boundary", ["narrow", "wide"])
+def test_an_unreported_create_never_renews_on_the_store_thread_and_its_retries_after_a_restart_return_the_row(
+        service, monkeypatch, boundary):
+    """Defect: the create, its resend and its retry each renewed the lease on the serial store thread, so an outage
+    stalled every store request and, on the wide route, every write of the vault; and a retry answered saved without
+    the row's receipt."""
+    import threading
+
+    from evermatter import mutation_lock, write_intake_kept
+
+    if boundary == "wide":
+        # The whole call then runs under the vault boundary, as `record_memory` leaves the narrow commands.
+        monkeypatch.setenv("EVERMATTER_WIDE_MUTATION_BOUNDARY", "1")
+    late, waiting = _pending(monkeypatch)
+    request, outage = str(uuid.uuid4()), [True]
+    boundary = service.manager._mutation_coordinator_for(service.root)
+    store_thread = runtime._SERVERS[service.root].thread
+    disconnected, renewals = _coordinator_outage(service, outage), []
+
+    def renewing(token, **claims):
+        renewals.append((threading.current_thread(), mutation_lock._state_for(boundary.lock_path).owner_thread))
+        return disconnected(token, **claims)
+
+    monkeypatch.setattr(service.manager.client, "renew", renewing)
+    # The first call, its retry, and a resend under another key that replays the create from the store.
+    for key in ("outage", "outage", "resent"):
+        with pytest.raises(OpError) as uncertain:
+            served_ledger(service, mutation_request_id=request, idempotency_key=key)
+        assert uncertain.value.code == "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN"
+        assert write_intake_kept.commit_answer(uncertain.value) is None
+    # Only the renewer renews: never the store thread, and never a thread that holds the vault boundary.
+    assert all(thread is not store_thread for thread, _ in renewals)
+    assert all(holder != thread.ident for thread, holder in renewals)
+    outage[0] = late[0] = False
+    _until(lambda: published(service.root), seconds=60)
+    service.stop()
+    waiting[0] = False
+    runtime._SERVERS.pop(service.root, None)
+    runtime._SERVED.pop(service.root, None)
+    started = Service(service.root, writer_lease.start_server_lifecycle())
+    try:
+        _until(lambda: started.manager.status().get("collection_store", {}).get("status") == "admitted", seconds=60)
+        # The retry settles against the head that the new tenure's own renewal had acknowledged.
+        _until(lambda: started.manager.acknowledged_store_head() is not None, seconds=60)
+        with closing(connection.open_reader(connection.store_path(service.root))) as reader:
+            item_key = reader.execute("SELECT item_key FROM items WHERE collection_id = ?",
+                                      (ledger_id(service),)).fetchone()[0]
+        # The retry that settles the record and a later one both return the row's receipt.
+        for _ in range(2):
+            with pytest.raises(OpError) as settled:
+                served_ledger(service, mutation_request_id=request, idempotency_key="outage")
+            assert write_intake_kept.commit_answer(settled.value) is True
+            assert settled.value.details["receipt"]["item_key"] == item_key
+        _until(lambda: ledger_id(service) in routed(service.root), seconds=60)
+        assert ledger_rows(service) == ["first"]
+    finally:
+        started.stop()
+
+
+def test_a_retry_of_an_unreported_create_that_the_live_store_no_longer_holds_answers_lost(service, monkeypatch):
+    """Defect: a retry reported the head of a store that a restore or an adoption had replaced with a copy from
+    before the create, and answered saved although the row was gone."""
+    from evermatter import write_intake_kept
+
+    late, waiting = _pending(monkeypatch)
+    outage = [True]
+    monkeypatch.setattr(service.manager.client, "renew", _coordinator_outage(service, outage))
+    with pytest.raises(OpError):
+        served_ledger(service, idempotency_key="replaced")
+    outage[0] = False
+    # A copy from before the create holds no transaction at the create's sequence. The live store stands in for that
+    # copy once the record names a sequence past its head.
+    with closing(sqlite3.connect(service.manager.idempotency.path)) as conn, conn:
+        key, stored = conn.execute("SELECT key, result FROM mutations WHERE state = 'outcome_unknown'").fetchone()
+        record = json.loads(stored)
+        record["binding"]["commit_seq"] += 1000
+        conn.execute("UPDATE mutations SET result = ? WHERE key = ?", (json.dumps(record).encode(), key))
+
+    with pytest.raises(OpError) as lost:
+        served_ledger(service, idempotency_key="replaced")
+
+    assert lost.value.code == "MUTATION_OUTCOME_UNKNOWN"
+    assert write_intake_kept.commit_answer(lost.value) is None
+    late[0] = waiting[0] = False
+
+
+def test_a_create_that_is_not_routine_refuses_its_first_row_before_it_commits(service, monkeypatch):
+    """Defect: the first row joined every store create, also one that is not routine and so confirms no head before
+    it answers; a failure after that commit answered the row as saved while only this store held it."""
+    from evermatter import write_intake_kept
+
+    request = str(uuid.uuid4())
+    with monkeypatch.context() as unadmitted:
+        # As on a tenure that has not admitted its store: such a create publishes in its own request.
+        unadmitted.setattr(authority, "routine_create", lambda intent: False)
+        with pytest.raises((OpError, CollectionError, CollectionStoreError)) as refused:
+            served_ledger(service, mutation_request_id=request, idempotency_key="not-routine")
+
+    assert refused.value.code == "COLLECTION_STORE_BUSY"
+    assert write_intake_kept.commit_answer(refused.value) is False
+    assert "Ledger" not in served_inventory(service)
+    # Once the create is routine, the same call creates the collection with its row.
+    served_ledger(service, mutation_request_id=request, idempotency_key="resent")
+    assert ledger_rows(service) == ["first"]
+
+
+def test_a_pending_create_keeps_its_first_row(service, monkeypatch):
+    """Defect: the create answered pending, so the append in the same call failed after the create's commit, and
+    the call reported a commit: the row was gone, and no retry of the call could add it."""
+    from evermatter import vocabulary_gate
+
+    # As on a vault without vocabulary v2: each draft of the collection takes a fresh id, so a resend cannot draft again.
+    monkeypatch.setattr(vocabulary_gate, "deterministic_memory_id", lambda: None)
+    late, waiting = _pending(monkeypatch)
+    # The writer lease checks a request id's shape, as a uuid4, before it keeps a commit's terminal.
+    request = {"mutation_request_id": str(uuid.uuid4())}
+
+    first = served_ledger(service, idempotency_key="first", **request)
+
+    assert first["created_collection"]["status"] == "pending"
+    # A successor must reject a stale replica even if this writer dies before its next scheduled renewal.
+    recorded = service.manager.client.status().collection_store_head
+    with closing(connection.open_reader(connection.store_path(service.root))) as reader:
+        saved = reader.execute("SELECT commit_seq FROM txns WHERE request_id = ?",
+                               (request["mutation_request_id"],)).fetchone()
+        assert saved and recorded and recorded.commit_seq >= saved[0]
+        assert reader.execute("SELECT store_head_hash FROM txns WHERE commit_seq = ?",
+                              (recorded.commit_seq,)).fetchone()[0] == recorded.head_hash
+    assert first["operation"] == "append" and first["item_key"] and first["after_item_hash"]
+    assert any(warning.startswith("collection_publication_pending") for warning in first["warnings"])
+    # A resend is answered from the store's record of the first call, by the same identity under another key.
+    resent = served_ledger(service, idempotency_key="resent", **request)
+    assert (resent["item_key"], resent["after_item_hash"]) == (first["item_key"], first["after_item_hash"])
+    # The resend answers the first call's outcome, so the caller still learns which collection the call created.
+    assert (resent.get("automatic"), resent.get("created_collection")) == (True, first["created_collection"])
+    # Its warning says that the call need not be sent again, and so never also asks for a retry.
+    waits = [warning for warning in resent["warnings"] if warning.startswith("collection_publication_")]
+    assert waits and "retry" not in waits[0]
+    with pytest.raises((OpError, CollectionError)) as other:
+        served_ledger(service, idempotency_key="other", item={**ROW, "count": 3}, **request)
+    assert other.value.code == "IDEMPOTENCY_KEY_REUSED"
+    with pytest.raises((OpError, CollectionError)) as renamed:
+        served_ledger(service, idempotency_key="renamed", collection="Expenses", **request)
+    assert renamed.value.code == "IDEMPOTENCY_KEY_REUSED"
+    collection_id = ledger_id(service)
+    late[0] = waiting[0] = False
+    _until(lambda: collection_id in routed(service.root), seconds=60)
+
+    finished = served_ledger(service, idempotency_key="finished", **request)
+
+    assert (finished["item_key"], finished["after_item_hash"]) == (first["item_key"], first["after_item_hash"])
+    assert ledger_rows(service) == ["first"]
+
+
+def test_a_row_that_fails_inside_the_create_leaves_no_collection(service, monkeypatch):
+    """Defect: a row that the append refused after the create had committed left an empty collection behind."""
+    from evermatter.collection_store import record_inputs
+
+    real = record_inputs.append
+
+    def refusing(*args, **kwargs):
+        candidate = real(*args, **kwargs)
+        return replace(candidate, error=CollectionError("INVALID_ITEM", "injected: the row is refused"))
+
+    monkeypatch.setattr(record_inputs, "append", refusing)
+
+    with pytest.raises((OpError, CollectionError)) as refused:
+        served_ledger(service)
+
+    assert refused.value.code == "INVALID_ITEM"
+    assert "Ledger" not in served_inventory(service)
+
+
+@pytest.mark.parametrize("successor", ["restart", "adopter"])
+def test_a_successor_finishes_a_pending_create_with_its_first_row_once(service, monkeypatch, tmp_path, successor):
+    """Defect: a row committed after its create, on the request's own answer, was lost when the host stopped first."""
+    late, waiting = _pending(monkeypatch)
+    assert served_ledger(service)["created_collection"]["status"] == "pending"
+    collection_id = ledger_id(service)
+    late[0] = False
+    _until(lambda: published(service.root), seconds=60)
+    service.stop()  # the flush hands off at a replica that carries the create, its row and its intent
+    assert installed(service.root, f"SELECT 1 FROM store_meta WHERE key = '{authority.PENDING_CREATE}'")
+    waiting[0] = False
+    if successor == "adopter":
+        use_adopter_state(monkeypatch, tmp_path)
+    runtime._SERVERS.pop(service.root, None)
+    runtime._SERVED.pop(service.root, None)
+    started = Service(service.root, writer_lease.start_server_lifecycle())
+    try:
+        _until(lambda: collection_id in routed(service.root), seconds=60)
+        assert ledger_rows(service) == ["first"]
+    finally:
+        started.stop()
+
+
+def test_an_adopter_flushes_the_visible_marker_before_retiring_the_intent(service, monkeypatch, tmp_path):
+    root = service.root
+    replace = admission._replace_marker
+    flushed = []
+
+    def interrupted(*args):
+        replace(*args)
+        raise OSError("the directory flush did not complete")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(admission, "_replace_marker", interrupted)
+        def still_unavailable(*args):
+            raise OSError("the directory still cannot be flushed")
+
+        outage.setattr(admission, "_flush_installed_marker", still_unavailable)
+        assert served_ledger(service)["created_collection"]["status"] == "pending"
+        collection_id = ledger_id(service)
+        _until(lambda: collection_id in routed(root), seconds=60)
+        service.stop()
+    assert installed(root, f"SELECT 1 FROM store_meta WHERE key = '{authority.PENDING_CREATE}'")
+    use_adopter_state(monkeypatch, tmp_path)
+    runtime._SERVERS.pop(root, None)
+    runtime._SERVED.pop(root, None)
+    flush = admission._flush_installed_marker
+
+    def witnessed(*args):
+        flush(*args)
+        flushed.append(collection_id)
+
+    monkeypatch.setattr(admission, "_flush_installed_marker", witnessed)
+    started = Service(root, writer_lease.start_server_lifecycle())
+    try:
+        _until(lambda: started.manager.status().get("collection_store", {}).get("status") == "admitted", seconds=60)
+        _until(lambda: authority.PENDING_CREATE not in store_meta(root), seconds=60)
+        assert flushed and ledger_rows(started) == ["first"]
+    finally:
+        started.stop()
+
+
+@pytest.mark.parametrize("failing", ["recovery check", "preparation check"])
+def test_a_failure_after_the_create_commit_answers_for_its_row(service, monkeypatch, failing):
+    """Defect: a failure after the commit answered for the collection alone, so the caller resent a saved row."""
+    late, _waiting = _pending(monkeypatch, cut_over=True)
+    step = {"recovery check": "_recover_create", "preparation check": "_verify_acquisition"}[failing]
+    real, armed = getattr(admission, step), [True]
+
+    def failing_once(*args, **kwargs):
+        if armed[0]:
+            armed[0] = False
+            raise CollectionStoreError("COLLECTION_STORE_UNAVAILABLE", "injected after the create's commit")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(admission, step, failing_once)
+
+    if failing == "recovery check":
+        answer = served_ledger(service)
+        assert answer["created_collection"]["status"] == "pending" and answer["item_key"]
+    else:
+        with pytest.raises(OpError) as committed:
+            served_ledger(service)
+        assert committed.value.details["committed"] is True and "unapplied" not in committed.value.details
+    collection_id = ledger_id(service)
+    late[0] = False
+    _until(lambda: collection_id in routed(service.root), seconds=60)
+    assert ledger_rows(service) == ["first"]
+
+
+def test_a_queued_create_waits_for_a_report_before_confirming_the_first_row(service, monkeypatch):
+    """Defect: a queued first row whose head report failed read as saved, or its retry ended as outcome unknown."""
+    from evermatter import write_intake
+
+    late, waiting = _pending(monkeypatch)
+    renew = service.manager.client.renew
+
+    def disconnected(token, **claims):
+        if authority.PENDING_CREATE in store_meta(service.root):
+            raise OSError("the coordinator is unreachable")
+        return renew(token, **claims)
+
+    def state():
+        return write_intake.read(service.root, ref=ref)["queued_write"]
+
+    try:
+        with monkeypatch.context() as outage:
+            outage.setattr(service.manager.client, "renew", disconnected)
+            with _store_thread_held_with_intake_on(service, monkeypatch):
+                receipt = served_ledger(service, idempotency_key="report-outage")
+            ref = receipt["queued_write"]["ref"]
+            def retried_in_the_outage():
+                queued = state()
+                # The second attempt meets the kept claim, not the leaf: it must stay uncertain as well.
+                return queued["state"] in {"applied", "failed"} or (
+                    queued["attempts"] >= 2 and queued["state"] == "queued"
+                    and queued.get("last_wait_reason") == "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN")
+
+            _until(retried_in_the_outage, seconds=60)
+            assert state()["state"] in {"queued", "applying"}, state()
+        _until(lambda: state()["state"] in {"applied", "failed"}, seconds=60)
+        assert state()["state"] == "applied", state()
+        head = service.manager.client.status().collection_store_head
+        with closing(connection.open_reader(connection.store_path(service.root))) as reader:
+            latest = reader.execute("SELECT MAX(commit_seq) FROM txns WHERE collection_id = ?",
+                                    (ledger_id(service),)).fetchone()[0]
+        assert head and latest and head.commit_seq >= latest
+    finally:
+        late[0] = waiting[0] = False
+        write_intake.stop(service.root)
+    _until(lambda: ledger_id(service) in routed(service.root), seconds=60)
+    assert ledger_rows(service) == ["first"]
+
+
+@pytest.mark.parametrize("failing", [None, "preparation check"])
+def test_a_queued_first_row_of_a_pending_create_is_applied(service, monkeypatch, failing):
+    """Defect: the intake's replay lost the row the same way, and the content-free committed reply that replaced
+    it settled the save as applied; a failure after the create's commit must settle it as applied, not as failed."""
+    from evermatter import write_intake
+
+    late, _waiting = _pending(monkeypatch, cut_over=True)
+    if failing is not None:
+        real, armed = admission._verify_acquisition, [True]
+
+        def failing_once(*args, **kwargs):
+            if armed[0]:
+                armed[0] = False
+                raise CollectionStoreError("COLLECTION_STORE_UNAVAILABLE", "injected after the create's commit")
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(admission, "_verify_acquisition", failing_once)
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            receipt = served_ledger(service, idempotency_key="first-row")
+        assert receipt["state"] == "queued"
+        ref = receipt["queued_write"]["ref"]
+        _until(lambda: write_intake.read(service.root, ref=ref)["queued_write"]["state"] in {"applied", "failed"},
+               seconds=60)
+        queued = write_intake.read(service.root, ref=ref)["queued_write"]
+    finally:
+        write_intake.stop(service.root)
+
+    assert queued["state"] == "applied", queued
+    collection_id = ledger_id(service)
+    late[0] = False
+    _until(lambda: collection_id in routed(service.root), seconds=60)
+    assert ledger_rows(service) == ["first"]
+
+
+def test_a_first_row_that_fails_after_its_markdown_create_is_reported_unsaved_with_the_call_that_adds_it(
+    file_vault, monkeypatch,
+):
+    """Defect: the append failed after the create's commit, and the call reported a commit: the row was gone."""
+    from evermatter import records
+
+    def failing(*_args, **_kwargs):
+        raise CollectionError("INVALID_ITEM", "injected after the collection's create")
+
+    real = records.append_record
+    monkeypatch.setattr(records, "append_record", failing)
+
+    with pytest.raises(OpError) as unsaved:
+        commands.op_record_memory(file_vault, "append", collection="Ledger", item=ROW, why=WHY, new_collection=NEW)
+
+    assert unsaved.value.details["committed"] is True
+    assert unsaved.value.details["unapplied"] == {"count": 1, "positions": [0]}
+    retry = unsaved.value.details["retry_call"]
+    assert retry["action"] == "append" and retry["item"] == ROW and "new_collection" not in retry
+    monkeypatch.setattr(records, "append_record", real)
+    commands.op_record_memory(file_vault, **retry)
+    rows = commands.op_record_memory(file_vault, "query", collection="Ledger")["rows"]
+    assert [row["title"] for row in rows] == ["first"]
+
+
+def test_a_queued_first_row_that_fails_after_its_markdown_create_fails_incomplete_with_its_input(
+    vault, managers, drainer, monkeypatch,
+):
+    """Defect: the intake's replay lost the row the same way, and the content-free committed reply that replaced it
+    settled the save as applied."""
+    from evermatter import records
+
+    def failing(*_args, **_kwargs):
+        raise CollectionError("INVALID_ITEM", "injected after the collection's create")
+
+    _writer, holder = managers
+    sent = {"action": "append", "collection": "Ledger", "item": ROW, "why": WHY, "new_collection": NEW}
+    (receipt,) = _hold_and_queue(
+        holder, vault, lambda: _send(_command("record_memory"), vault, sent), monkeypatch=monkeypatch,
+        then=lambda: monkeypatch.setattr(records, "append_record", failing))
+
+    queued = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
+
+    assert (queued["error"]["code"], queued["error"]["committed"]) == ("SAVE_INCOMPLETE", True)
+    assert queued["error"]["unapplied"] == {"count": 1, "positions": [0]}
+    assert queued["arguments"]["item"] == ROW
 
 
 def test_an_effective_time_on_a_file_vault_is_refused_before_anything_is_created(file_vault):

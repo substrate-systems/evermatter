@@ -134,30 +134,50 @@ optional custom-instruction blocks below help the assistant
 follow the policy, or provide instructions when that tool is unavailable; they
 do not persist a server preference.
 
-### The nudge hooks read your own machine, not the server
+### How the nudge hooks follow your saved level
 
 A level saved through `memory_settings` or `configure_memory` is stored on the **server**, per
 identity. The capture and retrieve nudge hooks are standalone copies installed
-into a hook directory on your **client** machine, and they resolve from
-`EVERMATTER_PROMINENCE` and that machine's exomem configuration file only. They
-cannot ask the service: they do not import the package, and a client talking to
-a service on another box has no credential to ask with.
+into a hook directory on your **client** machine, and they cannot import the package.
 
-So on a client that runs them the two can disagree. Saving `off` through the
-agent makes every response say "never write on your own initiative" while the
-Stop hook on your laptop keeps injecting the capture reminder on its own timer.
-That is why `bootstrap()`, `memory_settings` and `configure_memory` serve a `hook_cadence` block to
-every client in the **coding** context -- Claude Code, Codex, and any client
-Evermatter does not recognise, since an unrecognised client is far more likely to be
-a hooked CLI than a web connector. Conversational clients get nothing, because
-there is genuinely no cadence there to be out of step with.
+The retrieve hook already asks the service for the session context before each prompt. When
+that request comes from the hook itself and your level comes from a saved preference, every
+answer also carries the level and where it came from. The hook stores it in its own hook
+directory, one value per hook home, and both hooks then resolve their level in this order:
 
-Run `evermatter prominence <level>` **on the machine running the hooks** to change
-the nudge cadence. That command moves the hooks and nothing else: your saved
-preference still decides what the server serves, which is why the block says so
-in as many words. Where the server and the client are the same machine, the one
-command settles both, because the CLI writes the file the hooks read and the
-server resolves that file as its last rung before the client default.
+1. `EVERMATTER_PROMINENCE` in the hook's environment.
+2. The saved level their own session fetch last carried.
+3. The Evermatter configuration file on this machine.
+4. `balanced`.
+
+A failed or slow fetch never clears the stored level, and the Stop hook makes no network call
+of its own. An agent's own recall never receives the level. A level that comes from the
+environment, the configuration file or the default is not a saved choice, so it is never
+carried.
+
+A hook with no credential for the service receives no level and resolves from the
+environment and the configuration file alone. A hook whose lane signs in as another identity
+receives that identity's saved level, not yours. A stored level that no fetch has renewed
+for a day is ignored, so a hook that stops fetching falls back to the configuration file.
+Saving `off` still lets the retrieve hook ask for the level at most once every five minutes,
+injecting nothing, so a later change away from `off` arrives.
+
+Only a retrieve hook installed in MCP activation mode (`--activation-mode mcp`) makes this session
+fetch. A hook installed without that mode resolves from the environment and the configuration file
+alone, as before.
+
+`bootstrap()`, `memory_settings` and `configure_memory` serve a `hook_cadence` block to every
+client in the **coding** context -- Claude Code, Codex, and any client Evermatter does not
+recognise, since an unrecognised client is far more likely to be a hooked CLI than a web
+connector. It says which of these the hooks read, and that only hooks in MCP activation mode receive
+the saved level.
+Conversational clients get nothing, because there is genuinely no cadence there to be out of
+step with.
+
+Run `evermatter prominence <level>` **on the machine running the hooks** to set that
+machine's configuration file. It moves the hooks only where no saved level reaches them, and
+nothing else: your saved preference still decides what the server serves, and a saved level
+outranks the file in the hooks too.
 
 ---
 
@@ -170,11 +190,15 @@ Each block is self-contained. Paste it into:
 - **ChatGPT** — Settings → Personalization → Custom instructions → *"Anything else
   ChatGPT should know?"* (each field caps around 1500 characters; these fit)
 
+[`assistant-instructions.json`](assistant-instructions.json) holds these places, their field
+limits and the paste order for programs such as Evermatter Home. A test fails when a place
+or limit in this list has no matching entry there, or the other way round.
+
 Replace the connector name if you named yours something other than Evermatter. Otherwise
 paste the block as it stands rather than writing your own shorter version of it.
 These blocks set how much Evermatter speaks up; what it may DO on its own is the
 delegation envelope, with its own block in
-[What Evermatter does on its own](#what-exomem-does-on-its-own) below.
+[What Evermatter does on its own](#what-evermatter-does-on-its-own) below.
 
 **Each item in the capture list is a separate switch, not an example of a general
 idea.** An assistant treats that list as the definition of what is worth saving, so
@@ -191,11 +215,23 @@ Watch the recall and capture lines separately, too. A clause such as "stay quiet
 chit-chat" belongs to recall; moved or generalised to capture, it suppresses exactly
 the casual-looking conversations where a real result tends to arrive.
 
-### The learning instruction — paste it first at Balanced and Maximal
+### The skills instruction — paste it first, at every level
+
+Your Evermatter skills are your written procedures for tasks you repeat. A recall
+lists the ones that fit; this instruction adds your own request to follow them, in
+the text your assistant receives with every message. Paste it first,
+at every level, Off included: it asks for nothing until a recall has listed a skill.
+`evermatter setup` places the same text for Claude Code and Codex.
+
+```text
+My Evermatter keeps skills: my written procedures for tasks I repeat, such as writing a message in my name, so that you do them my way. When Evermatter has listed a skill in this conversation whose description fits what I ask, on this turn or an earlier one, read it and follow it before you write anything I will see. If you cannot read it, tell me before you go on.
+```
+
+### The learning instruction — paste it after the skills instruction at Balanced and Maximal
 
 The level blocks state policy. This instruction is your own request to recall
 before a task and to save what the task establishes. Paste it ahead of the
-Balanced or Maximal block. With either block it is longer than one 1,500-character
+Balanced or Maximal block, after the skills instruction. With either block it is longer than one 1,500-character
 field, so on ChatGPT give it a field of its own. `evermatter setup` offers the same
 text for Claude Code and Codex. Leave it out at Light and Off: those levels save
 only when you ask.
@@ -213,7 +249,7 @@ Evermatter prominence: MAXIMAL.
 - Recall: search before every substantive turn; skip only chit-chat/control. Cite useful hits. An empty result is a scoped miss and reason to capture.
 - Capture: save every stepping stone: decision, solved problem, diagnosed failure, reusable pattern, reusable fact about a recurring entity, or a method carried out with a reported useful result. A stable preference, recurring routine, historical baseline, or durable affiliation qualifies only with stability or recurrence plus reusable comparison, interpretation, or decision value. Use a uniquely resolved Entity's narrow facet, else concise compiled observation; these, new Entity, own edge: `proactive_capture`; queued relation: `link_acceptance`; merge/structural change: confirmed `restructure_execution`. Items compared or tracked: Records rows, not a note. Fleeting preferences, one-offs, incidental associations, and trivial metrics get no note. When torn between saving and letting it pass, save. Never save chat transcripts.
 - Entities: once per chat, after primary work and before the final response, list_review_items(queue="due", categories=["entity_recurrence"], limit=3); skip if unavailable.
-- Narration: cite recalls; after a write say "Saved -> <title>".
+- Narration: cite recalls; relay a write's user_summary with vault name.
 - A committed final mutation result is authoritative; never invent a failure code from warnings.
 ```
 
@@ -226,7 +262,7 @@ Evermatter prominence: BALANCED.
 - Recall: search when a turn concerns my projects, domains, named entities, or prior conclusions, attempts, or decisions. Skip chit-chat, control, and answered follow-ups; cite useful hits.
 - Capture: save at a stepping stone: a durable conclusion, reusable fact about a recurring entity, or a method carried out with a reported result. A stable preference, recurring routine, historical baseline, or durable affiliation qualifies only with stability or recurrence plus reusable comparison, interpretation, or decision value. Use a uniquely resolved Entity's narrow facet, else concise compiled observation; these, new Entity, own edge: `proactive_capture`; queued relation: `link_acceptance`; merge/structural change: confirmed `restructure_execution`. Items compared or tracked: Records rows, not a note. Fleeting preferences, one-offs, incidental associations, and trivial metrics get no note. Not mid-thought exploration or tangents. Never save chat transcripts.
 - Entities: once per chat, after primary work and before the final response, list_review_items(queue="due", categories=["entity_recurrence"], limit=3); skip if unavailable.
-- Narration: stay quiet; cite useful recalls and after a write say "Saved -> <title>".
+- Narration: stay quiet; cite useful recalls and relay a write's user_summary with vault name.
 - A committed final mutation result is authoritative despite adjacent warnings.
 ```
 

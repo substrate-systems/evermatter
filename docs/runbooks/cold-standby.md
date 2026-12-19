@@ -2,18 +2,19 @@
 
 # Manual cold standby (Windows)
 
-Manual cold standby is the middle option between accepting one-host downtime and
-operating automatic writer-lease HA. The desktop is normally the active host.
+Manual cold standby is the option for a second machine when one-host downtime is
+too long. Evermatter no longer coordinates writers across machines, so exactly
+one host serves the vault at a time. The desktop is normally the active host.
 The laptop is a recoverable, manually activated copy. This profile preserves one
 stable MCP URL and one connector definition, but it deliberately does **not**
 provide automatic failover or distributed consensus.
 
 Use this runbook only after installing the opt-in cold-standby tooling. A normal
 Evermatter install or upgrade does not change service start mode, Cloudflare routing,
-OAuth, Syncthing, or any existing HA deployment.
+OAuth, or Syncthing.
 
-For a neutral comparison with single-host and automatic writer-lease HA, see
-[deployment options](../deployment.md#deploying-on-a-second-machine-multi-host).
+For a comparison with a single host, see
+[deployment options](../deployment.md#deploying-on-a-second-machine).
 
 ## What is active
 
@@ -258,9 +259,19 @@ single-active-service invariant and recover manually from the exact journal stat
 
 ## Staged personal cutover from automatic HA
 
-This is a deployment migration, not an in-place toggle. The repository's existing
-automatic writer-lease HA implementation remains supported; do not remove it from
-the product while adopting this profile for one personal deployment.
+This is a deployment migration, not an in-place toggle. Current releases refuse
+to start a service whose environment configures automatic writer-lease HA, with
+`WRITER_LEASE_MULTI_HOST_UNSUPPORTED`. The first such release lists the `lease`
+change "one machine owns each vault; refuse a writer lease across machines" under
+"BREAKING CHANGES" in `CHANGELOG.md`. Run these steps before you upgrade to that
+release. A rollback to HA also needs a release from before it.
+
+First check every writer, replica and governance fence as described in
+[Move to one owning machine](../deployment.md#move-to-one-owning-machine).
+Use this standalone procedure only for verified file-only history without
+a governance fence. If any fence or store history exists, complete the
+coordinator transfer in that guide. Keep the previous deployment and
+its state for rollback.
 
 1. Ship and test the tooling first. It is default-off: do not change service
    startup, public routing, OAuth, or HA environment yet.
@@ -290,8 +301,12 @@ the product while adopting this profile for one personal deployment.
    window closes may you retire the personal Worker/Durable Object deployment and
    its secrets.
 
-If direct routing, OAuth, authenticated reads, or a governed write fails, stop the
-standalone service, restore the backed-up HA environment and tunnel configuration,
-restore the Worker's stable-hostname route binding and DNS path, start the existing
-replicas, run their HA doctor/readiness gates, and only then reopen writes. Do not
-delete the Worker, Durable Object, or rollback secrets before this window has passed.
+If a connector check fails, keep traffic paused throughout rollback.
+
+1. Stop the standalone service and preserve its latest state, including every acknowledged write.
+2. Restore the backed-up HA environment and tunnel configuration with the public route still detached.
+3. Confirm that every replica contains every acknowledged write, including the test write, before starting it.
+4. If any history is missing or uncertain, keep writes paused and reconcile the replicas against the preserved state.
+5. Start the previous replicas and run their HA doctor and readiness checks.
+6. Restore the Worker's stable-hostname route binding and DNS only after all checks pass.
+7. Reopen writes and retain the Worker, Durable Object and rollback secrets through the rollback window.

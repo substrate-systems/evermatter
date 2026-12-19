@@ -40,6 +40,7 @@ from typing import Any, Literal
 import yaml
 
 from evermatter import memory_refs
+from evermatter.env_compat import SETTING_PREFIXES
 
 KB = "Knowledge Base"
 _CORPUS_DATE = "2026-09-01"
@@ -652,7 +653,7 @@ def build_world(root: Path, spec: PreCapture, *, world_id: str) -> BuiltWorld:
             json.dumps({"root": str(root), "world_id": world_id, "spec": _plain_spec(spec)}, sort_keys=True),
             encoding="utf-8",
         )
-        environment = {key: value for key, value in os.environ.items() if not key.startswith("EVERMATTER_")}
+        environment = {key: value for key, value in os.environ.items() if not key.startswith(SETTING_PREFIXES)}
         environment.update(
             {
                 "PYTHONPATH": os.pathsep.join(

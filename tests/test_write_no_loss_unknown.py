@@ -71,7 +71,10 @@ def test_the_reply_leads_not_confirmed_and_names_the_change_it_cannot_confirm(va
     )["error"]
 
     assert reply["message"].startswith("Not confirmed: Evermatter cannot tell whether this change was saved.")
-    assert "Check whether the change is there" in reply["message"] and error.kept["ref"] in reply["message"]
+    # An append states no row to overwrite, so the step is one read, then landed or the same call (OpenSpec
+    # settle-unknown-save-outcomes, decision 7).
+    assert "once. If it holds this save, settle it as landed" in reply["message"]
+    assert error.kept["ref"] in reply["message"]
     assert reply["code"] == "MUTATION_OUTCOME_UNKNOWN"
     assert reply["diagnostics"]["kept_state"] == "outcome_unknown"
 

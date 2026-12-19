@@ -25,6 +25,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_collection_store_summary import sqlite_text
@@ -66,14 +67,16 @@ PREVIOUS = os.environ.get("EVERMATTER_TEST_PREVIOUS_SCHEMA_PYTHON", "")
 
 
 @contextmanager
-def coordinator(database):
+def coordinator(database=None, *, app=None):
+    """Serve every writer-lease request from an in-process coordinator, `app` or a new one on `database`."""
     from starlette.testclient import TestClient
 
     from evermatter.lease_coordinator import create_app
+    from evermatter.writer_lease import LeaseCoordinatorClient
 
-    app = create_app(database=database, bearer_token="lease", operator_token="operator")
+    app = app or create_app(database=database, bearer_token="lease", operator_token="operator")
     with closing(TestClient(app)) as transport, pytest.MonkeyPatch.context() as patch:
-        def urlopen(request, timeout):
+        def exchange(request):
             response = transport.request(request.method, request.full_url, content=request.data,
                                          headers=dict(request.header_items()))
             if response.status_code != 200:
@@ -81,7 +84,12 @@ def coordinator(database):
                 raise urllib.error.HTTPError(request.full_url, response.status_code, response.text,
                                              response.headers, BytesIO(response.content))
             return BytesIO(response.content)
-        patch.setattr("urllib.request.urlopen", urlopen)
+        patch.setattr("urllib.request.urlopen", lambda request, timeout: exchange(request))
+        # A lease configured through the environment names a loopback origin, which the client
+        # reaches through its own proxy-free transports rather than urlopen.
+        patch.setattr(LeaseCoordinatorClient, "_open_request", lambda _client, request: exchange(request))
+        patch.setattr(LeaseCoordinatorClient, "_get_kept_alive",
+                      lambda _client, request: json.loads(exchange(request).read()))
         yield
 
 
@@ -273,6 +281,24 @@ def test_precommit_failure_leaves_no_c_scaffold_marker_or_fence(ab, monkeypatch)
     assert not authority.marker_path(ab.root).exists()
     assert not (ab.root / manifest_path()).parent.exists()
     assert not ab.operator.collection_store_fence().enrolled
+
+
+def test_a_non_routine_create_keeps_the_bootstrap_state(ab, monkeypatch):
+    """Defect: a create that enrols the first store leaves ordinary checkout open while no replica carries
+    the store, so the host acknowledges writes that a restore cannot bring back."""
+    late = [True]  # each publication deadline has passed when it starts, until reset
+    monkeypatch.setattr(admission, "time", SimpleNamespace(
+        monotonic=lambda: time.monotonic() - (31 if late[0] else 0), time=time.time, sleep=time.sleep))
+
+    pending = create_c(ab)
+
+    assert pending["status"] == "pending"
+    assert json.loads(ab.meta()[authority.PENDING_CREATE])["expected_marker"] is None  # the first enrolment
+    store = ab.manager._collection_store
+    assert store is None or store._admitted_token is None
+    late[0] = False
+    assert create_c(ab)["status"] == "marker_admitted"
+    assert ab.write_c(ROW, "Canonical")["outcome"] == "committed"
 
 
 def test_a_production_create_refuses_an_items_mode_collection(ab):
@@ -932,8 +958,8 @@ def test_steady_writes_reach_the_replica_off_ack_at_most_once_per_window(abc, mo
     assert len(calls) == 1
 
 
-def test_a_second_write_waits_out_the_window_until_the_export_flush(abc, tmp_path, monkeypatch):
-    """Defect: a write inside the window republishes, or export ships a replica behind acknowledged rows."""
+def test_a_second_write_waits_out_the_window_and_an_export_carries_it_without_publishing(abc, tmp_path, monkeypatch):
+    """Defect: a write inside the window republishes, or export ships a copy behind acknowledged rows."""
     from evermatter import vault_portability as portability
     from evermatter.collection_store import runtime
 
@@ -950,7 +976,7 @@ def test_a_second_write_waits_out_the_window_until_the_export_flush(abc, tmp_pat
                    background_writers_stopped=True, reads_allowed=True)
     exported = portability.export_quiesced_vault(abc.root, tmp_path / "exports", context=portability.PortabilityContext(
         operation_id="export-gate", lifecycle_state="quiesced", **context))
-    assert len(calls) == 1
+    assert not calls  # the export publishes nothing: its member is a snapshot of the live store
     staged = portability.prepare_restore(exported.archive_path, tmp_path / "staged", context=portability.PortabilityContext(
         operation_id="restore-gate", lifecycle_state="restore-staging", **context)).staging_root
     assert _replica_meta(staged)[schema.META_COMMIT_SEQ] == abc.meta()[schema.META_COMMIT_SEQ]
@@ -1153,8 +1179,8 @@ def test_a_lease_lost_at_any_trusted_check_lands_no_later_name_change_or_transac
         target[0], lost[0] = None, False
 
 
-def test_export_refuses_a_lagging_replica_once_this_host_lost_the_lease(abc, tmp_path):
-    """Defect: a host that can no longer flush exports a replica behind an acknowledged row."""
+def test_export_carries_the_live_store_once_this_host_lost_the_lease(abc, tmp_path):
+    """Defect: a host that can no longer publish refuses an export, or exports a copy behind an acknowledged row."""
     from evermatter import vault_portability as portability
 
     (abc.root / ".exomem/schema").mkdir(parents=True)
@@ -1167,9 +1193,11 @@ def test_export_refuses_a_lagging_replica_once_this_host_lost_the_lease(abc, tmp
     context = dict(cell_id="cell-gate", vault_id="vault-gate", created_at="2026-10-06T00:00:00+00:00",
                    operator_authorized=True, routing_stopped=True, active_mutations=0,
                    background_writers_stopped=True, reads_allowed=True)
-    with pytest.raises(portability.PortabilityError, match="COLLECTION_STORE_FLUSH_PENDING"):
-        portability.export_quiesced_vault(abc.root, tmp_path / "exports", context=portability.PortabilityContext(
-            operation_id="export-gate", lifecycle_state="quiesced", **context))
+    exported = portability.export_quiesced_vault(abc.root, tmp_path / "exports", context=portability.PortabilityContext(
+        operation_id="export-gate", lifecycle_state="quiesced", **context))
+    staged = portability.prepare_restore(exported.archive_path, tmp_path / "staged", context=portability.PortabilityContext(
+        operation_id="restore-gate", lifecycle_state="restore-staging", **context)).staging_root
+    assert _replica_meta(staged)[schema.META_COMMIT_SEQ] == abc.meta()[schema.META_COMMIT_SEQ]
 
 
 def _cli(root, *arguments):
@@ -1247,7 +1275,7 @@ def test_adopt_local_previews_the_fork_point_before_continuing(abc):
 
 def _lease_environment(found, monkeypatch):
     """The configured lease the owner route reads, naming the gate coordinator and this host."""
-    lease = {"URL": "http://localhost", "VAULT_ID": "gate", "REPLICA_ID": "host-a", "TOKEN": "lease",
+    lease = {"TOPOLOGY": "single-host", "URL": "http://127.0.0.1", "VAULT_ID": "gate", "REPLICA_ID": "host-a", "TOKEN": "lease",
              "STATE_DIR": str(found.manager.config.state_dir)}
     for name, value in lease.items():
         monkeypatch.setenv(f"EVERMATTER_WRITER_LEASE_{name}", value)

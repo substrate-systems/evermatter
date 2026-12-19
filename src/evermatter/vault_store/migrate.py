@@ -32,7 +32,6 @@ from .. import (
     state_migration,
     state_paths,
     vault,
-    writer_lease,
 )
 from ..cli_ops import OpError
 from ..collection_store import admission, authority, capability, connection
@@ -55,6 +54,7 @@ from . import (
     rederive,
     referrer_review,
     relationship_files,
+    sensitivity_lineage,
     unit_anchors,
     verify,
 )
@@ -156,7 +156,12 @@ def schema_objects(conn: sqlite3.Connection) -> dict[str, str]:
 def create_owner_schema(
     conn: sqlite3.Connection,
 ) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, str]]:
-    """Create the lexical, graph, references, then inbound-link tables with their owners' DDL; return what each created."""
+    """Create the lexical, graph, references, then inbound-link tables with their owners' DDL; return what each created.
+
+    The lineage tables outside the owner object come first and are no part of what it returns: they survive a
+    rollback, so a later migration finds them and must neither refuse nor drop them.
+    """
+    sensitivity_lineage.create_outside_tables(conn)
     before = schema_objects(conn)
     lexstore.create_catalogue_schema(conn)
     lexstore.create_browse_index(conn)  # store-only: a sidecar shares the catalogue DDL above
@@ -175,6 +180,7 @@ def create_owner_schema(
     referrer_review.create_schema(conn)
     scope_sets.create_schema(conn)
     canonicity.create_schema(conn)
+    sensitivity_lineage.create_schema(conn)
     after = schema_objects(conn)
     return (
         {n: t for n, t in middle.items() if n not in before},
@@ -495,7 +501,7 @@ def preflight(vault_root: Path, *, cell_admitted: bool = False) -> dict:
         raise OpError(
             "VAULT_STORE_CLOUD_CELL", "a Cloud cell does not enter store mode with this command"
         )
-    availability.require_supported_lease(writer_lease.LeaseConfig.from_env())
+    availability.require_supported_lease()
     if not connection.store_path(vault_root).is_file():
         raise OpError(
             "VAULT_STORE_NEEDS_COLLECTION_STORE",
@@ -851,8 +857,9 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
                 ),
                 (
                     "The search index is behind the files, as a service that "
-                    "stopped early leaves it. Run `evermatter maintain --reconcile` to bring it up "
-                    "to date, then run this command again."
+                    "stopped early leaves it. Run `evermatter maintain --reconcile`, which rebuilds "
+                    "the search index from the files, and run this command again once its result "
+                    "shows lexical_status current."
                     if comparison.differences
                     else "The store cannot reproduce the named pages' bytes, so keep this vault "
                     "in file mode and report those pages."
@@ -1119,6 +1126,8 @@ def _install_rows(
         (revision, Origin.MIGRATION.value, why, now),
     )
     rederive.record_derived_from_files(conn, revision)
+    # Lineage is derived from the installed rows, so migration leaves it settled.
+    sensitivity_lineage.rebuild(conn, root)
 
 
 def _recheck_files(root: Path, source: sqlite3.Connection, staged: Staged) -> list[tuple[str, FileFact]]:

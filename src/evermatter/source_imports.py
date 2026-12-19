@@ -18,6 +18,7 @@ from . import (
     duplicates,
     memory_refs,
     private_state,
+    request_budget,
     reserved_paths,
     source_capture,
     vault,
@@ -31,7 +32,7 @@ OWNER = "source_imports"
 _MAX_ID_CHARS = 256
 _MAX_RECEIPT_BYTES = 8192
 # A receipt needs one generated Source companion. An oversized edit stays available through ordinary reads.
-_MAX_RECEIPT_PAGE_BYTES = 1 << 20
+MAX_RECEIPT_PAGE_BYTES = 1 << 20
 # Bound request work on a large audit history. An incomplete gate cannot expose custody identifiers.
 _RECEIPT_READ_SECONDS = 0.25
 _PREPARED_STORE = "source-import-intents"
@@ -46,6 +47,14 @@ def validate_import_identity(value: object) -> str:
     except UnicodeEncodeError:
         raise ValueError("INVALID_IMPORT_IDENTITY: use valid Unicode") from None
     return value
+
+
+def require_single_original(filename: str) -> None:
+    """An import ID can name one original, so a compound Source cannot carry one."""
+    from . import document_containers
+
+    if document_containers.is_container(filename):
+        raise source_capture.SourceCaptureError("IMPORT_IDENTITY_COMPOUND_SOURCE: Save this container without an import ID.")
 
 
 def issuer_key(value: object) -> str:
@@ -64,6 +73,17 @@ def _digest(value: object) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def derivative_key(artifact, title: str, fields: dict, transcription: str | None) -> str:
+    """One filing per caller, file and requested recipe, independent of expiring handles and render proofs."""
+    who = effective_principal()
+    binding = who.client_binding
+    return _digest([
+        "image-derivative-v1", who.audience_id, who.issuer_family,
+        [binding.issuer, binding.client_id] if binding else None,
+        artifact.sha256, artifact.filename, artifact.content_type, title, fields, transcription,
+    ])
+
+
 class Receipt(BaseModel, frozen=True, extra="forbid"):
     version: Literal[1] = 1
     key: str
@@ -75,6 +95,11 @@ class Receipt(BaseModel, frozen=True, extra="forbid"):
     artifact: str
     protected: bool
     captured: str | None = None
+    derivative: dict | None = None
+
+    def serialized(self) -> str:
+        # Existing upload witnesses hash these bytes and older readers reject even a null extra field.
+        return self.model_dump_json(exclude={"derivative"} if self.derivative is None else None) + "\n"
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,14 +131,16 @@ class ImportCapture:
 
     def receipt(
         self, page: str, ref: str, artifact: str, source_hash: str, *, captured: str | None = None,
+        derivative: dict | None = None,
     ) -> Receipt:
         return Receipt(
             key=self.key, input_digest=self.input_digest, original_sha256=self.original_sha256,
             page=page, ref=ref, artifact=artifact, source_hash=source_hash, protected=self.protected, captured=captured,
+            derivative=derivative,
         )
 
     def planned_write(self, root: Path, receipt: Receipt) -> vault.PlannedWrite:
-        content = receipt.model_dump_json() + "\n"
+        content = receipt.serialized()
         if len(content.encode("utf-8")) > _MAX_RECEIPT_BYTES:
             raise source_capture.SourceCaptureError(f"IMPORT_RECEIPT_UNAVAILABLE: {_UNAVAILABLE}")
         path = self._path(root)
@@ -157,31 +184,34 @@ class ImportCapture:
             if duplicates.withheld(root, receipt.page):
                 raise source_capture.SourceCaptureError(f"IMPORT_RECEIPT_UNAVAILABLE: {_UNAVAILABLE}")
             self._require_same_input(receipt)
+            if receipt.derivative is not None:
+                from .vault_store import mode
+
+                # The store commits the page and receipt together. A file receipt is provisional until its intent retires.
+                pending = None if mode.store_mode_for_reads(root) else self._read_intent(self._pending_path(root))
+                if pending is not None:
+                    return self._recover_derivative(root, pending, artifact, installed=receipt), True, None
             duplicate = self._verified_duplicate(root, receipt)
             recovery_pending = self._pending_path(root).is_file()
             if recovery_pending:
                 self._refresh_payload(root, receipt.page)
             return duplicate, recovery_pending, None
 
-        store = private_state.store(root, _PREPARED_STORE)
-        try:
-            with (store / f"{self.key}.json").open("rb") as pending:
-                raw = pending.read(_MAX_RECEIPT_BYTES + 1)
-        except FileNotFoundError:
+        receipt = self._read_intent(self._pending_path(root))
+        if receipt is None:
             return None, False, None
-        if len(raw) > _MAX_RECEIPT_BYTES:
-            raise source_capture.SourceCaptureError(f"IMPORT_RECEIPT_UNAVAILABLE: {_UNAVAILABLE}")
-        receipt = self._read_receipt(raw)
         try:
             vault.PathGuard.capture(root, receipt.page, leaf_policy="absent")
         except vault.PathGuardError:
             if duplicates.withheld(root, receipt.page):
                 raise source_capture.SourceCaptureError(f"IMPORT_RECEIPT_UNAVAILABLE: {_UNAVAILABLE}") from None
             self._require_same_input(receipt)
+            if receipt.derivative is not None:
+                return self._recover_derivative(root, receipt, artifact), True, None
             self._recover_original(root, receipt, artifact)
             duplicate = self._verified_duplicate(root, receipt)
             self._refresh_payload(root, receipt.page)
-            self.commit_duplicate(root, duplicate)
+            self.commit_duplicate(root, duplicate, derivative=receipt.derivative)
             return duplicate, True, None
         try:
             vault.PathGuard.capture(root, receipt.artifact, leaf_policy="absent")
@@ -202,6 +232,67 @@ class ImportCapture:
             return None, False, (receipt, guard)
         self.finish(root)
         return None, False, None
+
+    def _recover_derivative(
+        self, root: Path, receipt: Receipt, artifact, *, installed: Receipt | None = None,
+    ) -> duplicates.Duplicate:
+        from . import image_lineage
+
+        assert receipt.derivative is not None
+        self._require_same_input(receipt)
+        payload = duplicates.readable_page(root, receipt.page)
+        if payload is None or duplicates.withheld(root, receipt.page):
+            raise source_capture.SourceCaptureError(f"IMPORT_RECEIPT_UNAVAILABLE: {_UNAVAILABLE}")
+        digest = vault.content_hash(payload.text)
+        fallback_path = self._pending_path(root).with_suffix(".recovery.json")
+        fallback = self._read_intent(fallback_path)
+        if digest == receipt.source_hash:
+            before = receipt
+            fields, body, marker = vault.parse_frontmatter(payload.text, strict=True)
+            if marker is None:
+                raise source_capture.SourceCaptureError(f"IMPORT_RECEIPT_UNAVAILABLE: {_UNAVAILABLE}")
+            # A partial page carries no commit-time parent proof. Keep its exact original and remove the provisional edge.
+            text = payload.text
+            if fields.pop("sources", None) is not None:
+                text = vault.render_frontmatter_document(vault.serialize_frontmatter(fields).strip(), body)
+            recovered = receipt.model_copy(update={
+                "source_hash": vault.content_hash(text), "derivative": image_lineage.declared(receipt.derivative),
+            })
+            if fallback is None:
+                private_state.write_record(
+                    fallback_path.parent, fallback_path.stem, recovered.model_dump(),
+                    temp_suffix=".part", durable=True, create_only=True,
+                )
+                private_state.sync_directory(fallback_path.parent)
+            elif fallback != recovered:
+                raise source_capture.SourceCaptureError(f"IMPORT_RECEIPT_UNAVAILABLE: {_UNAVAILABLE}")
+        elif fallback is not None and digest == fallback.source_hash:
+            before, recovered, text = fallback, fallback, payload.text
+        else:
+            raise source_capture.SourceCaptureError(f"IMPORT_RECEIPT_UNAVAILABLE: {_UNAVAILABLE}")
+
+        if installed is not None and installed not in (receipt, recovered):
+            raise source_capture.SourceCaptureError(f"IMPORT_RECEIPT_UNAVAILABLE: {_UNAVAILABLE}")
+        self._recover_original(root, before, artifact)
+        page_guard = vault.PathGuard.capture(root, before.page, leaf_policy="content", expected_content_hash=digest)
+        writes = [] if text == payload.text else [vault.PlannedWrite(root / before.page, text, guard=page_guard)]
+        with reserved_paths._subsystem_authority_scope(OWNER), owner_local_producer(root, OWNER):
+            if installed is None:
+                writes.append(self.planned_write(root, recovered))
+            elif installed != recovered:
+                path = self._path(root)
+                old_digest = vault.content_hash(installed.serialized())
+                guard = vault.PathGuard.capture(root, path.relative_to(root).as_posix(), leaf_policy="content",
+                                                expected_content_hash=old_digest)
+                writes.append(vault.PlannedWrite(path, recovered.serialized(), guard=guard))
+            if writes:
+                # The page's write guard covers a replacement. A separate read guard would reject the installed page.
+                guards = (page_guard,) if text == payload.text else ()
+                vault.batch_atomic_write(writes, vault_root=root, required_guards=guards, post_commit_fanout=False)
+        self.retire_intent(root, receipt)
+        private_state.remove(fallback_path)
+        self._refresh_payload(root, receipt.page)
+        return self._verified_duplicate(root, recovered)
 
     def _recover_original(self, root: Path, receipt: Receipt, artifact) -> None:
         """Complete only the missing original of the exact, already-installed Source."""
@@ -274,6 +365,31 @@ class ImportCapture:
     def _pending_path(self, root: Path) -> Path:
         return private_state.store(root, _PREPARED_STORE) / f"{self.key}.json"
 
+    def _read_intent(self, path: Path) -> Receipt | None:
+        try:
+            with path.open("rb") as source:
+                raw = source.read(_MAX_RECEIPT_BYTES + 1)
+        except FileNotFoundError:
+            return None
+        if len(raw) > _MAX_RECEIPT_BYTES:
+            raise source_capture.SourceCaptureError(f"IMPORT_RECEIPT_UNAVAILABLE: {_UNAVAILABLE}")
+        return self._read_receipt(raw)
+
+    def retire_intent(self, root: Path, receipt: Receipt) -> None:
+        path = self._pending_path(root)
+        if self._read_intent(path) != receipt:
+            raise source_capture.SourceCaptureError(f"IMPORT_RECEIPT_UNAVAILABLE: {_UNAVAILABLE}")
+        path.unlink()
+        private_state.sync_directory(path.parent)
+
+    def derivative_commit_witness(self, root: Path, receipt: Receipt) -> vault._BatchFileWitness | None:
+        from .vault_store import mode
+
+        if mode.store_mode_for_reads(root):
+            return None
+        # A file receipt visible before the final validation is not yet a proof of publication.
+        return vault._BatchFileWitness(lambda: None, lambda: self.retire_intent(root, receipt), lambda: None)
+
     def finish(self, root: Path) -> None:
         private_state.remove(self._pending_path(root))
 
@@ -284,7 +400,7 @@ class ImportCapture:
         lexstore.record_payload_commit(root, [path])
         due_state.refresh_after_writes(root, [due_state.PageWrite(path)])
 
-    def commit_duplicate(self, root: Path, duplicate: duplicates.Duplicate) -> None:
+    def commit_duplicate(self, root: Path, duplicate: duplicates.Duplicate, *, derivative: dict | None = None) -> None:
         from . import source_custody
 
         # A file import cannot enrol for whole-Source erasure. Refuse a durable
@@ -297,7 +413,8 @@ class ImportCapture:
         page_guard = vault.PathGuard.capture(
             root, duplicate.path, leaf_policy="content", expected_content_hash=source_hash,
         )
-        receipt = self.receipt(duplicate.path, duplicate.ref, duplicate.payload.artifact_path, source_hash)
+        receipt = self.receipt(duplicate.path, duplicate.ref, duplicate.payload.artifact_path, source_hash,
+                               derivative=derivative)
         write = self.planned_write(root, receipt)
         # The duplicate already passed the caller's byte and release checks.
         # Only the exact private receipt uses service authority.
@@ -324,7 +441,7 @@ class ResumableCapture(ImportCapture):
 
         path = self.file_witness
         pending = pending_file_commit_witness(path)
-        receipt_hash = vault.content_hash(receipt.model_dump_json() + "\n")
+        receipt_hash = vault.content_hash(receipt.serialized())
         pending_created = False
         proof_linked = False
 
@@ -461,11 +578,15 @@ def _released_upload_payload(
     return None
 
 
+def receipt_read_checkpoint() -> request_budget.ReadCheckpoint:
+    return request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=_RECEIPT_READ_SECONDS))
+
+
 def upload_receipt_releasable(
     root: Path, *, page: object, ref: object, artifact: object, sha256: object, lifecycle_view: ReceiptLifecycle,
 ) -> bool | None:
     """Decide current receipt release. None means a lifecycle snapshot is pending."""
-    from . import document_containers, request_budget
+    from . import document_containers
     from .collection_store.connection import CollectionStoreError
     from .governance import egress, lifecycle, policy
 
@@ -474,7 +595,7 @@ def upload_receipt_releasable(
     if any(reserved_paths.classify_logical(path).blocked or document_containers.in_payload_tree(path)
            for path in (page, artifact)):
         return False  # Container members need their separate parent proof.
-    checkpoint = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=_RECEIPT_READ_SECONDS))
+    checkpoint = receipt_read_checkpoint()
     try:
         with request_budget.checking(checkpoint), policy.request_policy_snapshot():
             checkpoint()
@@ -485,7 +606,7 @@ def upload_receipt_releasable(
             if any(lifecycle.is_tombstoned_in(tombstones, value) for value in (page, ref, artifact)):
                 return False
             compiled = policy.load(root)
-            raw, guard = vault.read_bounded_guarded_bytes(root, page, limit=_MAX_RECEIPT_PAGE_BYTES)
+            raw, guard = vault.read_bounded_guarded_bytes(root, page, limit=MAX_RECEIPT_PAGE_BYTES)
             payload = duplicates.derive_page_payload(page, raw)
             if (payload is None or payload.lane != duplicates.SOURCES or payload.ref != ref
                     or payload.artifact_path != artifact or payload.sha256 != sha256

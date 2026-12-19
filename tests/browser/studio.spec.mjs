@@ -100,12 +100,15 @@ async function mockApi(page, calls, controls = {}) {
         };
         data.shown = data.groups.flatMap((group) => group.items).length;
         data.pages_shown = data.groups.length;
+      } else if (controls.worklist) {
+        data = controls.worklist(body);
       } else {
         data = body.mode === "activation"
           ? {items: activationItems, shown: 1, total: 1, truncated: 0, coverage: {eligible_pages: 8, typed_relation_pages: 3}}
           : {items: inboxItems, shown: 2, total: 5, truncated: 3, upstream_truncated: 1, note: "3 more not shown"};
       }
     } else if (name === "review_item_context") {
+      if (controls.context) return route.fulfill({json: await controls.context(body)});
       const item = [...inboxItems, ...activationItems].find((candidate) => candidate.ref === body.ref) || inboxItems[0];
       data = contextFor(item);
     } else if (name === "connect_memory") {
@@ -181,6 +184,78 @@ test("authenticated Inbox inspection, triage, evolution, and history navigation"
   await page.getByRole("button", {name: "Confirm dismiss"}).click();
   await expect.poll(() => calls.some((call) => call.name === "triage_memory" && call.body.action === "dismiss")).toBeTruthy();
 });
+
+test("Inbox reaches later held parts through an empty page in the same review state", async ({page}) => {
+  const calls = [];
+  const category = "pack_part_held";
+  const partial = {total: null, truncated: null, note: "Use list_review_items for the paged worklist."};
+  await connect(page, calls, {worklist: (body) => {
+    if (!body.categories) return {...partial, items: inboxItems, meta: {pack_worklist: category}};
+    if (!body.continuation) {
+      return {...partial, items: [], meta: {coverage: {[category]: "unknown"}, continuation: "later"}};
+    }
+    return {...partial, items: [{...inboxItems[0], categories: [category], title: "Later held part"}]};
+  }});
+  await page.getByLabel("State", {exact: true}).selectOption("dismissed");
+  await expect(page.locator("#worklist-status")).toContainText("2 shown · total unknown");
+  await page.getByRole("button", {name: "Show held parts"}).click();
+  await expect(page.locator("#worklist-status")).toContainText("0 shown · total unknown");
+  await expect(page.locator("#worklist-status")).toContainText("Unreadable pack");
+  await expect(page.getByText("list_review_items", {exact: false})).toHaveCount(0);
+  await page.getByRole("button", {name: "Next pack page"}).click();
+  await expect(page.getByText("Later held part")).toBeVisible();
+  await expect(page.getByRole("button", {name: "Next pack page"})).toHaveCount(0);
+  expect(calls.slice(-2).map(({body}) => [body.state, body.categories, body.continuation])).toEqual([
+    ["dismissed", [category], undefined], ["dismissed", [category], "later"],
+  ]);
+  await page.getByRole("button", {name: "Back to inbox"}).click();
+  await expect(page.getByText("First measured conclusion")).toBeVisible();
+});
+
+for (const outcome of ["success", "error"]) {
+  test(`late context ${outcome} from a previous pack page cannot redirect a dismissal`, async ({page}) => {
+    const calls = [];
+    const barrier = governedResponseBarrier();
+    const category = "pack_part_held";
+    const [first, second] = inboxItems.map((item, index) => ({
+      ...item, ref: `evermatter://review/pack/reading/part-${index}`, categories: [category],
+    }));
+    await connect(page, calls, {
+      worklist: ({categories, continuation}) => {
+        if (!categories) return {total: null, items: [], meta: {pack_worklist: category}};
+        if (!continuation) return {total: null, items: [first], meta: {continuation: "later"}};
+        return {total: null, items: [second]};
+      },
+      context: async ({ref}) => {
+        if (ref === first.ref) {
+          await barrier.hold();
+          if (outcome === "error") return {success: false, error: {code: "REVIEW_ITEM_CHANGED", message: "Earlier hold changed."}};
+        }
+        return {success: true, data: contextFor(ref === first.ref ? first : second)};
+      },
+    });
+    await page.getByRole("button", {name: "Show held parts"}).click();
+    await page.getByText(first.title).click();
+    await barrier.arrived;
+    await page.getByRole("button", {name: "Next pack page"}).click();
+    await page.getByText(second.title).click();
+    await page.getByRole("button", {name: "Dismiss"}).click();
+    await expect(page.getByRole("dialog")).toContainText(second.ref);
+    const late = page.waitForResponse("**/api/review_item_context");
+    barrier.release();
+    await (await late).finished();
+    await expect(page.locator("#item-title")).toHaveText(second.title);
+    const beforeConfirm = calls.length;
+    await page.getByRole("button", {name: "Confirm dismiss"}).click();
+    await expect(page.getByRole("dialog")).toBeHidden();
+    await expect(page.locator("#workspace-error")).toBeHidden();
+    const expected = {ref: second.ref, expected_fingerprint: second.fingerprint};
+    const recheck = calls.slice(beforeConfirm).find(({name}) => name === "review_item_context");
+    const decisions = calls.filter(({name}) => name === "triage_memory").map(({body}) => body);
+    expect(recheck?.body).toMatchObject(expected);
+    expect(decisions).toMatchObject([{...expected, action: "dismiss"}]);
+  });
+}
 
 test("activation stays separate and governed relation requires confirmation", async ({page}) => {
   const calls = [];

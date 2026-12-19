@@ -9,9 +9,11 @@ answering.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import stat
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -61,6 +63,9 @@ LIVE_ENV = {
     "EVERMATTER_HOOK_HOME": "/live/hook-home",
     "EVERMATTER_HOST": "live.example",
     "KB_VAULT_PATH": "/live/kb-vault",
+    # The names the product still reads for the same settings: a shell set up before the rename has these.
+    "EXOMEM_VAULT_PATH": "/live/earlier-vault",
+    "KB_MCP_STATE_ROOT": "/live/legacy-state",
 }
 LIVE_XDG = "/live/xdg-state"
 ENVELOPE = AgentEnvelope(executable=Path("/usr/bin/claude-under-test"), version="0.0-test")
@@ -661,6 +666,47 @@ def test_a_rejudge_sample_keeps_its_own_files_and_leaves_the_decision_alone(tmp_
         command._cmd_report(own)
 
 
+def test_a_report_leaves_an_eval_runs_record_draft_beside_it(tmp_path, monkeypatch, capsys):
+    """A report writes the draft of its run's eval-runs record from the run's own figures, so a wrong or
+    missing figure would reach the record. The agent adds only the question and the intent."""
+    monkeypatch.setattr(command, "RUN_ROOT", tmp_path)
+    run = tmp_path / "runs" / "r1"
+    cases = planted_cases(10)
+    stored_cases = tmp_path / "cases" / "planted" / f"{command.data_split('dev')}.jsonl"
+    stored_cases.parent.mkdir(parents=True)
+    stored_cases.write_text("".join(json.dumps(c) + "\n" for c in cases))
+    planted_answers(run, [c["case_id"] for c in cases], unanswered={})
+    judge_run = run / "judge-claude"
+    planted_judge.items(cases, run, judge_run, ["E", "P"])
+    ids = [json.loads(line)["id"] for line in (judge_run / "judge" / "items.jsonl").read_text().splitlines()]
+    (judge_run / "judge" / "verdicts.jsonl").write_text(
+        "".join(json.dumps({"id": i, "verdict": VERDICT}) + "\n" for i in ids)
+    )
+    (judge_run / "judge" / "judge.json").write_text(json.dumps(JudgeSpec.of("claude").record()))
+    outcome = run / "outcome.json"
+    outcome.write_text(json.dumps(
+        {"suite": "planted", "split": "dev", "limit": 10, "arms": ["E", "P"], "seeds": None, "model": "sonnet",
+         "effort": "high", "estimated_cost_usd": 1.5, "product_revision": "abc123", "product_dirty": True}
+    ))
+    run_day = time.mktime((2026, 3, 4, 12, 0, 0, 0, 0, -1))
+    os.utime(outcome, (run_day, run_day))
+    # A stub judge: the report re-judges a sample, which must never reach a real CLI.
+    args = SimpleNamespace(suite="planted", run_id="r1", rejudge_sample=None, judge="claude", judge_model=None,
+                           judge_effort=None, judge_exe=verdict_cli(tmp_path / "judge"), jobs=1, earlier=None)
+
+    assert command._cmd_report(args) == 0
+
+    draft = json.loads((run / "eval-record-claude.json").read_text())
+    assert draft["run_on"] == "2026-03-04"  # the run's day, not the report's
+    assert draft["commits"] == "abc123 with uncommitted changes"
+    assert draft["cases"] == "planted dev split, arms E, P, first 10 cases"
+    assert draft["draws"] == 1 and draft["cost_usd"] == 1.5
+    assert draft["model"].startswith("sonnet effort high")
+    assert draft["question"] is None and draft["intent"] is None and draft["change"] is None
+    assert str(run) in draft["run_files"]
+    assert "record draft:" in capsys.readouterr().out
+
+
 def write_arm(run: Path, arm: str, body: str, *, status: str = "active") -> None:
     page = "Knowledge Base/Notes/Insights/rule.md"
     path = run / arm / "built" / "vault" / page
@@ -852,3 +898,40 @@ def test_a_resume_with_another_product_revision_or_cli_is_refused_before_any_ses
     with pytest.raises(SystemExit, match="records cli"):
         answer_all(planted_cases(2), arm, "m", "high")
     assert launches.read_text().count("launched") == 1
+
+
+def test_the_rehearsal_loaded_scrub_clears_every_setting_prefix():
+    # mcp_session keeps its own copy because the cloud rehearsal loads it without the package.
+    from collection_ingest.mcp_session import SETTING_PREFIXES as rehearsal_prefixes
+
+    from evermatter.env_compat import SETTING_PREFIXES
+
+    assert rehearsal_prefixes == SETTING_PREFIXES
+
+
+@pytest.mark.parametrize("entry", ["run", "vault run"])
+def test_a_run_never_starts_while_the_host_refuses_its_disk(tmp_path, monkeypatch, entry):
+    """Fails when an outcome run starts while the host's admission refuses it: unchecked runs then fill the
+    shared disk under the run root past its critical band."""
+    from membench.outcome.vault import __main__ as vault_cli
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    harness = bin_dir / "harness"
+    # The host's --json shape: the verdict, its reasons, then every measure, the healthy ones included.
+    verdict = {
+        "verdict": "refuse",
+        "reasons": ["disk_free_after_gb:/runs 3.5 GiB is below the 30 GiB critical band"],
+        "measures": {"guest_available_gb": {"value": 18.0}, "disk_free_after_gb:/runs": {"value": 3.5}},
+    }
+    harness.write_text(f"#!/bin/sh\ncat <<'EOF'\n{json.dumps(verdict)}\nEOF\nexit 1\n")
+    harness.chmod(harness.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    started = []
+    monkeypatch.setattr(command, "run_suite", lambda *args, **kwargs: started.append(args))
+    monkeypatch.setattr(vault_cli.run, "run", lambda *args, **kwargs: started.append(args))
+
+    with pytest.raises(SystemExit, match="refused this run: disk_free_after_gb:/runs 3.5 GiB is below the 30 GiB critical"):
+        (command._cmd_run if entry == "run" else vault_cli.cmd_run)(SimpleNamespace())
+
+    assert started == []

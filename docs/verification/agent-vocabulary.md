@@ -150,11 +150,11 @@ From the candidate checkout, with `BASELINE_TREE` pointing at the clean
 pre-change worktree:
 
 ```bash
-EXOMEM_DISABLE_EMBEDDINGS=1 EXOMEM_DISABLE_MEDIA_EXTRACTION=1 EXOMEM_DISABLE_CLIP=1 \
+EVERMATTER_DISABLE_EMBEDDINGS=1 EVERMATTER_DISABLE_MEDIA_EXTRACTION=1 EVERMATTER_DISABLE_CLIP=1 \
 PYTHONPATH="$BASELINE_TREE/src:$PWD/scripts" \
 .venv/bin/python scripts/measure_vocabulary_write.py --label baseline --pages 10 100 --samples 9
 
-EXOMEM_DISABLE_EMBEDDINGS=1 EXOMEM_DISABLE_MEDIA_EXTRACTION=1 EXOMEM_DISABLE_CLIP=1 \
+EVERMATTER_DISABLE_EMBEDDINGS=1 EVERMATTER_DISABLE_MEDIA_EXTRACTION=1 EVERMATTER_DISABLE_CLIP=1 \
 PYTHONPATH="$PWD/src:$PWD/scripts" \
 .venv/bin/python scripts/measure_vocabulary_write.py --label candidate --pages 10 100 --samples 9
 ```

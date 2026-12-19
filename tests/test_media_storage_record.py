@@ -1,6 +1,6 @@
 """The storage record carries the cell's two storage figures to the backup report (add-cloud-media-store D10, task 4.9).
 
-The cell writes it on its worker tick from the figures that its status already reads, `exomem cell-media-storage`
+The cell writes it on its worker tick from the figures that its status already reads, `evermatter cell-media-storage`
 prints it, and the Job command that cellctl renders copies it to line three of the termination message, where
 cellctl parses it. cellctl's command and parser are loaded by path from its stdlib-only module, and the command
 runs under sh with this package as `exomem`, as the Job runs it.

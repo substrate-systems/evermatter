@@ -30,18 +30,19 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from sqlite3 import Connection
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
-from .. import held_fs, mutation_lock, reserved_paths, vault
+from .. import held_fs, mutation_lock, request_budget, reserved_paths, vault
 from ..collection_store import preview, runtime
 from . import mode, ownership, read, relationship_files, relationships, write
 
 if TYPE_CHECKING:
     from ..collection_store.writer import CollectionWriter
+    from ..kbdir import Managed
 
 log = logging.getLogger(__name__)
 
@@ -49,11 +50,17 @@ POLL_SECONDS = 1.0
 #: Intents listed per query. A listing carries no bodies, so this bounds only the rows in memory.
 LISTING_PAGE = 128
 STOP_TIMEOUT_SECONDS = 15.0
+#: What the projector spends on one intent, an estimate: the drain bound and the grace below read it.
+INTENT_SECONDS = 0.07
 #: How long a clean service stop lets the projector work through the queue before it stops
-#: (``Projector.stop``). At about 70 ms an intent that is some 70 intents. It ends inside the stop
-#: timeout above and leaves room in a managed service's 30 s stop for the other workers. What is
+#: (``Projector.stop``). At ``INTENT_SECONDS`` an intent that is some 70 intents. It ends inside the
+#: stop timeout above and leaves room in a managed service's 30 s stop for the other workers. What is
 #: still queued then stays queued, and the next start projects it.
 DRAIN_ON_STOP_SECONDS = 5.0
+#: How long an idle projector takes to reach a new intent: one poll wait, then one listing page of
+#: intents ahead of it. A save reply says its file catches up shortly only inside this; a file that
+#: waits longer waits on something other than an ordinary pass, such as a busy boundary.
+PROJECTION_GRACE_SECONDS = POLL_SECONDS + LISTING_PAGE * INTENT_SECONDS
 #: The most that a hold copies into the store. A held edit is one SQLite blob; a file above this
 #: stays on disk, untouched, and is held by its hash alone. The hash, not the size, says whose.
 HELD_BODY_LIMIT = 64 * 1024 * 1024
@@ -64,6 +71,104 @@ HELD_DELETE = "delete"
 
 #: Runs bookkeeping where the store's writer lives: ``run(work)`` calls ``work(writer)`` there.
 Runner = Callable[[Callable[["CollectionWriter"], None]], None]
+
+
+#: The states of a written path's file that a save reply reports (OpenSpec land-every-valid-save,
+#: decision 8). The set is this module's own: the queue and the hold table decide which one holds.
+PROJECTED = "projected"
+PENDING = "pending"
+HELD = "held"
+UNKNOWN = "unknown"
+
+
+#: How long a save reply may spend reading where its files stand: the reply is on the path meant to stay
+#: sub-second, and a read that runs past this is ``unknown``, which says so, never ``projected``.
+PROJECTION_READ_SECONDS = 0.05
+
+
+@dataclass(frozen=True, slots=True)
+class Hold:
+    """One held path behind a save, read from the store: the hold's kind and the choices it offers now."""
+
+    path: str
+    kind: str
+    choices: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Projection:
+    """Where the files of a save's paths stand against the store, read at one moment.
+
+    ``state`` is the most pressing state among the paths: a hold, then a wait, then projected.
+    ``age_seconds`` is the age of the oldest unheld intent, None when the clock reads it as future.
+    ``holds`` are the holds behind a held state, at the hold's own path (a move's old path holds its intent).
+    """
+
+    state: str
+    age_seconds: int | None = None
+    holds: tuple[Hold, ...] = ()
+
+
+def projection_of(vault_root: Path, rels: list[str]) -> Projection | None:
+    """The projection state of ``rels`` in a store-mode vault; None in a file-mode vault.
+
+    It opens its own snapshot, not the request's: the request pinned its view before its own commit.
+    A path is held when the hold table holds it or its intent's old path, pending when an unheld intent
+    for it waits, and projected otherwise. Each hold's choices are read in the same snapshot as the page,
+    so the reply never offers a choice that the page's revision already closed. A read that fails or runs
+    past ``PROJECTION_READ_SECONDS`` (or the request's own deadline, when nearer) is ``unknown``, never
+    projected.
+    """
+    # held imports this module for its body limit and hold kinds, so the choice rule loads here at call time.
+    from . import held as held_items
+
+    budget = request_budget.current()
+    seconds = PROJECTION_READ_SECONDS if budget is None else min(PROJECTION_READ_SECONDS, budget.remaining())
+    deadline = time.monotonic() + seconds
+    try:
+        if not mode.store_mode_for_reads(vault_root):
+            return None
+        wanted = list(dict.fromkeys(rels))
+        holding: list[str] = []
+        holds: dict[str, Hold] = {}
+        ages: list[int | None] = []
+        with read.snapshot(vault_root, join_request=False) as view:
+            view.connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
+            try:
+                for start in range(0, len(wanted), read.KEYS_PER_QUERY):
+                    chunk = wanted[start:start + read.KEYS_PER_QUERY]
+                    marks = ", ".join("?" * len(chunk))
+                    holding += [path for path, in view.connection.execute(
+                        f"SELECT path FROM store_held WHERE path IN ({marks})", chunk)]
+                    # SQLite's own clock reads the whole-second UTC stamp, as the status age does (``mode.status``).
+                    for path, from_path, age, unheld in view.connection.execute(
+                        "SELECT q.path, q.from_path, CAST(strftime('%s', 'now') AS INTEGER) "
+                        f"- CAST(strftime('%s', q.queued_at) AS INTEGER), {mode.UNHELD_INTENT} "
+                        f"FROM store_projection_queue q WHERE q.path IN ({marks})", chunk,
+                    ):
+                        if unheld:
+                            ages.append(age if age >= 0 else None)
+                        else:
+                            holding += [held for held in (path, from_path) if held is not None]
+                for path in dict.fromkeys(holding):
+                    row = view.connection.execute(
+                        "SELECT kind, store_revision FROM store_held WHERE path = ?", (path,)).fetchone()
+                    if row is not None:
+                        holds[path] = Hold(path, row[0], held_items.offered(view, path, row[0], row[1]))
+            finally:
+                view.connection.set_progress_handler(None, 0)
+    except Exception:  # noqa: BLE001 - an unreadable queue or hold table is unknown, never projected
+        log.debug("the projection state of a save's paths did not read", exc_info=True)
+        return Projection(UNKNOWN)
+    if time.monotonic() >= deadline:
+        return Projection(UNKNOWN)
+    if holds:
+        return Projection(HELD, holds=tuple(holds.values()))
+    if ages:
+        known = [age for age in ages if age is not None]
+        return Projection(PENDING, age_seconds=max(known) if len(known) == len(ages) else None)
+    return Projection(PROJECTED)
+
 
 _Found = TypeVar("_Found")
 _Done = TypeVar("_Done")
@@ -193,6 +298,8 @@ class Facts:
     """What the store records about one path, read in one snapshot and without any body."""
 
     path: str
+    #: Moving a related page changes the rendered locator before this path's intent changes.
+    snapshot_revision: int
     intent: Intent | None
     page: read.PageMeta | None
     manifest: Manifest | None
@@ -212,6 +319,8 @@ class Facts:
     #: A queued move names this path as its source. The projector still has to remove the file
     #: here, so Evermatter's link to the path lasts until that removal, as an intent's does.
     moves_away: bool = False
+    #: The exact queued rendering when a crash may have lost the manifest update.
+    rendered_sha256: str | None = None
 
     @property
     def held(self) -> bool:
@@ -250,6 +359,8 @@ class Facts:
         ):
             return frozenset()
         recorded = frozenset() if self.manifest is None else frozenset({self.manifest.sha256})
+        if self.rendered_sha256 is not None:
+            recorded |= {self.rendered_sha256}
         return recorded | self.audited
 
 
@@ -317,11 +428,12 @@ class Projector:
 
     def __init__(
         self, vault_root: Path, *, run: Runner | None = None, poll_seconds: float | None = None,
-        relation_files: RelationFileProjection | None = None,
+        relation_files: RelationFileProjection | None = None, destination: Managed | None = None,
     ) -> None:
         self._root = Path(vault_root)
         self._run = run or store_thread_runner(self._root, operation="vault_store_projection")
         self._relation_files = relation_files
+        self._destination = destination
         self._poll_seconds = POLL_SECONDS if poll_seconds is None else poll_seconds
         #: A temporary older than this process belongs to a publication that died with its owner.
         self._born_ns = time.time_ns()
@@ -421,6 +533,9 @@ class Projector:
 
         report = PassReport()
         with self._pass_lock:
+            twins = self._pending_projection_twins()
+            if twins is None:
+                return report
             acquired = held_fs.acquire(anchor(self._root))
             if not acquired.ok:
                 raise Deferred(f"the held filesystem route is unavailable ({acquired.error.code})")
@@ -430,7 +545,7 @@ class Projector:
                     try:
                         if cursor == ("", ""):
                             # Before the first listing, so that a move whose hold goes is in it.
-                            self._release_twin_holds(filesystem)
+                            self._release_twin_holds(filesystem, twins)
                         batch = self._list(cursor)
                         if not batch:
                             break
@@ -453,7 +568,10 @@ class Projector:
                     cursor = (batch[-1].queued_at, batch[-1].path)
         return report
 
-    def _with_authority(self, effect: Callable[[Callable[[], None]], _Done]) -> _Done:
+    def _with_authority(
+        self, effect: Callable[[Callable[[], None]], _Done],
+        *, after: Callable[[CollectionWriter, _Done], None] | None = None,
+    ) -> _Done:
         """Run one change to the disk on the store thread, with the writer's authority checked
         before it starts and again right before each install, rename or unlink in it.
 
@@ -470,7 +588,10 @@ class Projector:
         def work(writer: CollectionWriter) -> None:
             check = writer.handle.require_write_authority
             check()
-            done.append(effect(check))
+            result = effect(check)
+            if after is not None:
+                after(writer, result)
+            done.append(result)
 
         self._run(work)
         return done[0]
@@ -526,7 +647,9 @@ class Projector:
     ) -> None:
         intent = facts.intent
         assert intent is not None
-        owner = ownership.classify(intent.path)
+        # An offline relayout still binds the old policy and source paths while projecting destination writes.
+        managed = None if intent.operation == "delete" else self._destination
+        owner = ownership.classify(intent.path, managed)
         if intent.operation == "write":
             # A write is text the store holds, so only a page path fits.
             allowed = owner is ownership.Ownership.PAGE
@@ -572,7 +695,8 @@ class Projector:
             ).fetchone()
             if cursor is None or cursor[0] != intent.revision or view.page_meta(page.path) != page:
                 raise Deferred("the page projection changed while it was prepared")
-            lines = tuple(relationship_files.projection_lines(view.connection, page.path))
+            blocks = relationship_files.projection_blocks(view.connection, {page.path: page.frontmatter_json})
+            lines = tuple(blocks.get(page.path, ()))
             artifact = staged.enter_context(relationship_files.prepare_file(
                 view.connection, page.path, intent.revision,
                 canonical_sha256=page.sha256 if lines else None,
@@ -581,9 +705,7 @@ class Projector:
                 obsolete = related_path if artifact is None and cursor[1] else None
                 return None, artifact, obsolete
             stored = view.page(page.path)
-            if stored is None or hashlib.sha256(stored.body).hexdigest() != page.sha256:
-                raise Deferred("the stored page does not match its recorded hash")
-            return relationship_files.splice_block(stored.body, lines), artifact, None
+            return _render_block(stored.body if stored else None, page, lines), artifact, None
 
     def _apply_write(
         self,
@@ -612,24 +734,37 @@ class Projector:
             )
         elif verdict is Judgement.HOLD_EDIT:
             self._hold_edit(filesystem, report, facts, store_revision=page.revision)
-        elif verdict is Judgement.IN_PLACE:
-            assert disk is not None
-            # A retry after a refused flush or install finds the file in place. It cannot know which
-            # folders the first attempt made, so every folder up to the root is flushed first.
-            _flush_through_root(filesystem, _split(facts.path)[0])
-            related = self._project_relation_file(filesystem, intent, artifact, report)
-            self._record_projected(page, disk, intent.revision, related, obsolete)
-            report.projected += 1
         else:
-            body = body if body is not None else self._stored_body(page)
-            if body is None:
-                return  # a commit changed the page meanwhile; its intent comes up next pass
-            installed = self._with_authority(
-                lambda check: _publish(
-                    filesystem, facts.path, body, disk, check,
-                    allocation_root=self._root if facts.intent and facts.intent.media_allocation else None,
+            # The audit covers the stored body alone. Record the exact rendered file before a busy
+            # relationship pass or a later save can separate publication from its evidence.
+            def remember_block(writer: CollectionWriter, installed: OnDisk) -> None:
+                if installed.sha256 != page.sha256:
+                    with writer.handle.transaction(collection_free=True) as tx:
+                        write.record_manifest(
+                            tx, page.path, installed.sha256, installed.size, installed.mtime_ns,
+                            page.revision, canonical_sha256=page.sha256,
+                        )
+
+            if verdict is Judgement.IN_PLACE:
+                assert disk is not None
+                # A retry cannot tell which folders the interrupted install made.
+                _flush_through_root(filesystem, _split(facts.path)[0])
+                installed = disk
+                if disk.sha256 != page.sha256 and (
+                    manifest is None or manifest.sha256 != disk.sha256 or manifest.revision != page.revision
+                ):
+                    self._run(lambda writer: remember_block(writer, installed))
+            else:
+                body = body if body is not None else self._stored_body(page)
+                if body is None:
+                    return  # a commit changed the page meanwhile; its intent comes up next pass
+                installed = self._with_authority(
+                    lambda check: _publish(
+                        filesystem, facts.path, body, disk, check,
+                        allocation_root=self._root if facts.intent and facts.intent.media_allocation else None,
+                    ),
+                    after=remember_block,
                 )
-            )
             related = self._project_relation_file(filesystem, intent, artifact, report)
             self._record_projected(page, installed, intent.revision, related, obsolete)
             report.projected += 1
@@ -955,17 +1090,11 @@ class Projector:
 
     # -- holds ------------------------------------------------------------------------------------
 
-    def _release_twin_holds(self, filesystem: held_fs.HeldFilesystem) -> None:
-        """Drop each held edit at a queued move's source whose file is a stored case twin's projection.
-
-        Where a volume folds case, two stored spellings open one file, and the projector held the second
-        spelling for the first one's bytes (D4). Once a governed move takes the held page away, the file
-        holds the twin's projected bytes and none of a person's, so the hold keeps nothing. It goes, and
-        the move, which ``mode.UNHELD_INTENT`` kept from the listing, is projected in this pass: its
-        removal half leaves the file, which has no manifest row at the old path. The shared file is the
-        test, not the volume's case rule, so a person's hard link counts the same. Any other hold stays.
-        """
+    def _pending_projection_twins(self) -> dict[str, str] | None:
+        """Find possible case-twin holds, or return None when there is no queued projection."""
         with read.snapshot(self._root) as view:
+            if view.connection.execute("SELECT 1 FROM store_projection_queue LIMIT 1").fetchone() is None:
+                return None  # An idle pass needs no filesystem handle or second snapshot.
             # Driven from the holds, which are a person's open decisions: the queue has no index on
             # `from_path`, so it is read only for a held edit whose page has gone, and the page bounds the work.
             sources = [path for (path,) in view.connection.execute(
@@ -975,7 +1104,18 @@ class Projector:
                 "ORDER BY h.path LIMIT ?",
                 (HELD_EDIT, LISTING_PAGE),
             )]
-            twins = view.file_twins(sources)
+            return view.file_twins(sources)
+
+    def _release_twin_holds(self, filesystem: held_fs.HeldFilesystem, twins: dict[str, str]) -> None:
+        """Drop each held edit at a queued move's source whose file is a stored case twin's projection.
+
+        Where a volume folds case, two stored spellings open one file, and the projector held the second
+        spelling for the first one's bytes (D4). Once a governed move takes the held page away, the file
+        holds the twin's projected bytes and none of a person's, so the hold keeps nothing. It goes, and
+        the move, which ``mode.UNHELD_INTENT`` kept from the listing, is projected in this pass: its
+        removal half leaves the file, which has no manifest row at the old path. The shared file is the
+        test, not the volume's case rule, so a person's hard link counts the same. Any other hold stays.
+        """
         for source, twin in twins.items():
             try:
                 old, other = self._facts(source), self._facts(twin)
@@ -991,7 +1131,8 @@ class Projector:
                 continue
 
             def work(writer: CollectionWriter, hold: write.HeldRow = hold) -> None:
-                with writer.handle.transaction() as tx:
+                # A hold is the vault store's own row: no collection's release reads it.
+                with writer.handle.transaction(collection_free=True) as tx:
                     tx.execute(
                         "DELETE FROM store_held WHERE path = ? AND kind = ? AND detected_at = ? AND sha256 IS ?",
                         (hold.rel, hold.kind, hold.detected_at, hold.sha256),
@@ -1037,7 +1178,8 @@ class Projector:
         body: bytes | None,
     ) -> None:
         def work(writer: CollectionWriter) -> None:
-            with writer.handle.transaction() as tx:
+            # A hold is the vault store's own row: no collection's release reads it.
+            with writer.handle.transaction(collection_free=True) as tx:
                 record_held(tx, rel, kind, base_revision, store_revision, sha256, body)
 
         self._run(work)
@@ -1061,11 +1203,6 @@ class Projector:
             with writer.handle.transaction(collection_free=True) as tx:
                 if disk.sha256 == page.sha256:
                     record_file(tx, page.path, page.sha256, disk.size, disk.mtime_ns, page.revision)
-                else:
-                    write.record_manifest(
-                        tx, page.path, disk.sha256, disk.size, disk.mtime_ns, page.revision,
-                        canonical_sha256=page.sha256,
-                    )
                 if related is not None:
                     rel, projected = related
                     write.record_manifest(tx, rel, projected.sha256, projected.size, projected.mtime_ns, revision)
@@ -1084,7 +1221,8 @@ class Projector:
 
     def _record_removed(self, rel: str, revision: int) -> None:
         def work(writer: CollectionWriter) -> None:
-            with writer.handle.transaction() as tx:
+            # The manifest and the projection queue are the vault store's own tables, as in `_record_projected`.
+            with writer.handle.transaction(collection_free=True) as tx:
                 tx.execute("DELETE FROM store_manifest WHERE path = ?", (rel,))
                 tx.execute(
                     "DELETE FROM store_projection_queue WHERE path = ? AND revision <= ?",
@@ -1099,7 +1237,8 @@ class Projector:
         """The old file now sits at the new path and holds the page's bytes."""
 
         def work(writer: CollectionWriter) -> None:
-            with writer.handle.transaction() as tx:
+            # The manifest and the projection queue are the vault store's own tables, as in `_record_projected`.
+            with writer.handle.transaction(collection_free=True) as tx:
                 tx.execute("DELETE FROM store_manifest WHERE path = ?", (old_path,))
                 record_file(
                     tx, page.path, page.sha256, renamed.size, renamed.mtime_ns, page.revision
@@ -1115,7 +1254,8 @@ class Projector:
         """The old path has no file left: the rest of the move is a write of the new path."""
 
         def work(writer: CollectionWriter) -> None:
-            with writer.handle.transaction() as tx:
+            # The manifest and the projection queue are the vault store's own tables, as in `_record_projected`.
+            with writer.handle.transaction(collection_free=True) as tx:
                 tx.execute("DELETE FROM store_manifest WHERE path = ?", (old_path,))
                 _turn_into_write(tx, intent)
 
@@ -1186,6 +1326,7 @@ class Projector:
 
 def drain(
     vault_root: Path, writer: CollectionWriter, *, relation_files: RelationFileProjection | None = None,
+    destination: Managed | None = None,
 ) -> dict[str, str]:
     """Project every queued intent under the caller's writer, as the service's projector does.
 
@@ -1193,7 +1334,7 @@ def drain(
     kill stopped the first. It ends when a pass settles nothing, and returns each intent left unsettled
     with the projector's reason. A rollback and every export drain through here before they read the files.
     """
-    loop = Projector(vault_root, run=lambda work: work(writer), relation_files=relation_files)
+    loop = Projector(vault_root, run=lambda work: work(writer), relation_files=relation_files, destination=destination)
     loop.sweep_at_start()
     try:
         while (report := loop.run_pass()).settled:
@@ -1266,16 +1407,14 @@ def preview_holds(
     # Every path here has a queued intent, or is a queued move's old path, which is all that
     # ``moves_away`` stands for in a judgement; no listing of the queue's move sources is needed.
     facts = _facts_for(view, [*written, *removed], moving=set(removed))
+    observed = {**removed, **written}
+    _recognise_renderings(view, facts, observed)
     held = set()
-    for rel, sha256 in written.items():
-        if facts[rel].page is not None:
-            if _judge_write(facts[rel], sha256) in (Judgement.HOLD_EDIT, Judgement.HOLD_DELETE):
-                held.add(rel)
-    for rel, sha256 in removed.items():
+    for rel, sha256 in observed.items():
         if facts[rel].page is not None:  # a page stored again here is written, as a pass writes it
             if _judge_write(facts[rel], sha256) in (Judgement.HOLD_EDIT, Judgement.HOLD_DELETE):
                 held.add(rel)
-        elif _judge_removal(facts[rel], sha256) is Removal.HOLD:
+        elif rel in removed and _judge_removal(facts[rel], sha256) is Removal.HOLD:
             held.add(rel)
     return held
 
@@ -1283,10 +1422,58 @@ def preview_holds(
 # -- store reads ----------------------------------------------------------------------------------
 
 
+def _render_block(body: bytes | None, page: read.PageMeta, lines: tuple[str, ...]) -> bytes:
+    if body is None or hashlib.sha256(body).hexdigest() != page.sha256:
+        raise Deferred("the stored page does not match its recorded hash")
+    return relationship_files.splice_block(body, lines)
+
+
+def _recognise_renderings(
+    view: read.StoreSnapshot, facts: dict[str, Facts], observed: dict[str, str | None],
+) -> None:
+    """A watcher or rollback preview can beat the projector to a file flushed just before a crash."""
+    from ..cli_ops import OpError
+
+    candidates = {}
+    for rel, digest in observed.items():
+        known = facts[rel]
+        page = known.page
+        if (
+            digest is not None and page is not None and not known.held and known.intent is not None
+            and known.intent.operation == "write" and digest != page.sha256 and digest not in known.own_hashes
+            and ownership.is_markdown(rel)
+        ):
+            candidates[rel] = page.frontmatter_json
+    if not candidates:
+        return
+    blocks = relationship_files.projection_blocks(view.connection, candidates)
+    for rel, body in view.iter_bodies(blocks):
+        page = facts[rel].page
+        assert page is not None
+        try:
+            rendered = _render_block(body, page, tuple(blocks[rel]))
+        except (OpError, Deferred):
+            continue  # No proof. Keep an unrecognised file for review.
+        if hashlib.sha256(rendered).hexdigest() == observed[rel]:
+            facts[rel] = replace(facts[rel], rendered_sha256=observed[rel])
+
+
 def read_facts(vault_root: Path, rel: str) -> Facts:
-    """What the store records about ``rel``, read in one snapshot; the importer reads it too."""
     with read.snapshot(vault_root) as view:
         return _facts_for(view, [rel])[rel]
+
+
+def observed_facts(vault_root: Path, observed: dict[str, OnDisk | None]) -> dict[str, Facts]:
+    """Judge one watcher batch against the same snapshot, including queued relationship blocks."""
+    with read.snapshot(vault_root) as view:
+        facts = _facts_for(view, list(observed))
+        candidates = {}
+        for rel, disk in observed.items():
+            page = facts[rel].page
+            if disk is not None and page is not None and 0 < disk.size - page.size <= relationship_files.MAX_BLOCK_BYTES:
+                candidates[rel] = disk.sha256
+        _recognise_renderings(view, facts, candidates)
+        return facts
 
 
 def _facts_for(
@@ -1351,6 +1538,7 @@ def _facts_for(
         for rel in batch:
             found[rel] = Facts(
                 path=rel,
+                snapshot_revision=view.revision,
                 intent=queued.get(rel),
                 page=pages.get(rel),
                 manifest=recorded.get(rel),
@@ -1491,7 +1679,8 @@ def _drop_intent(writer: CollectionWriter, path: str, revision: int) -> None:
 
 def _settle_binary_move(writer: CollectionWriter, intent: Intent) -> None:
     assert intent.from_path is not None
-    with writer.handle.transaction() as tx:
+    # The projection queue is the vault store's own table, as in `_drop_intent`.
+    with writer.handle.transaction(collection_free=True) as tx:
         drop_binary_move(tx, intent.path, intent.from_path)
 
 

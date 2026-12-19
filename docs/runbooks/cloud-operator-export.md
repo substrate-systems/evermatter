@@ -186,7 +186,7 @@ The selected backup can contain canonical collection commits ahead of its
 published replica. Prepare the replica before mounting scratch read-only.
 `IMAGE` records the runtime image used by the restore Job.
 Set `EXPORT_IMAGE` to a qualified digest that contains
-`exomem.cloud_operator_portability` and its `archive_members` helper.
+`evermatter.cloud_operator_portability` and its `archive_members` helper.
 Use `EXPORT_IMAGE` for both scratch Pods; the source image can predate these
 helpers. Both Pods operate only on the restored scratch volume.
 Use the original vault placement, `/data/vault`.
@@ -218,7 +218,7 @@ process environment or try alternative directories.
 : "${PREPARE_TIMEOUT_SECONDS:?positive preparation bound required}"
 : "${EXPORT_IMAGE:?qualified export runtime digest required}"
 [[ "$EXPORT_IMAGE" =~ @sha256:[a-f0-9]{64}$ ]] || exit 1
-kubectl -n "$SCRATCH" run vault-prepare --image="$EXPORT_IMAGE" --restart=Never --overrides='{"spec":{"automountServiceAccountToken":false,"securityContext":{"runAsNonRoot":true,"runAsUser":10001,"runAsGroup":10001,"fsGroup":10001,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"vault-prepare","image":"'"$EXPORT_IMAGE"'","command":["python3","-m","exomem.cloud_operator_portability","--vault","/data/vault","--host-root","/data/host","--original-vault","/data/vault","--timeout-seconds","'"$PREPARE_TIMEOUT_SECONDS"'"],"resources":{"requests":{"cpu":"100m","memory":"128Mi"},"limits":{"cpu":"500m","memory":"512Mi"}},"securityContext":{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}},"volumeMounts":[{"name":"data","mountPath":"/data"},{"name":"temporary","mountPath":"/tmp"}]}],"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"cell-data"}},{"name":"temporary","emptyDir":{}}]}}'
+kubectl -n "$SCRATCH" run vault-prepare --image="$EXPORT_IMAGE" --restart=Never --overrides='{"spec":{"automountServiceAccountToken":false,"securityContext":{"runAsNonRoot":true,"runAsUser":10001,"runAsGroup":10001,"fsGroup":10001,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"vault-prepare","image":"'"$EXPORT_IMAGE"'","command":["python3","-m","evermatter.cloud_operator_portability","--vault","/data/vault","--host-root","/data/host","--original-vault","/data/vault","--timeout-seconds","'"$PREPARE_TIMEOUT_SECONDS"'"],"resources":{"requests":{"cpu":"100m","memory":"128Mi"},"limits":{"cpu":"500m","memory":"512Mi"}},"securityContext":{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}},"volumeMounts":[{"name":"data","mountPath":"/data"},{"name":"temporary","mountPath":"/tmp"}]}],"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"cell-data"}},{"name":"temporary","emptyDir":{}}]}}'
 ```
 
 2. Wait for preparation; expect `Succeeded` and a content-free JSON receipt.
@@ -319,7 +319,7 @@ fi
 if opening -n "$SCRATCH" exec pod/vault-archive -- python3 -c '
 import os, sys, tarfile
 from pathlib import Path
-from exomem.cloud_operator_portability import archive_members
+from evermatter.cloud_operator_portability import archive_members
 p = Path("/data/vault")
 if not os.path.isdir(p): raise SystemExit("vault directory absent")
 def safe(member):

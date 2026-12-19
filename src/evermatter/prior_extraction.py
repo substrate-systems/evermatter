@@ -15,7 +15,15 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import extraction_parts, lifecycle_statuses, memory_refs, preserve, speaker_names, temporal
+from . import (
+    extraction_parts,
+    lifecycle_statuses,
+    media_readings,
+    memory_refs,
+    preserve,
+    speaker_names,
+    temporal,
+)
 from .asr_facts import AsrFacts
 from .capture_metadata import CaptureFacts
 from .extraction_parts import Layout
@@ -196,7 +204,11 @@ def render(
     if withheld:
         # The words OCR withheld stay with the extraction they belong to.
         lines += [preserve.low_confidence_block(preserve._cap_low_confidence_text(withheld))]
-    return "\n".join(lines)
+    page = "\n".join(lines)
+    readings = media_readings.read(before, frontmatter)
+    server = [batch for batch in readings.batches if batch.kind == media_readings.SERVER] if readings else []
+    # The server readings are the words of this extraction, so they stay with it; attached readings stay on the Source.
+    return media_readings.with_block(page, server) if server else page
 
 
 @dataclass(frozen=True)

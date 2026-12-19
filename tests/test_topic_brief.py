@@ -877,7 +877,7 @@ def test_a_cut_source_list_counts_what_it_left_out(tmp_path, monkeypatch) -> Non
 
 
 def test_brief_reads_and_refusals_are_counted_in_series_of_their_own(tmp_path, monkeypatch) -> None:
-    """A brief read is also a `read_page` call, so its series must stay off `exomem_tool_*`, where a sum would count it twice."""
+    """A brief read is also a `read_page` call, so its series must stay off `evermatter_tool_*`, where a sum would count it twice."""
     from evermatter import metrics
 
     vault = _vault(tmp_path, monkeypatch)
@@ -896,7 +896,7 @@ def test_brief_reads_and_refusals_are_counted_in_series_of_their_own(tmp_path, m
     assert counters[(topic_brief.READS, (("outcome", "failure"),))] == 1
     assert any(name == topic_brief.FAILURES for name, _labels in counters)
     assert any(histogram["name"] == topic_brief.DURATION for histogram in snapshot["histograms"])
-    assert not any(name.startswith("exomem_tool_") for name, _labels in counters)
+    assert not any(name.startswith("evermatter_tool_") for name, _labels in counters)
     metrics.reset()
 
 
@@ -957,6 +957,8 @@ def test_the_mcp_surface_serves_the_brief_the_library_serves(vault: Path, monkey
     in_process = _read(vault, f"{NOTES}/hub.md")
 
     drop = ("changed_since",)  # the first read advanced the watermark both calls share
+    # Only the MCP seam adds the `store` block that names the serving vault (name-the-serving-vault D7).
+    assert over_mcp.pop("store")["kind"] == "personal"
     assert over_mcp["ref"].startswith(f"{context_refs.SCHEME}://brief/") and over_mcp["items"]
     assert {k: v for k, v in over_mcp.items() if k not in drop} == {k: v for k, v in in_process.items() if k not in drop}
 

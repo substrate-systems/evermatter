@@ -602,7 +602,7 @@ def test_a_session_off_the_pinned_account_or_surface_is_a_fault(
 
     from epistemic.journeys import f27_replay as client
 
-    from evermatter._hooks.exomem_retrieve_nudge import _bounded_block, _packet_lines
+    from evermatter._hooks.evermatter_retrieve_nudge import _bounded_block, _packet_lines
 
     profile = _profile(tmp_path)
     lines = [_init(profile, plugin=client.PLUGIN_DIR if plugin else None, **init)]

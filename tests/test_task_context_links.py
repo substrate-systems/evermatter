@@ -14,7 +14,7 @@ from test_context_catalogue import _built, _page
 from test_governance_egress import write_rule, write_scope
 
 from evermatter import context_task, epistemic_graph, find, lexstore, memory_refs
-from evermatter._hooks import exomem_retrieve_nudge as hook
+from evermatter._hooks import evermatter_retrieve_nudge as hook
 from evermatter.governance import egress
 
 TURN = "Inspect the optical alignment before the workshop"

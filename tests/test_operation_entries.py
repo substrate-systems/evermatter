@@ -32,6 +32,8 @@ VARIANTS = [
 _LEAF_EITHER_OR = {
     ("record_memory", "append"): {"item": {}},
     ("record_memory", "history"): {"item_key": "x"},
+    # A query names its collection unless its body is a SQL statement, which names its own relations.
+    ("record_memory", "query"): {"collection": "x"},
     ("record_memory", "update"): {"changes": {}, "item_id": "x"},
     ("record_memory", "retract"): {"item_id": "x"},
     ("record_memory", "validate"): {"manifest_path": "Records/x/_collection.md"},
@@ -41,7 +43,7 @@ _LEAF_EITHER_OR = {
 }
 
 # Required fields whose published type is not a string, with a value of that type.
-_TYPED = {"item": {}, "transition": {}, "rows": [], "acknowledged_gap_codes": []}
+_TYPED = {"item": {}, "transition": {}, "rows": [], "acknowledged_gap_codes": [], "connection": {}}
 
 
 def _fields(command, variant) -> dict[str, object]:

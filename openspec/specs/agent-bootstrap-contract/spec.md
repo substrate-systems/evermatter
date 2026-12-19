@@ -10,7 +10,7 @@ private vault content.
 ## Requirements
 
 ### Requirement: Agent Bootstrap Contract
-The system SHALL expose a read-only `bootstrap` operation that returns a versioned operating contract for agents using Exomem without a native skill. The contract MUST be deterministic, structured JSON and MUST NOT inspect or summarize private vault content. Its entity-capture section SHALL list the active vault-aware entity type IDs and explain that unknown recurring types are registered only through the governed save leaf with a rationale. The complete compact reference payload (`section=all`) and the `full` and `diagnostics` profiles SHALL carry `store`, an object whose `kind` is `personal`, `hosted` or `cloud` and whose `name` is the label a person uses for that deployment (`personal Exomem`, `Exomem Hosted` or `Exomem Cloud`), because two connectors can present the same display name. The `diagnostics_reading` section serves it.
+The system SHALL expose a read-only `bootstrap` operation that returns a versioned operating contract for agents using Evermatter without a native skill. The contract MUST be deterministic, structured JSON and MUST NOT inspect or summarize private vault content. Its entity-capture section SHALL list the active vault-aware entity type IDs and explain that unknown recurring types are registered only through the governed save leaf with a rationale. The complete compact reference payload (`section=all`) and the `full` and `diagnostics` profiles SHALL carry `store`, the block that `serving-vault-identity` defines, because two connectors can present the same display name. The `diagnostics_reading` section serves it. Over MCP, the result seam adds it to the compact core too.
 
 #### Scenario: Compact bootstrap returns the operating contract
 - **WHEN** `bootstrap` is called with default arguments
@@ -19,9 +19,14 @@ The system SHALL expose a read-only `bootstrap` operation that returns a version
 - **AND** the response does not include note bodies, excerpts, paths from the user's vault contents, or private project names
 
 #### Scenario: Bootstrap names the store it reaches
-- **WHEN** `bootstrap(section="all")` is called on a personal deployment, and again on an Exomem Cloud cell
-- **THEN** `store.kind` is `personal` with `store.name` "personal Exomem" in the first response, and `cloud` with "Exomem Cloud" in the second
+- **WHEN** `bootstrap(section="all")` is called on a personal deployment, and again on an Evermatter Cloud cell
+- **THEN** `store.kind` is `personal` with `store.name` "personal Evermatter" in the first response, and `cloud` with "Evermatter Cloud" in the second
+- **AND** `store.vault_id` is the collection store's `store_id` in the first response and the cell id in the second
 - **AND** the response still carries no vault content
+
+#### Scenario: The compact core names the vault over MCP
+- **WHEN** an agent calls the default bootstrap over MCP on a vault labelled "Home notes"
+- **THEN** the result carries `store` with `label` "Home notes"
 
 #### Scenario: Entity capture exposes active extension types
 - **WHEN** a vault defines active entity type `place` and calls bootstrap
@@ -336,10 +341,11 @@ imperative instructions rather than description.
 The section SHALL state that raw captured material is append-only and MUST NOT be
 rewritten or deleted, that a changed conclusion SHALL be superseded rather than
 overwritten so the earlier view stays readable, that a durable expectation about a
-future observation SHALL be written down before its answer is known, that a judgment
-SHALL be categorical and MUST NOT be recorded as a number, percentage, or hedge, and
-that a refuted claim SHALL keep active standing rather than being treated as
-superseded.
+future observation SHALL be written down before its answer is known, that a verdict
+SHALL be categorical, that a degree of belief SHALL be recorded as a belief unit that
+names its holder, with a belief level or, only together with a basis, a probability,
+and MUST NOT be recorded as a number without a holder and a basis, and that a refuted
+claim SHALL keep active standing rather than being treated as superseded.
 
 The section SHALL state that a genuine conflict between conclusions is recorded as a
 typed relation and MUST NOT be silently reconciled away.
@@ -349,7 +355,8 @@ typed relation and MUST NOT be silently reconciled away.
 - **WHEN** a generic client reads the bootstrap contract
 - **THEN** it can identify the append-only rule for raw material, the supersession rule
   for changed conclusions, the rule that an expectation is recorded before its outcome,
-  the prohibition on numeric confidence, and the rule that a refuted claim stays active
+  the rule that a verdict is categorical, the rule that a belief number needs a holder
+  and a basis, and the rule that a refuted claim stays active
 - **AND** it can identify that a genuine conflict is recorded as a typed relation
 
 #### Scenario: Reading the contract changes nothing
@@ -361,14 +368,16 @@ typed relation and MUST NOT be silently reconciled away.
 ### Requirement: Bootstrap teaches the shipped epistemic vocabulary
 
 The portable bootstrap contract SHALL name the governed vocabulary an agent needs to
-close a claim: the closed set of epistemic outcomes, the governed unit-metadata keys
-that carry a judgment and a revisit date, and the governed unit kinds for a question, a
-hypothesis, and a prediction.
+close a claim: the shipped verdicts, the governed unit-metadata keys that carry a
+judgment, a revisit date and a degree of belief, and the governed unit kinds for a
+question, a hypothesis, a prediction and a belief.
 
-The taught outcome set SHALL be exactly the closed set the runtime accepts, and the
-taught governed unit-metadata keys SHALL be exactly the keys the runtime parses and
-validates. The contract MUST NOT teach an outcome, key, or kind the runtime does not
-accept.
+The contract SHALL read the taught verdicts and kinds from the shipped vocabulary pack,
+so the taught verdicts SHALL be exactly the shipped verdicts. It SHALL state that a
+vault may add verdicts and name the schema read that lists them, and it SHALL NOT
+include a vault's own entries. The taught governed unit-metadata keys SHALL be exactly
+the keys the runtime parses and validates. The contract MUST NOT teach a verdict, key,
+or kind the runtime does not accept.
 
 The contract SHALL state that the revisit date is one exact ISO calendar date, that it
 is a due date rather than an expiry, and that nothing is removed, decayed, or
@@ -377,12 +386,18 @@ downranked when it passes.
 #### Scenario: The taught vocabulary matches the runtime vocabulary
 
 - **WHEN** a client reads the bootstrap epistemic vocabulary
-- **THEN** the outcomes it names are exactly the outcomes the runtime accepts for a
-  verdict
+- **THEN** the verdicts it names are exactly the shipped verdicts, and the runtime
+  accepts each of them
 - **AND** the governed unit-metadata keys it names are exactly the keys the runtime
   parses
-- **AND** the unit kinds it names for a question, a hypothesis, and a prediction are
-  governed kinds the runtime recognises
+- **AND** the unit kinds it names for a question, a hypothesis, a prediction and a
+  belief are governed kinds the runtime recognises
+
+#### Scenario: A vault-added verdict is discoverable
+
+- **WHEN** the vault's registry adds verdict `retracted` and a client reads bootstrap
+- **THEN** the contract does not name `retracted`
+- **AND** it names the schema read whose verdict list includes `retracted`
 
 #### Scenario: The revisit date is taught as a due date
 
@@ -776,7 +791,7 @@ Bootstrap SHALL expose the active relation contract version, core registry versi
 
 ### Requirement: Skill-aware session bootstrap
 
-The system SHALL accept the opt-in bootstrap profile `session` for clients that have already loaded the installed Exomem operating rules and present its metadata `skill_contract`. The server SHALL derive that contract as SHA-256 over canonical JSON mapping logical source paths to LF-normalized text for the core skill, `references/*.md`, and standalone workflow `SKILL.md` files discovered from the canonical manifest, with only `metadata.skill_contract` removed before hashing. It SHALL resolve the handshake before constructing compact state: an absent or mismatched contract SHALL return the actual `compact` profile in the same call with a closed unavailable reason. A valid session request SHALL return live policy and capability state without repeating the generic static authoring contract. It SHALL preserve the compact contract's filtered server identity, the `store` it reaches, active capabilities, engagement and delegation envelope, governance, workflow contracts, relation vocabulary currency, active entity registry, source taxonomy, selected knowledge-pack guidance and selection rule, and due state when present. It SHALL retain the compact due-state and family-disposition post-write guidance cluster. The response SHALL identify its prerequisite and generic fallback. Existing `compact`, `full`, and `diagnostics` behavior SHALL remain available.
+The system SHALL accept the opt-in bootstrap profile `session` for clients that already loaded the installed Evermatter operating rules and present its metadata `skill_contract`. A presented value SHALL match only when it is the server's own release. The server SHALL resolve the handshake before constructing compact state: an absent or mismatched contract SHALL return the actual `compact` profile in the same call with a closed unavailable reason. A valid session request SHALL return live policy and capability state without repeating the generic static authoring contract. It SHALL preserve the compact contract's filtered server identity, the `store` it reaches, active capabilities, engagement and delegation envelope, governance, workflow contracts, relation vocabulary currency, active entity registry, source taxonomy, selected knowledge-pack guidance and selection rule, and due state when present. It SHALL retain the compact due-state and family-disposition post-write guidance cluster. The response SHALL identify its prerequisite and generic fallback. Existing `compact`, `full`, and `diagnostics` behavior SHALL remain available.
 
 #### Scenario: Skill-aware client requests current state
 - **WHEN** a client calls bootstrap with profile `session`
@@ -786,10 +801,11 @@ The system SHALL accept the opt-in bootstrap profile `session` for clients that 
 
 #### Scenario: Session profile names the store
 - **WHEN** a client calls bootstrap with profile `session` and a current `skill_contract`
-- **THEN** `store.kind` is `personal` on a personal deployment and `cloud` on an Exomem Cloud cell, each with its `name`
+- **THEN** `store.kind` is `personal` on a personal deployment and `cloud` on an Evermatter Cloud cell, each with its `name` and `vault_id`
+- **AND** `store.read_only` is `true` while the vault serves read-only
 
 #### Scenario: Stale skill receives portable compact contract
-- **WHEN** a client omits `skill_contract` or presents a digest that differs from the server's canonical skill contract
+- **WHEN** a client omits `skill_contract` or presents a value that differs from the server's release
 - **THEN** the same call returns `profile="compact"` and a closed unavailable reason
 - **AND** compact resolution and due-state delivery execute once
 
@@ -883,12 +899,12 @@ not required of it; its measured headroom SHALL be recorded beside the ceiling c
 
 Where a client hook enforces the capture contract, at every prominence level
 below the most aggressive it SHALL send the per-turn capture reminder only when
-the latest turn contains a landing: a shell command that did not fail and runs
+the latest turn contains a landing or a hand-over. A landing is a shell command that did not fail and runs
 `git commit`, `git push`, `git merge`, `git tag`, `yadm commit`, `yadm push`,
-`gh pr create`, `gh pr merge` or `gh release create`. The detector SHALL match
+`gh pr create`, `gh pr merge` or `gh release create`. A hand-over is a call of Claude's `Write` tool that did not fail, whose written file name the turn's reply also names as a whole token. The detector SHALL match
 parsed command words, not substrings of prose, SHALL recognise the Claude and
 Codex transcript shapes, and SHALL NOT count a command that reports an explicit non-zero exit code or an error result. A command with no reported exit code, such as a Codex call that returned while the command was still running, counts. A dry run, a merge `--abort` or `--quit`, a push that deletes a remote ref, and a `git tag` that only lists, verifies or deletes are not landings.
-The most aggressive level SHALL keep the reply-length gate. At every level the
+A hand-over SHALL NOT count for the episode ask, which follows its own landing rule. The most aggressive level SHALL keep the reply-length gate. At every level the
 reminder SHALL stay silent for a turn that already wrote to the knowledge base,
 SHALL respect `stop_hook_active` and the cooldown, and the episode ask SHALL
 follow its own landing rule.
@@ -912,6 +928,16 @@ follow its own landing rule.
 
 - **WHEN** a turn at `maximal` has a long reply and no landing
 - **THEN** the capture nudge fires
+
+#### Scenario: A file the reply hands over is nudged
+
+- **WHEN** a turn at `balanced` writes a file with Claude's `Write` tool, names that file in its reply, runs no landing command and wrote nothing to the knowledge base
+- **THEN** the capture nudge fires
+
+#### Scenario: A file the reply does not name is not nudged
+
+- **WHEN** a turn at `balanced` edits a file and its reply never names that file
+- **THEN** the capture nudge does not fire
 
 ### Requirement: The client episode ask needs a landing since the last ask or record
 
@@ -1459,3 +1485,70 @@ At `balanced` and `maximal`, the native MCP activation nudge SHALL carry one sen
 
 - **WHEN** the hook's level is `light` and the native MCP activation nudge is sent
 - **THEN** the nudge does not carry the capture sentence
+
+### Requirement: The client capture reminder can be delivered on the session's next prompt
+
+Where a client hook sends the per-turn capture reminder, a delivery setting SHALL choose when the reminder reaches the agent. The value `stop` SHALL block the stop with the reminder. The value `next-turn` SHALL leave the reminder for the session's next prompt and SHALL NOT block the stop.
+The setting SHALL resolve from the environment variable `EVERMATTER_CAPTURE_NUDGE_DELIVERY`, then from the key `capture_nudge_delivery` of the machine config file, then default to `stop`. The first layer that sets a value decides, and any value other than `next-turn` SHALL mean `stop`.
+In `next-turn` mode the Stop hook SHALL apply every gate of the per-turn reminder, including the landing or length gate, the knowledge-base write gate, `stop_hook_active` and the cooldown. It SHALL then record the cooldown, log `nudge deferred` and leave a pending marker for the session beside its cooldown stamp. If it cannot write the marker, it SHALL block the stop as in `stop` mode.
+On the session's next prompt the UserPromptSubmit hook SHALL add the same reminder text to its `additionalContext`, whatever its own gates decided for that prompt, then delete the marker and log `nudge delivered`, so the reminder reaches the agent once. It SHALL drop a marker older than six hours without delivering it. A failure to read or delete the marker SHALL NOT fail the prompt hook.
+The episode ask and the candidate-coverage ask SHALL block the stop in both modes. The Stop hook and the UserPromptSubmit hook SHALL resolve the same state directory for each client.
+
+#### Scenario: A deferred reminder arrives on the next prompt
+
+- **WHEN** `next-turn` is set and a turn at `balanced` runs `git push` successfully and wrote nothing to the knowledge base
+- **THEN** the stop is not blocked and the session's pending marker exists
+- **AND** the session's next prompt carries the capture reminder in its `additionalContext`, even when the prompt is too short for the retrieval hook to answer
+
+#### Scenario: A deferred reminder is delivered once
+
+- **WHEN** the prompt after a deferred reminder has carried it
+- **THEN** the pending marker is gone and the following prompt carries no capture reminder
+
+#### Scenario: A stale reminder is dropped
+
+- **WHEN** a pending marker is more than six hours old at the session's next prompt
+- **THEN** the prompt carries no capture reminder and the marker is deleted
+
+#### Scenario: The episode ask still blocks
+
+- **WHEN** `next-turn` is set and the episode ask is due on a Stop
+- **THEN** the Stop is blocked with the episode ask and no pending marker is written
+
+#### Scenario: The default stays stop
+
+- **WHEN** no delivery setting is present, or its value is not `next-turn`
+- **THEN** a landing turn blocks the stop with the capture reminder as before
+
+#### Scenario: A reminder that cannot be deferred still arrives
+
+- **WHEN** `next-turn` is set and the pending marker cannot be written
+- **THEN** the Stop is blocked with the capture reminder
+
+### Requirement: Bootstrap summarises installed packs for the owner
+
+Bootstrap's pack section SHALL list selected guidance packs. For an unrestricted owner, it SHALL add a bounded summary of installed domain packs with their kind, id, version, and state. It SHALL label an incomplete summary and direct the owner to the pack list in setup. Pack preview provides the capability details. Reading bootstrap SHALL leave the pack and its record unchanged.
+
+#### Scenario: Bootstrap lists both kinds
+- **WHEN** the owner reads bootstrap's pack section in a vault with one selected guidance pack and one disabled domain pack
+- **THEN** bootstrap's pack section lists both, each with its kind and state
+
+#### Scenario: No pack is changed by reading
+- **WHEN** an agent reads bootstrap in a vault that holds a disabled domain pack
+- **THEN** the pack stays disabled and the record is unchanged
+
+#### Scenario: An external audience reads bootstrap
+- **WHEN** a caller without unrestricted owner access reads bootstrap in a vault with installed domain packs
+- **THEN** bootstrap leaves out the installed domain packs and their details
+
+### Requirement: Packaging stamps each skill with its release
+
+`metadata.skill_contract` in every packaged skill SHALL be the release that packaged it. Every source `SKILL.md` SHALL hold the release placeholder there. The placeholder, and any value while the server cannot name its own release, SHALL count as a mismatch. Between two releases, no committed file SHALL carry a digest of all skill text, so that changes to different skills do not conflict.
+
+#### Scenario: A change to one skill leaves the others alone
+- **WHEN** a change edits one skill between two releases and every generator runs
+- **THEN** only that skill's source and its own generated copies change
+
+#### Scenario: An unpackaged source skill is presented
+- **WHEN** a client presents the raw release placeholder as `skill_contract`
+- **THEN** the server answers with the compact profile and names a contract mismatch

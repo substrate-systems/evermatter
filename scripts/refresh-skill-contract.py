@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Refresh shared portable rules, authoring projections and skill-contract stamps."""
+"""Refresh the shared portable rules and authoring projections."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from evermatter import (  # noqa: E402
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--check", action="store_true", help="verify the maintained projections and stamps"
+        "--check", action="store_true", help="verify the maintained projections"
     )
     args = parser.parse_args()
     concise = semantic_authoring.render_concise()
@@ -35,7 +35,7 @@ def main() -> None:
     changes = {}
     for target in targets:
         text = target.read_text(encoding="utf-8")
-        start = text.index("<!-- exomem-semantic-authoring:")
+        start = text.index("<!-- evermatter-semantic-authoring:")
         changes[target] = text[:start] + concise
     doc = REPO_ROOT / "docs" / "semantic-language.md"
     text = doc.read_text(encoding="utf-8")
@@ -44,7 +44,7 @@ def main() -> None:
     before, block = text.split(start, 1)
     _, after = block.split(end, 1)
     changes[doc] = before + start + concise + end + after
-    hook = REPO_ROOT / "src/evermatter/_hooks/exomem_retrieve_nudge.py"
+    hook = REPO_ROOT / "src/evermatter/_hooks/evermatter_retrieve_nudge.py"
     text = hook.read_text(encoding="utf-8")
     start = "# BEGIN GENERATED RECALL COMPATIBILITY\n"
     end = "# END GENERATED RECALL COMPATIBILITY"
@@ -107,13 +107,11 @@ def main() -> None:
     else:
         for path in stale:
             path.write_text(changes[path], encoding="utf-8", newline="\n")
-        workflow_skills.refresh_skill_contract_stamps()
-    digest = workflow_skills.validate_skill_contract()
     for name, source in workflow_skills.contract_sources(schema):
         if name.startswith("workflow-skills/"):
             workflow_skills.validate_contract_projection(source.parent.name, source.parent)
     workflow_skills.validate_contract_projection(workflow_skills.CORE_SKILL_NAME, schema, core=True)
-    print(f"{'checked' if args.check else 'refreshed'} skill contract {digest}")
+    print(f"{'checked' if args.check else 'refreshed'} skill projections")
 
 
 if __name__ == "__main__":

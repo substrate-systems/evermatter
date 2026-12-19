@@ -194,6 +194,55 @@ def test_family_target_proofs_preserve_precedence_and_admitted_physical_ambiguit
                     for table in full_reads(conn, sql)} & {"pages", "wikilink_keys"}
 
 
+def test_family_target_prefers_a_visible_prior_path_to_a_slashed_title(tmp_path):
+    from evermatter import memory_refs, vault
+
+    target = "Notes/Former/garden-plan"
+    moved = _write_page(tmp_path, "Knowledge Base/Notes/moved.md", "Current plan.", title="Current plan")
+    moved.write_text(
+        "---\ntitle: Current plan\nmoved_from:\n"
+        "  - path: Knowledge Base/Notes/Former/garden-plan.md\n---\n\nCurrent plan.\n",
+        encoding="utf-8",
+    )
+    titled = _write_page(tmp_path, "Knowledge Base/Notes/titled.md", "A spare note.", title=target)
+    memory_refs.ReferenceIndex(tmp_path).rebuild_all()
+    lexstore.ensure_fresh(tmp_path)
+    store = lexstore.get_store(tmp_path)
+    moved_path = moved.relative_to(tmp_path).as_posix()
+    titled_path = titled.relative_to(tmp_path).as_posix()
+
+    with closing(sqlite3.connect(store.path)) as conn:
+        for expected, allowed in ((moved_path, lambda _: True), (titled_path, lambda path: path != moved_path)):
+            result = store.family_target_resolutions(conn, {target}, admit=lambda _: None, allowed=allowed, proofs={})
+            canonical = expected.removesuffix(".md")
+            assert result[target].status == "resolved"
+            assert result[target].canonical == canonical
+            assert vault.normalize_wikilink(target, tmp_path, visible=allowed, retired=lambda _: None) == (canonical, None)
+
+
+def test_family_target_stops_checking_prior_claimants_after_visible_ambiguity(tmp_path):
+    from evermatter import memory_refs
+
+    old_path = "Knowledge Base/Notes/Former/plan.md"
+    for number in range(160):
+        path = _write_page(tmp_path, f"Knowledge Base/Notes/Claimants/page-{number:03}.md", "Plan.")
+        path.write_text(f"---\nmoved_from:\n  - path: {old_path}\n---\n\nPlan.\n", encoding="utf-8")
+    memory_refs.ReferenceIndex(tmp_path).rebuild_all()
+    lexstore.ensure_fresh(tmp_path)
+    store = lexstore.get_store(tmp_path)
+    seen = set()
+
+    def allowed(path):
+        seen.add(path)
+        return path >= "Knowledge Base/Notes/Claimants/page-035.md"
+
+    with closing(sqlite3.connect(store.path)) as conn:
+        result = store.family_target_resolutions(conn, {old_path}, admit=lambda _: None, allowed=allowed, proofs={})
+
+    assert result[old_path].status == "ambiguous"
+    assert 37 <= len(seen) < 100
+
+
 @pytest.mark.parametrize("damage", ["missing", "swapped"])
 @pytest.mark.parametrize("projection", ["title_fts", "wikilink_keys"])
 def test_title_projection_custody_and_offline_verification_reject_missing_or_swapped_text(tmp_path, damage, projection):
@@ -2611,3 +2660,84 @@ def test_present_invalid_companions_never_fall_back_to_legacy_fields(tmp_path, c
     raw = (tmp_path / rel).read_bytes().replace(b"type: source\n", f"type: source\ngovernance_companion: {companion}\n".encode())
     assert duplicates.derive_page_payload(rel, raw) is None
 
+
+def test_page_signatures_match_the_per_row_read(tmp_path):
+    """A scope larger than SQLite's value limit must keep every path, hash and exact timestamp."""
+    for rel in ("Knowledge Base/café ✓.md", "Knowledge Base/it's.md", "Knowledge Base/plain.md", "Notes/x.md"):
+        _write_page(tmp_path, rel, "Signature body.")
+    lexstore.ensure_fresh(tmp_path)
+    with closing(sqlite3.connect(lexstore.lexical_path(tmp_path))) as conn:
+        with conn:
+            # A path JSON must escape, a mtime_ns a double cannot hold, and a row without a hash.
+            conn.execute("UPDATE pages SET path = 'Knowledge Base/say \"hi\" \\ back.md' WHERE path = 'Knowledge Base/plain.md'")
+            conn.execute("UPDATE pages SET mtime_ns = 1765432109876543219 WHERE path = 'Knowledge Base/café ✓.md'")
+            conn.execute("UPDATE pages SET content_hash = NULL WHERE path = 'Knowledge Base/it''s.md'")
+            conn.executemany(
+                "INSERT INTO pages(path, content_hash, mtime_ns, in_kb, in_vault) VALUES (?, ?, ?, 1, 1)",
+                # The cursor must advance within a group of pages saved at the same time.
+                ((f"Knowledge Base/page-{i}.md", "a" * 64, 42) for i in range(80)),
+            )
+        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4096)
+        for col in ("in_vault", "in_kb"):
+            reference = {
+                path: (digest, mtime_ns)
+                for path, digest, mtime_ns in conn.execute(f"SELECT path, content_hash, mtime_ns FROM pages WHERE {col} = 1")
+                if digest is not None
+            }
+            assert lexstore.LexicalStore._page_signatures(conn, col) == reference
+        assert reference["Knowledge Base/café ✓.md"][1] == 1765432109876543219
+        assert 'Knowledge Base/say "hi" \\ back.md' in reference and "Knowledge Base/it's.md" not in reference
+
+
+# ------------------------------------------------- admitted statistics kept per kind
+
+
+def test_page_and_unit_figures_of_two_admitted_sets_are_each_built_once_and_a_write_builds_again(
+    tmp_path: Path,
+) -> None:
+    """Catches page and unit figures evicting each other from one shared bound.
+
+    A request ranks pages and semantic units of the carry's set and the task lane's set in both scopes: four page
+    keys and four unit keys. With one bound for both kinds, each round evicted the figures the next round needed, so
+    every alternation counted the corpus again. A write to an admitted page must still count that set again.
+    """
+    from evermatter import call_spans
+
+    def write(name: str, content: str) -> str:
+        path = tmp_path / "Knowledge Base/Notes" / f"{name}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"---\ntype: insight\nexomem_id: {uuid.uuid5(uuid.NAMESPACE_URL, name)}\n---\n# {name}\n\n{content}\n",
+            encoding="utf-8",
+        )
+        find_module.clear_cache()
+        return path.relative_to(tmp_path).as_posix()
+
+    tides = write("tides", "- [fact] harbor tides rise ^rise")
+    gauges = write("gauges", "- [fact] harbor gauges read depth ^depth")
+    moorings = write("moorings", "- [fact] mooring chains hold boats ^chains")
+    carry, lane = {tides, gauges}, {gauges, moorings}
+    lexstore.ensure_fresh(tmp_path)
+
+    def built_in_one_round() -> tuple[int, int]:
+        with call_spans.meter(call_spans.STATS_REBUILT) as pages:
+            for scope in ("kb", "vault"):
+                for admitted in (carry, lane):
+                    assert lexstore.search_bm25(tmp_path, "harbor", 5, scope=scope, admitted_paths=set(admitted)) is not None
+        with call_spans.meter(call_spans.STATS_REBUILT) as units:
+            for scope in ("kb", "vault"):
+                for admitted in (carry, lane):
+                    assert lexstore.search_semantic_units(
+                        tmp_path, "harbor", 5, scope=scope, admitted_parent_paths=set(admitted),
+                    ) is not None
+        return int(pages[call_spans.STATS_REBUILT]), int(units[call_spans.STATS_REBUILT])
+
+    assert built_in_one_round() == (4, 4)
+    assert built_in_one_round() == (0, 0)
+    assert built_in_one_round() == (0, 0)
+
+    write("tides", "- [fact] harbor tides rise and turn ^rise")
+    lexstore.ensure_fresh(tmp_path)
+    # Only the carry holds the rewritten page: its two scopes count again, the lane's figures stay.
+    assert built_in_one_round() == (2, 2)
+    assert built_in_one_round() == (0, 0)

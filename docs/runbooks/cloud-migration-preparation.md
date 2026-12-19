@@ -92,7 +92,7 @@ beside the draft; reconcile newer changes before publication. Do not invent an
 inactive slot or weaken registry verification to stage the additions.
 
 First verify the complete-bundle handoff support from
-[PR #1398](https://github.com/Artexis10/exomem/pull/1398) has merged and is present
+[PR #1398](https://github.com/substrate-systems/evermatter/pull/1398) has merged and is present
 in the checkout used to seal and apply. The earlier scalar-only tooling rejects
 these bundles; do not work around that by splitting fields into competing
 Secrets. Multi-field Secrets require:
@@ -156,10 +156,10 @@ The values worksheet must resolve these current chart inputs:
 - the captured existing platform values, including the intentionally stopped
   legacy workers and suspended schedules.
 
-The Cloud gateway Deployment sets `EXOMEM_CLOUD_ENABLED=true`; this does not
+The Cloud gateway Deployment sets `EVERMATTER_CLOUD_ENABLED=true`; this does not
 enable directory reviewer access. `cloudGateway.marketplaceReviewerAccessEnabled`
 defaults to `false` and renders the separate
-`EXOMEM_MARKETPLACE_REVIEWER_ACCESS_ENABLED` flag. Enable it only after the
+`EVERMATTER_MARKETPLACE_REVIEWER_ACCESS_ENABLED` flag. Enable it only after the
 matched Substrate web/gateway release, migration 0058 and role grants, and a
 dedicated immutable reviewer-purpose complimentary sample tenant are verified.
 The web deployment must opt in separately. An ordinary QA tenant is not a

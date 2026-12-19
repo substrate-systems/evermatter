@@ -1,4 +1,4 @@
-"""Apple Silicon (Metal) acceleration gate for exomem.
+"""Apple Silicon (Metal) acceleration gate for Evermatter.
 
 Confirms the GPU paths work on this Mac:
 - torch sees the MPS (Metal) backend, and accel.select_device() picks it for bge/CLIP

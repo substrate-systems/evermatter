@@ -35,6 +35,7 @@ from epistemic.corpora.context_activation import (
     _planning_manifest,
     _records_manifest,
 )
+from evermatter.env_compat import SETTING_PREFIXES
 
 CORPUS_ID = "recall-japanese-vault-v1"
 BACKGROUND_SEED = 20260923
@@ -274,7 +275,7 @@ def build_corpus(root: Path) -> dict[str, str]:
         result = runtime / "result.json"
         request.write_text(json.dumps({"root": str(root)}), encoding="utf-8")
         environment = {
-            key: value for key, value in os.environ.items() if not key.startswith("EVERMATTER_")
+            key: value for key, value in os.environ.items() if not key.startswith(SETTING_PREFIXES)
         }
         environment.update(
             {

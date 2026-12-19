@@ -208,7 +208,7 @@ def _clean_env(home: Path, vault: Path) -> dict[str, str]:
             # Logs are the one piece of process state `resolve_log_dir()` puts
             # somewhere machine-global rather than under HOME (#569), so
             # isolating HOME is not enough: an installed server started here
-            # opens the same `exomem.log` as any exomem service already running
+            # opens the same `exomem.log` as any Evermatter service already running
             # on this machine, and on Windows the second opener gets EACCES and
             # the whole run dies at `initialize` with "Connection closed". CI
             # never sees it because nothing else is running there; a developer
@@ -2787,7 +2787,7 @@ def _lease_coordinator_ready(url: str) -> bool:
 def _port_is_held(port: int) -> bool:
     """Whether another socket holds ``port`` now, so a server cannot bind it.
 
-    The check binds the port instead of reading the server's output, because the exomem service
+    The check binds the port instead of reading the server's output, because the Evermatter service
     logs a failed bind to its own log file.
     """
     probe = socket.socket()
@@ -2992,6 +2992,7 @@ def _lease_replica_env(
 ) -> dict[str, str]:
     env = _clean_env(home, vault)
     env["EVERMATTER_REST_API_KEY"] = "e2e-rest-key"
+    env["EVERMATTER_WRITER_LEASE_TOPOLOGY"] = "single-host"
     env["EVERMATTER_WRITER_LEASE_URL"] = coord_url
     env["EVERMATTER_WRITER_LEASE_VAULT_ID"] = _LEASE_VAULT_ID
     env["EVERMATTER_WRITER_LEASE_REPLICA_ID"] = replica_id

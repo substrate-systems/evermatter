@@ -22,7 +22,7 @@ import pytest
 
 from evermatter import commands, image_view, server
 
-pytestmark = [pytest.mark.frame_codecs, pytest.mark.skipif(
+pytestmark = [pytest.mark.frame_codecs, pytest.mark.usefixtures("lineage_read_time"), pytest.mark.skipif(
     __import__("os").name != "posix", reason="the decode child's limits are POSIX")]
 pytest.importorskip("PIL")
 
@@ -75,26 +75,89 @@ def test_cloud_read_decodes_only_in_the_child(vault, cloud_images, monkeypatch):
     assert shown["original_pixels"] == [900, 600]
 
 
+def test_cloud_box_recipe_has_no_bearer_link_with_signing_configured(vault, cloud_images, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://archive.example")
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "cloud-image-test-signing-authority")
+    path = _store_photo(vault)
+
+    [view] = _read(vault, path=path, region=[0.1, 0.1, 0.4, 0.4]).structured_content["images"]
+
+    assert view["derivative"]["path"] == path
+    assert "box_link" not in view
+
+
+def test_cloud_crop_save_keeps_lineage_for_the_verified_login(vault, cloud_images, source_schema, tmp_path, monkeypatch):
+    import base64
+    import json
+
+    from test_image_view import _flat_png, _save_panel
+
+    from evermatter import cloud_cell, cloud_origin, preserve, source_imports, transcript_links
+    from evermatter import vault as pages
+    from evermatter.governance.principal import RequestPrincipal, request_scope
+
+    original = _flat_png(80, 40)
+    parent = preserve.preserve(
+        vault, scope="Test", category="photo", filename="panels.png", content_stream=io.BytesIO(original),
+        text="Two panels.",
+    )
+    login = cloud_origin.RequestOrigin(cloud_origin.Origin(
+        tenant_id="tenant-1", cell_id="image-test", client_id="gateway-client", grant_id="grant-1",
+        family_id="family-1", resource="https://cloud.example.test",
+    ), None)
+    with cloud_origin.bound(login):
+        who = cloud_origin.with_origin(RequestPrincipal(
+            audience_id="owner", surface="mcp", issuer_family=cloud_cell.issuer_family(login.origin.cell_id),
+        ))
+        with request_scope(who):
+            result = commands.op_read_media(
+                vault, media="image", path=parent.path, max_side="original", region=[0, 0, 0.5, 1],
+            )
+            [view] = result.structured_content["images"]
+            png = base64.b64decode(result.content[1].data)
+            saved = _save_panel(vault, source_schema, tmp_path, monkeypatch, png, view["derivative"])
+
+    [receipt_path] = source_imports.receipt_root(vault).glob("*.json")
+    receipt = json.loads(receipt_path.read_bytes())
+    fields = pages.parse_frontmatter((vault / saved["page"]).read_text())[0]
+    assert fields["sources"] == [transcript_links.link_to(parent.sidecar_path)]
+    assert receipt["derivative"]["verdict"] == "verified"
+    assert (vault / parent.path).read_bytes() == original
+
+
 def test_child_answer_bounds_refuse_malformed_and_oversized_frames(vault, cloud_images):
     """Failure caught: a garbage or oversized child frame reaching the model."""
-    limit = image_view.DEFAULT_INLINE_BYTES
+    import json
+
+    request = image_view.ViewRequest(side=256, inline_bytes=4096, inline_side=256, call_bytes=4096, tile_side=256)
+
+    def frame(meta: dict, payload: bytes = b"") -> io.BytesIO:
+        head = json.dumps(meta).encode()
+        return io.BytesIO(struct.pack("!I", len(head)) + head + payload)
 
     for bad in (b"", b"xx", struct.pack("!I", image_view.FRAME_META_MAX + 1) + b"0" * 5000):
         with pytest.raises(image_view.ImageViewError, match="IMAGE_UNDECODABLE"):
-            image_view._read_frame(io.BytesIO(bad), "p.jpg", limit)
+            image_view._read_frame(io.BytesIO(bad), "p.jpg", request)
 
-    meta = b'{"original":[1,1],"size":[1,1],"taken_at":null,"shrunk":false}'
+    jpeg = b"\xff\xd8" + b"\x00" * 16 + b"\xff\xd9"
+    part = {"length": len(jpeg), "format": "jpeg", "pixels": [1, 1], "box": [0, 0, 1, 1], "scale": 1.0,
+            "encoder": "e", "lossy": True, "lossy_reason": "r", "tile": None, "shrunk": False}
+    meta = {"original": [1, 1], "taken_at": None, "decoder": "d", "grid_bound": 1,
+            "grid": {"side": 1, "columns": 1, "rows": 1, "image": [1, 1]}, "parts": [part]}
+    assert image_view._read_frame(frame(meta, jpeg), "p.jpg", request).parts[0].data == jpeg
     with pytest.raises(image_view.ImageViewError, match="IMAGE_UNDECODABLE"):
-        image_view._read_frame(io.BytesIO(struct.pack("!I", len(meta)) + meta + b"not a jpeg"), "p.jpg", limit)
+        image_view._read_frame(frame(meta, b"not a jpeg" + b"\x00" * 10), "p.jpg", request)
+    # A part that names PNG must be one: a format the parent does not check would reach the model unlabelled.
+    with pytest.raises(image_view.ImageViewError, match="IMAGE_UNDECODABLE"):
+        image_view._read_frame(frame({**meta, "parts": [{**part, "format": "png"}]}, jpeg), "p.jpg", request)
 
     # A payload past the byte bound refuses whole; served truncated, it would render corrupt.
-    oversized = struct.pack("!I", len(meta)) + meta + b"\xff\xd8\xff\xe0" + b"\x00" * 64
+    big = b"\xff\xd8" + b"\x00" * 9000 + b"\xff\xd9"
     with pytest.raises(image_view.ImageViewError, match="IMAGE_UNDECODABLE"):
-        image_view._read_frame(io.BytesIO(oversized), "p.jpg", 16)
+        image_view._read_frame(frame({**meta, "parts": [{**part, "length": len(big)}]}, big), "p.jpg", request)
 
-    meta = b'{"error":"IMAGE_TOO_LARGE","smaller_helps":true}'
     with pytest.raises(image_view.ImageViewError, match="IMAGE_TOO_LARGE.*smaller max_side"):
-        image_view._read_frame(io.BytesIO(struct.pack("!I", len(meta)) + meta), "p.jpg", limit)
+        image_view._read_frame(frame({"error": "IMAGE_TOO_LARGE", "smaller_helps": True}), "p.jpg", request)
 
 
 def test_hostile_inputs_answer_the_personal_codes(vault, cloud_images):

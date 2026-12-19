@@ -33,7 +33,7 @@ def _assert_contract(text: str) -> None:
     contract = semantic_authoring.AUTHORING_CONTRACT
     concise = semantic_authoring.render_concise()
     assert concise in normalized
-    assert f"exomem-semantic-authoring:v{contract.version}" in normalized
+    assert f"evermatter-semantic-authoring:v{contract.version}" in normalized
     assert contract.content_digest in normalized
 
 
@@ -227,6 +227,26 @@ def test_every_authoring_archive_is_standalone(tmp_path: Path) -> None:
             )
 
 
+def test_reference_retargeting_touches_only_markdown_link_targets() -> None:
+    text = (
+        "Read [the contract](references/semantic-authoring.md) and "
+        "[its section](references/writing.md#people-and-the-owners-page); "
+        "the literal path references/notes.md in prose is not a link, "
+        "nor is `[a](references/code.md)` in code. "
+        "An angle form [angle](<references/angle.md>) and an "
+        "[unrelated](guides/other.md) one round it out."
+    )
+
+    retargeted = package_module._retarget_shared_references(text)
+
+    assert "](../evermatter/references/semantic-authoring.md)" in retargeted
+    assert "](../evermatter/references/writing.md#people-and-the-owners-page)" in retargeted
+    assert "](<../evermatter/references/angle.md>)" in retargeted
+    assert "](guides/other.md)" in retargeted
+    assert "path references/notes.md in prose" in retargeted
+    assert "`[a](references/code.md)`" in retargeted
+
+
 def test_packaging_rejects_authoring_workflow_that_only_references_core(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -390,3 +410,23 @@ def test_every_workflow_carries_the_same_preamble() -> None:
         preambles[skill.parent.name] = body.split(f"# {skill.parent.name}\n", 1)[1].split("\n## ", 1)[0].strip()
     assert len(preambles) == 9
     assert len(set(preambles.values())) == 1, preambles
+
+
+SCHEMA_ROOT = Path(__file__).resolve().parents[1] / "src" / "evermatter" / "_scaffold" / "_Schema"
+
+
+def memory_connectors_block(skill: Path) -> str:
+    """The text of a skill's `## Memory connectors` section: the multi-connector write rules."""
+    body = skill.read_text(encoding="utf-8")
+    assert "\n## Memory connectors\n" in body, skill.parent.name
+    return body.split("\n## Memory connectors\n", 1)[1].split("\n## ", 1)[0].strip()
+
+
+def test_every_skill_carries_the_same_memory_connectors_block() -> None:
+    """The core skill and the nine workflows repeat the multi-connector write rules, since a workflow read alone
+    must still obey them. Skills cannot import and no packager injects the block, so this keeps the ten copies
+    in step: an edit must reach all. `test_serving_vault` keeps the server's own wording of the rules in step."""
+    skills = [SCHEMA_ROOT / "SKILL.md", *sorted((SCHEMA_ROOT / "workflow-skills").glob("*/SKILL.md"))]
+    blocks = {skill.parent.name: memory_connectors_block(skill) for skill in skills}
+    assert len(blocks) == 10
+    assert len(set(blocks.values())) == 1, blocks

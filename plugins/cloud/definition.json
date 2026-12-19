@@ -1,12 +1,12 @@
 {
   "name": "evermatter",
   "display_name": "Evermatter",
-  "description": "Evermatter is a living knowledge base for your AI assistants, not a dump of chat history. It preserves decisions, sources, evidence, relationships, plans, and useful conclusions as organised knowledge you can revisit, correct, and build on.\n\nAs you work, Evermatter helps your assistant bring relevant context forward, connect ideas, identify what has changed, and preserve lasting outcomes when your settings and assistant support it. Answers can point back to the notes and evidence behind them. Outdated information can be reviewed or superseded instead of silently piling up.\n\nPick up projects in another conversation or across supported AI assistants connected to the same Evermatter account. Evermatter does not automatically import your past conversations or access arbitrary files on your device. Connect an existing Evermatter account; registration, invitations, and billing are handled separately on the website.",
-  "claude_summary": "Evermatter is a living knowledge base for your AI assistants. It keeps decisions, sources, evidence and conclusions as organised knowledge, brings the relevant context forward as you work, and preserves what matters, with answers that point back to their evidence.",
+  "description": "Evermatter is living memory and knowledge for your AI assistants, not a dump of chat history. It preserves decisions, sources, evidence, relationships, plans, and useful conclusions as organised knowledge you can revisit, correct, and build on.\n\nAs you work, Evermatter helps your assistant bring relevant context forward, connect ideas, identify what has changed, and preserve lasting outcomes when your settings and assistant support it. Answers can point back to the notes and evidence behind them. Outdated information can be reviewed or superseded instead of silently piling up.\n\nPick up projects in another conversation or across supported AI assistants connected to the same Evermatter account. Evermatter does not automatically import your past conversations or access arbitrary files on your device. Connect an existing Evermatter account; registration, invitations, and billing are handled separately on the website.",
+  "claude_summary": "Evermatter is living memory and knowledge for your AI assistants. It keeps decisions, sources, evidence and conclusions as organised knowledge, brings the relevant context forward as you work, and preserves what matters, with answers that point back to their evidence.",
   "release_notes": {
-    "openai": "Updates the Dot E branding and memory workflow guidance. Connect an existing Evermatter account through OAuth. Includes skills and the remote MCP connection, without lifecycle hooks or local service credentials.",
+    "openai": "Brings Evermatter's memory and knowledge skills and tools to ChatGPT. Connect an existing Evermatter account through OAuth. Includes skills and the remote MCP connection, without lifecycle hooks or local service credentials.",
     "claude": "Ships skills and the remote MCP connection for Claude Chat, Cowork and Claude Code, without command hooks or local scripts. Connect an existing Evermatter account through OAuth. The full Evermatter plugin adds lifecycle hooks.",
-    "claude-hooks": "Updates the Dot E branding and memory workflow guidance. Trusted lifecycle hooks support activation, governed capture and local continuation on supported Claude Code and Cowork installations. Claude Chat uses the MCP connection and skills without command hooks.",
+    "claude-hooks": "Updates the Evermatter icon and memory workflow guidance. Trusted lifecycle hooks support activation, governed capture and local continuation on supported Claude Code and Cowork installations. Claude Chat uses the MCP connection and skills without command hooks.",
     "claude-connector-hooks": "Adds Evermatter's lifecycle hooks and skills to an Evermatter connection your account already has, such as a self-hosted server or a separately added connector, without bundling a second MCP server. Hooks support activation, governed capture and local continuation on supported Claude Code and Cowork installations.",
     "claude-server": "Served by your own Evermatter server: one upload brings the connection to that server, Evermatter's skills and its lifecycle hooks. Hooks support activation, governed capture and local continuation on supported Claude Code and Cowork installations."
   },
@@ -22,13 +22,23 @@
     "claude.zip": "evermatter-claude.zip",
     "claude-hooks.zip": "evermatter-claude-hooks.zip",
     "openai.zip": "evermatter-openai.zip",
+    "gemini.zip": "linux.evermatter.zip",
     "release.json": "evermatter-release.json"
   },
+  "openai_auth": {"type": "oauth", "client": {"mode": "cimd"}, "authorizationUrl": "https://evermatter.ai/api/evermatter/oauth/authorize", "tokenUrl": "https://evermatter.ai/api/evermatter/oauth/token"},
   "claude_code_marketplace": {
     "repository": "substrate-systems/evermatter-plugins",
     "name": "evermatter"
   },
+  "release_asset_aliases": {
+    "gemini.zip": ["darwin.evermatter.zip", "win32.evermatter.zip"]
+  },
   "edition_identities": {
+    "claude": {
+      "shared_references": true,
+      "max_text_bytes": 512000,
+      "max_text_bytes_reason": "The Claude directory refuses a new plugin from an unverified organization with more than 500 KiB of non-image text, so this edition ships one copy of the references, in the core skill."
+    },
     "claude-hooks": {
       "listed": false,
       "display_name": "Evermatter",
@@ -52,7 +62,7 @@
   },
   "author": {
     "name": "Substrate Systems OÜ",
-    "url": "https://substratesystems.io"
+    "url": "https://evermatter.ai"
   },
   "homepage": "https://evermatter.ai",
   "repository": "https://github.com/substrate-systems/evermatter",
@@ -67,6 +77,6 @@
     "mcp",
     "notes"
   ],
-  "short_description": "Proactive, grounded AI memory",
-  "claude_tagline": "Living knowledge, proactively grounded in sources"
+  "short_description": "Memory and knowledge for AI",
+  "claude_tagline": "Living memory and knowledge, grounded in sources"
 }

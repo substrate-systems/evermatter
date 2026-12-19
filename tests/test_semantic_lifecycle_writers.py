@@ -1734,7 +1734,9 @@ def test_directory_review_validation_does_not_truncate_actionable_pages(
     assert validation.semantic is not None
     assert len(validation.semantic["relation_review_requests"]) == 33
     assert validation.semantic["truncation"]["byte_budget"] == 120 * 1024
-    assert validation.semantic["omitted_counts"]["contract_results"] == 1
+    # The budget drops contract results, never the review requests. How many it drops follows the size of each
+    # result, which grows when a remediation names the relations that settle it, so the count is not pinned.
+    assert validation.semantic["omitted_counts"]["contract_results"] >= 1
     assert len(json.dumps(validation.semantic).encode("utf-8")) < 120 * 1024
     assert (tmp_path / trashed.trash_path).is_dir()
 

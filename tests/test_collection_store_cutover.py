@@ -1,4 +1,4 @@
-"""`exomem collections cutover`: every structured collection to SQLite-only storage (OpenSpec
+"""`evermatter collections cutover`: every structured collection to SQLite-only storage (OpenSpec
 move-structured-collections-to-sqlite C3.1 and C4.1, design §17).
 
 The vault is invented and holds the shapes a production vault holds before the cutover: Records
@@ -119,7 +119,7 @@ def settled(root, cid):
 
 
 def cutover(root, *arguments, operator=True):
-    """`exomem collections cutover`, the operator credential set only in the apply shell."""
+    """`evermatter collections cutover`, the operator credential set only in the apply shell."""
     with pytest.MonkeyPatch.context() as shell:
         if operator:
             shell.setenv(OPERATOR, "operator")

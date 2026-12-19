@@ -295,6 +295,30 @@ def decode(cell: object, kind: str, metadata: FieldMetadata, *, max_bytes: int) 
     return _render(value.coordinate, value.spelling, max_bytes)
 
 
+def utc_text(value: TemporalView | str) -> str | None:
+    """An instant as fixed-width UTC text with microseconds (``YYYY-MM-DDTHH:MM:SS.ffffffZ``), or None.
+
+    A native value renders from its coordinate, which the codec's range and precision checks already
+    proved; no local spelling is built. Text goes through the query instant parser. None means the value
+    names no exact instant: an unzoned or otherwise unparsable spelling, or one outside the calendar.
+    Fixed width is what makes this text sort and compare as the instants do.
+    """
+    if type(value) is TemporalView:
+        coordinate = value.coordinate
+    else:
+        try:
+            coordinate = _coordinate(parse_instant(value))
+        except (ScalarValueError, ValueError, TypeError, OverflowError):
+            return None
+    if not 0 <= coordinate < _COORDINATE_LIMIT:
+        return None
+    days, rest = divmod(coordinate, _MICROSECONDS_PER_DAY)
+    seconds, micros = divmod(rest, 1000000)
+    hours, seconds = divmod(seconds, 3600)
+    minutes, seconds = divmod(seconds, 60)
+    return f"{dt.date.fromordinal(days + 1).isoformat()}T{hours:02}:{minutes:02}:{seconds:02}.{micros:06}Z"
+
+
 def operand(cell: object, kind: str, metadata: FieldMetadata, *, max_bytes: int) -> int:
     """Apply the existing query parser; lexical storage never widens query admission."""
     if type(cell) is str:

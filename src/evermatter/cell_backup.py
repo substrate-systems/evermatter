@@ -149,11 +149,11 @@ def _backup_report(snapshot: str, captured_at: str, *, collect: bool, started: f
     except OSError:
         pass
     vault = str(DATA / "vault")
-    census = _run(["timeout", str(CENSUS_SECONDS), "exomem", "cell-media-census", "--vault", vault],
+    census = _run(["timeout", str(CENSUS_SECONDS), "evermatter", "cell-media-census", "--vault", vault],
                   stdout=subprocess.PIPE)
     _append_report(b"\n" + (census.stdout.rstrip(b"\n") if not census.returncode
                             else f"unknown unknown {captured_at}".encode("ascii")))
-    storage = _run(["timeout", str(STORAGE_SECONDS), "exomem", "cell-media-storage", "--vault", vault],
+    storage = _run(["timeout", str(STORAGE_SECONDS), "evermatter", "cell-media-storage", "--vault", vault],
                    stdout=subprocess.PIPE)
     unknown_storage = json.dumps({
         "captured_at": captured_at, "vault_bytes": None, "media_used_bytes": None, "media_observed_at": None,
@@ -163,7 +163,7 @@ def _backup_report(snapshot: str, captured_at: str, *, collect: bool, started: f
         remaining = COLLECT_BY_SECONDS - (time.monotonic() - started)
         line = b""
         if remaining > 0:
-            result = _run(["timeout", str(remaining), "exomem", "cell-media-collect", "--snapshot", snapshot,
+            result = _run(["timeout", str(remaining), "evermatter", "cell-media-collect", "--snapshot", snapshot,
                            "--manifest-path", str(MEDIA_MANIFEST)], stdout=subprocess.PIPE)
             # The collector reports its progress even if it exits nonzero or stops on SIGTERM.
             line = (result.stdout or b"").rstrip(b"\n")
@@ -198,7 +198,7 @@ def _take_snapshot(cell_id: str, *, collects: bool, tag: str | None) -> str | No
 
 def backup_main(argv: list[str]) -> int:
     started = time.monotonic()
-    parser = _Parser(prog="exomem cell-backup", allow_abbrev=False)
+    parser = _Parser(prog="evermatter cell-backup", allow_abbrev=False)
     parser.add_argument("--retention", choices=RETENTION, required=True)
     parser.add_argument("--captured-at", required=True)
     try:
@@ -214,8 +214,12 @@ def backup_main(argv: list[str]) -> int:
     cloud_grant.check_repository(operation="backup", cell_id=cell_id)
     try:
         from .vault import _is_vault
+        from .vault_store import readonly
 
-        is_vault = _is_vault(DATA / "vault")
+        # The Job mounts the stopped cell's volume, or the hold's clone, read-only, and nothing writes it. The live
+        # store reader cannot open a store there, so a vault whose sentinel only its store holds failed the check.
+        with readonly.clone_reads():
+            is_vault = _is_vault(DATA / "vault")
     except Exception:  # noqa: BLE001 -- a check that cannot run says nothing about the volume.
         return _fail("BACKUP_VAULT_CHECK_FAILED")
     if not is_vault:
@@ -224,7 +228,7 @@ def backup_main(argv: list[str]) -> int:
     if collects:
         try:
             with MEDIA_MANIFEST.open("wb") as manifest:
-                _run(["timeout", str(MANIFEST_SECONDS), "exomem", "cell-media-manifest", "--vault", str(DATA / "vault")],
+                _run(["timeout", str(MANIFEST_SECONDS), "evermatter", "cell-media-manifest", "--vault", str(DATA / "vault")],
                      stdout=manifest)
         except OSError:
             # A missing manifest also fails the subsequent restic backup if it cannot read the path.
@@ -266,7 +270,7 @@ def _restore_clone() -> int:
 
 
 def restore_main(argv: list[str]) -> int:
-    parser = _Parser(prog="exomem cell-restore", allow_abbrev=False)
+    parser = _Parser(prog="evermatter cell-restore", allow_abbrev=False)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--snapshot")
     source.add_argument("--from-clone", action="store_true")

@@ -785,7 +785,11 @@ def _step15(options: Options, state: State) -> str:
             variables.extend(["--vars", lines[index + 1]])
     if not variables:
         raise RotationError("failed", "exit 1", 1)
-    env = {**os.environ, "EXOMEM_SECRET_TMPFS_DIR": str(options.work_dir)}
+    # The earlier name is dropped: the script refuses a child that holds both names with different values.
+    env = {
+        **{name: value for name, value in os.environ.items() if name != "EXOMEM_SECRET_TMPFS_DIR"},
+        "EVERMATTER_SECRET_TMPFS_DIR": str(options.work_dir),
+    }
     result = _run_quiet(
         [
             str(options.repo_root / "infra/scripts/ansible_with_sops.sh"),

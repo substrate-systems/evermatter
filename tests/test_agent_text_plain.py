@@ -8,7 +8,7 @@ against the published surface.
 
 Covered text: every tool's description and field descriptions (typed wire models, the
 passthrough commands' docstrings, the door schemas), `SERVER_INSTRUCTIONS` and the hook
-nudge texts in `_hooks/exomem_retrieve_nudge.py`. Server instructions and hook texts
+nudge texts in `_hooks/evermatter_retrieve_nudge.py`. Server instructions and hook texts
 resolve against every tool; a tool's own text resolves against its own schema, its leaf
 parameters (`options`/`fields` rare knobs), all tool names, the reply keys
 `REPLY_CONTRACT_KEYS` below holds, and — for `read_instructions` and the two
@@ -20,11 +20,16 @@ from __future__ import annotations
 import inspect
 import re
 import typing
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
-from evermatter import public_surface, public_tools, read_next_action
+from test_agent_upload_handoff import upload_env  # noqa: F401 - `upload_env` is the fixture
+
+from evermatter import commands as commands_module
+from evermatter import planning, public_surface, public_tools, read_next_action
 from evermatter import server as server_module
-from evermatter._hooks import exomem_retrieve_nudge as nudge
+from evermatter._hooks import evermatter_retrieve_nudge as nudge
+from evermatter.governance import principal
 
 #: The reply keys every tool reply may carry, so a description can name them. `limits` is the recall
 #: reply's not-checked list; `more` and `continuation` page a read; `retry` and `candidates` belong
@@ -38,6 +43,9 @@ REPLY_CONTRACT_KEYS = (
     "candidates",
     "more",
     "continuation",
+    # Every reply carries the serving vault's `store` block (serving-vault-identity); rule 3 names its id.
+    "store.vault_id",
+    "vault_id",
 )
 
 _BACKTICK = re.compile(r"`([^`\s]+)`")
@@ -50,9 +58,11 @@ _UPPER = re.compile(r"\b[A-Z][A-Z0-9_]{2,}\b")
 def _tokens(text: str) -> set[str]:
     found = set(_BACKTICK.findall(text))
     bare = _BACKTICK.sub(" ", text)
+    # A qualified operation is one identifier. Its suffix need not be a standalone tool or field.
+    found.update(_DOTTED.findall(bare))
+    bare = _DOTTED.sub(" ", bare)
     found.update(_SNAKE.findall(bare))
     found.update(_CAMEL.findall(bare))
-    found.update(_DOTTED.findall(bare))
     found.update(_UPPER.findall(bare))
     return {token.rstrip(".,;:") for token in found}
 
@@ -109,6 +119,9 @@ def _tool_allowed(name: str, wire: public_tools.WireTool, commands) -> set[str]:
     allowed.update(public_surface.DOORS.values())
     allowed.update(public_surface.PASSTHROUGH_COMMANDS.values())
     allowed.update(REPLY_CONTRACT_KEYS)
+    if any(route.command == "plan_memory" for route in wire.routes):
+        # A plan write that sets a window field adds both to the plan's item schema, so they resolve on every plan tool.
+        allowed.update(planning.WINDOW_FIELDS)
     # Door operations resolve on every surface: any agent may call them through a door.
     for ops in commands["surface"].doors.values():
         allowed.update(ops)
@@ -198,16 +211,36 @@ def _check(texts: Mapping[str, str], allowed: set[str], where: str) -> list[str]
     return bad
 
 
-def test_every_agent_text_identifier_resolves():
-    from evermatter import commands as commands_module
+def _key_paths(value: Any, prefix: str = "") -> set[str]:
+    paths: set[str] = set()
+    if isinstance(value, Mapping):
+        for key, child in value.items():
+            paths.add(prefix + key)
+            paths |= _key_paths(child, f"{prefix}{key}.")
+    return paths
 
+
+def _upload_reply_fields(upload_env) -> set[str]:  # noqa: F811
+    """The key paths of one reply the server serves for `upload`, so a description naming one resolves."""
+    vault, who, *_ = upload_env
+    with principal.request_scope(who):
+        reply = commands_module.op_preserve_artifacts(vault, scope="Test", category="Audio",
+                                                      upload={"path": "/data/board pack.pdf"})
+    return _key_paths(reply)
+
+
+def test_every_agent_text_identifier_resolves(upload_env):  # noqa: F811
     surface = public_surface.public_surface()
     registry = {c.name: c for c in commands_module.PRODUCT_COMMANDS}
     ctx = {"surface": surface, "registry": registry}
 
     bad: list[str] = []
+    upload_reply = _upload_reply_fields(upload_env)
     for name, wire in public_tools.TOOLS.items():
-        bad += _check(_wire_texts(wire), _tool_allowed(name, wire, ctx), name)
+        allowed = _tool_allowed(name, wire, ctx)
+        if name in ("save_source", "save_evidence"):
+            allowed |= upload_reply
+        bad += _check(_wire_texts(wire), allowed, name)
     for command, public in public_surface.PASSTHROUGH_COMMANDS.items():
         cmd = registry[command]
         allowed = set(public_surface._params(command))

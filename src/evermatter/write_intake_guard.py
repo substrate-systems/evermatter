@@ -267,7 +267,7 @@ def _hold_bound(vault_root: Any, custody: operation_entries.Custody, leaf: Mappi
         if custody.target_values(leaf) == custody.target_values(kept.original):
             raise changed(vault_root, kept, None)
         return Held(target.leaf, False)
-    if _states_another_version(custody, leaf, guards) or any(
+    if _states_another_version(custody, leaf, guards, bound=True) or any(
         spec.reading in ("checked", "content_hash") and target.content_hash != guards[_name(spec)]
         for spec in custody.guard
     ) or target.unit is not None and guards.get("expected_fingerprint") != target.unit.fingerprint:
@@ -333,8 +333,14 @@ def _named_by_id(custody: operation_entries.Custody, leaf: Mapping[str, Any]) ->
 
 
 def _states_another_version(custody: operation_entries.Custody, leaf: Mapping[str, Any],
-                            guards: Mapping[str, Any]) -> bool:
-    """Whether the merged call states a version of its row other than the recorded one."""
+                            guards: Mapping[str, Any], *, bound: bool = False) -> bool:
+    """Whether the merged call states a version of its row other than the recorded one.
+
+    On the `bound` path, an `item_ref` guard that the recorded guards lack is skipped: a row that an earlier release
+    kept, or one whose call named its unit by reference, recorded no unit id, and the recorded page hash already
+    refuses every change that a unit id would refuse. The collection path keeps the strict comparison, where a
+    missing `item_ref` guard means that the call stated its version by `as_sent` guards.
+    """
     for guard in custody.guard:
         if guard.reading == "checked":
             continue  # The field is a locator. Its version is compared separately.
@@ -344,6 +350,8 @@ def _states_another_version(custody: operation_entries.Custody, leaf: Mapping[st
             continue
         if guard.reading == "item_ref":
             if not operation_entries._states_version(value):  # noqa: SLF001 - a key states none
+                continue
+            if bound and name not in guards:
                 continue
             value = _versioned(value, custody.profile)
         if guard.reading == "content_hash" and page_ids.is_page_id(value) and isinstance(guards.get(name), str):

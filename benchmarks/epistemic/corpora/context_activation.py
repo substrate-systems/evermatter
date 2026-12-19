@@ -66,6 +66,8 @@ from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
 
+from evermatter.env_compat import SETTING_PREFIXES
+
 FIXTURE_SET_ID = "context-activation-fixtures-v1"
 CORPUS_ID = "context-activation-corpus-v5"
 
@@ -2141,7 +2143,7 @@ def build_corpus(
         )
 
         environment = {
-            key: value for key, value in os.environ.items() if not key.startswith("EVERMATTER_")
+            key: value for key, value in os.environ.items() if not key.startswith(SETTING_PREFIXES)
         }
         inherited_pythonpath = environment.get("PYTHONPATH", "")
         environment.update(

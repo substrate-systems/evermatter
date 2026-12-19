@@ -1,7 +1,7 @@
 """The owner's face operations: `faces.status`, `faces.set`, `faces.name` and `faces.delete` (design D9, D11).
 
 Each action first asks `face_search.require_owner`, which decides from the caller's principal alone, so
-no other caller ever opens the face store. Turning faces on happens only in `exomem faces on`, run by a
+no other caller ever opens the face store. Turning faces on happens only in `evermatter faces on`, run by a
 person who reads the disclosure and types the confirmation; `faces.set` with on answers every agent
 surface with that disclosure and the command, and changes nothing.
 """
@@ -325,7 +325,7 @@ def turn_off(vault_root: Path) -> dict[str, Any]:
             # The release that wrote the store still reads faces as on; an off recorded nowhere would be lost there.
             raise OpError(
                 "FACES_UNREADABLE",
-                "A newer release of Exomem wrote the face data, so this release cannot turn faces off. Nothing changed.",
+                "A newer release of Evermatter wrote the face data, so this release cannot turn faces off. Nothing changed.",
                 "Turn faces off in the release that wrote the face data, or the owner erases it with faces.delete.",
                 details={"error": str(error)},
             ) from error

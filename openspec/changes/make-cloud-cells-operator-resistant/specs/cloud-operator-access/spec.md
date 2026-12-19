@@ -184,7 +184,7 @@ The descriptions SHALL also disclose that:
 - root on a node can suppress or forge events before they leave it, so the record shows what it received, not everything that happened;
 - the provider account owner can regain control of a server through the provider console;
 - in tenant-locked mode, while the cell is unlocked, a deliberate attack on the node that runs it can still reach its content;
-- in tenant-locked mode, losing every unlock method, the recovery code and any contact code while the cell is locked loses the vault;
+- in tenant-locked mode, losing every unlock method, the recovery code and any contact code while the cell is locked loses the vault, and, when the account holds a passkey or an app, losing every code and the use of every sign-in factor loses it even while the cell is unlocked;
 - in tenant-locked mode, anyone with a code and access to the tenant's email can sign in as the tenant and read the vault;
 - anyone with access to the tenant's email alone, when the tenant has set up no passkey and no authenticator app, can sign in as the tenant and read the vault while the cell is unlocked;
 - in tenant-locked mode, the operator, and anyone who holds a control-database backup, holds an unlock password's wrap and check public key and could guess the password offline, while anyone else guesses online within a daily failure budget;
@@ -250,19 +250,19 @@ The record proves that a received event exists and when the shipper went silent.
 
 The platform SHALL derive each cell's access log from the access record into the control database.
 The control plane SHALL serve it while the cell is locked, stopped or deleted, until the log's retention ends.
-Entries SHALL appear within ten minutes of receipt. The log SHALL list:
+Received entries SHALL appear within ten minutes of receipt. The log SHALL list:
 - every received connect-subresource or Secret event in the cell's namespace;
 - every received node session on the node that hosted the cell at that time;
 - every break-glass credential issued while the cell ran;
 - every image or configuration change to the component that derives the log;
 - every gap in the record;
-- every owner export and grant that the control plane issued for the cell, an entry that catches mistakes, not a compromised control plane.
+- every control-database entry that the next requirement describes.
 
-Each entry SHALL give time, identity tier (routine, deploy, admin, or service for a credential that a running service holds), action and target.
+Each received entry SHALL give time, identity tier (routine, deploy, admin, or service for a credential that a running service holds), action and target.
 It SHALL show a stated reason only where a content-free structured source supplies one; otherwise the reason SHALL be unavailable.
 It SHALL NOT collect free-text reasons or copy arbitrary annotations into a reason.
 It SHALL NOT contain vault content, and it SHALL render every field as text.
-The log SHALL state that it lists what the record received.
+The log SHALL state that its received entries list what the record received.
 
 #### Scenario: Break-glass exec into a tenant's cell
 
@@ -292,3 +292,30 @@ The log SHALL state that it lists what the record received.
 
 - **WHEN** the access record has a gap while a cell runs
 - **THEN** that cell's access log shows the gap as a gap, not as an access
+### Requirement: The log lists control-database entries apart from the record
+
+A database trigger SHALL write an append-only entry for each owner export, signed import grant and cell deletion, whatever role wrote the row. The log SHALL list them apart from received entries, saying they catch mistakes, not a compromised control plane. Each entry SHALL show kind, time, signed state and path: "Marked by the application", "Not marked by the application" or "Path unknown: recorded before this log existed". The mark shows the path, not the author. It SHALL NOT hold a grant.
+
+#### Scenario: Control-plane issuance
+
+- **WHEN** an owner export, an operation grant for an import or a deletion is recorded for a cell
+- **THEN** that cell's access log lists it from the control database, labelled "Marked by the application" when the write carried the application's transaction setting and "Not marked by the application" otherwise, because the mark shows the path of a write, not who made it, with the limit that it catches mistakes, not a compromised control plane
+- **AND** another tenant's log does not show it
+- **AND** the entry holds no grant token
+
+#### Scenario: Entries that predate the trigger
+
+- **WHEN** the trigger is deployed
+- **THEN** earlier exports, signed import grants and deletions are filled in from their rows' own times, and their path shows as "Path unknown: recorded before this log existed"
+- **AND** a time that the database never recorded shows as unavailable
+
+#### Scenario: A hand-run statement that sets the mark
+
+- **WHEN** a database role other than the application's sets the application's transaction setting and records an export
+- **THEN** the log labels the entry "Marked by the application", because the mark shows the path of a write, not who made it
+
+#### Scenario: An import without a signed grant
+
+- **WHEN** an import runs while grant enforcement is off and no grant is signed
+- **THEN** the log does not list it, and says that imports without a signed grant are not listed
+

@@ -1,6 +1,6 @@
 """Compute mode — one per-machine knob that governs device + footprint policy.
 
-The mode answers "how much of this machine may exomem use?" and is the single
+The mode answers "how much of this machine may Evermatter use?" and is the single
 setting ~90% of users ever touch. It resolves to concrete policy the rest of the
 code reads: which torch device steady-state models load on (via `accel`), whether
 boot preloads models, and whether idle models are released.
@@ -36,7 +36,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import sys
 import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -68,6 +70,7 @@ _QUIET_ALIAS_ENV = "EVERMATTER_QUIET_MODE"
 _CONFIG_PATH_ENV = "EVERMATTER_CONFIG_PATH"
 _RELEASE_ENV = "EVERMATTER_RELEASE_GPU_WHEN_IDLE"
 _PRELOAD_ENV = "EVERMATTER_PRELOAD_MODELS"
+_PRELOAD_RERANKER_ENV = "EVERMATTER_PRELOAD_RERANKER"
 _WATCHER_MAX_EMBED_FILES_ENV = "EVERMATTER_WATCHER_MAX_EMBED_FILES"
 
 
@@ -114,7 +117,7 @@ def normalize(value: str | None) -> str | None:
 
 
 def windows_machine_wide_root() -> Path:
-    r"""The Windows machine-wide base every shared exomem path hangs off.
+    r"""The Windows machine-wide base every shared Evermatter path hangs off.
 
     Exported so callers import the fallback chain instead of re-deriving it,
     because the chain carries a constraint that is invisible once copied. The
@@ -149,7 +152,7 @@ def config_path() -> Path:
 
     On Windows the default is machine-wide (`%PROGRAMDATA%/evermatter/config.json`, or
     `%PROGRAMDATA%/exomem/config.json` on an install that has not moved, decided by
-    `install_names.windows_machine_dir`), NOT the user home: a service commonly runs as LocalSystem while the `exomem` CLI runs as
+    `install_names.windows_machine_dir`), NOT the user home: a service commonly runs as LocalSystem while the `evermatter` CLI runs as
     the logged-in user, and `~` resolves to two different profiles — so a home-relative
     file would let the CLI write one config the service never reads, silently breaking the
     live mode switch. ProgramData is shared (the CLI user creates+writes it; the service
@@ -165,11 +168,87 @@ def config_path() -> Path:
 
 def read_config() -> dict:
     """Parsed config dict; `{}` when missing or corrupt. Never raises."""
+    return _load_config()[0] or {}
+
+
+def _unique_settings(pairs):
+    settings = dict(pairs)
+    if len(settings) != len(pairs):
+        seen = set()
+        repeated = next(key for key, _ in pairs if key in seen or seen.add(key))
+        raise ValueError(f"it repeats the key {json.dumps(repeated)}")
+    return settings
+
+
+def _invalid_constant(value):
+    raise ValueError(f"it holds the non-standard constant {value}")
+
+
+def _finite_number(text):
+    value = float(text)
+    if value in (float("inf"), float("-inf")):
+        # A writer cannot write it back, so a file holding one is unreadable here, not a late write failure.
+        raise ValueError(f"it holds the out-of-range number {text}")
+    return value
+
+
+def _readable_integer(text):
     try:
-        data = json.loads(config_path().read_text("utf-8"))
-    except Exception:  # noqa: BLE001 — missing/corrupt config must degrade to default
-        return {}
-    return data if isinstance(data, dict) else {}
+        return int(text)
+    except ValueError:
+        # Python's own refusal of a very long integer names an interpreter switch no owner can act on.
+        raise ValueError(f"it holds a whole number too long to read ({len(text)} characters)") from None
+
+
+def config_state() -> tuple[dict | None, str | None]:
+    """The config as the strict reader sees it: its object, or None and the cause, never the file's path.
+
+    An empty object is a new installation. A repeated key or a non-standard constant can hide an
+    opt-out, so they make the file unreadable here; unrelated machine settings keep `read_config`.
+    """
+    return _load_config(
+        strict=True, object_pairs_hook=_unique_settings, parse_constant=_invalid_constant, parse_float=_finite_number,
+        parse_int=_readable_integer,
+    )
+
+
+def read_config_if_valid() -> dict | None:
+    """Return an empty object for a new installation and None for an unreadable configuration."""
+    return config_state()[0]
+
+
+def _dangling_link(path: Path) -> bool:
+    """Whether a symbolic link with no target hides the missing file: the file's own, or a folder's above it."""
+    for link in (path, *path.parents):
+        if link.exists():
+            # Everything above a path that resolves resolves too; the lenient hot path never walks at all.
+            return False
+        if link.is_symlink():
+            return True
+    return False
+
+
+def _load_config(strict: bool = False, **options) -> tuple[dict | None, str | None]:
+    try:
+        path = config_path()
+        try:
+            data = json.loads(path.read_text("utf-8"), **options)
+        except FileNotFoundError:
+            # A missing symlink target can hide an explicit opt-out; only the strict reader needs the answer.
+            if strict and _dangling_link(path):
+                return None, "a symbolic link to it, or to a folder above it, has no target"
+            return {}, None
+    except json.JSONDecodeError as error:
+        return None, f"it is not valid JSON ({error.msg} at line {error.lineno}, column {error.colno})"
+    except UnicodeDecodeError:
+        return None, "it is not UTF-8 text"
+    except OSError as error:
+        return None, f"it cannot be opened or read ({error.strerror or type(error).__name__})"
+    except ValueError as error:
+        return None, str(error)
+    except Exception:  # noqa: BLE001 — callers must still work when the machine config cannot be read
+        return None, "it cannot be read"
+    return (data, None) if isinstance(data, dict) else (None, "it is not a JSON object")
 
 
 def int_setting(name: str, default: int) -> int:
@@ -177,9 +256,19 @@ def int_setting(name: str, default: int) -> int:
     raw = os.environ.get(f"EVERMATTER_{name.upper()}") or read_config().get(name)
     try:
         value = int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return value if value > 0 else default
+
+
+def float_setting(name: str, default: float, *, low: float, high: float = math.inf) -> float:
+    """A finite number from `low` to `high`, read as `int_setting` reads; anything else is `default`."""
+    raw = os.environ.get(f"EVERMATTER_{name.upper()}") or read_config().get(name)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return value if math.isfinite(value) and low <= value <= high else default
 
 
 def resolve_mode() -> str:
@@ -196,7 +285,7 @@ def resolve_mode() -> str:
 
 
 def preload_models(mode_name: str | None = None) -> bool:
-    """Whether policy permits eager model preload (performance, or an explicit opt-in).
+    """Whether policy permits eager model preload. The reranker also needs preload_reranker().
 
     `EVERMATTER_PRELOAD_MODELS` (truthy/falsy) overrides the mode default. The override
     is read HERE rather than only in `warmup` so `resolved()` — and therefore
@@ -209,6 +298,23 @@ def preload_models(mode_name: str | None = None) -> bool:
     if override is not None and override.strip() != "":
         return _truthy(override)
     return (mode_name or resolve_mode()) == "performance"
+
+
+def preload_reranker(mode_name: str | None = None) -> bool:
+    """Whether model preload also loads the cross-encoder reranker.
+
+    Off macOS the reranker runs on torch, and loading it imports torch and its CUDA libraries
+    into the serving worker even when no request uses it.
+    So preload leaves it to its first use unless `EVERMATTER_PRELOAD_RERANKER` asks for it. On
+    macOS it keeps today's preload: there auto-rerank runs on the Metal GPU. Kept out of `resolved()`:
+    bootstrap serves that whole dict, and no agent acts on this value.
+    """
+    if not preload_models(mode_name):
+        return False
+    override = os.environ.get(_PRELOAD_RERANKER_ENV)
+    if override is not None and override.strip() != "":
+        return _truthy(override)
+    return sys.platform == "darwin"
 
 
 def preload_cpu_caches() -> bool:
@@ -296,13 +402,13 @@ def reap_models_when_idle() -> bool:
     """Whether the idle reaper may unload the MODEL singletons, as opposed to caches.
 
     Preload and idle-unload are contradictory promises about the same object.
-    Preload says no user request ever pays a model load; the reaper hands exactly
+    Preload says no user request pays the load of a model it preloaded; the reaper hands exactly
     that load to whichever request arrives after the idle window closes. That is
     how a process with `preload_models: true` still reports `module_loaded: false`
     and still logs cold loads long after boot — the preload ran, and was undone.
 
-    So preload pins the models it loaded. Caches keep reaping either way: they are
-    cheap to rebuild and nothing promised to hold them. An EXPLICIT
+    Preload pins all model slots. Even a reranker that loads on first use stays resident
+    after that use. The reaper can always drop caches because they are cheap to rebuild. An explicit
     `EVERMATTER_RELEASE_GPU_WHEN_IDLE` stays authoritative in both directions — an
     operator who asked for the VRAM back gets it, and pays the reload.
     """
@@ -319,14 +425,14 @@ def bulk_gpu_opted() -> bool:
 
     Only in performance mode, where the server already holds a CUDA context — so
     an in-server GPU rebuild adds no new idle-context floor. Normal/quiet keep
-    in-server rebuilds on CPU; the separate `exomem index` CLI process is where
+    in-server rebuilds on CPU; the separate `evermatter index` CLI process is where
     normal-mode onboarding gets the GPU (it frees the context on exit).
     """
     return not service_profile_enabled() and resolve_mode() == "performance"
 
 
 def resolved() -> dict:
-    """Diagnostic snapshot of the effective policy (for `exomem mode` / logs)."""
+    """Diagnostic snapshot of the effective policy (for `evermatter mode` / logs)."""
     from . import cloud_cell
 
     profile = cloud_cell.resource_policy()
@@ -358,6 +464,16 @@ def write_mode(value: str) -> Path:
     return write_config(data)
 
 
+class UnreadableConfig(ValueError):
+    """A settings write refused because the config it would replace cannot be read; nothing was changed."""
+
+    def __init__(self, path: Path, problem: str) -> None:
+        # The message reaches remote agents through the settings tool, so it names the file without its path.
+        super().__init__(f"this machine's Evermatter config file cannot be read: {problem}. The machine's owner "
+                         "repairs that file, then retries; nothing was changed")
+        self.path = path
+
+
 def write_config(data: dict) -> Path:
     """Replace the whole config file with `data`: synced, then renamed into place.
 
@@ -367,8 +483,14 @@ def write_config(data: dict) -> Path:
     `read_config` would read as `{}`.
     """
     path = config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    durable_write.replace_text(path, json.dumps(data, indent=2))
+    # Callers read leniently, so a damaged file reads as {} and a rewrite would drop an opt-out it holds.
+    if (problem := config_state()[1]) is not None:
+        raise UnreadableConfig(path, problem)
+    # Replace the link's target, not the link: a regular file in its place would leave the target unread.
+    target = path.resolve() if path.is_symlink() else path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # A number the strict reader accepts, such as 1e400, must not come back as Infinity, which it refuses.
+    durable_write.replace_text(target, json.dumps(data, indent=2, allow_nan=False))
     return path
 
 
@@ -452,7 +574,7 @@ def start_config_watch(interval: float = 10.0) -> threading.Thread | None:
     """Daemon that applies a config-file mode change live (idempotent).
 
     Polls `resolve_mode()` every `interval`s and calls `apply_live()` when it changes,
-    so `exomem mode <name>` takes effect on the running server within one interval — no
+    so `evermatter mode <name>` takes effect on the running server within one interval — no
     restart. Off via `EVERMATTER_DISABLE_MODE_WATCH`. Returns None when disabled/already up.
     """
     global _watch_thread, _applied_mode

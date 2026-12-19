@@ -33,6 +33,7 @@ from . import (
     document_forms,
     document_identity,
     duplicates,
+    image_lineage,
     indexes,
     lexstore,
     link_record,
@@ -75,6 +76,7 @@ from .vault import (
     filename_adjusted_warning,
     kb_root,
     parse_frontmatter,
+    plan_log_content,
     read_guarded_text,
     refuse_busy_if_planned_write_moved,
     render_wikilink_target,
@@ -224,6 +226,12 @@ class SourceArtifact:
     diarize: bool | None = None
     #: A declaration of the recording's separate microphones, read by `speech_tracks.declaration`.
     tracks: tuple[Track, ...] | None = None
+    #: The page of the recording that a correction reuses: its speech choices (`preserve.keep_speech_pins`) stay as
+    #: written unless `diarize` or `tracks` give them.
+    reused_page: str | None = None
+    #: The language a queued request of the reused recording asks for, as `preserve.asr_language_pin` reads it:
+    #: newer than the reused page's own pin, so it replaces that pin.
+    language_pin: tuple[str | None, bool] | None = None
 
 
 def source_artifact_name(filename: str) -> str:
@@ -547,12 +555,15 @@ def add(
     custody_only: bool | None = None,
     sensitivity: Sequence[str] | None = None,
     link: Mapping[str, str] | None = None,
+    discussion: str | None = None,
+    derivative: dict | None = None,
     transcript: str | None = None,
     _allocation: Mapping[str, str | None] | None = None,
     _prepare: Callable[[dict], None] | None = None,
     _validate_inputs: Callable[[], None] | None = None,
     import_capture: source_imports.ImportCapture | None = None,
     _import_resume: tuple[source_imports.Receipt, PathGuard] | None = None,
+    _derivative_declared_only: bool = False,
 ) -> AddResult:
     """Capture a raw source into the KB and update indexes/log atomically.
 
@@ -597,8 +608,9 @@ def add(
     the commit when the predecessor page or its receipt changed since.
 
     `link` is a validated link record (`link_record.validate`) that comes with an artifact: the page's provider
-    fields and its inert description. `transcript` is a text the client supplied for the artifact; the page records
-    it as `client-transcription`.
+    fields and its inert description. `discussion` is the page link of the Evidence page that keeps the post's comments
+    (`link_record.discussion_link`); the page records it as its `discussion` pointer in the same write.
+    `transcript` is a text the client supplied for the artifact; the page records it as `client-transcription`.
 
     `today` is dependency-injectable for tests; defaults to dt.date.today().
     """
@@ -699,7 +711,7 @@ def add(
     episode_lines = prepared.episode_lines
     filename_slug, slug_warnings = prepared.filename_slug, prepared.slug_warnings
     # Decided before anything is written or matched: an unknown class refuses the whole capture.
-    classification = _capture_classification(vault_root, sensitivity, kind, correction_plan)
+    classification = capture_classification(vault_root, sensitivity, kind, correction_plan)
 
     # Corpus-aware near-duplicate check (best-effort; warns, never blocks — the
     # 57% unprocessed-source backlog implies real dupes). Skipped when embeddings
@@ -838,11 +850,16 @@ def add(
     supersede_targets = _supersede_targets(vault_root, folder_path, supersede)
     name_prefix = (raw_guard.PREFIX if raw_protection else "") + f"{date_iso}-"
     stem = name_prefix + filename_slug
+    exomem_id = None
     # No directory is created here: the batch creates the folder with the page
     # and removes it again if the commit is refused.
     if artifact is None:
         artifact_path: Path | None = None
-        title_check = title_occupancy.TitleCheck(vault_root, slug, dated=True, title=title)
+        if _import_resume is None:
+            exomem_id = memory_refs.new_id()
+        title_check = title_occupancy.TitleCheck(
+            vault_root, slug, dated=True, title=title, identity=exomem_id,
+        )
         source_path = (
             title_check.unique_page_path(folder_path, stem, date_prefix=name_prefix)
             if title_check.vault_wide
@@ -901,12 +918,22 @@ def add(
 
     tags_clean = _clean_tags(tags)
     tag_warnings = tag_variants.advise_authored(vault_root, tags_clean)
-    exomem_id = (
-        memory_refs.parse_memory_ref(_import_resume[0].ref) if _import_resume is not None else memory_refs.new_id()
-    )
+    if exomem_id is None:
+        exomem_id = (
+            memory_refs.parse_memory_ref(_import_resume[0].ref) if _import_resume is not None else memory_refs.new_id()
+        )
 
     sidecar_shaped = bool(transcript and artifact is not None)
     capture_content = content
+    citation = lineage = None
+    lineage_check = None
+    if derivative is not None:
+        assert artifact_digest is not None and import_capture is not None
+        if _derivative_declared_only or _import_resume is not None:
+            lineage = image_lineage.declared(derivative)
+        else:
+            lineage_check = image_lineage.LineageCheck(vault_root, derivative)
+            citation, lineage = lineage_check.plan(artifact_digest)
     source_md = _render_source(
         title=title,
         source_type=kind.key,
@@ -940,6 +967,10 @@ def add(
             for name, value in link_record.frontmatter_values(
                 link or {}, page_fields.provenance_fields(vault_root)
             ).items()
+        ), *(
+            (f"{link_record.DISCUSSION_FIELD}: {yaml_scalar(discussion)}",) if discussion else ()
+        ), *(
+            (f"sources: [{yaml_scalar(citation)}]",) if citation else ()
         )),
         document_form=form_plan.key,
         identity_check=identity_check,
@@ -963,9 +994,19 @@ def add(
             + f"\n\n{SIDECAR_PRESERVED_NOTES_SENTINEL}\n## Preserved notes\n\n{capture_content.strip()}\n"
         )
     if artifact is not None:
-        from .preserve import set_diarize_pin, set_speech_tracks_pin
+        from .preserve import (
+            keep_speech_pins,
+            set_asr_language_pin,
+            set_diarize_pin,
+            set_speech_tracks_pin,
+        )
 
-        source_md = set_speech_tracks_pin(set_diarize_pin(source_md, artifact.diarize), artifact.tracks)
+        if artifact.reused_page is not None:
+            source_md = keep_speech_pins(source_md, artifact.reused_page)
+        if artifact.language_pin is not None:
+            source_md = set_asr_language_pin(source_md, *artifact.language_pin)
+        source_md = set_diarize_pin(source_md, artifact.diarize)
+        source_md = set_speech_tracks_pin(source_md, artifact.tracks)
     if raw_protection:
         source_md = raw_guard.protect(
             source_md, artifact_path=artifact_path.relative_to(vault_root).as_posix(),
@@ -1158,13 +1199,15 @@ def add(
             receipt = import_capture.receipt(
                 source_path.relative_to(vault_root).as_posix(), source_reference,
                 artifact_path.relative_to(vault_root).as_posix(), content_hash(writes[0].content),
-                captured=stamp_iso,
+                captured=stamp_iso, derivative=lineage,
             )
             receipt_write = import_capture.planned_write(vault_root, receipt)
             if _import_resume is None:
                 import_capture.prepare(vault_root, receipt)
             if isinstance(import_capture, source_imports.ResumableCapture):
                 file_commit_witness = import_capture.file_commit_witness(receipt)
+            elif derivative is not None and _import_resume is None:
+                file_commit_witness = import_capture.derivative_commit_witness(vault_root, receipt)
             writes.append(receipt_write)
             bound_receipts.append((vocabulary_auxiliaries.SOURCE_IMPORT_RECEIPT, receipt_write))
             from . import reserved_paths
@@ -1192,6 +1235,8 @@ def add(
             if correction_plan is not None:
                 correction_plan.require_authority(vault_root)
             source_custody.require_publishable(vault_root, source_reference)
+            if lineage_check is not None:
+                lineage_check.require_current()
 
         def prepare_final(planned: list[PlannedWrite]) -> None:
             _prepare({"allocation": allocation, "ref": memory_refs.memory_ref(exomem_id),
@@ -1207,23 +1252,25 @@ def add(
         if defer_fanout_to_terminal:
             publication_intents: list[object] = []
             created_paths = [write.path for write in writes if not os.path.lexists(write.path)]
-            custody = (
-                full_refresh_custody(vault_root, writes) if custody_before_commit and _prepare is None else None
-            )
-            committed = batch_atomic_write(
-                writes,
-                vault_root=vault_root,
-                required_guards=required_guards,
-                post_commit_fanout=False,
-                _retained_original=retained_original,
-                _vocabulary_auxiliaries=bound_outputs,
-                publication_intents_out=publication_intents,
-                _validate_prepared_bindings=validate_bindings,
-                _prepare=prepare_final if _prepare is not None else None,
-                _publish_originals=publish_original,
-                _file_commit_witness=file_commit_witness,
-                **({"_payload_custody": payload_custody} if payload_custody is not None else {}),
-            )
+            with call_spans.span("source.custody"):
+                custody = (
+                    full_refresh_custody(vault_root, writes) if custody_before_commit and _prepare is None else None
+                )
+            with call_spans.span("source.commit"):
+                committed = batch_atomic_write(
+                    writes,
+                    vault_root=vault_root,
+                    required_guards=required_guards,
+                    post_commit_fanout=False,
+                    _retained_original=retained_original,
+                    _vocabulary_auxiliaries=bound_outputs,
+                    publication_intents_out=publication_intents,
+                    _validate_prepared_bindings=validate_bindings,
+                    _prepare=prepare_final if _prepare is not None else None,
+                    _publish_originals=publish_original,
+                    _file_commit_witness=file_commit_witness,
+                    **({"_payload_custody": payload_custody} if payload_custody is not None else {}),
+                )
         else:
             batch_atomic_write(writes, vault_root=vault_root, required_guards=required_guards,
                                _vocabulary_auxiliaries=bound_outputs,
@@ -1234,6 +1281,11 @@ def add(
                                _file_commit_witness=file_commit_witness,
                                **({"_payload_custody": payload_custody} if payload_custody is not None else {}))
     except _NativePrepared:
+        raise
+    except image_lineage.ParentChanged:
+        # Only the unwrapped validator error proves there was no publication or that rollback succeeded.
+        assert import_capture is not None and _import_resume is None
+        import_capture.retire_intent(vault_root, receipt)
         raise
     except source_capture.SourceCaptureError:
         raise
@@ -1285,9 +1337,10 @@ def add(
     from . import due_state
 
     # A new Source is outstanding from the moment it lands, so the backlog counts it now.
-    due_state.refresh_after_writes(
-        vault_root, [due_state.PageWrite(source_path.relative_to(vault_root).as_posix())]
-    )
+    with call_spans.span("source.due_state"):
+        due_state.refresh_after_writes(
+            vault_root, [due_state.PageWrite(source_path.relative_to(vault_root).as_posix())]
+        )
 
     try:
         self_path = source_path.relative_to(vault_root).as_posix()
@@ -1347,7 +1400,7 @@ def stored_why(page_text: str) -> str | None:
     return "\n".join(quoted) or None
 
 
-def _capture_classification(
+def capture_classification(
     vault_root: Path,
     declared: Sequence[str] | None,
     kind: source_taxonomy.Resolution,
@@ -1660,6 +1713,7 @@ def known_kind_counts(
     return [{"kind": key, "sources": count} for count, key in rows]
 
 
+@call_spans.timed("source.fanout")
 def deferred_fanout(
     vault_root: Path,
     committed: list[Path],
@@ -2071,7 +2125,7 @@ def _activity_summary(
     The index is a derived output bound to the Source page, so the gate never classifies its
     links: the caller's title and tags stay inert text here, as they do in the log body.
     """
-    base = f"`{managed_relative(rel_source_no_ext)}` (source, {source_type}, mobile capture via exomem)"
+    base = f"`{managed_relative(rel_source_no_ext)}` (source, {source_type}, mobile capture via evermatter)"
     excerpt = f"\"{title.strip()}\""
     tags_part = f"; tags: {tags}" if tags else ""
     return f"{base} — {escape_wikilinks_for_log(excerpt + tags_part)}"
@@ -2089,17 +2143,22 @@ def _derived_index_writes(
 
     kb = kb_root(vault_root)
     effect_admitted = connector_boundary.effect_admission(vault_root)
-    return [
+    derived = [
         (role, write) for role, write in (
             ("index", PlannedWrite(
                 path=indexes.sources_index_path(vault_root), content=update.sources_index_content,
                 guard=update.sources_index_guard,
             )),
             ("index", PlannedWrite(path=kb / "index.md", content=top_index_content, guard=update.top_index_guard)),
-            ("operation-log", PlannedWrite(path=kb / "log.md", content=update.log_content, guard=update.log_guard)),
         )
         if effect_admitted(write.path)
     ]
+    if effect_admitted(kb / "log.md"):
+        # The log write carries its rotation, as every other log writer's does, so saves keep the live log
+        # bounded.
+        log_plan = plan_log_content(vault_root, log_text=update.log_content, live_guard=update.log_guard)
+        derived.extend(("operation-log", write) for write in log_plan.writes)
+    return derived
 
 
 def revision_activity_writes(
@@ -2143,7 +2202,7 @@ def _log_entry_body(
     """Multi-line description body for log.md."""
     parts: list[str] = []
     parts.append(
-        f"Mobile capture via exomem. source_type={source_type}. \"{title.strip()}\"."
+        f"Mobile capture via evermatter. source_type={source_type}. \"{title.strip()}\"."
     )
     if url:
         parts.append(f"url: {url}.")

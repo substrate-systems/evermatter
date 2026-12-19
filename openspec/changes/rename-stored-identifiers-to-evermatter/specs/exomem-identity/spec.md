@@ -35,7 +35,7 @@ Note identity, references, the import package and machine-local state paths SHAL
 
 ### Requirement: Cloud Names That Stored Objects Fix Keep Their Spelling
 
-New Cloud resources SHALL take the `evermatter` name, except that a new label or annotation key SHALL join `exomem.io/`, so that every selector and admission rule reads one domain. Existing Cloud names SHALL keep their spelling, except the image provenance assets, the image-family predicate type and the product metrics, which SHALL move readers first. The four hosted scheduler metric names SHALL keep their spelling until a v2 of the hosted-schedules contract.
+New Cloud resources SHALL take the `evermatter` name, except new label and annotation keys (`exomem.io/`), cell namespaces (`exo-cell-`), and secrets and cellctl tables, which SHALL follow their existing family. Existing Cloud names SHALL keep their spelling, except the image provenance assets, the image-family predicate type and the product metrics, which SHALL move readers first. The four hosted scheduler metric names SHALL keep their spelling until a v2 of the hosted-schedules contract.
 
 #### Scenario: Release recovery reads both receipt prefixes
 
@@ -45,7 +45,7 @@ New Cloud resources SHALL take the `evermatter` name, except that a new label or
 #### Scenario: Verification accepts either predicate type
 
 - **WHEN** an image carries a family attestation under either image-family predicate type
-- **THEN** the release verifier and the image admission policies accept it, and an image with neither is refused
+- **THEN** the release verifier and the image admission policies accept it, and an image with neither is never qualified by the release verifier and is refused by admission
 
 ## MODIFIED Requirements
 

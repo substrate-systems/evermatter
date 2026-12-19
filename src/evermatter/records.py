@@ -27,13 +27,14 @@ from . import (
     automatic_collection,
     record_formats,
     record_governance,
+    relation_registry,
     state_paths,
     vault,
     writer_lease,
 )
 from . import structured_collections as collections
 from .collection_profiles import profile_for
-from .collection_store import link_declarations
+from .collection_store import link_declarations, reference_declarations
 from .kbdir import managed_join
 
 log = logging.getLogger(__name__)
@@ -65,8 +66,14 @@ _LOG_AUDIT_MARKER = re.compile(rb"<!--\s*exomem-record-audit:\s*([0-9a-f]{24})\s
 _ITEM_AUDIT_MARKER = re.compile(rb"#\s*exomem-record-audit:\s*([0-9a-f]{24})\s*")
 _MAX_AUDIT_SOURCE_BYTES = 2 * 1024 * 1024
 _MAX_AUDIT_MARKERS = 10_000
-_MAX_AUDIT_ARCHIVE_ENTRIES = 128
 _MAX_AUDIT_SEGMENT_BYTES = 2_000_000
+# The audit reads the live log and its archives up to this many bytes in total. The bound is on bytes, not
+# files: rotation writes one archive each time it runs, and the rotation threshold sets their size.
+_MAX_AUDIT_HISTORY_BYTES = 128 * _MAX_AUDIT_SEGMENT_BYTES
+# Most entries that one listing of the archive directory holds. It bounds the listing, not the history: a
+# rotation of ordinary entries writes an archive of half the rotation threshold or more, so the byte bound
+# binds first.
+_MAX_AUDIT_ARCHIVE_ENTRIES = _MAX_AUDIT_HISTORY_BYTES // (16 * 1024)
 _AUDIT_ARCHIVE_NAME = re.compile(r"log-[0-9a-f]{20}\.md", re.ASCII)
 _SPOOL_AUDIT_EVENTS = "INSERT INTO history(transition,parent,collection,original) VALUES (?,?,?,?)"
 _MAX_AGENT_AUDIT_HISTORY = 50
@@ -108,7 +115,10 @@ _CANDIDATE_CONTENT_CODES = frozenset(
 #: Refusals that only the declaration and the names a save supplies decide: an undeclared field and
 #: a missing required one. A check before the save runs gives them once no open save can change the
 #: declaration.
-DECLARATION_FIELD_CODES = frozenset({"SCHEMA_UNKNOWN_FIELD", "SCHEMA_REQUIRED_FIELD"})
+#: An undeclared field needs no row. A required field that an update omits is the row's to supply,
+#: so a stored row that lacks it stays the replay's to refuse.
+DECLARED_NAME_CODES = frozenset({"SCHEMA_UNKNOWN_FIELD"})
+DECLARATION_FIELD_CODES = DECLARED_NAME_CODES | {"SCHEMA_REQUIRED_FIELD"}
 HELD_FATE = "Nothing was added to the collection; the refused candidate is kept as a held candidate."
 _HOLD_FAILED_WARNING = (
     "HELD_CANDIDATE_NOT_WRITTEN: the refused candidate could not be preserved; "
@@ -273,22 +283,25 @@ def validate_new_row(
 
 def _registered_classes(
     root: Path, manifest: collections.CollectionManifest, values: Mapping[str, Any],
-    stored: Mapping[str, Any] | None = None,
+    stored: Mapping[str, Any] | None = None, *, deleted: bool = False,
 ) -> Mapping[str, Any]:
     """The row with its own `sensitivity` classes in canonical form, or a refusal naming the registered keys.
 
     Every collection, file or store, takes the same check that a page capture applies, so a row never keeps a
     class that a policy would read as unclassified. An update passes the `stored` row, so the row keeps a
-    deprecated class it already carries and cannot add one.
+    deprecated class it already carries and cannot add one. `deleted` says that the update deletes the field.
     """
     from . import sensitivity_classes
     from .collection_store import governance
 
     own = governance._own_classes(manifest.schema, values)
-    if not own:
-        return values
     try:
         carried = governance._own_classes(manifest.schema, stored) if stored is not None else ()
+        if carried and (deleted or governance.SENSITIVITY in values):
+            # An update that names or deletes the field replaces it; one that leaves it out keeps the stored classes.
+            sensitivity_classes.require_owner_removal(root, carried, own, item="this record")
+        if not own:
+            return values
         canonical = sensitivity_classes.validated(root, own, carried)
     except sensitivity_classes.SensitivityError as error:
         issue = {"field": governance.SENSITIVITY, "code": error.code, "reason": error.reason}
@@ -1974,7 +1987,10 @@ def _file_update_target(
     if len(matches) != 1 or matches[0].ambiguous:
         raise collections.CollectionError("AMBIGUOUS_RECORD", "record key is ambiguous")
     record = matches[0]
-    changes = _registered_classes(root, manifest, changes, record.values)
+    from . import sensitivity_classes
+
+    changes = _registered_classes(
+        root, manifest, changes, record.values, deleted=sensitivity_classes.FIELD in delete_fields)
     final_values = dict(record.values)
     for name in delete_fields:
         final_values.pop(name, None)
@@ -3223,35 +3239,16 @@ def _validate_revision_manifest(
     proposed = collections.parse_manifest_bytes(
         root, root / current.path, manifest_text.encode("utf-8")
     )
-    _refuse_excluded_manifest_fields(proposed)
-    collections.require_valid_subject(proposed)
-    if proposed.view_diagnostics:
-        diagnostic = proposed.view_diagnostics[0]
-        raise collections.CollectionError(diagnostic.code, diagnostic.reason)
+    require_valid_manifest(root, proposed, current=current)
     _refuse_store_only_features(proposed)
-    if proposed.semantic_profile != semantic_profile or (
-        proposed.collection_id != current.collection_id
-        or proposed.semantic_profile != current.semantic_profile
-        or proposed.storage.strategy != current.storage.strategy
-        or proposed.storage.source != current.storage.source
-        or proposed.storage.format_version != current.storage.format_version
-        or dict(proposed.storage.descriptor) != dict(current.storage.descriptor)
-        or proposed.schema.version != current.schema.version
-        or proposed.schema.natural_key != current.schema.natural_key
-    ):
-        raise collections.CollectionError(
-            "IMMUTABLE_COLLECTION_REPRESENTATION",
-            "revision cannot migrate collection representation",
-        )
+    collections.require_same_representation(current, proposed)
     proposed_audit = _manifest_audit_mapping(manifest_text, semantic_profile)
     current_audit = _manifest_audit_mapping(current_text, semantic_profile)
     if proposed_audit is not None and proposed_audit != current_audit:
         raise collections.CollectionError(
             "INVALID_RECORD_AUDIT", "proposed audit state must match current state"
         )
-    record_formats.validate_storage_contract(proposed)
     record_governance.require_proposed_manifest_visibility(root, proposed)
-    link_declarations.require_relations(root, proposed, current)
     newly_required = _newly_required(current, proposed)
     for record in snapshot.records:
         _validate_values(proposed, record.values, written=newly_required)
@@ -3622,6 +3619,21 @@ def _require_unclaimed(
             raise collections.CollectionError(code, error.reason) from None
 
 
+def _require_creatable_target(root: Path, path: Path) -> None:
+    record_governance.require_candidate_manifest_visibility(root, path.relative_to(root).as_posix())
+    _assert_portable_absent(root, path)
+    if path.exists() or _casefold_alias(path):
+        raise collections.CollectionError(
+            "CREATE_ONLY_CONFLICT", "collection manifest already exists"
+        )
+
+
+def require_creatable_collection(root: Path, path: Path, manifest: collections.CollectionManifest, *, commit: bool = False) -> None:
+    """The path checks of a collection create for a parsed manifest: visibility, no existing or case-variant manifest or source, no page claiming either."""
+    _require_creatable_target(root, path)
+    _require_creatable_source(root, path, manifest, commit=commit)
+
+
 def _preflight_collection_create(
     root: Path,
     path: Path,
@@ -3630,27 +3642,10 @@ def _preflight_collection_create(
     scaffold: bool,
     commit: bool,
 ) -> collections.CollectionManifest:
-    record_governance.require_candidate_manifest_visibility(root, path.relative_to(root).as_posix())
-    _assert_portable_absent(root, path)
-    if path.exists() or _casefold_alias(path):
-        raise collections.CollectionError(
-            "CREATE_ONLY_CONFLICT", "collection manifest already exists"
-        )
+    _require_creatable_target(root, path)
     manifest = collections.parse_manifest_bytes(root, path, manifest_text.encode("utf-8"))
-    _refuse_excluded_manifest_fields(manifest)
-    collections.require_valid_subject(manifest)
-    if manifest.view_diagnostics:
-        diagnostic = manifest.view_diagnostics[0]
-        raise collections.CollectionError(diagnostic.code, diagnostic.reason)
-    record_formats.validate_storage_contract(manifest)
-    link_declarations.require_relations(root, manifest)
-    source = root / manifest.storage.source
-    _assert_portable_absent(root, source)
-    if source.exists() or _casefold_alias(source):
-        raise collections.CollectionError("CREATE_ONLY_CONFLICT", "canonical source already exists")
-    # A markdown-items source is a folder, which no page's name reserves.
-    log_page = (manifest.storage.source,) if manifest.storage.strategy == "markdown-log" else ()
-    _require_unclaimed(root, (path.relative_to(root).as_posix(), *log_page), newest=commit)
+    require_valid_manifest(root, manifest)
+    _require_creatable_source(root, path, manifest, commit=commit)
     if scaffold and manifest.storage.strategy == "markdown-log":
         # Descriptor shape is validated above; this access pins the exact scaffold fields.
         manifest.storage.descriptor["section"]["title"]
@@ -3658,10 +3653,45 @@ def _preflight_collection_create(
     return manifest
 
 
+def _require_creatable_source(root: Path, path: Path, manifest: collections.CollectionManifest, *, commit: bool) -> None:
+    source = root / manifest.storage.source
+    _assert_portable_absent(root, source)
+    if source.exists() or _casefold_alias(source):
+        raise collections.CollectionError("CREATE_ONLY_CONFLICT", "canonical source already exists")
+    # A markdown-items source is a folder, which no page's name reserves.
+    log_page = (manifest.storage.source,) if manifest.storage.strategy == "markdown-log" else ()
+    _require_unclaimed(root, (path.relative_to(root).as_posix(), *log_page), newest=commit)
+
+
+def require_valid_manifest(
+    root: Path, manifest: collections.CollectionManifest, *, relations: relation_registry.RelationRegistry | None = None,
+    current: collections.CollectionManifest | None = None,
+) -> None:
+    """The manifest checks that create and revise both run on the parsed text, apart from where the collection would live.
+
+    ``relations`` is the relation registry a ``link`` field is checked against, the vault's own when None. A pack
+    preview passes the registry with the pack's own additions applied, so it refuses what create would refuse.
+    ``current`` is the manifest a revise replaces: a relation it already holds is not checked again.
+    """
+    _refuse_excluded_manifest_fields(manifest)
+    collections.require_valid_subject(manifest)
+    collections.require_valid_dated(manifest)
+    collections.require_valid_follow_up(manifest)
+    if manifest.view_diagnostics:
+        diagnostic = manifest.view_diagnostics[0]
+        raise collections.CollectionError(diagnostic.code, diagnostic.reason)
+    record_formats.validate_storage_contract(manifest)
+    reference_declarations.require_sources(manifest)
+    link_declarations.require_relations(root, manifest, current, registry=relations)
+
+
 def _normalized_manifest_contract(
     manifest: collections.CollectionManifest,
 ) -> dict[str, Any]:
-    references = {item.dotted: item.collection for item in collections.declared_references(manifest.schema)}
+    declared = collections.declared_references(manifest.schema)
+    references = {item.dotted: item.collection for item in declared}
+    # Beside the target, so an agent can check what it mapped; absent for every single-field reference.
+    reference_keys = {item.dotted: dict(item.mapping) for item in declared if item.key}
     return {
         "collection_id": manifest.collection_id,
         "title": manifest.title,
@@ -3676,6 +3706,7 @@ def _normalized_manifest_contract(
         },
         "natural_key": list(manifest.schema.natural_key),
         **({"references": references} if references else {}),
+        **({"reference_keys": reference_keys} if reference_keys else {}),
         "fields": {
             name: {
                 "type": spec.type,
@@ -4358,6 +4389,7 @@ def _audit_events(
     except vault.PathGuardError:
         return _AuditEvents((), False)
     file_guards: list[vault.PathGuard] = []
+    history_bytes = 0
     prefix = profile_for(semantic_profile).activity_prefix
     # An empty name opens a private temporary database that SQLite deletes on close; it
     # spills to a temporary file past its small page cache.
@@ -4377,7 +4409,10 @@ def _audit_events(
                 text = data.decode("utf-8")
             except (vault.PathGuardError, UnicodeDecodeError):
                 return _AuditEvents((), False)
+            history_bytes += len(data)
             del data
+            if history_bytes > _MAX_AUDIT_HISTORY_BYTES:
+                return _AuditEvents((), False)
             file_guards.append(file_guard)
             rows: list[tuple[str, str, str, str]] = []
             for line in text.splitlines():
@@ -4823,6 +4858,8 @@ class _Issue:
     #: candidate frontmatter round-trips as one block, so naming an empty field
     #: would claim an address the failure does not have.
     scope: str = ""
+    #: What the caller does next, when the refusal says it; kept out of `as_detail`, so a bulk report keeps its shape.
+    remediation: str = ""
 
     def as_detail(self) -> dict[str, str]:
         detail: dict[str, str] = {}
@@ -4842,6 +4879,8 @@ def _issue_refusal(issues: list[_Issue]) -> collections.CollectionError:
     if first.scope:
         details["scope"] = first.scope
     details["issues"] = [issue.as_detail() for issue in issues]
+    if first.remediation:
+        details["remediation"] = first.remediation
     return collections.CollectionError(first.code, first.headline or first.reason, details)
 
 
@@ -4981,13 +5020,14 @@ def _collect_schema_issues(
             value[name] = _exactly_converted(name, value[name], spec, coerced)
         absent = name not in value and name not in kept
         if check_required and spec.required and (absent or (name in value and supplied and value[name] is None)):
-            gap = "missing" if name not in value else "null"
+            refusal = collections.required_field_refusal(name, spec, gap="missing" if name not in value else "null")
             issues.append(
                 _Issue(
                     field=name,
-                    code="SCHEMA_REQUIRED_FIELD",
-                    reason=f"required field is {gap}: {name}",
+                    code=refusal.code,
+                    reason=refusal.reason,
                     received="null",
+                    remediation=collections.collection_remediation(refusal) or "",
                 )
             )
         if name in value:
@@ -5016,6 +5056,7 @@ def _collect_field_issues(
                 code=failure.code,
                 reason=failure.reason,
                 received=_value_class(value),
+                remediation=collections.collection_remediation(failure) or "",
             )
         )
         return
@@ -5026,6 +5067,7 @@ def _collect_field_issues(
                 code=sub_failure.code,
                 reason=sub_failure.reason,
                 received=_value_class(sub_value),
+                remediation=collections.collection_remediation(sub_failure) or "",
             )
         )
 
@@ -5102,8 +5144,14 @@ def _refuse_excluded_authored_names(names: object) -> None:
 
 def _refuse_store_only_features(manifest: collections.CollectionManifest) -> None:
     """A file collection is one view per row; summary rows, row references and a class floor live only in a store collection."""
+    if (refusal := store_only_refusal(manifest)) is not None:
+        raise refusal
+
+
+def store_only_refusal(manifest: collections.CollectionManifest) -> collections.CollectionError | None:
+    """The refusal a file collection gives for a feature that only a store collection has, or None when it has none."""
     if manifest.sensitivity:
-        raise collections.CollectionError(
+        return collections.CollectionError(
             "INVALID_COLLECTION_MANIFEST",
             "a file collection keeps no row governance metadata to carry a sensitivity floor; only a store "
             "collection can declare one",
@@ -5111,7 +5159,7 @@ def _refuse_store_only_features(manifest: collections.CollectionManifest) -> Non
              "expected": "a collection whose rows live in the store", "example": "remove the sensitivity declaration"},
         )
     if found := collections.declared_references(manifest.schema):
-        raise collections.CollectionError(
+        return collections.CollectionError(
             "INVALID_FIELD_REFERENCE",
             "a file collection has no row index to resolve a reference through; only a store collection can "
             "declare references",
@@ -5119,10 +5167,10 @@ def _refuse_store_only_features(manifest: collections.CollectionManifest) -> Non
              "expected": "a collection whose rows live in the store", "example": "remove the references declaration"},
         )
     if manifest.view_mode == "items":
-        return
+        return None
     from .collection_store import summary
 
-    raise summary.mode_change_refused(
+    return summary.mode_change_refused(
         "items", manifest.view_mode,
         reason=f"a file collection keeps one item view per row and cannot use view_mode: {manifest.view_mode}",
     )

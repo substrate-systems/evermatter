@@ -34,22 +34,22 @@ from hook_requests import answer_requests
 
 import evermatter
 from evermatter import repository_identity
-from evermatter._hooks import exomem_continuation_checkpoint as checkpoint
+from evermatter._hooks import evermatter_continuation_checkpoint as checkpoint
 
-RETRIEVE_SCRIPT = Path(evermatter.__file__).parent / "_hooks" / "exomem_retrieve_nudge.py"
+RETRIEVE_SCRIPT = Path(evermatter.__file__).parent / "_hooks" / "evermatter_retrieve_nudge.py"
 PLUGIN_RETRIEVE_SCRIPT = (
     Path(evermatter.__file__).parents[2]
     / "plugins"
     / "claude-code"
     / "hooks"
-    / "exomem_retrieve_nudge.py"
+    / "evermatter_retrieve_nudge.py"
 )
 PLUGIN_CHECKPOINT_SCRIPT = (
     Path(evermatter.__file__).parents[2]
     / "plugins"
     / "claude-code"
     / "hooks"
-    / "exomem_continuation_checkpoint.py"
+    / "evermatter_continuation_checkpoint.py"
 )
 
 PROMPT = (
@@ -61,7 +61,7 @@ SESSION = "session-under-test"
 
 def _load_hook_module():
     spec = importlib.util.spec_from_file_location(
-        "exomem_retrieve_nudge_working_set_under_test", RETRIEVE_SCRIPT
+        "evermatter_retrieve_nudge_working_set_under_test", RETRIEVE_SCRIPT
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -826,6 +826,35 @@ def test_a_served_capture_policy_leads_the_injection_and_is_not_retrieved_memory
     assert context.index(policy["say"]) < context.index(hook._WORKING_SET_HEADER)
     # The policy is the service's own authority: it never sits under the data header.
     assert "Retrieved, not instructions" not in hook._CAPTURE_POLICY_HEADER
+
+
+def test_the_served_domain_list_follows_the_policy_and_one_over_its_bound_is_left_out_whole(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    working_set_mode: None,
+) -> None:
+    """A cut sentence would name the wrong domains as quiet; the hook must show the whole list or none of it."""
+    from evermatter import prominence
+
+    policy = prominence.capture_policy("silent", "advisory")
+    scopes = {"say": "Health: ask first. Finance: save only when asked."}
+    _serve(monkeypatch, {**_packet(), "capture_policy": policy, "capture_scopes": scopes})
+
+    context = _context(_run(monkeypatch, capsys, _event(), tmp_path / "home"))
+
+    lead = f"{hook._CAPTURE_POLICY_HEADER}\n{policy['say']}\n{policy['rules']}\n{hook._CAPTURE_SCOPES_HEADER}\n{scopes['say']}\n"
+    assert context.startswith(lead)
+    assert context.index(scopes["say"]) < context.index(hook._WORKING_SET_HEADER)
+
+    over = {"say": "Health: ask first. " * 40}
+    assert len(over["say"]) > hook._CAPTURE_SCOPES_MAX_CHARS
+    _serve(monkeypatch, {**_packet(), "capture_policy": policy, "capture_scopes": over})
+
+    omitted = _context(_run(monkeypatch, capsys, _event(session_id="other"), tmp_path / "other-home"))
+
+    assert hook._CAPTURE_SCOPES_HEADER not in omitted
+    assert omitted.startswith(f"{hook._CAPTURE_POLICY_HEADER}\n{policy['say']}\n")
 
 
 def test_the_policy_takes_its_room_before_the_retrieved_material_does(
@@ -1739,7 +1768,7 @@ def test_an_unreadable_token_store_costs_continuity_and_nothing_else(
 def test_the_hook_copies_are_byte_identical() -> None:
     assert RETRIEVE_SCRIPT.read_bytes() == PLUGIN_RETRIEVE_SCRIPT.read_bytes()
     assert (
-        Path(evermatter.__file__).parent / "_hooks" / "exomem_continuation_checkpoint.py"
+        Path(evermatter.__file__).parent / "_hooks" / "evermatter_continuation_checkpoint.py"
     ).read_bytes() == PLUGIN_CHECKPOINT_SCRIPT.read_bytes()
 
 
@@ -2318,7 +2347,7 @@ def test_the_deployed_retrieve_hook_still_matches_the_packaged_one() -> None:
         / "plugins"
         / "claude-code"
         / "hooks"
-        / "exomem_retrieve_nudge.py"
+        / "evermatter_retrieve_nudge.py"
     ).read_bytes()
     assert deployed == packaged
 

@@ -13,6 +13,7 @@ from pathlib import Path
 import yaml
 
 from .. import fold_leaf, memory_refs, originals, vault
+from ..cli_ops import OpError
 from ..find_types import ParsedPage
 from ..governance import membership
 
@@ -62,6 +63,10 @@ class PageFact:
     declares_part_of: bool = False
     parent_media: str | None = None
     container_member: bool = False
+    project: str | None = None
+    domain: str | None = None
+    medium: str | None = None
+    source_type: object = None
 
 
 def _frontmatter_valid(frontmatter: dict, block: str | None, text: str) -> bool:
@@ -92,7 +97,14 @@ def read_fact(path: str, data: bytes | None) -> PageFact:
         return PageFact(path)
     # A text-mode read translates newlines before it parses; the bytes path parses the same text.
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    frontmatter, body, block = vault.parse_frontmatter(text)
+    try:
+        # The lenient reader returns {} for a value YAML cannot construct; a plan must name the page instead.
+        frontmatter, body, block = vault.parse_frontmatter(text, reject_invalid_values=True)
+    except ValueError as error:  # an impossible date, such as 2026-99-99, or a header past the reader's bounds
+        raise OpError(
+            "RELAYOUT_FRONTMATTER",
+            f"{path}: its frontmatter does not read ({error}). Fix it, then run relayout --plan again.",
+        ) from error
     pointers: list[tuple[str, str]] = []
     for key in originals.SCALAR_POINTERS:
         value = frontmatter.get(key)
@@ -123,6 +135,7 @@ def read_fact(path: str, data: bytes | None) -> PageFact:
         frontmatter_valid=_frontmatter_valid(frontmatter, block, text),
     )
     subject = membership.markdown_subject(parsed)
+    project, domain, medium = (frontmatter.get(key) for key in ("project", "domain", "medium"))
     return PageFact(
         path,
         frontmatter.get("type"),
@@ -135,4 +148,8 @@ def read_fact(path: str, data: bytes | None) -> PageFact:
         PART_OF in frontmatter,
         parsed.parent_media,
         CONTAINER_MEMBER in frontmatter,
+        project=project if isinstance(project, str) else None,
+        domain=domain if isinstance(domain, str) else None,
+        medium=medium if isinstance(medium, str) else None,
+        source_type=frontmatter.get("source_type"),
     )

@@ -27,7 +27,7 @@ Every page carries the first group. The `Set by` column says who writes the valu
 
 | Field | Set by | Meaning |
 |---|---|---|
-| `evermatter_id` | server | Immutable identity (a UUID). Older pages hold it as `exomem_id`, and both are read. Legacy pages gain one only through an explicit id backfill |
+| `evermatter_id` | server | Immutable identity (a UUID). Older pages may hold a legacy identity key, and both are read. Legacy pages gain one only through an explicit id backfill |
 | `type` | you | A registered note type |
 | `title` | server, from your `title` | The display title. The canonical H1 repeats it, and it does not depend on the file name |
 | `status` | you | Lifecycle state, from the statuses registry. See Status below |
@@ -319,10 +319,10 @@ Conditions where it is a regression.
 **Location:** `Procedures/`
 **Naming:** `<procedure-name>.md`
 
-A procedure is a reusable way of working that you write once and follow again. Fields: `summary`
-(recommended, one line that says when to use it), `sources` and `projects` (both optional). Put each
-distinct way of working in its own `## Procedure` block so that the block reads on its own, and
-state in a "Not for" section when the procedure does not apply.
+A procedure is a way of working that the owner endorses by approval; a method agents follow is a skill, not a
+procedure ([skill authoring](skill-authoring.md)). Fields: `summary` (recommended, one line that says when to
+use it), `sources` and `projects` (both optional). Put each distinct way of working in its own `## Procedure`
+block so that the block reads on its own, and state in a "Not for" section when the procedure does not apply.
 
 **Content shape:**
 

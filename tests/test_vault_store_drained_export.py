@@ -12,10 +12,12 @@ import zipfile
 from contextlib import closing
 from pathlib import Path
 
+import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, migrate_apply, queue_writes, vault  # noqa: F401
 
-from evermatter import vault_portability
+from evermatter import vault_portability, writer_lease
+from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, replica
 from evermatter.vault_store import drained_export, marker, relationship_files, verify
 
@@ -153,3 +155,23 @@ def test_an_operator_export_from_a_hot_clone_drains_a_private_copy_and_leaves_th
     proof = drained_export.read_proof(store_meta(replica.replica_path(scratch)))
     assert proof is not None and GAMMA in dict(proof["pages"])
     assert drained_export.PROOF_KEY not in store_meta(replica.replica_path(vault))
+
+
+def test_an_export_refuses_with_its_code_when_the_hand_back_answer_is_lost(vault, tmp_path, monkeypatch):  # noqa: F811
+    """The export copies the head that its hand-back publishes, so an unconfirmed hand-back refuses the export.
+
+    A command's committed mapping carries a lost coordinator answer as a report; the drain's result has no such
+    report, so the export must refuse with the answer's code.
+    """
+    assert migrate_apply(vault) == 0
+    close = writer_lease.LeaseManager.close
+
+    def lost_answer(manager, **kwargs):
+        close(manager, **kwargs)
+        raise OpError("WRITER_COORDINATOR_UNAVAILABLE", "The hand-back response was lost.",
+                      "Wait for the writer lease to expire.")
+
+    with monkeypatch.context() as run:
+        run.setattr(writer_lease.LeaseManager, "close", lost_answer)
+        with pytest.raises(vault_portability.PortabilityError, match="WRITER_COORDINATOR_UNAVAILABLE"):
+            export_tree(vault, tmp_path)

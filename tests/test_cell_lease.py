@@ -54,7 +54,7 @@ if hold:
 
 
 def cell_environment(state: Path) -> dict[str, str]:
-    """A cell container's environment: Cloud mode, its id and state root, and no lease variable."""
+    """A cell's Cloud mode and state roots, with no inherited lease authority."""
     environment = {
         name: value for name, value in os.environ.items()
         if not name.startswith(("EVERMATTER_WRITER_LEASE_", "EVERMATTER_LEASE_COORDINATOR_"))
@@ -63,6 +63,8 @@ def cell_environment(state: Path) -> dict[str, str]:
         "EVERMATTER_CLOUD_CELL": "1",
         "EVERMATTER_CLOUD_CELL_ID": CELL_ID,
         "EVERMATTER_STATE_ROOT": str(state),
+        # The installed cell's home is on its volume. Keep the child's runtime state on the test volume too.
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(state.parent / "lease"),
         "EVERMATTER_WRITER_LEASE_TTL": str(TTL),
     })
     return environment

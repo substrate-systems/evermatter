@@ -1,4 +1,4 @@
-"""`exomem cell-original-offer`: offer one original from a backup snapshot to a serving cell's fixity.
+"""`evermatter cell-original-offer`: offer one original from a backup snapshot to a serving cell's fixity.
 
 The operator's offer Job runs this beside the serving pod. It mounts only the volume's host root, never the vault, so
 the volume itself keeps this command from writing the vault. It reads its request (snapshot, vault-relative path,
@@ -18,6 +18,7 @@ import os
 import posixpath
 import secrets
 import subprocess
+import sys
 import threading
 import time
 import zlib
@@ -26,7 +27,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
-from . import cloud_grant, original_fixity, original_pool, private_state
+from . import cloud_grant, kbdir, original_fixity, original_pool, private_state
 from .originals import is_sha256
 
 REQUEST_DIR = Path("/run/exomem/original-offer")
@@ -149,8 +150,9 @@ def offer(request: dict[str, str], vault: Path, *, seconds: float = OFFER_SECOND
     """Keep the first snapshot copy that hashes to the request's SHA-256, as that digest's kept copy."""
     snapshot, expected = request["snapshot"], request["sha256"]
     # A pool object holds the payload itself, so only the file at the path of a `blob` row is gzip.
+    # The Job has no vault mount and a snapshot can predate a relayout. The digest verifies either pool path.
     candidates = (
-        (original_pool.object_path(vault, expected).as_posix(), False),
+        *((original_pool.object_path(vault, expected, layout=selected).as_posix(), False) for selected in kbdir.Layout),
         (_in_snapshot(vault, request["path"]), request["kind"] == original_fixity.BLOB),
     )
     if not _restic_ok("cat", "snapshot", snapshot, seconds=SNAPSHOT_CHECK_SECONDS):
@@ -171,12 +173,19 @@ def offer(request: dict[str, str], vault: Path, *, seconds: float = OFFER_SECOND
         if staged is not None:
             try:
                 os.replace(staged, kept)
-                private_state.sync_directory(kept.parent)
             except FileNotFoundError as error:
                 raise _Refused(INTERRUPTED) from error
             except OSError as error:
                 staged.unlink(missing_ok=True)
                 raise _Refused(STAGE_FAILED) from error
+            try:
+                private_state.sync_directory(kept.parent)
+            except FileNotFoundError as error:
+                raise _Refused(INTERRUPTED) from error  # the folder went, and the copy with it
+            except OSError:
+                # The copy is in place and the server reads it, so the offer is ready. Only its survival of a node
+                # crash is unsure, and the runbook's next reading would show the row still missing.
+                print("the copy is in place, but its folder could not be synced to disk", file=sys.stderr, flush=True)
             return
     raise _Refused(NO_MATCH)
 

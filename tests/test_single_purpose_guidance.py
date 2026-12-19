@@ -33,7 +33,7 @@ from evermatter import (
     writer_lease,
 )
 from evermatter import server as server_module
-from evermatter._hooks import exomem_capture_nudge as capture_hook
+from evermatter._hooks import evermatter_capture_nudge as capture_hook
 
 SHAPES = ("public", "grouped")
 GROUPED_NAMES = frozenset({"record_memory", "plan_memory"})
@@ -365,13 +365,16 @@ def test_every_call_the_skill_shows_names_an_operation_that_door_carries() -> No
 
 def test_the_hook_stamps_exactly_the_write_selectors_of_the_surface() -> None:
     assert capture_hook._KB_WRITES == public_surface.write_selectors(), (
-        "restamp _KB_WRITES in exomem_capture_nudge.py from public_surface.write_selectors():\n"
+        "restamp _KB_WRITES in evermatter_capture_nudge.py from public_surface.write_selectors():\n"
         + "\n".join(f'    "{selector}",' for selector in public_surface.write_selectors())
     )
 
 
 def _hook_sees_a_write(tool: str, arguments: dict) -> bool:
-    return capture_hook._successful_kb_write({"name": f"mcp__exomem__{tool}", "input": arguments})
+    # A refresh needs the confirmation from its result as well as a matching selector.
+    return capture_hook._successful_kb_write({
+        "name": f"mcp__exomem__{tool}", "input": arguments, "saved_to_vault": True,
+    })
 
 
 def test_the_hook_counts_every_capture_write_and_no_read_of_the_surface() -> None:
@@ -388,6 +391,11 @@ def test_the_hook_counts_every_capture_write_and_no_read_of_the_surface() -> Non
 
     reads = [op for op in door_operations if op.effect == "read"]
     assert reads and not any(_hook_sees_a_write(op.door, {"operation": op.name}) for op in reads)
+
+
+def test_sending_a_list_does_not_satisfy_the_memory_capture_check() -> None:
+    assert _hook_sees_a_write("manage_memory", {"operation": "records.refresh_source"})
+    assert not _hook_sees_a_write("manage_memory", {"operation": "records.deliver_list"})
 
 
 def test_the_hook_ignores_a_failed_or_malformed_collection_write() -> None:

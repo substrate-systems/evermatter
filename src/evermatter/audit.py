@@ -149,6 +149,7 @@ from . import (
     lifecycle_statuses,
     logging_config,
     note_types,
+    project_membership,
     relation_registry,
     request_budget,
     reserved_paths,
@@ -170,6 +171,7 @@ from . import vault as vault_module
 from .collection_store import ownership
 from .collection_store.aliases import link_target as retired_link_target
 from .collection_store.preview import canonical_read, selected_writer
+from .domain_packs import HOLD_REVIEW_CATEGORY
 from .kbdir import (
     managed_form,
     managed_join,
@@ -179,6 +181,7 @@ from .kbdir import (
 )
 from .owner_relation_review import CATEGORY as OWNER_RELATION_MISSING
 from .planning_values import PlanningValues
+from .reserved_paths import ordinary_file_exists as _ordinary_file_exists
 from .structure_promotion import BREADTH_SLUG_SUFFIXES, BREADTH_TAGS
 from .vault import (
     _mask_code_spans,
@@ -248,6 +251,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "transient_state_review",
     "collection_view_corrections",
     "collection_import_gaps",
+    HOLD_REVIEW_CATEGORY,
     "original_fixity",
     "source_pointer_drift",
     "source_identity_conflict",
@@ -647,7 +651,8 @@ def audit(
     kb = kb_root(vault_root)
     # These read the catalogue's columns and re-read their own members, so none parses the corpus first.
     projection_checks = _SEMANTIC_AUDIT_CATEGORIES | {
-        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, "owner_identity", "skill_findings", "project_binding",
+        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, HOLD_REVIEW_CATEGORY,
+        "owner_identity", "skill_findings", "project_binding",
     } | set(DUPLICATE_CATEGORIES)
     sense_scope = None
     release = _AUDIT_RELEASE_DEFAULT
@@ -684,8 +689,15 @@ def audit(
         if not names:
             yield False
             return
-        check = request_budget.current_checkpoint()
-        if not corpus_complete or (check is not None and check.remaining() <= 0):
+        runnable = corpus_complete
+        if runnable:
+            try:
+                foreground_priority.yield_in_bulk()
+                request_budget.checkpoint()
+            except request_budget.ReadBudgetExhausted:
+                # The check has not started. The context manager must still yield its skip decision.
+                runnable = False
+        if not runnable:
             for name in names:
                 budget.note_skipped(f"audit.{name}")
                 metadata.setdefault("coverage", {})[name] = "unknown"
@@ -696,8 +708,6 @@ def audit(
         if "coverage" in metadata:
             previous_metadata["coverage"] = dict(metadata["coverage"])
         try:
-            # Each check is one unit of a review pass: a request in flight holds it here, never inside a check.
-            foreground_priority.yield_in_bulk()
             yield True
             request_budget.checkpoint()
         except request_budget.ReadBudgetExhausted:
@@ -834,12 +844,20 @@ def audit(
             findings.extend(outcome_findings)
             if outcome_metadata:
                 metadata["unreflected_outcomes"] = outcome_metadata
+            if outcome_metadata.get("unevaluated"):
+                # The worklist and the review pass read coverage, not this family's metadata: a collection the
+                # check could not evaluate may hold findings, so the family reads unknown, never clean.
+                metadata.setdefault("coverage", {})["unreflected_outcomes"] = "unknown"
     with stage('recurring_outcomes') as run:
         if run:
             recurring_findings, recurring_metadata = _check_recurring_outcomes(vault_root)
             findings.extend(recurring_findings)
             if recurring_metadata:
                 metadata["recurring_outcomes"] = recurring_metadata
+            if recurring_metadata.get("unevaluated"):
+                # The worklist and the review pass read coverage, not this family's metadata: a collection the
+                # check could not evaluate may hold findings, so the family reads unknown, never clean.
+                metadata.setdefault("coverage", {})["recurring_outcomes"] = "unknown"
     with stage('unreflected_observations') as run:
         if run:
             findings.extend(
@@ -938,11 +956,14 @@ def audit(
             metadata.setdefault("coverage", {})["owner_identity"] = owner_coverage
     with stage('skill_findings') as run:
         if run:
-            from . import skill_findings
+            from . import claude_skill_limits, skill_findings
 
             found, coverage, switched_off = skill_findings.check(vault_root)
             findings.extend(found)
             metadata.setdefault("coverage", {})[skill_findings.CATEGORY] = coverage
+            if coverage != "unknown":
+                # Exempt files can leave no finding on which to explain the estimate.
+                metadata["skill_scan_estimate"] = claude_skill_limits.load().lock_file_estimate
             if switched_off is not None:
                 metadata[skill_findings.SWITCHED_OFF] = switched_off
     duplicate_categories = selected & set(DUPLICATE_CATEGORIES)
@@ -969,6 +990,12 @@ def audit(
             findings.extend(gap_findings)
             if gap_coverage is not None:
                 metadata.setdefault("coverage", {})["collection_import_gaps"] = gap_coverage
+    with stage(HOLD_REVIEW_CATEGORY) as run:
+        if run:
+            held_findings, held_coverage = _check_pack_part_held(vault_root)
+            findings.extend(held_findings)
+            if held_coverage is not None:
+                metadata.setdefault("coverage", {})[HOLD_REVIEW_CATEGORY] = held_coverage
     with stage('original_fixity') as run:
         if run:
             fixity_findings, fixity_coverage = _check_original_fixity(vault_root)
@@ -1071,6 +1098,17 @@ def _check_collection_import_gaps(vault_root: Path) -> tuple[list[AuditFinding],
         )
         for gap in found
     ], None
+
+
+@call_spans.timed(f"audit.{HOLD_REVIEW_CATEGORY}")
+def _check_pack_part_held(vault_root: Path) -> tuple[list[AuditFinding], str | None]:
+    """The domain pack parts that an install or upgrade holds for the owner's decision, read from the pack record alone.
+
+    A vault with no installed pack has no record and no finding. The item clears when the record no longer holds the part.
+    """
+    from .domain_packs import held
+
+    return held.findings(vault_root)
 
 
 @call_spans.timed("audit.original_fixity")
@@ -2908,7 +2946,7 @@ def _custody_marked(content: bytes) -> bool:
         return vault_module.opens_frontmatter_fence(text)
     try:
         frontmatter = vault_module.yaml_safe_load(fm_match.group(1)) or {}
-    except vault_module.MALFORMED_FRONTMATTER_ERRORS + (yaml.YAMLError,):
+    except vault_module.FRONTMATTER_PARSE_ERRORS:
         return True
     return isinstance(frontmatter, dict) and frontmatter.get("custody_only") is True
 
@@ -3434,26 +3472,32 @@ def _check_wikilinks(
                 continue
             if target_for_resolve.lstrip("/") in full_paths:
                 continue
-            if "/" in target_for_resolve and retired_link_target(vault_root, target_for_resolve):
+            if "/" in target_for_resolve and retired_link_target(
+                vault_root, vault_module.wikilink_page_key(target_for_resolve)
+            ):
                 continue
             moved_claimants = prior_claimants(target_for_resolve) if "/" in target_for_resolve else []
             if len(moved_claimants) == 1:
                 continue
-            # Bare-name lookup: Obsidian resolves [[name]] by filename anywhere
-            # in the vault. Only attempt if no path separator.
-            ambiguous_stem = False
-            ambiguous_title = False
-            if "/" not in target_for_resolve:
-                stem_matches = names_to_paths.get(target_for_resolve)
-                if stem_matches and len(stem_matches) == 1:
-                    continue
-                ambiguous_stem = bool(stem_matches)
-                # Title fallback. Only resolves when unambiguous; ambiguous
-                # title matches stay flagged so the user can disambiguate.
-                title_matches = titles_to_paths.get(vault_module.title_key(target_for_resolve))
-                if not ambiguous_stem and title_matches and len(title_matches) == 1:
-                    continue
-                ambiguous_title = not ambiguous_stem and bool(title_matches)
+            # Stem and title lookups: the resolver's own stages, so a name that the reader
+            # resolves is never a forward reference. Obsidian resolves [[name]] by filename
+            # anywhere in the vault, which only a name without a path separator can be; a title may
+            # hold "/". A prior path that several pages claim stays flagged ahead of a title.
+            stem_matches: list[str] | None = None
+            title_matches: list[str] | None = None
+            for axis, key in vault_module.wikilink_lookup_stages(target_for_resolve):
+                if axis == "stem":
+                    stem_matches = names_to_paths.get(key)
+                elif axis == "title" and not moved_claimants:
+                    title_matches = titles_to_paths.get(key)
+            if stem_matches and len(stem_matches) == 1:
+                continue
+            ambiguous_stem = bool(stem_matches)
+            # Title fallback. Only resolves when unambiguous; ambiguous
+            # title matches stay flagged so the user can disambiguate.
+            if not ambiguous_stem and title_matches and len(title_matches) == 1:
+                continue
+            ambiguous_title = not ambiguous_stem and bool(title_matches)
             # Attachment links: Obsidian resolves a wikilink carrying an
             # explicit (non-.md) extension to the file on disk of any type
             # (e.g. [[.../scan.pdf]], [[Reference/diagram.png]]). The resolution
@@ -3618,17 +3662,6 @@ def _has_non_markdown_collision(vault_root: Path, vault_relative: str, kb_relati
     return False
 
 
-def _ordinary_file_exists(vault_root: Path, candidate: Path) -> bool:
-    """Whether one direct attachment target is an ordinary retained file."""
-
-    try:
-        rel = candidate.relative_to(vault_root).as_posix()
-        reserved_paths.inspect_generic_file(vault_root, rel)
-        return True
-    except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
-        return False
-
-
 def _walk_vault_md(vault_root: Path):
     """Yield every .md path under the full vault, skipping config/cruft dirs.
 
@@ -3763,6 +3796,7 @@ def _check_unprocessed_sources(
     today = today or dt.date.today()
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     type_basis = note_types.Basis(vault_root)
+    visible = vault_module.writer_link_visibility(vault_root)
     if lookup is None:
         lookup = {page.rel_path: page for page in pages}.get
 
@@ -3804,6 +3838,7 @@ def _check_unprocessed_sources(
             resolver=resolver,
             status_basis=status_basis,
             type_basis=type_basis,
+            visible=visible,
         )
         if coverage.compiled:
             continue
@@ -4169,6 +4204,20 @@ def _check_frontmatter_compliance(
     for page in pages:
         request_budget.checkpoint()
         fm = page.frontmatter
+        # A page with no frontmatter block parses either way, so only one with a block, or a broken one, is read again.
+        if (fm or not page.frontmatter_valid) and (problem := _frontmatter_problem(vault_root, page.rel_path)):
+            findings.append(
+                AuditFinding(
+                    category="frontmatter_compliance",
+                    severity="error",
+                    path=page.rel_path,
+                    detail=_frontmatter_problem_detail(problem, page),
+                    proposed_fix=(
+                        "Fix that line of the frontmatter, for example by quoting a value that holds ': ' "
+                        "or by removing a repeated key."
+                    ),
+                )
+            )
         excluded = vault_module.first_excluded_field(fm)
         if excluded is not None:
             field, _reason = excluded
@@ -4274,10 +4323,8 @@ def _check_frontmatter_compliance(
                 )
         # `tenant:` belongs only on pages of a project the registry declares tenant-scoped.
         if fm.get("tenant"):
-            more = fm.get("projects")
-            declared = [fm.get("project"), *(more if isinstance(more, list) else [])]
-            named = [item for item in declared if isinstance(item, str)]
-            if not set(named) & tenant_scoped:
+            named = sorted(project_membership.all_projects(fm))
+            if tenant_scoped.isdisjoint(named):
                 findings.append(
                     AuditFinding(
                     category="frontmatter_compliance",
@@ -4323,6 +4370,43 @@ def _check_frontmatter_compliance(
 # ---------------- check: unregistered_project_key ----------------
 
 
+def _frontmatter_problem(vault_root: Path, rel_path: str) -> str | None:
+    """Why the strict parse refuses this page's frontmatter, naming the line; None when it parses.
+
+    The lenient parse that gives the audit its pages keeps the last copy of a repeated key, so only a second
+    read with the strict parse, which the identity census and the writers use, finds that.
+    """
+    try:
+        text = reserved_paths.read_generic_bytes(vault_root, rel_path).data.decode("utf-8")
+    except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
+        return None
+    try:
+        vault_module.parse_frontmatter(vault_module.markdown_lf(text), strict=True)
+    except vault_module.FrontmatterError as error:
+        return error.reason
+    return None
+
+
+def _frontmatter_problem_detail(problem: str, page: find_module.ParsedPage) -> str:
+    """What a strict-parse problem costs the page's writes, as the census and the writers apply it."""
+    from . import memory_refs
+
+    if not page.frontmatter_valid:
+        return (
+            f"The frontmatter does not parse ({problem}), so the page holds no fields and no identity. "
+            "Writes to other pages go on without it; writes to it are refused."
+        )
+    if memory_refs.read_identity(page.frontmatter).present:
+        return (
+            f"The frontmatter does not parse strictly ({problem}) and the page holds an identity, so every "
+            "governed write is refused until that line is fixed."
+        )
+    return (
+        f"The frontmatter does not parse strictly ({problem}); reads keep the last copy of a repeated key. "
+        "Writes to other pages go on without it; writes to it are refused."
+    )
+
+
 @call_spans.timed("audit.unregistered_project_keys")
 def _check_unregistered_project_keys(
     vault_root: Path, pages: list[find_module.ParsedPage]
@@ -4343,17 +4427,9 @@ def _check_unregistered_project_keys(
         fm = page.frontmatter
         if not isinstance(fm, dict):
             continue
-        seen: list[tuple[str, str]] = []  # (field, key)
-        single = fm.get("project")
-        if isinstance(single, str) and single:
-            seen.append(("project", single))
-        plural = fm.get("projects")
-        if isinstance(plural, list):
-            for v in plural:
-                request_budget.checkpoint()
-                if isinstance(v, str) and v:
-                    seen.append(("projects", v))
-        for field, key in seen:
+        singular = project_membership.all_projects({"project": fm.get("project")})
+        for key in sorted(project_membership.all_projects(fm)):
+            field = "project" if key in singular else "projects"
             request_budget.checkpoint()
             if key in valid:
                 continue
@@ -5553,7 +5629,7 @@ def _check_unfinished_experiments(
     type_basis = note_types.Basis(vault_root)
     today = today or dt.date.today()
     rows: list[tuple[int, str, AuditFinding]] = []
-    for page in pages:
+    for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
         if not type_basis.selects(page.page_type, note_types.trial):
             continue
@@ -5694,7 +5770,7 @@ def _check_prediction_window(
     language = semantic_language_registry.load_registry(vault_root)
 
     rows: list[tuple[int, str, str, AuditFinding]] = []
-    for page in pages:
+    for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
         if page.path.name in ("index.md", "log.md"):
             continue
@@ -6407,14 +6483,11 @@ def _backfill_prefilter(
 
     frontmatter = page.frontmatter or {}
     cheap_terms = collection_claims.normalize_terms([page.title, *page.tags])
-    projects = frontmatter.get("projects")
     facets = collection_claims.normalize_match(
         {
             "type": frontmatter.get("type"),
             "category": frontmatter.get("category"),
-            "project": [frontmatter.get("project"), *projects]
-            if isinstance(projects, list)
-            else frontmatter.get("project"),
+            "project": sorted(project_membership.all_projects(frontmatter)),
             "tags": list(page.tags),
         }
     )
@@ -8167,7 +8240,7 @@ def _check_stale_review(
     type_basis = note_types.Basis(vault_root)
 
     rows: list[tuple[float, int, AuditFinding]] = []
-    for page in pages:
+    for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
         if not type_basis.selects(page.page_type, note_types.stale_reviewed):
             continue
@@ -8277,18 +8350,18 @@ def _contradiction_w_dormancy() -> float:
 
 
 def _contradiction_family(frontmatter: Mapping[str, Any]) -> str | None:
-    """Return the page's `project` key as its contradiction family, else None.
+    """Return the page's home project as its contradiction family, else None.
 
     The architecture-cluster noise is same-family adjacency: many pages about one
     project that are expected to sit close. Two notes are 'same-family' when they
-    carry the same `project` key, wherever they are filed. The key, not the folder,
-    decides: a home or a type folder can hold several projects, and a project's
-    notes can live in several folders. A page with no `project` has no family.
+    share a home project, wherever they are filed. The membership, not the folder,
+    decides: a home or a type folder can hold several projects, and a project's notes
+    can live in several folders. The home is the page's `project` key, whatever else
+    `projects` lists (`project_membership.single_project`). A page with no project, or
+    one that names several without a single `project` home, has no one family.
     """
-    project = frontmatter.get("project")
-    if not isinstance(project, str) or not project.strip():
-        return None
-    return project.strip().casefold()
+    project = project_membership.single_project(frontmatter)
+    return project.casefold() if project else None
 
 
 def _pair_dormancy(

@@ -6,7 +6,7 @@ The first live utility smoke cost **$0.01278401** and completed six episodes / e
 
 ## Recorded results and their limits
 
-| Scenario | Control | Exomem enabled | Interpretation |
+| Scenario | Control | Evermatter enabled | Interpretation |
 | --- | --- | --- | --- |
 | Helpful history | Pass | Pass | Current facts were obtainable through one shared inspection call. |
 | Self-contained | Fail | Fail | Both copied explanatory prose into a field graded by exact identifier; instrument wording defect. |
@@ -18,7 +18,7 @@ Only one product call occurred: `bootstrap`, taking approximately 0.093 seconds.
 
 ## Cost and time
 
-| Metric, summed over each arm's nine sessions | Control | Exomem enabled |
+| Metric, summed over each arm's nine sessions | Control | Evermatter enabled |
 | --- | ---: | ---: |
 | Provider input tokens, including cache reads | 22,930 | 194,473 |
 | Cache-read tokens | 16,064 | 178,048 |

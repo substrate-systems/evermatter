@@ -24,7 +24,9 @@ import datetime as dt
 import json
 import textwrap
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Never
@@ -57,9 +59,10 @@ AUTOMATIC_COLLECTION_IDS = (
 #: only its own prefix, so an older release skips the line.
 CREATE_LINE_PREFIX = "Records automatic-create-v1 "
 _STAMP = "%Y-%m-%dT%H:%M:%SZ"
-#: Most rotated log archives (about 2 MB each) that one inventory reads: its cost stays flat as history grows,
-#: and a file collection it cannot place reports unknown rather than "not automatic".
-INVENTORY_ARCHIVES = 4
+#: Most bytes of rotated log archives that one inventory reads, newest first: its cost stays flat as history
+#: grows, and a file collection it cannot place reports unknown rather than "not automatic". The bound is on
+#: bytes, not files, because the rotation threshold sets each archive's size.
+INVENTORY_ARCHIVE_BYTES = 8 * 1024 * 1024
 
 _CREATE_ACT = "create it without `automatic`"
 _FIELD_ACT = "add it with a confirmed `revise` of the collection"
@@ -197,6 +200,11 @@ def _field_spec(field_type: str | Mapping[str, Any], required: bool) -> dict[str
     return {**spec, **({"required": True} if required else {})}
 
 
+def storage_block(strategy: str) -> dict[str, Any]:
+    """The `storage` declaration of a new collection that keeps its rows under `strategy`."""
+    return {"strategy": strategy, "source": _ROWS_SOURCE, "format_version": collections.STORAGE_FORMAT_VERSION}
+
+
 def _minimal_front(
     title: str, collection_id: str, storage: str, natural_key: Sequence[str],
     fields: Mapping[str, str | Mapping[str, Any]], imports: Mapping[str, Any] | None = None,
@@ -210,7 +218,7 @@ def _minimal_front(
         "collection_version": collections.COLLECTION_VERSION,
         "schema_version": 1,
         "lifecycle": "active",
-        "storage": {"strategy": storage, "source": _ROWS_SOURCE, "format_version": collections.STORAGE_FORMAT_VERSION},
+        "storage": storage_block(storage),
         "item_schema": {
             "natural_key": list(natural_key),
             "fields": {name: _field_spec(field_type, name in natural_key) for name, field_type in fields.items()},
@@ -224,6 +232,41 @@ def _minimal_front(
 _DRAFT_SHAPE = _minimal_front("", "", "", (), {}, imports={})
 _MANIFEST_KEYS = frozenset(_DRAFT_SHAPE) | set(memory_refs.IDENTITY_KEYS)
 _ITEM_SCHEMA_KEYS = frozenset(_DRAFT_SHAPE["item_schema"])
+
+
+@dataclass
+class FirstRow:
+    """A new store collection's first row, which the store's create commits in its own transaction (design D11).
+
+    ``selector`` is the drafted manifest path, ``arguments`` the plain append's (`CollectionWriter.append_arguments`)
+    and ``request_id`` the call's own identity. The create sets ``reply``, the row's append reply, once it commits.
+    """
+
+    selector: str
+    arguments: dict[str, Any]
+    request_id: str | None
+    reply: dict[str, Any] | None = None
+
+
+# The facade's signature is the tool's schema, so the row reaches the store's create here and not as an argument.
+# Only `record_memory._append_creating` sets it, around its one create call.
+_FIRST_ROW: ContextVar[FirstRow | None] = ContextVar("evermatter_first_row", default=None)
+
+
+@contextmanager
+def carrying(row: FirstRow | None) -> Iterator[None]:
+    """Let the create of ``row.selector`` in this block commit ``row`` with it."""
+    token = _FIRST_ROW.set(row)
+    try:
+        yield
+    finally:
+        _FIRST_ROW.reset(token)
+
+
+def carried_row(manifest_path: str) -> FirstRow | None:
+    """The first row that the create of ``manifest_path`` commits with it, or None."""
+    row = _FIRST_ROW.get()
+    return row if row is not None and row.selector == manifest_path else None
 
 
 def creates_from_row(action: Any, collection: Any, new_collection: Any) -> bool:
@@ -307,7 +350,7 @@ def create_line(collection_id: str) -> str:
 
 
 def _file_creates(
-    vault_root: Path, *, since: dt.datetime | None = None, max_archives: int | None = None
+    vault_root: Path, *, since: dt.datetime | None = None, max_archive_bytes: int | None = None
 ) -> tuple[list[dict[str, str]], bool]:
     """The automatic creates that the activity log records, and whether the read covered the whole log.
 
@@ -316,7 +359,7 @@ def _file_creates(
     """
     lines, complete = vault.operation_log_lines(
         vault_root, CREATE_LINE_PREFIX, rotated_since=None if since is None else since.timestamp(),
-        max_archives=max_archives,
+        max_archive_bytes=max_archive_bytes,
     )
     creates = []
     for line in lines:
@@ -330,11 +373,11 @@ def _file_creates(
 def file_created_ids(vault_root: Path) -> tuple[frozenset[str], bool] | None:
     """The collections whose file create was automatic, and whether the read covered the whole log.
 
-    None is a log that cannot be read. The inventory runs on every discovery, so its read stops after
-    `INVENTORY_ARCHIVES` archives rather than growing with the vault's whole history.
+    None is a log that cannot be read. The inventory runs on every discovery, so its archive budget
+    bounds both bytes and file opens.
     """
     try:
-        creates, complete = _file_creates(vault_root, max_archives=INVENTORY_ARCHIVES)
+        creates, complete = _file_creates(vault_root, max_archive_bytes=INVENTORY_ARCHIVE_BYTES)
     except (vault.PathGuardError, OSError, ValueError):
         return None
     return frozenset(event["collection_id"] for event in creates), complete
@@ -491,32 +534,42 @@ def with_added_fields(manifest_text: str, added: Mapping[str, str | Mapping[str,
 
 
 def with_saved_import(manifest_text: str, name: str, spec: Mapping[str, Any]) -> str:
-    """`manifest_text` with one more saved import under `imports`, every byte outside that key's value kept.
+    """`manifest_text` with one more saved import under `imports`, every byte outside that key's value kept."""
+    return _with_entry(manifest_text, IMPORTS_KEY, name, spec, "a saved import")
+
+
+def with_index(manifest_text: str, name: str, spec: Mapping[str, Any]) -> str:
+    """`manifest_text` with one more declared index under `indexes`, every byte outside that key's value kept."""
+    return _with_entry(manifest_text, "indexes", name, spec, "an index")
+
+
+def _with_entry(manifest_text: str, key: str, name: str, spec: Mapping[str, Any], what: str) -> str:
+    """`manifest_text` with `<key>.<name>` set to `spec`, every byte outside the value of `key` kept.
 
     The value is written again as one JSON flow mapping, which YAML reads as it reads the block form, and a manifest
-    without `imports` gains the key at the end of its frontmatter. The edit is checked against the document it edits.
+    without `key` gains it at the end of its frontmatter. The edit is checked against the document it edits.
     """
     _front, _body, front_text = vault.parse_frontmatter(manifest_text, strict=True)
     document = yaml.compose(front_text or "")
     current = yaml.safe_load(front_text) or {}
-    merged = {**(current.get(IMPORTS_KEY) or {}), name: dict(spec)}
+    merged = {**(current.get(key) or {}), name: dict(spec)}
     value = json.dumps(merged, ensure_ascii=False)
     node = next((value_node for key_node, value_node in document.value
-                 if getattr(key_node, "value", None) == IMPORTS_KEY), None) if isinstance(document, yaml.MappingNode) else None
+                 if getattr(key_node, "value", None) == key), None) if isinstance(document, yaml.MappingNode) else None
     newline = "\r\n" if "\r\n" in front_text else "\n"
     if node is None:
-        revised = (front_text if front_text.endswith("\n") else front_text + newline) + f"{IMPORTS_KEY}: {value}{newline}"
+        revised = (front_text if front_text.endswith("\n") else front_text + newline) + f"{key}: {value}{newline}"
     else:
         start, end = node.start_mark.index, node.end_mark.index
         # A block mapping ends where the next key starts, so its own trailing line break stays in place.
         tail = front_text[start:end]
         kept = tail[len(tail.rstrip()):]
         revised = front_text[:start] + value + kept + front_text[end:]
-    expected = {**current, IMPORTS_KEY: merged}
+    expected = {**current, key: merged}
     try:
         intact = yaml.safe_load(revised) == expected
     except yaml.YAMLError:
         intact = False
     if not intact:
-        _refuse_fields("layout", "a saved import cannot be added in place to this collection's manifest")
+        _refuse_fields("layout", f"{what} cannot be added in place to this collection's manifest")
     return manifest_text.replace(front_text, revised, 1)

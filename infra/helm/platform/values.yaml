@@ -191,6 +191,14 @@ cellctl:
   # cells whose rendered setting changes. The runtime rejects an unknown column or route.
   linkAcquisitionFleetDefault: {}
   linkAcquisitionCellSettings: {}
+  # The serving-vault settings (name-the-serving-vault): a cell ID maps to an object with the
+  # optional keys "label" (1 to 40 characters), "primaryLabel", "primaryAddress" (an absolute
+  # http or https URL) and "primaryVaultId" (a UUID or a cell ID), and "readOnly" (a boolean).
+  # The three primary keys come together or not at all. "readOnly": true keeps the cell
+  # read-only whatever its desired_state says, for a move to another vault. cellctl status
+  # does not show it; every result's store.read_only does. A change restarts only that cell.
+  # The platform operator sets the entries in its private deployment values; this file keeps the map empty.
+  servingVaultCellSettings: {}
   # Identity system -> the cells whose owner enabled captured-Source erasure for it
   # (erase-captured-source), e.g. {"<identity system>": ["<cell id>"]}. Add a cell
   # only when its owner enables erasure. A change restarts only the cells it names.
@@ -204,7 +212,7 @@ cellctl:
   # whose readiness reports file mode migrates in that hold's cell-init, behind a tagged restore point.
   # None of these values restarts a cell. The canary cells, e.g. ["<cell id>"]:
   storeMigrationCellIds: []
-  # true admits every cell, including a cell created later. cellctl refuses true until
+  # true admits every cell, including a cell created later. The chart schema and cellctl refuse true until
   # make-vault-store-canonical task 7.5 stops re-admitting a cell whose last attempt failed.
   storeMigrationFleetDefault: false
   # Cells to roll back to file mode in their next upgrade hold. A listed cell never migrates while listed.
@@ -538,9 +546,9 @@ artifactBroker:
   cellIds: []
   allCells: false
   # The public half of the gateway's artifact signing pair. The broker verifies grants with it.
-  # cellctl holds it whenever the gateway signs (cloudGateway.artifactTransportEnabled or a
-  # non-empty cloudGateway.uploadCellIds), gives every cell it as the proof key, and gives the
-  # cells cloudGateway.uploadCellIds selects it as the upload key too.
+  # cellctl holds it whenever the gateway signs (cloudGateway.artifactTransportEnabled, a
+  # non-empty cloudGateway.uploadCellIds or cloudGateway.uploadAllCells), gives every cell it as the proof
+  # key, and gives the cells cloudGateway.uploadCellIds selects, or every cell under uploadAllCells, the upload key too.
   publicKeySecretName: exomem-artifact-broker-public-key
   publicKeySecretKey: public-key
   # acquire-sources-from-links D11: the link-fetch pools, apart from attachment fetches, and the table of
@@ -647,14 +655,20 @@ cloudGateway:
   # cellctl, which gives exactly these cells the public half of the signing pair
   # (artifactBroker.publicKeySecretName) as their upload key, so the two selections cannot
   # differ. Every cell gets that public half as its proof key, whenever the gateway holds
-  # the private half: with this list or with artifactTransportEnabled. The gateway has no
-  # all-cells switch for uploads, and an empty list selects no cell for them.
+  # the private half: with this list, uploadAllCells or artifactTransportEnabled. An empty list
+  # with uploadAllCells off selects no cell for uploads.
   # A non-empty list needs cloudGateway.enabled, cellctl.enabled, the signing key
   # Secret above, and traefik.ports.websecure.transport.respondingTimeouts.readTimeout
   # of at least 900s: Traefik reads a whole request body within that time, 60s by default.
   # The chart checks the timeout only when cloudIngress.enabled; it never checks the Secrets,
   # and cellctl does not start without the public-key Secret whenever the gateway signs.
   uploadCellIds: []
+  # Selects every cell for uploads and downloads, as the list would if it named each cell, and
+  # for cells enrolled later. The list is then ignored. Same prerequisites as the list. Each
+  # cell that the list did not already name restarts once when the switch goes on, and once when it goes off.
+  # Turn it on after the gateway reads EVERMATTER_CLOUD_UPLOAD_ALL_CELLS and the canary has
+  # run a full upload and download. Resumable sessions stay per cell (uploadSessions.cellIds).
+  uploadAllCells: false
   # add-cloud-upload-sessions: the upload cells in cellIds also serve resumable upload sessions
   # behind the gateway. maxGiB is the largest file one session commits, rendered on the cell as
   # EVERMATTER_UPLOAD_SESSION_MAX_BYTES. It is only a ceiling: a file needs about three times its
@@ -696,29 +710,29 @@ cloudGateway:
   image: ""
   replicas: 1
   hostname: ""
-  # Further public hostnames that the gateway serves and accepts, after `hostname`.
+  # Further public hostnames that the gateway serves and accepts.
   # Each gets the same routes and a place in the certificate and the DNS-01 solver, and
-  # the gateway accepts its MCP URL (EVERMATTER_CLOUD_MCP_URLS: `hostname` first, then these in
-  # order). `hostname` stays the one that discovery offers new clients and that
-  # EVERMATTER_CLOUD_MCP_URL names. Empty renders exactly as with one hostname.
+  # the gateway accepts its MCP URL. With no preference, EVERMATTER_CLOUD_MCP_URLS
+  # lists `hostname` first, then these in order. With no additional hosts, the gateway
+  # accepts only EVERMATTER_CLOUD_MCP_URL, which always names `hostname`.
   # A token is bound to the resource URL it was issued for, so a host change keeps
   # the old host served and accepted until its tokens are gone:
   #   Before cutover: hostname = the old host, additionalHostnames = [the new host].
   #     The new host is served and accepted; the old one is still offered.
-  #   At cutover: swap them. hostname = the new host, additionalHostnames = [the old host].
-  #     The new host is offered first; the old one is still served and accepted.
+  #   At cutover: set preferredMcpHostname to the new host. The old host stays served.
   # cloudIngress.hostname must equal `hostname`. The Cloudflare DNS-01 token
   # (cloudIngress.cloudflareApiTokenSecretName) must be able to edit the DNS zone of
   # every listed hostname, and every listed hostname's DNS record must be DNS-only
   # (not proxied), as the primary's is.
   # Before setting this list, the gateway image and the Substrate web app must both run
-  # a release that reads EVERMATTER_CLOUD_MCP_URLS, with the same list on both. An older
-  # gateway reads only EVERMATTER_CLOUD_MCP_URL, so the swap would make it refuse every token
-  # issued for the old host and sign out every connected client.
+  # a release that reads EVERMATTER_CLOUD_MCP_URLS, with the same hosts on both.
   # One certificate covers every listed name, and cert-manager renews none of them while
   # any one fails DNS-01. After each change, check that the Certificate is Ready with every
   # name; remove a name that fails.
   additionalHostnames: []
+  # Optional served hostname to put first in EVERMATTER_CLOUD_MCP_URLS. Set it
+  # after both hostnames serve their own OAuth issuer. Clear it to undo the preference.
+  preferredMcpHostname: ""
   # Substrate's public origin (EVERMATTER_PUBLIC_BASE_URL), and the MCP path on
   # `hostname` the gateway serves (EVERMATTER_CLOUD_MCP_URL is https://hostname+path).
   publicBaseUrl: ""

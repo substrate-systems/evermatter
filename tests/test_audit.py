@@ -573,6 +573,30 @@ def test_forward_reference_clears_when_target_is_created(vault: Path) -> None:
     assert not any("future-pattern" in f.detail for f in after.findings)
 
 
+def test_a_link_to_a_title_with_a_slash_is_not_a_forward_reference(vault: Path) -> None:
+    """The reader resolves `[[Garden / greenhouse plan]]` to its page, so the audit never tells
+    anyone to create a second page for it."""
+    plan = vault / "Knowledge Base" / "Notes" / "Ideas" / "garden-greenhouse-plan.md"
+    plan.parent.mkdir(parents=True, exist_ok=True)
+    plan.write_text(
+        '---\ntype: idea\ntitle: "Garden / greenhouse plan"\n---\n# Plan\n', encoding="utf-8"
+    )
+    insight = (
+        vault / "Knowledge Base" / "Notes" / "Insights"
+        / "progressive-disclosure-without-mode-fragmentation.md"
+    )
+    insight.write_text(
+        insight.read_text(encoding="utf-8")
+        + "\n\nSee [[Garden / greenhouse plan]] and [[Garden / orchard plan]].\n",
+        encoding="utf-8",
+    )
+
+    report = audit_module.audit(vault, categories=["broken_wikilink", "forward_reference"])
+
+    named = [f for f in report.findings if "Garden /" in f.detail]
+    assert [(f.category, "orchard" in f.detail) for f in named] == [("forward_reference", True)]
+
+
 def test_audit_does_not_flag_parent_vault_wikilinks(vault: Path, tmp_path: Path) -> None:
     """Wikilinks to curated sibling folders outside Knowledge Base/ (read-only
     material, e.g. a `Reference/` tree) are legitimate per SKILL.md rule 1 and
@@ -612,6 +636,7 @@ def test_audit_resolves_explicit_extension_attachment_links(vault: Path) -> None
     att_dir = vault / "Knowledge Base" / "Sources" / "Articles" / "_attachments"
     att_dir.mkdir(parents=True, exist_ok=True)
     (att_dir / "egcg-supplements.pdf").write_bytes(b"%PDF-1.4 fake\n")
+    (att_dir / "Panel：side.png").write_bytes(b"diagram")
 
     insight = (
         vault / "Knowledge Base" / "Notes" / "Insights"
@@ -620,12 +645,13 @@ def test_audit_resolves_explicit_extension_attachment_links(vault: Path) -> None
     insight.write_text(
         insight.read_text(encoding="utf-8")
         + "\n\nReference: "
-        + "[[Knowledge Base/Sources/Articles/_attachments/egcg-supplements.pdf]]\n",
+        + "[[Knowledge Base/Sources/Articles/_attachments/egcg-supplements.pdf]]\n"
+        + "[[Sources/Articles/_attachments/Panel：side.png]]\n",
         encoding="utf-8",
     )
 
     report = audit_module.audit(vault, categories=["broken_wikilink"])
-    bad = [f for f in report.findings if "egcg-supplements.pdf" in f.detail]
+    bad = [f for f in report.findings if "egcg-supplements.pdf" in f.detail or "Panel：side.png" in f.detail]
     assert not bad, [f.as_dict() for f in bad]
 
 

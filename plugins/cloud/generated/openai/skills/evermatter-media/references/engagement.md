@@ -19,7 +19,7 @@ Only an explicit user request to change the setting authorizes a `memory_setting
 `change` or `reset`. Call `memory_settings` with nothing first; it shows the settings and
 guards the change itself. Recall, capture, reading instructions,
 installation and missing hooks never authorize a change. When `engagement` carries `hook_cadence`,
-`evermatter prominence <level>` (CLI only) changes that client's local reminders, not the saved level.
+`evermatter prominence <level>` (CLI only) sets that client's local reminders only while no saved level reaches its hooks, and never changes the saved level.
 
 ## Proactive retrieval
 
@@ -111,7 +111,7 @@ write, never write the same thing twice, and stay silent when nothing qualifies.
 At a decision or stopping point you hold the most context.
 
 1. Record one bounded recap with `save_episode`: a one-line subject and summary, what was worked on,
-   decided and left open, and at most three things the user stated that are worth keeping.
+   decided and left open, and the things the user stated that are worth keeping.
 2. Compile or explicitly dismiss every Decided item, each on its own canonical page, with
    `edit_note`, `add_observation` or `supersede_note`.
 3. Cite the recap in `sources:` of each updated compiled note. The citation records the finished pass.

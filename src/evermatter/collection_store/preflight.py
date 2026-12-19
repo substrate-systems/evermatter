@@ -47,7 +47,7 @@ def coordinator_capability(fence_client=None) -> dict:
     """Probe the coordinator's collection-store fence route explicitly (ruled N3).
 
     A coordinator that silently ignores an extra acquire field proves nothing, so this
-    reads the fence itself, in single-host and multi-host topologies alike. A coordinator
+    reads the fence itself. A coordinator
     without the route refuses with the release to upgrade it to: this one, which serves
     ``collections-store-v1``. That prevents a store that no coordinator fence protects
     from old writers; a false refusal costs an owner one coordinator upgrade.

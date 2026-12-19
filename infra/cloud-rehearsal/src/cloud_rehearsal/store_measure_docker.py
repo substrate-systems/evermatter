@@ -68,9 +68,13 @@ WRAPPER = (
     "signal.pause()\n"
 )
 SYNTH_VAULT = images.REPO_ROOT / "scripts/synth_vault.py"
-# Recall embedding is the same work in every arm and this batch does not change it, so the paired gates lose
-# nothing, and a fresh vault's first-start recall build cannot fit any phase budget: every arm measures with it off.
+# A fresh vault's first-start recall rebuild exceeds the phase budgets, so every arm disables that rebuild.
 ARM_ENV = {"EVERMATTER_RECALL_REEMBED": "off"}
+# The recall switch does not reach a store-mode vault's vector drain. After cell-init's migration that drain
+# stamps every page again (vault_store/vectors.py), and the seed holds no vectors because recall is off, so a store
+# arm encodes the whole vault, for longer than any phase, while no file arm does. Embeddings off in every arm of a
+# paired job removes that work from all arms alike; the store-load drill that sets the read bars runs this way too.
+PAIRED_ARM_ENV = {**ARM_ENV, "EVERMATTER_DISABLE_EMBEDDINGS": "1"}
 
 
 def chart_resources() -> ResourceSettings:
@@ -477,6 +481,7 @@ class Arm:
     port: int | None = None
     cgroup: Path | None = None
     probe: Probe | None = None
+    env: Mapping[str, str] = field(default_factory=lambda: dict(ARM_ENV))
 
     def __post_init__(self) -> None:
         if not self.data:
@@ -518,7 +523,7 @@ class Arm:
                    **kwargs: Any) -> tuple[list[str], dict[str, str], list[str]]:
         return translate(pod, container, secrets_by_name=self.secrets(spec),
                          volumes=Volumes(claims={spec.pvc_name: self.data}, shared={"tmp": self.tmp}),
-                         env_override=ARM_ENV, field_values={"metadata.uid": str(uuid.uuid4())}, **kwargs)
+                         env_override=self.env, field_values={"metadata.uid": str(uuid.uuid4())}, **kwargs)
 
     def start(self, *, key: tuple[str, str] | None = None, ready_timeout: float) -> dict[str, Any]:
         """cell-init under the wrapper, then the serving container until its readiness answers 200."""

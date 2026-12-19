@@ -33,10 +33,11 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, fields, replace
+from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -156,6 +157,11 @@ class RequestPrincipal:
     administrative_ingress: bool = False
 
     @property
+    def read_view(self) -> str | None:
+        """The read view that this call selected (`read_view.SERVED`), or None (`ViewedPrincipal`)."""
+        return None
+
+    @property
     def principal_kind(self) -> str:
         """Closed audit label: `owner`, `owner-oauth`, `owner-local`,
         `principal` or `unresolved`."""
@@ -172,6 +178,16 @@ class RequestPrincipal:
         if purpose is None:
             return self
         return replace(self, purpose=purpose)
+
+    def with_read_view(self, kind: str | None) -> RequestPrincipal:
+        """Layer a per-call read view on without mutating the binding."""
+        if kind is None:
+            return self
+        return ViewedPrincipal(**_binding_values(self), view=kind)
+
+    def without_read_view(self) -> RequestPrincipal:
+        """The caller's own ceiling without its read view: the first write check of a view call."""
+        return self
 
     def with_authorization_session(self, handle: str | None) -> RequestPrincipal:
         """Bind the explicit client-conversation authorization identity."""
@@ -190,6 +206,32 @@ class RequestPrincipal:
             issuer_family=issuer_family,
             verified_authorization_session=context,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class ViewedPrincipal(RequestPrincipal):
+    """A principal under a read view. It only narrows: the connector ceiling then admits a page only inside the
+    scope that serves the view.
+
+    A subclass, not a `RequestPrincipal` field: signed tokens and stored records carry `asdict(principal)`, and an
+    earlier release's `RequestPrincipal(**values)` refuses a key that it lacks. A principal without a view therefore
+    keeps the stored form that an earlier release reads. A viewed principal's stored form names `view`, which
+    `RequestPrincipal(**values)` refuses in every release, so no capability minted under a view restores without it.
+    """
+
+    view: str = field(kw_only=True)
+
+    @property
+    def read_view(self) -> str | None:
+        return self.view
+
+    def without_read_view(self) -> RequestPrincipal:
+        return RequestPrincipal(**_binding_values(self))
+
+
+def _binding_values(who: RequestPrincipal) -> dict[str, Any]:
+    """The `RequestPrincipal` fields of `who`, unconverted, without any view."""
+    return {item.name: getattr(who, item.name) for item in fields(RequestPrincipal)}
 
 
 def normalize_audience(*, subject: Any, issuer: Any = None) -> str:
@@ -392,9 +434,9 @@ def _is_bound_remote_owner(token: object, binding: RemoteOwnerBinding | None) ->
     """
     if binding is None or token is None:
         return False
-    from ..session_oauth import ExomemSessionAccessToken
+    from ..session_oauth import EvermatterSessionAccessToken
 
-    if not isinstance(token, ExomemSessionAccessToken):
+    if not isinstance(token, EvermatterSessionAccessToken):
         return False
     claims = getattr(token, "claims", None)
     if not isinstance(claims, Mapping):
@@ -465,12 +507,12 @@ def resolve_mcp_principal() -> RequestPrincipal:
         if audience != MOST_RESTRICTIVE_AUDIENCE:
             issuer = str(claims.get("iss") or "verified-principal").strip()
             issuer_digest = hashlib.sha256(issuer.encode()).hexdigest()
-            from ..session_oauth import ExomemSessionAccessToken
+            from ..session_oauth import EvermatterSessionAccessToken
 
             token = _verified_access_token()
             client_binding = None
             origin_session = None
-            if isinstance(token, ExomemSessionAccessToken) and token.client_id:
+            if isinstance(token, EvermatterSessionAccessToken) and token.client_id:
                 client_binding = ClientBinding(issuer, token.client_id)
                 origin_session = token.origin_session
             binding = remote_owner_binding()
@@ -613,6 +655,22 @@ def library_scope() -> Iterator[None]:
         return
     with request_scope(owner_principal(surface="library")):
         yield
+
+
+def owner_local_thread(target: Callable[..., None]) -> Callable[..., None]:
+    """The entry of an owner-local background thread, run under `library_scope`.
+
+    A new thread starts with no principal bound, and an unbound caller under an armed connector boundary
+    reads as the most restrictive one, so a worker would build its artefacts over fewer pages than the
+    owner sees. A worker started on a request's thread never reaches here: its entry is its own thread's.
+    """
+
+    @wraps(target)
+    def run(*args: object, **kwargs: object) -> None:
+        with library_scope():
+            target(*args, **kwargs)
+
+    return run
 
 
 @contextmanager

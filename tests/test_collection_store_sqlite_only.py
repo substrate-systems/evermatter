@@ -4,7 +4,7 @@ On a vault with a collection store, a new Records collection declares ``storage.
 its rows live in the store and its folder holds only the manifest and the bounded summary page.
 A vault without a store keeps file-canonical create until the cutover enrolls one.
 Each case drives the public ``record_memory`` route through the shared dispatcher, as MCP
-does, or the owner's offline ``exomem collections create``.
+does, or the owner's offline ``evermatter collections create``.
 """
 
 from __future__ import annotations

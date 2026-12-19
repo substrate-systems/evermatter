@@ -19,7 +19,6 @@ from . import mode
 
 log = logging.getLogger(__name__)
 
-MULTI_HOST = "VAULT_STORE_MULTI_HOST"
 NOT_SERVED = "VAULT_STORE_NOT_SERVED"
 OFF_THREAD = "VAULT_STORE_OFF_THREAD"
 SERVICE_REQUIRED = "VAULT_STORE_SERVICE_REQUIRED"
@@ -79,24 +78,23 @@ def elsewhere_error(order) -> connection.CollectionStoreError:
     )
 
 
-def require_supported_lease(config) -> None:
-    """Refuse a lease setup under which a store-mode vault could lose or fork its pages.
+def require_supported_lease() -> None:
+    """Refuse a lease setup under which a store-mode vault could lose its pages.
 
     The capability fence, the head exchange and takeover all live in the coordinator, so store mode
-    needs one. The store is one SQLite file that no replication copies between hosts, so authority
-    must stay on this host. A false refusal costs the owner a restart with the lease environment
-    set; the check lives here so activation and serving read one answer.
+    needs one, and its authority must stay on this host, which ``LeaseConfig.from_env`` enforces. A
+    false refusal costs the owner a restart with the lease environment set; the check lives here so
+    activation and serving read one answer.
     """
+    from .. import writer_lease
     from ..collection_store import admission
 
+    try:
+        config = writer_lease.LeaseConfig.from_env()
+    except writer_lease.LeaseSettingsRefused as refused:
+        raise connection.CollectionStoreError(refused.code, refused.reason) from None
     if not config.enabled:
         raise admission.coordination_required("store mode")
-    if config.coordinated_across_hosts:
-        raise connection.CollectionStoreError(
-            MULTI_HOST,
-            "this vault's pages live in the collection store, which nothing copies between hosts, so writer "
-            "authority must stay on this host: set EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host with a loopback "
-            f"EVERMATTER_WRITER_LEASE_URL, or run {ROLLBACK} to return the pages to files")
 
 
 def require_no_governance_catalog(vault_root: Path) -> None:
@@ -127,11 +125,7 @@ def require_no_governance_catalog(vault_root: Path) -> None:
             "this vault's governance store has a schema newer than this build reads, so it may hold an "
             f"enrolled governance catalog that store mode cannot admit: start the build that wrote it, or "
             f"keep the pages in files ({ROLLBACK} on a store-mode vault)") from None
-    except (governance_store.GovernanceStoreContended, OpError) as error:
-        # The identity guard's timeout counts as a lock here only: the shared reader lets it out as a
-        # retryable OpError, which its tolerant callers must not read as an absent store.
-        if isinstance(error, OpError) and error.code != "MUTATION_BUSY":
-            raise
+    except governance_store.GovernanceStoreContended:
         raise connection.CollectionStoreError(
             GOVERNANCE_BUSY,
             "this vault's governance store stayed locked while Evermatter read its schema, so it cannot tell "
@@ -162,9 +156,7 @@ def require_servable(vault_root: Path) -> None:
             log.warning("%s", inconsistency)
         require_no_store_elsewhere(vault_root)
         return
-    from .. import writer_lease
-
-    require_supported_lease(writer_lease.LeaseConfig.from_env())
+    require_supported_lease()
     if not capability.vault_store_enabled():
         raise connection.CollectionStoreError(
             NOT_SERVED,
@@ -252,7 +244,6 @@ def _write_state(vault_root: Path):
     """Whether the vault is in store mode, and the refusal that a write to it gets."""
     if not mode.store_mode_active(vault_root):
         return False, None
-    from ..cli_ops import OpError
     from ..collection_store import runtime
     from ..collection_store.preview import bound_writer
 
@@ -317,7 +308,6 @@ def unrouted(operation: str, why: str):
     refusal costs the owner one rollback to run that single operation on files, and the message
     names the operation and the reason so the owner can tell a gap from a mistake.
     """
-    from ..cli_ops import OpError
 
     return OpError(
         WRITER_UNROUTED,

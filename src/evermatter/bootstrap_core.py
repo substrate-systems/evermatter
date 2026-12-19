@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from . import serving_vault
 from .capabilities import active_call_text
 
 #: section name -> (reference-payload keys it returns, when to fetch it).
@@ -227,10 +228,9 @@ def _routing(reference: dict) -> dict:
         if routes:
             table[action] = "; ".join(dict.fromkeys(routes))
     search = reference.get("search_guidance", {})
+    # The note-type lists stay in section `routing` (`search_guidance`): the core keeps room for the
+    # `store` block that the MCP seam adds.
     routing: dict[str, Any] = {"by_intent": table}
-    for key in ("prefer_compiled_default", "compiled_types", "raw_types"):
-        if key in search:
-            routing[key] = search[key]
     # The graph-value benchmark's assistant-bootstrap probe requires the compact payload
     # to teach filter-only lookup; the full wording is `search_guidance` in `routing`.
     if "filter_only" in search.get("semantic_recall", {}):
@@ -245,12 +245,13 @@ def _write(reference: dict) -> dict:
     authoring = reference.get("authoring_contract", {})
     post = authoring.get("post_write", {})
     write: dict[str, Any] = {}
-    for key in ("canonical_loop", "preflight"):
-        if key in authoring:
-            write[key] = authoring[key]
+    # `preflight` stays in section `authoring`: the core keeps room for the `store` block.
+    if "canonical_loop" in authoring:
+        write["canonical_loop"] = authoring["canonical_loop"]
     for key in ("due_state_handling", "due_state_authority"):
         if key in post:
             write[key] = post[key]
+    write["writable_servers"] = serving_vault.WRITABLE_SERVERS_RULE
     return write
 
 
@@ -258,7 +259,6 @@ def _capture_semantics(reference: dict) -> dict:
     semantic = reference.get("semantic_authoring", {})
     compact = semantic.get("compact", {})
     unit = semantic.get("minimum_semantic_unit", {})
-    entity = reference.get("entity_registry", {})
     out: dict[str, Any] = {}
     taxonomy = reference.get("source_taxonomy", {})
     for key in ("kind_rule", "migration"):
@@ -269,24 +269,20 @@ def _capture_semantics(reference: dict) -> dict:
             out[key] = compact[key]
     if "rule" in unit:
         out["minimum_unit"] = unit["rule"]
-    if "capture_rule" in entity:
-        out["entity_capture_rule"] = entity["capture_rule"]
+    # The entity capture rule stays in section `vocabulary` (`entity_registry`), which `vocabulary`
+    # names: the core keeps room for the `store` block that the MCP seam adds.
     if "vocabulary" in reference:
         out["vocabulary"] = VOCABULARY_POINTER
     return out
 
 
 def _pointers(reference: dict) -> dict:
-    """Where the reference detail lives; presence and route only."""
+    """The selected knowledge packs.
+
+    The records, planning and workflow-contract routes stay in section `records_planning`, and
+    `routing.by_intent` names the records and planning tools: the core keeps room for the `store` block.
+    """
     pointers: dict[str, Any] = {}
-    for key, source in (
-        ("records", ("records", "route")),
-        ("planning", ("planning", "route")),
-        ("workflow_contracts", ("workflow_contracts", "route")),
-    ):
-        block = reference.get(source[0], {}).get(source[1])
-        if block is not None:
-            pointers[key] = block
     packs = reference.get("knowledge_packs", {})
     selected = packs.get("selected", {}).get("selected_pack_ids")
     if selected is not None:
@@ -434,7 +430,7 @@ def project_session(reference: dict, core: dict) -> dict:
     session["profile"] = "session"
     packs = reference.get("knowledge_packs", {})
     session["knowledge_packs"] = {
-        key: packs[key] for key in ("selected", "selection_rule") if key in packs
+        key: packs[key] for key in ("selected", "list", "selection_rule") if key in packs
     }
     session["workflow"] = {"requested": reference["workflow"]["requested"]}
     session["authoring_contract"] = {
@@ -444,7 +440,7 @@ def project_session(reference: dict, core: dict) -> dict:
         if key in reference:
             session[key] = reference[key]
     session["loaded_operating_rules_prerequisite"] = (
-        "The installed skill operating rules are loaded and match skill_contract."
+        "The installed skill operating rules are loaded and carry this server's release in skill_contract."
     )
     session["compact_fallback"] = (
         "Request profile='compact' when local operating rules are unavailable or stale."

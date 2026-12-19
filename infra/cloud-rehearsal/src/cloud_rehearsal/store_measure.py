@@ -46,6 +46,7 @@ import httpx
 from cellctl.export_layout import ARCHIVE_BOUND, PAUSE, staging_claim_name
 from cellctl.imports import ImportRow
 from cellctl.manifests import (
+    BackupRetention,
     render_backup_job,
     render_export_job,
     render_import_job,
@@ -61,6 +62,7 @@ from .mcp_client import MeasuredSession, ToolResult
 from .shell import run, wait_for
 from .store_measure_docker import (
     ARM_ENV,
+    PAIRED_ARM_ENV,
     Arm,
     Docker,
     Volumes,
@@ -106,6 +108,8 @@ RECIPIENT = re.compile(r"age1[02-9ac-hj-np-z]{58}")
 CELL_DIRECTORY_CLAIM = "rehearsal-clone"
 ROW_COLLECTION = "Restore checks"
 ROW_ACKNOWLEDGE_SECONDS = 120
+#: Each job's arm environment. Job C pairs no arms: it times cell-init and the Jobs, so it keeps embeddings on.
+JOB_ARM_ENV: dict[str, Mapping[str, str]] = {"a": PAIRED_ARM_ENV, "b": PAIRED_ARM_ENV, "c": ARM_ENV}
 
 
 @dataclass
@@ -150,7 +154,7 @@ class Job:
             self.log(f"phase {name}: {'overrun' if run is not None and run.overran else 'ended'}")
 
     def arm(self, label: str, image: str, **kwargs: Any) -> Arm:
-        arm = Arm(self.docker, label, image, **kwargs)
+        arm = Arm(self.docker, label, image, env=dict(JOB_ARM_ENV[self.settings.job]), **kwargs)
         self.arms.append(arm)
         return arm
 
@@ -230,21 +234,53 @@ async def write(session: MeasuredSession, label: str, index: int) -> tuple[float
 # --- quiescence -----------------------------------------------------------------------------------------------
 
 
-def quiet_round(arms: Sequence[Arm]) -> bool:
+def busy_reasons(state: Mapping[str, Any], millicores: float) -> list[str]:
+    """What keeps an arm from being quiet: `queues` (projection, derivation or index work), `cpu`, both or none."""
+
+    return [*(["queues"] if not queues_empty(state) else []), *(["cpu"] if millicores >= QUIET_MILLICORES else [])]
+
+
+def quiet_round(arms: Sequence[Arm]) -> dict[str, list[str]]:
+    """Each arm's busy reasons over one sampled second; every list empty means all arms are quiet."""
+
     before = {arm.label: arm.cpu_usec() for arm in arms}
     started = time.monotonic()
     states = {arm.label: arm.probe.ask({"op": "state"}) for arm in arms}
     time.sleep(max(0.0, QUIET_SAMPLE_SECONDS - (time.monotonic() - started)))
     after = {arm.label: arm.cpu_usec() for arm in arms}
     rates = cpu_fraction(before, after, time.monotonic() - started)
-    return all(queues_empty(states[arm.label]) and rates[arm.label] < QUIET_MILLICORES for arm in arms)
+    return {arm.label: busy_reasons(states[arm.label], rates[arm.label]) for arm in arms}
 
 
-def wait_quiescent(arms: Sequence[Arm], phase: gates.PhaseRun) -> None:
-    """Until every arm has an empty projection queue, no pending derivation or index work, and no busy CPU."""
+def wait_quiescent(arms: Sequence[Arm], phase: gates.PhaseRun, record: dict[str, Any] | None = None) -> None:
+    """Until every arm has an empty projection queue, no pending derivation or index work, and no busy CPU.
 
-    while not quiet_round(arms):
-        phase.check()
+    `record` adds up the waits' seconds and, per arm and reason, the sampled rounds the arm was busy, so that a
+    report names the arm and the condition that held a phase, also when the wait spends the phase's budget.
+    """
+
+    record = {} if record is None else record
+    busy = record.setdefault("busy_rounds", {})
+    started = time.monotonic()
+    try:
+        while True:
+            reasons = quiet_round(arms)
+            record["rounds"] = record.get("rounds", 0) + 1
+            for label, found in reasons.items():
+                counts = busy.setdefault(label, {"queues": 0, "cpu": 0})
+                for reason in found:
+                    counts[reason] += 1
+            if not any(reasons.values()):
+                return
+            phase.check()
+    finally:
+        record["seconds"] = record.get("seconds", 0.0) + time.monotonic() - started
+
+
+def quiescence(job: Job, phase: str) -> dict[str, Any]:
+    """The report's record of a phase's quiescence waits."""
+
+    return job.report.setdefault("quiescence", {}).setdefault(phase, {})
 
 
 # --- shared setup ---------------------------------------------------------------------------------------------
@@ -265,7 +301,7 @@ def seeded_volume(job: Job, image: str, pages: int, phase: gates.PhaseRun, *, la
     record = job.report.setdefault("vaults", {})[label] = seed.seed(pages, links=LINKS_PER_PAGE, sources=HUB_SOURCES)
     started = time.monotonic()
     record["start"] = start_measured(job, seed, phase)
-    wait_quiescent([seed], phase)
+    wait_quiescent([seed], phase, record.setdefault("quiescence", {}))
     # The first start builds every index (dense recall is off in every arm): the vault's one-time cost.
     record["seconds_to_quiescent"] = time.monotonic() - started
     seed.stop()
@@ -302,7 +338,7 @@ async def job_a(job: Job) -> dict[str, Any]:
         report["starts"] = {"main_a": start_measured(job, main_a, phase), "main_b": start_measured(job, main_b, phase),
                             "store": start_measured(job, store, phase, key=("migrate", restore_point_id()))}
         arms = [main_a, main_b, store]
-        wait_quiescent(arms, phase)
+        wait_quiescent(arms, phase, quiescence(job, "vault_copies"))
     series = {arm.label: {"latency_ms": [], "cpu_usec": [], "errors": []} for arm in arms}
     with job.phase("write_pairs") as phase:
         since = dt.datetime.now(dt.UTC)
@@ -317,7 +353,7 @@ async def job_a(job: Job) -> dict[str, Any]:
                     series[arm.label]["latency_ms"].append(latency)
                     if error is not None:
                         series[arm.label]["errors"].append(error)
-                wait_quiescent(arms, phase)
+                wait_quiescent(arms, phase, quiescence(job, "write_pairs"))
                 after = {arm.label: arm.cpu_usec() for arm in arms}
                 for arm in arms:
                     series[arm.label]["cpu_usec"].append(after[arm.label] - before[arm.label])
@@ -425,25 +461,24 @@ def held(spec: Any, kind: str) -> Any:
     return replace(spec, hold_kind=kind, hold_started_at=dt.datetime.now(dt.UTC).isoformat(timespec="seconds"))
 
 
-def backup(job: Job, arm: Arm, clone: str, repo: str, *, timeout: float) -> dict[str, Any]:
-    """cellctl's hourly backup Job over a hot clone, against a local restic repository; the bytes it added."""
+def backup(job: Job, arm: Arm, clone: str, repo: str, *, retention: BackupRetention,
+           timeout: float) -> dict[str, Any]:
+    """Run cellctl's backup Job over a hot clone against a local restic repository."""
 
     spec = held(arm.spec(), "backup")
     rendered = render_backup_job(spec, bucket_name="rehearsal", endpoint="https://objects.rehearsal.invalid",
-                                 claim_name=CELL_DIRECTORY_CLAIM, retention="hourly")
+                                 claim_name=CELL_DIRECTORY_CLAIM, retention=retention)
     pod = rendered["spec"]["template"]["spec"]
     flags, env, argv = translate(pod, pod["containers"][0], secrets_by_name=arm.secrets(spec),
                                  volumes=Volumes(claims={CELL_DIRECTORY_CLAIM: clone}),
                                  env_override={"RESTIC_REPOSITORY": "/repo"})
-    before = du_bytes(job.docker, arm.image, repo)
     outcome = run_wrapped(job.docker, job.docker.name(f"{arm.label}-backup"), arm.image, [*flags, "-v", f"{repo}:/repo"],
                           env, argv, timeout=timeout)
     if outcome["exit"] != 0:
         raise RuntimeError(f"the backup of {arm.label} exited {outcome['exit']}")
     # The Job's termination message: the snapshot id, then the used and total bytes and the census lines.
     snapshot = outcome["termination"].split()[0]
-    return {"snapshot": snapshot, "added_bytes": du_bytes(job.docker, arm.image, repo) - before,
-            "seconds": outcome["seconds"]}
+    return {"snapshot": snapshot, "seconds": outcome["seconds"]}
 
 
 async def ladder(job: Job, arm: Arm, phase: gates.PhaseRun) -> dict[str, Any]:
@@ -453,7 +488,11 @@ async def ladder(job: Job, arm: Arm, phase: gates.PhaseRun) -> dict[str, Any]:
     steps = []
     arm.clone(clone)
     listing = arm.listing(clone)
-    first = backup(job, arm, clone, repo, timeout=phase.remaining())
+    empty_bytes = du_bytes(job.docker, arm.image, repo)
+    # Pruning a previous snapshot can hide bytes that the new backup added.
+    backup(job, arm, clone, repo, retention="none", timeout=phase.remaining())
+    previous_bytes = du_bytes(job.docker, arm.image, repo)
+    full_backup_bytes = previous_bytes - empty_bytes
     written = 0
     async with mcp(arm) as session:
         for writes in job.settings.ladder:
@@ -461,16 +500,19 @@ async def ladder(job: Job, arm: Arm, phase: gates.PhaseRun) -> dict[str, Any]:
                 phase.check()
                 await write(session, f"{arm.label}-ladder", written)
                 written += 1
-            wait_quiescent([arm], phase)
+            wait_quiescent([arm], phase, quiescence(job, "backup_ladder"))
             job.docker.remove_volume(clone)
             clone = job.docker.volume(f"{arm.label}-clone")
             arm.clone(clone)
             new_listing = arm.listing(clone)
-            taken = backup(job, arm, clone, repo, timeout=phase.remaining())
-            steps.append({"writes": writes, **taken, "changed_bytes": changed_bytes(listing, new_listing)})
+            taken = backup(job, arm, clone, repo, retention="none", timeout=phase.remaining())
+            repository_bytes = du_bytes(job.docker, arm.image, repo)
+            steps.append({"writes": writes, **taken, "added_bytes": repository_bytes - previous_bytes,
+                          "changed_bytes": changed_bytes(listing, new_listing)})
+            previous_bytes = repository_bytes
             listing = new_listing
     job.docker.remove_volume(clone)
-    return {"full_backup_bytes": first["added_bytes"], "backups": steps, "repo": repo}
+    return {"full_backup_bytes": full_backup_bytes, "backups": steps, "repo": repo}
 
 
 def markdown_share(steps: Sequence[Mapping[str, Any]]) -> float | None:
@@ -524,7 +566,7 @@ async def restore_check(job: Job, store: Arm, repo: str, phase: gates.PhaseRun) 
                               row.error_code or ("TOOL_ERROR" if row.is_error else "not_visible")}
     clone = job.docker.volume("store-final-clone")
     store.clone(clone)
-    taken = backup(job, store, clone, repo, timeout=phase.remaining())
+    taken = backup(job, store, clone, repo, retention="hourly", timeout=phase.remaining())
     restored = job.arm("restored", store.image, cell_id=store.cell_id, token=store.token,
                        backup_password=store.backup_password)
     spec = held(restored.spec(), "restore")
@@ -567,12 +609,12 @@ async def job_b(job: Job) -> dict[str, Any]:
         job.docker.remove_volume(seed.data)
         report["starts"] = {"file_a": start_measured(job, file_a, phase), "file_b": start_measured(job, file_b, phase),
                             "store": start_measured(job, store, phase, key=("migrate", restore_point_id()))}
-        wait_quiescent([file_a, file_b, store], phase)
+        wait_quiescent([file_a, file_b, store], phase, quiescence(job, "vault_and_migration"))
     with job.phase("backup_ladder") as phase:
         report["ladder"] = {"file_a": await ladder(job, file_a, phase), "store": await ladder(job, store, phase)}
     with job.phase("idle_windows") as phase:
         arms = [file_a, file_b, store]
-        wait_quiescent(arms, phase)
+        wait_quiescent(arms, phase, quiescence(job, "idle_windows"))
         windows: dict[str, list[float]] = {arm.label: [] for arm in arms}
         for _ in range(settings.idle_windows):
             before, started = {arm.label: arm.cpu_usec() for arm in arms}, time.monotonic()
@@ -847,6 +889,12 @@ def encrypt(plain: Path, recipient: str, target: Path) -> None:
 
 def verdict_lines(job: str, gate_results: Mapping[str, Any], budgets: Mapping[str, Any], error: str | None) -> list[str]:
     lines = [f"store-mode-measure job {job.upper()}"]
+    if JOB_ARM_ENV[job].get("EVERMATTER_DISABLE_EMBEDDINGS") == "1":
+        lines.append("- embeddings: off in all arms. The measurements exclude vector catch-up.")
+        if job == "a":
+            lines.append("- recall timings: lexical search only.")
+    else:
+        lines.append("- embeddings: on. Startup timing ends at readiness and excludes post-start vector catch-up.")
     for name, result in gate_results.items():
         route = f" (route: {result['route']})" if isinstance(result, dict) and "route" in result else ""
         lines.append(f"- {name}: {result['verdict']}{route}")
@@ -871,7 +919,7 @@ async def measure(settings: Settings) -> int:
                                          "rounds": settings.rounds, "read_seconds": settings.read_seconds,
                                          "ladder": list(settings.ladder), "idle_windows": settings.idle_windows,
                                          "idle_window_seconds": settings.idle_window_seconds,
-                                         "dense_recall": "off", "arm_environment": dict(ARM_ENV)}})
+                                         "arm_environment": dict(JOB_ARM_ENV[settings.job])}})
     try:
         gate_results = await JOBS[settings.job](job)
     except gates.BudgetExceeded:

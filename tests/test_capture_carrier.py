@@ -11,13 +11,17 @@ import asyncio
 
 import pytest
 from _public_call import public_call
+from test_capture_scopes import HEALTH_ADVISORY, _withhold, write_domains
 from test_connector_boundary import configured_boundary as configured_boundary
 
 from evermatter import (
     capture_carrier,
+    capture_scopes,
     commands,
     envelope,
     prominence,
+    recall_summary,
+    source_taxonomy,
     working_set_runtime,
     writer_lease,
 )
@@ -319,6 +323,20 @@ def test_a_carrying_block_serves_the_durable_sentence_and_the_structured_work_cu
     assert prominence._STRUCTURED_WORK_CAPTURE not in block["say"]
 
 
+def test_a_hookless_client_learns_how_to_save_a_stated_commitment() -> None:
+    """The capture rules tell a client where to file a commitment, including one without a date."""
+    from test_retrieve_nudge_working_set import hook
+
+    block = prominence.capture_policy("silent", "advisory")
+
+    assert "Planning" in block["rules"]
+    assert "without a date" in block["rules"]
+    assert "plans.create" in block["rules"]
+    assert "in waiting" in block["rules"]
+    # Past the installed hook's bound the whole rule would be omitted, the route with it.
+    assert hook._capture_rules_text(block) == block["rules"]
+
+
 def test_a_quiet_block_carries_no_instruction_to_save_or_create() -> None:
     """Under `off` neither the durable sentence nor the cue is served, so nothing tells the agent to write unasked."""
     block = prominence.capture_policy("off", "advisory")
@@ -332,9 +350,8 @@ def test_a_rule_text_over_its_cap_is_dropped_and_say_is_kept() -> None:
     from test_retrieve_nudge_working_set import hook
 
     block = prominence.capture_policy("silent", "confirm-shortcut")
-    over = {**block, "rules": "More guidance. " * 100}
+    over = {**block, "rules": "x" * (hook._CAPTURE_RULES_MAX_CHARS + 1)}
 
-    assert len(over["rules"]) > hook._CAPTURE_RULES_MAX_CHARS
     assert hook._capture_rules_text(over) == ""
     assert hook._capture_policy_text(over) == f"{hook._CAPTURE_POLICY_HEADER}\n{block['say']}"
 
@@ -370,3 +387,53 @@ def test_a_proactive_meaning_is_one_sentence_so_the_hooks_fallback_keeps_all_of_
     """An over-cap block is cut at its first ". "; a longer meaning would be cut with it."""
     for meaning in envelope.PROACTIVE_CAPTURE_MEANING.values():
         assert ". " not in meaning
+
+
+def test_the_lowered_domains_ride_activation_once_per_change_under_their_own_digest(served) -> None:
+    """A holder must hear about a new quiet subject, but a policy change must not resend a list it already holds."""
+    write_domains(served, **HEALTH_ADVISORY, finance={"label": "Finance", "proactive_capture": "off"})
+
+    with request_scope(CALLER):
+        first = _activate(served)
+        held = _activate(served, continuity=first["continuity"])
+        envelope.set_disposition("link_acceptance", "confirm-shortcut")
+        policy_only = _activate(served, continuity=first["continuity"])
+        write_domains(served, health={"label": "Health", "proactive_capture": "off"})
+        changed = _activate(served, continuity=first["continuity"])
+        write_domains(served)
+        cleared = _activate(served, continuity=changed["continuity"])
+
+    assert first["capture_scopes"] == {"say": f"{capture_scopes.BLOCK_LEAD} finance: save only when asked. health: ask first."}
+    # The agent reads the MCP reply, which keeps only listed keys: on 2026-12-18 real-model runs never saw the list.
+    assert recall_summary.project(first)["capture_scopes"] == first["capture_scopes"]
+    assert "capture_scopes" not in held
+    assert "capture_policy" in policy_only and "capture_scopes" not in policy_only
+    assert changed["capture_scopes"] == {"say": f"{capture_scopes.BLOCK_LEAD} health: save only when asked."}
+    assert cleared["capture_scopes"] == capture_carrier.SCOPES_CLEARED
+
+
+def test_a_holder_of_the_list_is_told_when_the_registry_cannot_be_read_never_that_it_cleared(served) -> None:
+    """A broken overlay must not tell a conversation that holds the owner's list that no domain is lowered any more."""
+    write_domains(served, **HEALTH_ADVISORY)
+
+    with request_scope(CALLER):
+        first = _activate(served)
+        source_taxonomy.registry_path(served).write_text("domains: [unclosed\n", encoding="utf-8")
+        source_taxonomy.clear_cache()
+        broken = _activate(served, continuity=first["continuity"])
+
+    assert broken["capture_scopes"] == {"say": capture_scopes.UNREADABLE_BLOCK}
+
+
+def test_a_caller_who_may_not_read_the_domain_registry_is_not_told_which_domains_are_lowered(served) -> None:
+    """The list names the owner's quiet subjects, so it goes only to a caller whose view admits the domain registry."""
+    write_domains(served, **HEALTH_ADVISORY)
+    reader = _withhold(served, source_taxonomy.registry_path(served).relative_to(served))
+
+    with request_scope(reader):
+        withheld = _activate(served)
+    with request_scope(CALLER):
+        open_ = _activate(served)
+
+    assert "capture_scopes" not in withheld
+    assert open_["capture_scopes"] == {"say": f"{capture_scopes.BLOCK_LEAD} health: ask first."}

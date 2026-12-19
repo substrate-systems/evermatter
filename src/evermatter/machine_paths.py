@@ -25,8 +25,8 @@ standalone custody root) takes its own decision anchored on %PROGRAMDATA%, becau
 service and every account's CLI share it (task 5.4).
 
 Three scripts cannot import this module and mirror the decision: the hooks under `_hooks/`,
-`scripts/_service-common.sh` (`exomem_state_home`) and `scripts/_service-common.ps1`
-(`Get-ExomemStateHome`). `tests/test_state_move.py` keeps them in step.
+`scripts/_service-common.sh` (`evermatter_state_home`) and `scripts/_service-common.ps1`
+(`Get-EvermatterStateHome`). `tests/test_state_move.py` keeps them in step.
 """
 
 from __future__ import annotations

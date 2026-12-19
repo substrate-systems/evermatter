@@ -12,14 +12,14 @@
 > structure and name-keyed "unsupported" zeros against Basic Memory;
 > filtered-vs-unfiltered query comparisons behind the direction/distractor
 > "wins"; permissive parity scoring flattering Basic Memory; dominance axes
-> selected from exomem's own schema). Separately, the recorded revision
+> selected from Evermatter's own schema). Separately, the recorded revision
 > `7e89a3f` cannot produce the recorded 22-probe run — manifest v2 first
 > exists in the following day's commit — so the run is not reproducible from
 > its own provenance. **No verdict, parity row, count, or efficiency figure
 > below is safe to cite, in either direction.** Under
 > `rescope-benchmark-instrument-and-public-suite`, repo-authored
 > cross-contender comparisons are permanently retired; the runner may
-> survive only as an exomem-only regression instrument with any
+> survive only as an Evermatter-only regression instrument with any
 > competitor-containing output labelled internal-diagnostic. The one claim
 > that survives, as a product-interface observation rather than a score:
 > Basic Memory's `build_context` genuinely does not expose origin/source
@@ -166,9 +166,9 @@ uv run python scripts/graph_value_benchmark.py \
   --profile full \
   --basic-memory-root ../basic-memory \
   --request-timeout 600 \
-  --work-dir /tmp/exomem-full-local-core \
-  --output-json /tmp/exomem-full-local-core/report.json \
-  --output-markdown /tmp/exomem-full-local-core/report.md
+  --work-dir /tmp/evermatter-full-local-core \
+  --output-json /tmp/evermatter-full-local-core/report.json \
+  --output-markdown /tmp/evermatter-full-local-core/report.md
 ```
 
 ### Full-profile status

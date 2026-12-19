@@ -11,7 +11,7 @@ records a per-vault disable in the store that can only narrow it.
 
 ``collections-migrate-v1`` is the same kind of fence for moving existing file Records and
 Planning collections into the store (OpenSpec move-structured-collections-to-sqlite
-P1b.3). The GA gate (P3.6) added it to ``RELEASED``: ``exomem collections migrate`` and the
+P1b.3). The GA gate (P3.6) added it to ``RELEASED``: ``evermatter collections migrate`` and the
 managed upgrade migrator run, and ``offline_migrations()`` declares the migration to the
 supervisor.
 

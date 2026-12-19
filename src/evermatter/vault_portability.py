@@ -1062,45 +1062,39 @@ def _is_within(path: Path, root: Path) -> bool:
     return True
 
 
-def _flush_collection_replica(vault_root: Path) -> None:
-    """Export carries the collection store's replica at its committed head (design §11, A9).
-
-    Refusing beats an archive whose replica lacks acknowledged rows, which a restore
-    would silently drop; the operator retries the export. A process that cannot flush
-    refuses whenever the live store is ahead of the replica it last published.
-    """
-    from .cli_ops import OpError
-    from .collection_store import connection, runtime
-
-    try:
-        runtime.flush_for_export(vault_root)
-    except (connection.CollectionStoreError, OpError) as error:
-        _fail("COLLECTION_STORE_FLUSH_PENDING", f"collection store replica is not flushed: {error}")
-
-
 @contextmanager
 def drained_store(vault_root: Path, scratch_parent: Path) -> Iterator[Any]:
-    """Drain a store-mode vault before its members are listed, and yield what its export carries; None in file mode.
+    """Stage what an export carries in place of files on disk, and yield it; None when the files are the export.
 
-    Every export of a store-mode vault reads through here, so none enumerates files that a queued projection
-    is about to replace. The scratch it stages in lies under ``scratch_parent``, outside the vault, and goes.
+    A store-mode vault drains before its members are listed, so no export enumerates files that a queued
+    projection is about to replace. Every export of a vault with a live collection store carries a snapshot of
+    that store as its collection member and publishes nothing (``collection_store.export_member``). The scratch
+    it stages in lies under ``scratch_parent``, outside the vault, and goes.
     """
     from .cli_ops import OpError
+    from .collection_store import export_member
     from .collection_store.connection import CollectionStoreError
     from .vault_store import drained_export, mode
 
-    if not mode.store_mode_active(vault_root):
+    store_mode = mode.store_mode_active(vault_root)
+    if not store_mode and not export_member.routes_live_store(vault_root):
         yield None
         return
     scratch_parent.mkdir(parents=True, exist_ok=True)
+    failed = "drained before the export" if store_mode else "copied for the export"
     with tempfile.TemporaryDirectory(prefix=".drained-export-", dir=scratch_parent) as scratch:
         try:
-            drained = drained_export.prepare(vault_root, Path(scratch))
+            if store_mode:
+                carried = drained_export.prepare(vault_root, Path(scratch))
+            else:
+                carried = drained_export.prepare_member(vault_root, Path(scratch))
+        except export_member.MemberRefused as error:
+            _fail(error.code, error.reason)
         except OpError as error:
-            _fail(error.code, f"the store could not be drained before the export: {error.message}")
+            _fail(error.code, f"the store could not be {failed}: {error.message}")
         except CollectionStoreError as error:
-            _fail(error.code, f"the store could not be drained before the export: {error.reason}")
-        yield drained
+            _fail(error.code, f"the store could not be {failed}: {error.reason}")
+        yield carried
 
 
 def export_quiesced_vault(
@@ -1189,7 +1183,6 @@ def _publish_drained_export(
     artifact_prefix: str,
 ) -> ExportResult:
     effective_limits = limits
-    _flush_collection_replica(source_root)
     guard = mutation_guard if mutation_guard is not None else nullcontext()
     with guard, exported_originals(source_root):
         armed_requirement = connector_boundary.read_requirement(source_root)
@@ -1256,7 +1249,6 @@ def prepare_quiesced_export(vault_root: Path) -> dict | None:
     """
     if not connector_boundary.unrestricted(vault_root, effective_principal()):
         _fail("EXPORT_UNAVAILABLE", "whole-vault export is unavailable")
-    _flush_collection_replica(vault_root)
     armed_requirement = connector_boundary.read_requirement(vault_root)
     if connector_boundary.snapshot(vault_root) is not None:
         state_migration.require_vault_state_ready(vault_root)

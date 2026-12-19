@@ -153,12 +153,17 @@ Delivery SHALL grant no authority: the agent decides whether an item applies.
 
 ### Requirement: The catalogue's turn points the agent at it
 
-On the turn that receives listed items, `next_action` SHALL be `skill_check`, pointing the agent at the catalogue, unless a reset, a review-due stance or a selected item takes precedence.
+On the turn that receives listed items, `next_action` SHALL be `skill_check`, pointing the agent at the catalogue, unless a reset, a review-due stance, a selected item or a budget cut of task context, positions or topic profiles takes precedence. Such a budget cut SHALL give `task_refresh` instead, or `search_memory` when the recall found no lead and kept nothing earlier.
 
 #### Scenario: The catalogue's turn points at the catalogue
 
 - **WHEN** a response lists catalogue items and no item was selected for the turn
 - **THEN** `next_action.state` is `skill_check`, and a later turn that holds the catalogue is not pointed at it again
+
+#### Scenario: A budget cut outranks the catalogue
+
+- **WHEN** a response lists catalogue items and a lead, and the budget skipped task context
+- **THEN** `next_action.state` is `task_refresh`
 
 ### Requirement: A caller can omit the skills it loads natively
 
@@ -415,3 +420,75 @@ A write that leaves a `SKILL.md` page in the Knowledge Base, outside Sources and
 
 - **WHEN** the owner's agent creates a `SKILL.md` page with a `name` and no `description`
 - **THEN** the write succeeds and its receipt says that the page is not a skill
+
+### Requirement: A long skill page is an owner finding
+
+Inspection SHALL report, to the vault owner only, one `long_core` finding with severity `warn` for each live skill whose `SKILL.md` body, without its frontmatter, has more lines than the authoring limit. The limit SHALL live in the skill limits data file with the documentation it came from and the day it was read. The finding SHALL NOT block a write, a turn or the catalogue.
+
+#### Scenario: A long skill page is reported
+
+- **WHEN** the authoring limit is 500 lines and a live skill's `SKILL.md` body has 620 lines
+- **THEN** inspection reports one `long_core` finding for it, and the catalogue still lists the skill
+
+#### Scenario: A short skill page is not reported
+
+- **WHEN** the authoring limit is 500 lines and a live skill's `SKILL.md` body has 480 lines and a 30-line frontmatter
+- **THEN** inspection reports no `long_core` finding for it
+
+### Requirement: The scaffold ships a generic skill authoring guide
+
+The shipped scaffold SHALL carry `references/skill-authoring.md`, linked from the part of `SKILL.md` that says how to save an owner skill. The guide SHALL name no person, product or vault-specific folder.
+
+#### Scenario: The guide covers a skill's shape
+
+- **WHEN** an agent reads `references/skill-authoring.md`
+- **THEN** it learns: one job per skill with a description that says when to load it; a core body under the authoring limit with its section table near the top; sections one level deep in `references/`, linked from the core by their path relative to the skill's folder; rules every task needs in the core and examples in references; and edit in place, because Evermatter keeps the history and its findings advise but never block
+
+#### Scenario: An agent saving a skill finds the guide
+
+- **WHEN** an agent reads the shipped `SKILL.md` section on saving an owner skill
+- **THEN** that section links `references/skill-authoring.md`
+
+### Requirement: The server instructions ask for a fitting skill on every turn
+
+The server instructions SHALL ask the agent, within their first 512 characters, to read and follow a listed skill that fits a turn before it answers, on any turn. The catalogue SHALL still be sent once per conversation. Delivery SHALL grant no authority: the agent decides whether a skill fits.
+
+#### Scenario: A later turn in a client that loads no skills of its own
+
+- **WHEN** a tool-only client received the catalogue on an earlier turn, and a later turn asks for a message in the user's name that a listed skill covers
+- **THEN** the server instructions that the client read at connection ask it to read and follow that skill before it answers
+- **AND** the recall response for that turn does not list the catalogue again
+
+#### Scenario: The rule survives a client that reads only the start of the instructions
+
+- **WHEN** a client keeps only the first 512 characters of the server instructions
+- **THEN** the sentence that asks for a fitting skill is inside them
+
+### Requirement: The skills listing survives a slow turn
+
+The skills listing SHALL compile before every activation stage that reads the turn, and only an overflowing listing SHALL read the turn, for its `turn_items`, after those stages. A request that cannot afford its stage reserve SHALL report the skills as `unavailable`, not absent.
+
+#### Scenario: The turn stages run out of time
+
+- **WHEN** a recall's request deadline passes while its turn slice or task context is being built
+- **THEN** the response still lists the visible skills, with state `ready` or `unchanged`
+
+#### Scenario: An overflowing listing on a request out of time
+
+- **WHEN** the visible skills overflow `skills_max_chars` and the request cannot afford the turn-items stage
+- **THEN** the response serves the listing and its names, and no `turn_items`
+
+### Requirement: The server instructions ask for a recall before writing in the user's name
+
+The server instructions SHALL ask the agent to recall before it writes anything in the user's name, as well as before it answers about the user's life or work. A client that lists no skills of its own learns of a fitting skill only from a recall, so a drafting request that skips recall skips the skill.
+
+#### Scenario: A first-turn drafting request in a client without hooks or a skill list
+
+- **WHEN** the first turn of a conversation asks for a message in the user's name, in a client that reads the server instructions and lists no skills of its own
+- **THEN** the server instructions ask the agent to call `recall_context` before it writes the message
+- **AND** a skill that the recall lists and that fits the request is read and followed before the draft
+
+#### Scenario: Writing in a character's voice is not writing in the user's name
+
+- **WHEN** the user asks for text in the voice of a fictional character, with nothing of their own life in the request
+- **THEN** the rule to recall before writing in the user's name does not apply to it

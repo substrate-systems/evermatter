@@ -336,7 +336,7 @@ jobs:
           push: false
           tags: cellctl-import-source:ci-${{ github.sha }}
           build-args: |
-            EXOMEM_RELEASE_BUILD_TIME=${{ steps.import-meta.outputs.build_time }}
+            EVERMATTER_RELEASE_BUILD_TIME=${{ steps.import-meta.outputs.build_time }}
           cache-from: type=gha,scope=cloud-k3s
           cache-to: type=gha,mode=max,scope=cloud-k3s
       # The protected executor scenario runs the platform's executor from its own slim

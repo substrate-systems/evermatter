@@ -8,12 +8,23 @@ the two outcomes a user cannot tell apart from the hits alone.
 
 from __future__ import annotations
 
+import threading
 import time
+import zlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from evermatter import commands, lexstore, request_budget
+from evermatter import (
+    bounded_rerank,
+    commands,
+    embeddings,
+    lexstore,
+    readiness,
+    request_budget,
+    runtime_resources,
+)
 from evermatter import context_pack as context_pack_module
 from evermatter import find as find_module
 from evermatter.governance.principal import library_scope
@@ -45,20 +56,88 @@ def bind_budget():
             request_budget.reset_current(token)
 
 
+def _passage_scores(passages: list[str]) -> list[float]:
+    # From the passage alone: a budgeted rerank scores in batches, so a score taken from a passage's
+    # place in one call would rank each batch's first passage alike.
+    return [float(zlib.crc32(passage.encode("utf-8"))) for passage in passages]
+
+
 @pytest.fixture
-def reversing_reranker(monkeypatch: pytest.MonkeyPatch):
-    """A reranker that visibly reorders, so a skipped one is distinguishable.
+def reversing_reranker(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """A resident reranker that visibly reorders, so a skipped one is distinguishable; the size of each call.
 
     Without this the suite's disabled embeddings make every rerank soft-fail
     into the fused order, and a test asserting "the order is the unreranked
     order" would pass even if the budget check never ran.
     """
-    from evermatter import embeddings
+    calls: list[int] = []
 
     def _scores(_query: str, passages: list[str]) -> list[float]:
-        return [float(index) * 1000.0 for index in range(len(passages))]
+        calls.append(len(passages))
+        return _passage_scores(passages)
 
     monkeypatch.setattr(embeddings, "rerank_pairs", _scores)
+    # Resident, so a budgeted search scores instead of starting a background load.
+    monkeypatch.setattr(embeddings, "_RERANKER", object(), raising=False)
+    return calls
+
+
+@pytest.fixture
+def cold_reranker(reversing_reranker, monkeypatch: pytest.MonkeyPatch):
+    """A reranker that is not resident. Its load waits for `release`, then fails with `error` or loads."""
+    monkeypatch.setattr(embeddings, "_RERANKER", None, raising=False)
+    monkeypatch.setattr(bounded_rerank, "_failure", None)
+    monkeypatch.setattr(bounded_rerank, "_loader", None)
+    load = SimpleNamespace(threads=[], started=threading.Event(), release=threading.Event(), error=None)
+
+    def get_reranker():  # noqa: ANN202
+        load.threads.append(threading.current_thread().name)
+        load.started.set()
+        load.release.wait(30)
+        if load.error is not None:
+            raise load.error
+        embeddings._RERANKER = object()
+        return embeddings._RERANKER
+
+    monkeypatch.setattr(embeddings, "get_reranker", get_reranker)
+    yield load
+    load.release.set()
+    _join(bounded_rerank.LOAD_THREAD)
+
+
+def _join(thread_name: str) -> None:
+    for thread in threading.enumerate():
+        if thread.name == thread_name:
+            thread.join(30)
+
+
+def _deadline_as_the_rerank_starts(
+    monkeypatch: pytest.MonkeyPatch, budget: request_budget.RequestBudget, seconds: float
+) -> None:
+    """Leave the budget `seconds` the moment the search asks whether its reranker is warming."""
+    should_defer = readiness.should_defer
+
+    def at_the_rerank(component: str) -> bool:
+        if component == "reranker":
+            budget.deadline = time.monotonic() + seconds
+        return should_defer(component)
+
+    monkeypatch.setattr(readiness, "should_defer", at_the_rerank)
+
+
+#: More candidates than one scoring batch holds.
+BATCH_QUERY = "rerankbatchmarker"
+
+
+def _batch_corpus(vault: Path) -> None:
+    notes = vault / "Knowledge Base" / "Notes"
+    notes.mkdir(parents=True, exist_ok=True)
+    for index in range(12):
+        (notes / f"batch-{index:02d}.md").write_text(
+            f"---\ntype: insight\nupdated: 2026-07-{index + 1:02d}\n---\n\n# Batch {index:02d}\n\n"
+            f"{BATCH_QUERY} reading number {index}\n",
+            encoding="utf-8",
+        )
 
 
 def _paths(result) -> list[str]:
@@ -102,57 +181,218 @@ def test_rerank_is_skipped_under_a_tight_budget(
     assert result["budget"]["skipped"] == ["rerank"]
 
 
-def test_a_cold_reranker_needs_the_larger_reserve(
-    vault: Path, bind_budget, reversing_reranker, monkeypatch: pytest.MonkeyPatch
+@library_scope()
+def test_a_cold_reranker_defers_and_starts_one_background_load(
+    vault: Path, bind_budget, cold_reranker
 ) -> None:
-    """The cold load runs inside the request, so residency changes the reserve."""
-    from evermatter import embeddings
+    """A budgeted search loaded a cold cross-encoder inside itself, so the first search after an idle spell
+    answered after its client had stopped waiting."""
+    fused = _paths(commands.op_find(vault, query=QUERY, rerank=False, limit=5))
 
-    monkeypatch.setattr(embeddings, "_RERANKER", None, raising=False)
-    # Comfortably above the warm reserve, comfortably below the cold one.
-    between = (
-        request_budget.RERANK_RESERVE_SECONDS + request_budget.RERANK_COLD_RESERVE_SECONDS
-    ) / 2.0
-    assert (
-        request_budget.RERANK_RESERVE_SECONDS
-        < between
-        < request_budget.RERANK_COLD_RESERVE_SECONDS
-    )
+    budget = bind_budget(3600.0)
+    first = commands.op_find(vault, query=QUERY, rerank=True, limit=5)
+    second = commands.op_find(vault, query=QUERY, rerank=True, limit=5)
 
-    budget = bind_budget(between)
+    assert cold_reranker.started.wait(10)
+    # One load, which the second search found still running.
+    assert cold_reranker.threads == [bounded_rerank.LOAD_THREAD]
+    assert _paths(first) == _paths(second) == fused
+    assert "reranker" in first["warming"]["components"]
+    assert "reranker" in second["warming"]["components"]
+    assert budget.skipped == [] and budget.truncated == []
+
+    cold_reranker.release.set()
+    _join(bounded_rerank.LOAD_THREAD)
+    loaded = commands.op_find(vault, query=QUERY, rerank=True, limit=5)
+    assert _paths(loaded) != fused, "the deferred answer was served from the cache"
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [(OSError("model files missing"), "runtime_failure"), (ImportError("no backend"), "dependency_unavailable")],
+)
+def test_a_failed_background_load_is_reported_for_a_minute_without_a_new_load(
+    vault: Path, bind_budget, cold_reranker, monkeypatch: pytest.MonkeyPatch, error: Exception, reason: str
+) -> None:
+    """A load that failed would be retried by every search, each one paying for the attempt again."""
+    cold_reranker.error = error
+    cold_reranker.release.set()
+    bind_budget(3600.0)
     commands.op_find(vault, query=QUERY, rerank=True, limit=5)
+    _join(bounded_rerank.LOAD_THREAD)
 
-    assert budget.skipped == ["rerank"]
+    failed = commands.op_find(vault, query=QUERY, rerank=True, limit=5, include_timings=True)
+
+    assert cold_reranker.threads == [bounded_rerank.LOAD_THREAD]
+    assert "rerank" in failed["degraded"]
+    assert "reranker" not in failed.get("warming", {}).get("components", [])
+    assert failed["timings"]["profile"]["rerank"]["reason"] == reason
+
+    monkeypatch.setattr(bounded_rerank, "LOAD_RETRY_SECONDS", 0.0)
+    commands.op_find(vault, query=QUERY, rerank=True, limit=5)
+    _join(bounded_rerank.LOAD_THREAD)
+    assert len(cold_reranker.threads) == 2
+
+
+@library_scope()
+def test_a_load_refused_by_a_busy_model_gate_is_not_a_failed_load(
+    vault: Path, bind_budget, cold_reranker
+) -> None:
+    """A busy model gate is not a failed load. Fails when it starts the failed-load back-off, which would
+    report the reranker unavailable and start no new load until the back-off ends."""
+    cold_reranker.error = runtime_resources.ModelBusyError("model compute is at its admitted capacity")
+    cold_reranker.release.set()
+    budget = bind_budget(3600.0)
+    commands.op_find(vault, query=QUERY, rerank=True, limit=5)
+    _join(bounded_rerank.LOAD_THREAD)
+
+    again = commands.op_find(vault, query=QUERY, rerank=True, limit=5)
+    _join(bounded_rerank.LOAD_THREAD)
+
+    assert "reranker" in again["warming"]["components"]
+    assert "rerank" not in again.get("degraded", [])
+    assert budget.skipped == [] and budget.truncated == []
+    assert cold_reranker.threads == [bounded_rerank.LOAD_THREAD, bounded_rerank.LOAD_THREAD]
 
 
 @library_scope()
 def test_skipped_rerank_does_not_cache_an_incomplete_result(
-    vault: Path, bind_budget, reversing_reranker, monkeypatch: pytest.MonkeyPatch
+    vault: Path, bind_budget, reversing_reranker
 ) -> None:
-    from evermatter import embeddings
-
-    calls = []
-    score = embeddings.rerank_pairs
-
-    def counted_scores(query, passages):
-        calls.append(query)
-        return score(query, passages)
-
-    monkeypatch.setattr(embeddings, "rerank_pairs", counted_scores)
     budget = bind_budget(TIGHT)
     skipped = commands.op_find(vault, query=QUERY, rerank=True, limit=5)
     assert budget.skipped == ["rerank"]
-    assert calls == []
+    assert reversing_reranker == []
 
     bind_budget(3600.0)
     completed = commands.op_find(vault, query=QUERY, rerank=True, limit=5)
-    assert calls == [QUERY]
+    scored = len(reversing_reranker)
+    assert scored
     assert _paths(completed) != _paths(skipped)
     assert "budget" not in completed
 
     cached = commands.op_find(vault, query=QUERY, rerank=True, limit=5)
-    assert calls == [QUERY]
+    assert len(reversing_reranker) == scored
     assert _paths(cached) == _paths(completed)
+
+
+def test_a_rerank_that_finishes_in_time_takes_the_unbudgeted_order(
+    vault: Path, bind_budget, budget_free, reversing_reranker
+) -> None:
+    """A budgeted rerank scores in batches; batching must not change the order one whole call gives."""
+    _batch_corpus(vault)
+    fused = _paths(commands.op_find(vault, query=BATCH_QUERY, rerank=False, limit=5))
+    unbudgeted = _paths(commands.op_find(vault, query=BATCH_QUERY, rerank=True, limit=5))
+    whole = list(reversing_reranker)
+    reversing_reranker.clear()
+
+    bind_budget(3600.0)
+    budgeted = commands.op_find(vault, query=BATCH_QUERY, rerank=True, limit=5)
+
+    assert len(whole) == 1 and whole[0] > bounded_rerank.BATCH_PAIRS
+    assert len(reversing_reranker) > 1 and sum(reversing_reranker) == whole[0]
+    assert max(reversing_reranker) <= bounded_rerank.BATCH_PAIRS
+    assert _paths(budgeted) == unbudgeted != fused
+    assert "budget" not in budgeted
+
+
+@library_scope()
+def test_a_late_scorer_leaves_the_fused_order_and_stops_within_one_batch(
+    vault: Path, bind_budget, reversing_reranker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scorer that outlasted the wait held the answer until it finished, after the client had gone."""
+    _batch_corpus(vault)
+    fused = _paths(commands.op_find(vault, query=BATCH_QUERY, rerank=False, limit=5))
+    batches: list[int] = []
+    release = threading.Event()
+
+    def slow_scores(_query: str, passages: list[str]) -> list[float]:
+        batches.append(len(passages))
+        release.wait(30)
+        return _passage_scores(passages)
+
+    # No rerank reserve, so the wait is the short time left before the delivery reserve.
+    monkeypatch.setattr(request_budget, "RERANK_RESERVE_SECONDS", 0.0)
+    budget = bind_budget(3600.0)
+    with monkeypatch.context() as patch:
+        _deadline_as_the_rerank_starts(patch, budget, request_budget.DELIVERY_RESERVE_SECONDS + 0.3)
+        patch.setattr(embeddings, "rerank_pairs", slow_scores)
+        try:
+            cut = commands.op_find(vault, query=BATCH_QUERY, rerank=True, limit=5)
+        finally:
+            release.set()
+            _join(bounded_rerank.SCORER_THREAD)
+
+    assert batches == [bounded_rerank.BATCH_PAIRS], "the scorer went on after its caller left"
+    assert _paths(cut) == fused
+    assert budget.truncated == ["rerank"]
+    assert cut["budget"]["truncated"] == ["rerank"]
+
+    bind_budget(3600.0)
+    assert _paths(commands.op_find(vault, query=BATCH_QUERY, rerank=True, limit=5)) != fused
+
+
+@library_scope()
+def test_a_busy_scorer_marks_the_answer_degraded_not_budget_or_warming(
+    vault: Path, bind_budget, reversing_reranker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search waited behind another search's scoring for as long as that took."""
+    fused = _paths(commands.op_find(vault, query=QUERY, rerank=False, limit=5))
+    holding = threading.Event()
+    release = threading.Event()
+
+    def scores(query: str, passages: list[str]) -> list[float]:
+        if query == "another search":
+            holding.set()
+            release.wait(30)
+        return _passage_scores(passages)
+
+    monkeypatch.setattr(embeddings, "rerank_pairs", scores)
+    other = threading.Thread(
+        target=bounded_rerank.score,
+        args=(request_budget.RequestBudget(seconds=60.0), "another search", ["its passage"]),
+    )
+    other.start()
+    try:
+        assert holding.wait(10)
+        budget = bind_budget(3600.0)
+        with monkeypatch.context() as patch:
+            _deadline_as_the_rerank_starts(
+                patch,
+                budget,
+                request_budget.RERANK_RESERVE_SECONDS + request_budget.DELIVERY_RESERVE_SECONDS + 0.3,
+            )
+            busy = commands.op_find(vault, query=QUERY, rerank=True, limit=5, include_timings=True)
+    finally:
+        release.set()
+        other.join(30)
+
+    assert _paths(busy) == fused
+    assert "rerank" in busy["degraded"]
+    assert "reranker" not in busy.get("warming", {}).get("components", [])
+    assert budget.skipped == [] and budget.truncated == []
+    outcome = busy["timings"]["profile"]["rerank"]
+    assert outcome["reason"] == "reranker_busy"
+    assert outcome["slot_held_seconds"] > 0
+
+    bind_budget(3600.0)
+    assert _paths(commands.op_find(vault, query=QUERY, rerank=True, limit=5)) != fused
+
+
+def test_a_failed_scorer_marks_a_default_answer_degraded(
+    vault: Path, budget_free, reversing_reranker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scorer that raised returned the fused order with nothing said, so it read as a full ranking."""
+    fused = _paths(commands.op_find(vault, query=QUERY, rerank=False, limit=5))
+
+    def broken(_query: str, _passages: list[str]) -> list[float]:
+        raise RuntimeError("scorer crashed")
+
+    monkeypatch.setattr(embeddings, "rerank_pairs", broken)
+    result = commands.op_find(vault, query=QUERY, rerank=True, limit=5)
+
+    assert _paths(result) == fused
+    assert "rerank" in result["degraded"]
 
 
 @library_scope()
@@ -335,24 +575,6 @@ def test_a_mixed_search_whose_unit_window_proof_is_cut_names_that_proof(
     assert cut["hits"]
     assert "semantic_units_candidate_window" in cut.get("degraded", [])
     assert budget.truncated == ["semantic_units_candidate_window"]
-
-
-def test_a_warm_reranker_runs_inside_the_same_budget(
-    vault: Path, bind_budget, reversing_reranker, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from evermatter import embeddings
-
-    monkeypatch.setattr(embeddings, "_RERANKER", object(), raising=False)
-    unreranked = _paths(commands.op_find(vault, query=QUERY, rerank=False, limit=5))
-    between = (
-        request_budget.RERANK_RESERVE_SECONDS + request_budget.RERANK_COLD_RESERVE_SECONDS
-    ) / 2.0
-
-    budget = bind_budget(between)
-    result = commands.op_find(vault, query=QUERY, rerank=True, limit=5)
-
-    assert budget.skipped == []
-    assert _paths(result) != unreranked
 
 
 def test_graph_enrich_is_skipped_when_only_the_pack_fits(

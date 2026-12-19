@@ -811,6 +811,7 @@ def test_edit_memory_rest_and_openapi_use_discriminated_primary_shape(
         "edit_section",
         "patch_frontmatter",
         "fill_row",
+        "revert",
     }
     guarded_fields = {
         "kind",
@@ -1195,7 +1196,7 @@ def test_process_media_has_one_generated_registry_rest_and_openapi_contract(
     assert command.cli_writes is True
     operation_param = next(param for param in command.params if param.name == "operation")
     expected_operations = (
-        "process", "status", "retry", "reprocess", "replicate", "attach-speech", "rename-speakers",
+        "process", "status", "retry", "reprocess", "replicate", "attach-speech", "rename-speakers", "attach-readings",
     )
     assert get_args(get_type_hints(command.leaf)["operation"]) == expected_operations
     assert operation_param.choices == expected_operations
@@ -1217,9 +1218,9 @@ def test_process_media_has_one_generated_registry_rest_and_openapi_contract(
         "requestBody"
     ]["content"]["application/json"]["schema"]
     assert set(schema["properties"]) == {
-        "path", "paths", "operation", "language", "multilingual", "store", "response_detail",
+        "path", "paths", "operation", "language", "multilingual", "languages", "store", "response_detail",
         "diarize", "binary_sha256", "binary_size", "segments", "turns", "engine", "asr", "names",
-        "replace_labelled", "renames", "tracks",
+        "replace_labelled", "renames", "tracks", "readings", "retract", "reader",
     }
     assert schema["properties"]["diarize"]["type"] == "boolean"
     assert schema["properties"]["response_detail"]["enum"] == [

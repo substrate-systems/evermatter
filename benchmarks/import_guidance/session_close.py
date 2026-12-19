@@ -55,6 +55,7 @@ from membench.skills_client import (
     CLIENT_TOOLS,
     INSTRUCTIONLESS_SERVER,
     SKILL_CLIENT_MODES,
+    core_skill,
     stage_skills,
     start_problem,
 )
@@ -68,6 +69,7 @@ from evermatter import (
     prominence,
     source_closure,
 )
+from evermatter.env_compat import SETTING_PREFIXES
 
 from . import checks
 from .recording import Arm, checkout_sha, worker_env
@@ -559,9 +561,9 @@ def stage_agent_files(arm: Arm, work: Path, env: dict[str, str], client_mode: st
         files["project_skill"] = stage_skills(client_mode, arm.root, work / "cwd")
         settings = {"disableAllHooks": True, "env": {"ENABLE_TOOL_SEARCH": "true"}}
     if client_mode == DEFAULT_CLIENT_MODE:
-        schema = arm.root / "src" / "evermatter" / "_scaffold" / "_Schema"
+        skill = core_skill(arm.root)
         files["skill"] = work / "skill.md"
-        files["skill"].write_text("\n\n".join((schema / name).read_text(encoding="utf-8") for name in SKILL_FILES), encoding="utf-8")
+        files["skill"].write_text("\n\n".join((skill / name).read_text(encoding="utf-8") for name in SKILL_FILES), encoding="utf-8")
         settings = {"hooks": plugin_hooks(arm.root)}
     files["settings"].write_text(json.dumps(settings), encoding="utf-8")
     return files
@@ -595,7 +597,7 @@ def agent_env(work: Path, case: Case, inject: str = DEFAULT_HOOK_INJECT, pinned:
     them the CLI finds no vault, the rung fails and the hook injects nothing. A hook service adds the run's own REST
     key and port, so the hook's REST lane reaches that server and no other."""
     floor, _removed = environment_floor(os.environ)
-    floor = {k: v for k, v in floor.items() if not k.startswith("EVERMATTER_")}
+    floor = {k: v for k, v in floor.items() if not k.startswith(SETTING_PREFIXES)}
     cli = {k: v for k, v in (pinned or {}).items() if k.startswith("EVERMATTER_") or k == "PYTHONPATH"} if inject == "working_set" else {}
     return floor | cli | hook_env(work, case.engagement, inject) | (service.hook_env() if service else {})
 
@@ -753,7 +755,7 @@ def drive_session(
 def hook_ask(arm: Arm, session_id: str) -> str:
     """The arm's own episode ask for this session, read from the arm's hook script: the Stop hook sends it in live
     closes, so no copy lives here. The key is the one the hook derives from the client and the session id."""
-    path = arm.root / "src" / "evermatter" / "_hooks" / "exomem_capture_nudge.py"
+    path = arm.root / "src" / "evermatter" / "_hooks" / "evermatter_capture_nudge.py"
     spec = importlib.util.spec_from_file_location(f"episode_ask_{arm.label}", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

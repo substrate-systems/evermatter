@@ -37,7 +37,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import call_spans, context_refs, lifecycle_statuses, note_types, recall_space, runtime_resources
+from . import (
+    call_spans,
+    context_refs,
+    lifecycle_statuses,
+    note_types,
+    recall_space,
+    runtime_resources,
+)
 from .kbdir import managed_join, managed_relative, managed_split
 from .vault import content_hash
 
@@ -1334,7 +1341,7 @@ def detect_duplicates(
         page = find_module._CACHE.get(vault_root / fp, vault_root)
         if page is None:
             continue
-        if types_filter and page.page_type not in types_filter:
+        if types_filter and page.listed_type not in types_filter:
             continue
         if declared(fp):
             continue  # already declared rivals — and it must not eat a `top_n` slot

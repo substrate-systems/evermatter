@@ -56,10 +56,10 @@ rewrite content go through `maintenance.fix` and the other maintenance operation
 `maintenance.capture_metadata` and `maintenance.convert_originals` repair media pages and original storage.
 `maintenance.markdown_originals` gives a Markdown file that an earlier release stored as `.md.bin` its
 searchable text, and its preview lists the pages it would repair.
-`maintenance.rewrite_identity` renames the stored `exomem_id` key of each older page to `evermatter_id`, and
+`maintenance.rewrite_identity` renames the stored legacy identity key of each older page to `evermatter_id`, and
 `maintenance.rollback_identity` renames it back in the pages that rewrite wrote and nobody has edited since.
 A page that holds both keys with one value loses the old one, and a page whose two keys differ stays as it is
-and is listed. Each preview also lists the pages whose body names the key, such as a saved query or a dashboard
+and is listed. Each preview also lists the pages whose body names the legacy key, such as a saved query or a dashboard
 anywhere in the vault, which the job never edits.
 Before a rewrite starts, every computer that shares the vault must run the Evermatter release that writes
 `evermatter_id`, or a later one: an older computer does not read the new key. On a Cloud vault Evermatter runs
@@ -188,7 +188,7 @@ Evidence, Records, Planning and other owned trees stay untouched. Preview again 
 This operation reports whether each file Records and Planning collection would move into the collection store
 cleanly. It takes only an inventory `cursor`, is owner-only and writes nothing. Each collection reports its rows,
 legacy audit status, round-trip proof, stamped items and any blocker. A stamped item carries the vault's note
-identity (`evermatter_id`, or `exomem_id` on an older page), which the move sets aside. A blocker names its code and, for a failed proof, the check
+identity (`evermatter_id`, or a legacy identity key on an older page), which the move sets aside. A blocker names its code and, for a failed proof, the check
 letter. Datasets are skipped, and every copy of a duplicated collection identity is blocked.
 
 The inventory lists every collection, in the store and in files, one page at a time: pass `next_cursor` as

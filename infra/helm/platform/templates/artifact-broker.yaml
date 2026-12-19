@@ -150,6 +150,7 @@ spec:
           port: 8767
     {{- else if .Values.artifactBroker.cellIds }}
     - from:
+        {{- /* Cell namespace readers accept either prefix, so each listed cell gets one peer per prefix. */}}
         {{- range .Values.artifactBroker.cellIds }}
         - namespaceSelector:
             matchLabels:

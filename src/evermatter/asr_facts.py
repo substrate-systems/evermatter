@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
+from . import language_runs
+
 #: How a transcript's language was chosen. The precedence among them lives in `extract`.
 LANGUAGE_REQUESTED = "requested"
 LANGUAGE_CONFIGURED = "configured"
@@ -36,6 +38,14 @@ class AsrFacts:
     language_requested: str | None = None
     #: The mode the engine ran in. In `multilingual` mode `language` is the engine's report for the file.
     language_mode: str | None = None
+    #: A recording read under a declared set of languages: the seconds of speech decoded in each language
+    #: of the set. `language` names the one with the most seconds. None when no set decided.
+    languages: dict[str, float] | None = None
+    #: Under a declared set: the rule that chose the opening language (`language_runs.RULES`); a recording with
+    #: several tracks lists each track's rule once, separated by commas, in track order.
+    language_rule: str | None = None
+    #: Under a declared set: how many detection windows were long enough to vote, summed across tracks.
+    voting_windows: int | None = None
     #: The decoding path the backend ran; None when the backend does not say.
     decoding: str | None = None
     #: Seconds of audio that held speech, after the engine removed silence.
@@ -64,7 +74,10 @@ class AsrFacts:
         """Rebuild facts from a job result; a value of the wrong type is a corrupt result."""
         if not isinstance(value, dict) or set(value) - set(cls.__dataclass_fields__):
             raise ValueError("ASR facts must be a mapping of the known fields")
-        texts = ("language", "language_source", "language_requested", "language_mode", "decoding", "policy", "tracks_policy", "tracks_skipped")
+        texts = (
+            "language", "language_source", "language_requested", "language_mode", "language_rule", "decoding", "policy",
+            "tracks_policy", "tracks_skipped",
+        )
         numbers = ("language_probability", "speech_seconds", "duration_seconds")
         for key in texts:
             if value.get(key) is not None and not isinstance(value[key], str):
@@ -73,6 +86,21 @@ class AsrFacts:
             item = value.get(key)
             if item is not None and (isinstance(item, bool) or not isinstance(item, int | float)):
                 raise ValueError(f"ASR fact {key!r} must be a number")
+        languages = value.get("languages")
+        if languages is not None and (
+            not isinstance(languages, dict)
+            or not all(
+                isinstance(code, str) and isinstance(seconds, int | float) and not isinstance(seconds, bool)
+                for code, seconds in languages.items()
+            )
+        ):
+            raise ValueError("ASR fact 'languages' must map each language code to seconds")
+        votes = value.get("voting_windows")
+        if votes is not None and (isinstance(votes, bool) or not isinstance(votes, int) or votes < 0):
+            raise ValueError("ASR fact 'voting_windows' must be a count")
+        rule = value.get("language_rule")
+        if rule is not None and not set(rule.split(",")) <= set(language_runs.RULES):
+            raise ValueError("ASR fact 'language_rule' is not a known rule")
         if value.get("language_source") not in (None, *LANGUAGE_SOURCES):
             raise ValueError("ASR fact 'language_source' is not a known source")
         if value.get("language_mode") not in (None, *LANGUAGE_MODES):

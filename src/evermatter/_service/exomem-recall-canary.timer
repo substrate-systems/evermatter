@@ -1,5 +1,5 @@
 [Unit]
-Description=exomem read-only recall availability schedule
+Description=Evermatter read-only recall availability schedule
 
 [Timer]
 OnBootSec={interval}s

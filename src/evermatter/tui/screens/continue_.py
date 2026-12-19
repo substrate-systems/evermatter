@@ -20,7 +20,7 @@ from ..backend import BackendError
 from ..format import fit, wrap
 from ..theme import Skin
 from ..widgets import AppFooter, AppHeader, BarOptionList, BarRow, RecoveryPanel
-from .base import ExomemScreen
+from .base import EvermatterScreen
 
 
 def checkpoint_age(observed_at_ns: int | None, now_ns: int | None = None) -> str:
@@ -55,13 +55,13 @@ def checkpoint_rows(entries: list[dict], skin: Skin, budget: int) -> list[BarRow
     return rows
 
 
-class ContinueScreen(ExomemScreen):
+class ContinueScreen(EvermatterScreen):
     SCREEN_TITLE = "Continue"
 
     FOOTER_KEYS = (("enter", "open"), ("y", "copy packet"), ("u", "refresh"))
 
     BINDINGS = [
-        *ExomemScreen.BINDINGS,
+        *EvermatterScreen.BINDINGS,
         Binding("y", "copy_packet", "copy packet"),
     ]
 

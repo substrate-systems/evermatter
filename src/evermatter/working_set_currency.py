@@ -21,7 +21,14 @@ from datetime import date
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
-from . import context_refs, date_precision, lifecycle_statuses, relation_registry, semantic_units, vault
+from . import (
+    context_refs,
+    date_precision,
+    lifecycle_statuses,
+    relation_registry,
+    semantic_units,
+    vault,
+)
 from .kbdir import managed_split
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -122,39 +129,46 @@ def _page_names(path: str) -> frozenset[str]:
     return frozenset(names)
 
 
+def target_anchor(target: str) -> tuple[str, str]:
+    """The page and the unit anchor that an authored relation target spells; the anchor is empty when it names no unit."""
+    text = target.strip()
+    if text.startswith("[[") and text.endswith("]]"):
+        text = text[2:-2]
+    page, separator, fragment = text.split("|", 1)[0].strip().rpartition("#")
+    return (page.strip(), fragment.strip()) if separator else (text, "")
+
+
 def _target_fragment(
     target: str, path: str, *, resolve_page: Callable[[str], str] | None = None,
 ) -> str:
     """The unit anchor `target` names ON `path`, or empty when it names another page."""
-    text = target.strip()
-    if text.startswith("[[") and text.endswith("]]"):
-        text = text[2:-2]
-    text = text.split("|", 1)[0].strip()
-    page, separator, fragment = text.rpartition("#")
-    if not separator or not fragment.strip():
+    page, fragment = target_anchor(target)
+    if not fragment:
         return ""
-    encoded = context_refs.parse_ref(page.strip(), context_refs.VAULT)
-    page = unquote(page.strip() if encoded is None else encoded)
+    encoded = context_refs.parse_ref(page, context_refs.VAULT)
+    page = unquote(page if encoded is None else encoded)
     if page and resolve_page is not None:
         if resolve_page(page) != path.removesuffix(".md"):
             return ""
     elif page and page.casefold() not in _page_names(path):
         return ""
-    return fragment.strip()
+    return fragment
 
 
 
 def annotate(
     items: Sequence[LaneItem], *, status_basis: lifecycle_statuses.Basis | None = None,
-    visible: Callable[[str], bool] | None = None,
-) -> tuple[LaneItem, ...]:
+    visible: Callable[[str], bool] | None = None, pairs: bool = False,
+) -> tuple[LaneItem, ...] | tuple[tuple[LaneItem, ...], tuple[tuple[str, str, str], ...]]:
     """Mark as superseded each unit a same-page `supersedes` relation names.
 
     Units only; pages, records and pointers pass through untouched. Local
     anchors use selected units; qualified names require current resident evidence.
+    With `pairs`, it returns the annotated items and, beside them, each resolved
+    `(path, successor ref, predecessor ref)` among `items`, in the order found.
     """
     from . import find, freshness, unit_edges
-    from .vault_store import mode
+    from .vault_store import mode, read
 
     status_basis = status_basis or lifecycle_statuses.Basis(None)
     resolver = None
@@ -164,7 +178,9 @@ def annotate(
         nonlocal resolver, checkpoint, visible
         root = status_basis.root
         if checkpoint is None:
-            checkpoint = freshness.live_recall_checkpoint(root, "vault")
+            # The resident resolver of a store-mode vault is keyed by the store's checkpoint, never by a live one.
+            checkpoint = (read.recall_checkpoint(root, "vault") if mode.store_mode_for_reads(root)
+                          else freshness.live_recall_checkpoint(root, "vault"))
             if checkpoint is None:
                 raise CurrencyUnavailable("current page resolution is unavailable")
             resolver = find.recall_resolver_snapshot_at_checkpoint(root, checkpoint)
@@ -177,7 +193,9 @@ def annotate(
             raise CurrencyUnavailable("current page resolution changed")
         try:
             canonical, _ = vault.normalize_wikilink(page, root, strict=True, resolver=resolver, visible=visible)
-        except ValueError:
+        except (ValueError, vault.WikilinkError):
+            # A name that resolves to no page, or to no single one, is not this page's. A withheld target answers as a
+            # missing one does, so it costs only its own relation and never the whole block.
             return ""
         return canonical
 
@@ -189,15 +207,22 @@ def annotate(
     stored = (unit_edges.current_supersessions(root, by_page, relation_registry.load_registry(root))
               if root is not None and by_page and mode.store_mode_for_reads(root) else {})
     superseded: set[int] = set()
+    found: dict[tuple[str, str, str], None] = {}
     for path, indices in by_page.items():
         # Role copies share an exact identity; they are not ambiguous authored anchors.
         unit_indices: dict[str, list[int]] = {}
         for index in indices:
             if reference := items[index].ref:
                 unit_indices.setdefault(reference, []).append(index)
-        for source, target in stored.get(path, ()):
-            if source in unit_indices:
-                superseded.update(unit_indices.get(target, ()))
+        # A stored edge may spell its refs in either scheme; compare through the stored one.
+        by_stored = {context_refs.stored(reference): reference for reference in unit_indices}
+        for stored_source, stored_target in stored.get(path, ()):
+            source = by_stored.get(context_refs.stored(stored_source))
+            target = by_stored.get(context_refs.stored(stored_target))
+            if source is not None and target is not None:
+                superseded.update(unit_indices[target])
+                if target != source:
+                    found[path, source, target] = None
         references = tuple(unit_indices)
         if not references:
             continue
@@ -220,6 +245,7 @@ def annotate(
                 resolved = structure.resolve_fragment(fragment)
                 if resolved.index is not None and (target := references[resolved.index]) != items[index].ref:
                     superseded.update(unit_indices[target])
+                    found[path, items[index].ref, target] = None
     annotated = tuple(
         replace(item, lifecycle=SUPERSEDED)
         if index in superseded
@@ -230,7 +256,7 @@ def annotate(
     )
     if checkpoint is not None and not freshness.recall_checkpoint_is_current(status_basis.root, "vault", checkpoint):
         raise CurrencyUnavailable("current page resolution changed")
-    return annotated
+    return (annotated, tuple(found)) if pairs else annotated
 
 
 def state(item: LaneItem, *, today: date | None = None, status_basis: lifecycle_statuses.Basis | None = None) -> tuple[bool, str | None]:

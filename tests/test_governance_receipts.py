@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -2987,7 +2987,14 @@ def test_governed_recovery_retains_markers_when_graph_failure_handle_is_returned
 
 def _coerce_legacy_void_index_callbacks(monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise the production fan-out's legacy void-callback adaptation."""
-    from evermatter import claims, deferred_index, epistemic_graph, graph_sync, lexstore, memory_refs
+    from evermatter import (
+        claims,
+        deferred_index,
+        epistemic_graph,
+        graph_sync,
+        lexstore,
+        memory_refs,
+    )
 
     checkpoint = graph_sync.GraphSyncCheckpoint.create(
         generation=1,
@@ -4227,3 +4234,52 @@ def test_the_locked_retry_respects_the_bound_disclosure_budget(
         release.set()
         thread.join(timeout=_STUCK_SECONDS)
     assert not thread.is_alive()
+
+
+def test_receipts_return_the_store_to_wal_once_a_refused_switch_passes(vault: Path) -> None:
+    # A forward-migration restore leaves rollback mode. A receipt whose open meets a reader's shared lock cannot switch
+    # to WAL; its cached connection must not keep rollback mode for every later receipt, where a receipt's exclusive
+    # write shuts out every governance read.
+    def mode() -> str:
+        with closing(sqlite3.connect(store.sidecar_path(vault), isolation_level=None)) as conn:
+            return conn.execute("PRAGMA journal_mode").fetchone()[0]
+
+    receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+    receipts._close_receipt_connections()
+    with closing(sqlite3.connect(store.sidecar_path(vault), isolation_level=None)) as restore:
+        assert restore.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+    store._INITIALIZED_SIDECARS.clear()
+    reader = sqlite3.connect(store.sidecar_path(vault), isolation_level=None, check_same_thread=False)
+    reader.execute("BEGIN")
+    reader.execute("SELECT count(*) FROM sqlite_master").fetchone()  # holds a shared lock
+
+    def leave() -> None:
+        time.sleep(0.5)
+        reader.rollback()
+        reader.close()
+
+    leaving = threading.Thread(target=leave)
+    leaving.start()
+    receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+    leaving.join()
+    cached = receipts._RECEIPT_CONNECTIONS[store.sidecar_path(vault).resolve()]
+    assert cached.state[-1] == "delete"  # the reader refused the switch, so the cached open is in rollback mode
+    receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+    reopened = receipts._RECEIPT_CONNECTIONS[store.sidecar_path(vault).resolve()]
+    assert reopened is not cached and reopened.state[-1] == "wal"
+    with pytest.raises(sqlite3.ProgrammingError):
+        cached.connection.execute("SELECT 1")
+    assert mode() == "wal"
+
+
+def test_a_receipt_connection_dropped_while_in_use_stays_open_until_its_last_user_leaves(vault: Path) -> None:
+    # A nested receipt that finds the cached open stale drops it from the cache; closing it then would break the
+    # outer caller, which is still using it.
+    receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+    with receipts._receipt_connection(vault) as outer:
+        assert outer.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+        with receipts._receipt_connection(vault) as inner:
+            assert inner is not outer
+        assert outer.execute("SELECT 1").fetchone()[0] == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        outer.execute("SELECT 1")

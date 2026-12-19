@@ -19,7 +19,8 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from contextlib import closing
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +28,7 @@ from . import cloud_cell, held_fs, media_brakes, media_engines, reserved_paths, 
 from .asr_facts import AsrFacts
 from .asr_runtime import COMPUTE_RUNTIME_MARKERS, is_compute_runtime_failure
 from .capture_metadata import CaptureFacts
-from .ocr_facts import MAX_EXTRACTION_ENGINE_BYTES, OcrFacts
+from .ocr_facts import MAX_EXTRACTION_ENGINE_BYTES, OcrFacts, OcrWords
 from .vault import parse_frontmatter
 
 PENDING = "pending"
@@ -300,10 +301,35 @@ def extraction_capture(payload: dict[str, object]) -> CaptureFacts | None:
     return CaptureFacts.from_payload(capture) if capture is not None else None
 
 
+#: The words of an image's OCR pass with their boxes (`OcrFacts.words`), beside the closed `ocr` mapping.
+_OCR_WORDS = "ocr_words"
+#: Keys an older publisher drops before it checks the digest; each extension carries its own digest.
+_EXTENSIONS = (_CAPTURE_DETAILS, _OCR_WORDS)
+
+
+def extraction_ocr_fields(ocr: OcrFacts) -> dict[str, object]:
+    """The OCR facts as an extraction result carries them: the mapping every publisher reads, and the words beside it."""
+    fields: dict[str, object] = {"ocr": ocr.as_payload()}
+    if ocr.words is not None:
+        words = ocr.words.as_payload()
+        fields[_OCR_WORDS] = {"fields": words, "sha256": _json_digest(words)}
+    return fields
+
+
+def extraction_ocr(payload: dict[str, object]) -> OcrFacts | None:
+    """Read the OCR facts, with their words, from a validated extraction result."""
+    ocr = payload.get("ocr")
+    if ocr is None:
+        return None
+    details = payload.get(_OCR_WORDS)
+    words = OcrWords.from_payload(details["fields"]) if isinstance(details, dict) else None
+    return replace(OcrFacts.from_payload(ocr), words=words)
+
+
 def _result_payload_digest(payload: dict[str, object], *, encoded: str | None = None) -> str:
-    if _CAPTURE_DETAILS in payload:
-        # Older publishers discard unknown keys before checking the digest. The extension has its own digest.
-        return _json_digest({key: value for key, value in payload.items() if key != _CAPTURE_DETAILS})
+    if any(key in payload for key in _EXTENSIONS):
+        # Older publishers discard unknown keys before checking the digest. Each extension has its own digest.
+        return _json_digest({key: value for key, value in payload.items() if key not in _EXTENSIONS})
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest() if encoded is not None else _json_digest(payload)
 
 
@@ -331,6 +357,17 @@ def _validated_result_payload(kind: str, payload: object) -> dict[str, object] |
             if _bounded_text(facts.low_confidence_text, _MAX_RESULT_TEXT_BYTES) is None:
                 return None
             result["ocr"] = facts.as_payload()
+        words = payload.get(_OCR_WORDS)
+        if words is not None:
+            if ocr is None or not isinstance(words, dict) or set(words) != {"fields", "sha256"}:
+                return None
+            try:
+                checked = OcrWords.from_payload(words["fields"]).as_payload()
+            except ValueError:
+                return None
+            if checked != words["fields"] or words["sha256"] != _json_digest(checked):
+                return None
+            result[_OCR_WORDS] = words
         capture = payload.get("capture")
         if capture is not None:
             try:
@@ -662,8 +699,8 @@ class MediaJob:
     blocked_reason: str | None = None
     blocked_context: str | None = None
     # An explicit request to extract again over a completed transcript. `language` is the
-    # speech language the requester asked for and `language_mode` is `single` or `multilingual`;
-    # all three belong to the extraction stage.
+    # speech language the requester asked for, or its set of languages as codes separated by commas,
+    # and `language_mode` is `single` or `multilingual`; all three belong to the extraction stage.
     reprocess: bool = False
     language: str | None = None
     language_mode: str | None = None
@@ -935,6 +972,8 @@ def index_media_cache(conn: sqlite3.Connection, *, table: str = "media_cache",
                       index: str = "media_cache_candidates") -> None:
     """Index a table shaped as `media_cache` for eviction's candidate scan."""
     conn.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {table}(evicted, size)")
+    # Draining yields after any owner read, including one between two candidates.
+    conn.execute(f"CREATE INDEX IF NOT EXISTS {index}_read ON {table}(owner_read)")
 
 
 # Each ledger file whose full schema this process already set up: its file identity and SQLite schema cookie
@@ -1869,16 +1908,18 @@ class MediaJobStore:
         """Bind a current claim to its first acquired bytes, retaining that key across slices."""
         if job.id is None:
             return True  # In-memory jobs have no durable claim to narrow.
-        conn = self._connect()
-        try:
-            with conn:
-                return conn.execute(
-                    "UPDATE jobs SET object_key = ? WHERE id = ? AND claim_revision = ? "
-                    "AND state = 'running' AND pinned = 1 AND (object_key IS NULL OR object_key = ?)",
-                    (object_key, job.id, job.claim_revision, object_key),
-                ).rowcount == 1
-        finally:
-            conn.close()
+        with closing(self._connect()) as conn, conn:
+            return self.bind_claim(conn, job, object_key)
+
+    @staticmethod
+    def bind_claim(conn: sqlite3.Connection, job: MediaJob, object_key: str, *, claimed_path: str | None = None) -> bool:
+        """Keep claim validation and the first custody marker in one ledger transaction."""
+        return conn.execute(
+            "UPDATE jobs SET object_key = ? WHERE id = ? AND claim_revision = ? "
+            "AND state = 'running' AND pinned = 1 AND (object_key IS NULL OR object_key = ?) "
+            "AND (? IS NULL OR binary_rel = ?)",
+            (object_key, job.id, job.claim_revision, object_key, claimed_path, claimed_path),
+        ).rowcount == 1
 
     def complete(self, job: MediaJob) -> None:
         """Clear stages this claim processed, preserving stages added mid-flight."""

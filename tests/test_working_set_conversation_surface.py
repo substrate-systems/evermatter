@@ -22,6 +22,7 @@ def test_the_instructions_ask_for_the_request_not_the_users_words() -> None:
     text = server.SERVER_INSTRUCTIONS
     assert "with their request as turn" in text
     assert "skip it if a hook injected this turn's context" in text
+    assert "lasting facts or commitments" in text[:512]
     assert "`next_action`" in text
 
 
@@ -62,7 +63,7 @@ def test_the_instructions_point_at_the_tool_and_stay_within_the_length_bound() -
 def test_the_instructions_still_say_what_the_server_is() -> None:
     """Ruling L1 on #1463: the identity sentence survives the compression."""
     text = server.SERVER_INSTRUCTIONS
-    assert text.startswith("This server is the user's long-term memory;")
+    assert text.startswith("This server is the user's memory and knowledge;")
     assert len(text) <= 900, len(text)
 
 
@@ -108,3 +109,10 @@ def test_the_scaffold_line_names_conversation_and_attachments_generically() -> N
     assert "focus" in line and "attachment" in line and "current request" in line
     assert "call `recall_context` with the request." in text
     assert "Follow `next_action`" in text
+
+
+def test_the_skill_rule_sits_where_a_chat_client_reads_it() -> None:
+    """A chat client that loads no skills of its own reads the server instructions, and OpenAI's guidance keeps the
+    key text in the first 512 characters. A later turn holds the catalogue and gets no pointer to it, so a skill
+    sentence pushed past that point leaves those turns with no cue to open a fitting skill."""
+    assert "listed skill" in server.SERVER_INSTRUCTIONS[:512]

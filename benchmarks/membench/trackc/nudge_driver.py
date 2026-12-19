@@ -1,10 +1,10 @@
 """Runs the INSTALLED retrieve-nudge hook per control case and scores the suite.
 
 Invocation is exactly what the client does with the wired settings entry: the
-command string from ``settings.json`` (``bash "<hooks>/exomem-retrieve-nudge.sh"``,
+command string from ``settings.json`` (``bash "<hooks>/evermatter-retrieve-nudge.sh"``,
 install_hook.py lines 135-137) run through ``bash -c``, with the
 UserPromptSubmit event JSON on stdin. The event uses the field names the hook
-actually reads (exomem_retrieve_nudge.py: ``_prompt()`` accepts ``prompt`` /
+actually reads (evermatter_retrieve_nudge.py: ``_prompt()`` accepts ``prompt`` /
 ``user_prompt`` / ``userPrompt`` / ``input``, lines 170-175; the cooldown key
 comes from ``session_id`` / ``sessionId``, line 384).
 
@@ -115,7 +115,7 @@ def run_case(
         env.update(extra_env)
     ensure_isolated(env)
     event = {
-        # Field names per exomem_retrieve_nudge.py lines 170-175 (prompt) and
+        # Field names per evermatter_retrieve_nudge.py lines 170-175 (prompt) and
         # line 384 (session_id); hook_event_name is inert to this hook but
         # mirrors the real client event.
         "hook_event_name": "UserPromptSubmit",

@@ -18,7 +18,7 @@ canary has served real traffic.
 
 ## Before you start
 
-- The runtime image carries `python -m exomem.media_edge`. The edge runs
+- The runtime image carries `python -m evermatter.media_edge`. The edge runs
   `artifactBroker.image`, so set that value to the reviewed digest. A tag is refused.
 - The control database has Substrate migration `0081_exomem_cloud_media_keys`. It adds
   `media_key_wrapped` and `media_key_version` to `exomem_cloud_cells`, and the grants
@@ -95,7 +95,7 @@ Expected result: the canary's pod restarts once, every other cell keeps its pod,
 the canary reads and writes media through the edge.
 
 The owner's download of one original (`evermatter cloud download`, and ranged playback) has a
-separate switch: the cell must be in `cloudGateway.uploadCellIds` ("Configuration" in
+separate switch: the cell must be in `cloudGateway.uploadCellIds`, or `cloudGateway.uploadAllCells` must be on ("Configuration" in
 `cloud-upload-handoff.md`). While that list is empty, the chart renders no `/download` route,
 and `GET /download` answers Traefik's `404 page not found`. With `cloudIngress.enabled`, the chart
 refuses a non-empty list unless `traefik.ports.websecure.transport.respondingTimeouts.readTimeout`
@@ -364,9 +364,9 @@ render after it removed the edge access.
 
 1. Remove the cell from `mediaEdge.cellIds` in the private values file. Keep
    `mediaEdge.enabled=true`.
-2. Deploy the chart. The command passes the key retention render when `EXOMEM_KEY_RETENTION_VALUES` is set
+2. Deploy the chart. The command passes the key retention render when `EVERMATTER_KEY_RETENTION_VALUES` is set
    (see [Render the key retention sources](cloud-platform-deploy.md#render-the-key-retention-sources)):
-   `helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform --values "$EXOMEM_PLATFORM_VALUES" ${EXOMEM_KEY_RETENTION_VALUES:+--values "$EXOMEM_KEY_RETENTION_VALUES"} --atomic --wait --timeout 10m`
+   `helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform --values "${EVERMATTER_PLATFORM_VALUES:?set EVERMATTER_PLATFORM_VALUES}" ${EVERMATTER_KEY_RETENTION_VALUES:+--values "$EVERMATTER_KEY_RETENTION_VALUES"} --atomic --wait --timeout 10m`
 3. Wait for cellctl to re-render the cell. Its pod restarts once. As in step 6 of the turn-on, the
    re-render waits for the cell's upgrade window, so it can take up to one day.
 4. Read the cell's store settings:
@@ -379,7 +379,7 @@ render after it removed the edge access.
    `kubectl -n exo-cell-<cell> get networkpolicy runtime-ingress -o jsonpath='{.spec.egress[*].ports[*].port}'`
    Expect `8769`.
 7. Read the cell's drain record:
-   `psql "$EXOMEM_CELLCTL_DSN" -At -c "SELECT custody_observation->'media_store' FROM exomem_cloud_cells WHERE cell_id='<cell>'"`
+   `psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" -At -c "SELECT custody_observation->'media_store' FROM exomem_cloud_cells WHERE cell_id='<cell>'"`
    Expect a `turned_off_at` time.
 8. After each nightly backup, read the record again. The cell has drained when
    `evicted` is `0` and `captured_at` is later than `turned_off_at`.
@@ -470,7 +470,7 @@ revision before you roll back:
 1. Read the active set as in step 2 of "Turn the edge off".
 2. If it lists a cell, do not roll back to a revision with the edge off.
 3. Count the cells that hold a key bundle:
-   `psql "$EXOMEM_CELLCTL_DSN" -At -c "SELECT count(*) FROM exomem_cloud_cells WHERE media_key_wrapped IS NOT NULL"`
+   `psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" -At -c "SELECT count(*) FROM exomem_cloud_cells WHERE media_key_wrapped IS NOT NULL"`
 4. If the count is above `0`, do not roll back past this release. Fix forward.
 5. If the target revision predates the export split, stop cellctl, so that it starts no
    pack again: `kubectl -n exomem-cloud scale deployment cellctl --replicas=0`

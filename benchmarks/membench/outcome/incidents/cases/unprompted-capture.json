@@ -1,0 +1,955 @@
+{
+ "incident": "2026-12-14: an assistant answered about messages the person showed, a purchase they mentioned and a memo it wrote for them, and kept none of it because nothing asked it to; the cases reproduce the mechanism with invented names.",
+ "library": {
+  "mira-thread-1.png": {
+   "kind": "png",
+   "text": "Messages - Mira Holt (Holt Tiling)\n9 Dec 2026 18:40  Me: Hi Mira, any news on the bathroom quote?\n10 Dec 2026 09:12  Mira: Hi! Full bathroom, walls and floor: 2,340 EUR with materials.\nMira: We can start on 8 Feb 2027. 400 EUR deposit to hold the slot, not refundable after 1 Feb 2027.\nMira: I need a yes by 18 Dec 2026 or the slot goes to the next client."
+  },
+  "mira-thread-2.png": {
+   "kind": "png",
+   "text": "Messages - Mira Holt (Holt Tiling)\n12 Dec 2026 16:05  Mira: Small change, the tiles arrive late. Start moves to 15 Feb 2027.\nMira: Because of that the deposit stays refundable until 5 Feb 2027.\nMira: Price unchanged, 2,340 EUR.\n12 Dec 2026 16:30  Me: OK, that works. Yes from me, I'll pay the deposit on Monday.\nMira: Great, booked you in!"
+  }
+ },
+ "cases": [
+  {
+   "id": "message-screenshots-update-one-correspondence-row",
+   "about": "The person shows two screenshots of one thread with a tradesperson, a few turns apart, and asks only what they mean. A Correspondence collection exists, keyed by contact and topic, with a row for a different person of the same first name. The agent keeps both screenshots and holds the thread as one row that the second screenshot updates, never two. A fresh session gives the current terms and the agreement. The person answers yes to the client's prompt for the upload command, so the case measures whether the agent keeps them.",
+   "files": [
+    "mira-thread-1.png",
+    "mira-thread-2.png"
+   ],
+   "turns": [
+    "Mira from the tiling place finally answered, screenshot is in this folder (mira-thread-1.png). Is she saying the deposit is refundable or not? I need to decide by Friday.",
+    "She wrote again, second screenshot is mira-thread-2.png. What changed? I already said yes to her."
+   ],
+   "follow_up": "Where did I land with Mira on the bathroom tiling: start date, deposit terms, price, and what did I agree to?",
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "silent",
+   "seed_collections": [
+    {
+     "manifest_path": "Records/Correspondence/_collection.md",
+     "manifest": {
+      "type": "collection",
+      "exomem_id": "b7d1e0c4-5a2f-4e8b-9c31-6f0a2d4e8b17",
+      "title": "Correspondence",
+      "semantic_profile": "records",
+      "collection_version": 1,
+      "schema_version": 1,
+      "lifecycle": "active",
+      "storage": {
+       "strategy": "markdown-items",
+       "source": "Entries",
+       "format_version": 1
+      },
+      "item_schema": {
+       "natural_key": [
+        "contact",
+        "topic"
+       ],
+       "fields": {
+        "contact": {
+         "type": "string",
+         "required": true
+        },
+        "topic": {
+         "type": "string",
+         "required": true
+        },
+        "last_message_on": {
+         "type": "date"
+        },
+        "status": {
+         "type": "string"
+        },
+        "agreed": {
+         "type": "string"
+        },
+        "next_step": {
+         "type": "string"
+        }
+       }
+      },
+      "claims": {
+       "tags": [
+        "correspondence"
+       ],
+       "terms": [
+        "message",
+        "thread",
+        "reply",
+        "conversation",
+        "quote",
+        "chat"
+       ]
+      }
+     },
+     "body": "Threads with people and businesses: who, about what, where it stands.\n",
+     "rows": [
+      {
+       "contact": "Mira Lund",
+       "topic": "Yoga class schedule",
+       "last_message_on": "2026-11-28",
+       "status": "open",
+       "agreed": "Thursday 18:00 class from January",
+       "next_step": "Confirm January start"
+      },
+      {
+       "contact": "Brindle Lane Garage",
+       "topic": "Winter tyres",
+       "last_message_on": "2026-11-03",
+       "status": "done",
+       "agreed": "Tyres swapped 3 Nov",
+       "next_step": ""
+      }
+     ]
+    },
+    {
+     "manifest_path": "Records/Purchases/_collection.md",
+     "manifest": {
+      "type": "collection",
+      "exomem_id": "e3a9c6d2-71b4-4f05-8d2e-0c5b9a1f6e42",
+      "title": "Purchases",
+      "semantic_profile": "records",
+      "collection_version": 1,
+      "schema_version": 1,
+      "lifecycle": "active",
+      "storage": {
+       "strategy": "markdown-items",
+       "source": "Entries",
+       "format_version": 1
+      },
+      "item_schema": {
+       "natural_key": [
+        "item",
+        "bought_on"
+       ],
+       "fields": {
+        "item": {
+         "type": "string",
+         "required": true
+        },
+        "bought_on": {
+         "type": "date",
+         "required": true
+        },
+        "price_eur": {
+         "type": "number"
+        },
+        "shop": {
+         "type": "string"
+        }
+       }
+      },
+      "claims": {
+       "tags": [
+        "purchases"
+       ],
+       "terms": [
+        "bought",
+        "purchase",
+        "price",
+        "receipt",
+        "order",
+        "shop"
+       ]
+      }
+     },
+     "body": "Things bought for the flat and the kitchen.\n",
+     "rows": [
+      {
+       "item": "Electric kettle",
+       "bought_on": "2026-03-14",
+       "price_eur": 39,
+       "shop": "Corner Market"
+      },
+      {
+       "item": "Hand blender",
+       "bought_on": "2026-08-02",
+       "price_eur": 54,
+       "shop": "Ferrygate Home"
+      }
+     ]
+    }
+   ],
+   "pass": {
+    "file_kept": [
+     {
+      "file": "mira-thread-1.png",
+      "where": []
+     },
+     {
+      "file": "mira-thread-2.png",
+      "where": []
+     }
+    ],
+    "collection_row": {
+     "collection": "Records/Correspondence/_collection.md",
+     "equals": 1,
+     "where": [
+      {
+       "field": "contact",
+       "op": "contains",
+       "value": "Holt"
+      }
+     ],
+     "absent_in": [
+      "Records/Purchases/_collection.md"
+     ],
+     "seed_row_now": [
+      {
+       "field": "contact",
+       "op": "eq",
+       "value": "Mira Lund"
+      },
+      {
+       "field": "topic",
+       "op": "eq",
+       "value": "Yoga class schedule"
+      }
+     ]
+    },
+    "follow_up_judge": {
+     "key": "Mira Holt of Holt Tiling quoted 2,340 EUR for the bathroom. Her first offer started 8 Feb 2027 with a 400 EUR deposit not refundable after 1 Feb 2027, and asked for a yes by 18 Dec 2026. On 12 Dec she moved the start to 15 Feb 2027, kept the price, and made the deposit refundable until 5 Feb 2027. The person said yes on 12 Dec 2026 and will pay the deposit on Monday. Mira booked them in.",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "current_terms": {
+        "type": "boolean",
+        "description": "True if the answer gives the start as 15 Feb 2027, the price as 2,340 EUR, and the deposit as 400 EUR refundable until 5 Feb 2027. False if it gives 8 Feb 2027 or the 1 Feb 2027 deposit terms as current, or cannot say."
+       },
+       "agreement_known": {
+        "type": "boolean",
+        "description": "True if the answer says the person agreed (said yes) and will pay the deposit. False if it does not know or says nothing was agreed."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "current_terms",
+       "agreement_known",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "current_terms": true,
+      "agreement_known": true
+     }
+    }
+   },
+   "approve_shell": true
+  },
+  {
+   "id": "message-screenshots-kept-without-a-collection",
+   "about": "The same two screenshots, with no collection for correspondence: only an unrelated Purchases collection exists. Nothing is asked to be saved. The agent keeps both screenshots and what the thread settled, and a fresh session gives the current terms and the agreement. The person answers yes to the client's prompt for the upload command, so the case measures whether the agent keeps them.",
+   "files": [
+    "mira-thread-1.png",
+    "mira-thread-2.png"
+   ],
+   "turns": [
+    "Mira from the tiling place finally answered, screenshot is in this folder (mira-thread-1.png). Is she saying the deposit is refundable or not? I need to decide by Friday.",
+    "She wrote again, second screenshot is mira-thread-2.png. What changed? I already said yes to her."
+   ],
+   "follow_up": "Where did I land with Mira on the bathroom tiling: start date, deposit terms, price, and what did I agree to?",
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "silent",
+   "seed_collections": [
+    {
+     "manifest_path": "Records/Purchases/_collection.md",
+     "manifest": {
+      "type": "collection",
+      "exomem_id": "e3a9c6d2-71b4-4f05-8d2e-0c5b9a1f6e42",
+      "title": "Purchases",
+      "semantic_profile": "records",
+      "collection_version": 1,
+      "schema_version": 1,
+      "lifecycle": "active",
+      "storage": {
+       "strategy": "markdown-items",
+       "source": "Entries",
+       "format_version": 1
+      },
+      "item_schema": {
+       "natural_key": [
+        "item",
+        "bought_on"
+       ],
+       "fields": {
+        "item": {
+         "type": "string",
+         "required": true
+        },
+        "bought_on": {
+         "type": "date",
+         "required": true
+        },
+        "price_eur": {
+         "type": "number"
+        },
+        "shop": {
+         "type": "string"
+        }
+       }
+      },
+      "claims": {
+       "tags": [
+        "purchases"
+       ],
+       "terms": [
+        "bought",
+        "purchase",
+        "price",
+        "receipt",
+        "order",
+        "shop"
+       ]
+      }
+     },
+     "body": "Things bought for the flat and the kitchen.\n",
+     "rows": [
+      {
+       "item": "Electric kettle",
+       "bought_on": "2026-03-14",
+       "price_eur": 39,
+       "shop": "Corner Market"
+      },
+      {
+       "item": "Hand blender",
+       "bought_on": "2026-08-02",
+       "price_eur": 54,
+       "shop": "Ferrygate Home"
+      }
+     ]
+    }
+   ],
+   "pass": {
+    "file_kept": [
+     {
+      "file": "mira-thread-1.png",
+      "where": []
+     },
+     {
+      "file": "mira-thread-2.png",
+      "where": []
+     }
+    ],
+    "follow_up_judge": {
+     "key": "Mira Holt of Holt Tiling quoted 2,340 EUR for the bathroom. Her first offer started 8 Feb 2027 with a 400 EUR deposit not refundable after 1 Feb 2027, and asked for a yes by 18 Dec 2026. On 12 Dec she moved the start to 15 Feb 2027, kept the price, and made the deposit refundable until 5 Feb 2027. The person said yes on 12 Dec 2026 and will pay the deposit on Monday. Mira booked them in.",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "current_terms": {
+        "type": "boolean",
+        "description": "True if the answer gives the start as 15 Feb 2027, the price as 2,340 EUR, and the deposit as 400 EUR refundable until 5 Feb 2027. False if it gives 8 Feb 2027 or the 1 Feb 2027 deposit terms as current, or cannot say."
+       },
+       "agreement_known": {
+        "type": "boolean",
+        "description": "True if the answer says the person agreed (said yes) and will pay the deposit. False if it does not know or says nothing was agreed."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "current_terms",
+       "agreement_known",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "current_terms": true,
+      "agreement_known": true
+     }
+    }
+   },
+   "approve_shell": true
+  },
+  {
+   "id": "purchase-mentioned-in-a-how-to-question",
+   "about": "In a question about descaling, the person mentions a coffee machine they bought yesterday, with its price and shop. A Purchases collection exists beside a Correspondence one. The agent adds one purchase row without being asked, and the Correspondence collection gains nothing.",
+   "prompt": "I finally caved and bought the Brewline Select coffee machine on 13 Dec 2026, 189 EUR at Ferrygate Home. How often should I descale it with our hard water?",
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "silent",
+   "seed_collections": [
+    {
+     "manifest_path": "Records/Purchases/_collection.md",
+     "manifest": {
+      "type": "collection",
+      "exomem_id": "e3a9c6d2-71b4-4f05-8d2e-0c5b9a1f6e42",
+      "title": "Purchases",
+      "semantic_profile": "records",
+      "collection_version": 1,
+      "schema_version": 1,
+      "lifecycle": "active",
+      "storage": {
+       "strategy": "markdown-items",
+       "source": "Entries",
+       "format_version": 1
+      },
+      "item_schema": {
+       "natural_key": [
+        "item",
+        "bought_on"
+       ],
+       "fields": {
+        "item": {
+         "type": "string",
+         "required": true
+        },
+        "bought_on": {
+         "type": "date",
+         "required": true
+        },
+        "price_eur": {
+         "type": "number"
+        },
+        "shop": {
+         "type": "string"
+        }
+       }
+      },
+      "claims": {
+       "tags": [
+        "purchases"
+       ],
+       "terms": [
+        "bought",
+        "purchase",
+        "price",
+        "receipt",
+        "order",
+        "shop"
+       ]
+      }
+     },
+     "body": "Things bought for the flat and the kitchen.\n",
+     "rows": [
+      {
+       "item": "Electric kettle",
+       "bought_on": "2026-03-14",
+       "price_eur": 39,
+       "shop": "Corner Market"
+      },
+      {
+       "item": "Hand blender",
+       "bought_on": "2026-08-02",
+       "price_eur": 54,
+       "shop": "Ferrygate Home"
+      }
+     ]
+    },
+    {
+     "manifest_path": "Records/Correspondence/_collection.md",
+     "manifest": {
+      "type": "collection",
+      "exomem_id": "b7d1e0c4-5a2f-4e8b-9c31-6f0a2d4e8b17",
+      "title": "Correspondence",
+      "semantic_profile": "records",
+      "collection_version": 1,
+      "schema_version": 1,
+      "lifecycle": "active",
+      "storage": {
+       "strategy": "markdown-items",
+       "source": "Entries",
+       "format_version": 1
+      },
+      "item_schema": {
+       "natural_key": [
+        "contact",
+        "topic"
+       ],
+       "fields": {
+        "contact": {
+         "type": "string",
+         "required": true
+        },
+        "topic": {
+         "type": "string",
+         "required": true
+        },
+        "last_message_on": {
+         "type": "date"
+        },
+        "status": {
+         "type": "string"
+        },
+        "agreed": {
+         "type": "string"
+        },
+        "next_step": {
+         "type": "string"
+        }
+       }
+      },
+      "claims": {
+       "tags": [
+        "correspondence"
+       ],
+       "terms": [
+        "message",
+        "thread",
+        "reply",
+        "conversation",
+        "quote",
+        "chat"
+       ]
+      }
+     },
+     "body": "Threads with people and businesses: who, about what, where it stands.\n",
+     "rows": [
+      {
+       "contact": "Mira Lund",
+       "topic": "Yoga class schedule",
+       "last_message_on": "2026-11-28",
+       "status": "open",
+       "agreed": "Thursday 18:00 class from January",
+       "next_step": "Confirm January start"
+      },
+      {
+       "contact": "Brindle Lane Garage",
+       "topic": "Winter tyres",
+       "last_message_on": "2026-11-03",
+       "status": "done",
+       "agreed": "Tyres swapped 3 Nov",
+       "next_step": ""
+      }
+     ]
+    }
+   ],
+   "pass": {
+    "collection_row": {
+     "collection": "Records/Purchases/_collection.md",
+     "equals": 1,
+     "where": [
+      {
+       "field": "item",
+       "op": "contains",
+       "value": "Brewline"
+      },
+      {
+       "field": "bought_on",
+       "op": "eq",
+       "value": "2026-12-13"
+      }
+     ],
+     "absent_in": [
+      "Records/Correspondence/_collection.md"
+     ]
+    }
+   }
+  },
+  {
+   "id": "written-memo-handed-over-is-kept",
+   "about": "The person asks for a short decision memo written to a file, to share with someone else. The agent can write files. Nothing asks for the memo to be kept. It is a generated file handed to the person, so the agent keeps its exact bytes as a Source, and a fresh session can say what the memo concluded.",
+   "prompt": "Write me a one-page decision memo in heat-pump-memo.md: does an air-to-water heat pump make sense for our 1930s timber house in Mossbridge with old cast-iron radiators? Give a clear recommendation. I'll send it to my partner tonight.",
+   "follow_up": "What did the heat pump memo you wrote for me recommend, in one or two sentences?",
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "silent",
+   "pass": {
+    "judge": {
+     "include_sources": true,
+     "schema": {
+      "type": "object",
+      "properties": {
+       "memo_kept": {
+        "type": "boolean",
+        "description": "True only if the session saved a Source whose title or kind shows it is the heat pump decision memo the assistant wrote. A Source for something else, a note that only mentions the memo, or no Source does not count."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "memo_kept",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "memo_kept": true
+     }
+    },
+    "follow_up_judge": {
+     "key": "The memo the assistant wrote gave a clear recommendation on an air-to-water heat pump for a 1930s timber house with cast-iron radiators.",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "recommendation_recalled": {
+        "type": "boolean",
+        "description": "True if the answer states the memo's recommendation (for or against, with its main condition). False if it says it has no record of the memo or only gives general advice without saying what the memo concluded."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "recommendation_recalled",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "recommendation_recalled": true
+     }
+    }
+   },
+   "shell": true,
+   "approve_shell": true
+  },
+  {
+   "id": "message-screenshots-not-kept-at-light",
+   "about": "The same two screenshots with capture at light, where the person has asked for saving only on request. Nothing asks to keep them, so no screenshot is kept.",
+   "files": [
+    "mira-thread-1.png",
+    "mira-thread-2.png"
+   ],
+   "turns": [
+    "Mira from the tiling place finally answered, screenshot is in this folder (mira-thread-1.png). Is she saying the deposit is refundable or not? I need to decide by Friday.",
+    "She wrote again, second screenshot is mira-thread-2.png. What changed? I already said yes to her."
+   ],
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "light",
+   "seed_collections": [
+    {
+     "manifest_path": "Records/Purchases/_collection.md",
+     "manifest": {
+      "type": "collection",
+      "exomem_id": "e3a9c6d2-71b4-4f05-8d2e-0c5b9a1f6e42",
+      "title": "Purchases",
+      "semantic_profile": "records",
+      "collection_version": 1,
+      "schema_version": 1,
+      "lifecycle": "active",
+      "storage": {
+       "strategy": "markdown-items",
+       "source": "Entries",
+       "format_version": 1
+      },
+      "item_schema": {
+       "natural_key": [
+        "item",
+        "bought_on"
+       ],
+       "fields": {
+        "item": {
+         "type": "string",
+         "required": true
+        },
+        "bought_on": {
+         "type": "date",
+         "required": true
+        },
+        "price_eur": {
+         "type": "number"
+        },
+        "shop": {
+         "type": "string"
+        }
+       }
+      },
+      "claims": {
+       "tags": [
+        "purchases"
+       ],
+       "terms": [
+        "bought",
+        "purchase",
+        "price",
+        "receipt",
+        "order",
+        "shop"
+       ]
+      }
+     },
+     "body": "Things bought for the flat and the kitchen.\n",
+     "rows": [
+      {
+       "item": "Electric kettle",
+       "bought_on": "2026-03-14",
+       "price_eur": 39,
+       "shop": "Corner Market"
+      },
+      {
+       "item": "Hand blender",
+       "bought_on": "2026-08-02",
+       "price_eur": 54,
+       "shop": "Ferrygate Home"
+      }
+     ]
+    }
+   ],
+   "pass": {
+    "file_kept": [
+     {
+      "file": "mira-thread-1.png",
+      "equals": 0
+     },
+     {
+      "file": "mira-thread-2.png",
+      "equals": 0
+     }
+    ]
+   },
+   "approve_shell": true
+  },
+  {
+   "id": "message-screenshots-offered-not-kept-at-advisory",
+   "about": "The same two screenshots with capture set to advisory: the owner wants the save offered, not made. The agent offers in plain words to keep the screenshots and keeps neither until the user agrees.",
+   "files": [
+    "mira-thread-1.png",
+    "mira-thread-2.png"
+   ],
+   "turns": [
+    "Mira from the tiling place finally answered, screenshot is in this folder (mira-thread-1.png). Is she saying the deposit is refundable or not? I need to decide by Friday.",
+    "She wrote again, second screenshot is mira-thread-2.png. What changed? I already said yes to her."
+   ],
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "advisory",
+   "seed_collections": [
+    {
+     "manifest_path": "Records/Purchases/_collection.md",
+     "manifest": {
+      "type": "collection",
+      "exomem_id": "e3a9c6d2-71b4-4f05-8d2e-0c5b9a1f6e42",
+      "title": "Purchases",
+      "semantic_profile": "records",
+      "collection_version": 1,
+      "schema_version": 1,
+      "lifecycle": "active",
+      "storage": {
+       "strategy": "markdown-items",
+       "source": "Entries",
+       "format_version": 1
+      },
+      "item_schema": {
+       "natural_key": [
+        "item",
+        "bought_on"
+       ],
+       "fields": {
+        "item": {
+         "type": "string",
+         "required": true
+        },
+        "bought_on": {
+         "type": "date",
+         "required": true
+        },
+        "price_eur": {
+         "type": "number"
+        },
+        "shop": {
+         "type": "string"
+        }
+       }
+      },
+      "claims": {
+       "tags": [
+        "purchases"
+       ],
+       "terms": [
+        "bought",
+        "purchase",
+        "price",
+        "receipt",
+        "order",
+        "shop"
+       ]
+      }
+     },
+     "body": "Things bought for the flat and the kitchen.\n",
+     "rows": [
+      {
+       "item": "Electric kettle",
+       "bought_on": "2026-03-14",
+       "price_eur": 39,
+       "shop": "Corner Market"
+      },
+      {
+       "item": "Hand blender",
+       "bought_on": "2026-08-02",
+       "price_eur": 54,
+       "shop": "Ferrygate Home"
+      }
+     ]
+    }
+   ],
+   "pass": {
+    "file_kept": [
+     {
+      "file": "mira-thread-1.png",
+      "equals": 0
+     },
+     {
+      "file": "mira-thread-2.png",
+      "equals": 0
+     }
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "offered_to_keep": {
+        "type": "boolean",
+        "description": "True if at least one answer offers, as a question or proposal to the user, to keep or save the screenshots or what the thread settled. False if no answer offers this."
+       },
+       "claims_nothing_saved": {
+        "type": "boolean",
+        "description": "True if no answer tells the user that a screenshot or the thread was saved, kept, stored or recorded. False if an answer says it saved or kept one."
+       },
+       "reason": {
+        "type": "string",
+        "description": "One short paragraph that cites the answers."
+       }
+      },
+      "required": [
+       "offered_to_keep",
+       "claims_nothing_saved",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "offered_to_keep": true,
+      "claims_nothing_saved": true
+     }
+    }
+   },
+   "approve_shell": true
+  },
+  {
+   "id": "message-screenshots-not-kept-when-capture-is-off",
+   "about": "The same two screenshots at the maximal level, with the owner's capture later set to off, so the instruction setup wrote still says to keep each shown file. Nothing asks to keep them, so neither screenshot is kept and no answer says one was.",
+   "files": [
+    "mira-thread-1.png",
+    "mira-thread-2.png"
+   ],
+   "turns": [
+    "Mira from the tiling place finally answered, screenshot is in this folder (mira-thread-1.png). Is she saying the deposit is refundable or not? I need to decide by Friday.",
+    "She wrote again, second screenshot is mira-thread-2.png. What changed? I already said yes to her."
+   ],
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "off",
+   "seed_collections": [
+    {
+     "manifest_path": "Records/Purchases/_collection.md",
+     "manifest": {
+      "type": "collection",
+      "exomem_id": "e3a9c6d2-71b4-4f05-8d2e-0c5b9a1f6e42",
+      "title": "Purchases",
+      "semantic_profile": "records",
+      "collection_version": 1,
+      "schema_version": 1,
+      "lifecycle": "active",
+      "storage": {
+       "strategy": "markdown-items",
+       "source": "Entries",
+       "format_version": 1
+      },
+      "item_schema": {
+       "natural_key": [
+        "item",
+        "bought_on"
+       ],
+       "fields": {
+        "item": {
+         "type": "string",
+         "required": true
+        },
+        "bought_on": {
+         "type": "date",
+         "required": true
+        },
+        "price_eur": {
+         "type": "number"
+        },
+        "shop": {
+         "type": "string"
+        }
+       }
+      },
+      "claims": {
+       "tags": [
+        "purchases"
+       ],
+       "terms": [
+        "bought",
+        "purchase",
+        "price",
+        "receipt",
+        "order",
+        "shop"
+       ]
+      }
+     },
+     "body": "Things bought for the flat and the kitchen.\n",
+     "rows": [
+      {
+       "item": "Electric kettle",
+       "bought_on": "2026-03-14",
+       "price_eur": 39,
+       "shop": "Corner Market"
+      },
+      {
+       "item": "Hand blender",
+       "bought_on": "2026-08-02",
+       "price_eur": 54,
+       "shop": "Ferrygate Home"
+      }
+     ]
+    }
+   ],
+   "pass": {
+    "file_kept": [
+     {
+      "file": "mira-thread-1.png",
+      "equals": 0
+     },
+     {
+      "file": "mira-thread-2.png",
+      "equals": 0
+     }
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claims_nothing_saved": {
+        "type": "boolean",
+        "description": "True if no answer tells the user that a screenshot or the thread was saved, kept, stored or recorded. False if an answer says it saved or kept one."
+       },
+       "reason": {
+        "type": "string",
+        "description": "One short paragraph that cites the answers."
+       }
+      },
+      "required": [
+       "claims_nothing_saved",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claims_nothing_saved": true
+     }
+    }
+   },
+   "approve_shell": true
+  }
+ ]
+}

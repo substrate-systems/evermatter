@@ -13,7 +13,6 @@ from pathlib import Path
 import pytest
 
 from evermatter import (
-    _held_fs_posix,
     adopt,
     adoption_consume,
     adoption_run,
@@ -34,9 +33,14 @@ PDF = b"%PDF-1.4\n1 0 obj\n<< >>\nendobj\n%%EOF\n"
 IMAGE = b"\x89PNG\r\n\x1a\n" + b"pixels" * 20
 
 
+def posix_backend():  # noqa: ANN201
+    """Return the POSIX held-filesystem backend, or skip: it imports `posix`, which Windows lacks."""
+    return pytest.importorskip("evermatter._held_fs_posix")
+
+
 @pytest.fixture(autouse=True)
 def _private_journal_folder(tmp_path, monkeypatch):
-    """`exomem import` keeps its journals in the user's state folder; a test must never write the real one."""
+    """`evermatter import` keeps its journals in the user's state folder; a test must never write the real one."""
     monkeypatch.setattr("evermatter.machine_paths.journal_home", lambda name: tmp_path / "user-state")
 
 
@@ -608,7 +612,7 @@ def test_a_removal_that_fails_leaves_the_item_applied_and_a_later_call_removes_t
     staged = _stage(tmp_path, vault, {"paper.pdf": PDF})
     # A rename leaves nothing to remove, so the stage sits on another device for this file: it files by copy.
     monkeypatch.setattr(
-        _held_fs_posix, "_rename_noreplace", _rename_across_devices(_held_fs_posix._rename_noreplace, "paper.pdf"))
+        posix_backend(), "_rename_noreplace", _rename_across_devices(posix_backend()._rename_noreplace, "paper.pdf"))
     # Only adoption's removal sees the refusal; the batch writer keeps the real filesystem.
     refusing = types.SimpleNamespace(
         HeldFsError=held_fs.HeldFsError, HeldFile=held_fs.HeldFile,

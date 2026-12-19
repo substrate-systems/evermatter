@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -28,11 +29,11 @@ from benchmark_capabilities import (
 
 import evermatter
 from evermatter import install_hook as hook_module
-from evermatter._hooks import exomem_continuation_checkpoint as checkpoint
+from evermatter._hooks import evermatter_continuation_checkpoint as checkpoint
 
 _HOOKS = Path(evermatter.__file__).parent / "_hooks"
-CAPTURE_SCRIPT = _HOOKS / "exomem_capture_nudge.py"
-RETRIEVE_SCRIPT = _HOOKS / "exomem_retrieve_nudge.py"
+CAPTURE_SCRIPT = _HOOKS / "evermatter_capture_nudge.py"
+RETRIEVE_SCRIPT = _HOOKS / "evermatter_retrieve_nudge.py"
 
 
 @pytest.fixture(autouse=True)
@@ -58,9 +59,9 @@ def _hook_entries(data: dict, event: str) -> list[dict]:
 
 def _checkpoint_groups(data: dict, event: str, client: str) -> list[dict]:
     marker = (
-        "exomem_continuation_checkpoint.py"
+        "evermatter_continuation_checkpoint.py"
         if client == "codex"
-        else "exomem-continuation-checkpoint.sh"
+        else "evermatter-continuation-checkpoint.sh"
     )
     return [
         group
@@ -76,35 +77,35 @@ def test_install_hook_copies_scripts_and_wrappers_and_wires_both(tmp_path: Path)
     hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
     r = hook_module.install_hook(hook_dir=hd, settings_path=sp)
     for f in (
-        "exomem_capture_nudge.py",
-        "exomem-capture-nudge.sh",
-        "exomem_retrieve_nudge.py",
-        "exomem-retrieve-nudge.sh",
+        "evermatter_capture_nudge.py",
+        "evermatter-capture-nudge.sh",
+        "evermatter_retrieve_nudge.py",
+        "evermatter-retrieve-nudge.sh",
     ):
         assert (hd / f).exists(), f
     assert r["wired"] is True
     data = json.loads(sp.read_text(encoding="utf-8"))
-    assert any("exomem-capture-nudge.sh" in c for c in _stop_cmds(data))
-    assert any("exomem-retrieve-nudge.sh" in c for c in _ups_cmds(data))
+    assert any("evermatter-capture-nudge.sh" in c for c in _stop_cmds(data))
+    assert any("evermatter-retrieve-nudge.sh" in c for c in _ups_cmds(data))
 
 
 def test_command_is_machine_agnostic(tmp_path: Path) -> None:
     # Default location -> ~-relative bash command (no abs path / interpreter / backslash),
     # so the same settings.json works on every machine after a yadm sync.
-    cmd = hook_module._command_for("exomem-capture-nudge.sh", hook_module.DEFAULT_HOOK_DIR)
-    assert cmd == "bash ~/.claude/hooks/exomem-capture-nudge.sh"
+    cmd = hook_module._command_for("evermatter-capture-nudge.sh", hook_module.DEFAULT_HOOK_DIR)
+    assert cmd == "bash ~/.claude/hooks/evermatter-capture-nudge.sh"
     assert "\\" not in cmd and "python" not in cmd.lower() and ":" not in cmd
     # Custom dir -> POSIX (forward-slash) bash command, never Windows backslashes.
-    custom = hook_module._command_for("exomem-capture-nudge.sh", tmp_path / "hooks")
+    custom = hook_module._command_for("evermatter-capture-nudge.sh", tmp_path / "hooks")
     assert custom.startswith('bash "') and custom.endswith('.sh"') and "\\" not in custom
 
     codex = hook_module._command_for(
-        "exomem-retrieve-nudge.sh",
+        "evermatter-retrieve-nudge.sh",
         hook_module.DEFAULT_CODEX_HOOK_DIR,
         client="codex",
-        script="exomem_retrieve_nudge.py",
+        script="evermatter_retrieve_nudge.py",
     )
-    assert codex == "python3 ~/.codex/hooks/exomem_retrieve_nudge.py"
+    assert codex == "python3 -s -E ~/.codex/hooks/evermatter_retrieve_nudge.py"
 
 
 def test_install_hook_idempotent(tmp_path: Path) -> None:
@@ -112,8 +113,8 @@ def test_install_hook_idempotent(tmp_path: Path) -> None:
     hook_module.install_hook(hook_dir=hd, settings_path=sp)
     hook_module.install_hook(hook_dir=hd, settings_path=sp)
     data = json.loads(sp.read_text(encoding="utf-8"))
-    assert sum("exomem-capture-nudge" in c for c in _stop_cmds(data)) == 1
-    assert sum("exomem-retrieve-nudge" in c for c in _ups_cmds(data)) == 1
+    assert sum("evermatter-capture-nudge" in c for c in _stop_cmds(data)) == 1
+    assert sum("evermatter-retrieve-nudge" in c for c in _ups_cmds(data)) == 1
 
 
 def test_install_hook_supersedes_prior_absolute_path_entry(tmp_path: Path) -> None:
@@ -145,13 +146,13 @@ def test_install_hook_supersedes_prior_absolute_path_entry(tmp_path: Path) -> No
     data = json.loads(sp.read_text(encoding="utf-8"))
     stop = _stop_cmds(data)
     assert not any("python.exe" in c for c in stop)  # absolute-path form gone
-    assert sum("exomem-capture-nudge" in c for c in stop) == 1  # exactly one, the wrapper
+    assert sum("evermatter-capture-nudge" in c for c in stop) == 1  # exactly one, the wrapper
 
 
 def test_install_hook_migrates_old_kb_entry(tmp_path: Path) -> None:
     # A machine that installed the pre-rename hook has a `kb-capture-nudge.sh`
     # wrapper command wired in. Re-running install-hook must STRIP that legacy entry
-    # (via the retained old _MARKERS) and leave only the new `exomem-capture-nudge`
+    # (via the retained old _MARKERS) and leave only the new `evermatter-capture-nudge`
     # one — a clean migration, not a duplicate.
     sp = tmp_path / "settings.json"
     sp.write_text(
@@ -188,8 +189,110 @@ def test_install_hook_migrates_old_kb_entry(tmp_path: Path) -> None:
     stop, ups = _stop_cmds(data), _ups_cmds(data)
     assert not any("kb-capture-nudge" in c for c in stop)  # legacy entry gone
     assert not any("kb-retrieve-nudge" in c for c in ups)
-    assert sum("exomem-capture-nudge" in c for c in stop) == 1  # new entry present, once
-    assert sum("exomem-retrieve-nudge" in c for c in ups) == 1
+    assert sum("evermatter-capture-nudge" in c for c in stop) == 1  # new entry present, once
+    assert sum("evermatter-retrieve-nudge" in c for c in ups) == 1
+
+
+def test_install_hook_removes_the_superseded_exomem_layout(tmp_path: Path) -> None:
+    # A machine installed before the rename holds `exomem_*` script copies and
+    # wires them. Re-running install-hook must remove the copies it deployed
+    # (the closed _DEPLOYED_NAMES list) and leave the settings pointing only at
+    # the `evermatter_*` names — while an unrelated file in the same directory
+    # is never touched.
+    hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
+    hd.mkdir()
+    superseded = (
+        "exomem_capture_nudge.py",
+        "exomem-capture-nudge.sh",
+        "exomem_retrieve_nudge.py",
+        "exomem-retrieve-nudge.sh",
+        "exomem_continuation_checkpoint.py",
+        "exomem-continuation-checkpoint.sh",
+        "exomem_local_credentials.py",
+        "exomem_refresh_metadata.v1.json",
+    )
+    for name in superseded:
+        (hd / name).write_text("old deployed copy", encoding="utf-8")
+    (hd / "my-own-hook.sh").write_text("user hook", encoding="utf-8")
+    sp.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "Stop": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "bash ~/.claude/hooks/exomem-capture-nudge.sh",
+                                }
+                            ]
+                        }
+                    ],
+                    "UserPromptSubmit": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "bash ~/.claude/hooks/exomem-retrieve-nudge.sh",
+                                }
+                            ]
+                        }
+                    ],
+                    "PreCompact": [
+                        {
+                            "matcher": "manual|auto",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": (
+                                        "bash ~/.claude/hooks/exomem-continuation-checkpoint.sh"
+                                        " --client claude --hook-home ~/.claude"
+                                    ),
+                                }
+                            ],
+                        }
+                    ],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    hook_module.install_hook(hook_dir=hd, settings_path=sp)
+
+    for name in superseded:
+        assert not (hd / name).exists(), name
+    assert (hd / "my-own-hook.sh").read_text(encoding="utf-8") == "user hook"
+    data = json.loads(sp.read_text(encoding="utf-8"))
+    commands = [
+        hook["command"]
+        for groups in data["hooks"].values()
+        for group in groups
+        for hook in group["hooks"]
+    ]
+    assert commands
+    assert not any("exomem" in command for command in commands)
+    assert sum("evermatter-capture-nudge" in c for c in _stop_cmds(data)) == 1
+    assert sum("evermatter-retrieve-nudge" in c for c in _ups_cmds(data)) == 1
+
+
+def test_install_hook_keeps_superseded_scripts_when_the_settings_merge_fails(
+    tmp_path: Path,
+) -> None:
+    # The superseded-name cleanup must run only after the settings merge
+    # succeeds: a merge that raises must not leave settings pointing at script
+    # names the cleanup already deleted.
+    hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
+    hd.mkdir()
+    for name in ("exomem_capture_nudge.py", "exomem-capture-nudge.sh"):
+        (hd / name).write_text("old deployed copy", encoding="utf-8")
+    sp.write_text("{ not valid json", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="invalid hook config"):
+        hook_module.install_hook(hook_dir=hd, settings_path=sp)
+
+    assert (hd / "exomem_capture_nudge.py").exists()
+    assert (hd / "exomem-capture-nudge.sh").exists()
 
 
 def test_install_hook_codex_migrates_old_kb_entries_and_preserves_other_hooks(
@@ -246,28 +349,31 @@ def test_install_hook_codex_migrates_old_kb_entries_and_preserves_other_hooks(
 
     assert r["client"] == "codex"
     for f in (
-        "exomem_capture_nudge.py",
-        "exomem-capture-nudge.sh",
-        "exomem_retrieve_nudge.py",
-        "exomem-retrieve-nudge.sh",
+        "evermatter_capture_nudge.py",
+        "evermatter-capture-nudge.sh",
+        "evermatter_retrieve_nudge.py",
+        "evermatter-retrieve-nudge.sh",
     ):
         assert (hd / f).exists(), f
     data = json.loads(sp.read_text(encoding="utf-8"))
-    capture_command = 'python3 "' + (hd / "exomem_capture_nudge.py").as_posix() + '"'
+    capture_command = 'python3 -s -E "' + (hd / "evermatter_capture_nudge.py").as_posix() + '"'
     assert _stop_cmds(data).count(capture_command) == 1
     ups = _ups_cmds(data)
-    assert sum("exomem_retrieve_nudge.py" in c for c in ups) == 1
+    assert sum("evermatter_retrieve_nudge.py" in c for c in ups) == 1
     assert not any("kb_retrieve_nudge" in c for c in ups)
     assert not any("kb_capture_nudge" in c for c in _stop_cmds(data))
-    assert "exomem_retrieve_nudge.py" in ups[0]
+    assert "evermatter_retrieve_nudge.py" in ups[0]
     assert "zellij_tab_context_rename.py" in ups[1]
     assert data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "python guard.py"
     retrieve = [
         h
         for h in _hook_entries(data, "UserPromptSubmit")
-        if "exomem_retrieve_nudge.py" in h["command"]
+        if "evermatter_retrieve_nudge.py" in h["command"]
     ][0]
-    assert retrieve["commandWindows"].endswith('exomem_retrieve_nudge.py"')
+    if os.name == "nt":
+        assert retrieve["commandWindows"].endswith('evermatter_retrieve_nudge.py"')
+    else:  # only a Windows host can name its own native path
+        assert "commandWindows" not in retrieve
 
 
 def test_install_hook_preserves_other_hooks_and_keys(tmp_path: Path) -> None:
@@ -294,14 +400,14 @@ def test_install_hook_preserves_other_hooks_and_keys(tmp_path: Path) -> None:
     assert data["theme"] == "dark"
     assert data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "bash guard.sh"
     assert "bash other-stop.sh" in _stop_cmds(data)  # unrelated Stop hook kept
-    assert any("exomem-capture-nudge" in c for c in _stop_cmds(data))  # ours added
-    assert any("exomem-retrieve-nudge" in c for c in _ups_cmds(data))
+    assert any("evermatter-capture-nudge" in c for c in _stop_cmds(data))  # ours added
+    assert any("evermatter-retrieve-nudge" in c for c in _ups_cmds(data))
 
 
 def test_install_hook_print_only_leaves_settings(tmp_path: Path) -> None:
     hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
     r = hook_module.install_hook(hook_dir=hd, settings_path=sp, wire=False)
-    assert (hd / "exomem_capture_nudge.py").exists() and (hd / "exomem-capture-nudge.sh").exists()
+    assert (hd / "evermatter_capture_nudge.py").exists() and (hd / "evermatter-capture-nudge.sh").exists()
     assert r["wired"] is False
     assert not sp.exists()
     snip = hook_module.snippet(r["installed"])
@@ -313,7 +419,7 @@ def test_install_hook_via_cli(tmp_path: Path) -> None:
 
     hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
     assert main(["install-hook", "--hook-dir", str(hd), "--settings", str(sp)]) == 0
-    assert (hd / "exomem_capture_nudge.py").exists() and (hd / "exomem-retrieve-nudge.sh").exists()
+    assert (hd / "evermatter_capture_nudge.py").exists() and (hd / "evermatter-retrieve-nudge.sh").exists()
     data = json.loads(sp.read_text(encoding="utf-8"))
     assert data["hooks"]["Stop"] and data["hooks"]["UserPromptSubmit"]
 
@@ -336,11 +442,11 @@ def test_install_hook_via_cli_for_codex(tmp_path: Path) -> None:
         )
         == 0
     )
-    assert (hd / "exomem_capture_nudge.py").exists() and (hd / "exomem_retrieve_nudge.py").exists()
+    assert (hd / "evermatter_capture_nudge.py").exists() and (hd / "evermatter_retrieve_nudge.py").exists()
     data = json.loads(sp.read_text(encoding="utf-8"))
     entries = _hook_entries(data, "UserPromptSubmit")
     assert any(
-        "exomem_retrieve_nudge.py" in h["command"] and h.get("commandWindows") for h in entries
+        "evermatter_retrieve_nudge.py" in h["command"] and (h.get("commandWindows") or os.name != "nt") for h in entries
     )
 
 
@@ -373,6 +479,8 @@ def test_install_hook_check_requires_one_exact_continuation_registration(
     tmp_path: Path,
     drift: str,
 ) -> None:
+    if drift == "commandWindows" and os.name != "nt":
+        pytest.skip("only a Windows host writes a Windows command, so only there can it drift")
     hd, sp = tmp_path / "hooks", tmp_path / "hooks.json"
     hook_module.install_hook(hook_dir=hd, settings_path=sp, client="codex")
     data = json.loads(sp.read_text(encoding="utf-8"))
@@ -418,8 +526,8 @@ def test_install_hook_check_requires_one_exact_continuation_registration(
 @pytest.mark.parametrize(
     ("client", "alternate_basename", "preferred_basename"),
     [
-        ("claude", "exomem_continuation_checkpoint.py", "exomem-continuation-checkpoint.sh"),
-        ("codex", "exomem-continuation-checkpoint.sh", "exomem_continuation_checkpoint.py"),
+        ("claude", "evermatter_continuation_checkpoint.py", "evermatter-continuation-checkpoint.sh"),
+        ("codex", "evermatter-continuation-checkpoint.sh", "evermatter_continuation_checkpoint.py"),
     ],
 )
 def test_reinstall_normalizes_same_client_alternate_continuation_basename(
@@ -495,7 +603,7 @@ def test_install_hook_check_rejects_unsupported_codex_session_end(tmp_path: Path
     assert check["status"] == "fail"
 
 
-@pytest.mark.parametrize("filename", ["exomem_retrieve_nudge.py", "exomem_local_credentials.py"])
+@pytest.mark.parametrize("filename", ["evermatter_retrieve_nudge.py", "evermatter_local_credentials.py"])
 def test_install_hook_check_flags_stale_deployed_copy(tmp_path: Path, filename: str) -> None:
     hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
     hook_module.install_hook(hook_dir=hd, settings_path=sp)
@@ -614,8 +722,8 @@ def test_install_hook_wires_pinned_continuation_matrix(
     result = hook_module.install_hook(hook_dir=hd, settings_path=sp, client=client)
     data = json.loads(sp.read_text(encoding="utf-8"))
 
-    assert (hd / "exomem_continuation_checkpoint.py").is_file()
-    assert (hd / "exomem-continuation-checkpoint.sh").is_file()
+    assert (hd / "evermatter_continuation_checkpoint.py").is_file()
+    assert (hd / "evermatter-continuation-checkpoint.sh").is_file()
     assert set(event for event in events if _checkpoint_groups(data, event, client)) == set(events)
     assert not _checkpoint_groups(data, "SessionEnd", "codex")
     assert _checkpoint_groups(data, "PreCompact", client)[0]["matcher"] == "manual|auto"
@@ -625,7 +733,7 @@ def test_install_hook_wires_pinned_continuation_matrix(
     installed = [row for row in result["installed"] if row.get("kind") == "continuation"]
     assert {row["event"] for row in installed} == set(events)
     assert all(f"--client {client}" in row["command"] for row in installed)
-    if client == "codex":
+    if client == "codex" and os.name == "nt":
         assert all(f"--client {client}" in row["commandWindows"] for row in installed)
     else:
         assert all(row["commandWindows"] is None for row in installed)
@@ -639,7 +747,7 @@ def test_codex_preserves_unrelated_session_end_and_exact_marker_neighbors(tmp_pa
         "hooks": [
             {
                 "type": "command",
-                "command": "python exomem_continuation_checkpoint.py.backup --client codex",
+                "command": "python evermatter_continuation_checkpoint.py.backup --client codex",
             }
         ],
     }
@@ -648,7 +756,7 @@ def test_codex_preserves_unrelated_session_end_and_exact_marker_neighbors(tmp_pa
         "hooks": [
             {
                 "type": "command",
-                "command": "python exomem_continuation_checkpoint.py --client claude",
+                "command": "python evermatter_continuation_checkpoint.py --client claude",
             }
         ],
     }
@@ -678,7 +786,7 @@ def test_codex_preserves_unrelated_session_end_and_exact_marker_neighbors(tmp_pa
     assert not any("kb_continuation_checkpoint.py" in command for command in commands)
     assert (
         sum(
-            "exomem_continuation_checkpoint.py" in command
+            "evermatter_continuation_checkpoint.py" in command
             and "--client codex" in command
             and not command.endswith(".backup --client codex")
             for command in commands
@@ -705,13 +813,13 @@ def test_client_specific_and_shared_home_resolution(
     monkeypatch.setenv(variable, str(configured))
     result = hook_module.install_hook(client=client)
     assert Path(result["settings"]) == configured / config_name
-    assert (configured / "hooks" / "exomem_continuation_checkpoint.py").exists()
+    assert (configured / "hooks" / "evermatter_continuation_checkpoint.py").exists()
 
     shared = tmp_path / "shared"
     monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(shared))
     result = hook_module.install_hook(client=client)
     assert Path(result["settings"]) == shared / config_name
-    assert (shared / "hooks" / "exomem_continuation_checkpoint.py").exists()
+    assert (shared / "hooks" / "evermatter_continuation_checkpoint.py").exists()
 
 
 @pytest.mark.parametrize("raw", [b"{broken", b"[]", b"null"])
@@ -783,7 +891,7 @@ def test_postcommit_replace_error_retains_backup_and_committed_config(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from evermatter._hooks import exomem_continuation_checkpoint as safe
+    from evermatter._hooks import evermatter_continuation_checkpoint as safe
 
     sp = tmp_path / "settings.json"
     original = b'{"owner":"original","hooks":{}}\n'
@@ -941,7 +1049,7 @@ def _our_entries(data: dict) -> list[dict]:
         for group in groups
         if isinstance(group, dict)
         for hook in group.get("hooks", [])
-        if isinstance(hook, dict) and hook_module._is_exomem_entry(hook)
+        if isinstance(hook, dict) and hook_module._is_evermatter_entry(hook)
     ]
 
 
@@ -1376,10 +1484,10 @@ def test_install_deploys_restrictive_regular_hook_files(tmp_path: Path) -> None:
 def test_health_rejects_matching_deployed_hook_symlink(tmp_path: Path) -> None:
     hd, sp = tmp_path / "hooks", tmp_path / "hooks.json"
     hook_module.install_hook(hook_dir=hd, settings_path=sp, client="codex")
-    deployed = hd / "exomem_continuation_checkpoint.py"
+    deployed = hd / "evermatter_continuation_checkpoint.py"
     deployed.unlink()
     try:
-        deployed.symlink_to(_HOOKS / "exomem_continuation_checkpoint.py")
+        deployed.symlink_to(_HOOKS / "evermatter_continuation_checkpoint.py")
     except OSError:
         pytest.skip("symlinks unavailable")
 
@@ -1389,7 +1497,7 @@ def test_health_rejects_matching_deployed_hook_symlink(tmp_path: Path) -> None:
     )
 
     assert check["status"] == "fail"
-    assert check["details"]["exomem_continuation_checkpoint.py"]["safe_regular"] is False
+    assert check["details"]["evermatter_continuation_checkpoint.py"]["safe_regular"] is False
 
 
 def test_health_rejects_deployed_hook_directory_with_symlinked_ancestor(
@@ -1948,8 +2056,8 @@ def test_isolated_installed_continuation_adapter_and_config_integration(
     monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
     result = hook_module.install_hook(client=client)
     config = json.loads(Path(result["settings"]).read_text(encoding="utf-8"))
-    script = home / "hooks" / "exomem_continuation_checkpoint.py"
-    wrapper = home / "hooks" / "exomem-continuation-checkpoint.sh"
+    script = home / "hooks" / "evermatter_continuation_checkpoint.py"
+    wrapper = home / "hooks" / "evermatter-continuation-checkpoint.sh"
     command = [sys.executable, str(script), "--client", client]
     if client == "claude":
         # exomem registers the Claude hook as `bash ~/.claude/hooks/<w>.sh` so one
@@ -2506,8 +2614,8 @@ def test_capture_codex_client_accepts_camel_case_and_uses_codex_state(tmp_path: 
     assert payload["decision"] == "block"
     assert payload["reason"].startswith("[Evermatter capture check]")
     assert (home / ".codex" / ".cache" / "exomem-nudge" / "codex-cap").exists()
-    assert (home / ".codex" / "exomem-capture-nudge.log").exists()
-    assert not (home / ".claude" / "exomem-capture-nudge.log").exists()
+    assert (home / ".codex" / "evermatter-capture-nudge.log").exists()
+    assert not (home / ".claude" / "evermatter-capture-nudge.log").exists()
 
 
 # --- retrieval (UserPromptSubmit) gate ------------------------------------------
@@ -2569,8 +2677,8 @@ def test_retrieve_codex_client_accepts_camel_case_and_uses_codex_state(tmp_path:
     )
     assert "additionalContext" in r.stdout
     assert (home / ".codex" / ".cache" / "exomem-nudge" / "retrieve_codex-ret").exists()
-    assert (home / ".codex" / "exomem-retrieve-nudge.log").exists()
-    assert not (home / ".claude" / "exomem-retrieve-nudge.log").exists()
+    assert (home / ".codex" / "evermatter-retrieve-nudge.log").exists()
+    assert not (home / ".claude" / "evermatter-retrieve-nudge.log").exists()
 
 
 # --- #484: the nudge must not ask for MCP tools that cannot exist yet -----------
@@ -2588,7 +2696,7 @@ def test_install_hook_marks_a_pending_restart(tmp_path: Path) -> None:
 def test_capture_nudge_is_silent_while_a_restart_is_pending(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from evermatter._hooks import exomem_capture_nudge as capture_hook
+    from evermatter._hooks import evermatter_capture_nudge as capture_hook
 
     monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path))
     marker = tmp_path / ".cache" / "exomem-nudge" / "pending-restart"
@@ -2602,7 +2710,7 @@ def test_an_observed_exomem_tool_clears_the_pending_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Any exomem tool — read or write — proves the server is loaded."""
-    from evermatter._hooks import exomem_capture_nudge as capture_hook
+    from evermatter._hooks import evermatter_capture_nudge as capture_hook
 
     monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path))
     marker = tmp_path / ".cache" / "exomem-nudge" / "pending-restart"
@@ -2617,7 +2725,7 @@ def test_a_stale_pending_restart_stops_muting_the_nudge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The nudge is what prompts the first capture, so it cannot mute forever."""
-    from evermatter._hooks import exomem_capture_nudge as capture_hook
+    from evermatter._hooks import evermatter_capture_nudge as capture_hook
 
     monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path))
     marker = tmp_path / ".cache" / "exomem-nudge" / "pending-restart"
@@ -2633,7 +2741,7 @@ def test_a_stale_pending_restart_stops_muting_the_nudge(
 def test_no_marker_means_the_nudge_behaves_exactly_as_before(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from evermatter._hooks import exomem_capture_nudge as capture_hook
+    from evermatter._hooks import evermatter_capture_nudge as capture_hook
 
     monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path))
 
@@ -2719,9 +2827,152 @@ def test_capture_still_fires_after_read_only_lifecycle_discovery(
 
 def test_capture_reminder_names_the_lifecycle_classes() -> None:
     """The reminder that fires must name the classes it wants routed."""
-    from evermatter._hooks import exomem_capture_nudge as capture_hook
+    from evermatter._hooks import evermatter_capture_nudge as capture_hook
 
     reminder = capture_hook.REMINDER_SHORT.lower()
 
     assert "intent->planning" in reminder
     assert "outcome->records" in reminder
+
+
+_OWNER_WINDOWS = r'python -s -E "$env:USERPROFILE\.codex\hooks\evermatter_retrieve_nudge.py" --client codex --activation-mode mcp'
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a Windows host writes its own native Windows command")
+@pytest.mark.parametrize(
+    ("windows", "kept"),
+    [
+        pytest.param(_OWNER_WINDOWS, True, id="owner-command-kept"),
+        # An older release wrote this on Linux: a POSIX path that cannot run on Windows, and no isolation.
+        pytest.param("python {hooks}/evermatter_retrieve_nudge.py --client codex --activation-mode mcp", False, id="unrunnable-dropped"),
+        pytest.param(_OWNER_WINDOWS.replace("mcp", "working-set"), False, id="other-mode-dropped"),
+    ],
+)
+def test_a_codex_reinstall_on_another_host_keeps_only_a_windows_command_that_does_the_same_job(
+    tmp_path: Path, windows: str, kept: bool
+) -> None:
+    """A synced hooks file carries a Windows command; a reinstall elsewhere keeps it only when it runs the same hook."""
+    hd, sp = tmp_path / "hooks", tmp_path / "hooks.json"
+    hook_module.install_hook(hook_dir=hd, settings_path=sp, client="codex", activation_mode="mcp")
+    data = json.loads(sp.read_text(encoding="utf-8"))
+    for entry in _hook_entries(data, "UserPromptSubmit"):
+        if "evermatter_retrieve_nudge.py" in entry["command"]:
+            # An entry an older release wrote: the reinstall must rewrite its command.
+            entry["command"] = entry["command"].replace(" -s -E", "")
+            entry["commandWindows"] = windows.format(hooks=hd.as_posix())
+    sp.write_text(json.dumps(data), encoding="utf-8")
+
+    hook_module.install_hook(hook_dir=hd, settings_path=sp, client="codex", activation_mode="mcp")
+
+    entries = [h for h in _hook_entries(json.loads(sp.read_text(encoding="utf-8")), "UserPromptSubmit")
+               if "evermatter_retrieve_nudge.py" in h["command"]]
+    assert [" -s -E " in h["command"] for h in entries] == [True]
+    assert [h.get("commandWindows") for h in entries] == [windows.format(hooks=hd.as_posix()) if kept else None]
+    report = hook_module.check_hooks(clients=("codex",), hook_dir=hd, settings_path=sp, activation_mode="mcp")
+    assert all(row["status"] != "fail" for row in report["clients"][0]["checks"] if row["id"].startswith("config."))
+
+
+@pytest.mark.parametrize("strip_home", [False, True], ids=["home-written", "default-home-left-out"])
+@pytest.mark.parametrize("mode", ["working-set", None])
+def test_leaving_mcp_removes_refresh_entries_an_older_release_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str | None, strip_home: bool
+) -> None:
+    """Refresh hooks left behind after a switch away from MCP would keep running on every tool call."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.delenv("EVERMATTER_HOOK_HOME", raising=False)
+    hd, sp = tmp_path / "hooks", tmp_path / "hooks.json"
+    hook_module.install_hook(hook_dir=hd, settings_path=sp, client="codex", activation_mode="mcp", refresh_bindings=("evermatter",))
+    data = json.loads(sp.read_text(encoding="utf-8"))
+    for groups in data["hooks"].values():
+        for group in groups:
+            for entry in group["hooks"]:
+                if "--refresh-event" in entry["command"]:
+                    # The older shape: no isolation flags, and a Windows command written on this host.
+                    entry["command"] = entry["command"].replace(" -s -E", "")
+                    if strip_home:
+                        # The form a reinstall accepts as current when the hook finds this home by itself.
+                        entry["command"] = entry["command"].replace(f" --hook-home {shlex.quote(str(tmp_path.absolute()))}", "")
+                    entry["commandWindows"] = entry["command"].replace("python3", "python")
+    sp.write_text(json.dumps(data), encoding="utf-8")
+
+    hook_module.install_hook(hook_dir=hd, settings_path=sp, client="codex", activation_mode=mode)
+
+    left = [entry for groups in json.loads(sp.read_text(encoding="utf-8"))["hooks"].values()
+            for group in groups for entry in group["hooks"] if "--refresh-event" in entry["command"]]
+    assert left == []
+
+
+def test_a_shared_home_set_at_install_never_counts_as_the_home_a_hook_finds_by_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The client may run its hooks without the installing shell's shared home, so the home stays written."""
+    home = tmp_path / ".codex"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
+    hook_module.install_hook(client="codex", activation_mode="mcp")
+    sp = home / "hooks.json"
+    flag = f" --hook-home {shlex.quote(str(home.absolute()))}"
+    sp.write_text(sp.read_text(encoding="utf-8").replace(flag, ""), encoding="utf-8")
+
+    result = hook_module.install_hook(client="codex", activation_mode="mcp")
+
+    assert result["config_changed"] is True
+    commands = [entry["command"] for entry in _hook_entries(json.loads(sp.read_text(encoding="utf-8")), "UserPromptSubmit")]
+    assert commands and all(flag in command for command in commands)
+
+
+def test_a_codex_reinstall_restores_the_home_of_a_profile_the_hook_cannot_find_by_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without `--hook-home`, a hook in a non-default profile would read another profile's state."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "default"))
+    monkeypatch.delenv("EVERMATTER_HOOK_HOME", raising=False)
+    hd, sp = tmp_path / "other" / "hooks", tmp_path / "other" / "hooks.json"
+    hook_module.install_hook(hook_dir=hd, settings_path=sp, client="codex", activation_mode="mcp")
+    flag = f" --hook-home {shlex.quote(str(sp.parent.absolute()))}"
+    sp.write_text(sp.read_text(encoding="utf-8").replace(flag, ""), encoding="utf-8")
+
+    result = hook_module.install_hook(hook_dir=hd, settings_path=sp, client="codex", activation_mode="mcp")
+
+    assert result["config_changed"] is True
+    commands = [entry["command"] for entry in _hook_entries(json.loads(sp.read_text(encoding="utf-8")), "UserPromptSubmit")]
+    assert commands and all(flag in command for command in commands)
+
+
+def test_a_codex_reinstall_leaves_an_owners_entry_that_omits_the_default_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tracked hooks file that lets the hook find its default home must not be rewritten by a reinstall."""
+    home = tmp_path / ".codex"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.delenv("EVERMATTER_HOOK_HOME", raising=False)
+    hook_module.install_hook(client="codex", activation_mode="mcp")
+    sp = home / "hooks.json"
+    flag = f" --hook-home {shlex.quote(str(home.absolute()))}"
+    assert flag in sp.read_text(encoding="utf-8")
+    sp.write_text(sp.read_text(encoding="utf-8").replace(flag, ""), encoding="utf-8")
+    owned = sp.read_bytes()
+
+    result = hook_module.install_hook(client="codex", activation_mode="mcp")
+
+    assert result["config_changed"] is False
+    assert sp.read_bytes() == owned
+    report = hook_module.check_hooks(clients=("codex",), activation_mode="mcp")
+    assert all(row["status"] != "fail" for row in report["clients"][0]["checks"] if row["id"].startswith("config."))
+
+
+def test_codex_hooks_run_without_the_users_python_path(tmp_path: Path) -> None:
+    """A PYTHONPATH module named like a standard one must not load inside a hook."""
+    if os.name == "nt":
+        pytest.skip("runs the registered POSIX command")
+    hd, sp = tmp_path / "hooks", tmp_path / "hooks.json"
+    hook_module.install_hook(hook_dir=hd, settings_path=sp, client="codex", activation_mode="mcp")
+    command = _checkpoint_groups(json.loads(sp.read_text(encoding="utf-8")), "SessionStart", "codex")[0]["hooks"][0]["command"]
+    shadow, marker = tmp_path / "shadow", tmp_path / "shadow-loaded"
+    shadow.mkdir()
+    (shadow / "secrets.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path / "home"), "PYTHONPATH": str(shadow)}
+
+    subprocess.run(["sh", "-c", command], input="{}", capture_output=True, text=True, env=env, timeout=60, check=False)
+
+    assert not marker.exists()

@@ -126,6 +126,9 @@ _FENCE_LINE = re.compile(r"---\r?\n")
 class ReclassifyError(Exception):
     code: str
     reason: str
+    #: A move refusal's support code, kept apart from the reason (`MoveFileError.diagnostics`);
+    #: may be empty.
+    diagnostics: str = ""
 
     def __str__(self) -> str:  # pragma: no cover - trivial
         return f"{self.code}: {self.reason}"
@@ -1269,7 +1272,10 @@ def _referrer_outcome(
 
     relocating = destination != rel
     writable_page = connector_boundary.effect_admission(vault_root)
-    paired = move_file_module.paired_move(vault_root, rel, destination) if relocating else None
+    try:
+        paired = move_file_module.paired_move(vault_root, rel, destination) if relocating else None
+    except move_file_module.MoveFileError as error:
+        raise ReclassifyError(error.code, error.reason, error.diagnostics) from error
     if visible is None:
         visible = egress.visible_page_filter(vault_root)
     lookup = None
@@ -1523,7 +1529,7 @@ def _write_correction(
             _preview_call=_PREVIEW_CALL,
         )
     except move_file_module.MoveFileError as error:
-        raise ReclassifyError(error.code, error.reason) from error
+        raise ReclassifyError(error.code, error.reason, error.diagnostics) from error
     # The move's warnings carry the append-only mentions it kept and a lookup it could not make.
     return _Written(
         result.new_path, result.wikilinks_updated, result.path_mentions_updated,

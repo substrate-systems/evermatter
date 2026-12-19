@@ -252,11 +252,11 @@ jobs:
         run: uv lock --check
       - name: Characterize exact-capacity hidden-corpus actual-wire routes
         env:
-          EXOMEM_GOVERNANCE_TIMING_ROUTE: ${{ matrix.route }}
-          EXOMEM_DISABLE_EMBEDDINGS: "1"
-          EXOMEM_DISABLE_MEDIA_EXTRACTION: "1"
-          EXOMEM_DISABLE_CLIP: "1"
-          EXOMEM_DISABLE_RANKING: "1"
+          EVERMATTER_GOVERNANCE_TIMING_ROUTE: ${{ matrix.route }}
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
+          EVERMATTER_DISABLE_CLIP: "1"
+          EVERMATTER_DISABLE_RANKING: "1"
           PYTHONDONTWRITEBYTECODE: "1"
         run: >-
           uv run --frozen --python 3.13 python -m pytest -q
@@ -285,15 +285,15 @@ jobs:
         run: uv lock --check
       - name: Certify exact-capacity hidden-corpus vector CPU routes
         env:
-          EXOMEM_GOVERNANCE_TIMING_PROFILE: vectors-cpu-torch-v1
+          EVERMATTER_GOVERNANCE_TIMING_PROFILE: vectors-cpu-torch-v1
           # The profile certifies the English torch model its timing budget was set on.
-          EXOMEM_RECALL_MODEL: BAAI/bge-base-en-v1.5
-          EXOMEM_GOVERNANCE_TIMING_ROUTE: ${{ matrix.route }}
-          EXOMEM_DISABLE_MEDIA_EXTRACTION: "1"
-          EXOMEM_DISABLE_CLIP: "1"
-          EXOMEM_DISABLE_RANKING: "1"
-          EXOMEM_DEVICE: cpu
-          EXOMEM_EMBED_BACKEND: torch
+          EVERMATTER_RECALL_MODEL: BAAI/bge-base-en-v1.5
+          EVERMATTER_GOVERNANCE_TIMING_ROUTE: ${{ matrix.route }}
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
+          EVERMATTER_DISABLE_CLIP: "1"
+          EVERMATTER_DISABLE_RANKING: "1"
+          EVERMATTER_DEVICE: cpu
+          EVERMATTER_EMBED_BACKEND: torch
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
           PYTHONDONTWRITEBYTECODE: "1"

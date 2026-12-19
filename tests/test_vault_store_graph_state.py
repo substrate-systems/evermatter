@@ -20,7 +20,9 @@ from evermatter import __main__ as cli
 from evermatter import (
     deferred_index,
     doctor,
+    epistemic_graph,
     graph_sync,
+    index_sync,
     lexstore,
     reconcile,
     resource_status,
@@ -71,7 +73,7 @@ def test_doctor_reports_the_stores_graph_revision_not_file_modes_generation(stor
 
 def test_doctor_and_status_report_a_store_mode_vault_from_the_store_not_file_modes_queue(stored):
     """Defect: file mode's deferred queue stays after migration and nothing drains it, so doctor warns of a
-    backlog for good with a remedy (`exomem index`) that the CLI fence refuses, its lexical check counts the
+    backlog for good with a remedy (`evermatter index`) that the CLI fence refuses, its lexical check counts the
     frozen sidecar's pages, and `status` reports a queue that never runs."""
     deferred_index.add_full(stored, [f"Knowledge Base/deferred/{i}.md" for i in range(40)])
     with read.snapshot(stored) as view:
@@ -93,7 +95,7 @@ def test_doctor_and_status_report_a_store_mode_vault_from_the_store_not_file_mod
 def test_status_and_doctor_report_a_store_that_cannot_be_read_as_unknown_not_a_crash(
     stored, monkeypatch, capsys, damage
 ):
-    """Defect: `exomem status --vault` raised on a store-mode vault whose store cannot be read, where it
+    """Defect: `evermatter status --vault` raised on a store-mode vault whose store cannot be read, where it
     reported the mode as unknown, and the doctor's store checks raised with it."""
     error = (
         sqlite3.DatabaseError("file is not a database")
@@ -208,3 +210,41 @@ def test_a_store_mode_reconcile_plan_names_no_file_mode_graph_lineage(stored):
     assert graph_sync.classify_epoch(stored).kind == "unavailable"
 
     assert reconcile.reconcile(stored, dry_run=True, rebuild_graph=True).plan_id == before
+
+
+def test_the_deferred_index_drain_leaves_a_store_mode_vaults_full_rebuild_marker_for_a_rollback(stored):
+    """Defect (seen 2026-12-10): each worker start of a store-mode vault ran the whole-vault graph rebuild from
+    the deferred-index drain. The rebuild could not publish, so it kept the marker, and the next start ran it
+    again. The marker stays, because a rollback to file mode needs that rebuild."""
+    deferred_index.mark_graph_full_rebuild(stored, generation=1)
+
+    with epistemic_graph.observe_full_marker_dispatches() as dispatches:
+        index_sync.drain_deferred_work(stored)
+
+    assert not any(dispatch.whole_vault_attempted for dispatch in dispatches)
+    assert deferred_index.graph_full_rebuild_pending(stored) == 1
+
+
+def test_the_deferred_index_drain_runs_no_whole_vault_graph_pass_to_replay_a_store_mode_vaults_full_receipts(
+    stored, monkeypatch
+):
+    """Defect: with full receipts queued and file mode's graph not current, each drain of a store-mode vault ran
+    the whole-vault graph pass to bring the sidecar current before it replayed them. File mode's graph state
+    stays as it was, because a rollback to file mode rebuilds the sidecar."""
+    leave_file_modes_graph_debt(stored)
+    # No per-path repair is queued, so only a whole-vault pass could make the graph current.
+    deferred_index.clear_graph(stored)
+    deferred_index.add_full(stored, [ALPHA])
+    passes = []
+    whole_vault_pass = epistemic_graph.EpistemicGraphIndex._rebuild_all_locked
+
+    def recorded_pass(index):
+        passes.append(index.vault_root)
+        return whole_vault_pass(index)
+
+    monkeypatch.setattr(epistemic_graph.EpistemicGraphIndex, "_rebuild_all_locked", recorded_pass)
+
+    index_sync.drain_deferred_work(stored)
+
+    assert passes == []
+    assert graph_sync.status(stored)["state"] == "recovery_required"

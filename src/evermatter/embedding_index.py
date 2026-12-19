@@ -423,13 +423,42 @@ class PageScorer:
         cut = None if self._cut is None else self._cut.key
         return (resident.epoch, resident.generation, resident.instance, resident.stale_paths, digest.digest(), cut)
 
-    def rows(self, path: str) -> np.ndarray | None:
+    @property
+    def resident(self) -> _EmbCache:
+        return self._resident
+
+    def _span(self, path: str) -> tuple[int, int] | None:
+        """The page's rows in the path-sorted matrix, found by bisection; None when it has none it may score."""
         if path in self._skip or (self._cut is not None and not self._cut.keeps(path)):
             return None
         metadata = self._resident.metadata
         low = bisect_left(metadata, path, key=itemgetter(0))
         high = bisect_right(metadata, path, key=itemgetter(0))
-        return self._resident.matrix[low:high] if low < high else None
+        return (low, high) if low < high else None
+
+    def rows(self, path: str) -> np.ndarray | None:
+        span = self._span(path)
+        return None if span is None else self._resident.matrix[span[0]:span[1]]
+
+    def best_rows(self, query_vec: np.ndarray, paths: Iterable[str]) -> dict[str, tuple[float, int, int]]:
+        """Each scored page's best row: `(score, chunk_idx, rows)`, where `rows` counts the page's scored rows."""
+        query = np.asarray(query_vec, dtype=np.float32).reshape(-1)
+        best: dict[str, tuple[float, int, int]] = {}
+        for path in set(paths):
+            if (span := self._span(path)) is not None:
+                scores = self._resident.matrix[span[0]:span[1]] @ query
+                at = int(scores.argmax())
+                best[path] = (float(scores[at]), int(self._resident.metadata[span[0] + at][1]), span[1] - span[0])
+        return best
+
+    def best_refs(
+        self, query_vec: np.ndarray, paths: Iterable[str], proof: ChunkProof,
+    ) -> dict[str, tuple[float, ChunkRef, int]]:
+        """`best_rows` with each best row as a `ChunkRef` under `proof`, the matrix snapshot that scored it."""
+        return {
+            path: (score, ChunkRef(proof, path, chunk), rows)
+            for path, (score, chunk, rows) in self.best_rows(query_vec, paths).items()
+        }
 
     def best_scores(self, query_vec: np.ndarray, paths: Iterable[str]) -> dict[str, float]:
         query = np.asarray(query_vec, dtype=np.float32).reshape(-1)
@@ -644,9 +673,13 @@ class _UnitCache(NamedTuple):
     generation: int
     instance: int
     width: int
-    block: _UnitBlock
+    blocks: tuple[_UnitBlock, ...]
     coverage: dict[str, tuple[str, int]]
     unproved: frozenset[str]
+
+    @property
+    def row_count(self) -> int:
+        return sum(len(block.rows) for block in self.blocks)
 
 
 _UNIT_COLUMNS = (
@@ -752,8 +785,43 @@ def _unit_rank(candidate: tuple[float, int, tuple[str, str, str, str, int]]) -> 
     return (score != score, -score, row[0], position)
 
 
+_MaskedUnits = tuple[_UnitBlock, np.ndarray]
+
+
+def _score_unit_group(group: tuple[_MaskedUnits, ...], query: np.ndarray):
+    """Apply one cutoff across resident blocks so each block cannot fetch its own set of parents."""
+    parts = []
+    ends = []
+    scores = []
+    total = 0
+    for block, mask in group:
+        positions = np.flatnonzero(mask)
+        if not len(positions):
+            continue
+        if len(positions) == len(block.rows):
+            values = block.matrix @ query
+        else:
+            # Admission precedes scoring, without a second admitted corpus matrix.
+            values = np.empty(len(positions), dtype=np.float32)
+            for first in range(0, len(positions), SEMANTIC_UNIT_READ_BATCH):
+                batch = positions[first : first + SEMANTIC_UNIT_READ_BATCH]
+                values[first : first + len(batch)] = block.matrix[batch] @ query
+        parts.append((block.rows, positions, total))
+        scores.append(values)
+        total += len(values)
+        ends.append(total)
+
+    def row_at(position: int):
+        rows, positions, start = parts[bisect_right(ends, position)]
+        return rows[int(positions[position - start])]
+
+    if not scores:
+        return np.empty(0, dtype=np.float32), row_at
+    return (scores[0] if len(scores) == 1 else np.concatenate(scores)), row_at
+
+
 def _unit_top(
-    blocks: Callable[[], Iterable[tuple[_UnitBlock, np.ndarray | None]]],
+    blocks: Callable[[], Iterable[tuple[_MaskedUnits, ...]]],
     query: np.ndarray,
     window: int,
     raw_window: int,
@@ -769,29 +837,18 @@ def _unit_top(
     omitted_bound = -np.inf
     complete = True
     offset = 0
-    for block, mask in blocks():
-        positions = np.arange(len(block.rows)) if mask is None else np.flatnonzero(mask)
-        start, offset = offset, offset + len(block.rows)
-        if not len(positions):
-            continue
-        if len(positions) == len(block.rows):
-            scores = block.matrix @ query
-        else:
-            # Admission precedes scoring, without a second admitted corpus matrix.
-            scores = np.empty(len(positions), dtype=np.float32)
-            for first in range(0, len(positions), SEMANTIC_UNIT_READ_BATCH):
-                batch = positions[first : first + SEMANTIC_UNIT_READ_BATCH]
-                scores[first : first + len(batch)] = block.matrix[batch] @ query
+    for group in blocks():
+        scores, row_at = _score_unit_group(group, query)
+        start, offset = offset, offset + len(scores)
         proposed = _best_with_ties(scores, raw_window)
-        if len(proposed) < len(positions):
+        if len(proposed) < len(scores):
             complete = False
             omitted_bound = max(omitted_bound, float(scores[proposed].min()))
         for first in range(0, len(proposed), SEMANTIC_UNIT_READ_BATCH):
             batch = proposed[first : first + SEMANTIC_UNIT_READ_BATCH]
-            parents.prefetch(block.rows[int(positions[n])][1] for n in batch)
-            for n in batch:
-                position = int(positions[n])
-                key, path, generation, source_hash, version = block.rows[position]
+            rows = [row_at(int(n)) for n in batch]
+            parents.prefetch(row[1] for row in rows)
+            for n, (key, path, generation, source_hash, version) in zip(batch, rows, strict=True):
                 parent = parents.parent(path)
                 if parent is None or (
                     parent.metadata.get("parent_generation"),
@@ -807,7 +864,7 @@ def _unit_top(
                 ):
                     continue
                 row = (unit.unit_ref, path, generation, source_hash, version)
-                candidate = (float(scores[n]), start + position, row)
+                candidate = (float(scores[n]), start + int(n), row)
                 previous = best.get(unit.unit_ref)
                 if previous is None or _unit_rank(candidate) < _unit_rank(previous):
                     best[unit.unit_ref] = candidate
@@ -2907,9 +2964,9 @@ class EmbeddingIndex:
             "loaded": True,
             "hits": self._hits,
             "rows": len(c.metadata) if c is not None else 0,
-            "unit_rows": len(units.block.rows) if units is not None else 0,
+            "unit_rows": units.row_count if units is not None else 0,
             "bytes": (int(c.matrix.nbytes) if c is not None else 0)
-            + (int(units.block.matrix.nbytes) if units is not None else 0),
+            + (sum(block.matrix.nbytes for block in units.blocks) if units is not None else 0),
         }
         if c is not None:
             status["epoch"] = c.epoch
@@ -2928,19 +2985,11 @@ class EmbeddingIndex:
         token = sidecar_store.read_meta_token(conn)
         if recall_space.read_identity(conn, tables=_VECTOR_TABLES) != c.space:
             return None
-        if not sidecar_store.catchup_is_eligible(
-            c,
-            *token,
-            run=sidecar_store.read_logged_run(conn, CHUNK_PATH_LOG),
-            max_generations=CATCHUP_MAX_GENERATIONS,
-        ):
-            return None
-        changed = sidecar_store.changed_paths_since(
-            conn, CHUNK_PATH_LOG, c.generation, limit=CATCHUP_MAX_PATHS
+        changed = sidecar_store.catchup_paths(
+            conn, CHUNK_PATH_LOG, c, *token,
+            max_generations=CATCHUP_MAX_GENERATIONS, max_paths=CATCHUP_MAX_PATHS,
         )
-        if len(changed) > CATCHUP_MAX_PATHS:
-            return None  # wider than the bound — one clean reload is cheaper
-        return token, changed
+        return None if changed is None else (token, changed)
 
     def _catch_up_cache(self, c: _EmbCache, fields: dict[str, int]) -> _EmbCache | None:
         """Patch a slightly-stale warm cache forward from the changed paths only.
@@ -3142,11 +3191,13 @@ class EmbeddingIndex:
         defer_cold_load: bool = False,
         incomplete_out: list[str] | None = None,
         floor: str = "released_pages",
+        population_out: list[np.ndarray] | None = None,
     ) -> list[tuple[str, int, str, float]]:
-        """Top-k chunks with eager text, preserving the ordinary search API."""
+        """Top-k chunks with eager text, preserving the ordinary search API; its options match `select_chunks`."""
         return cast(list[tuple[str, int, str, float]], self._search(
             query_vec, k, allowed_paths=allowed_paths, encoded_for=encoded_for,
             defer_cold_load=defer_cold_load, incomplete_out=incomplete_out, floor=floor,
+            population_out=population_out,
         ))
 
     @property
@@ -3159,19 +3210,21 @@ class EmbeddingIndex:
         self, query_vec: np.ndarray, k: int, *, allowed_paths: set[str] | None = None,
         encoded_for: Any = _UNSPECIFIED_SPACE, defer_cold_load: bool = False,
         incomplete_out: list[str] | None = None, floor: str = "released_pages",
+        population_out: list[np.ndarray] | None = None,
     ) -> list[tuple[str, int, str | ChunkRef, float]]:
         """Keep modern passages as references until final evidence selection.
 
         Generation-zero snapshots retain eager text: a cached legacy matrix
         has no durable token, and a different scorer can change tied winners.
+        `population_out`, when given, receives the scores of every admitted row when a matrix scan scored them.
         """
         return self._search(
             query_vec, k, allowed_paths=allowed_paths, encoded_for=encoded_for,
             defer_cold_load=defer_cold_load, defer_text=True, incomplete_out=incomplete_out,
-            floor=floor,
+            floor=floor, population_out=population_out,
         )
 
-    def page_scorer(self) -> PageScorer | None:
+    def page_scorer(self, floor: str = "released_pages") -> PageScorer | None:
         """A scorer bound to the matrix that serves now, or None when no resident matrix serves this profile.
 
         Scoring through it costs O(scored pages' chunks), not O(vault): it scores only those pages' rows, where
@@ -3179,6 +3232,7 @@ class EmbeddingIndex:
         lagging matrix holds stale rows for, or the store does not vouch for. It never loads the matrix on the
         calling thread: a cold one starts the one background load and raises `recall_space.CorpusMatrixCold`.
         The disk-scoring profile keeps no matrix, so it answers None before reading what the store withholds.
+        `floor` is the page cut a filtering caller reads at, as in `_search`.
         """
         resident = self.require_resident_matrix()
         if resident is None:
@@ -3186,7 +3240,22 @@ class EmbeddingIndex:
         withheld = self._withheld()
         if withheld.everything:
             return None
-        return PageScorer(resident, frozenset(withheld.paths), self._cut("released_pages"))
+        return PageScorer(resident, frozenset(withheld.paths), self._cut(floor))
+
+    def best_chunks(
+        self, query_vec: np.ndarray, paths: Iterable[str], *, floor: str = "released_pages",
+    ) -> dict[str, tuple[float, ChunkRef, int]] | None:
+        """Each given page's best row as `(score, ChunkRef, rows)`, scored by bisection (`page_scorer`).
+
+        None when no resident matrix with durable chunk proofs serves: the disk profile, or a generation-zero cache.
+        """
+        scorer = self.page_scorer(floor)
+        if scorer is None or scorer.resident.generation <= 0:
+            return None
+        resident = scorer.resident
+        return scorer.best_refs(
+            query_vec, paths, ChunkProof(self, (resident.epoch, resident.generation, resident.instance), resident.space),
+        )
 
 
     def select_passage_chunks(
@@ -3366,7 +3435,7 @@ class EmbeddingIndex:
         self, query_vec: np.ndarray, k: int, *, allowed_paths: set[str] | None = None,
         encoded_for: Any = _UNSPECIFIED_SPACE, defer_cold_load: bool = False,
         defer_text: bool = False, incomplete_out: list[str] | None = None,
-        floor: str = "released_pages",
+        floor: str = "released_pages", population_out: list[np.ndarray] | None = None,
     ) -> list[tuple[str, int, str | ChunkRef, float]]:
         """Top-k chunk hits: list of `(file_path, chunk_idx, chunk_text, score)`.
 
@@ -3412,7 +3481,7 @@ class EmbeddingIndex:
                     hydrate=True,
                     defer_text=defer_text,
                 )[0]
-        if allowed_paths is None and not withheld and cut is None:
+        if allowed_paths is None and not withheld and cut is None and population_out is None:
             vec_hits = (
                 self._vec_search(query_vec, k, defer_text=True, encoded_for=encoded_for)
                 if defer_text else self._vec_search(query_vec, k)
@@ -3434,6 +3503,7 @@ class EmbeddingIndex:
         return self._score_chunks(
             query_vec, k, metadata, matrix, resident=resident, allowed_paths=allowed_paths,
             withheld=withheld, encoded_for=encoded_for, defer_text=defer_text, cut=cut,
+            population_out=population_out,
         )
 
     def _score_chunks(
@@ -3441,8 +3511,13 @@ class EmbeddingIndex:
         matrix: np.ndarray, *, resident: _EmbCache | None,
         allowed_paths: set[str] | None, withheld: Withheld,
         encoded_for: Any, defer_text: bool, cut: SidecarCut | None = None,
+        population_out: list[np.ndarray] | None = None,
     ) -> list[tuple[str, int, str | ChunkRef, float]]:
-        """Score one immutable matrix through the ordinary masks and chunk proofs."""
+        """Score one immutable matrix through the ordinary masks and chunk proofs.
+
+        `population_out` receives the scores of the rows the masks admit, before the top-k: the population a caller
+        calibrates chance against (`chance_band.chance_floor`). It costs one masked copy, made only when asked.
+        """
         if not metadata:
             return []
         if defer_text and encoded_for is not _UNSPECIFIED_SPACE:
@@ -3476,6 +3551,8 @@ class EmbeddingIndex:
             return []
         # query_vec is (768,) normalized; matrix is (N, 768) normalized.
         scores = matrix @ query_vec.astype(np.float32, copy=False)
+        if population_out is not None:
+            population_out.append(scores if mask is None else scores[mask])
         if mask is not None:
             scores = np.where(mask, scores, -np.inf)
         # argpartition is O(N), then sort the top-k slice.
@@ -4020,18 +4097,17 @@ class EmbeddingIndex:
             width = identity.dim if identity is not None else recall_space.current_dim()
             if cloud_cell.resource_policy() != "service-v1":
                 cached = self._unit_vectors(conn, token, width)
-                source = ((cached.block, _unit_mask(cached.block, allowed)),)
-                yield lambda: source, conn, cached.coverage, cached.unproved, identity
+                source = tuple((block, _unit_mask(block, allowed)) for block in cached.blocks)
+                yield lambda: (source,), conn, cached.coverage, cached.unproved, identity
                 return
             coverage, unproved = _unit_coverage(conn, width)
 
-            def blocks() -> Iterator[tuple[_UnitBlock, np.ndarray]]:
+            def blocks() -> Iterator[tuple[_MaskedUnits, ...]]:
                 cursor = conn.execute(
                     f"SELECT {_UNIT_COLUMNS} FROM semantic_unit_vectors ORDER BY rowid"
                 )
-                while rows := cursor.fetchmany(self.DISK_BLOCK_ROWS):
-                    block = _unit_block(rows, len(rows), width)
-                    yield block, _unit_mask(block, allowed)
+                for block in self._read_unit_blocks(cursor, width):
+                    yield ((block, _unit_mask(block, allowed)),)
 
             yield blocks, conn, coverage, unproved, identity
         finally:
@@ -4073,7 +4149,7 @@ class EmbeddingIndex:
                             "semantic-unit matrix catch-up: paths=%d rows=%d gen=%d epoch=%d "
                             "cached_gen=%d",
                             len(changed),
-                            len(patched.block.rows),
+                            patched.row_count,
                             generation,
                             epoch,
                             served.generation,
@@ -4086,7 +4162,7 @@ class EmbeddingIndex:
                             served = self._unit_cache = self._load_unit_rows(conn, token, width)
                         log.info(
                             "semantic-unit matrix full load: rows=%d gen=%d epoch=%d",
-                            len(served.block.rows),
+                            served.row_count,
                             generation,
                             epoch,
                         )
@@ -4109,19 +4185,17 @@ class EmbeddingIndex:
         epoch, _chunk_generation, instance, generation = token
         if cached is None or cached.width != width:
             return None
-        if not sidecar_store.catchup_is_eligible(
-            cached,
-            epoch,
-            generation,
-            instance,
-            run=sidecar_store.read_logged_run(conn, UNIT_PATH_LOG),
-            max_generations=CATCHUP_MAX_GENERATIONS,
-        ):
-            return None
-        changed = sidecar_store.changed_paths_since(
-            conn, UNIT_PATH_LOG, cached.generation, limit=CATCHUP_MAX_PATHS
+        # Both path logs bound the same number of changed files. Unit vectors move in bounded blocks.
+        return sidecar_store.catchup_paths(
+            conn, UNIT_PATH_LOG, cached, epoch, generation, instance,
+            max_generations=CATCHUP_MAX_GENERATIONS, max_paths=CATCHUP_MAX_PATHS,
         )
-        return None if len(changed) > CATCHUP_MAX_PATHS else changed
+
+    def _read_unit_blocks(self, cursor: sqlite3.Cursor, width: int) -> Iterator[_UnitBlock]:
+        while rows := cursor.fetchmany(self.DISK_BLOCK_ROWS):
+            block = _unit_block(rows, len(rows), width)
+            if block.rows:
+                yield block
 
     def _catch_up_unit_rows(
         self,
@@ -4139,13 +4213,21 @@ class EmbeddingIndex:
         """
         parents = json.dumps(sorted(changed), ensure_ascii=False)
         scope = "FROM semantic_unit_vectors WHERE parent_path IN (SELECT value FROM json_each(?))"
-        count = conn.execute(f"SELECT COUNT(*) {scope}", (parents,)).fetchone()[0]
-        fresh = _unit_block(
-            conn.execute(f"SELECT {_UNIT_COLUMNS} {scope} ORDER BY rowid", (parents,)),
-            count,
-            width,
-        )
         replaced = frozenset(changed)
+        blocks = []
+        empty = _unit_block((), 0, width)
+        for block in cached.blocks:
+            if not replaced.isdisjoint(block.parents):
+                block = _splice_unit_block(block, replaced, empty)
+            if block.rows:
+                blocks.append(block)
+        # Keep rowid order and share unchanged blocks. Merge small appends so repeated saves
+        # cannot turn a query into one matrix multiplication per page.
+        cursor = conn.execute(f"SELECT {_UNIT_COLUMNS} {scope} ORDER BY rowid", (parents,))
+        for fresh in self._read_unit_blocks(cursor, width):
+            if blocks and len(blocks[-1].rows) + len(fresh.rows) <= self.DISK_BLOCK_ROWS:
+                fresh = _splice_unit_block(blocks.pop(), frozenset(), fresh)
+            blocks.append(fresh)
         fresh_coverage, fresh_unproved = _unit_coverage(conn, width, sorted(changed))
         coverage = {path: held for path, held in cached.coverage.items() if path not in replaced}
         coverage.update(fresh_coverage)
@@ -4155,7 +4237,7 @@ class EmbeddingIndex:
             generation,
             instance,
             width,
-            _splice_unit_block(cached.block, replaced, fresh),
+            tuple(blocks),
             coverage,
             (cached.unproved - replaced) | fresh_unproved,
         )
@@ -4164,15 +4246,11 @@ class EmbeddingIndex:
         self, conn: sqlite3.Connection, token: tuple[int, int, int, int], width: int
     ) -> _UnitCache:
         """Load neutral vectors and their compact structural proof from one snapshot."""
-        count = conn.execute("SELECT COUNT(*) FROM semantic_unit_vectors").fetchone()[0]
-        block = _unit_block(
-            conn.execute(f"SELECT {_UNIT_COLUMNS} FROM semantic_unit_vectors ORDER BY rowid"),
-            count,
-            width,
-        )
+        cursor = conn.execute(f"SELECT {_UNIT_COLUMNS} FROM semantic_unit_vectors ORDER BY rowid")
+        blocks = tuple(self._read_unit_blocks(cursor, width))
         coverage, unproved = _unit_coverage(conn, width)
         epoch, _chunk_generation, instance, generation = token
-        return _UnitCache(epoch, generation, instance, width, block, coverage, unproved)
+        return _UnitCache(epoch, generation, instance, width, blocks, coverage, unproved)
 
     def _texts_for(
         self, pairs: list[tuple[str, int]], *, proof: ChunkProof | None = None,

@@ -34,6 +34,8 @@ class RerankProfile(TypedDict):
     ran: bool
     decision: str
     reason: str
+    #: On a busy scorer: how long another search had held the scoring slot, or None when unknown.
+    slot_held_seconds: NotRequired[float | None]
     model: NotRequired[str]
     backend: NotRequired[str]
     metric: NotRequired[MetricProfile]
@@ -112,6 +114,8 @@ class PageHit(TypedDict):
     outside_kb: NotRequired[bool]
     status: NotRequired[str]
     superseded_by: NotRequired[list[str]]
+    # A keyword hit that does not hold the query literally: `kind` is `partial`, or `successor` with the page in `of`.
+    match: NotRequired[dict[str, str]]
     # A Source with a correction: the page that stands for it now. Absent when the successor is withheld.
     corrected_by: NotRequired[dict[str, str]]
     signals: NotRequired[dict[str, Any]]

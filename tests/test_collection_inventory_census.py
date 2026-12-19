@@ -23,7 +23,7 @@ from test_collection_inventory_errors import (
 )
 from test_governance_egress import _receipt_records, write_scope
 
-from evermatter import record_governance
+from evermatter import listing_cache, record_governance
 from evermatter.governance import artifact_census
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.record_memory import record_memory
@@ -35,7 +35,7 @@ _TRACKER_BYTES = "---\ntype: tracker\n---\n\n| Date | Entry |\n|---|---|\n"
 @pytest.fixture
 def trusting_census(monkeypatch):
     """A census that trusts a listing as soon as its directory is older than the walk."""
-    monkeypatch.setattr(artifact_census, "_CENSUS_RACY_NS", 0)
+    monkeypatch.setattr(listing_cache, "_CENSUS_RACY_NS", 0)
 
 
 def _age(directory: Path) -> None:
@@ -72,13 +72,13 @@ def test_a_legacy_tracker_added_to_a_directory_the_last_inventory_walked_is_foun
 
 def test_a_manifest_written_in_the_same_timestamp_tick_as_the_walk_is_found(tmp_path, monkeypatch):
     """Defect: a directory changed within one timestamp tick of a walk keeps its stamp and its stale listing."""
-    real = artifact_census._directory_stamp
+    real = listing_cache._directory_stamp
 
     def whole_seconds(directory: str):
         device, inode, modified, changed = real(directory)
         return device, inode, modified // 10**9 * 10**9, changed // 10**9 * 10**9
 
-    monkeypatch.setattr(artifact_census, "_directory_stamp", whole_seconds)
+    monkeypatch.setattr(listing_cache, "_directory_stamp", whole_seconds)
     _seed_records_collection(tmp_path)
     (tmp_path / Path(_UNPARSEABLE_PATH).parent).mkdir(parents=True)
     assert record_memory(tmp_path, "inspect")["unreadable_manifests"] == []

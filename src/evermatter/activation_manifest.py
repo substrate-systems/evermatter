@@ -54,6 +54,12 @@ _MANIFEST_CACHE_LOCK = threading.Lock()
 _MANIFEST_CACHE_MAX = 8
 
 
+#: The codes of a refusal that names a Markdown page the census cannot read as UTF-8 text: a governed
+#: writable page is refused by the manifest, any other page by the identity census.
+MANIFEST_PAGE_UNREADABLE = "ACTIVATION_MANIFEST_PAGE_UNREADABLE"
+CENSUS_PAGE_UNREADABLE = "IDENTITY_CENSUS_PAGE_UNREADABLE"
+
+
 @dataclass
 class ActivationManifestError(ValueError):
     code: str
@@ -680,7 +686,7 @@ def _eligible_candidates(vault_root: Path) -> list[ActivationCandidate]:
             raw, _guard = read_guarded_text(vault_root, path)
         except (OSError, UnicodeDecodeError, PathGuardError) as error:
             raise ActivationManifestError(
-                "ACTIVATION_MANIFEST_PAGE_UNREADABLE",
+                MANIFEST_PAGE_UNREADABLE,
                 f"could not read activation candidate {path}: {error}",
             ) from error
         frontmatter, body, _ = parse_frontmatter(raw)

@@ -55,6 +55,7 @@ from . import (
     semantic_writes,
     tag_variants,
     temporal,
+    unit_references,
 )
 from . import find as find_module
 from .cli_ops import OpError
@@ -101,6 +102,7 @@ class EditResult:
     warnings: list[str]
     semantic: dict | None = None
     timings: dict | None = None  # only under EVERMATTER_WRITE_TIMINGS
+    broken_links: dict | None = None  # see CommitEditResult.broken_links
 
     def as_dict(self) -> dict:
         value = {"path": self.path, "warnings": self.warnings}
@@ -108,6 +110,8 @@ class EditResult:
             value["semantic"] = self.semantic
         if self.timings is not None:
             value["timings"] = self.timings
+        if self.broken_links is not None:
+            value.update(self.broken_links)
         return value
 
 
@@ -121,6 +125,10 @@ class EditValidation:
     match_count: int     # occurrences of old_string for surgical edits
     matches: list[str]   # matching lines for surgical edits (capped)
     semantic: dict | None = None
+    #: The refusal the commit gives this match (`match_refusal`); the preview reports it beside the count.
+    refusal: EditError | None = None
+    broken_links: dict | None = None  # the links the commit's retirements would break
+
 
     def as_dict(self) -> dict:
         value = {
@@ -132,6 +140,10 @@ class EditValidation:
         }
         if self.semantic is not None:
             value["semantic"] = self.semantic
+        if self.refusal is not None:
+            value["refusal"] = self.refusal.as_dict()
+        if self.broken_links is not None:
+            value.update(self.broken_links)
         return value
 
 
@@ -335,13 +347,15 @@ def edit(
                 if found.shown_ranges is None
                 else _lines_of(found.shown, found.shown_ranges)
             )
-            if match_count == 0 or found.cuts or (match_count > 1 and not replace_all):
+            refusal = match_refusal(found, replace_all, rel_path=rel_path)  # type: ignore[arg-type]
+            if refusal is not None:
                 return EditValidation(
                     path=rel_path,
                     validate_only=True,
                     mode=validation_mode,
                     match_count=match_count,
                     matches=matches,
+                    refusal=refusal,
                 )
         new_body_final, body_warnings = apply_surgical_replace(
             body,
@@ -385,7 +399,7 @@ def edit(
 
     if validate_only:
         try:
-            semantic = semantic_writes.preflight_existing(
+            preview = semantic_writes.preflight_existing(
                 vault_root,
                 path=rel_path,
                 after_source=new_text,
@@ -399,7 +413,7 @@ def edit(
                 validate_only=True,
                 retire_units=retire_units,
                 accepted_relation=accepted_relation,
-            ).as_dict()
+            )
         except semantic_writes.SemanticWriteError as error:
             raise EditError(error.code, list(error.missing), error.reason) from error
         return EditValidation(
@@ -408,7 +422,11 @@ def edit(
             mode=validation_mode,
             match_count=match_count,
             matches=matches,
-            semantic=semantic,
+            semantic=preview.as_dict(),
+            broken_links=unit_references.retired_links_report(
+                vault_root, rel_path, preview.before.document, preview.after.document,
+                retired=retire_units, after_source=preview.after_source, planned=True,
+            ) if retire_units else None,
         )
 
     changed: list[str] = []
@@ -445,6 +463,105 @@ def edit(
         warnings=committed.warnings,
         semantic=committed.semantic,
         timings=committed.timings,
+        broken_links=committed.broken_links,
+    )
+
+
+def revert(
+    vault_root: Path,
+    *,
+    path: str,
+    why: str,
+    revision: str,
+    expected_hash: str | None = None,
+    validate_only: bool = False,
+    today: dt.date | None = None,
+    semantic_transition_token: str | None = None,
+    relation_disposition: str | None = None,
+    relation_review_hash: str | None = None,
+    relation_review_reason: str | None = None,
+    retire_units: tuple[str, ...] = (),
+) -> EditResult | EditValidation:
+    """Put a page back as it stood before one of its recorded changes: body and frontmatter, in one governed write.
+
+    `revision` is a `version` from `read_page` part history. Each revision keeps the page as it was before that change
+    (`prior.source`), so the revert restores exactly the text the history shows. Only `updated` is stamped anew; the
+    write records its own revision, so a revert can itself be reverted.
+    """
+    if not why or not why.strip():
+        raise EditError(code="INVALID_EDIT", missing=["why"], reason="why is required — edits without rationale aren't auditable")
+    from . import compiled_history
+
+    date_iso = _resolve_date_iso(semantic_transition_token, today or temporal.now())
+    editable = load_editable(vault_root, path, expected_hash=expected_hash, allow_frontmatterless=True)
+    kept = compiled_history.revision(vault_root, path=editable.rel_path, version=revision)
+    if kept is None:
+        raise EditError(
+            code="UNKNOWN_REVISION",
+            missing=["revision"],
+            reason=(
+                f"{editable.rel_path} keeps no revision {revision!r}. Read the page with part history and pass "
+                "the `version` of the revision to restore."
+            ),
+        )
+    prior = kept["prior"]["source"].replace("\r\n", "\n").replace("\r", "\n")
+    fm_match = _FM_PATTERN.match(prior)
+    if fm_match is None:
+        new_text = prior.rstrip() + "\n"
+    else:
+        new_text = render_frontmatter_document(
+            _set_or_append(fm_match.group(1), "updated", date_iso), fm_match.group(2).rstrip() + "\n", newline="\n",
+        )
+    if new_text == editable.original_text:
+        raise EditError(
+            code="INVALID_EDIT", missing=["revision"],
+            reason=f"{editable.rel_path} already reads as revision {revision!r}; there is nothing to revert.",
+        )
+    review = {
+        "transition_token": semantic_transition_token, "relation_disposition": relation_disposition,
+        "relation_review_hash": relation_review_hash, "relation_review_reason": relation_review_reason,
+    }
+    if validate_only:
+        try:
+            preview = semantic_writes.preflight_existing(
+                vault_root, path=editable.rel_path, after_source=new_text, operation="edit",
+                expected_before_hash=editable.raw_hash, stamp=date_iso, validate_only=True, retire_units=retire_units, **review,
+            )
+        except semantic_writes.SemanticWriteError as error:
+            raise EditError(error.code, list(error.missing), error.reason) from error
+        return EditValidation(
+            path=editable.rel_path, validate_only=True, mode="revert", match_count=0, matches=[],
+            semantic=preview.as_dict(),
+            broken_links=unit_references.retired_links_report(
+                vault_root, editable.rel_path, preview.before.document, preview.after.document,
+                retired=retire_units, after_source=preview.after_source, planned=True,
+            ) if retire_units else None,
+        )
+    from .write_intake_bound_target import remember_hash
+
+    remember_hash(vault_root, editable.rel_path, editable.raw_hash)
+    committed = commit_edit(
+        vault_root,
+        abs_path=editable.abs_path,
+        rel_path=editable.rel_path,
+        new_text=new_text,
+        date_iso=date_iso,
+        why=why,
+        changed=[f"page (reverted to before {revision})"],
+        extra_warnings=[],
+        expected_before_hash=editable.raw_hash,
+        semantic_transition_token=semantic_transition_token,
+        relation_disposition=relation_disposition,
+        relation_review_hash=relation_review_hash,
+        relation_review_reason=relation_review_reason,
+        retire_units=retire_units,
+    )
+    return EditResult(
+        path=editable.rel_path,
+        warnings=committed.warnings,
+        semantic=committed.semantic,
+        timings=committed.timings,
+        broken_links=committed.broken_links,
     )
 
 
@@ -501,31 +618,45 @@ def _missing_page_error(vault_root: Path, path: str, rel: str) -> EditError:
     return EditError(code="NOT_FOUND", missing=["path"], reason=f"file does not exist: {rel}")
 
 
-def _resolve(vault_root: Path, path: str) -> tuple[Path, str]:
+def admitted_target(vault_root: Path, path: str) -> str:
+    """The vault path an edit of `path` writes, after the edit's own write admission and missing-page check.
+
+    A caller that must refuse before it reads the page, as a guarded write does before a replay, runs this.
+    """
+    return _resolve(vault_root, path)[1]
+
+
+def _resolve(vault_root: Path, path: str) -> tuple[Path, str, bool]:
+    """The file and vault-relative path that `path` names, and whether that path is a spelling found on disk.
+
+    A spelling found on disk is opened as it is. Any other path opens as every door opens one, by its NFKC
+    form, so an edit answers a path as `read_memory` does.
+    """
     if not path or not path.strip():
         raise EditError(code="INVALID_PATH", missing=["path"], reason="path is empty")
     # Shared with `replace._resolve_kb_path` and the hosted protected-tree
     # guard. See `kbdir.kb_relative_form` for why this must not be inlined.
     candidate, rel = kb_page_target(vault_root, path)
+    classification = reserved_paths.classify_logical(rel)
+    if classification.invalid_code == "UNSAFE_NAME":
+        raise EditError(code=classification.invalid_code, missing=["path"], reason=classification.reason)
     try:
         stored = resolve_stored_page_target(vault_root, rel)
         if stored is not None:
-            return stored
+            # The store returned the page under its own key, so open that key as found.
+            return *stored, True
         admit_write_target(vault_root, rel)
     except VaultPathError as refusal:
         if refusal.code == "NOT_FOUND":
             raise _missing_page_error(vault_root, path, rel) from None
         raise EditError(code=refusal.code, missing=[], reason=refusal.reason) from None
-    # The literal (NFKC) spelling may be absent because the on-disk name is a
-    # different Unicode normalization -- a macOS-origin NFD name on a
-    # byte-exact filesystem (Linux ext4) -- or it may sit beside such a twin.
-    # Resolving never renames: see `reserved_paths.physical_spelling_refusal`.
-    # A collision is refused even when the NFKC spelling exists, so reads and
-    # writes agree on the path; a non-canonical name only when the NFKC
-    # spelling does not open, because a normalization-insensitive filesystem
-    # (APFS) opens it through the NFD name and that edit always worked.
-    refusal = reserved_paths.physical_spelling_refusal(vault_root, rel)
-    if refusal is not None and (refusal[0] == "AMBIGUOUS_PATH" or not candidate.exists()):
+    # The page may be stored under a spelling that NFKC changes: a full-width bracket, or a
+    # decomposed accent copied from a Mac, which a byte-exact filesystem (Linux ext4) keeps as
+    # a different name from the composed one. Open the name found on disk, as `get_page` does,
+    # so the edit lands in that file and never in a twin. A collision between two spellings
+    # is refused even when the NFKC spelling exists, so reads and writes agree on the path.
+    physical, refusal = reserved_paths.physical_spelling(vault_root, rel)
+    if refusal is not None:
         from .get_page import path_withheld
 
         if path_withheld(vault_root, rel):
@@ -536,6 +667,9 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str]:
                 reason=f"file does not exist: {rel}",
             )
         raise EditError(code=refusal[0], missing=["path"], reason=refusal[1])
+    found_on_disk = physical is not None
+    if physical is not None:
+        candidate, rel = Path(vault_root) / physical, physical
     try:
         resolved = candidate.resolve()
         kb_relative = resolved.relative_to(kb_root(vault_root).resolve())
@@ -572,7 +706,7 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str]:
         canonical = managed_join(canonical)
         if is_casing_only_rewrite(canonical, rel):
             rel = canonical
-    return candidate, rel
+    return candidate, rel, found_on_disk
 
 
 # ---------------- shared load / apply / commit (edit + multi_edit) ----------------
@@ -596,6 +730,32 @@ class _Editable:
     has_frontmatter: bool
 
 
+def append_only_refusal(vault_root: Path, path: str) -> EditError | None:
+    """The refusal that `load_editable` gives `path` because its page is under Sources/ or Evidence/, or None.
+
+    No save makes such a page editable, so the busy intake asks this at the call
+    (`commands.declared_refusal_before_queueing`) and gives the commit's own refusal.
+    """
+    return _append_only_refusal(vault_root, _resolve(vault_root, path)[1])
+
+
+def _append_only_refusal(vault_root: Path, rel_path: str) -> EditError | None:
+    append_only = in_append_only_tree(rel_path)
+    if append_only is None:
+        return None
+    from . import source_corrections
+
+    # A captured Source has a governed correction; other append-only material keeps the general advice.
+    route = source_corrections.correction_route(vault_root, rel_path) or (
+        "Add a corrective source instead, or compile a downstream note that supersedes the framing."
+    )
+    return EditError(
+        code="INVALID_EDIT",
+        missing=["path"],
+        reason=f"{rel_path} is in {append_only}/, which is append-only (SKILL.md rule 2). {route}",
+    )
+
+
 def load_editable(
     vault_root: Path,
     path: str,
@@ -613,21 +773,12 @@ def load_editable(
     Shared by `edit` and `multi_edit`.
     """
     try:
-        abs_path, rel_path = _resolve(vault_root, path)
-        append_only = in_append_only_tree(rel_path)
-        if append_only is not None:
-            from . import source_corrections
-
-            # A captured Source has a governed correction; other append-only material keeps the general advice.
-            route = source_corrections.correction_route(vault_root, rel_path) or (
-                "Add a corrective source instead, or compile a downstream note that supersedes the framing."
-            )
-            raise EditError(
-                code="INVALID_EDIT",
-                missing=["path"],
-                reason=f"{rel_path} is in {append_only}/, which is append-only (SKILL.md rule 2). {route}",
-            )
-        snapshot = reserved_paths.read_generic_bytes(vault_root, rel_path)
+        abs_path, rel_path, found_on_disk = _resolve(vault_root, path)
+        if (append_only := _append_only_refusal(vault_root, rel_path)) is not None:
+            raise append_only
+        # Only a spelling that `_resolve` found on disk opens as found. A path it did not find opens by its
+        # NFKC form, so a name that NFKC turns into another path answers NOT_FOUND, as `read_memory` does.
+        snapshot = reserved_paths.read_generic_bytes(vault_root, rel_path, physical=found_on_disk)
     except OpError as error:
         if error.code == "MUTATION_WARMING" and error.details.get("warming_component") == reserved_paths.IDENTITY_WARMING_COMPONENT:
             # The edit has only read its inputs. Intake can retain the original request safely.
@@ -936,6 +1087,55 @@ def replace_old_string(
     return "".join(edited)
 
 
+def match_refusal(
+    found: OldStringMatch, replace_all: bool, *, rel_path: str = "", pair_index: int | None = None,
+) -> EditError | None:
+    """The refusal a surgical replace gets for where `old_string` occurs (`found`), or None when it may run.
+
+    The one source of `STRING_NOT_FOUND` and `AMBIGUOUS_MATCH`, so a preview and its commit give the same code,
+    message and remediation. `pair_index` names the failing pair of a batch.
+    """
+    where = f" in {rel_path}" if rel_path else ""
+    which = f" (edit #{pair_index})" if pair_index is not None else ""
+    count = found.count
+    if count == 0 or count == found.cuts:
+        return EditError(
+            code="STRING_NOT_FOUND",
+            missing=["old_string"],
+            reason=(
+                f"`old_string` not found{where}{which}. It must match the file "
+                "exactly, including whitespace. Read the page (or the section) "
+                "first to copy the snippet verbatim."
+                + (
+                    " It starts or ends inside a link; include each link it touches whole."
+                    if found.cuts
+                    else ""
+                )
+            ),
+        )
+    if found.cuts:
+        return EditError(
+            code="AMBIGUOUS_MATCH",
+            missing=["old_string"],
+            reason=(
+                f"`old_string` occurs {count}×{where}{which}, {found.cuts} of them inside the title "
+                "of a link, which an edit cannot change; refusing to guess which. Add surrounding "
+                "text to select only the occurrence outside the link."
+            ),
+        )
+    if count > 1 and not replace_all:
+        return EditError(
+            code="AMBIGUOUS_MATCH",
+            missing=["old_string"],
+            reason=(
+                f"`old_string` occurs {count}×{where}{which}; refusing to guess "
+                "which. Add surrounding context to make it unique, or pass "
+                "replace_all=True to replace every occurrence."
+            ),
+        )
+    return None
+
+
 def apply_surgical_replace(
     body: str,
     old_string: str,
@@ -957,48 +1157,12 @@ def apply_surgical_replace(
     `old_string` may also be copied from the page as a reader sees it, with links shown by
     title (`match_old_string`); the stored bytes it stands for are replaced.
     """
-    where = f" in {rel_path}" if rel_path else ""
-    which = f" (edit #{pair_index})" if pair_index is not None else ""
     resolver_of = functools.cache(
         lambda: resolver if resolver is not None else find_module.shared_resolver(vault_root)
     )
     found = match_old_string(body, old_string, vault_root, resolver_of)
-    count = found.count
-    if count == 0 or count == found.cuts:
-        raise EditError(
-            code="STRING_NOT_FOUND",
-            missing=["old_string"],
-            reason=(
-                f"`old_string` not found{where}{which}. It must match the file "
-                "exactly, including whitespace. Read the page (or the section) "
-                "first to copy the snippet verbatim."
-                + (
-                    " It starts or ends inside a link; include each link it touches whole."
-                    if found.cuts
-                    else ""
-                )
-            ),
-        )
-    if found.cuts:
-        raise EditError(
-            code="AMBIGUOUS_MATCH",
-            missing=["old_string"],
-            reason=(
-                f"`old_string` occurs {count}×{where}{which}, {found.cuts} of them inside the title "
-                "of a link, which an edit cannot change; refusing to guess which. Add surrounding "
-                "text to select only the occurrence outside the link."
-            ),
-        )
-    if count > 1 and not replace_all:
-        raise EditError(
-            code="AMBIGUOUS_MATCH",
-            missing=["old_string"],
-            reason=(
-                f"`old_string` occurs {count}×{where}{which}; refusing to guess "
-                "which. Add surrounding context to make it unique, or pass "
-                "replace_all=True to replace every occurrence."
-            ),
-        )
+    if (refusal := match_refusal(found, replace_all, rel_path=rel_path, pair_index=pair_index)) is not None:
+        raise refusal
     # Normalize wikilinks only in the inserted snippet — the rest of the body
     # is left byte-for-byte untouched (no incidental legacy rewrites).
     warnings: list[str] = []
@@ -1120,6 +1284,8 @@ class CommitEditResult:
     warnings: list[str]
     semantic: dict
     timings: dict | None = None  # only under EVERMATTER_WRITE_TIMINGS
+    # The pages whose links to the retired lines now point nowhere, as the reply reports them.
+    broken_links: dict | None = None
 
 
 def commit_edit(
@@ -1141,6 +1307,7 @@ def commit_edit(
     read_dependency_guards: tuple[PathGuard | DirectoryCensusGuard, ...] = (),
     retire_units: tuple[str, ...] = (),
     accepted_relation: tuple[str, str] | None = None,
+    auxiliary_writes: tuple[PlannedWrite, ...] = (),
 ) -> CommitEditResult:
     """Stage page write + opportunistic index refresh + ONE log entry; commit atomically.
 
@@ -1149,7 +1316,7 @@ def commit_edit(
     log-missing / partial-write warnings).
     """
     kb = kb_root(vault_root)
-    writes: list[PlannedWrite] = []
+    writes = list(auxiliary_writes)
     derived_auxiliary_writes: list[tuple[str, PlannedWrite]] = []
     warnings: list[str] = list(extra_warnings or [])
 
@@ -1181,7 +1348,7 @@ def commit_edit(
     rel_no_ext = rel_path.removesuffix(".md")
     recorded = temporal.parse(date_iso)
     day = temporal.render_date(recorded.day) if recorded is not None else date_iso
-    log_body_parts = [f"Edit via exomem. {why.strip()}"]
+    log_body_parts = [f"Edit via evermatter. {why.strip()}"]
     if changed:
         log_body_parts.append(f"Changed: {', '.join(changed)}.")
     log_body = " ".join(log_body_parts)
@@ -1230,6 +1397,10 @@ def commit_edit(
                 accepted_relation=accepted_relation,
             )
             preflight = replace(preflight, read_dependency_guards=read_dependency_guards)
+            broken_links = unit_references.retired_links_report(
+                vault_root, rel_path, preflight.before.document, preflight.after.document,
+                retired=retire_units, after_source=preflight.after_source,
+            ) if retire_units else None
             try:
                 from .relation_census import operation_provenance
 
@@ -1305,6 +1476,7 @@ def commit_edit(
         warnings,
         committed.as_dict(),
         timings.as_dict() if write_timings_enabled() else None,
+        broken_links,
     )
 
 

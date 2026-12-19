@@ -16,26 +16,30 @@ from test_context_catalogue import _built, _seed, _write
 from test_domain_profiles import GAMES_TURN, GENERAL_TURN, _seed_profiles
 from test_domain_profiles import _activate as _activate_profiles
 from test_domain_profiles import _set_budgets as _set_profile_budgets
+from test_governance_bridges import _write_bridge_fixture
 from test_governance_egress import _external, _reset_caches
 from test_working_set_index import _seed_planning
 from test_working_set_withheld_twins import _withhold
 
 from evermatter import (
     activation_conventions,
+    call_spans,
     commands,
     context_catalogue,
     context_views,
+    find_corpus,
     lexstore,
     memory_refs,
     query_log,
     served_context,
     skills_context,
     state_migration,
+    vault,
     vault_skills,
     working_set_runtime,
 )
-from evermatter._hooks import exomem_retrieve_nudge as hook
-from evermatter.governance import principal
+from evermatter._hooks import evermatter_retrieve_nudge as hook
+from evermatter.governance import lifecycle, principal
 from evermatter.writer_lease import invoke_command
 
 KB = "Knowledge Base"
@@ -139,12 +143,38 @@ def test_a_skills_failure_leaves_the_map_and_turn_context_available(skills_vault
     def unavailable(*args, **kwargs):
         raise OSError("fixture skills projection unavailable")
 
-    monkeypatch.setattr(skills_context, "compile_block", unavailable)
+    monkeypatch.setattr(skills_context, "compile_listing", unavailable)
 
     packet = _activate(skills_vault)
 
     assert packet["abstained"] is False and "map" in packet and "turn_slice" in packet
     assert packet["skills"] == {"state": "unavailable", "generation": None, "items": [], "omitted": None}
+
+
+def test_the_listing_survives_a_request_whose_turn_stages_run_out_of_time(skills_vault, monkeypatch):
+    """A slow turn (a registry rebuild, a loaded host) must not cost the listing.
+
+    Without a listing a client that loads no skills of its own is offered none, so the listing compiles before
+    the turn stages. Here the request's time runs out once the turn slice starts.
+    """
+    from evermatter import working_set
+
+    spent = {"out": False}
+    turn_slice = context_views._turn_slice
+
+    def slow_slice(*args, **kwargs):
+        spent["out"] = True
+        return turn_slice(*args, **kwargs)
+
+    exhausted = working_set.budget_exhausted
+    monkeypatch.setattr(context_views, "_turn_slice", slow_slice)
+    monkeypatch.setattr(working_set, "budget_exhausted", lambda stage, **kwargs: spent["out"] or exhausted(stage, **kwargs))
+
+    packet = _activate(skills_vault)
+
+    assert spent["out"]
+    assert packet["skills"]["state"] == "ready"
+    assert {"alpha", "mid", "zeta"} <= set(_names(packet["skills"]))
 
 
 def test_the_skills_block_takes_nothing_from_the_turn_allowance(skills_vault, monkeypatch):
@@ -205,6 +235,39 @@ def test_a_caller_who_cannot_see_a_skill_is_told_nothing_of_it(skills_vault):
     assert restricted["generation"] == two_skill_vault["generation"]
 
 
+@pytest.mark.parametrize(("description", "listed"), [
+    ("Plan evening capacity.", True),
+    ("Plan evening capacity. Nights stay out.", True),
+    ("Plan evening capacity from Shift plan. Nights stay out.", False),
+])
+def test_a_summary_cut_inside_the_title_of_a_bridges_source_is_not_listed(skills_vault, description, listed):
+    """The cut left half of a withheld source's title, which the strip of an approved bridge does not recognise."""
+    _write_bridge_fixture(
+        skills_vault, approval=True, review="2099-12-01", bridge_path=f"{KB}/Skills/evenings/SKILL.md",
+        source_title="Shift plan. Nights", bridge_sources=(
+            f"  - '[[{KB}/Notes/Research/Health/private-source]]'\nname: evenings\ndescription: {description}\n"
+        ),
+    )
+    _refresh(skills_vault)
+
+    assert ("evenings" in _names(_activate(skills_vault, caller=_external())["skills"])) is listed
+
+
+@pytest.mark.parametrize(("when", "listed"), [("Read the rota first.", True), ("Read Shift plan. Nights first.", False)])
+def test_a_bridges_skill_whose_when_to_use_names_its_withheld_source_is_not_listed(skills_vault, when, listed):
+    """The listing serves `when_to_use` as `when`, and egress decided only the name and the summary."""
+    _write_bridge_fixture(
+        skills_vault, approval=True, review="2099-12-01", bridge_path=f"{KB}/Skills/evenings/SKILL.md",
+        source_title="Shift plan. Nights", bridge_sources=(
+            f"  - '[[{KB}/Notes/Research/Health/private-source]]'\nname: evenings\ndescription: Plan evening capacity.\n"
+            f"when_to_use: {when}\n"
+        ),
+    )
+    _refresh(skills_vault)
+
+    assert ("evenings" in _names(_activate(skills_vault, caller=_external())["skills"])) is listed
+
+
 def test_a_store_enrolled_vault_serves_a_skill_page_that_has_an_identity(skills_vault):
     """A release-gated vault withholds a unit that names its page only by path, so an identified skill must stay served."""
     _write(
@@ -238,6 +301,32 @@ def test_a_catalogue_from_before_skills_rebuilds_and_lists_them(skills_vault):
         rebuilt.close()
 
     assert listed == {"alpha", "mid", "zeta"}
+
+
+def test_catalogue_update_rechecks_the_same_page_bytes_after_a_fold_basis_upgrade(skills_vault, monkeypatch):
+    _write(skills_vault, ZETA, (
+        "---\nname: zeta\ndescription: Check merged settings.\n"
+        "defaults: &defaults {mode: normal, label: example}\n"
+        "settings: {<<: *defaults, mark: checked}\n---\n\n# Check\n"
+    ))
+    _refresh(skills_vault)
+    catalogue = context_catalogue.ContextCatalogue(skills_vault)
+    try:
+        assert catalogue.built()
+        assert {entry.skill for entry in catalogue.entries_by_id(catalogue.skill_ids())} == {"alpha", "mid", "zeta"}
+
+        monkeypatch.setattr(context_catalogue, "FOLD_BASIS", context_catalogue.FOLD_BASIS + 1)
+        monkeypatch.setattr(vault, "_YAML_MERGE_PAIRS", 3)
+        find_corpus.CACHE.clear()
+        lexstore.ensure_fresh(skills_vault)
+
+        assert not catalogue.built()
+        catalogue.update()
+
+        assert catalogue.built()
+        assert {entry.skill for entry in catalogue.entries_by_id(catalogue.skill_ids())} == {"alpha", "mid"}
+    finally:
+        catalogue.close()
 
 
 def _set_budgets(root: Path, **budgets: int) -> None:
@@ -291,6 +380,24 @@ def test_an_invalid_skill_bound_keeps_the_shipped_one_and_is_reported(skills_vau
     findings = packet["generation"]["conventions_findings"]
     assert [(finding["code"], finding["field"]) for finding in findings] == [("invalid_budget", "budgets.skills_max_chars")]
 
+
+def test_the_shipped_bound_lists_a_vault_of_25_skills_whole_before_collections(skills_vault):
+    # An ordinary vault of skills with full-length summaries: under the shipped bound none is cut to a name.
+    for index in range(25):
+        _skill(
+            skills_vault, f"{KB}/Skills/craft-{index:02d}/SKILL.md", f"craft-{index:02d}",
+            f"Use when the harbour crew plans craft job {index:02d}, then " + "check the tide table, the mooring lines and the crane log, " * 4,
+        )
+    _collection(skills_vault, "Depot Stock", "Depot stock", DEPOT_BODY)
+    _collection(skills_vault, "Crane Log", "Crane log", "Lifts by the harbour crane.")
+    _refresh(skills_vault)
+
+    block = _activate(skills_vault)["skills"]
+    skills = [item for item in block["items"] if item["kind"] == "skill"]
+
+    assert len(skills) == 28 and all(len(item["summary"]) >= 190 for item in skills if item["name"].startswith("craft-"))
+    assert block["items"][: len(skills)] == skills
+    assert "skill" not in block.get("names", {})
 
 # --------------------------------------------------------------------------- #
 # Records collections beside the skills
@@ -382,6 +489,20 @@ def test_advice_tells_the_agent_to_open_a_covering_item_and_is_sent_only_with_it
     assert "skills and collections" in advice and "read_memory" in advice and "existing authority" in advice
     assert "advice" not in later["skills"] and later["skills"]["state"] == "unchanged"
     assert emptied["skills"]["state"] == "empty" and "advice" not in emptied["skills"]
+
+
+def test_a_failed_optional_block_does_not_cost_the_catalogue_its_only_pointer(skills_vault, monkeypatch):
+    """The catalogue comes once, so a move to search that replaces its pointer loses the skills for the conversation."""
+    from evermatter import stance
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the stance could not be read")
+
+    monkeypatch.setattr(stance, "compile_block", broken)
+    packet = _activate(skills_vault, turn="Quokka xylophone?")
+
+    assert packet["user_summary"].startswith("Memory did not finish searching")
+    assert packet["next_action"]["state"] == "skill_check"
 
 
 def test_the_turn_that_receives_the_catalogue_is_pointed_at_it_first(skills_vault):
@@ -708,3 +829,116 @@ def test_a_catalogue_skill_read_after_a_recall_shows_as_opened_in_the_owner_read
     assert catalogue["offers_unrecorded"] == 0
     assert skills[ZETA]["offered"] == 1 and skills[ZETA]["opened"] == {"state": "observed", "count": 1}
     assert skills[ALPHA]["opened"]["count"] == 0
+
+
+OTHER = f"{KB}/Notes/Restricted/other.md"
+
+
+@pytest.fixture
+def governed_skills_vault(skills_vault):
+    """A vault whose policy withholds one skill from an external caller, so the owner's listing is decided page by
+    page and its verdicts can be held, and a deletion of that skill is a governed one that writes a tombstone."""
+    _withhold(skills_vault, OTHER, MID, ceiling=0)
+    _reset_caches()
+    skills_context._HELD.clear()
+    return skills_vault
+
+
+def _listing(root: Path, caller=None) -> tuple[dict, dict[str, int]]:
+    """The skills block of one activation, and how many units its release decided live and served held."""
+    handle = call_spans.MCP_CALL_TOKEN.set("held-verdicts")
+    try:
+        block = _activate(root, caller)["skills"]
+    finally:
+        call_spans.MCP_CALL_TOKEN.reset(handle)
+    spans = {span["name"]: span.get("fields", {}).get("units", 0) for span in call_spans.pop_call_spans("held-verdicts")}
+    return block, {"held": spans.get("recall.working_set.skills_held", 0), "live": spans.get("recall.working_set.skills_live", 0)}
+
+
+def test_the_owners_second_listing_serves_every_skill_from_its_kept_verdicts_and_is_the_same_block(governed_skills_vault):
+    first, first_units = _listing(governed_skills_vault)
+    second, second_units = _listing(governed_skills_vault)
+
+    assert first_units == {"held": 0, "live": 3}
+    assert second_units == {"held": 3, "live": 0}
+    assert second == first
+
+
+def test_a_tombstone_after_a_held_verdict_drops_the_skill_without_a_catalogue_refresh(governed_skills_vault):
+    """A held verdict is permissive; it must never outlive the tombstone that withholds the page."""
+    root = governed_skills_vault
+    first, _ = _listing(root)
+    assert _names(first) == ["alpha", "mid", "zeta"]
+
+    lifecycle.begin_deletion(root, source_rel=MID, trash_rel=f"{KB}/_trash/mid.md")
+    after, units = _listing(root)
+
+    assert _names(after) == ["alpha", "zeta"]
+    assert units["held"] == 0 and units["live"] == 3
+
+
+def test_an_edited_skill_page_is_decided_live_and_the_others_stay_held(governed_skills_vault):
+    root = governed_skills_vault
+    _listing(root)
+
+    _skill(root, MID, "mid", "Use when planning a passage.", "Other steps, a different size.\n")
+    edited, units = _listing(root)
+    again, again_units = _listing(root)
+
+    assert _names(edited) == ["alpha", "mid", "zeta"]
+    assert units == {"held": 2, "live": 1}
+    assert again_units == {"held": 3, "live": 0}
+
+
+def test_a_changed_policy_decides_every_skill_again(governed_skills_vault):
+    root = governed_skills_vault
+    _listing(root)
+
+    _withhold(root, OTHER, MID, f"{KB}/Notes/Restricted/another.md", ceiling=0)
+    _reset_caches()
+    _, units = _listing(root)
+
+    assert units == {"held": 0, "live": 3}
+
+
+def test_a_restricted_caller_never_reuses_the_owners_held_verdicts(governed_skills_vault):
+    root = governed_skills_vault
+    owner, _ = _listing(root)
+    _, owner_units = _listing(root)
+
+    restricted, restricted_units = _listing(root, caller=_external())
+    _, again_units = _listing(root, caller=_external())
+
+    assert _names(owner) == ["alpha", "mid", "zeta"] and owner_units["held"] == 3
+    assert _names(restricted) == ["alpha", "zeta"]
+    assert restricted_units == again_units == {"held": 0, "live": 0}
+
+
+def test_a_records_collection_is_decided_live_on_every_listing_and_the_skills_stay_held(governed_skills_vault):
+    """A collection's verdict reads the store's rows beside its page, so it is never held."""
+    root = governed_skills_vault
+    _collection(root, "Depot Stock", "Depot stock", DEPOT_BODY)
+    _refresh(root)
+    _listing(root)
+
+    block, units = _listing(root)
+
+    assert _names(block) == ["alpha", "mid", "zeta", "Depot stock"]
+    assert units == {"held": 3, "live": 1}
+
+
+def test_a_skill_page_made_unreadable_after_a_held_verdict_is_dropped_on_that_listing_like_without_the_holder(governed_skills_vault):
+    """The size and the mtime of an unreadable page do not move, so only a live read proves the held verdict still holds."""
+    root = governed_skills_vault
+    first, _ = _listing(root)
+    _listing(root)
+    page = root / MID
+    page.chmod(0)
+    try:
+        block, units = _listing(root)
+    finally:
+        page.chmod(0o644)
+
+    assert block["state"] == "ready" and _names(block) == ["alpha", "zeta"]
+    assert block["generation"] != first["generation"]  # a caller holding the old generation is told, not answered "unchanged"
+    assert units == {"held": 2, "live": 1}

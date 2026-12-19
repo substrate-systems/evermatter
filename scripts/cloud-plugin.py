@@ -48,7 +48,7 @@ def main() -> int:
             if not args.evidence:
                 parser.error("readiness requires --evidence outside public artifacts")
             report = cloud_plugin_evals.readiness(args.root, args.evidence)
-            package_check = cloud_plugins.check_packages(args.root)
+            package_check = cloud_plugins.check_packages(args.root, published=True)
             report["issues"].extend("package:" + issue for issue in package_check["issues"])
             report["ok"] = report["ok"] and package_check["ok"]
         else:
@@ -61,13 +61,18 @@ def main() -> int:
                 if args.evidence
                 else {"ok": False, "issues": ["native_evidence_required"]}
             )
-            package_check = cloud_plugins.check_packages(args.root)
+            package_check = cloud_plugins.check_packages(args.root, published=True)
             report["issues"].extend("native:" + i for i in native["issues"])
             report["issues"].extend("package:" + i for i in package_check["issues"])
             report["ok"] = report["ok"] and native["ok"] and package_check["ok"]
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-        # Exception messages can contain private evidence or paths.
-        report = {"ok": False, "issues": ["input_or_artifact_invalid:" + type(exc).__name__]}
+        # `build` and `check` read only repository files, so they say what to fix. The other
+        # commands read evidence whose content or paths can be private.
+        detail = f": {exc}" if args.command in ("build", "check") else ""
+        report = {
+            "ok": False,
+            "issues": [f"input_or_artifact_invalid:{type(exc).__name__}{detail}"],
+        }
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return 0 if report.get("ok") else 1
 

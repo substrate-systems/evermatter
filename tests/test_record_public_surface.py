@@ -33,6 +33,8 @@ RECORD_ACTIONS = (
     "discard",
     "import",
     "history",
+    "refresh_source",
+    "deliver_list",
 )
 
 def test_record_command_exposes_the_lifecycle_arguments_and_selector_routing() -> None:
@@ -49,6 +51,7 @@ def test_record_command_exposes_the_lifecycle_arguments_and_selector_routing() -
         "expected_container_hash",
         "acknowledged_gap_codes",
         "why",
+        "connection",
     }
     assert record_memory._ACTION_FIELDS["revise"] == frozenset(
         {
@@ -149,7 +152,7 @@ def test_the_hook_cadence_block_does_not_push_record_past_the_proxy(monkeypatch)
     payload = commands.op_bootstrap(root, profile="compact", section="all")
     serialized = json.dumps(payload, ensure_ascii=False).encode()
 
-    assert payload["engagement"]["hook_cadence"]["saved_preference_reaches_hooks"] is False
+    assert "saved level" in payload["engagement"]["hook_cadence"]["reads"]
     assert serialized.find(b'"record"') < 12_288
     assert serialized.find(b'"record"') < serialized.find(b'"semantic_authoring"')
 

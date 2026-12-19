@@ -5,8 +5,7 @@ would multiply its write cost. It records one row per moved page instead: the pa
 `exomem_id` or none, its old path and its new path. The prior-path index folds these rows
 into each page's claims. A row of a relayout that a later revert reversed claims nothing.
 
-The record's writer belongs to the layout change; this module only reads it. The record is
-`_Schema/relayout-record.yaml`:
+The record is `_Schema/relayout-record.yaml`:
 
     schema_version: 1
     relayouts:
@@ -19,15 +18,54 @@ The record's writer belongs to the layout change; this module only reads it. The
 from __future__ import annotations
 
 import hashlib
+import json
+import stat
 import threading
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from sqlite3 import Connection
 
-from . import vault
+from . import held_fs, kbdir, reserved_paths, vault
+from .cli_ops import OpError
 
-RECORD_NAME = "relayout-record.yaml"
+RECORD_NAME = reserved_paths.RELAYOUT_RECORD_NAME
+COMMITTED_OPERATION = "relayout_operation"
+_AUDIT_PREFIX = "relayout_audit:"
+_MANIFEST_ORIGIN_PREFIX = "relayout_manifest_origin:"
 _SCHEMA_VERSION = 1
+
+
+def audit_key(operation: str) -> str:
+    """The private store metadata key for one committed relayout's exact byte edits."""
+    return _AUDIT_PREFIX + operation
+
+
+def collection_manifest_origin(
+    conn: Connection, collection_id: str, version: int,
+) -> tuple[str, kbdir.Managed] | None:
+    """The namespace of a historical declaration before its next recorded layout move."""
+    row = conn.execute(
+        "SELECT value FROM store_meta WHERE key >= ? AND key < ? ORDER BY key LIMIT 1",
+        (_manifest_origin_key(collection_id, version), _manifest_origin_key(collection_id, 1 << 63)),
+    ).fetchone()
+    if row is None:
+        return None
+    path, source, unmanaged = json.loads(row[0])
+    return path, kbdir.Managed(kbdir.Layout(source), tuple(unmanaged))
+
+
+def manifest_origin_entry(collection_id: str, version: int, path: str, source: kbdir.Managed) -> tuple[str, str]:
+    """Store the source namespace next to the last manifest version it interpreted."""
+    return (
+        _manifest_origin_key(collection_id, version),
+        json.dumps((path, source.layout.value, source.unmanaged), ensure_ascii=False),
+    )
+
+
+def _manifest_origin_key(collection_id: str, version: int) -> str:
+    # A SQLite version fits in 19 digits. Zero padding keeps version order in the metadata key index.
+    return f"{_MANIFEST_ORIGIN_PREFIX}{collection_id}:{version:019d}"
 
 
 def record_path(vault_root: Path) -> Path:
@@ -66,6 +104,84 @@ class Relayouts:
 EMPTY = Relayouts()
 
 
+def with_relayout(
+    previous: bytes | None, operation: str, rows: Iterable[tuple[str | None, str, str]],
+    *, reverts: str | None = None,
+) -> bytes:
+    """Append the path map and, for a revert, retire the earlier map's claims."""
+    if previous is None:
+        document = {"schema_version": _SCHEMA_VERSION, "relayouts": {}}
+    else:
+        document = _document(previous)
+        if document is None:
+            raise OpError("RELAYOUT_RECORD_INVALID", "Repair the relayout record before applying a move.")
+    history = document["relayouts"]
+    if operation in history:
+        raise OpError("RELAYOUT_RECORD_EXISTS", "Resume the recorded relayout before starting another.")
+    if reverts is not None:
+        earlier = history.get(reverts)
+        if not isinstance(earlier, dict) or earlier.get("reverted") is True:
+            raise OpError("RELAYOUT_REVERT_MISSING", "Choose a relayout that still has an active record.")
+        earlier["reverted"] = True
+    history[operation] = {
+        "reverted": False,
+        "rows": [
+            {"exomem_id": identity, "old_path": old, "new_path": new}
+            for identity, old, new in rows
+            if old != new
+        ],
+    }
+    return vault.yaml.safe_dump(document, sort_keys=False).encode("utf-8")
+
+
+def _document(text: str | bytes | None) -> dict | None:
+    if not text:
+        return None
+    try:
+        result = vault.yaml.safe_load(text)
+    except vault.yaml.YAMLError:
+        return None
+    if (isinstance(result, dict) and result.get("schema_version") == _SCHEMA_VERSION
+            and isinstance(result.get("relayouts"), dict)):
+        return result
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class OperationRow:
+    exomem_id: str | None
+    old_path: str
+    new_path: str
+
+
+def operation_rows(text: bytes, operation: str) -> tuple[OperationRow, ...]:
+    """The exact path pairs and identities that an active operation recorded."""
+    from . import memory_refs
+
+    document = _document(text)
+    entry = None if document is None else document["relayouts"].get(operation)
+    if not isinstance(entry, dict) or entry.get("reverted") is not False or not isinstance(entry.get("rows"), list):
+        raise OpError("RELAYOUT_RECORD_INVALID", "The committed layout has no active record for this operation.")
+    rows = []
+    sources: set[str] = set()
+    destinations: set[str] = set()
+    for row in entry["rows"]:
+        if not isinstance(row, dict):
+            raise OpError("RELAYOUT_RECORD_INVALID", "The relayout record contains an invalid path pair.")
+        old, new = row.get("old_path"), row.get("new_path")
+        if not isinstance(old, str) or not old or not isinstance(new, str) or not new or old == new:
+            raise OpError("RELAYOUT_RECORD_INVALID", "The relayout record contains an invalid path pair.")
+        if old in sources or new in destinations:
+            raise OpError("RELAYOUT_RECORD_INVALID", "The relayout record maps the same path more than once.")
+        identity = row.get("exomem_id")
+        if identity is not None and (not isinstance(identity, str) or memory_refs.normalize_id(identity) != identity):
+            raise OpError("RELAYOUT_RECORD_INVALID", f"The relayout record contains an invalid identity at {old}.")
+        rows.append(OperationRow(identity, old, new))
+        sources.add(old)
+        destinations.add(new)
+    return tuple(rows)
+
+
 def parse(text: str | None) -> Relayouts:
     """The claiming rows of a record's text. A malformed record claims nothing.
 
@@ -74,20 +190,12 @@ def parse(text: str | None) -> Relayouts:
     """
     from . import memory_refs
 
-    if not text:
-        return EMPTY
-    try:
-        document = vault.yaml.safe_load(text)
-    except vault.yaml.YAMLError:
-        return EMPTY
-    if not isinstance(document, dict) or document.get("schema_version") != _SCHEMA_VERSION:
-        return EMPTY
-    relayouts = document.get("relayouts")
-    if not isinstance(relayouts, dict):
+    document = _document(text)
+    if document is None:
         return EMPTY
     by_id: dict[str, list[str]] = {}
     by_new_path: dict[str, list[str]] = {}
-    for relayout in relayouts.values():
+    for relayout in document["relayouts"].values():
         if not isinstance(relayout, dict) or relayout.get("reverted") is True:
             continue
         rows = relayout.get("rows")
@@ -152,18 +260,24 @@ def load(vault_root: Path, read_bytes: Callable[[str], bytes | None] | None = No
         return _parsed(f"bytes:{root}", stored[0])
     path = root / rel
     try:
-        info = path.stat()
+        info = path.lstat()
     except (FileNotFoundError, NotADirectoryError):
         return EMPTY
-    signature = (info.st_mtime_ns, info.st_size, info.st_ino)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return EMPTY
+    signature = held_fs.stat_witness(info)
     key = str(path)
     with _CACHE_LOCK:
         cached = _CACHE.get(key)
     if cached is not None and cached[0] == signature:
         return cached[1]
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        with reserved_paths._subsystem_authority_scope("layout"):
+            data = reserved_paths._read_owner_bytes(root, path, reserved_paths.LAYOUT_RECORD_DESCRIPTOR_ID, limit=info.st_size)
+        if held_fs.stat_witness(path.lstat()) != signature:
+            return EMPTY
+        text = data.decode("utf-8")
+    except (OSError, UnicodeDecodeError, RuntimeError, held_fs.HeldFsError):
         return EMPTY
     parsed = parse(text)
     with _CACHE_LOCK:

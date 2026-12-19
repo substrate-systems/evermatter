@@ -22,11 +22,13 @@ from typing import Annotated, Any, Literal, get_args
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 from pydantic_core import PydanticCustomError
 
-from . import prominence
+from . import prominence, serving_vault, vault_skills
 from .context_refs import parse_ref
-from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX
+from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS
+from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX, UPLOAD_EXCLUDED_FIELDS
 from .memory_refs import REF_PREFIX
 from .query_compat import public_filter_annotation
+from .semantic_authoring import LINK_NAMED_IDENTITIES_GUIDANCE
 from .speech_tracks import MAX_TRACKS
 
 
@@ -152,7 +154,7 @@ class WireTool:
         return None
 
 
-#: The leaf fields of one reviewed-none decision. `unlinked_reason` carries it; the server derives the hash.
+#: The leaf fields of one reviewed-none decision. `unlinked_reason` carries it; the server binds the hash.
 _RELATION_DECISION = frozenset({"relation_disposition", "relation_review_reason", "relation_review_hash"})
 
 
@@ -167,16 +169,18 @@ def _with_detail(wire: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _bag(
-    wire: dict[str, Any], name: str, ctx: Context, command: str, handled: frozenset[str], tool: str
+    wire: dict[str, Any], name: str, ctx: Context, command: str, leaf: Mapping[str, Any], tool: str
 ) -> dict[str, Any]:
-    """The leaf fields held in the wire bag `name`, each checked against the leaf's signature."""
+    """The leaf fields held in the wire bag `name`, each checked against the command's signature; `leaf` holds the rest."""
     bag = wire.pop(name, None) or {}
-    allowed = ctx.params(command) - handled
+    allowed = ctx.params(command) - frozenset(leaf)
     unknown = sorted(set(bag) - allowed)
     if unknown:
+        # The Agent Skills format's own keys mean the caller meant a skill, so the refusal names how to save one.
+        route = vault_skills.create_route("public") if vault_skills.skill_attempt(unknown, leaf.get("note_type")) else ""
         raise Refusal(
             "INVALID_ARGUMENT",
-            f"{tool} `{name}` has no field {', '.join(unknown)}.",
+            f"{tool} `{name}` has no field {', '.join(unknown)}.{' ' + route if route else ''}",
             tuple(dict.fromkeys(
                 match for key in unknown for match in get_close_matches(key, sorted(allowed), n=3)
             )) or tuple(sorted(allowed))[:5],
@@ -192,11 +196,11 @@ def _leaf_call(
     `leaf` lists every field the translation owns, each None when this call leaves it out. The bag
     may repeat none of them, so the set of owned fields has this one source.
     """
-    return {**_bag(wire, name, ctx, command, frozenset(leaf), tool), **_given(leaf)}
+    return {**_bag(wire, name, ctx, command, leaf, tool), **_given(leaf)}
 
 
 def _unlinked(wire: Mapping[str, Any]) -> dict[str, Any]:
-    """The reviewed-none decision of one `unlinked_reason`; the server binds it to the committed bytes."""
+    """The reviewed-none decision of one `unlinked_reason`; `_edit_review` binds it to a previewed transition."""
     reason = wire.get("unlinked_reason")
     return {"relation_disposition": None if reason is None else "reviewed_none",
             "relation_review_reason": reason, "relation_review_hash": None}
@@ -296,9 +300,18 @@ _DRAFT_FIELDS = ("draft_id", "draft_hash", "draft_token")
 
 
 def _edit_review(wire: Mapping[str, Any]) -> dict[str, Any]:
-    """The leaf `transition_token` of an edit's `review`: an edit preview's `review_token` is that token."""
+    """The leaf `transition_token` of an edit's `review`: an edit preview's `review_token` is that token.
+
+    A reviewed-none decision sent with it binds that transition's hash, as `_creation_review` binds a
+    draft's, so the agent never copies a hash. Without `unlinked_reason` no decision is sent.
+    """
+    from .semantic_writes import transition_hash
+
     review = wire.get("review")
-    return {} if review is None else {"transition_token": review}
+    if review is None:
+        return {}
+    bound = {"relation_review_hash": transition_hash(review)} if wire.get("unlinked_reason") is not None else {}
+    return {"transition_token": review, **bound}
 
 
 def _creation_review(wire: Mapping[str, Any]) -> dict[str, Any]:
@@ -448,7 +461,10 @@ def _vocabulary(wire: Mapping[str, Any]) -> dict[str, Any]:
 
 class CreateNote(Wire):
     title: str
-    content: str = Field(description="Markdown body with a `## Observations` section of `- [category] text` lines. Link a page with [[Title]].")
+    content: str = Field(
+        description="Markdown body with a `## Observations` section of `- [category] text` lines. "
+        f"Link a page with [[Title]]. {LINK_NAMED_IDENTITIES_GUIDANCE}"
+    )
     type: str | None = None
     project: str | None = Field(default=None, description="The note's project key; a new one registers itself.")
     projects: list[str] | None = Field(default=None, description="The note's project keys; a new one registers itself.")
@@ -487,7 +503,7 @@ def _create_note(wire: dict[str, Any], ctx: Context) -> Translated:
 class AddObservation(Wire):
     note: Page
     category: str = Field(description="Observation category, such as decision or finding.")
-    text: str = Field(description="The observation, on one line.")
+    text: str = Field(description=f"The observation, on one line. {LINK_NAMED_IDENTITIES_GUIDANCE}")
     tags: list[str] | None = None
     context: str | None = None
     links: list[Link] | None = Field(
@@ -553,6 +569,7 @@ _EDIT_ACTION_FIELDS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {  # no
     "supersede_observation": (frozenset({"unit", "span", "text", "category", "kind", "as_of", "tags", "context", "links"}), ("text",)),
     "assess_observation": (frozenset({"unit", "span", "verdict", "check_by", "links", "kind"}), ()),
     "link_observation": (frozenset({"unit", "span", "links", "kind"}), ("links",)),
+    "revert": (frozenset({"revision", "retire_units"}), ("revision",)),
 }
 _EDIT_SHARED = frozenset({"note", "why", "action", "unlinked_reason", "review", "preview", "detail"})
 
@@ -576,7 +593,8 @@ class EditNote(Wire):
     overwrite: bool | None = None
     observation: str | None = Field(default=None, description="The observation id from read_page part units.")
     expected_revision: int | None = Field(default=None, description="For a unit edit: the store revision it expects.")
-    retire_units: list[str] | None = Field(default=None, description="For a body edit: unit references it may remove.")
+    retire_units: list[str] | None = Field(default=None, description="Body edit or revert: unit refs it may remove.")
+    revision: str | None = Field(default=None, description="For revert: a version from read_page part history.")
     unit: str | None = Field(default=None, description="The claim's unit id or anchor.")
     span: str | None = Field(default=None, description="The claim's stored text, when its id is unknown.")
     verdict: str | None = Field(default=None, description="In words, such as refuted.")
@@ -702,6 +720,8 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
             raise Refusal("INVALID_ARGUMENT", _one_field_per_call(wire))
         ((name, value),) = wire["fields"].items()
         operation = {"kind": "patch_frontmatter", "field": name, "value": value}
+    elif action == "revert":
+        operation = {"kind": "revert", "revision": wire["revision"]}
     else:
         operation = {"kind": "fill_row", "row_key": wire["row"], "take": wire["take"],
                      **_given({"overwrite": wire.get("overwrite")})}
@@ -718,7 +738,7 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
 _EDIT_ACTIONS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed operation kinds of edit_memory mapped to edit_note's own actions.
     "replace_string": "replace_text", "batch_replace": "replace_text", "edit_section": "replace_section",
     "replace_body": "replace_body", "replace_tags": "set_tags", "patch_frontmatter": "set_fields",
-    "fill_row": "fill_row",
+    "fill_row": "fill_row", "revert": "revert",
 }
 
 
@@ -753,6 +773,8 @@ def _spell_edit(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         wire["tags"] = operation.get("tags")
     elif kind == "patch_frontmatter":
         wire["fields"] = {operation.get("field"): operation.get("value")}
+    elif kind == "revert":
+        wire["revision"] = operation.get("revision")
     else:
         wire.update(_given({"row": operation.get("row_key"), "take": operation.get("take"),
                             "overwrite": operation.get("overwrite")}))
@@ -838,19 +860,32 @@ def _supersede_note(wire: dict[str, Any], ctx: Context) -> Translated:
 # --- Sources, evidence, episodes and transfers -----------------------------------------------
 
 
+class UploadFile(Wire):
+    """One file on the caller's disk, named by its absolute path."""
+    path: str = Field(min_length=1, description="Absolute path, starting with /.")
+    filename: str | None = Field(default=None, min_length=1, description="Name to keep; default the path's last segment.")
+
+
 class SaveSource(Wire):
     title: str
     source_kind: str | None = Field(default=None, description="What the material is, as an open slug such as contract.")
     content: str | None = Field(default=None, description="The original text. Send it or files, not both.")
     url: str | None = None
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
+    upload: UploadFile | None = Field(default=None, description=(
+        "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes "
+        "it, so you do not. Run the reply's send.shell as given; it sends the file and saves it on arrival. "
+        "Excludes files, content and the options passages, "
+        "adoption, archive and transcriptions."))
     domain: str | None = None
     projects: list[str] | None = None
     tags: list[str] | None = None
     why: str | None = None
     document_form: str | None = Field(default=None, description="The form of this record of the work, as an open slug such as abstract.")
     sensitivity: list[str] | None = _SENSITIVITY
-    options: dict[str, Any] | None = Field(default=None, description="Rare settings: raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity.")
+    options: dict[str, Any] | None = Field(default=None, description=(
+        "raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity, "
+        "link (post record), derivative (image views)."))
     detail: Detail | None = _DETAIL
 
 
@@ -862,14 +897,22 @@ def _asks_for_fetch(wire: Mapping[str, Any]) -> bool:
     """
     content = wire.get("content")
     return (wire.get("url") is not None and not (content and content.strip())
-            and not wire.get("files") and not wire.get("options"))
+            and not wire.get("files") and not wire.get("options") and wire.get("upload") is None)
 
 
 def _save_source(wire: dict[str, Any], ctx: Context) -> Translated:
+    if wire.get("upload") is not None:
+        for field in ("files", "content"):
+            if wire.get(field) is not None:
+                raise Refusal("INVALID_ARGUMENT", f"save_source `upload` takes no `{field}`.")
+        for field in UPLOAD_EXCLUDED_FIELDS:
+            if (wire.get("options") or {}).get(field) is not None:
+                raise Refusal("INVALID_ARGUMENT", f"save_source `upload` takes no `{field}` in `options`.")
     leaf = {
         "title": wire["title"], "content": wire.get("content"), "url": wire.get("url"),
         "tags": wire.get("tags"), "why_captured": wire.get("why"), "source_kind": wire.get("source_kind"),
-        "domain": wire.get("domain"), "files": wire.get("files"), "response_detail": wire.get("detail"),
+        "domain": wire.get("domain"), "files": wire.get("files"), "upload": wire.get("upload"),
+        "response_detail": wire.get("detail"),
         "projects": wire.get("projects"), "document_form": wire.get("document_form"),
         "sensitivity": wire.get("sensitivity"), "fetch_link": True if _asks_for_fetch(wire) else None,
     }
@@ -877,7 +920,15 @@ def _save_source(wire: dict[str, Any], ctx: Context) -> Translated:
         if wire.get("detail") is not None:
             raise Refusal("INVALID_ARGUMENT", "a link fetch takes no detail; drop detail and call again.")
         leaf["content"] = leaf["files"] = None  # blank content and an empty list are not part of a fetch call
-    return "capture_source", _leaf_call(wire, "options", ctx, "capture_source", "save_source", leaf)
+    arguments = _leaf_call(wire, "options", ctx, "capture_source", "save_source", leaf)
+    if arguments.get("derivative") is not None:
+        from . import image_lineage
+
+        try:
+            arguments["derivative"] = image_lineage.validate(arguments)
+        except ValueError as error:
+            raise Refusal("INVALID_ARGUMENT", str(error)) from error
+    return "capture_source", arguments
 
 
 class SaveEvidence(Wire):
@@ -886,6 +937,11 @@ class SaveEvidence(Wire):
     name: str | None = Field(default=None, description="File name with extension, for `text`.")
     text: str | None = Field(default=None, description="The text to keep, unchanged.")
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
+    upload: UploadFile | None = Field(default=None, description=(
+        "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes "
+        "it, so you do not. Run the reply's send.shell as given; it sends the file and saves it on arrival. "
+        "Excludes files, text and the options passages, "
+        "adoption, archive and transcriptions."))
     description: str | None = None
     sensitivity: list[str] | None = _SENSITIVITY
     options: dict[str, Any] | None = Field(default=None, description="Rare settings: raw_protection, transcriptions, archive.")
@@ -893,6 +949,17 @@ class SaveEvidence(Wire):
 
 
 def _save_evidence(wire: dict[str, Any], ctx: Context) -> Translated:
+    if wire.get("upload") is not None:
+        for field in ("files", "text", "name"):
+            if wire.get(field) is not None:
+                raise Refusal("INVALID_ARGUMENT", f"save_evidence `upload` takes no `{field}`.")
+        for field in UPLOAD_EXCLUDED_FIELDS:
+            if (wire.get("options") or {}).get(field) is not None:
+                raise Refusal("INVALID_ARGUMENT", f"save_evidence `upload` takes no `{field}` in `options`.")
+        leaf = {"scope": wire["scope"], "category": wire["category"], "upload": wire["upload"],
+                "description": wire.get("description"), "sensitivity": wire.get("sensitivity"),
+                "response_detail": wire.get("detail")}
+        return "preserve_artifacts", _leaf_call(wire, "options", ctx, "preserve_artifacts", "save_evidence", leaf)
     text, files = wire.get("text") is not None, wire.get("files") is not None
     if text == files or (text and wire.get("name") is None):
         raise Refusal("INVALID_ARGUMENT", "save_evidence takes `text` with `name`, or `files`, and not both.")
@@ -908,14 +975,15 @@ def _save_evidence(wire: dict[str, Any], ctx: Context) -> Translated:
 
 
 class SaveEpisode(Wire):
-    summary: str = Field(max_length=180, description="One line, at most 180 characters.")
+    # Every bound comes from `episode_capture`: a wire bound below the writer's would refuse a valid recap.
+    summary: str = Field(description="One short line.")
     episode: str | None = Field(default=None, description="The episode value from an earlier save in this conversation; omit the first time.")
-    subject: str = Field(max_length=120, description="What this session was about, in a few words.")
-    worked_on: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was worked on, one item per line.")
-    decided: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was decided, one item per line.")
-    open: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was left open.")
-    said: list[Annotated[str, Field(max_length=300)]] | None = Field(default=None, max_length=3, description="Up to three facts the person stated.")
-    about: list[str] | None = Field(default=None, max_length=3, description=f"{REF_PREFIX}<id> page refs only; not project: anchors or map refs.")
+    subject: str = Field(max_length=MAX_SUBJECT_CHARS, description="What this session was about, in a few words.")
+    worked_on: list[str] | None = Field(default=None, description="What was worked on, one item per line.")
+    decided: list[str] | None = Field(default=None, max_length=MAX_DECIDED, description="What was decided, one item per line.")
+    open: list[str] | None = Field(default=None, description="What was left open.")
+    said: list[str] | None = Field(default=None, description="Facts the person stated, one per line.")
+    about: list[str] | None = Field(default=None, max_length=MAX_ABOUT_ENTRIES, description=f"{REF_PREFIX}<id> page refs only; not project: anchors or map refs.")
     client: str | None = None
     sensitivity: list[str] | None = _SENSITIVITY
     detail: Detail | None = _DETAIL
@@ -1096,33 +1164,44 @@ class QueryRecords(Wire):
     options: dict[str, Any] | None = Field(default=None, description='Options: detail ("full"), aggregate, date_from, date_to, view, output_format, query (typed v1).')
 
 
-def _query_collection(command: str, tool: str, key: str | None):
+def _query_collection(command: str, tool: str, key: str | None, *, sql: bool = False):
     """`key` is the column that names a row: it and the row version make the row id the reply carries.
 
     A call that restricts `columns` gets those two added when `key` is given. A Records collection
     can be a dataset that has no row key, so a Records call gets only the columns it asked for.
+    With `sql`, a call whose options.query holds a SQL statement queries without a collection.
     """
 
     def translate(wire: dict[str, Any], ctx: Context) -> Translated:
+        from .query_engine.validation import sql_requested
+
         collection = wire.get("collection")
         columns = wire.get("columns")
         if columns is not None and key is not None:
             columns = [*columns, *(name for name in (key, "item_version") if name not in columns)]
+        options = wire.get("options")
+        queries = collection is not None or (
+            sql and isinstance(options, dict) and sql_requested(options.get("query")))
         leaf = {
-            "action": "inspect" if collection is None else "query", "collection": collection,
+            "action": "query" if queries else "inspect", "collection": collection,
             "filters": wire.get("filters"), "columns": columns, "sort_by": wire.get("sort_by"),
             "descending": wire.get("descending"), "limit": wire.get("limit"), "continuation": wire.get("more"),
             "timeline": wire.get("timeline"),
         }
         call = _leaf_call(wire, "options", ctx, command, tool, leaf)
-        # No collection lists them all; the other fields then have nothing to select.
-        return command, {"action": "inspect"} if collection is None else call
+        # No collection and no statement lists them all; the other fields then have nothing to select.
+        return command, call if queries else {"action": "inspect"}
     return translate
 
 
 def _query_records(wire: dict[str, Any], ctx: Context) -> Translated:
+    from .query_engine.validation import SQL_CONFLICT_REPAIR, sql_requested
+
     if wire.get("title") is None:
-        return _query_collection("record_memory", "query_records", None)(wire, ctx)
+        return _query_collection("record_memory", "query_records", None, sql=True)(wire, ctx)
+    options = wire.get("options")
+    if isinstance(options, dict) and sql_requested(options.get("query")):
+        raise Refusal("QUERY_ARGUMENT_CONFLICT", SQL_CONFLICT_REPAIR.format("title"))
     arguments = {"title": wire["title"], "collection": wire.get("collection"),
                  "limit": wire.get("limit"), "continuation": wire.get("more")}
     conflicts = sorted(set(_given(wire)) - {"title", "collection", "limit", "more"})
@@ -1290,21 +1369,25 @@ REVIEW_QUEUES: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed queue
 class ListReviewItems(Wire):
     queue: Literal[*REVIEW_QUEUES] | None = Field(default=None, description="One queue; due items by default.")
     categories: list[str] | None = Field(default=None, description="Keep only these kinds of item.")
+    continuation: str | None = Field(default=None, description="Held packs: last reply's continuation.")
     limit: int | None = None
 
 
 def _spell_review_queue(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
     """The wire call of one review mode: the mode's queue name, and the limits the wire takes."""
     queue = next((name for name, mode in REVIEW_QUEUES.items() if mode == arguments.get("mode")), None)
-    if queue is None or set(arguments) - {"mode", "categories", "limit"}:
+    if "continuation" in arguments and queue != "due":
+        return None
+    if queue is None or set(arguments) - {"mode", "categories", "limit", "continuation"}:
         return None  # Another field means another operation: a meaning question names a path and a family.
     return _given({"queue": None if queue == "due" else queue, "categories": arguments.get("categories"),
-                   "limit": arguments.get("limit")})
+                   "limit": arguments.get("limit"), "continuation": arguments.get("continuation")})
 
 
 def _list_review_items(wire: dict[str, Any], ctx: Context) -> Translated:
     return "review_memory", {"mode": REVIEW_QUEUES[wire.get("queue") or "due"],
-                             **_given({"categories": wire.get("categories"), "limit": wire.get("limit")})}
+                             **_given({"categories": wire.get("categories"), "limit": wire.get("limit"),
+                                       "continuation": wire.get("continuation")})}
 
 
 Decision = Literal["accept", "dismiss", "snooze", "reopen", "competing", "settle"]
@@ -1316,8 +1399,10 @@ _TRIAGE_DECISIONS = tuple(decision for decision in get_args(Decision) if decisio
 class DecideReviewItem(Wire):
     review_item: str = Field(description="A list_review_items id, advisory ref or kept-save ref.")
     decision: Decision
-    outcome: Literal["landed", "not_landed"] | None = Field(
-        default=None, description="For settle, whether the person found the save.")
+    outcome: Literal["landed", "not_landed", "superseded"] | None = Field(
+        default=None, description=("For settle, the earlier save's outcome. Use superseded for a read-first save "
+                                   "only when a new message asks for the change again or says to drop it, after you "
+                                   "have told the person what the target holds."))
     until: str | None = Field(default=None, description="Date the snooze ends.")
     why: str | None = None
     relation: str | None = Field(
@@ -1352,15 +1437,20 @@ def _decide_review_item(wire: dict[str, Any], ctx: Context) -> Translated:
 
 
 class MemorySettings(Wire):
+    more: str | None = Field(default=None, description="Continuation token.")
     change: dict[str, Any] | None = Field(
         default=None,
-        description='Settings to change, by name, such as {"involvement": "light"}. Only when the person asks.')
+        # The tool's own text says "only when the person asks"; the lineage refusal says to send that key alone.
+        description='Settings to change, by name, such as {"involvement": "light"}.')
     reset: list[str] | None = Field(default=None, description="Settings to return to their defaults, by name.")
     # prominence.CONTEXTS is the one list, so this field and configure_memory's cannot drift.
     context: Literal[prominence.CONTEXTS] | None = Field(
         default=None,
-        description="conversation or coding: change only that context's involvement; without it the change applies everywhere.")
-    why: str | None = Field(default=None, description="Why the person wants it; kept with a notice change.")
+        description="Limit an involvement change to conversation or coding.")
+    why: str | None = Field(default=None, description="Why the person wants it; kept with a notice or domain change.")
+    domain: str | None = Field(
+        default=None,
+        description="A domain, to reset its saving value.")
     detail: Detail | None = _DETAIL
 
 
@@ -1368,10 +1458,12 @@ def _memory_settings(wire: dict[str, Any], ctx: Context) -> Translated:
     return "memory_settings", {
         key: value
         for key, value in {
+            "more": wire.get("more"),
             "change": wire.get("change"),
             "reset": wire.get("reset"),
             "context": wire.get("context"),
             "why": wire.get("why"),
+            "domain": wire.get("domain"),
             "response_detail": wire.get("detail"),
         }.items()
         if value is not None
@@ -1383,11 +1475,23 @@ def _memory_settings(wire: dict[str, Any], ctx: Context) -> Translated:
 _FILES_META = {"openai/fileParams": ["files"]}
 
 
-def _tool(name, title, description, model, effect, translate, routes, **kw) -> WireTool:
+#: How to confirm a page save, said once in each page-writing tool's text and in no reply: in a store-mode vault the
+#: page file and the search index catch up after the reply, so only read_page reads the save itself.
+CONFIRM_PAGE_SAVE = "Confirm a save with read_page, not the file, a search or a hash."
+# The skill's `## Memory connectors` block holds the full rule; an agent that never loads the skill, or a client
+# without one, sees only the tool it is about to call, so the tools that pick a new item's home carry rule 3.
+
+
+def _tool(name, title, description, model, effect, translate, routes, *, writes_pages=False, new_content=False,
+          **kw) -> WireTool:
+    if new_content:
+        description = f"{description} {serving_vault.NEW_ITEM_RULE}"
+    if writes_pages:
+        description = f"{description} {CONFIRM_PAGE_SAVE}"
     return WireTool(name, title, description, model, effect, translate, tuple(routes), **kw)
 
 
-_NOTE_INVERSE = {"validate_only": "preview", "response_detail": "detail"}
+_NOTE_INVERSE = {"validate_only": "preview", "response_detail": "detail", "transition_token": "review"}
 
 # The closed field spellings shared by existing-unit edits and their previews.
 _OBSERVATION_EDIT_INVERSE = {
@@ -1410,12 +1514,14 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           ReadInstructions, "read", _read_instructions, [Route("bootstrap")], idempotent=True,
           claims=(("bootstrap", "instructions"),)),
     _tool("create_note", "Create note",
-          "Save a conclusion as a note. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits.",
+          "Save a conclusion as a note, or a method assistants should follow as type skill. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits.",
           CreateNote, "write", _create_note,
           [Route("remember", inverse={"note_type": "type", "suggestions": "suggest_links", **_NOTE_INVERSE},
                  bag="fields", derived=frozenset({"draft_id", "draft_hash", "draft_token"}))],
           example={"title": "Weekly releases beat batch releases", "type": "insight", "content": "Weekly releases cut rollback size.\n\n## Observations\n- [finding] Weekly releases halved rollback size #release\n\n## Relations\n- supports [[Release cadence]]"},
-          captures=True),
+          captures=True,
+          writes_pages=True,
+          new_content=True),
     _tool("add_observation", "Add observation",
           "Add one line (an observation) to an existing note.",
           AddObservation, "write", _add_observation,
@@ -1425,7 +1531,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
                  inverse={"path": "note", "content": "text", "id": "anchor", "relations": "links", **_NOTE_INVERSE})],
           example={"note": "Table groups and timestamp units", "category": "decision", "text": "Store event times as UTC microseconds", "tags": ["schema"], "links": [{"relation": "refines", "page": "Event schema v3"}]},
           claims=(("observe_memory", "observation"), ("observe_memory", "add")),
-          captures=True),
+          captures=True,
+          writes_pages=True),
     _tool("edit_note", "Edit note",
           "Change a note with one action. To change a conclusion, supersede it so the old one stays readable: supersede_observation, or supersede_note for a whole note. Fields by action: replace_text takes old_text, new_text, replace_all or edits; replace_section takes heading, new_text, position and create_missing; replace_body takes note (the page id from a fresh read_page) and body; set_tags takes tags; set_fields takes fields; fill_row takes row, take and overwrite; edit_observation and remove_observation take observation; supersede_observation, assess_observation and link_observation take unit or span.",
           EditNote, "write", _edit_note,
@@ -1447,38 +1554,53 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           claims=(("observe_memory", "update"), ("observe_memory", "remove"),
                   ("observe_memory", "supersede"), ("observe_memory", "validate-supersede"),
                   ("observe_memory", "assess"), ("observe_memory", "validate-assess")),
-          captures=True),
+          captures=True,
+          writes_pages=True),
     _tool("supersede_note", "Supersede note",
           "Replace a changed conclusion, keeping the old note linked and readable. For one claim inside a note, use edit_note.",
           SupersedeNote, "write", _supersede_note,
           [Route("replace_memory", inverse={"old_path": "note", "reason": "why", "note_type": "type", **_NOTE_INVERSE},
                  bag="fields", derived=frozenset({"draft_id", "draft_hash", "draft_token"}))],
           destructive=True,
-          captures=True),
+          captures=True,
+          writes_pages=True),
     _tool("save_source", "Save source",
-          "Keep original material unchanged. Attach files in files; never retype them. To fetch a web page, document or audio file, send only title and its https url.",
+          # The when: chat clients get no setup-written instructions, so the tool they read at the moment of
+          # choice has to say that a shown file is kept without being asked.
+          "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); "
+          "never a repository file you work on, nor one holding a secret such as a key, token or card code. "
+          "Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. "
+          "To fetch a web page, document or audio file, send only title and its https url.",
           SaveSource, "write", _save_source,
           [Route("capture_source", inverse={"why_captured": "why", "response_detail": "detail"}, bag="options",
                  derived=frozenset({"fetch_link"}))],
           meta=_FILES_META,
-          captures=True),
+          captures=True,
+          writes_pages=True,
+          new_content=True),
     _tool("save_evidence", "Save evidence",
-          "Keep proof as append-only evidence in the turn it arrives: text with a name, or attached files.",
+          "Keep proof as append-only evidence in the turn it arrives: text with a name, files, or upload={path}.",
           SaveEvidence, "write", _save_evidence,
           [Route("preserve_evidence", inverse={"filename": "name", "content": "text", "response_detail": "detail"}),
            Route("preserve_artifacts", inverse={"response_detail": "detail"}, bag="options")],
           meta=_FILES_META,
-          captures=True),
+          captures=True,
+          writes_pages=True,
+          new_content=True),
     _tool("save_episode", "Save episode",
-          "Save a recap of this session: what was worked on, decided and left open. Give at least one of the three. Call once at a stopping point when policy allows.",
+          "Save a recap of this session: what was worked on, decided, left open or said. Give at least one. Call once at a stopping point when policy allows.",
           SaveEpisode, "write", _save_episode,
           [Route("episode_memory", when={"action": "record"}, inverse={"response_detail": "detail"})],
           claims=(("episode_memory", "record"),),
-          captures=True),
+          captures=True,
+          writes_pages=True,
+          new_content=True),
     _tool("upload_files", "Upload files",
-          "For a Source or Evidence file on disk, give `expected_sha256`, `size_bytes`, and `filename`. "
-          "Follow the reply to send it. Attached evidence with scope and category saves on arrival. "
-          "Use save_source or save_evidence for other attachments.",
+          # One file on disk goes through the save's `upload` field, which measures and hashes it for the agent;
+          # naming the digest fields first here led agents to hash a single file themselves before every save.
+          "For several files or an archive import, give `expected_sha256`, `size_bytes`, and `filename`. "
+          "Follow the reply to send it. Evidence with scope and category saves on arrival. "
+          "One file: save_source or save_evidence with upload={path}.",
           UploadFiles, "write", _upload_files,
           [Route("transfer_artifact", when={"operation": "upload"},
                  inverse={"response_detail": "detail", "batch": "uploads"}),
@@ -1486,7 +1608,9 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           meta=_FILES_META,
           claims=(("transfer_artifact", "upload"),),
           # An evidence upload with a destination saves on arrival, so it can land the capture the turn needed.
-          captures=True),
+          captures=True,
+          writes_pages=True,
+          new_content=True),
     _tool("download_files", "Download files",
           "Get the original files of pages back out of memory. The reply gives a link or a command that saves each.",
           DownloadFiles, "write", _download_files,
@@ -1510,7 +1634,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           AddRecord, "write", _add_record,
           [Route("record_memory", when={"action": "append"}, inverse={"response_detail": "detail"}, bag="options")],
           claims=(("record_memory", "append"),),
-          captures=True),
+          captures=True,
+          new_content=True),
     _tool("edit_record", "Edit record",
           "Change fields of one Records row.",
           EditRecord, "write", _edit_record,
@@ -1526,13 +1651,15 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("plan_memory", when={"action": "query"}, inverse={"continuation": "more"}, bag="options"),
            Route("plan_memory", when={"action": "inspect"}, reverse=_spell_collection_list)], idempotent=True,
           claims=(("plan_memory", "query"),)),
-    _tool("add_plan_item", "Add plan item", "Add an item to a plan the person owns.",
+    _tool("add_plan_item", "Add plan item",
+          "Add an item to a plan the person owns. A day or period sets window_start and window_end.",
           AddPlanItem, "write", _add_plan_item,
           [Route("plan_memory", when={"action": "add"}, inverse={"response_detail": "detail"})],
           claims=(("plan_memory", "add"),),
-          captures=True),
+          captures=True,
+          new_content=True),
     _tool("edit_plan_item", "Edit plan item",
-          "Change one plan item, or move it to a new status with `status`.",
+          "Change one plan item, or move it to a new status with `status`. A day or period goes in window_start and window_end.",
           EditPlanItem, "write", _edit_plan_item,
           [Route("plan_memory", when={"action": "update"}, inverse={"item_id": "plan_item", "response_detail": "detail"},
                  derived=frozenset({"plan_id", "expected_item_version", "expected_container_hash"})),

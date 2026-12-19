@@ -524,6 +524,34 @@ def test_a_registry_declared_segment_must_be_a_safe_directory_name(
     assert taxonomy.findings
 
 
+def test_a_domains_saving_value_round_trips_and_an_out_of_range_value_is_ignored(
+    vault: Path,
+) -> None:
+    """A value the registry kept wrongly would silently change how the assistant saves.
+
+    A bad one must not lower or crash anything.
+    """
+    st.registry_path(vault).parent.mkdir(parents=True, exist_ok=True)
+    st.registry_path(vault).write_text(
+        "schema_version: 1\nsource_kinds: {}\ndomains:\n"
+        "  health:\n    label: Health\n    proactive_capture: advisory\n"
+        "  travel:\n    label: Travel\n    proactive_capture: loud\n",
+        encoding="utf-8",
+    )
+    taxonomy = st.load_taxonomy(vault)
+    snapshot = vocabulary_registry.load(st.DOMAIN_SPEC, vault)
+    document = st.DOMAIN_SPEC.adapter.document(snapshot.overlay_text)
+    st.DOMAIN_SPEC.adapter.put(document, "health", snapshot.entries["health"], existing=True)
+    kept = yaml.safe_load(st.DOMAIN_SPEC.adapter.render(document))["domains"]
+
+    assert taxonomy.domains["health"].proactive_capture == "advisory"
+    assert taxonomy.domains["travel"].proactive_capture is None
+    assert any(
+        "proactive_capture" in finding and "loud" in finding for finding in taxonomy.findings
+    )
+    assert kept["health"]["proactive_capture"] == "advisory"
+
+
 def test_a_malformed_registry_degrades_to_the_built_ins(vault: Path) -> None:
     st.registry_path(vault).parent.mkdir(parents=True, exist_ok=True)
     st.registry_path(vault).write_text("::not: valid: yaml: [", encoding="utf-8")
@@ -1174,7 +1202,7 @@ def test_selecting_a_pack_creates_no_taxonomy_entry(vault: Path) -> None:
 # Capture surfaces
 # ---------------------------------------------------------------------------
 def _capture_alias_argv(argv: list[str]) -> list[str]:
-    """The core-op argv the `exomem capture` alias builds, without executing it."""
+    """The core-op argv the `evermatter capture` alias builds, without executing it."""
     from unittest import mock
 
     from evermatter import __main__ as cli

@@ -69,6 +69,25 @@ class CursorCodec:
         except (InvalidToken, ValueError, TypeError, UnicodeError, RecursionError) as error:
             raise QueryError("QUERY_CURSOR_INVALID") from error
 
+    def seal(self, payload: dict) -> str:
+        """Encrypt a continuation that is no row page, such as the SQL mode's relation listing."""
+        token = self._cipher.encrypt(_json({"v": 1, **payload}).encode()).decode("ascii")
+        if len(token) > _MAX_TOKEN_BYTES:
+            raise QueryError("QUERY_RESULT_TOO_LARGE")
+        return issued_cursor(token)
+
+    def unseal(self, token) -> dict:
+        """The payload ``seal`` encrypted; a token this store's key did not issue is QUERY_CURSOR_INVALID."""
+        try:
+            if not isinstance(token, str) or not 0 < len(token) <= _MAX_TOKEN_BYTES:
+                raise ValueError
+            payload = json.loads(self._cipher.decrypt(token.encode("ascii")))
+            if not isinstance(payload, dict) or payload.get("v") != 1:
+                raise ValueError
+            return payload
+        except (InvalidToken, ValueError, TypeError, UnicodeError, RecursionError) as error:
+            raise QueryError("QUERY_CURSOR_INVALID") from error
+
     @staticmethod
     def verify(payload, binding):
         if any(payload[name] != binding[name] for name in ("query", "principal")):
@@ -165,8 +184,6 @@ def _visible(admitted, dependencies):
 
 def caller_binding(session, query) -> dict[str, str]:
     """The query, caller, policy and store-lineage digests every continuation binds."""
-    operation = session._authorization
-    principal = operation.who
     dependencies = set()
 
     def collect(value):
@@ -190,16 +207,26 @@ def caller_binding(session, query) -> dict[str, str]:
         dependencies.update(field_plan.fields)
     # Field release is not row policy. Only grants used by this query invalidate its continuation.
     # Compiler findings are diagnostics; fresh admission still refuses blocked policy before cursor binding.
-    row_policy = replace(operation.policy, fingerprint="", findings=(), release_grants=tuple(
+    return {"query": _hash(replace(query, page=replace(query.page, after=None))),
+            **binding_digests(session, [] if field_plan is None else field_plan.binding(dependencies))}
+
+
+def binding_digests(session, field_bindings) -> dict[str, str]:
+    """The caller, authorization and store-lineage digests of a read: who asks, under which policy, of which store.
+
+    ``field_bindings`` are the field release grants the read depends on (`FieldPlan.binding`); the row policy
+    counts without its fingerprint, findings and field grants, so an unrelated grant changes no digest.
+    """
+    operation = session._authorization
+    principal = operation.who
+    policy = replace(operation.policy, fingerprint="", findings=(), release_grants=tuple(
         grant for grant in operation.policy.release_grants if grant.field_release is None))
     lineage = session.connection.execute(
         "SELECT key,value FROM store_meta WHERE key IN ('store_id','instance_id','lineage','forks') ORDER BY key",
     ).fetchall()
-    return {"query": _hash(replace(query, page=replace(query.page, after=None))),
-            "principal": _hash([principal.audience_id, principal.surface, principal.purpose,
+    return {"principal": _hash([principal.audience_id, principal.surface, principal.purpose,
                                 principal.authorization_session_id, principal.issuer_family]),
-            "authorization": _hash([asdict(row_policy), operation.access_fingerprint, operation.purpose,
-                                    [] if field_plan is None else field_plan.binding(dependencies)]),
+            "authorization": _hash([asdict(policy), operation.access_fingerprint, operation.purpose, field_bindings]),
             "lineage": _hash(lineage)}
 
 

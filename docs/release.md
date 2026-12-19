@@ -2,7 +2,7 @@
 
 # Release checklist
 
-exomem is source-first today: users can install from a checkout with `uv`.
+Evermatter is source-first today: users can install from a checkout with `uv`.
 Release Please manages version bumps, `CHANGELOG.md`, tags, and GitHub Releases.
 When `PYPI_PUBLISH_ENABLED=true` is configured for the repository, release-created
 workflows also publish the wheel/sdist to PyPI using trusted publishing.
@@ -51,9 +51,9 @@ docker run --rm ghcr.io/substrate-systems/evermatter:latest demo --json
 Optional host-specific checks:
 
 ```bash
-uv run python -m exomem doctor --profile hybrid
-uv run python -m exomem doctor --profile media
-uv run python -m exomem doctor --profile remote
+uv run python -m evermatter doctor --profile hybrid
+uv run python -m evermatter doctor --profile media
+uv run python -m evermatter doctor --profile remote
 ```
 
 Run the optional checks only on machines configured for those profiles. `media`
@@ -166,6 +166,24 @@ Do not skip step 3. If you skip it on a vault whose manifest records a page
 The older release prepares its own manifest on the first write that needs one,
 and writes stop refusing. The new manifest takes the corpus at that moment as
 its activation baseline.
+
+### Composite record references: downgrading below this release
+
+The release that adds composite record references lets a collection manifest
+hold `key` in a field's `references` declaration. An older release accepts only
+`collection` there, so it refuses a manifest that holds `key`. Several readers
+parse every manifest of the vault, so one such manifest affects page citations,
+inspection and index seeding across the vault, not only the one collection.
+
+Before you downgrade the service below this release:
+
+1. Find each collection whose item schema has a field with `references` that holds `key`.
+2. Revise each of those collections so that the field no longer holds `references`, or points at a target with one natural-key field and no `key`.
+3. Downgrade the service to the older release.
+
+The older release then reads every manifest. A collection that you revised
+loses its composite reference, and its field keeps the text it held. After the
+upgrade, declare the reference again.
 
 ### Parts in projected search: downgrading below this release
 
@@ -404,6 +422,51 @@ Record the source-ready event, main advancement, exact Full producer, Python
 qualification, all-image qualification and consumer verification separately.
 Ready-to-artifacts time includes queueing and retries. Publication time cannot
 replace a missing consumer timestamp.
+
+### Turn acceptance on
+
+1. Create the environment `release-acceptance` under Settings > Environments.
+2. Limit its deployment branches to `main` and `release-cuts/*`. GitHub creates a missing environment without this limit, so do this before the first run.
+3. Under Settings > Rules, create a branch ruleset for `release-cuts/*` that restricts creations, updates and deletions. Let only the release App bypass it, as the `release tags` ruleset does. Without it, anyone who can push could open the environment from a branch of that name.
+4. Run `claude setup-token` on the subscription that pays for the runs.
+5. Store the token in the environment as the secret `ACCEPTANCE_CLAUDE_CODE_OAUTH_TOKEN`.
+6. Dispatch `acceptance.yml` on `main`, and read each journey's status in the artifact's `summary.json`.
+7. Dispatch it on `main`, each time after the last run has ended, until ten runs have graded every journey. Runs on `main` never decide a release.
+8. If a journey failed in more than two of the ten, fix the journey or the product before you go on.
+9. Set the repository variable `RELEASE_ACCEPTANCE` to `on`.
+
+Expected result: the next cut starts an acceptance run, and its release page states the result.
+
+### When acceptance stops a cut
+
+A cut starts the acceptance journeys (`.github/workflows/acceptance.yml`) beside Full and waits for their result.
+While a journey is not settled it starts another run without you, up to three runs for one source. While a stopped cut
+PR is open, no other source can be released. The controller's error names the journeys and the cause:
+
+| The error says | Do this |
+|---|---|
+| `acceptance failed` | Choose another source (below). Two failed plays are final for this one. |
+| `ran out of time` or `one failed play` | Treat it as a failure of the product until a local play of the journey shows otherwise. If one does, dispatch `acceptance.yml` once more on the cut branch. Otherwise choose another source. |
+| `could not grade` | Read `journeys/` in the artifact. If no step of any journey was graded, play one journey locally with the same login. If the login fails there, renew the secret, dispatch `acceptance.yml` on the cut branch, and retry the same source. If some steps were graded, play the journey locally, fix the runner on `main`, and choose another source. |
+| `not run` | Read the acceptance run's job log, which shows a failed install or a missing secret. Repair the secret and retry as above, or fix the workflow on `main` and choose another source. |
+| `spend cap` | Change `BUDGET_USD` or the opted-in journeys on `main`. Choose another source. |
+| `evidence is pending` | Retry the same source when the acceptance run ends. If no run is listed for the cut branch, dispatch `acceptance.yml` on it first. |
+| `did not start the acceptance run` | Retry the same source. |
+
+To choose another source:
+
+1. Read the failed steps in `journeys/` in the run's artifact, and play the journey locally.
+2. If the product or the check is wrong, land the fix on `main`.
+3. Close the cut PR.
+4. Select a later source once Full has passed on it. After a chance miss, any later source will do.
+
+Expected result: the new cut starts its own acceptance run.
+
+If releases keep saying that the model provider did not serve a journey, check the usage left on the token's account. An
+empty account and an outage read the same in public.
+
+To release without acceptance, set `RELEASE_ACCEPTANCE` to `off` and retry the cut. It then proceeds, and the release
+page says that acceptance is unavailable and what its runs left unsettled. A source with a failed journey still stops.
 
 ### Migration and rollback
 

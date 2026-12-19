@@ -24,9 +24,10 @@ from . import (
     activation,
     activation_conventions,
     context_catalogue,
+    domain_profile_selection,
     lifecycle_statuses,
     note_types,
-    domain_profile_selection,
+    request_budget,
     session_units,
     source_taxonomy,
     vocabulary_resolution,
@@ -69,6 +70,31 @@ def _empty(state: str = "empty", selection: str = domain_profile_selection.NONE)
     return {"state": state, "profiles": [], "omitted": None if state == "unavailable" else [], "selection": selection}
 
 
+@dataclass(frozen=True, slots=True)
+class Subject:
+    """A working subject as the block names it: its display name, how it was found, and the domains it touches."""
+
+    label: str
+    how: str
+    domains: frozenset[str]
+
+
+def _attribute(block: dict[str, Any], subjects: Sequence[Subject], touched: frozenset[str]) -> None:
+    """Name, on each served or omitted entry that a working subject brought, the projects it came from.
+
+    `touched` is the capped set of subject domains that the request touched, so an entry the turn picked on its own, or
+    an ancestor, carries no `subjects` key. Only entries the caller sees exist, so a hidden profile leaves no trace
+    that its project exists.
+    """
+    entries = [*(block.get("profiles") or ()), *(e for e in (block.get("omitted") or ()) if isinstance(e, dict))]
+    for entry in entries:
+        if entry["domain"] not in touched:
+            continue
+        named = [{"label": s.label, "how": s.how} for s in subjects if entry["domain"] in s.domains]
+        if named:
+            entry["subjects"] = named
+
+
 def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:24]
 
@@ -93,6 +119,7 @@ def profile_pages(root: Path, caller: Any, catalogue: Any, taxonomy: source_taxo
     pending = set(catalogue.pending())
     pages = []
     for entry in catalogue.entries_by_id(catalogue.profile_ids()):
+        request_budget.checkpoint()
         if not entry.path or entry.path in pending or not caller.sees(entry.path):
             continue
         scope = vocabulary_resolution.profile_scope(taxonomy, entry.topics)
@@ -122,6 +149,8 @@ class Reading:
     pages: tuple[ProfilePage, ...]
     touched: tuple[str, ...]
     evidence: str
+    #: The touched domains that a working subject brought, a subset of `touched`.
+    subjects: tuple[str, ...] = ()
 
     def domains(self) -> list[str]:
         """The touched domains, each followed by its ancestors, nearest first, once each."""
@@ -147,6 +176,7 @@ def read(
     catalogue = catalogue or context_catalogue.ContextCatalogue(root)
     try:
         taxonomy = source_taxonomy.load_taxonomy(root)
+        request_budget.checkpoint()
         pages = profile_pages(root, caller, catalogue, taxonomy)
     finally:
         if own_catalogue:
@@ -156,6 +186,7 @@ def read(
     # broken install selects and serves nothing.
     semantic_floor = conventions.budget("profile_semantic_floor")
     lexical_floor = conventions.budget("profile_lexical_floor")
+    request_budget.checkpoint()
     selection = domain_profile_selection.select(
         root, [page.path for page in pages], turn, turn_vector, restricted=caller.restricted, lexical=lexical,
         semantic_floor=float("inf") if semantic_floor is None else semantic_floor,
@@ -173,15 +204,19 @@ def read(
     direct = [domain for domain in picked if domain in named or domain in subjects]
     # The turn's domains come first, so that `profiles_max_chars` fits what the turn asked about before the subject's.
     touched = (*direct, *(domain for domain in subjects if domain not in direct))
-    return Reading(taxonomy, tuple(pages), touched, selection.evidence)
+    return Reading(taxonomy, tuple(pages), touched, selection.evidence, tuple(subjects))
 
 
 def compile_block(
     root: Path, caller: Any, *, turn: str = "", turn_vector: Any = None,
     catalogue: Any = None, known_generations: Mapping[str, str] | None = None, today: date | None = None,
     lexical: domain_profile_selection.LexicalBasis | None = None, reading: Reading | None = None,
+    subjects: Sequence[Subject] = (),
 ) -> dict[str, Any]:
     """The profiles for the domains the turn touches, from admitted units only.
+
+    `subjects` are the request's working subjects. Each served or omitted entry that one of them brought names it, before
+    the block is pinned, so the release that restores the block restores the names too.
 
     The domains come from `reading`, or from one `read` of the turn when the caller holds none. `selection` on the
     block names the evidence read, so a turn without a vector shows as `lexical`.
@@ -203,8 +238,9 @@ def compile_block(
     conventions = activation_conventions.load_conventions(root).conventions
     each = max(0, conventions.budget("domain_profile_max_chars") or 0)
     total = max(0, conventions.budget("profiles_max_chars") or 0)
-    if pages and turn.strip() and reading.evidence == domain_profile_selection.NONE:
-        # Profiles exist and neither reading could run: the turn's profiles are unknown, not absent.
+    if pages and turn.strip() and reading.evidence == domain_profile_selection.NONE and not reading.subjects:
+        # Profiles exist, neither reading could run and no subject is known: the turn's profiles are unknown, not
+        # absent. A known subject's profiles are served below with `selection: none`.
         block = _empty("unavailable")
         _pin(root, caller, block, [])
         return block
@@ -233,6 +269,7 @@ def compile_block(
     used = 0
     stopped = False
     for domain in order:
+        request_budget.checkpoint()
         entry, units = _profile(root, caller, taxonomy, domain, admitted_by_domain.get(domain, ()), status_basis, each, today)
         if entry is None:
             continue
@@ -258,9 +295,15 @@ def compile_block(
         used += cost
     # A turn that touched a profile the budget could not hold is not an empty one: `omitted` names it.
     block["state"] = "ready" if block["profiles"] or block["omitted"] else "empty"
+    if block["state"] == "empty" and reading.evidence == domain_profile_selection.NONE and reading.subjects and turn.strip():
+        # Only the subject's domains were read and none served a line: the turn's own profiles stay unknown.
+        block = _empty("unavailable")
+        _pin(root, caller, block, [])
+        return block
     if any(entry["lines"] for entry in block["profiles"]):
         # Before the pin, which keys the block by its digest. An empty or wholly unchanged block says nothing new.
         block["about"] = ABOUT
+    _attribute(block, subjects, frozenset(reading.subjects))
     _pin(root, caller, block, pinned, requires_full_source=order != inherited_order and block["state"] == "ready")
     return block
 
@@ -319,6 +362,6 @@ def guard_block(root: Path, caller: Any, block: dict[str, Any]) -> tuple[dict[st
         return _empty("unavailable"), False
     block, served, requires_full_source = pinned
     # A bare {ref, text} line lacks the page path a release-gated vault needs for an identified page's unit refs.
-    if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, copy.deepcopy(served), purpose=caller.purpose)):
+    if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, copy.deepcopy(served), purpose=caller.purpose, whole_pages=True)):
         return _empty("unavailable"), requires_full_source
     return copy.deepcopy(block), requires_full_source

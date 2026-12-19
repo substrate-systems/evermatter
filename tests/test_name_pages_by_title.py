@@ -32,7 +32,16 @@ from test_derived_identifier_egress import (
     _write_door_fixture,
 )
 
-from evermatter import call_ledger, command_surface, find, page_names, writer_lease
+from evermatter import (
+    call_ledger,
+    capabilities,
+    cli_ops,
+    command_surface,
+    commands,
+    find,
+    page_names,
+    writer_lease,
+)
 from evermatter import server as server_module
 from evermatter import vault as vault_module
 from evermatter.governance.principal import request_scope
@@ -789,3 +798,94 @@ def test_a_title_shared_with_a_superseded_page_names_the_current_page(build) -> 
             assert "2 pages are titled" in ambiguous["error"]["message"]
 
     asyncio.run(run())
+
+
+def _titled_page(vault: Path, folder: str, stem: str, title: str) -> str:
+    rel = f"Knowledge Base/Notes/{folder}/{stem}.md"
+    (vault / rel).write_text(
+        f"---\ntitle: {title}\ntype: insight\nstatus: active\n---\n\n# {title}\n\n"
+        "## Observations\n\n- [rule] Keep each step small\n",
+        encoding="utf-8",
+    )
+    return rel
+
+
+_NEW_RULE = {"operation": "add", "category": "rule", "content": "Review each step before it ships"}
+
+
+def test_an_observation_saved_to_a_file_name_lands_on_the_page_that_holds_it(vault: Path) -> None:
+    """Defect: an observation sent to the short name of a page whose title carries a suffix was refused as a missing
+    file under the knowledge base root, though one page held that file name."""
+    page = _titled_page(vault, "Insights", "Rollout checklist", "Rollout checklist information (16 Dec 2026)")
+
+    saved = commands.op_observe_memory(vault, path="Rollout checklist", **_NEW_RULE)
+
+    assert saved["path"] == page
+    assert "Review each step before it ships" in (vault / page).read_text(encoding="utf-8")
+
+
+def test_an_observation_saved_to_a_file_name_that_two_pages_hold_names_both(vault: Path) -> None:
+    first = _titled_page(vault, "Insights", "Rollout checklist", "Rollout checklist information (16 Dec 2026)")
+    second = _titled_page(vault, "Patterns", "Rollout checklist", "Rollout checklist pattern")
+
+    with pytest.raises(page_names.AmbiguousTitle) as refusal:
+        commands.op_observe_memory(vault, path="Rollout checklist", **_NEW_RULE)
+
+    assert refusal.value.code == "AMBIGUOUS_REFERENCE"
+    assert "have the file name" in refusal.value.message
+    assert sorted(row["title"] for row in refusal.value.details["candidates"]) == [
+        "Rollout checklist information (16 Dec 2026)", "Rollout checklist pattern"]
+    assert "Review each step" not in (vault / first).read_text(encoding="utf-8")
+    assert "Review each step" not in (vault / second).read_text(encoding="utf-8")
+
+
+def _typed_surface(*tools: str) -> capabilities.ActiveSurfaceDescriptor:
+    return capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True, product_commands=tools, tool_shape="public",
+    )
+
+
+@pytest.mark.parametrize(("listed", "names"), [
+    (("search_memory", "read_page"), "search_memory"),
+    (("read_page",), "read_page"),
+    ((), None),
+], ids=["search-listed", "only-read-listed", "none-listed"])
+def test_a_missing_page_points_only_at_a_tool_the_surface_lists(listed: tuple[str, ...], names: str | None) -> None:
+    """Defect: the NOT_FOUND remediation named `ask_memory` where the serving surface listed no tool for it,
+    a tool that an agent on the typed surface cannot call."""
+    with capabilities.active_surface(_typed_surface(*listed)):
+        remediation = cli_ops.remediation_for("NOT_FOUND")
+
+    assert "ask_memory" not in remediation
+    assert (names is None) or f"`{names}`" in remediation
+
+
+def test_an_observation_of_a_page_that_does_not_exist_says_to_create_it_first(vault: Path) -> None:
+    """Defect: the refusal only said to check the path, though an observation never creates its page."""
+    with capabilities.active_surface(_typed_surface("search_memory", "create_note")):
+        with pytest.raises(ValueError, match="NOT_FOUND") as refused:
+            commands.op_observe_memory(vault, path="Gradual rollout checklist", **_NEW_RULE)
+        answer = cli_ops.error_dict(refused.value)
+
+    assert "create it first with create_note" in answer["message"]
+    assert "search_memory" in answer["message"]
+    assert "ask_memory" not in json.dumps(answer)
+
+
+@pytest.mark.parametrize("style", ["title", "slug"])
+@pytest.mark.parametrize("title", [
+    "Retry budget", "Q3: revenue / margin", "Ärilogi ja kulud", "検索の再試行", "???", "🚀",
+    "sha256 " + "ab12" * 28 + " mismatch",
+    "A long working title that goes on well past the cap that every derived file name is cut to, so its end is lost",
+])
+def test_a_queued_save_counts_for_every_file_name_its_title_can_get(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, style: str, title: str,
+) -> None:
+    """A check for a missing page skips a queued save only when the page it adds cannot answer to the name. A file
+    name that the naming rules give the page, dated or numbered, must count, or a valid save is refused."""
+    monkeypatch.setattr(vault_module, "derived_filename_style", lambda *_args, **_kwargs: (style, None))
+    stem, _warnings = vault_module.resolve_filename_slug(title, vault_root=tmp_path)
+    for name in (title, stem, f"{stem}.md", f"2026-01-02-{stem}", f"{stem}-2", f"{stem} (2)"):
+        assert page_names.may_answer_to((title,), name), name
+    assert page_names.may_answer_to((title, "chosen-name"), "chosen-name")
+    assert not page_names.may_answer_to(("Retry budget",), "Zebra migration ledger")

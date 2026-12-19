@@ -27,7 +27,6 @@ from rpds import HashTrieMap, HashTrieSet
 from .. import find_corpus, request_budget, reserved_paths, semantic_index, vault
 from ..collection_store import connection, runtime, schema
 from ..governance import trusted_views
-from ..held_fs import vault_name_key
 from ..kbdir import managed_state
 from . import governed_views, kept, mode, ownership, path_keys
 
@@ -367,7 +366,7 @@ class StoreSnapshot:
                         continue
                     parent, slash, leaf = path.rpartition("/")
                     folder = parent + slash
-                    counted = leaf.endswith(".md") and leaf != "index.md"
+                    counted = ownership.is_markdown(leaf) and leaf != "index.md"
                     counts[folder] = counts.get(folder, 0) + counted
                 if len(rows) < KEYS_PER_QUERY:
                     break
@@ -493,20 +492,26 @@ class StoreSnapshot:
         """The path of every page that the store holds, in one query over the key."""
         return frozenset(path for path, in self.connection.execute(f"SELECT path FROM {self._trusted('store_pages')}"))
 
-    def page_paths_pending_projection(self) -> Iterator[str]:
-        """Page names that a directory walk might miss, in bounded key ranges."""
+    def projection_paths(self) -> Iterator[tuple[str | None, str | None]]:
+        """Each queued page name and vacated disk name, either of which can be absent."""
         after = ""
         while True:
             request_budget.checkpoint()
             rows = self.connection.execute(
-                f"SELECT q.path, EXISTS(SELECT 1 FROM {self._trusted('store_pages')} p WHERE p.path = q.path) "
+                f"SELECT q.path, EXISTS(SELECT 1 FROM {self._trusted('store_pages')} p WHERE p.path = q.path), "
+                "CASE WHEN q.operation = 'delete' THEN q.path ELSE q.from_path END "
                 "FROM store_projection_queue q WHERE q.path > ? ORDER BY q.path LIMIT ?",
                 (after, KEYS_PER_QUERY),
             ).fetchall()
-            yield from (path for path, present in rows if present)
+            for path, present, vacated in rows:
+                yield path if present else None, vacated
             if len(rows) < KEYS_PER_QUERY:
                 return
             after = rows[-1][0]
+
+    def page_paths_pending_projection(self) -> Iterator[str]:
+        """Page names that a directory walk might miss, in bounded key ranges."""
+        yield from (path for path, _ in self.projection_paths() if path is not None)
 
     def page_hashes(self, rels: Iterable[str]) -> dict[str, str]:
         """The SHA-256 of each page in ``rels`` that the store holds, read from the metadata index."""
@@ -540,10 +545,26 @@ class StoreSnapshot:
 
     def bodies(self, rels: Iterable[str]) -> dict[str, bytes]:
         """The exact bytes of each page in ``rels`` that the store holds, read in a few queries."""
+        return dict(self.iter_bodies(rels))
+
+    def iter_bodies(self, rels: Iterable[str]) -> Iterator[tuple[str, bytes]]:
+        """Stream a batch without retaining all its page bodies during rollback."""
         sources = self.memo.get("corpus_sources")
         if sources is not None:
-            return {rel: sources[rel].body for rel in rels if rel in sources}
-        return dict(self._each(rels, "path, body"))
+            yield from ((rel, sources[rel].body) for rel in rels if rel in sources)
+        else:
+            yield from self._each(rels, "path, body")
+
+    def body_prefixes(self, rels: Iterable[str], max_bytes: int) -> Iterator[tuple[str, bytes]]:
+        """Yield at most ``max_bytes`` of each requested body from this pinned revision."""
+        limit = max(0, max_bytes)
+        addresses = self._each(rels, "path, store_rowid", source=self._trusted("store_pages_meta"))
+        for path, rowid in addresses:
+            request_budget.checkpoint()
+            # The native handle uses the trusted view's row address and stays on its pinned snapshot.
+            with self.connection.blobopen("store_pages", "body", rowid, readonly=True) as body:
+                prefix = body.read(limit)
+            yield path, prefix
 
     def _each(
         self, rels: Iterable[str], columns: str, *, source: str | None = None,
@@ -616,17 +637,11 @@ class StoreSnapshot:
         return found
 
 
-def _name_key(path: str) -> str | None:
-    """The key of a Markdown page's file name without `.md` (`vault_name_key`), or None for any other path."""
-    leaf = path.rpartition("/")[2]
-    return vault_name_key(leaf[: -len(".md")]) if ownership.is_markdown(leaf) else None
-
-
 def _build_names(view: StoreSnapshot) -> HashTrieMap[str, HashTrieSet[str]]:
     # The raw table, not a governed view: every page holds its name, whatever the writer may see.
     names: dict[str, HashTrieSet[str]] = {}
     for (path,) in view.connection.execute("SELECT path FROM store_pages"):
-        key = _name_key(path)
+        key = path_keys.name_key(path)
         if key is not None:
             names[key] = names.get(key, HashTrieSet()).insert(path)
     return HashTrieMap(names)
@@ -636,12 +651,12 @@ def _step_names(
     names: HashTrieMap[str, HashTrieSet[str]], delta: kept.PathDelta
 ) -> HashTrieMap[str, HashTrieSet[str]]:
     for path in delta.removed:
-        key = _name_key(path)
+        key = path_keys.name_key(path)
         if key is not None and path in names.get(key, ()):
             left = names[key].remove(path)
             names = names.insert(key, left) if len(left) else names.remove(key)
     for path in delta.added:
-        key = _name_key(path)
+        key = path_keys.name_key(path)
         if key is not None:
             names = names.insert(key, names.get(key, HashTrieSet()).insert(path))
     return names
@@ -650,15 +665,16 @@ def _step_names(
 _NAMES = kept.Kept(_build_names, _step_names)
 
 
-def page_names(vault_root: Path, view: StoreSnapshot) -> HashTrieMap[str, HashTrieSet[str]]:
-    """The paths of the Markdown pages at `view`'s revision, grouped by the key of their file name without `.md`.
-
-    The store indexes a page by its path and by no name key, so the first call for a store revision reads
-    the path index once, and this process then keeps the answer: its own commits move it (`kept`), so a
-    create asks about a name without reading the index. A page that a commit stored counts at once, so a
-    collision check reads the store and not the projection. Do not change the result: it is shared.
-    """
-    return _NAMES.at(vault_root, view)
+def page_name_paths(vault_root: Path, view: StoreSnapshot, name: str) -> Iterable[str]:
+    """Stored Markdown paths with the given name key, independent of their projections."""
+    if "indexed_names" not in view.memo:
+        view.memo["indexed_names"] = path_keys.indexed_names(view.connection)
+    if not view.memo["indexed_names"]:
+        # A store opened by an earlier release may have no persisted name keys yet.
+        return _NAMES.at(vault_root, view).get(name, ())
+    return tuple(path for (path,) in view.connection.execute(
+        "SELECT path FROM store_path_keys WHERE name_key = ? ORDER BY path", (name,),
+    ))
 
 
 @dataclass(frozen=True, slots=True)
@@ -803,9 +819,26 @@ def require_caught_up(vault_root: Path) -> None:
     """Refuse a direct read that found no page while the rows of the writes acknowledged before this
     request still lag (``request_snapshot``): its old path or its title may name a page that those
     rows do not hold yet."""
-    scope = _REQUEST.get()
-    if scope is not None and scope.held_back and scope.root == _as_path(vault_root):
+    if request_held_back(vault_root):
         raise rows_behind()
+
+
+def request_held_back(vault_root: Path) -> bool:
+    """Whether this request stopped waiting for the rows of the writes acknowledged before it began
+    (``request_snapshot``), so what it reads from them may not show those writes yet."""
+    scope = _REQUEST.get()
+    return scope is not None and scope.held_back and scope.root == _as_path(vault_root)
+
+
+def request_held_back_file(vault_root: Path, file_name: str) -> bool:
+    """Whether this request stopped waiting for derivation while a page named ``file_name`` was among the writes it
+    left behind (``request_held_back``), so that page's rows may not show it yet."""
+    from . import derivation
+
+    scope = _REQUEST.get()
+    if scope is None or not scope.held_back or scope.root != _as_path(vault_root):
+        return False
+    return derivation.holds_back_file(scope.view.connection, scope.view.revision, file_name)
 
 
 def require_link_rows(conn: Connection) -> None:
@@ -842,16 +875,71 @@ def derived_registry(conn: Connection):
     return view.memo[key]
 
 
-def require_current_parser(conn: Connection) -> None:
+def parser_pass_serving(conn: Connection) -> bool:
+    """Whether this request answers from a snapshot whose registry pass has not recorded the running parser.
+
+    True only inside `serving_answers` and while the snapshot's parser record differs from this build's.
+    The answer then reads the rows of its snapshot: a page the pass has not reached keeps rows of the
+    earlier parser, which `AdmittedParents` never interprets, so such a page answers as a page hit only.
+    """
+    if not _SERVING_ANSWERS.get():
+        return False
+    registry = derived_registry(conn)
+    return registry is not None and registry.serving_upgrade
+
+
+def parser_holds_units(vault_root: Path, path: str) -> bool:
+    """Whether an admitted page lacks a current parser stamp in this answer's snapshot."""
+    from ..lexstore import lexical_source
+
+    scope = _REQUEST.get()
+    if scope is None or scope.root != Path(vault_root):
+        return False
+    with snapshot(vault_root) as view:
+        conn = view.connection
+        if not parser_pass_serving(conn):
+            return False
+        row = conn.execute(
+            "SELECT json_extract(structure_json, '$.parser_version'), "
+            "json_extract(structure_json, '$.structural_complete') "
+            f"FROM {lexical_source(conn, 'pages')} WHERE path = ?",
+            (path,),
+        ).fetchone()
+        return row is None or tuple(row) != (semantic_index.PARSER_VERSION, 1)
+
+
+def parser_withheld(conn: Connection, *, exact: bool = False) -> bool:
+    """Whether the snapshot's parser record differs from this build's and this read may not use its rows.
+
+    A read serves through the pass only inside `serving_answers`, and only when its result does not
+    read as exact. An `exact` read decides a write, or reports a count or a total that a page the pass
+    has not reached could change: it is withheld until the pass ends, or reports its own unknown.
+    """
+    registry = derived_registry(conn)
+    return registry is not None and registry.parser_behind and (
+        exact or not _SERVING_ANSWERS.get() or not registry.serving_upgrade
+    )
+
+
+def membership_withheld(conn: Connection) -> bool:
+    """Whether the snapshot's stored project membership is older than this build's membership rule.
+
+    Only the admission generation records that rule (`page_admission.FACTS_VERSION`). A parser pass leaves the
+    stored membership valid, so a project-filtered read answers through it and reports it like any other read.
+    """
+    registry = derived_registry(conn)
+    return registry is not None and registry.admission_behind
+
+
+def require_current_parser(conn: Connection, *, exact: bool = False) -> None:
     """Withhold dependent answers until every stored page has current parser inputs.
 
-    Partial parser rows can falsely exclude live units. A wrong refusal delays only semantic
-    readers until the existing background pass finishes; raw pages and complete links remain usable.
+    A request that answers (`serving_answers`) reads through the pass and reports what it cannot know;
+    an `exact` read, whose result decides a write or reads as complete, refuses until the pass ends.
     """
     from ..cli_ops import OpError
 
-    registry = derived_registry(conn)
-    if registry is not None and registry.parser_behind:
+    if parser_withheld(conn, exact=exact):
         raise OpError(
             DERIVED_BEHIND,
             "The stored semantic rows are not yet qualified for the current parser, so this answer is not available yet.",
@@ -884,6 +972,65 @@ class StoreReadiness:
     derived_pending: int = 0
     derived_failed: int = 0
     derived_oldest_seconds: int | str | None = None
+    #: Where the pass that records the running parser stands (``ParserPass``).
+    parser_pass: ParserPass | None = None
+
+
+#: The ``degraded`` lane name of a search answer that read the rows of a store whose parser pass is still running.
+PARSER_PASS_LANE = "parser_pass"
+
+#: A ``ParserPass.state``: the store records an older parser than this build's and a pass owes its pages,
+#: the store records this build's parser, or the store could not be read.
+PASS_RUNNING = "running"
+PASS_CURRENT = "current"
+PASS_UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class ParserPass:
+    """Where the registry pass that records the running parser stands, as readiness and status show it.
+
+    ``pages_done`` and ``pages_total`` count the pass's pages when a batch covers this revision.
+    Otherwise both are None. ``recorded_parser`` is the parser version of the last completed pass, None
+    when the store records none or could not be read.
+    """
+
+    state: str
+    pages_done: int | None
+    pages_total: int | None
+    required_parser: int
+    recorded_parser: int | None
+
+    @classmethod
+    def of(cls, registry, conn: Connection, revision: int) -> ParserPass:
+        """Read the cursor only while the registry owes a parser pass."""
+        from . import rederive
+
+        required = semantic_index.PARSER_VERSION
+        if not registry.parser_behind:
+            return cls(PASS_CURRENT, None, None, required, registry.parser_version)
+        if not registry.serving_upgrade:
+            return cls(PASS_UNKNOWN, None, None, required, registry.parser_version)
+        done, total = rederive.progress(conn, revision)
+        return cls(PASS_RUNNING, done, total, required, registry.parser_version)
+
+    def figures(self) -> dict[str, int | str | None]:
+        """The pass as readiness, status and the registry notice's figures show it."""
+        return {
+            "state": self.state,
+            "pages_done": self.pages_done,
+            "pages_total": self.pages_total,
+            "required_parser": self.required_parser,
+            "recorded_parser": self.recorded_parser,
+        }
+
+
+def _parser_pass(view: StoreSnapshot) -> ParserPass:
+    """Share the progress from this snapshot's cursor across the request."""
+    key = ("parser_pass", semantic_index.PARSER_VERSION)
+    if key not in view.memo:
+        view.memo[key] = ParserPass.of(derived_registry(view.connection), view.connection, view.revision)
+    return view.memo[key]
 
 
 def readiness(vault_root: Path) -> StoreReadiness:
@@ -909,6 +1056,7 @@ def readiness(vault_root: Path) -> StoreReadiness:
                 pending,
                 failed,
                 oldest,
+                _parser_pass(view),
             )
         return found
 
@@ -930,6 +1078,18 @@ def unowned_sweep(conn: Connection) -> dict:
     return found if isinstance(found, dict) else {}
 
 
+#: The ``store_meta`` key of the listing cache's mismatch record: ``{"device", "at", "folder"}``. A server
+#: process that compared a folder's listing and found names changed under an unchanged key writes it, and
+#: every server process honours it before its cache turns on (``listing_cache``). No revision tracks it.
+LISTING_MISMATCH = "vault_store_listing_mismatch"
+
+
+def listing_mismatch_value(conn: Connection) -> str | None:
+    """The listing cache's mismatch record exactly as stored, or None when the vault has none."""
+    row = conn.execute("SELECT value FROM store_meta WHERE key = ?", (LISTING_MISMATCH,)).fetchone()
+    return None if row is None else row[0]
+
+
 #: The one sentence for each registry state that every store reader (search, graph or links)
 #: attaches unchanged while the pass runs or its state is unknown: an agent can repeat it as is,
 #: and the figures go in ``lag``. It names every derived row that the pass rewrites, so no reader
@@ -944,11 +1104,25 @@ _UNKNOWN_NOTICE = (
     "Evermatter has not yet confirmed that the search, graph and link rows of every stored page "
     "follow the current parser, schema and access policy; a background pass is checking them."
 )
+#: The sentence while the pass re-reads stored pages for a newer parser. It leads with the outcome, so an
+#: agent repeats it as is; the pass's figures go in ``lag``, and a restricted caller gets this sentence alone.
+PARSER_PASS_SUMMARY = (
+    "These results may be incomplete. Evermatter is re-reading stored pages after an update."
+)
 #: The sentence for a snapshot that holds pages whose rows the store thread has not derived yet.
 _DERIVED_BEHIND_NOTICE = (
     "Some recently saved pages are not yet in the search, graph and link rows; their bytes are "
     "stored and read by path, and the rows follow them shortly."
 )
+
+
+def parser_notice(parser_pass: ParserPass | None) -> dict | None:
+    """The notice from the parser cursor alone, without checking any work queues."""
+    if parser_pass is None or parser_pass.state != PASS_RUNNING:
+        return None
+    figures = parser_pass.figures()
+    figures.pop("state")
+    return {"notice": PARSER_PASS_SUMMARY, "lag": figures, "degraded": [PARSER_PASS_LANE]}
 
 
 def registry_notice(state: StoreReadiness) -> dict | None:
@@ -963,23 +1137,34 @@ def registry_notice(state: StoreReadiness) -> dict | None:
     behind = state.derived_pending or state.derived_failed
     if state.registry == rederive.CURRENT and not behind:
         return None
-    sentences = [] if state.registry == rederive.CURRENT else [
-        _REBUILDING_NOTICE if state.registry == rederive.REBUILDING else _UNKNOWN_NOTICE
-    ]
+    parser = parser_notice(state.parser_pass)
+    if state.registry == rederive.CURRENT:
+        sentences = []
+    elif state.registry == rederive.REBUILDING:
+        sentences = [_REBUILDING_NOTICE]
+    else:
+        sentences = [parser["notice"] if parser is not None else _UNKNOWN_NOTICE]
     if behind:
         sentences.append(_DERIVED_BEHIND_NOTICE)
-    return {
-        "notice": " ".join(sentences),
-        "lag": {
-            "registry": state.registry,
-            "revision": state.registry_revision,
-            "target": state.registry_target,
-            "waiting_on_paths": state.waiting_on_paths,
-            "derived_pending": state.derived_pending,
-            "derived_failed": state.derived_failed,
-            "oldest_derivation_age_seconds": state.derived_oldest_seconds,
-        },
+    lag = {
+        "registry": state.registry,
+        "revision": state.registry_revision,
+        "target": state.registry_target,
+        "waiting_on_paths": state.waiting_on_paths,
+        "derived_pending": state.derived_pending,
+        "derived_failed": state.derived_failed,
+        "oldest_derivation_age_seconds": state.derived_oldest_seconds,
     }
+    notice = {"notice": " ".join(sentences), "lag": lag}
+    if parser is not None:
+        lag.update(parser["lag"])
+        notice["degraded"] = parser["degraded"]
+    return notice
+
+
+def notice_for_caller(notice: dict, *, restricted: bool) -> dict:
+    """The notice for this caller: a restricted caller keeps the sentence and the marker, without the lag figures."""
+    return {key: value for key, value in notice.items() if key != "lag"} if restricted else notice
 
 
 def request_registry_notice(vault_root: Path) -> dict | None:
@@ -989,6 +1174,24 @@ def request_registry_notice(vault_root: Path) -> dict | None:
         return None
     try:
         return registry_notice(readiness(root))
+    except connection.CollectionStoreError as error:
+        if error.code != NOT_ACTIVE:
+            raise
+        return None  # the records stopped saying store mode: the request read files
+
+
+def parser_pass_now(vault_root: Path) -> ParserPass | None:
+    """The parser pass at this request's snapshot, or at a snapshot of its own outside a request.
+
+    None when the vault is not in store mode. It reads the parser record and, while a pass runs, its
+    cursor: no other figure that ``readiness`` gathers, so a probe or a status call pays for no more.
+    """
+    root = _as_path(vault_root)
+    if not mode.store_mode_for_reads(root):
+        return None
+    try:
+        with snapshot(root) as view:
+            return _parser_pass(view)
     except connection.CollectionStoreError as error:
         if error.code != NOT_ACTIVE:
             raise
@@ -1013,29 +1216,39 @@ def scope_triple(vault_root: Path, scope: str) -> tuple[int, int, str]:
         return found
 
 
-def vault_triple(conn: Connection, revision: int) -> tuple[int, int, str]:
+def vault_triple(conn: Connection, revision: int, *, indexed_pages: int | None = None) -> tuple[int, int, str]:
     """The vault scope's ``scope_triple`` that a reader at ``revision`` computes, read on ``conn``.
 
-    A commit reads it on its own transaction, before its writes and after them.
+    A batch that holds the vault catalogue already knows its size. The trigger stamp still has
+    to match before it can reuse that catalogue.
     """
+    if indexed_pages is not None:
+        stamp = lexical_revision(conn)
+        if stamp is not None:
+            return _stamped_triple(indexed_pages, revision, stamp)
     return _triple(conn, _VAULT_PAGES, revision)
 
 
 def _triple(conn: Connection, statement: str, revision: int) -> tuple[int, int, str]:
     count, rows = conn.execute(statement.format(pages=trusted_views.source(conn, "pages_scopes"))).fetchone()
+    return _stamped_triple(count, revision, rows)
+
+
+def _stamped_triple(count: int, revision: int, rows: str | None) -> tuple[int, int, str]:
     return (count, revision, f"store:{revision}:{rows}:parser:{semantic_index.PARSER_VERSION}")
 
 
 #: The page rows of each scope, counted through the scope's own index (``pages_kb``,
 #: ``pages_vault``), with the revision that the catalogue's triggers give its rows.
-_KB_PAGES = (
-    "SELECT COUNT(*), (SELECT value FROM meta WHERE key = 'frequency_revision') "
-    "FROM {pages} WHERE in_kb = 1"
-)
-_VAULT_PAGES = (
-    "SELECT COUNT(*), (SELECT value FROM meta WHERE key = 'frequency_revision') "
-    "FROM {pages} WHERE in_vault = 1"
-)
+_FREQUENCY_REVISION = "SELECT value FROM meta WHERE key = 'frequency_revision'"
+_KB_PAGES = f"SELECT COUNT(*), ({_FREQUENCY_REVISION}) FROM {{pages}} WHERE in_kb = 1"
+_VAULT_PAGES = f"SELECT COUNT(*), ({_FREQUENCY_REVISION}) FROM {{pages}} WHERE in_vault = 1"
+
+
+def lexical_revision(conn: Connection) -> str | None:
+    """The lexical generation, including writes that do not advance the store revision."""
+    row = conn.execute(_FREQUENCY_REVISION).fetchone()
+    return row[0] if row is not None else None
 
 
 def recall_checkpoint(vault_root: Path, scope: str):
@@ -1125,6 +1338,25 @@ _HOLDER: ContextVar[str] = ContextVar("vault_store_snapshot_holder", default="un
 _PINNED: ContextVar[_RequestScope | None] = ContextVar("vault_store_pinned_snapshot", default=None)
 # This stack identifies borrowed read connections without treating writer-side derivation as a read.
 _SNAPSHOTS: ContextVar[tuple[StoreSnapshot, ...]] = ContextVar("vault_store_snapshots", default=())
+#: Whether this request reads to answer a person: only then does it serve through a registry pass of a newer
+#: parser (`serving_answers`). The default refuses, so an entry point nobody marked shows a refusal, never a guess.
+_SERVING_ANSWERS: ContextVar[bool] = ContextVar("vault_store_serving_answers", default=False)
+
+
+@contextmanager
+def serving_answers() -> Iterator[None]:
+    """Mark this request's reads as answers, which serve during a parser pass and report what they cannot know.
+
+    Search, recall and activation, and page and graph reads for display, set it at their entry point. A
+    check whose result decides a write never does (`require_current_parser(exact=True)`), and a context
+    copied to run a write elsewhere leaves it (`leave_request_scope`). A thread that a request hands work
+    to copies the context, or it reads as a refusal.
+    """
+    token = _SERVING_ANSWERS.set(True)
+    try:
+        yield
+    finally:
+        _SERVING_ANSWERS.reset(token)
 
 
 @contextmanager
@@ -1150,6 +1382,18 @@ def _request_scope(root: Path, view: StoreSnapshot, *, held_back: bool = False) 
         _REQUEST.reset(token)
         governed_views.restore(view.connection, previous)
         scope.close_views()
+
+
+def leave_request_scope() -> None:
+    """End the request scope on this context, for a copy of a caller's context that runs a write elsewhere.
+
+    A write that another thread runs for the caller joins no pinned view: the store thread's ``snapshot``
+    reads the latest revision and refuses ``VAULT_STORE_SNAPSHOT_CHANGED`` against a pin that anything has
+    committed past, its own commit included.
+    """
+    _REQUEST.set(None)
+    # The write's own checks decide it from complete rows: an answer's serving never reaches them.
+    _SERVING_ANSWERS.set(False)
 
 
 @contextmanager

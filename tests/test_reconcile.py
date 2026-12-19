@@ -1125,7 +1125,7 @@ def test_reconcile_via_maintain_memory_heals_out_of_band_count_drift(vault: Path
 def test_an_ordinary_write_commits_between_two_holds_of_a_cli_reconcile(
     vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`exomem maintain --reconcile` holds the boundary per phase, not for its whole run.
+    """`evermatter maintain --reconcile` holds the boundary per phase, not for its whole run.
 
     The run pauses in its lexical refresh, which holds no boundary: the indexes phase before it
     has committed and the orphans phase after it has not run. A foreground write through the
@@ -1403,7 +1403,7 @@ def test_reconcile_only_clears_semantic_work_after_completed_embedding_refresh(
         "compute_subindex_writes",
         lambda root, top_index_text: ([], top_index_text),
     )
-    monkeypatch.setattr("evermatter.lexstore.ensure_fresh", lambda root: None)
+    monkeypatch.setattr("evermatter.lexstore.refresh", lambda root: "current")
 
     rep = reconcile_module.reconcile(vault)
 
@@ -1450,7 +1450,7 @@ def test_reconcile_preserves_deferred_work_after_embedding_failure(
         "compute_subindex_writes",
         lambda root, top_index_text: ([], top_index_text),
     )
-    monkeypatch.setattr("evermatter.lexstore.ensure_fresh", lambda root: None)
+    monkeypatch.setattr("evermatter.lexstore.refresh", lambda root: "current")
 
     rep = reconcile_module.reconcile(vault)
 
@@ -1512,10 +1512,78 @@ def test_reconcile_counts_published_pages_when_one_embedding_refresh_fails(vault
     monkeypatch.setattr(
         reconcile_module.indexes, "compute_subindex_writes", lambda root, top_index_text: ([], top_index_text)
     )
-    monkeypatch.setattr("evermatter.lexstore.ensure_fresh", lambda root: None)
+    monkeypatch.setattr("evermatter.lexstore.refresh", lambda root: "current")
 
     rep = reconcile_module.reconcile(vault)
 
     assert len(refreshes) == len(rels)
     assert rep.embeddings_status == "deferred"
     assert rep.embeddings_refreshed == len(rels) - 1
+
+
+def test_a_reconcile_that_the_service_cannot_let_rebuild_the_search_index_says_it_deferred(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the service stops, a reconcile only queues the search-index repair, and it once reported plain
+    success, so an owner ran a store migration again into the same refusal."""
+    from evermatter import lexstore, managed_stop, mutation_terminal
+
+    page = tmp_path / "Knowledge Base/Notes/Insights/deferred-index.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("# Deferred index\n\nThe tide table.\n", encoding="utf-8", newline="\n")
+    queued: list[Path] = []
+    monkeypatch.setattr(managed_stop, "claim_work", lambda: None)
+    monkeypatch.setattr(lexstore, "_schedule_repair", lambda root, *a, **kw: queued.append(root))
+
+    payload = reconcile_module.reconcile(tmp_path).as_dict()
+
+    assert queued, "the service's own repair must be asked for"
+    assert payload["lexical_status"] == "deferred"
+    assert "evermatter maintain --reconcile" in payload["lexical_next_step"]
+    compact = mutation_terminal.project_terminal(
+        mutation_terminal.committed_terminal(
+            payload, request_id="11111111-1111-4111-8111-111111111111", receipt_id=None, idempotency_key=None,
+        ),
+        "compact",
+    )
+    assert (compact["lexical_status"], compact["lexical_next_step"]) == (
+        "deferred", payload["lexical_next_step"],
+    )
+
+
+def test_a_reconcile_that_cannot_read_the_vault_mode_says_the_search_index_state_is_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the service cannot rebuild now and the vault's mode cannot be read, the search index may be behind or
+    may not apply. The reconcile once reported that as not applicable, which hid the unknown state."""
+    from evermatter import find_corpus, lexstore, managed_stop
+
+    page = tmp_path / "Knowledge Base/Notes/Insights/unknown-index.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("# Unknown index\n\nThe tide table.\n", encoding="utf-8", newline="\n")
+    queued: list[Path] = []
+    in_lexical_step: list[bool] = []
+    real_refresh, real_store_serves = lexstore.refresh, find_corpus.store_serves
+
+    def lexical_step(root: Path, **options) -> str:
+        in_lexical_step.append(True)
+        try:
+            return real_refresh(root, **options)
+        finally:
+            in_lexical_step.clear()
+
+    def unreadable_mode_in_the_lexical_step(root: Path) -> bool:
+        if in_lexical_step:
+            raise OSError("the mode file could not be read")
+        return real_store_serves(root)
+
+    monkeypatch.setattr(managed_stop, "claim_work", lambda: None)
+    monkeypatch.setattr(lexstore, "_schedule_repair", lambda root, *a, **kw: queued.append(root))
+    monkeypatch.setattr(lexstore, "refresh", lexical_step)
+    monkeypatch.setattr(find_corpus, "store_serves", unreadable_mode_in_the_lexical_step)
+
+    payload = reconcile_module.reconcile(tmp_path).as_dict()
+
+    assert payload["lexical_status"] == "unknown"
+    assert "evermatter maintain --reconcile" in payload["lexical_next_step"]
+    assert not queued, "no repair is scheduled on a guess"

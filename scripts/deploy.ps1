@@ -1,5 +1,5 @@
 # Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the D5 removal review flips it.
-# Deploy a released exomem version to the local NSSM service.
+# Deploy a released Evermatter version to the local NSSM service.
 #
 # The service interpreter is the source of truth, NOT the checkout you happen to
 # be standing in. This script resolves it from NSSM, upgrades that environment,
@@ -54,10 +54,10 @@ function Wait-ServiceState {
 
 function Stop-FailedStateRootTransition {
     if (-not $script:StateRootTransitionBegan) { return }
-    $observedWorker = Get-ExomemServiceWorkerPid -ServiceName $ServiceName
+    $observedWorker = Get-EvermatterServiceWorkerPid -ServiceName $ServiceName
     if ($observedWorker -and $observedWorker -ne $workerBefore) { $workerAfter = $observedWorker }
     try {
-        Publish-ExomemFailedTransitionReceipt `
+        Publish-EvermatterFailedTransitionReceipt `
             @transitionIdentity `
             -ObservedWorkerPid $workerAfter | Out-Null
     } catch {
@@ -66,8 +66,8 @@ function Stop-FailedStateRootTransition {
     sc.exe stop $ServiceName | Out-Null
     try {
         Wait-ServiceState -Name $ServiceName -Target 'Stopped' -TimeoutSec 30
-        $transitionReceipt = Read-ExomemTransitionReceipt @transitionIdentity
-        Assert-ExomemStoppedResumeAuthority -ServiceName $ServiceName -Receipt $transitionReceipt
+        $transitionReceipt = Read-EvermatterTransitionReceipt @transitionIdentity
+        Assert-EvermatterStoppedResumeAuthority -ServiceName $ServiceName -Receipt $transitionReceipt
         Write-Host "State-root transition failed; service remains stopped." -ForegroundColor Yellow
     } catch {
         Write-Host "Could not prove the failed transition stopped the service: $($_.Exception.Message)" -ForegroundColor Red
@@ -89,10 +89,10 @@ trap {
 # --- 1. Resolve the real target from the service manager ----------------------
 # Never infer this from cwd. The AppDirectory can point at a checkout the
 # service does not actually run from.
-$resolvedService = Resolve-ExomemServiceName -ServiceName $ServiceName
+$resolvedService = Resolve-EvermatterServiceName -ServiceName $ServiceName
 if (-not $resolvedService) {
-    $lookedFor = if ($ServiceName) { $ServiceName } else { $script:ExomemServiceNames -join ", " }
-    Fail "no exomem service is registered (looked for: $lookedFor)."
+    $lookedFor = if ($ServiceName) { $ServiceName } else { $script:EvermatterServiceNames -join ", " }
+    Fail "no Evermatter service is registered (looked for: $lookedFor)."
 }
 $ServiceName = $resolvedService
 $nssm = if ($NssmPath) { $NssmPath } else { (Get-Command nssm -ErrorAction SilentlyContinue).Source }
@@ -109,19 +109,19 @@ if (-not (Test-Path $servicePython)) {
 
 Write-Host "Service interpreter: $servicePython" -ForegroundColor Cyan
 
-$serviceAppDirectory = Get-ExomemServiceAppDirectory -ServiceName $ServiceName
+$serviceAppDirectory = Get-EvermatterServiceAppDirectory -ServiceName $ServiceName
 if (-not $serviceAppDirectory) {
     Fail "could not resolve the service AppDirectory; the shared dotenv state-root authority is unavailable."
 }
-$resolvedVault = if ($Vault) { $Vault } else { Get-ExomemDotenvValue -RepoRoot $serviceAppDirectory -Name "EVERMATTER_VAULT_PATH" }
-if (-not $resolvedVault) { $resolvedVault = Get-ExomemProcessSetting -Name "EVERMATTER_VAULT_PATH" }
+$resolvedVault = if ($Vault) { $Vault } else { Get-EvermatterDotenvValue -RepoRoot $serviceAppDirectory -Name "EVERMATTER_VAULT_PATH" }
+if (-not $resolvedVault) { $resolvedVault = Get-EvermatterProcessSetting -Name "EVERMATTER_VAULT_PATH" }
 if (-not $resolvedVault) {
     Fail "no vault resolved (-Vault, .env, or EVERMATTER_VAULT_PATH); offline state migration needs an explicit vault."
 }
 $bindingPath = Join-Path $serviceAppDirectory ".env"
-$managedStateRoot = Resolve-ExomemDotenvStateRootBinding -AppDirectory $serviceAppDirectory
-Assert-ExomemHostedStateRootUnambiguous -AppDirectory $serviceAppDirectory
-$endpoint = Get-ExomemServiceEndpoint -ServiceName $ServiceName
+$managedStateRoot = Resolve-EvermatterDotenvStateRootBinding -AppDirectory $serviceAppDirectory
+Assert-EvermatterHostedStateRootUnambiguous -AppDirectory $serviceAppDirectory
+$endpoint = Get-EvermatterServiceEndpoint -ServiceName $ServiceName
 $targetPort = [int]$endpoint.Port
 $transitionIdentity = @{
     PythonPath = $servicePython
@@ -173,7 +173,7 @@ function Write-DependencyDrift {
         if ($null -eq $After[$name]) { $moved += "  - $name $($Before[$name]) (removed)" }
     }
     if ($moved.Count -eq 0) {
-        Write-Host "Dependency drift: none (only exomem changed)." -ForegroundColor Green
+        Write-Host "Dependency drift: none (only Evermatter changed)." -ForegroundColor Green
         return
     }
     Write-Host "Dependency drift ($($moved.Count) package(s) moved):" -ForegroundColor Yellow
@@ -185,20 +185,20 @@ function Write-DependencyDrift {
 # `torch`: the property read $null, `[bool]$null` is $false, and so the gate at
 # step 3 -- documented as "a hard failure by default" -- could never fire. The
 # CUDA build surviving previous deploys was luck, not the guard working.
-$torchBefore = Get-ExomemTorchVersion -PythonPath $servicePython
-$accelBefore = Test-ExomemAcceleratedTorch -PythonPath $servicePython
+$torchBefore = Get-EvermatterTorchVersion -PythonPath $servicePython
+$accelBefore = Test-EvermatterAcceleratedTorch -PythonPath $servicePython
 
 $before = Get-Provenance
 $serviceState = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($serviceState -and $serviceState.Status -eq 'Running') {
-    $workerBefore = Get-ExomemServiceWorkerPid -ServiceName $ServiceName
+    $workerBefore = Get-EvermatterServiceWorkerPid -ServiceName $ServiceName
     if (-not $workerBefore) {
         Fail "could not capture the running service worker pid; refusing an unprovable offline migration window."
     }
-    $listenerPidsBefore = @(Get-ExomemConfiguredListenerPids -ServiceName $ServiceName)
+    $listenerPidsBefore = @(Get-EvermatterConfiguredListenerPids -ServiceName $ServiceName)
 } elseif ($ResumeStoppedTransition -and $serviceState -and $serviceState.Status -eq 'Stopped') {
-    $transitionReceipt = Read-ExomemTransitionReceipt @transitionIdentity
-    Assert-ExomemStoppedResumeAuthority -ServiceName $ServiceName -Receipt $transitionReceipt
+    $transitionReceipt = Read-EvermatterTransitionReceipt @transitionIdentity
+    Assert-EvermatterStoppedResumeAuthority -ServiceName $ServiceName -Receipt $transitionReceipt
     $workerBefore = [int]$transitionReceipt.worker_pid
     $resumingStoppedTransition = $true
 } else {
@@ -217,7 +217,7 @@ if ($DryRun) {
 
 # --- 2. STATE-ROOT MAIN TRANSITION: stop/prove/install/migrate/doctor/start ---
 if (-not $resumingStoppedTransition) {
-    $transitionReceipt = New-ExomemTransitionReceipt @transitionIdentity `
+    $transitionReceipt = New-EvermatterTransitionReceipt @transitionIdentity `
         -Port $targetPort `
         -WorkerPid $workerBefore `
         -ListenerPids $listenerPidsBefore
@@ -225,23 +225,23 @@ if (-not $resumingStoppedTransition) {
 $script:StateRootTransitionBegan = $true
 if ($resumingStoppedTransition) {
     Write-Host "`nContinuing the explicitly proven stopped transition ..." -ForegroundColor Cyan
-    Assert-ExomemStoppedResumeAuthority -ServiceName $ServiceName -Receipt $transitionReceipt
+    Assert-EvermatterStoppedResumeAuthority -ServiceName $ServiceName -Receipt $transitionReceipt
 } else {
     Write-Host "`nStopping $ServiceName and proving the worker is gone ..." -ForegroundColor Cyan
     sc.exe stop $ServiceName | Out-Null
     if ($LASTEXITCODE -ne 0) { Fail "sc.exe stop returned $LASTEXITCODE." }
     Wait-ServiceState -Name $ServiceName -Target 'Stopped'
-    Assert-ExomemServiceStopped `
+    Assert-EvermatterServiceStopped `
         -ServiceName $ServiceName `
         -CapturedPids $transitionReceipt.proof_pids `
         -Ports @($transitionReceipt.port, $transitionReceipt.target_port)
 }
-Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "stopped"
-$managedStateRoot = Ensure-ExomemDotenvStateRootBinding `
+Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "stopped"
+$managedStateRoot = Ensure-EvermatterDotenvStateRootBinding `
     -AppDirectory $serviceAppDirectory `
     -ExpectedStateRoot $transitionReceipt.state_root
-Set-ExomemProcessSetting -Name "EVERMATTER_STATE_ROOT" -Value $managedStateRoot
-Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "bound"
+Set-EvermatterProcessSetting -Name "EVERMATTER_STATE_ROOT" -Value $managedStateRoot
+Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "bound"
 
 # --- 3. Upgrade that environment while the service remains stopped ------------
 # Deliberately NOT `--upgrade`. `==$Version` pins exomem; `--upgrade` ADDITIONALLY
@@ -260,10 +260,10 @@ Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "bound"
 # 2.12.0, and this host runs an accelerated build the lock cannot express (see
 # the cu132 note in the gate below). Lock-exact would downgrade the GPU away.
 $packagesBefore = Get-PackageSnapshot -PythonPath $servicePython
-Write-Host "`nUpgrading to exomem[$Extras]==$Version ..." -ForegroundColor Cyan
+Write-Host "`nUpgrading Evermatter to $Version (extras: $Extras) ..." -ForegroundColor Cyan
 & uv pip install --python $servicePython "exomem[$Extras]==$Version" --compile-bytecode
 if ($LASTEXITCODE -ne 0) { Fail "uv pip install returned $LASTEXITCODE." }
-Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "installed"
+Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "installed"
 
 # Whatever did move, say so. Silent drift is how both incidents stayed invisible
 # until a gate happened to trip on an unrelated check.
@@ -275,9 +275,9 @@ Write-DependencyDrift -Before $packagesBefore -After $packagesAfter
 # The cu132 pin lives in the repo's [tool.uv.sources], which a PyPI-backed venv
 # cannot see, so an upgrade silently resolves the default CPU wheel on Windows.
 $after = Get-Provenance
-$torchAfter = Get-ExomemTorchVersion -PythonPath $servicePython
+$torchAfter = Get-EvermatterTorchVersion -PythonPath $servicePython
 if (-not $torchAfter) { $torchAfter = "unknown" }
-$accelAfter = Test-ExomemAcceleratedTorch -PythonPath $servicePython
+$accelAfter = Test-EvermatterAcceleratedTorch -PythonPath $servicePython
 
 if ($accelBefore -and -not $accelAfter) {
     Write-Host ""
@@ -295,30 +295,30 @@ if ($accelBefore -and -not $accelAfter) {
 
 # --- 5. Offline migrate, doctor, then start -----------------------------------
 Write-Host "`nMigrating machine-local state under the proven stop window ..." -ForegroundColor Cyan
-$migration = Invoke-ExomemNative -CommandArgs @(
+$migration = Invoke-EvermatterNative -CommandArgs @(
     $servicePython, "-m", "exomem", "maintain", "--vault", $resolvedVault,
     "--migrate-state", "--offline", "--json"
 )
 if ($migration.ExitCode -ne 0) { Fail "offline state migration failed (exit $($migration.ExitCode))." }
-Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "migrated"
+Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "migrated"
 
 Write-Host "Running doctor gate (profile: $Profile) ..." -ForegroundColor Cyan
-$doctor = Invoke-ExomemNative -CommandArgs @(
+$doctor = Invoke-EvermatterNative -CommandArgs @(
     $servicePython, "-m", "exomem", "doctor", "--profile", $Profile,
     "--vault", $resolvedVault
 )
 if ($doctor.ExitCode -ne 0) { Fail "doctor preflight failed for profile '$Profile'." }
-Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "doctor-passed"
+Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "doctor-passed"
 
 Write-Host "Starting service ..." -ForegroundColor Cyan
-Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "starting"
+Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "starting"
 sc.exe start $ServiceName | Out-Null
 if ($LASTEXITCODE -ne 0) { Fail "sc.exe start returned $LASTEXITCODE." }
 Wait-ServiceState -Name $ServiceName -Target 'Running'
-$workerAfter = Get-ExomemServiceWorkerPid -ServiceName $ServiceName
-Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "starting" -ObservedPids @($workerAfter)
-Assert-ExomemServiceRestarted -Before $workerBefore -After $workerAfter -ServiceName $ServiceName
-Assert-ExomemListenerOwnedByWorker -ServiceName $ServiceName -WorkerPid $workerAfter
+$workerAfter = Get-EvermatterServiceWorkerPid -ServiceName $ServiceName
+Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "starting" -ObservedPids @($workerAfter)
+Assert-EvermatterServiceRestarted -Before $workerBefore -After $workerAfter -ServiceName $ServiceName
+Assert-EvermatterListenerOwnedByWorker -ServiceName $ServiceName -WorkerPid $workerAfter
 
 # --- 6. Verify the RUNNING process and version -------------------------------
 # An installer that succeeded only proves the venv changed. The deploy is not
@@ -331,12 +331,12 @@ Assert-ExomemListenerOwnedByWorker -ServiceName $ServiceName -WorkerPid $workerA
 # could not catch a stale process. The proof that the interpreter reloaded is
 # the worker-pid change asserted inside restart.ps1, which step 4 just ran.
 Write-Host "`nVerifying deployed version at $HealthUrl ..." -ForegroundColor Cyan
-$resp = Wait-ExomemHealthVersion -HealthUrl $HealthUrl -ExpectedVersion $Version -TimeoutSec 60
+$resp = Wait-EvermatterHealthVersion -HealthUrl $HealthUrl -ExpectedVersion $Version -TimeoutSec 60
 $observed = [string]$resp.version
 $source = [string]$resp.install_source
-Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "started"
-Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "accepted"
-Remove-ExomemTransitionReceipt @transitionIdentity
+Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "started"
+Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "accepted"
+Remove-EvermatterTransitionReceipt @transitionIdentity
 
 Write-Host ""
 Write-Host "Deployed $observed (install_source: $source, torch: $torchAfter)" -ForegroundColor Green

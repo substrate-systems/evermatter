@@ -1,8 +1,8 @@
 <!-- authority:non-specification -->
 
-# exomem — remote deployment
+# Evermatter — remote deployment
 
-This guide covers the **remote tier**: running exomem as an always-on HTTP service
+This guide covers the **remote tier**: running Evermatter as an always-on HTTP service
 behind a public HTTPS endpoint so you can reach your vault from **claude.ai** on
 the web or mobile as a custom connector. The local-only path (Claude Code over
 stdio, no cloud) is in [../QUICKSTART.md](../QUICKSTART.md); start there if you
@@ -103,7 +103,7 @@ runtime infrastructure.
 ## 1. Install dependencies
 
 ```powershell
-cd /path/to/exomem
+cd /path/to/evermatter
 
 # Install Python deps (creates .venv automatically).
 #   --extra embeddings pulls torch + sentence-transformers for HYBRID search.
@@ -213,8 +213,8 @@ To make **existing** Evidence/media files searchable (one-shot back-fill; new
 uploads are handled automatically), run:
 
 ```powershell
-uv run python -m exomem backfill-media --dry-run   # preview (writes nothing)
-uv run python -m exomem backfill-media             # do it (CPU or GPU)
+uv run python -m evermatter backfill-media --dry-run   # preview (writes nothing)
+uv run python -m evermatter backfill-media             # do it (CPU or GPU)
 ```
 
 It writes a sidecar if missing, extracts text (OCR/ASR/PDF), and CLIP-embeds
@@ -238,7 +238,7 @@ burst-tolerant under load. Prereq:
 
 ```powershell
 cloudflared tunnel login
-pwsh -File scripts/setup-cloudflared.ps1 -Hostname kb.example.com -TunnelName exomem-host
+pwsh -File scripts/setup-cloudflared.ps1 -Hostname kb.example.com -TunnelName evermatter-host
 #   -> https://kb.example.com (script makes the tunnel + DNS + auto-start service).
 ```
 
@@ -262,7 +262,7 @@ one person; upgrade or switch to Cloudflare if you outgrow the cap.
 
 **Why not Tailscale Funnel?** Funnel is beta, has non-configurable bandwidth
 caps, and its shared relay throttles claude.ai's connector request bursts —
-producing a "looks disconnected" failure that has nothing to do with exomem
+producing a "looks disconnected" failure that has nothing to do with Evermatter
 itself. It is no longer the recommended no-domain default (ngrok's static
 domain is more burst-tolerant), but existing Funnel deployments keep working.
 If you're already running it:
@@ -313,14 +313,14 @@ vault solely from this line in `.env` at startup.
 
 ```powershell
 # Configuration profile check
-uv run python -m exomem doctor --profile remote
+uv run python -m evermatter doctor --profile remote
 
 # stdio (no auth needed)
-uv run python -m exomem --transport stdio
+uv run python -m evermatter --transport stdio
 # Ctrl-C to stop
 
 # HTTP (OAuth required)
-uv run python -m exomem --transport streamable-http --host 127.0.0.1 --port 8765
+uv run python -m evermatter --transport streamable-http --host 127.0.0.1 --port 8765
 # In another terminal:
 #   curl.exe -i http://127.0.0.1:8765/mcp                      → expect 401
 #   curl.exe -i http://127.0.0.1:8765/.well-known/oauth-authorization-server
@@ -341,7 +341,7 @@ or `docker compose -f compose.yaml -f compose.cuda.yaml ...` for NVIDIA/Linux
 CUDA capability. The CUDA image remains CPU-default at idle unless you explicitly
 set performance mode. See [docker.md](docker.md). The native services below suit
 Windows live vaults (Docker Desktop/WSL2 bind mounts miss live file-watch events)
-and hosts where Docker isn't wanted. macOS is not a host exomem can serve: the
+and hosts where Docker isn't wanted. macOS is not a host Evermatter can serve: the
 held-filesystem substrate every governed write acquires a reserved-path root
 through has no darwin backend, so the server refuses there.
 
@@ -445,7 +445,7 @@ nothing is the failure this catches — #578), repairs the CUDA torch build, gat
 `doctor`, restarts, and then asserts the **live** `/health` version matches what it
 just installed. It then records a
 non-secret managed-install manifest and, in the default `auto` mode, aligns an
-existing uv-managed `exomem`/`kb` command to that exact verified release. `auto`
+existing uv-managed `evermatter`, `exomem` or `kb` command to that exact verified release. `auto`
 never installs a command that was absent; `always` may install it; `never` leaves
 CLI management alone. `-SkipRestart` stages only the service venv and deliberately
 defers CLI alignment until a later run verifies the live release. No elevation is
@@ -697,7 +697,7 @@ an orphan. Run the migration only from the target interpreter:
 ```powershell
 pwsh -File scripts/upgrade.ps1 -Vault "C:\path\to\vault"
 # Or, inside a manually proven stop window:
-& $ServicePython -m exomem maintain --vault "C:\path\to\vault" `
+& $ServicePython -m evermatter maintain --vault "C:\path\to\vault" `
   --migrate-state --offline
 ```
 
@@ -712,7 +712,7 @@ command with `--adopt-state external` or `--adopt-state vault` only after
 deciding which copy to keep.
 
 Belt and braces for vaults that carried historical state or may run an older
-exomem again: keep sync-agent ignore patterns for the state families, e.g. in
+Evermatter again: keep sync-agent ignore patterns for the state families, e.g. in
 Syncthing's `.stignore`:
 
 ```text
@@ -745,26 +745,26 @@ the collection store. A copy of the vault alone does not carry them. The
 [personal vault backup](personal-vault-backup.md) snapshots the vault and
 exactly those files to a restic repository that you name.
 
-## Deploying on a second machine (multi-host)
+## Deploying on a second machine
 
-Each machine has its own Evermatter process and local vault replica. Replication moves
-files; it does not decide which process may write. Choose the operating model that
-fits the downtime, automation, and operational complexity you actually want:
+One machine owns each vault and runs its service. Other machines reach the vault
+through that machine's connector. Evermatter does not coordinate writers across
+machines: a service whose environment configures that refuses to start with
+`WRITER_LEASE_MULTI_HOST_UNSUPPORTED`. Choose the operating model that fits the
+downtime you accept:
 
 | Model | Normal operation | What it gives you | Trade-off |
 |---|---|---|---|
 | Single host | One service and one public URL | Lowest operational overhead | The service is unavailable while that host is off or asleep. |
 | [Manual cold standby](runbooks/cold-standby.md) | Desktop normally active; laptop is demand-start and promoted by an explicit guarded command | One stable connector URL and a recoverable copy without an always-on lease/edge control plane | Planned handoff has bounded downtime; ambiguous/partitioned evidence refuses; forced recovery can lose or fork unreplicated state. |
-| Automatic writer-lease HA | Two replicas, coordinator/lease, and a stable edge route | Automatic active-writer selection and continued reads/failover under the documented HA contract | More moving parts: coordinator, lease, shared OAuth state, edge routing, and release-parity operations. |
 
-None is universally preferred. Choose single host when downtime is acceptable,
-manual cold standby when you prefer a deliberate recovery procedure, and automatic
-HA when its availability benefit is worth operating the coordination stack.
+Choose single host when downtime is acceptable, and manual cold standby when you
+want a recoverable copy that you promote deliberately.
 
 ### Independent second host with its own URL
 
-If the second machine is an independent deployment rather than manual cold standby
-or automatic HA, give it its own public hostname, OAuth app, `.env`, and connector.
+If the second machine is an independent deployment rather than manual cold standby,
+give it its own public hostname, OAuth app, `.env`, and connector.
 A GitHub OAuth App accepts one callback URL, so create a separate app whose callback
 is `https://<second-host>/auth/callback`; put that app's client ID and secret in the
 second host's `.env`. Set its own `EVERMATTER_BASE_URL` and `EVERMATTER_VAULT_PATH`, and add
@@ -776,9 +776,9 @@ Hybrid `find` also needs the embeddings stack on each host independently. Run
 For an RTX 50-series GPU, expect `True`, `sm_120`, and the startup log line saying
 the embedding model is ready on CUDA; otherwise `find` falls back to keyword/BM25.
 
-### Automatic single-writer lease and laptop takeover
+### Single-host writer lease
 
-One managed service can also use the included coordinator locally for collection
+One managed service can use the included coordinator locally for collection
 store admission. Set the explicit single-host topology in that service's
 environment:
 
@@ -790,9 +790,10 @@ EVERMATTER_WRITER_LEASE_REPLICA_ID=local
 EVERMATTER_WRITER_LEASE_TOKEN=<coordinator-writer-secret>
 ```
 
-Under this topology the service keeps the writer lease while it is idle: no other
-replica can reach a loopback coordinator, so an idle release would hand authority
-to nobody. Set `EVERMATTER_WRITER_LEASE_IDLE_SECONDS` to a value of at least the TTL
+Under this topology the service keeps the writer lease while it is idle. Another
+service that shares the coordinator, such as one on a second state root, takes the
+lease when this one stops, so an idle release would only make the next request pay
+a takeover. Set `EVERMATTER_WRITER_LEASE_IDLE_SECONDS` to a value of at least the TTL
 to release an idle lease anyway. Owner offline steps still need the service
 stopped first.
 
@@ -827,10 +828,13 @@ session identities. A false refusal delays setup for the deployment owner.
 
 The service keeps its existing durable sessions and FastMCP OAuth storage when
 `EVERMATTER_OAUTH_STORAGE_URL` is absent. Supplying that URL still selects shared
-storage and requires its existing credentials and namespace. Omitting the
-topology retains multi-host behavior and its shared OAuth requirement.
+storage and requires its existing credentials and namespace. A coordinator URL
+without the single-host topology, or the topology `multi-host`, stops the service
+at start with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED`. Before changing those settings,
+follow [Move to one owning machine](#move-to-one-owning-machine).
+
 `evermatter doctor --profile ha --probe` checks the local coordinator and lease
-configuration without requiring an HA edge or two replica origins. It checks
+configuration. It checks
 authenticated lease status and requires HTTP 401 for a credential-free status
 request. Other results fail the diagnostic, including unavailable transport.
 This detects missing bearer enforcement; a false refusal delays setup for the
@@ -847,78 +851,12 @@ reports the vault `blocked`. Every store step refuses with
 enrolment, a summary collection create, serving a store and adopt-local.
 File-mode Records and Planning collections are unaffected.
 
-The lease is replication-agnostic. It decides which replica may mutate; it does
-not copy vault files. This desktop/laptop example uses Syncthing, but self-hosters
-can use shared storage, Unison, rsync automation, Git-based replication, or another
-external mechanism. Followers can only serve content that mechanism has delivered,
-and its convergence/recovery behavior remains an operator concern.
-
-Network reachability is a third, separate layer. In a LAN-only Syncthing setup,
-an isolated laptop can take the lease and write its last local vault copy, but its
-changes do not reach the desktop until the machines share a network again. If
-takeover must work while the laptop is away from home, the coordinator must also
-be reachable from both networks (for example through public TLS, a small VPS, a
-managed linearizable service, or a private overlay network). Never put the only
-coordinator on the desktop whose shutdown is meant to trigger failover.
-
-Run one strongly consistent coordinator. The included reference service uses a
-transactional SQLite database on one always-on node:
+Writes fail closed with `WRITER_COORDINATOR_UNAVAILABLE` if the service cannot
+confirm writer authority, but reads continue. After a crash, the restarted service
+takes the lease over once its TTL expires. Check the vault's coordination with:
 
 ```powershell
-$env:EVERMATTER_LEASE_COORDINATOR_TOKEN = '<long-random-secret>'
-uv run python -m exomem.lease_coordinator --host 0.0.0.0 --port 8770 `
-  --database C:\path\to\writer-leases.sqlite
-```
-
-Expose that service over private TLS or a protected tunnel. SQLite is consistent
-on a single coordinator node but not highly available; for HA, implement the same
-HTTP contract on a linearizable store such as a Durable Object, transactional SQL,
-Consul, or etcd.
-
-A reference Cloudflare edge worker for this shape used to ship in
-`deploy/cloudflare-ha/`. **It has been removed.** Leaving retired routing
-infrastructure deployed cost a total MCP outage: the worker had no way to
-represent a legitimate single-node deployment, so once the second replica was
-decommissioned it refused the only healthy origin on every request, and the
-origin never learned it was being refused (#581, #550). Recover it from git
-history if you genuinely run two replicas; do not resurrect it by default.
-
-Nothing about the contract above depends on that worker. The coordinator and
-state contracts are plain HTTP, so any reverse proxy, load balancer or edge that
-implements them will do.
-
-Configure both Evermatter hosts with the same vault ID and coordinator, but unique
-replica IDs. Desktop example:
-
-```dotenv
-EVERMATTER_WRITER_LEASE_URL=https://lease.example.com
-EVERMATTER_WRITER_LEASE_VAULT_ID=personal-main
-EVERMATTER_WRITER_LEASE_REPLICA_ID=desktop
-EVERMATTER_WRITER_LEASE_TOKEN=<long-random-secret>
-EVERMATTER_WRITER_LEASE_TTL=30
-EVERMATTER_WRITER_LEASE_PREFERRED=1
-
-# Required when both replicas serve one stable OAuth/MCP hostname.
-EVERMATTER_OAUTH_STORAGE_URL=https://exomem.example.com
-EVERMATTER_OAUTH_STORAGE_NAMESPACE=personal-main
-EVERMATTER_OAUTH_STORAGE_TOKEN=<same-edge-secret>
-```
-
-The coordinator's `EVERMATTER_LEASE_COORDINATOR_TOKEN`, each replica's
-`EVERMATTER_WRITER_LEASE_TOKEN`, and `EVERMATTER_OAUTH_STORAGE_TOKEN` must be the same
-non-empty value. `evermatter doctor --profile ha --probe` proves that anonymous
-state reads receive `401` and an authenticated absent-key read succeeds; a
-coordinator that accepts anonymous state access is not safe for session authority.
-
-Laptop uses the same values except
-`EVERMATTER_WRITER_LEASE_REPLICA_ID=laptop` and omits the preferred flag. Both remain
-readable. The first write acquires the lease; the server renews it while alive.
-After a crash or sleep, another host can take over after the TTL. Writes fail closed
-with `WRITER_COORDINATOR_UNAVAILABLE` if authority cannot be confirmed, but reads
-continue locally. Check any replica with:
-
-```powershell
-uv run python -m exomem coordination_status --json
+uv run python -m evermatter coordination_status --json
 ```
 
 That command probes the configured vault's local process-safe OS boundary, not
@@ -927,8 +865,7 @@ diagnostics and `verified: true` when the runtime-state sidecar is bound to the
 current lock generation. `verified: false` means an external holder is real but
 its identity could not be safely attributed. Vault paths, content, credentials,
 and tenant identifiers are never included. This local boundary coordinates
-service and worker processes on one host; it does not replace the remote writer
-lease between replicas.
+service and worker processes on one host.
 
 REST callers should attach one stable `Idempotency-Key` to every mutation attempt;
 CLI callers can set `EVERMATTER_IDEMPOTENCY_KEY`. Exact same-key/same-payload retries
@@ -977,27 +914,209 @@ user maintenance quiescent with the service stopped; separate state directories 
 an ownership boundary, not permission to create two concurrent mutation locks for
 one vault.
 
-The reference Cloudflare edge therefore treats `tools/call` as an ambiguous
-side-effect boundary. `ORIGIN_TIMEOUT_MS` remains the short connectivity window
-for discovery/initialization traffic, while `MCP_TOOL_TIMEOUT_MS` defaults to 60
-seconds for actual tools. While a lease holder exists, a tool call is sent only
-to that replica and is never replayed to the passive origin after a timeout or
-5xx response. Once the lease expires, the edge probes both origins, chooses one
-runtime-compatible replica, and forwards the next tool call exactly once. Runtime
-admission uses the content-free `/health/ready` contract: supported behavioral
-contract, stateless HTTP transport, expected replica identity, healthy writer
-coordination, and takeover eligibility. Admission is cached in the Durable Object
-against the active lease holder and fencing token, so steady-state tool calls do
-not pay another origin probe. The active origin
-renews its lease independently while a long tool runs; correctness does not rely
-on ordering `MCP_TOOL_TIMEOUT_MS` against `EVERMATTER_WRITER_LEASE_TTL`.
+### Move to one owning machine
 
-Both replicas must also use the same stable `EVERMATTER_BASE_URL`, GitHub OAuth client
-ID/secret, `EVERMATTER_GITHUB_USERNAME`, `EVERMATTER_GITHUB_USER_ID`, and
-`EVERMATTER_JWT_SIGNING_KEY`. Durable session records are Fernet-encrypted on the
-replica before leaving it. Session and auth-generation reads are always direct to
-the coordinator: there is no read-through mirror or stale local fallback that
-could resurrect a revoked session.
+An old writer can acknowledge a collection transaction before publishing its
+replica. Even a clean service exit can leave the hand-back pending. File sync
+alone cannot prove that the owning machine has every acknowledged write.
+
+Use the previous release for the checks below. Keep writes closed during the
+switch. An older service could still write under the shared coordinator and
+fork the vault.
+
+1. Pause incoming writes and disable automatic restarts on every machine.
+2. Stop every writer, including the service on the intended owner.
+3. Back up the coordinator database, service settings, OAuth configuration, tunnel settings and routing configuration for rollback.
+4. If you use file sync, wait for the vault files to converge without conflicts.
+
+**Collect evidence on every writer.** An empty coordinator can also mean
+that someone reset its database. One missing writer can hide an acknowledged
+transaction. The following checks apply even when the owner has only files.
+
+1. List every writer and state root from the deployment history, including retired writers with unconfirmed hand-back.
+2. Inspect each state root and vault for local stores, replicas, markers, pending creates, migrations, exports and retired stores.
+3. Inspect the synced replica location independently, including any conflict copies.
+4. Record each governance catalogue's enrolment and schema version and retain the last migration or recovery report.
+5. Check the original coordinator's release and route definitions before interpreting missing routes.
+
+Keep writes closed if a writer, root, replica or expected record is
+unaccounted for. Resolve any pending transition under the previous release.
+Preserve all local histories even when the coordinator lists no stores.
+
+**Check the governance fence in both vault modes.** Use the operator
+credential to read the original coordinator's
+`GET /v1/vaults/{vault_id}/schema-fence`. Retain `governance_enrolled`,
+`schema_version` and `generation`. Check the fence against the catalogues
+and the last successful transition. A lower generation can indicate a reset.
+A missing fence permits the switch only if the release and the independent
+records establish that no fence applies. A missing route alone proves nothing.
+Resolve any discrepancy before continuing. Otherwise an older writer could
+acquire a lease against an incompatible catalogue.
+
+**Identify the store.** Some early releases predate collection stores.
+For those releases, continue at **Choose where OAuth state lives** only
+when every source above confirms that there is no store history.
+
+For all other deployments, read the original coordinator's authenticated
+`GET /v1/vaults/{vault_id}/collection-store-fence` response. A missing
+route or failed request leaves the store history unknown. Keep writes
+closed until the previous deployment can establish the history.
+
+No enrolment and generation zero permit the file-only path only when
+every independent source also confirms no store history. Otherwise recover
+the coordinator and reconcile the histories under the previous release.
+An active store needs the history checks below. An unenrolled fence with a
+positive generation can mean a completed reverse export. The lease response
+alone cannot confirm retirement.
+
+**Check a reverse export.**
+
+1. Read the previous coordinator's authenticated `GET /v1/vaults/{vault_id}/collection-store-fence/retired` response.
+2. Match its store ID and generation with the exported marker and the export's recorded fence.
+3. Verify that `mode.json.exported-<time>` and the replica `collections.sqlite.exported-<time>` share the export timestamp.
+4. Match the replica's `pending_collection_create` export intent to the same marker, timestamp and collection paths.
+5. Verify the retired head in the replica's history using the sequence and hash checks below.
+6. Check the exporter's retired local database for that same intent with `verified` set to true.
+7. Check every exported collection against the verified files and account for any later file edits.
+8. Confirm that no active marker or local store remains on any writer.
+
+The exporter copies the replica before it verifies the files. Only its
+local store records the verification. If that database is unavailable,
+use the matching successful export report with its verified `collections`
+results. Match the store ID, retirement generation and export timestamp.
+A resumed report without those results cannot establish file verification.
+
+Use the previous release's [reverse export procedure](#export-the-vault-to-files-before-a-downgrade)
+to finish an incomplete export, including local retirement on other machines.
+Only a verified completed export can continue with the files alone. Keep the
+original coordinator's retired fence and the export evidence through the move.
+
+**Collect the active store history.**
+
+1. For each writer, run `evermatter collections backup --vault <vault> --to <snapshot>` with its state root.
+2. Keep each snapshot separately outside the vault, together with the original state roots.
+3. Preserve a separate copy of the synced replica at `_Collections/collections.sqlite` under the managed root.
+4. Read the previous coordinator's authenticated `GET /v1/vaults/{vault_id}/lease` response.
+5. Keep its `collection_store_head` with the snapshots.
+
+**Check the committed history.** An unavailable coordinator or a missing
+expected store, replica or head leaves the history unverified. Keep writes
+closed until the previous deployment can account for each missing source.
+
+1. Open the snapshots and the replica copy read-only in SQLite.
+2. Compare their `store_id`, `commit_seq` and `store_head_hash` in `store_meta` with the coordinator's `store_id`, `commit_seq` and `head_hash`.
+3. Require the same store identity for every source.
+4. For each nonempty source, look up its last `commit_seq` in the owner's `txns` table.
+5. Check that the row's `store_head_hash` matches that source's hash, including the coordinator's recorded hash.
+6. For a source at sequence zero, verify that it has no head hash.
+
+A higher sequence alone proves nothing. Even identical local snapshots can
+lack a commit that the replica or the coordinator records. If publication
+failed, choose the machine and state root that contain every head. Repeat
+the checks there. If any identity or hash differs, or no store contains
+every head, keep writes closed. Recover the missing history under the
+previous deployment. A fresh coordinator and `adopt-local` cannot recover
+a missing transaction.
+
+For a store-mode vault, check the standing claim with `evermatter store-mode status`.
+Route reads and writes only to the state root holding that claim. A file-mode
+process can start while a replica is missing or unreadable. That start does
+not prove the files are current.
+
+An interrupted preservation can stay uncertain after an upgrade, restore
+or restart. A synced intent alone cannot show whether publication began.
+Automatic recovery needs the separate runtime marker from the same
+attempt. Linux uses an independent per-user memory filesystem or the
+Cloud pod's temporary volume. Other hosts can save normally. Check an
+uncertain attempt before submitting a replacement.
+
+**Choose where OAuth state lives.** The HA Worker can serve both the
+connector and the shared state API. The direct service has no `/v1/state`
+route. Once the stable hostname moves to the service, an
+`EVERMATTER_OAUTH_STORAGE_URL` on that hostname stops working.
+
+The coordinator can also serve `/v1/state`. A separate hostname can still
+reach that process. Check which process and database serve each endpoint.
+The bundled SQLite coordinator keeps shared sessions and leases in the
+same database. Protect every backup and copy accordingly.
+
+To keep existing sessions, preserve the service behind the state endpoint
+or move the same state to a service that survives the switch. Keep one
+active copy of that namespace. Set `EVERMATTER_OAUTH_STORAGE_URL` to the
+surviving endpoint and verify access before retiring any dependency.
+Set `EVERMATTER_OAUTH_STORAGE_TOKEN` to that endpoint's bearer. A separate
+endpoint can have a different bearer from the loopback coordinator.
+Keep `EVERMATTER_WRITER_LEASE_TOKEN` and `EVERMATTER_LEASE_COORDINATOR_TOKEN`
+equal. If both services share one endpoint, use that bearer for both.
+If the endpoint depends on the old coordinator, keep it running until its
+replacement serves that namespace. Keep the old lease route closed to writers.
+
+To use local storage instead, preserve the shared store for rollback and
+remove `EVERMATTER_OAUTH_STORAGE_*` from the owner's service environment.
+Local storage does not import the shared sessions. Each client must
+authorise again through its existing connector after the switch.
+
+**Switch the service and connector.**
+
+1. On the verified owner, configure the [single-host writer lease](#single-host-writer-lease) with the existing state root.
+2. Preserve the stable base URL, OAuth identity, signing key and FastMCP home.
+3. If no service depends on the previous coordinator, stop it after collecting its evidence.
+4. Follow the coordinator history checks below to select the loopback database.
+5. Start the loopback coordinator and verify every fence before starting the service.
+6. If you kept shared sessions, verify the owner's access to the same OAuth namespace again.
+7. Start the owner's service.
+8. If the vault has a collection store, read a known stored collection through the owner's direct endpoint.
+9. If startup or that read reports `COLLECTION_STORE_ADOPTION_REQUIRED`, stop the service and follow the matching procedure below.
+10. Verify that the owner serves the latest acknowledged changes.
+11. If a legacy HA Worker owns the stable hostname, detach its route before pointing DNS at the owner's tunnel.
+12. Verify OAuth discovery and reconnect through the existing connector on the stable hostname.
+13. Verify an authenticated read and a governed write through that connector.
+14. Reopen traffic only to the owner, leaving the other writers disabled.
+
+**Verified file-only history.** A legacy deployment can use a Worker
+and Durable Object with no compatible SQLite database. Only when the
+independent checks above establish no governance fence and no collection
+store history may the owner start a fresh loopback database. Preserve
+the old deployment and its state for rollback. Keep the chosen OAuth
+namespace available through the switch.
+
+**Any fence or store history.** In both vault modes, keep the original
+coordinator's database, including the governance schema fence, active or
+retired store fence and head. For a stopped local SQLite coordinator,
+reuse its path for `__COORDINATOR_DATABASE__`. Otherwise take a consistent
+SQLite backup with lease writes paused and configure the copy on the owner.
+If the original still serves OAuth, keep its namespace authoritative.
+Do not route OAuth traffic to the copy.
+Repeat the schema fence, store fence, retirement and lease reads on the
+loopback coordinator as applicable. Compare the enrolments, versions,
+generations, store identity and head with the original responses.
+If the previous coordinator cannot supply a compatible database or a
+check differs, keep traffic paused. Restore the original coordinator and
+resolve the missing state on the previous release. Never substitute a
+fresh database for missing history.
+
+**Store-mode vaults.** Store mode refuses `collections adopt-local`.
+If the service requires adoption, restore the original deployment and
+resolve the claim and store history there.
+
+**Offline adoption for file-mode vaults with a collection store.**
+Only use adoption for a verified local copy after preserving every fence.
+Adoption cannot restore coordinator history.
+With the service stopped, use the operator credential and preview
+`evermatter collections adopt-local --vault <vault> --why "<reason>" --dry-run`.
+Check that the local head matches the verified snapshot. Apply that preview
+with `--preview-id <id>` in place of `--dry-run`. Preview again. If the next
+step is `reconcile`, inspect and apply that preview to hold the preserved
+foreign changes for review. Resolve skipped changes before reopening writes.
+If the command refuses, keep the snapshots and resolve the refusal before
+continuing. After adoption, restart the service and repeat the collection
+read before you resume the switch.
+
+If a connector check fails, keep traffic paused and preserve the owner's
+latest state, including any test write. Restore the saved route only after
+the previous deployment contains that history and its readiness checks pass.
+[Staged personal cutover](runbooks/cold-standby.md#staged-personal-cutover-from-automatic-ha)
+describes the tunnel checks and rollback for a legacy HA Worker.
 
 ### When files change before a migration finishes
 
@@ -1059,7 +1178,7 @@ SQLite collection store outside the vault. It holds large preserved exports,
 such as a health export, and answers daily count, sum and average queries
 from rollups. Existing Records and Planning collections stay in their files;
 a summary collection never migrates them. The store requires writer-lease
-coordination (see "Automatic single-writer lease and laptop takeover").
+coordination (see "Single-host writer lease").
 
 A summary collection whose derived rows are missing or were built under an
 earlier layout rebuilds them from its import log at the service's next start.
@@ -1211,6 +1330,16 @@ that wait at that moment. It changes no page. Every earlier release refuses a
 schema-23 store. Back up the store with the release that you run now before
 you upgrade. To go back, restore that backup, which loses later writes, or roll
 forward.
+
+Schema 24 adds the dated-row index that recall reads for the owner's agenda. It
+adds two derived tables: one holds the start, finish and due value and the status
+of each plan item and of each row in a collection that declares `dated`, and one
+holds the build state of each collection. The upgrade seeds a warming state for
+each collection that needs the index, and the serving store builds it in
+batches. It rewrites no existing row. A replica copies the index empty, so it
+builds again on first use. Every earlier release refuses a schema-24 store. Back
+up the store with the release that you run now before you upgrade. To go back,
+restore that backup, which loses later writes, or roll forward.
 
 If an earlier release refuses at startup with `STATE_MIGRATION_MANIFEST_INVALID`
 or `STATE_COMPATIBILITY_UNSUPPORTED` after a rollback, the vault holds state
@@ -1404,7 +1533,7 @@ a rolling mixed-provider deployment:
 
 1. Back up `.env`, the coordinator database/shared OAuth state, and both service
    installations. Preserve the existing `EVERMATTER_JWT_SIGNING_KEY`; add the
-   immutable GitHub ID and matching coordinator/storage credentials.
+   immutable GitHub ID and the credentials for each endpoint.
 2. Quiesce connector traffic. Upgrade active and passive replicas together so no
    request can alternate between the legacy and durable token formats.
 3. Run offline and probed doctor on both replicas, then bring up only the new
@@ -1473,58 +1602,7 @@ return `401 {"error":"unauthorized"}`, malformed bodies return `400
 {"error":"invalid request"}`, and unknown operations return `404
 {"error":"unknown operation"}`.
 
-With the edge deployment, clients register only the stable connector URL; the two
-origin hostnames are operational endpoints, not separate connectors. After editing
-`.env`, restart each service so it reloads the coordination settings. Automatic
-two-way failover requires the replication layer to accept changes from either
-host. For Syncthing that means **Send & Receive on both hosts**; users of other
-replication systems should apply their equivalent. The writer lease guards Evermatter
-mutations, not direct Obsidian/filesystem edits, so do not edit a follower manually.
-Before deliberately stopping the active writer, let replication reach **Up to
-Date**; on an unclean crash, the lease prevents concurrent Evermatter writers but cannot
-recover bytes the old writer had not replicated yet.
-
-Replica release drift remains deployment housekeeping, but runtime compatibility
-is now enforced independently. Before enabling the stable route—or after every
-release—check the repo, installed service environment, and readiness contract on
-**both** machines:
-
-On each machine, upgrade and self-verify in one step — it locates the service venv
-itself, so there is no path to get wrong and no version to eyeball:
-
-```powershell
-pwsh -File scripts/upgrade.ps1
-```
-
-Then confirm the pair from either box:
-
-```powershell
-curl.exe -fsS https://exomem-desktop.example.com/health/ready
-curl.exe -fsS https://exomem-laptop.example.com/health/ready
-```
-
-Then run the combined read-only diagnostic:
-
-```powershell
-uv run python -m exomem doctor --profile ha --probe `
-  --replica-url https://exomem-desktop.example.com `
-  --replica-url https://exomem-laptop.example.com
-```
-
-Different package releases are allowed when they advertise a supported common
-runtime contract. A missing readiness route, unsupported contract, stateful
-transport, duplicate replica identity, unhealthy coordinator, or takeover
-ineligibility fails the HA gate. An old stateful laptop is therefore excluded
-even if its port answers.
-
-The Worker example sets `SUPPORTED_RUNTIME_CONTRACTS="1"`,
-`REQUIRED_RUNTIME_TRANSPORT="streamable-http-stateless"`, and
-`REQUIRE_COORDINATION="true"`. For an incompatible contract bump, first expand
-the accepted set (for example `"1,2"`), roll every replica, confirm doctor passes,
-then contract the set to the new version. The deployment platform owns immutable
-release pinning, rollout, and rollback. Evermatter deliberately has no cross-machine
-auto-updater, and the readiness contract is independent of Syncthing or any other
-replication product.
+After editing `.env`, restart the service so it reloads the coordination settings.
 
 ## Recall model and re-embedding
 
@@ -1783,7 +1861,8 @@ the new one. A restricted caller never gets the owner's map: its packet is built
 The `budget` block has two sizes. `used_chars` is the prose the packet charges against `max_chars`.
 `serialized_chars` is the length of the packet as the cell builds it, in compact JSON, without the
 `serialized_chars` field itself. A Cloud cell adds its `service_notice` and `update_notice` fields to
-the reply after that count, so the count excludes both. A map item omits `topics` when it has none, and omits
+the reply after that count, and every MCP reply adds its `store` block after it, so the count
+excludes all three. A map item omits `topics` when it has none, and omits
 `lifecycle_class` and `state` when they are unset.
 
 A client that holds the current map can send its `continuity` token back. When the map that the
@@ -1847,7 +1926,7 @@ Apple Silicon gets GPU acceleration for the torch models with **no extra wheels*
 (see "Apple Silicon" below).
 
 **Apple Silicon (MPS / Metal).** Device selection is centralized in
-`exomem.accel.select_device` (priority CUDA → MPS → CPU). The torch models — bge
+`evermatter.accel.select_device` (priority CUDA → MPS → CPU). The torch models — bge
 text embedder, bge reranker, and CLIP — auto-select the Metal GPU when no CUDA is
 present, so interactive `find`, note-write embedding, and CLIP image search run on
 the GPU on an M-series Mac. `PYTORCH_ENABLE_MPS_FALLBACK=1` is set automatically so
@@ -1906,8 +1985,12 @@ I-frame-only metrics pass (PyAV `skip_frame NONKEY`, 64×64 grayscale hash +
 histogram) — no new dependency, and it soft-fails back to the uniform sampler.
 The worker budget stays modest: decoding I-frames of an hour-long 1080p video
 takes seconds, plus at most `EVERMATTER_MAX_VIDEO_KEYFRAMES` (40) full-res seeks.
-Tune boundaries with `EVERMATTER_VIDEO_SCENE_THRESHOLD` (hash bits of 64, default 10)
-and `EVERMATTER_VIDEO_SCENE_MIN_SECS` (default 4). To upgrade already-indexed videos,
+Tune boundaries with `EVERMATTER_VIDEO_SCENE_THRESHOLD` (hash bits, 1 to 64, default 10),
+`EVERMATTER_VIDEO_SCENE_HIST_THRESHOLD` (0 to 2, default 0.35) and
+`EVERMATTER_VIDEO_SCENE_MIN_SECS` (default 4). Each can instead be a key in the mode
+config file: `video_scene_threshold`, `video_scene_hist_threshold` and
+`video_scene_min_secs`. The environment wins, and a change applies to videos processed
+after it. To upgrade already-indexed videos,
 run `evermatter backfill-media` with the flag set — idempotent, and it replaces the
 old uniform CLIP rows with scene-aware ones.
 
@@ -1926,7 +2009,7 @@ re-runs ASR; combine with `--rediarize` to gain both markers in one pass).
 **Install:** `uv sync --extra media --extra diarization`, then build the isolated
 sidecar with `pwsh -File scripts/setup-diarizer.ps1 -Prewarm` on Windows or
 `sh scripts/setup-diarizer.sh --prewarm` on Linux/macOS. On a managed service, run
-`<active release python> -m exomem.diarizer_sidecar --prewarm` once, with the
+`<active release python> -m evermatter.diarizer_sidecar --prewarm` once, with the
 service's `EVERMATTER_STATE_ROOT` when its unit sets one. The sidecar
 venv lives under the machine-local state root, keyed by the sidecar's lock, so a
 release switch keeps it. `scripts/upgrade.sh` builds a new one after a switch to a
@@ -1963,7 +2046,7 @@ Pick the strongest option that fits the situation:
 | Suspect the GitHub OAuth App secret leaked | Rotate the secret at <https://github.com/settings/developers> → your OAuth App (`Evermatter` by default; `exomem` if you created it earlier) → "Generate a new client secret". Update `GITHUB_CLIENT_SECRET` in `.env`, restart the service. |
 | Want to disconnect just claude.ai | Delete the connector in claude.ai → Settings → Connectors. |
 | Want to take the endpoint offline entirely | `tailscale funnel --https=443 off` (or stop the Cloudflare tunnel). The endpoint becomes unreachable from the public internet. |
-| Want to stop the service but leave the public URL configured | Stop the service (e.g. elevated `Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'stop','exomem'`). The tunnel stays up but proxies to nothing. |
+| Want to stop the service but leave the public URL configured | Stop the service (e.g. elevated `Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'stop','evermatter'`; `exomem` on an install that has not moved). The tunnel stays up but proxies to nothing. |
 | Want a clean uninstall | Stop + remove service, turn off the tunnel/Funnel, delete the connector in claude.ai, delete the GitHub OAuth App. |
 
 ### The remote owner binding
@@ -2010,7 +2093,7 @@ the service unit (the supervisor itself, not just an upgrade handoff):
 EVERMATTER_LOCAL_PORT=8764
 ```
 
-`python -m exomem.service_upgrade --runtime-dir <runtime dir> --status` then
+`python -m evermatter.service_upgrade --runtime-dir <runtime dir> --status` then
 reports `local_port`. A malformed value, the public
 port, or a port already in use leaves the local listener closed with a logged
 reason; the public listener is never affected. Both listeners share one ingress,
@@ -2027,7 +2110,7 @@ token are all refused there, and a local token is refused on the public path.
 Issue one token per client, into a new file that only you can read:
 
 ```bash
-evermatter auth issue-local --client home --output ~/.config/exomem/home.token
+evermatter auth issue-local --client home --output ~/.config/evermatter/home.token
 ```
 
 The command needs the same environment as `evermatter auth sessions`
@@ -2066,12 +2149,51 @@ session, remote ones included. Nothing enforces who runs it, so a wrapper for
 agents should never offer `--all`; leave it to the operator.
 
 A client then points at `http://127.0.0.1:8764/mcp` with
-`Authorization: Bearer <token file contents>`. Two helpers use the token file:
+`Authorization: Bearer <token file contents>`. Three helpers use the token file:
 
 - The retrieve hook's REST rung tries the local listener first when
   `EVERMATTER_LOCAL_TOKEN_FILE` names the file and `EVERMATTER_LOCAL_PORT` is set (in the
   hook's environment or `service.env`). For one release it still falls back to
   the key it lifts from `service.env` when the local request fails.
+- `evermatter agenda` prints the owner's whole agenda as one JSON object, for
+  a script: every open item by part, exact counts, and what the service could
+  not check. It reads `EVERMATTER_LOCAL_PORT` from its environment or
+  `service.env`. It opens no vault. `--deadline SECONDS` ends the call sooner;
+  the default and the maximum is 18 seconds.
+  - With `EVERMATTER_LOCAL_TOKEN_FILE` set, the command sends that token.
+  - Without it, a script needs no token file. The command opens its own local
+    session for the one call, labelled `agenda-read`, through the same
+    authority as `evermatter auth issue-local`. The session expires 15 seconds
+    after the call's deadline. The command ends it after the answer, and keeps
+    its token in memory only.
+  - The command reads the session settings (`EVERMATTER_JWT_SIGNING_KEY`,
+    `EVERMATTER_GITHUB_USER_ID`, `EVERMATTER_GITHUB_USERNAME` and any shared
+    session storage) from its environment, else from `service.env`. So it runs
+    as the service's user: unless `service.env` names shared session storage,
+    another user keeps its own session store, so the service refuses its
+    session even when that user can read `service.env`.
+  - The signing key can forge any owner session. Use the command's own
+    session only for a script that runs as the service's user. Give a script
+    under another user, or in a sandbox, a token file instead, never the key.
+  - When the command cannot open its session, it answers
+    `LOCAL_SESSION_UNAVAILABLE`, names what failed, and tells you to set a
+    token file or run it as the service's user. When it
+    cannot end the session, it keeps the answer and adds
+    `diagnostics.local_session` with the session id; the session still
+    expires by itself.
+  - When the service refuses the command's own session, it answers
+    `LOCAL_SERVICE_REFUSED` with cause `session_settings_differ`. Unset any
+    session setting your environment exports, since it overrides
+    `service.env`; restart the service if `service.env` changed after it
+    started; or run the command as the service's user.
+  - Each call revokes and deletes its session after the answer, and removes
+    up to three ended sessions that killed runs left. So repeated calls
+    leave no records behind.
+  - The whole call, the session's setup and cleanup included, ends by the
+    deadline while the session store answers. A session store that stops
+    answering, such as one on a hung mount, holds the command, and nothing
+    prints until it answers. Any unexpected failure prints one JSON error envelope with
+    `AGENDA_READ_FAILED`, never a traceback.
 - `evermatter attach <file> --scope <scope> --category <category>` sends a file's
   bytes to the local `/upload` and prints the handle the service returns. It
   reads `EVERMATTER_LOCAL_TOKEN_FILE` and `EVERMATTER_LOCAL_PORT`, or `--token-file` and
@@ -2216,8 +2338,15 @@ commit itself, after 2 seconds and then after twice the previous wait, up to
 
 A deployment behind Cloudflare Access must let `HEAD`, `PATCH`, `GET` and
 `DELETE` requests to `/upload/sessions/*` through without an Access login.
-These requests carry only the session secret. Creation, a `POST` to
-`/upload/sessions`, still needs the upload credential.
+These requests carry only the session secret. The requests that carry their own
+upload credential — `POST /upload` and `POST /upload/sessions` — also pass
+without an Access login. On a personal server, `save_source` and `save_evidence`
+also need `GET /upload/sessions/sender` to pass without an Access login. Their
+upload command fetches the sender script from this route, which carries no secret.
+
+Evermatter Cloud uses an inline sender. Curl 7.84.0 or later can read the
+gateway's upload verdict. If the verdict is unreadable, use the status lookup
+the sender gives you.
 
 The owner REST key and the static upload token keep working on the public path.
 Their use on a Cloudflare-transited request is logged as
@@ -2458,7 +2587,7 @@ To make a compatibility export:
 ```python
 from datetime import datetime, timezone
 
-from exomem import vault_portability
+from evermatter import vault_portability
 
 context = vault_portability.PortabilityContext(
     cell_id="local", vault_id="archive-1", operation_id="compatible-export-1",
@@ -2513,7 +2642,7 @@ To restore an export:
 ```python
 from datetime import datetime, timezone
 
-from exomem import vault_portability
+from evermatter import vault_portability
 
 context = vault_portability.PortabilityContext(
     cell_id="local", vault_id="archive-1", operation_id="restore-1",
@@ -2591,7 +2720,7 @@ curl -s http://127.0.0.1:8765/health
 ```
 
 ```json
-{"status": "ok", "service": "exomem", "version": "0.25.5",
+{"status": "ok", "service": "evermatter", "version": "0.25.5",
  "install_source": "wheel", "revision": null,
  "torch": "2.13.0", "accelerated": false, "extras": ["embeddings", "media"]}
 ```
@@ -2617,7 +2746,7 @@ version after restart.
 ### The CUDA pin does not survive a PyPI upgrade
 
 `[tool.uv.sources]` pins torch to the `pytorch-cu132` index, but that is **repo
-configuration, not wheel metadata** — it does not travel with the published `exomem` wheel.
+configuration, not wheel metadata** — it does not travel with the published `evermatter` wheel.
 Upgrading a PyPI-backed venv with `uv pip install` therefore resolves torch from default
 PyPI, which on Windows is CPU-only, silently replacing `2.12.0+cu132` with a bare `2.13.0`.
 
@@ -2650,13 +2779,14 @@ resolved log directory instead — see § Logs below).
 the service, so day-to-day restarts don't need UAC:
 
 ```powershell
-sc.exe stop exomem
-sc.exe start exomem
+sc.exe stop evermatter
+sc.exe start evermatter
 $logDir = ((evermatter doctor --json | ConvertFrom-Json).checks | Where-Object { $_.id -eq 'observability' }).details.log_dir
 Get-Content "$logDir\exomem.log" -Tail 6
 ```
 
-(`install-service.ps1` pins `EVERMATTER_LOG_DIR` — `%ProgramData%\exomem\logs` by
+(On an install that has not moved, the service is named `exomem`: use that name in the `sc.exe` commands here.
+`install-service.ps1` pins `EVERMATTER_LOG_DIR` — `%ProgramData%\exomem\logs` by
 default — into the service's environment for a `-Release` install, so its
 `exomem.log` is NOT under the repo checkout's `logs\` folder. `evermatter doctor`
 reports the resolved path directly, which the command above reads rather than
@@ -2670,14 +2800,14 @@ missing.
 On a box still running the pre-rename `kb-mcp` service, `scripts/restart.ps1`
 auto-falls back to that name; use `sc.exe stop/start kb-mcp` for the manual form,
 and see [Renaming an existing `kb-mcp` service](#renaming-an-existing-kb-mcp-service)
-to migrate it to `exomem`.
+to migrate it to `evermatter`.
 
 For a stuck restart (orphan python processes holding port 8765), force-clean:
 
 ```powershell
-sc.exe stop exomem
+sc.exe stop evermatter
 Get-Process python -ErrorAction SilentlyContinue | Stop-Process -Force
-sc.exe start exomem
+sc.exe start evermatter
 ```
 
 ## Logs
@@ -2706,7 +2836,7 @@ sc.exe start exomem
 | claude.ai "Couldn't reach the MCP server" during connector add | OAuth discovery failed | `curl.exe -i https://<your-host>/.well-known/oauth-authorization-server` should return JSON (or run `evermatter doctor --profile remote --probe`, which checks this plus the bare well-known path). If 404, the OAuthProxy isn't mounted — most likely `EVERMATTER_BASE_URL` has a trailing slash or includes `/mcp`. |
 | GitHub redirects to "The redirect_uri MUST match…" error | OAuth App callback URL mismatch | At github.com/settings/developers → your OAuth App (`Evermatter` by default; `exomem` if created earlier), set the callback to exactly `https://<your-host>/auth/callback` (no trailing slash). |
 | GitHub: "The redirect_uri is not associated with this application" on a *second* machine | Reused another host's OAuth App client ID/secret (the app's one callback points at the other host) | Create a per-host OAuth App with callback `https://<this-host>.example.com/auth/callback`, put its client ID/secret in this `.env`, restart the service. See § Deploying on a second machine. |
-| claude.ai connector connects but every tool call returns 401 | Wrong GitHub user | `EVERMATTER_GITHUB_USERNAME` must equal the login of the GitHub account you authorized with. Check the exomem log for `rejecting token for github login=...`. |
+| claude.ai connector connects but every tool call returns 401 | Wrong GitHub user | `EVERMATTER_GITHUB_USERNAME` must equal the login of the GitHub account you authorized with. Check the Evermatter log for `rejecting token for github login=...`. |
 | Existing client receives one `401 invalid_token` after the durable-session cutover | Legacy FastMCP reference JWT is intentionally not dual-read | Complete one final login without deleting or changing the connector URL. If a durable session later gets 401, inspect it with `evermatter auth sessions`. |
 | Authenticated tools return `503` without `WWW-Authenticate` | Authoritative session storage is unavailable or corrupt | Repair the coordinator/network/storage path. Do not reauthorize: a fresh login uses the same unavailable authority. |
 | claude.ai shows "connector failed" | service down (host asleep, service stopped, crash loop) | Check the service status; tail `logs/service.err.log` and `exomem.log` (see § Logs for its resolved path — not always under `logs/`). Multiple startup banners within seconds = orphan python processes — kill them and force-restart. |

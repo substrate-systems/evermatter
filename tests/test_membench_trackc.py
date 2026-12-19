@@ -61,7 +61,7 @@ def test_installer_wires_isolated_claude_home(claude_home) -> None:
     # The wiring lives entirely inside the isolated home.
     assert str(claude_home.settings_path).startswith(str(claude_home.home))
     command = claude_home.wired_command("UserPromptSubmit")
-    wrapper = (claude_home.hooks_dir / "exomem-retrieve-nudge.sh").as_posix()
+    wrapper = (claude_home.hooks_dir / "evermatter-retrieve-nudge.sh").as_posix()
     assert command == f'bash "{wrapper}"'
 
 
@@ -84,7 +84,7 @@ def test_installer_wires_isolated_codex_home() -> None:
 def test_suite_premises_match_hook_source() -> None:
     """The predeclared cases' premises hold against the shipped gate source
     (guards against silent gate edits invalidating the frozen suite)."""
-    from evermatter._hooks import exomem_retrieve_nudge as nudge
+    from evermatter._hooks import evermatter_retrieve_nudge as nudge
 
     # cp12's prompt really is control-shaped AND above the control window.
     cp12 = case_by_id("cp12")
@@ -195,7 +195,7 @@ def test_summary_reports_expectation_mismatch_as_gate_limit() -> None:
 # ------------------------------------------------------- injection ladder
 
 
-def test_injection_cli_rung_and_degradation(claude_home, monkeypatch) -> None:
+def test_injection_cli_rung_and_degradation(monkeypatch) -> None:
     # These drivers run the wired hook the way a client does -- through
     # `bash -c` against a `#!/bin/sh` wrapper. Windows registers the same
     # `bash ~/.claude/hooks/<w>.sh` command and has no shell to honour it,
@@ -203,6 +203,8 @@ def test_injection_cli_rung_and_degradation(claude_home, monkeypatch) -> None:
     require_posix_executable_scripts()
     workdir = make_workdir("inject")
     try:
+        home = create_hook_home("claude", base=workdir)
+        injection_ladder.lift_time_limits(home)
         state_root = workdir / "external-state"
         monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state_root))
         seeded = injection_ladder.build_seeded_vault(workdir)
@@ -215,7 +217,7 @@ def test_injection_cli_rung_and_degradation(claude_home, monkeypatch) -> None:
         seeded.env["EVERMATTER_STATE_ROOT"] = str(state_root)
         # Happy path: CLI rung reachable -> stub block cites corpus content.
         happy = injection_ladder.run_injection(
-            claude_home, seeded, state_home=workdir / "state-happy"
+            home, seeded, state_home=workdir / "state-happy"
         )
         assert happy.fired, happy.raw_stdout
         assert happy.result_kind == "injected", happy.raw_stdout
@@ -228,10 +230,10 @@ def test_injection_cli_rung_and_degradation(claude_home, monkeypatch) -> None:
         assert happy.context.startswith(injection_ladder.REMINDER_PREFIX)
 
         # Degradation: CLI executable unresolvable (PATH without the shim;
-        # the hook resolves via shutil.which — exomem_retrieve_nudge.py:295)
+        # the hook resolves via shutil.which — evermatter_retrieve_nudge.py:295)
         # -> reminder-only floor, never an error.
         degraded = injection_ladder.run_injection(
-            claude_home, seeded, state_home=workdir / "state-degraded", break_cli=True
+            home, seeded, state_home=workdir / "state-degraded", break_cli=True
         )
         assert degraded.fired
         assert degraded.result_kind == "reminder_floor"
@@ -273,7 +275,7 @@ def test_checkpoint_round_trip_cross_client_shared_home() -> None:
     # so there is nothing here for the platform to execute.
     require_posix_executable_scripts()
     result = checkpoint_driver.round_trip("claude", "codex")
-    # Contract (exomem_continuation_checkpoint.py lines 316-317, 2845-2850):
+    # Contract (evermatter_continuation_checkpoint.py lines 316-317, 2845-2850):
     # per-client state roots + client/state-root binding checks make a claude
     # checkpoint invisible to codex even in one shared EVERMATTER_HOOK_HOME.
     assert result.cross_client

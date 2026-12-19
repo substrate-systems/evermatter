@@ -15,7 +15,7 @@ import pytest
 
 from evermatter import client_config, cloud_address, doctor, install_hook, rename_migration
 from evermatter.__main__ import main
-from evermatter._hooks import exomem_retrieve_nudge as retrieve
+from evermatter._hooks import evermatter_retrieve_nudge as retrieve
 
 LEGACY_BLOCK = (
     f"{client_config.LEGACY_LEARNING_BEGIN}\nold wording\n{client_config.LEGACY_LEARNING_END}\n"
@@ -427,13 +427,22 @@ def _use_plugin_rule_for_doctor(
     )
 
 
+@pytest.mark.parametrize(
+    "enabled_plugins",
+    [
+        # An existing install keeps the marketplace name it was added with; a new one
+        # reads `@evermatter`. Neither counts as the `exomem` plugin the rule names.
+        {"evermatter@exomem": True, "exomem@exomem": False},
+        {"evermatter@evermatter": True},
+        # A same-named plugin under another marketplace is not our install.
+        {"exomem@other-marketplace": True},
+    ],
+)
 def test_doctor_warns_about_a_plugin_rule_once_only_the_evermatter_plugin_is_enabled(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled_plugins: dict[str, bool]
 ) -> None:
     install = Install(tmp_path)
-    _use_plugin_rule_for_doctor(
-        install, monkeypatch, enabled_plugins={"evermatter@exomem": True, "exomem@exomem": False}
-    )
+    _use_plugin_rule_for_doctor(install, monkeypatch, enabled_plugins=enabled_plugins)
 
     check = doctor._check_legacy_tool_references()  # noqa: SLF001
 
@@ -442,11 +451,16 @@ def test_doctor_warns_about_a_plugin_rule_once_only_the_evermatter_plugin_is_ena
     assert "`mcp__plugin_evermatter_evermatter__`" in (check.remediation or "")
 
 
+@pytest.mark.parametrize(
+    "enabled_plugins",
+    # A `@evermatter` install id is recognised exactly like a `@exomem` one.
+    [{"exomem@exomem": True}, {"exomem@evermatter": True}],
+)
 def test_doctor_passes_a_plugin_rule_while_the_exomem_plugin_is_enabled(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled_plugins: dict[str, bool]
 ) -> None:
     install = Install(tmp_path)
-    _use_plugin_rule_for_doctor(install, monkeypatch, enabled_plugins={"exomem@exomem": True})
+    _use_plugin_rule_for_doctor(install, monkeypatch, enabled_plugins=enabled_plugins)
 
     check = doctor._check_legacy_tool_references()  # noqa: SLF001
 

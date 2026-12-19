@@ -1,4 +1,4 @@
-# Grants the invoking user start/stop rights on the exomem service so future
+# Grants the invoking user start/stop rights on the Evermatter service so future
 # restarts don't require UAC. Idempotent — re-running with the ACE already
 # present is a no-op.
 #
@@ -10,10 +10,10 @@ param([string]$ServiceName = "")
 
 $ErrorActionPreference = "Stop"
 . "$PSScriptRoot\_service-common.ps1"
-$resolved = Resolve-ExomemServiceName -ServiceName $ServiceName
+$resolved = Resolve-EvermatterServiceName -ServiceName $ServiceName
 if (-not $resolved) {
-    $lookedFor = if ($ServiceName) { $ServiceName } else { $script:ExomemServiceNames -join ", " }
-    throw "No exomem service is registered (looked for: $lookedFor)."
+    $lookedFor = if ($ServiceName) { $ServiceName } else { $script:EvermatterServiceNames -join ", " }
+    throw "No Evermatter service is registered (looked for: $lookedFor)."
 }
 $ServiceName = $resolved
 

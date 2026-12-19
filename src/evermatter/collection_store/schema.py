@@ -54,7 +54,9 @@ if TYPE_CHECKING:
 TIMELINE_SCHEMA_VERSION = 22
 #: The schema that records the id each page waiting for derivation claims; its number lives only here too.
 ID_CLAIMS_SCHEMA_VERSION = 23
-SCHEMA_VERSION = ID_CLAIMS_SCHEMA_VERSION
+#: The schema that adds the dated-row index; its number lives only here, like the two above.
+DATE_INDEX_SCHEMA_VERSION = 24
+SCHEMA_VERSION = DATE_INDEX_SCHEMA_VERSION
 #: The first schema with the store-mode tables, ``VAULT_STORE_TABLES``.
 VAULT_STORE_SCHEMA_VERSION = 15
 #: The last schema that changed a table that a store-mode page read reads: 16 gave pages their mtime. A store
@@ -66,6 +68,9 @@ VAULT_STORE_READ_SCHEMA_VERSION = 16
 #: manifest's optional IDs (0.114.0) treats an unknown ID the same way, so an ID for schema 11
 #: would refuse 0.119.0 and 0.120.0, which read it; the launcher's schema check covers 11.
 FIRST_GUARDED_SCHEMA_VERSION = 12
+
+# Effects and row versions can name this transaction before its event is recorded.
+NEXT_TXN_ID_SQL = "SELECT COALESCE(MAX(txn_id), 0) + 1 FROM txns"
 
 META_SCHEMA_VERSION = "schema_version"
 META_STORE_ID = "store_id"
@@ -150,6 +155,8 @@ TABLES = (
     "timeline_points",
     "field_span_state",
     "field_spans",
+    "item_dates",
+    "item_date_state",
     *VAULT_STORE_TABLES,
 )
 _V1_APPEND_ONLY_TABLES = (
@@ -163,9 +170,10 @@ _V1_APPEND_ONLY_TABLES = (
 APPEND_ONLY_TABLES = (*_V1_APPEND_ONLY_TABLES, "version_identity", "import_members", "typed_field_epochs", "typed_value_formats",
                       "store_audit", "version_source_bindings", "version_effective", "timeline_points")
 
-#: The declared-reference inverse index (schema 17) and the per-field span index (timeline schema). They
-#: derive from items, so the replica leaves them empty and warms a rebuilt state instead of trusting a copied one.
-DERIVED_INDEX_TABLES = ("item_references", "field_spans", "field_span_state")
+#: The declared-reference inverse index (schema 17), the per-field span index (timeline schema) and the dated-row
+#: index (schema 24). They derive from items, so the replica leaves them empty and warms a rebuilt state instead
+#: of trusting a copied one. ``item_date_state`` copies and resets to warming, as ``item_reference_state`` does.
+DERIVED_INDEX_TABLES = ("item_references", "field_spans", "field_span_state", "item_dates")
 
 _TABLES_V1 = (
     """
@@ -367,6 +375,8 @@ _CONFLICT_KEYS = {
                             ("collection_id", "generation", "field_ordinal", "format_json")),
     "version_effective": (("row_id", "row_version"),),
     "timeline_points": (("row_id", "field_path", "txn_id"),),
+    # The sensitivity lineage's assessment log (`sensitivity_lineage.ASSESSMENTS`), outside the owner object.
+    "sensitivity_assessments": (("seq",),),
 }
 
 
@@ -1492,6 +1502,52 @@ def _add_id_claims(conn: sqlite3.Connection) -> None:
     derivation.fill_claims(conn)
 
 
+def _add_item_dates(conn: sqlite3.Connection) -> None:
+    """Add the dated-row index that the recall agenda reads, with its build state.
+
+    ``item_dates`` holds, for a row of a plan or of a collection that declares ``dated``, the row's start,
+    finish and due value and its status or state. It holds no title: the agenda decodes the rows it serves.
+    Each date is the ISO date of a date field or the UTC instant of a datetime field, and its ``_kind`` says
+    which, so that a read compares each kind with the owner's local day in the form that kind holds. The
+    index derives from items, so a snapshot copies it empty and a store builds it again; a collection with no
+    ``item_date_state`` row, or one with ``ready=0``, is warming and the agenda says so. The upgrade seeds a
+    warming state row for each collection the index serves, so the serving backfill builds it.
+    """
+    conn.execute("""CREATE TABLE item_dates(
+      row_id INTEGER PRIMARY KEY,
+      collection_id TEXT NOT NULL,
+      family TEXT NOT NULL CHECK(family IN ('planning','records')),
+      status TEXT,
+      starts TEXT,
+      starts_kind TEXT CHECK(starts_kind IN ('date','datetime')),
+      finishes TEXT,
+      finishes_kind TEXT CHECK(finishes_kind IN ('date','datetime')),
+      due TEXT,
+      due_kind TEXT CHECK(due_kind IN ('date','datetime')),
+      window_pivot INTEGER,
+      CHECK((starts IS NULL) = (starts_kind IS NULL)),
+      CHECK((finishes IS NULL) = (finishes_kind IS NULL)),
+      CHECK((due IS NULL) = (due_kind IS NULL))
+    ) STRICT""")
+    # Point dates use two-sided ranges; ongoing windows seek a pivot before applying the endpoint bound.
+    conn.execute("CREATE INDEX item_dates_by_start ON item_dates(family, collection_id, starts_kind, starts)")
+    conn.execute("CREATE INDEX item_dates_by_due ON item_dates(family, collection_id, due_kind, due)")
+    conn.execute("CREATE INDEX item_dates_by_status ON item_dates(family, collection_id, status)")
+    conn.execute("CREATE INDEX item_dates_window_by_start ON item_dates(collection_id,window_pivot,starts_kind,starts)"
+                 " WHERE family='records' AND window_pivot IS NOT NULL")
+    conn.execute("CREATE INDEX item_dates_window_by_finish ON item_dates("
+                 "collection_id,window_pivot,finishes_kind,finishes) WHERE family='records' AND window_pivot IS NOT NULL")
+    conn.execute("""CREATE TABLE item_date_state(
+      collection_id TEXT PRIMARY KEY,
+      built_through INTEGER NOT NULL,
+      ready INTEGER NOT NULL CHECK(ready IN (0,1)),
+      cause TEXT NOT NULL
+    ) STRICT, WITHOUT ROWID""")
+    from . import date_index
+
+    date_index.seed_missing(conn)
+
+
 def compatibility_ids(version: int | None = None) -> tuple[str, ...]:
     """The state compatibility ids that a store at ``version`` requires of a release that opens it.
 
@@ -1554,12 +1610,11 @@ HELD_BY_COLLECTION_INDEX = (
     "CREATE INDEX IF NOT EXISTS held_candidates_by_collection ON held_candidates(collection_id, held_id)")
 
 
-#: The case key of each stored page and binary path (design D15 step 1). A side table that is not a revision:
-#: no column joins the page or binary tables, so a release without it reads and writes them as before, and
-#: its next start's fill (`vault_store.path_keys.fill`) catches up. The index serves the case check's seeks.
+#: The path and Markdown name keys live apart from the canonical page and binary tables.
+#: An older release can write those tables. The next writer fills the keys it left out.
 STORE_PATH_KEYS = (
     "CREATE TABLE IF NOT EXISTS store_path_keys("
-    "path TEXT PRIMARY KEY, path_key TEXT NOT NULL) STRICT, WITHOUT ROWID",
+    "path TEXT PRIMARY KEY, path_key TEXT NOT NULL, name_key TEXT) STRICT, WITHOUT ROWID",
     "CREATE INDEX IF NOT EXISTS store_path_keys_by_key ON store_path_keys(path_key, path)",
 )
 

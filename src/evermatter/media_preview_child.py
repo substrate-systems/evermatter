@@ -64,7 +64,7 @@ def _limit(kind: int, maximum: int) -> None:
 
 
 def _answer(meta: dict, payload: bytes = b"") -> int:
-    """One whole frame on stdout: the length-prefixed metadata, then the JPEG bytes it describes."""
+    """One whole frame on stdout: the length-prefixed metadata, then the image bytes it describes."""
     head = json.dumps(meta, separators=(",", ":")).encode()
     out = memoryview(struct.pack("!I", len(head)) + head + payload)
     while out:
@@ -72,11 +72,11 @@ def _answer(meta: dict, payload: bytes = b"") -> int:
     return 0
 
 
-def _view() -> int:
-    """Decode one image read as seekable stdin for `read_media`, answering with a bounded frame.
+def _view(*, box_download: bool = False) -> int:
+    """Decode one image as seekable stdin, answering with a bounded frame.
 
-    argv: ``view <suffix> <max_side|0> <x,y,w,h|-> <inline_bytes> <inline_side>
-    <memory_limit> <deadline>``. The original arrives on stdin exactly as the preview
+    argv: ``view <suffix> <request> <memory_limit> <deadline>``, where ``request`` is the
+    `image_view.ViewRequest` as JSON. The original arrives on stdin exactly as the preview
     codecs take it: the parent's unlinked file, so no path exists to leak or clean up.
     Error codes travel in the frame: the parent composes the refusal text, which needs
     the serving surface's call spelling it cannot see here.
@@ -87,41 +87,45 @@ def _view() -> int:
         import PIL.Image  # noqa: F401  # imported before the limits below: a codec load must not count against them
     except ImportError as error:
         return _answer(image_view.render_failure(error))
-    suffix, max_side, region, inline_bytes, inline_side, memory_limit, deadline = sys.argv[2:]
+    suffix, request_json, memory_limit, deadline = sys.argv[2:]
+    request = image_view.ViewRequest.from_json(request_json)
     remaining = float(deadline) - time.monotonic()
     if remaining <= 0:
         return 1
-    signal.signal(signal.SIGALRM, signal.SIG_DFL)
-    signal.setitimer(signal.ITIMER_REAL, remaining)
-    inline_limit = int(inline_bytes)
-    import resource
+    if os.name == "posix":
+        import resource
 
-    _limit(resource.RLIMIT_DATA, int(memory_limit))
-    _limit(resource.RLIMIT_AS, int(memory_limit))
-    _limit(resource.RLIMIT_FSIZE, image_view.FRAME_META_MAX + inline_limit)
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.setitimer(signal.ITIMER_REAL, remaining)
+        _limit(resource.RLIMIT_DATA, int(memory_limit))
+        _limit(resource.RLIMIT_AS, int(memory_limit))
+        # The first image may reach the inline bound and the rest stop at the call's.
+        _limit(resource.RLIMIT_FSIZE, 4 + image_view.FRAME_META_MAX + request.inline_bytes + request.call_bytes)
+    else:
+        import msvcrt
+
+        # A Personal link encodes one bounded image, and its parent owns the Windows deadline.
+        msvcrt.setmode(0, os.O_BINARY)
+        msvcrt.setmode(1, os.O_BINARY)
     source = sys.stdin.buffer
     if not source.seekable():
         return 1
     source.seek(0)
 
     try:
-        crop = None if region == "-" else image_view.Region(*(float(v) for v in region.split(",")))
-        original, size, taken_at, jpeg, shrunk = image_view.render_view(
-            source, suffix, int(max_side) or None, crop, inline_limit, int(inline_side)
-        )
+        rendered = image_view.render_view(source, suffix, request, box_download=box_download)
     except Exception as error:
         frame = image_view.render_failure(error)
         if frame is None:
             raise
         return _answer(frame)
-    return _answer(
-        {"original": list(original), "size": list(size), "taken_at": taken_at, "shrunk": shrunk},
-        jpeg,
-    )
+    return _answer(*image_view.frame_of(rendered))
 
 
 def main() -> int:
-    # This platform must provide both a bounded allocation and a real-time kill.
+    if sys.argv[1] == "box":
+        return _view(box_download=True)
+    # Cloud requires both a bounded allocation and a real-time kill inside the child.
     if os.name != "posix":
         return 1
     import resource

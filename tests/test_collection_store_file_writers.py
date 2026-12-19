@@ -9,6 +9,7 @@ vault that the service serves, through the call its owner or agent makes.
 
 from __future__ import annotations
 
+import threading
 from contextlib import closing
 
 import pytest
@@ -41,7 +42,7 @@ EPISODE = "ep-" + "5e" * 16
 
 
 def migrated(root, capsys):
-    """The legacy vault after `exomem collections migrate --apply`, served by the service."""
+    """The legacy vault after `evermatter collections migrate --apply`, served by the service."""
     assert migrate(root, "apply") == 0 and printed(capsys)["status"] == "marker_admitted"
     return start_service(root)
 
@@ -853,8 +854,17 @@ def test_a_prepared_store_leaf_advances_the_commit_generation_once_like_a_page_l
         record_an_episode(root)
         bumps = []
         advance = writer_lease._bump_commit_generation
-        monkeypatch.setattr(writer_lease, "_bump_commit_generation", lambda *a, **k: (bumps.append(1), advance(*a, **k))[1])
+
+        def counted(*a, **k):
+            bumps.append((threading.get_ident(), k.get("operation")))
+            return advance(*a, **k)
+
+        monkeypatch.setattr(writer_lease, "_bump_commit_generation", counted)
         episode(root, action="prepare", candidate="work", proposal=leaf_into_work(container_of(root)))
-        assert len(bumps) == 1
+        # The running service also commits on its own threads; a nested boundary inside the
+        # command runs on the command's thread, whatever operation it names.
+        command_threads = {ident for ident, operation in bumps if operation == "episode_memory"}
+        assert len(command_threads) == 1
+        assert [operation for ident, operation in bumps if ident in command_threads] == ["episode_memory"]
     finally:
         service.stop()

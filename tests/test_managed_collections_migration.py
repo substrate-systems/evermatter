@@ -60,7 +60,14 @@ from evermatter import (
 )
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import authority, capability, chain, connection, custody, legacy_import
+from evermatter.collection_store import (
+    authority,
+    capability,
+    chain,
+    connection,
+    custody,
+    legacy_import,
+)
 from evermatter.governance.principal import library_scope
 from evermatter.lease_coordinator import create_app
 
@@ -103,7 +110,8 @@ def service(tmp_path, monkeypatch, coordinator_url):
     monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
     monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
     for name, value in {
-        "EVERMATTER_VAULT_PATH": str(tmp_path / "vault"), "EVERMATTER_WRITER_LEASE_URL": coordinator_url,
+        "EVERMATTER_VAULT_PATH": str(tmp_path / "vault"), "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": coordinator_url,
         "EVERMATTER_WRITER_LEASE_VAULT_ID": "managed", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
         "EVERMATTER_WRITER_LEASE_TOKEN": "lease", "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-service"),
         "EVERMATTER_WRITER_LEASE_PREFERRED": "1",
@@ -203,9 +211,9 @@ class Handoff(Launcher):
         # The standby is simulated, so no process shows that it runs. It runs until the handoff ends.
         return True
 
-    async def stop(self, timeout):
+    async def stop(self, timeout, *, kill_after=None):
         self.serving = False
-        await super().stop(timeout)
+        await super().stop(timeout, kill_after=kill_after)
 
     async def start_standby(self, target, timeout):
         # What the standby process runs as the last step of its warm, beside the serving worker,

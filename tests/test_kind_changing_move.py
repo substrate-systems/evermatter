@@ -529,9 +529,9 @@ def test_one_compiled_type_for_another_inside_its_folder_stays_an_ordinary_edit(
     root, call = _served(tmp_path, monkeypatch)
     _profile(root)
 
-    preview = _set_field(call, {"type": "insight"}, preview=True)
+    # The page has no relation; the reason settles that review, so the preview judges only the retype.
+    preview = _set_field(call, {"type": "insight"}, preview=True, unlinked_reason="A profile kept on its own.")
 
-    # The preview carries the page's own review (a relation it lacks), as any edit of this page does.
     assert "error" not in preview, preview
     assert (preview["old_value"], preview["new_value"]) == ("profile", "insight")
     assert preview["semantic"]["transition_token"]
@@ -589,11 +589,12 @@ def test_the_move_call_a_compiled_type_mismatch_names_reaches_the_agent_whole(
     root, call = _served(tmp_path, monkeypatch)
     _profile(root)
 
-    finding = _set_field(call, {"type": "gadget"}, preview=True)["semantic"]["contract_result"]["blocking_findings"][0]
+    # The preview refuses what its commit refuses, leading with the mismatch and its move.
+    error = _set_field(call, {"type": "gadget"}, preview=True)["error"]
 
-    assert finding["code"] == "COMPILED_TYPE_MISMATCH"
-    assert "\u2026" not in finding["remediation"]
-    assert finding["remediation"].endswith("'fields': {'type': 'entity', 'entity_type': '<type>'}}).")
+    assert error["code"] == "COMPILED_TYPE_MISMATCH"
+    assert "\u2026" not in error["message"]
+    assert "'fields': {'type': 'entity', 'entity_type': '<type>'}})." in error["message"]
 
 
 ORGANIZATION = "Knowledge Base/Entities/Organizations/Cy Dock.md"
@@ -792,10 +793,11 @@ def test_a_root_vault_refuses_a_kind_change_across_folders_and_edits_one_inside_
     root, call = _served_in_root_layout(tmp_path, monkeypatch)
     _page(root, "Profiles/Cy Dock.md", _profile_text(memory_refs.new_id()))
 
-    def retype(note: str, fields: dict) -> dict:
+    def retype(note: str, fields: dict, **arguments) -> dict:
         return call(
             "edit_note",
-            {"note": note, "why": "change the kind", "action": "set_fields", "fields": fields, "preview": True},
+            {"note": note, "why": "change the kind", "action": "set_fields", "fields": fields, "preview": True,
+             **arguments},
         )
 
     entity = retype("Profiles/Cy Dock.md", {"entity_type": "person"})["error"]
@@ -804,7 +806,8 @@ def test_a_root_vault_refuses_a_kind_change_across_folders_and_edits_one_inside_
     assert "'new_path': 'Entities/People/Cy Dock.md'" in entity["message"]
 
     # One compiled type for another stays an edit: both sit in the compiled areas of this vault.
-    compiled = retype("Profiles/Cy Dock.md", {"type": "insight"})
+    # The page has no relation; the reason settles that review, so the preview judges only the retype.
+    compiled = retype("Profiles/Cy Dock.md", {"type": "insight"}, unlinked_reason="A profile kept on its own.")
     assert "error" not in compiled, compiled
     assert (compiled["old_value"], compiled["new_value"]) == ("profile", "insight")
 

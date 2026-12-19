@@ -8,6 +8,28 @@ import yaml
 from evermatter import knowledge_packs
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"schema_version": 1, "selected_pack_ids": 5}',
+        b"\xff",
+        b'{"schema_version": 2, "choices": ["technical"]}',
+        b'{"selected_pack_ids": ["technical"]}',
+    ],
+    ids=["not-a-list", "invalid-utf8", "unknown-version", "no-version"],
+)
+def test_invalid_saved_packs_report_the_read_failure(tmp_path: Path, body: bytes) -> None:
+    path = tmp_path / "Knowledge Base/_Packs/selected-packs.json"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(body)
+
+    state = knowledge_packs.selected_pack_state(tmp_path)
+
+    assert state["manifest_present"]
+    assert state["warnings"]
+    assert path.read_bytes() == body
+
+
 def test_default_entity_types_accept_vault_defined_ids(tmp_path: Path) -> None:
     path = tmp_path / "Knowledge Base" / "_Schema" / "entity-types.yaml"
     path.parent.mkdir(parents=True)

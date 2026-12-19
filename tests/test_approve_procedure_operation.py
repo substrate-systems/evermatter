@@ -39,6 +39,7 @@ from evermatter import (
     memory_refs,
     procedure_approval,
     procedure_approval_operation,
+    serving_vault,
     writer_lease,
 )
 from evermatter import server as server_module
@@ -226,7 +227,8 @@ def test_a_stale_version_is_refused_and_names_the_fix(vault, mcp) -> None:
     # No `retry` can name the fix, so the message carries it between the cause and the fate.
     assert refused["error"]["message"] == (
         "The page changed since it was read. "
-        "Read the page again, then approve its current content_hash. Nothing was saved."
+        "Read the page again, then approve its current content_hash. Nothing was saved. "
+        + serving_vault.FAILED_WRITE_RULE
     )
     assert "retry" not in refused["error"]
     assert not ref_directory(vault).exists()
@@ -304,6 +306,17 @@ def test_every_route_refuses_an_input_that_no_action_accepts(vault, capsys, argu
     assert error["code"] == "APPROVE_PROCEDURE_INVALID"
     assert fix in f"{error['message']} {error['remediation']}"
     assert not (vault / KB / "_Approvals").exists()
+
+
+@pytest.mark.parametrize("ref", ["Knowledge Base/Skills/reading/SKILL.md", "Skills/reading/SKILL", "SKILL.md"])
+def test_a_skill_page_path_is_refused_with_the_two_ways_to_switch_a_skill_off(ref) -> None:
+    """An agent that wants a skill off tries revoke with the page's path; the file name alone tells the refusal what to say."""
+    with pytest.raises(OpError) as refused:
+        procedure_approval_operation.check_arguments("revoke", ref, None)
+
+    assert refused.value.code == "APPROVE_PROCEDURE_INVALID"
+    assert "does not switch a skill off" in refused.value.message
+    assert "`disable-model-invocation: true`" in refused.value.remediation and "pack.disable" in refused.value.remediation
 
 
 def test_the_shared_check_refuses_an_action_that_is_not_an_approval_action() -> None:

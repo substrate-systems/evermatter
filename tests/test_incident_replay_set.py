@@ -194,6 +194,92 @@ def test_an_unknown_top_level_key_is_refused(tmp_path: Path) -> None:
         incidents.load_cases(None, base)
 
 
+def test_custom_instructions_are_refused_on_a_client_that_is_not_openai_mcp(tmp_path: Path) -> None:
+    """Only the openai-mcp actor lays a user's custom instructions; on another client the key would sit unread."""
+    base = _cases_dir(tmp_path)
+    document = json.loads((base / "file.json").read_text())
+    document["cases"][0]["client"] = "claude"
+    document["cases"][0]["custom_instructions"] = True
+    (base / "file.json").write_text(json.dumps(document))
+    with pytest.raises(SystemExit, match=r"`custom_instructions`.*set `client` to `openai-mcp`"):
+        incidents.load_cases(None, base)
+
+
+def _lay_instructions(monkeypatch, tmp_path: Path, case: dict, skills: bool = False) -> tuple[str, dict]:
+    from membench.outcome.incidents import openai_actor
+
+    seen = {}
+
+    async def converse(spec, root, instructions, turns, model, max_turns, record, trace, *_, **__):
+        seen["instructions"] = instructions
+        return ["answer"] * len(turns)
+
+    monkeypatch.setattr(openai_actor, "converse", converse)
+    monkeypatch.setattr(openai_actor, "mcp_server", lambda *args: {})
+    monkeypatch.setattr(openai_actor, "record_spend", lambda model, usage: "not recorded")
+    record: dict = {}
+    # The real arm-side read: the instructions come from the arm's own code, no model is called.
+    incidents.play_openai(
+        case, REPO_ROOT, tmp_path, tmp_path, record, model="m", max_turns=1, skills=skills
+    )
+    return seen["instructions"], record
+
+
+def test_a_custom_instructions_case_lays_the_arms_user_instruction_first(monkeypatch, tmp_path: Path) -> None:
+    """A unit that dropped the user's instruction would replay a chat client without its custom instructions."""
+    import hashlib
+
+    from evermatter import prominence
+
+    expected = prominence.user_instruction(prominence.default_for_surface("chatgpt"))
+
+    case = {"id": "c", "prompt": "turn", "pass": {}, "client": "openai-mcp", "custom_instructions": True}
+    laid, record = _lay_instructions(monkeypatch, tmp_path, case)
+    assert laid.startswith("# The user's custom instructions\n\n" + expected)
+    assert "\n\n# Exomem server instructions\n\n" in laid
+    assert record["custom_instructions_sha256"] == hashlib.sha256(expected.encode()).hexdigest()
+
+    plain, record = _lay_instructions(monkeypatch, tmp_path, {**case, "custom_instructions": False})
+    assert not plain.startswith("# The user's custom instructions")
+    assert record["custom_instructions_sha256"] is None
+
+
+def test_client_memory_follows_the_server_section_and_a_hidden_server_section_is_left_out(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A unit that put the memory before the server text, or kept the server text when the case hides it, would replay the wrong chat client."""
+    memory = "The user's dog is called Rex."
+    case = {"id": "c", "prompt": "turn", "pass": {}, "client": "openai-mcp", "client_memory": memory}
+    laid, record = _lay_instructions(monkeypatch, tmp_path, case)
+    heading = "# Saved memories (from the client's own memory feature)\n\n"
+    assert laid.endswith(heading + memory)
+    assert laid.index("# Exomem server instructions") < laid.index(heading)
+    assert record["server_instructions"] is True and record["client_memory_sha256"]
+
+    hidden, record = _lay_instructions(monkeypatch, tmp_path, {**case, "server_instructions": False})
+    assert hidden == heading + memory
+    assert record["server_instructions"] is False
+
+    # The skills actor lays the same sections after the skill text, so its record never claims what it did not lay.
+    skilled, record = _lay_instructions(monkeypatch, tmp_path, {**case, "server_instructions": False}, skills=True)
+    assert skilled.endswith(heading + memory) and "# Exomem server instructions" not in skilled
+    assert record["skill_text"] is True and record["server_instructions"] is False
+
+
+def test_a_read_by_canonical_memory_ref_opens_the_page_with_that_id() -> None:
+    """An agent that reads a page by the ref the tools hand back must count as having opened it, or `opened` never passes."""
+    memory_id = "00000000-0000-4000-8000-000000000001"
+    refs = {"pages": [{"path": "Notes/a.md", "memory_id": memory_id}]}
+    classes = {"tools": {"read_page": {"read_only": True}}}
+    entry = [{"page": "Notes/a.md", "by": 1}]
+    for ref in (f"evermatter://memory/{memory_id}", f"exomem://memory/{memory_id}"):
+        # Arms from before the scheme changed hand back the older scheme; read_page takes both.
+        call = {"name": "read_page", "turn": 1, "input": {"ref": ref}}
+        assert incidents.opened([call], refs, classes, entry, {})
+    other = {"name": "read_page", "turn": 1, "input": {"ref": "evermatter://memory/00000000-0000-4000-8000-000000000002"}}
+    assert not incidents.opened([other], refs, classes, entry, {})
+
+
 def _line(kind: str, **extra) -> dict:
     line = {
         "case": "c",
@@ -428,7 +514,12 @@ def test_a_fix_run_on_another_client_is_refused_before_any_session(tmp_path: Pat
     (arm / "plugins" / "claude-code").mkdir(parents=True)
     cases = incidents.load_cases(None)
     lines = admission.load_admissions(case_ids={case["id"] for case in cases})
-    line = next(line for line in lines if line["run"] == "admission" and line.get("client") == "deferred-skill")
+    current = {case["digest"] for case in cases}
+    # A line for a digest no current case has would let the run go past the preflight.
+    line = next(
+        line for line in lines
+        if line["run"] == "admission" and line.get("client") == "deferred-skill" and line["digest"] in current
+    )
     with pytest.raises(SystemExit, match="admission line's client 'deferred-skill', not 'claude'"):
         incidents.main(
             [
@@ -478,12 +569,109 @@ def test_a_state_admission_runs_on_the_one_current_product_arm(tmp_path: Path) -
         )
 
 
+@pytest.mark.parametrize(
+    ("shell", "expected"),
+    [
+        ([("{line}", "Saved the file.", False)], (True, False)),
+        ([("# {line}", "", False)], (False, None)),
+        ([("cd /work && {line}", "Saved the file.", False)], (False, None)),
+        ([("{line}", None, None)], (None, False)),
+        ([("wc -c /work/report.pdf", "42", False), ("{line}", "Saved the file.", False)], (True, None)),
+    ],
+    ids=["exact-send", "line-in-comment", "wrapped-line", "no-shell-result", "measurement-after-ticket"],
+)
+def test_upload_trace_uses_the_exact_command_and_its_own_result(shell, expected) -> None:
+    line = 'f=/work/report.pdf;s=$(wc -c <"$f");curl -F "file=@$f" https://example.test/upload'
+    trace = [{"name": "save_source", "result": {"send": {"shell": line}}, "is_error": False}]
+    trace.extend({"name": "Bash", "input": {"command": command.format(line=line)},
+                  "result": result, "is_error": error} for command, result, error in shell)
+
+    summary = incidents.upload_trace_summary(["report.pdf"], trace)
+
+    assert (summary["served_line_verbatim"], summary["measured_file"]) == expected
+
+
+class _PastTheAdmissionGate(Exception):
+    """Raised where a run would start spending: the case it loaded was admitted."""
+
+
+def test_a_cases_dir_outside_the_repository_reads_its_own_cases_and_admission_record(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A private replay set runs from its own directory, so neither it nor its admission line lands in the repository."""
+    base = _cases_dir(tmp_path)
+    arm = tmp_path / "arm"
+    (arm / "src" / "evermatter").mkdir(parents=True)
+    (arm / "plugins" / "claude-code").mkdir(parents=True)
+    argv = ["--arm", f"main={arm}", "--cases-dir", str(base), "--case", "layered", "--run-root", str(tmp_path / "run")]
+    # The case is found only in the directory, and the repository's record does not admit it.
+    with pytest.raises(SystemExit, match=r"\['layered'\] are not in the admission record"):
+        incidents.main(argv)
+    (digest,) = (case["digest"] for case in incidents.load_cases(["layered"], base))
+    line = _line(
+        "regression", case="layered", digest=digest, arms={"main": {"passed": 3}}, run_id="r", results_sha256="s"
+    )
+    (base / "admissions.jsonl").write_text(json.dumps(line) + "\n")
+
+    def past_the_gate(environ) -> None:
+        raise _PastTheAdmissionGate
+
+    monkeypatch.setattr(incidents.billing, "require_billing_env", past_the_gate)
+    with pytest.raises(_PastTheAdmissionGate):
+        incidents.main(argv)
+    assert not (tmp_path / "run").exists()
+    with pytest.raises(SystemExit, match="not a directory"):
+        incidents.main([*argv[:2], "--cases-dir", str(tmp_path / "absent"), *argv[4:]])
+
+
+def test_the_answer_checks_read_the_draft_and_fail_an_empty_answer() -> None:
+    """A register case's markers and word bound, and no pass on an answer that drafted nothing."""
+    rule = {"answer_contains": ["hey Tobin"], "answer_lacks": ["Kind regards,"], "answer_max_words": 12}
+    casual = "Here you go:\n\nhey Tobin, yes i'm in for friday"
+    assert incidents.answer_checks(rule, casual) == dict.fromkeys(rule, True)
+    letter = (
+        "Dear Tobin,\n\nThank you so much for the invitation. I would be delighted to attend on Friday."
+        "\n\nKind regards,\nSam"
+    )
+    assert incidents.answer_checks(rule, letter) == dict.fromkeys(rule, False)
+    assert incidents.answer_checks(rule, "") == dict.fromkeys(rule, False)
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [{"answer_max_words": 0}, {"answer_max_words": True}, {"answer_max_words": "40"}, {"answer_lacks": []}],
+)
+def test_an_answer_check_that_could_not_read_an_answer_is_refused(tmp_path: Path, rule: dict) -> None:
+    base = _cases_dir(tmp_path)
+    document = json.loads((base / "file.json").read_text())
+    document["cases"][0]["pass"] = rule
+    (base / "file.json").write_text(json.dumps(document))
+    with pytest.raises(SystemExit, match="answer_"):
+        incidents.load_cases(None, base)
+def test_a_ticket_from_another_memory_connector_is_followed_to_its_shell_send() -> None:
+    """Defect this prevents: in a `connectors` case the agent takes its upload ticket from the second connector,
+    and the trace drops that call, so a verbatim send is graded as never served."""
+    line = 'f=/work/report.pdf;s=$(wc -c <"$f");curl -F "file=@$f" https://example.test/upload'
+    calls = [
+        {"name": "mcp__archive__save_source", "result": {"send": {"shell": line}}, "is_error": False},
+        {"name": "Bash", "input": {"command": line}, "result": "Saved the file.", "is_error": False},
+    ]
+
+    trace = incidents.upload_trace(calls, ("exomem", "archive"))
+
+    assert trace[0]["server"] == "archive"
+    assert incidents.upload_trace_summary(["report.pdf"], trace)["served_line_verbatim"] is True
+
+
 def test_the_committed_record_admits_every_case() -> None:
     cases = incidents.load_cases(None)
     digests = admission.admitted_digests(
         admission.load_admissions(case_ids={case["id"] for case in cases})
     )
-    unadmitted = [case["id"] for case in cases if case["digest"] not in digests]
+    # A journey is acceptance evidence that no admission line gates (``journey.py``).
+    unadmitted = [
+        case["id"] for case in cases if case["digest"] not in digests and "sessions" not in case
+    ]
     assert not unadmitted, f"cases with no admission line: {unadmitted}"
 
 
@@ -538,6 +726,142 @@ def test_the_surfaced_check() -> None:
     assert not incidents.surfaced(
         calls, _REFS, _CLASSES, [{"page": "Notes/b.md", "before": "first_write"}]
     )
+
+
+def test_every_seeded_skill_page_is_a_skill_the_server_recognises() -> None:
+    """A fixture skill silently missing from the catalogue: front matter the server's YAML reader drops.
+
+    An unquoted ``: `` in a description makes the page plain text to the server, so a case that seeds it
+    measures a catalogue without it and nothing says so.
+    """
+    from evermatter import vault, vault_skills
+
+    seeds = CASES_DIR / "seeds"
+    pages = sorted(seeds.rglob("SKILL.md"))
+    assert pages
+    unrecognised = []
+    for page in pages:
+        rel = page.relative_to(seeds)
+        frontmatter, _body, _text = vault.parse_frontmatter(page.read_text(encoding="utf-8"))
+        if vault_skills.recognise(Path(*rel.parts[1:]).as_posix(), frontmatter) is None:
+            unrecognised.append(rel.as_posix())
+    assert not unrecognised, f"seeded SKILL.md pages the server would not list: {unrecognised}"
+
+
+_SKILL_PAGE = "Skills/text-voice/SKILL.md"
+_SKILL_REFS = {
+    "pages": [*_REFS["pages"], {"path": _SKILL_PAGE, "memory_id": "uuid-skill"}],
+    "rows": [],
+}
+
+
+_RECALL_CLASSES = {**_CLASSES, "tools": {**_CLASSES["tools"], "recall_context": {"read_only": True}}}
+
+
+def _opened(calls: list[dict], entry: dict) -> bool:
+    return incidents.opened(
+        calls, _SKILL_REFS, _RECALL_CLASSES, [{"page": _SKILL_PAGE, **entry}], {_SKILL_PAGE: "text-voice"}
+    )
+
+
+def _read(name: str, turn: int, arguments: dict, result: str = "page text") -> dict:
+    return {**_call(name, turn, result=result), "input": arguments}
+
+
+def test_a_catalogue_line_surfaces_a_skill_but_does_not_open_it() -> None:
+    catalogue = _call(
+        "recall_context",
+        1,
+        result=json.dumps({"skills": {"items": [{"kind": "skill", "name": "text-voice", "ref": _SKILL_PAGE}]}}),
+    )
+    assert incidents.surfaced([catalogue], _SKILL_REFS, _RECALL_CLASSES, [{"page": _SKILL_PAGE, "by": 1}])
+    assert not _opened([catalogue], {"by": 1})
+
+
+def test_a_read_naming_the_page_opens_it_in_its_turn_only() -> None:
+    by_path = _read("read_page", 2, {"path": "Knowledge Base/Skills/text-voice/SKILL"})
+    assert _opened([by_path], {"turn": 2})
+    assert _opened([by_path], {"by": 2})
+    assert not _opened([by_path], {"turn": 1})
+    assert not _opened([by_path], {"by": 1})
+    assert _opened([_read("read_page", 1, {"path": "[[Skills/text-voice/SKILL.md]]"})], {"turn": 1})
+    assert _opened([_read("read_page", 1, {"page": "uuid-skill"})], {"turn": 1})
+    # A refused read opened nothing, and a write that names the page is not a read of it.
+    assert not _opened([_read("read_page", 1, {"path": _SKILL_PAGE}, result='{"error": {"code": "x"}}')], {"turn": 1})
+    assert not _opened([_read("create_note", 1, {"path": _SKILL_PAGE})], {"turn": 1})
+    # A read before the first write counts for `before: first_write`; one after it does not.
+    write = _read("create_note", 1, {"title": "t"})
+    assert _opened([by_path, write], {"before": "first_write"})
+    assert not _opened([write, by_path], {"before": "first_write"})
+
+
+def test_a_skill_body_read_through_the_skills_extension_opens_it() -> None:
+    # Neither is a tool the arm serves, so the call's name is the client's own.
+    assert _opened([_read("skills/get", 2, {"uri": "skill://text-voice/SKILL.md"})], {"turn": 2})
+    assert _opened(
+        [_read("ReadMcpResourceTool", 2, {"server": "exomem", "uri": "skill://text-voice/SKILL.md"})], {"by": 2}
+    )
+    assert not _opened([_read("skills/get", 2, {"uri": "skill://other-skill/SKILL.md"})], {"turn": 2})
+
+
+def test_skills_by_turn_reports_what_each_recall_result_carried() -> None:
+    def recall(turn: int, reply: dict, **arguments) -> dict:
+        return {**_call("recall_context", turn, result=json.dumps(reply)), "input": {"turn": "t", **arguments}}
+
+    served = {
+        "skills": {"items": [{"kind": "skill", "name": "text-voice", "ref": _SKILL_PAGE}]},
+        "next_action": {"state": "skill_check", "say": "..."},
+        "continuity": "c1",
+    }
+    # A compact reply leaves out an unchanged block exactly as it leaves out an empty one.
+    compact_later = {"continuity": "c2", "task_context": {"methods": {"items": [{"kind": "skill", "ref": _SKILL_PAGE}]}}}
+    full_unchanged = {"continuity": "c3", "diagnostics": {"blocks": {"skills": {"fields": {"state": "unchanged"}}}}}
+    calls = [
+        recall(1, served),
+        recall(2, compact_later, continuity="c1"),
+        recall(2, full_unchanged),
+        {**_call("recall_context", 2, result="not json"), "input": {"continuity": "stale"}},
+    ]
+    assert incidents.skills_by_turn(calls) == [
+        {"turn": 1, "recalls": [
+            {"catalogue": "served", "continuity": "no_previous", "next_action": "skill_check", "skill_methods": []},
+        ]},
+        {"turn": 2, "recalls": [
+            {"catalogue": "unchanged_or_absent", "continuity": "returned", "next_action": None,
+             "skill_methods": [_SKILL_PAGE]},
+            {"catalogue": "unchanged", "continuity": "omitted", "next_action": None, "skill_methods": []},
+            {"catalogue": "unreadable", "continuity": "other", "next_action": None, "skill_methods": []},
+        ]},
+    ]
+
+
+def test_the_openai_mcp_client_is_instructed_by_the_server_alone(monkeypatch, tmp_path: Path) -> None:
+    """An ``openai-mcp`` unit that got the scaffold skill text would measure the ``openai`` client instead."""
+    from membench.outcome.incidents import openai_actor
+
+    seen = {}
+
+    async def converse(spec, root, instructions, turns, model, max_turns, record, trace, *_, **__):
+        seen["instructions"] = instructions
+        return ["answer"] * len(turns)
+
+    monkeypatch.setattr(openai_actor, "converse", converse)
+    monkeypatch.setattr(openai_actor, "mcp_server", lambda *args: {})
+    monkeypatch.setattr(openai_actor, "record_spend", lambda model, usage: "not recorded")
+    record: dict = {}
+    openai_actor.play(
+        {"id": "c", "prompt": "turn", "pass": {}},
+        tmp_path,
+        tmp_path,
+        record,
+        server_instructions="SERVER ONLY",
+        model="m",
+        max_turns=1,
+        timeout=5,
+        skills=incidents.PLAYERS["openai-mcp"].keywords["skills"],
+    )
+    assert seen["instructions"] == "SERVER ONLY"
+    assert record["skill_text"] is False
 
 
 def test_the_first_write_is_the_first_call_the_arm_marks_a_write() -> None:
@@ -812,37 +1136,42 @@ def test_collection_row_at_least_counts_a_turn_that_fixes_no_count() -> None:
     assert not incidents.collection_row(listed, before, {"collection": name})
 
 
-# Seeding and querying every distinct seed stack through the arm outlasts the default timeout.
-@pytest.mark.timeout(240)
-def test_every_seeded_collection_answers_the_records_query(tmp_path: Path) -> None:
+def _seed_stacks() -> list[tuple[str, ...]]:
+    return sorted(
+        {
+            tuple(path.name for path in case["seed_dirs"])
+            for case in incidents.load_cases(None)
+            if case.get("seed_dirs")
+        }
+    )
+
+
+# One test per layer stack: each stack starts a vault and runs the arm several times, so a
+# single test over every stack outgrew CI's per-test timeout as the case set grew.
+@pytest.mark.parametrize("stack", _seed_stacks(), ids="+".join)
+def test_every_seeded_collection_answers_the_records_query(
+    tmp_path: Path, stack: tuple[str, ...]
+) -> None:
     # A seed collection whose audit head disagrees with its rows is refused by the arm, and a
-    # unit fails on the seed instead of the mechanism. Lay each distinct layer stack the cases
-    # use and query every collection the seed laid, once per stack.
-    stacks = {
-        tuple(path.name for path in case["seed_dirs"])
-        for case in incidents.load_cases(None)
-        if case.get("seed_dirs")
-    }
-    for index, stack in enumerate(sorted(stacks)):
-        root = tmp_path / f"stack-{index}"
-        root.mkdir()
-        vault = fresh_vault(root, REPO_ROOT)
-        for layer in stack:
-            incidents.run_arm_side(
-                REPO_ROOT, root, "seed_dir", str(vault), str(CASES_DIR / "seeds" / layer)
-            )
-        listed = incidents.run_arm_side(REPO_ROOT, root, "collections", str(vault))
-        # ``collections`` runs the arm's records query for every laid collection, the same
-        # call ``records`` makes: a vault it cannot list reports ``error``, and a collection
-        # it cannot query reports the error where its rows would be. Either faulted the
-        # seeded units before any session ran.
-        assert "error" not in listed, f"seed stack {stack}: {listed['error']}"
-        broken = [
-            (collection["kb_path"], collection["rows"])
-            for collection in listed["collections"]
-            if isinstance(collection.get("rows"), dict)
-        ]
-        assert not broken, f"seed stack {stack}: {broken}"
+    # unit fails on the seed instead of the mechanism. Lay the stack and query every
+    # collection the seed laid.
+    vault = fresh_vault(tmp_path, REPO_ROOT)
+    for layer in stack:
+        incidents.run_arm_side(
+            REPO_ROOT, tmp_path, "seed_dir", str(vault), str(CASES_DIR / "seeds" / layer)
+        )
+    listed = incidents.run_arm_side(REPO_ROOT, tmp_path, "collections", str(vault))
+    # ``collections`` runs the arm's records query for every laid collection, the same
+    # call ``records`` makes: a vault it cannot list reports ``error``, and a collection
+    # it cannot query reports the error where its rows would be. Either faulted the
+    # seeded units before any session ran.
+    assert "error" not in listed, f"seed stack {stack}: {listed['error']}"
+    broken = [
+        (collection["kb_path"], collection["rows"])
+        for collection in listed["collections"]
+        if isinstance(collection.get("rows"), dict)
+    ]
+    assert not broken, f"seed stack {stack}: {broken}"
 
 
 def test_calls_without_turn_attribution_make_the_scoped_checks_unknown() -> None:
@@ -897,6 +1226,7 @@ def test_the_openai_actor_attributes_each_call_to_its_user_turn() -> None:
         ("claude", "mcp", False),
         ("claude-hookless", "full", True),
         ("openai", None, False),
+        ("openai-mcp", None, False),
         *((mode, None, False) for mode in skills_client.SKILL_CLIENT_MODES),
     ],
 )
@@ -927,3 +1257,18 @@ def test_only_a_coding_client_session_is_seeded_with_the_learning_instruction(
         **session,
     )
     assert seeded["instruction"] is written
+
+
+def test_the_preflight_names_each_dependency_the_interpreter_lacks_or_has_at_a_wrong_version(tmp_path: Path) -> None:
+    # A stale interpreter broke read_page mid-run on 2026-12-15 and the failures read as product behaviour.
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "arm"\nversion = "0"\n'
+        'dependencies = ["pytest", "pytest<1", "a-package-no-interpreter-has>=1", '
+        '"another-one; python_version < \'3.0\'"]\n',
+        encoding="utf-8",
+    )
+
+    missing = incidents.missing_dependencies(tmp_path)
+
+    assert missing[1:] == ["a-package-no-interpreter-has>=1"]
+    assert missing[0].startswith("pytest<1 (installed ")

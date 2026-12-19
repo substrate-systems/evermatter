@@ -4,7 +4,7 @@
 local file, and no tool argument may name a local path. It sends the bytes to
 the local listener's `/upload` with `hold=1` instead, and gets back a file
 handle of the same four-field shape a chat client's attachment has. Its
-`download_url` is an opaque `exomem-held:<secret>` reference, which
+`download_url` is an opaque `evermatter-held:<secret>` reference, which
 `preserve_artifacts` or `capture_source` redeems without a network request.
 
 A hold is private machine-local state, never vault content. It is bound to the
@@ -51,7 +51,10 @@ from . import media_capacity, private_state
 from .governance import principal
 
 #: The `download_url` scheme of a held handle. Never fetched.
-HELD_SCHEME = "exomem-held:"
+HELD_SCHEME = "evermatter-held:"
+#: Handles are one-hour state, so a hold made before the rename may still be redeemed under the old
+#: scheme. The server emits only `HELD_SCHEME`.
+PREVIOUS_HELD_SCHEME = "exomem-held:"
 #: How long a hold waits for its command.
 HOLD_TTL_SECONDS = 3600
 #: The lane of an archive that `imports.file` unpacks into a stage; no bearer-token route offers it.
@@ -65,6 +68,9 @@ STORE_DIRNAME = "held-uploads"
 HOLD_MAX_COUNT = 16
 #: The files one `upload_files` call takes tickets for.
 UPLOAD_BATCH_MAX = 8
+#: The one list of the fields a save's `upload` call refuses as sent, beside the file inputs it replaces. The public
+#: tools refuse them in `options` and the save commands as their own arguments.
+UPLOAD_EXCLUDED_FIELDS = ("passages", "adoption", "archive", "transcriptions", "capture_reservation")  # nosemgrep: ep-word-set -- closed save argument names.
 
 _SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
 _CHUNK = 1024 * 1024
@@ -72,6 +78,11 @@ UNAVAILABLE_REASON = "no redeemable held upload for this handle"
 _now = time.time
 # This suffix is the closed private-store protocol for committed cancellation.
 _CANCELLING_SUFFIX = ".cancelling.json"
+#: A hold's marker that a queued save keeps its file: `<key>.kept` holds the save's ref, the hold's binding and the
+#: id of the pinned copy. It outlives the hold, as the pin does, and it is no `.json`, so it counts as no hold and
+#: no cancellation. The sweep drops one a month old, and a refusal drops one whose pin is gone.
+_KEPT_SUFFIX = ".kept"
+_KEPT_MARKER_SECONDS = 30 * 24 * 3600
 
 
 class HeldUploadError(Exception):
@@ -99,7 +110,13 @@ class Redeemed:
 
 
 def is_held_reference(value: object) -> bool:
-    return isinstance(value, str) and value.startswith(HELD_SCHEME)
+    return isinstance(value, str) and value.startswith((HELD_SCHEME, PREVIOUS_HELD_SCHEME))
+
+
+def _reference_secret(reference: str) -> str:
+    """The secret after the scheme; the caller has already checked `is_held_reference`."""
+    scheme = HELD_SCHEME if reference.startswith(HELD_SCHEME) else PREVIOUS_HELD_SCHEME
+    return reference[len(scheme):]
 
 
 def principal_binding(who: principal.RequestPrincipal) -> str | None:
@@ -169,6 +186,46 @@ def _unavailable() -> HeldUploadError:
     return HeldUploadError("HELD_UPLOAD_UNAVAILABLE", UNAVAILABLE_REASON)
 
 
+def note_kept(vault_root: Path, reference: str, *, binding: str, pin: str, ref: str) -> None:
+    """Record that the queued save `ref` keeps the file of the hold `reference` names, as the pinned copy `pin`.
+
+    A later redeem of the handle, after the hold has expired, then names that save. It only improves a refusal's
+    words, so a store that cannot take the marker leaves the save as it is.
+    """
+    if not is_held_reference(reference):
+        return
+    try:
+        store = _store(vault_root)
+        key = _key(_reference_secret(reference))
+        with FileLock(store / ".lock"), private_state.stage_record(
+            store, key, {"binding": binding, "pin": pin, "kept_as": ref}, temp_suffix=".part",
+        ) as marker:
+            os.replace(marker, store / f"{key}{_KEPT_SUFFIX}")
+    except (OSError, ValueError):
+        pass
+
+
+def _kept_refusal(vault_root: Path, store: Path, key: str, bindings: tuple[str, ...]) -> HeldUploadError | None:
+    """The refusal that names the queued save that keeps this hold's file, for the session that held it; else None."""
+    from . import write_intake_pins
+
+    marker = store / f"{key}{_KEPT_SUFFIX}"
+    try:
+        record = json.loads(marker.read_text(encoding="utf-8"))
+        bound, pin, ref = str(record["binding"]), str(record["pin"]), str(record["kept_as"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not write_intake_pins.keeps(vault_root, pin):
+        _remove(marker)  # the save landed or was dismissed: nothing keeps the file any more
+        return None
+    if not any(hmac.compare_digest(bound.encode("utf-8"), each.encode("utf-8")) for each in bindings):
+        return None
+    return HeldUploadError(
+        "HELD_UPLOAD_KEPT",
+        f"a queued save already holds this file as {ref}; read that save with read_page before you send anything again",
+    )
+
+
 _remove = private_state.remove
 
 
@@ -209,6 +266,13 @@ def _sweep(store: Path, now: float) -> None:
             expires = 0.0
         if expires <= now:
             _remove(meta_path, meta_path.with_suffix(".bin"))
+    for marker in store.glob(f"*{_KEPT_SUFFIX}"):
+        try:
+            stale = marker.stat().st_mtime + _KEPT_MARKER_SECONDS <= now
+        except OSError:
+            continue
+        if stale:
+            _remove(marker)
     for leftover in (*store.glob("*.part"), *store.glob("*.claimed-*")):
         try:
             stale = leftover.stat().st_mtime + 2 * HOLD_TTL_SECONDS <= now
@@ -568,9 +632,31 @@ def existing(vault_root: Path, secret: str) -> dict | None:
             return None
 
 
+def live(vault_root: Path, reference: object) -> dict | None:
+    """The handle of the calling session's hold that `reference` names, while it lasts; it writes nothing.
+
+    A status read checks the hold this way, so a read never sweeps, claims or extends a hold.
+    """
+    secret = reference[len(HELD_SCHEME):] if is_held_reference(reference) else ""
+    bindings = _bindings()
+    if not bindings or _SECRET.fullmatch(secret) is None:
+        return None
+    store = _store(vault_root)
+    key = _key(secret)
+    try:
+        record = json.loads((store / f"{key}.json").read_text(encoding="utf-8"))
+        owned = any(hmac.compare_digest(str(record["binding"]).encode("utf-8"), binding.encode("utf-8"))
+                    for binding in bindings)
+        if not owned or float(record["expires"]) <= _now() or not (store / f"{key}.bin").is_file():
+            return None
+        return _handle(record, secret, key)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def is_cancellable_reference(value: object) -> bool:
     """Whether a value has the held-upload handle form; it proves no ownership."""
-    return is_held_reference(value) and _SECRET.fullmatch(value[len(HELD_SCHEME):]) is not None
+    return is_held_reference(value) and _SECRET.fullmatch(_reference_secret(value)) is not None
 
 
 def cancel(vault_root: Path, reference: str) -> int:
@@ -584,7 +670,7 @@ def cancel(vault_root: Path, reference: str) -> int:
     bindings = _bindings()
     if not bindings or not is_cancellable_reference(reference):
         raise _unavailable()
-    key = _key(reference[len(HELD_SCHEME):])
+    key = _key(_reference_secret(reference))
     try:
         # A lock-free read: `_cancel` proves ownership again under the claim boundary.
         _owned(_store(vault_root), key, bindings)
@@ -639,7 +725,7 @@ def _cancel(vault_root: Path, reference: str) -> int:
     bindings = _bindings()
     if not bindings or not is_cancellable_reference(reference):
         raise _unavailable()
-    key = _key(reference[len(HELD_SCHEME):])
+    key = _key(_reference_secret(reference))
     try:
         store = _store(vault_root)
         with FileLock(store / ".lock", timeout=0):
@@ -672,7 +758,7 @@ def redeem(
     `admit` sees the held size before the claim, so a caller's byte budget can
     refuse a hold without spending it.
     """
-    secret = reference[len(HELD_SCHEME) :] if is_held_reference(reference) else ""
+    secret = _reference_secret(reference) if is_held_reference(reference) else ""
     bindings = _bindings()
     if not bindings or _SECRET.fullmatch(secret) is None or lane is None:
         raise _unavailable()
@@ -687,7 +773,7 @@ def redeem(
             bound = str(record["binding"])
             expires = float(record["expires"])
         except (OSError, ValueError, KeyError, TypeError):
-            raise _unavailable() from None
+            raise (_kept_refusal(vault_root, store, key, bindings) or _unavailable()) from None
         if not any(hmac.compare_digest(bound.encode("utf-8"), binding.encode("utf-8")) for binding in bindings):
             raise _unavailable()
         if expires <= _now():

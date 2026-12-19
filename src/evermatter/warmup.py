@@ -855,7 +855,7 @@ def warm_all(vault_root: Path) -> dict[str, float]:
             if _preload("model_activation", embeddings.get_activation_model, lambda m: m.encode(["warm"])):
                 log.info("activation encoder ready")
 
-        if embeddings.ranking_enabled():
+        if embeddings.ranking_enabled() and mode.preload_reranker(mode_name):
             log.info("preloading reranker %s", embeddings.RERANKER_NAME)
             if _preload(
                 "model_reranker", embeddings.get_reranker, lambda m: m.predict([("warm", "warm")])
@@ -863,7 +863,7 @@ def warm_all(vault_root: Path) -> dict[str, float]:
                 log.info("reranker model ready")
                 readiness.mark_ready("reranker")
         else:
-            log.info("reranker disabled (EVERMATTER_DISABLE_RANKING); skipping preload")
+            log.info("reranker preload disabled by policy")
             readiness.mark_ready("reranker")
 
         try:

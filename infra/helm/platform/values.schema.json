@@ -20,6 +20,23 @@
         }
       }
     },
+    "servingVaultSetting": {
+      "type": "object",
+      "additionalProperties": false,
+      "$comment": "cellctl checks the value rules (one line, URL shape, id shape) at load; the chart checks the shape.",
+      "properties": {
+        "label": {"type": "string", "minLength": 1, "maxLength": 40},
+        "primaryLabel": {"type": "string", "minLength": 1, "maxLength": 40},
+        "primaryAddress": {"type": "string", "minLength": 1, "maxLength": 200, "pattern": "^https?://"},
+        "primaryVaultId": {"type": "string", "minLength": 16, "maxLength": 36},
+        "readOnly": {"type": "boolean"}
+      },
+      "dependentRequired": {
+        "primaryLabel": ["primaryAddress", "primaryVaultId"],
+        "primaryAddress": ["primaryLabel", "primaryVaultId"],
+        "primaryVaultId": ["primaryLabel", "primaryAddress"]
+      }
+    },
     "ed25519PublicKeyPem": {
       "type": "string",
       "$comment": "RFC 8410 Ed25519 SubjectPublicKeyInfo in PEM. RFC 4648 requires zero unused Base64 bits.",
@@ -294,6 +311,11 @@
           "propertyNames": {"pattern": "^[a-z2-7]{16}$"},
           "additionalProperties": {"$ref": "#/$defs/linkAcquisitionSetting"}
         },
+        "servingVaultCellSettings": {
+          "type": "object", "maxProperties": 1024,
+          "propertyNames": {"pattern": "^[a-z2-7]{16}$"},
+          "additionalProperties": {"$ref": "#/$defs/servingVaultSetting"}
+        },
         "facesHostedCellIds": {
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
@@ -302,7 +324,7 @@
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
         },
-        "storeMigrationFleetDefault": {"type": "boolean"},
+        "storeMigrationFleetDefault": {"type": "boolean", "const": false, "description": "false until make-vault-store-canonical task 7.5 lifts this: that task stops re-admitting a cell whose last store migration failed. Helm refuses true here, before an upgrade starts a cellctl that would refuse it at startup. List the cells in storeMigrationCellIds instead."},
         "storeMigrationRollbackCellIds": {
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
@@ -699,6 +721,7 @@
           "required": ["enabled"],
           "properties": {"enabled": {"type": "boolean"}}
         },
+        "uploadAllCells": {"type": "boolean", "description": "Select every cell for uploads and downloads; the uploadCellIds list is then ignored."},
         "uploadCellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}},
         "uploadSessions": {
           "type": "object",
@@ -716,6 +739,7 @@
         "replicas": {"type": "integer", "minimum": 1, "maximum": 2},
         "hostname": {"type": "string"},
         "additionalHostnames": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"}},
+        "preferredMcpHostname": {"type": "string"},
         "publicBaseUrl": {"type": "string"},
         "siteOrigin": {"type": "string", "pattern": "^(?:https://[a-z0-9](?:[a-z0-9-]{0,62}\\.)+[a-z]{2,63})?$"},
         "openaiAppsChallenge": {"type": "string", "pattern": "^[!-~]{0,512}$"},

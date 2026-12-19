@@ -6821,6 +6821,109 @@ def test_v4_move_refuses_paired_artifact_until_companion_publication_exists(
     assert custody.control.activation_epoch == 1
 
 
+LOGS = "Knowledge Base/Evidence/garden/logs"
+ORCHARD = "Knowledge Base/Evidence/garden/orchard"
+
+
+@pytest.mark.parametrize(
+    ("diary_fields", "diary_body", "linked", "update_wikilinks", "diary_target"),
+    [
+        # A bare-name link stays as it is and keeps its edge to the moved original.
+        ("", "[[rain]]", f"{LOGS}/rain.md", True, f"{ORCHARD}/rain.md"),
+        # The move rewrites a full-path link, and the edge follows it.
+        ("", f"[[{LOGS}/rain]]", f"{LOGS}/rain.md", True, f"{ORCHARD}/rain.md"),
+        # A body link that a move keeps has no edge, for a capture as for any page.
+        ("", f"[[{LOGS}/rain]]", f"{LOGS}/rain.md", False, None),
+        # A kept relation link to the note's old path resolves through the note's lineage.
+        (f'related: "[[{LOGS}/rain-notes]]"\n', "", f"{LOGS}/rain-notes.md", False, f"{ORCHARD}/rain-notes.md"),
+        # A kept relation link to the original's own old path resolves to its note, which claims that path.
+        (f'related: "[[{LOGS}/rain]]"\n', "", f"{LOGS}/rain.md", False, f"{ORCHARD}/rain-notes.md"),
+    ],
+)
+def test_v4_move_publishes_a_markdown_original_with_its_note(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    diary_fields: str,
+    diary_body: str,
+    linked: str,
+    update_wikilinks: bool,
+    diary_target: str | None,
+) -> None:
+    """Defect: the catalog had no exact predecessor for a Markdown original, so every capture move refused;
+    then the graph kept the original's old path, so a link to it refused the move or lost its edge."""
+    now = int(time.time())
+    monkeypatch.setenv(
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+    )
+    writer_lease.reset_managers_for_tests()
+    vault = tmp_path / "vault"
+    old_original, old_note = f"{LOGS}/rain.md", f"{LOGS}/rain-notes.md"
+    new_original, new_note = f"{ORCHARD}/rain.md", f"{ORCHARD}/rain-notes.md"
+    target_page = "Knowledge Base/Notes/weather.md"
+    target_source = "---\ntitle: Weather\nstatus: draft\n---\n\nWeather.\n"
+    original = "# Rain\n\nMeasured at noon. See [[Knowledge Base/Notes/weather]].\n"
+    note = (
+        "---\ntitle: Rain\nstatus: draft\n"
+        f"evidence_file: {old_original}\n"
+        f"binary_sha256: {hashlib.sha256(original.encode()).hexdigest()}\n"
+        f"binary_size: {len(original.encode())}\n---\n\nA rain log.\n"
+    )
+    diary = "Knowledge Base/Notes/diary.md"
+    diary_source = f"---\ntitle: Diary\nstatus: draft\n{diary_fields}---\n\nSee {diary_body}.\n"
+    pages = ((old_original, original), (old_note, note), (target_page, target_source), (diary, diary_source))
+    for existing, content in pages:
+        target = vault / existing
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    _write_workspace(vault, _documents(ceiling=6))
+    migration = _migrate_with_projection_items(
+        vault,
+        items=pages,
+        ceiling=6,
+        graph_edges=(
+            projected_graph.ProjectionGraphEdge(old_original, target_page, "links_to"),
+            projected_graph.ProjectionGraphEdge(diary, linked, "links_to"),
+        ),
+        now=now,
+    )
+    _configure_custody(
+        monkeypatch,
+        tmp_path / "custody",
+        activation_epoch=1,
+        activation_state_digest=migration.activation_state_digest,
+        now=now,
+    )
+
+    with library_scope():
+        move_file_module.move_file(
+            vault,
+            old_path=old_original,
+            new_path=new_original,
+            update_wikilinks=update_wikilinks,
+            today=dt.date(2026, 8, 25),
+        )
+
+    assert (vault / new_original).read_text(encoding="utf-8") == original
+    assert not (vault / old_original).exists() and not (vault / old_note).exists()
+    custody = authorization_custody.load_authorization_custody(vault, now=now + 1)
+    active, manifest, items = _load_active_projection_items(
+        vault,
+        activation_epoch=custody.control.activation_epoch,
+        activation_state_digest=custody.control.activation_state_digest or "",
+    )
+    published = {item.item_identity: item.content_hash for item in items}
+    assert published[new_original] == vault_module.content_hash(original)
+    assert published[new_note] == vault_module.content_hash(
+        (vault / new_note).read_text(encoding="utf-8")
+    )
+    assert old_original not in published and old_note not in published
+    graph_rows = _load_active_graph_rows(vault, active=active, manifest=manifest, items=items)
+    edges = {(edge.source_item_identity, edge.target_item_identity) for row in graph_rows for edge in row.edges}
+    assert (new_original, target_page) in edges
+    assert diary_target is None or (diary, diary_target) in edges
+    assert not any(old_original in edge for edge in edges)
+
+
 def test_v4_move_does_not_undo_bytes_after_catalog_outcome_becomes_uncertain(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

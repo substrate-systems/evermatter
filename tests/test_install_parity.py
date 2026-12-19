@@ -137,7 +137,7 @@ def _run_unix_sync(mode: str, *, tool: str | None) -> subprocess.CompletedProces
         f"{listed}; "
         "else printf 'UV_CALL %s\\n' \"$*\"; fi; }; "
         f'. "{common_script}"; '
-        f'exomem_sync_uv_cli "{mode}" "1.2.3"'
+        f'evermatter_sync_uv_cli "{mode}" "1.2.3"'
     )
     bash = shutil.which("bash") or "bash"
     return subprocess.run(
@@ -201,21 +201,21 @@ def test_upgrade_scripts_defer_cli_sync_until_live_version_is_verified() -> None
 
     assert 'ValidateSet("auto", "always", "never")' in windows
     assert '$CliSync = "auto"' in windows
-    assert "Sync-ExomemUvCli" in windows
-    assert "Assert-ExomemInstallApplied" in windows_common
-    assert windows.index("Install-ExomemPackage") < windows.index("Offline state migration...")
+    assert "Sync-EvermatterUvCli" in windows
+    assert "Assert-EvermatterInstallApplied" in windows_common
+    assert windows.index("Install-EvermatterPackage") < windows.index("Offline state migration...")
     assert windows.index("Offline state migration...") < windows.index("& $ServicePy @doctorArgs")
     assert windows.index("& $ServicePy @doctorArgs") < windows.index("Restarting $ServiceName")
     assert windows.index("Restarting $ServiceName") < windows.index("Serving version:")
-    assert windows.index("Serving version:") < windows.index("Sync-ExomemUvCli")
+    assert windows.index("Serving version:") < windows.index("Sync-EvermatterUvCli")
 
     assert "--cli-sync" in unix
-    assert 'exomem_sync_uv_cli "$CLI_SYNC" "$SERVED"' in unix
-    assert unix.index("exomem_assert_install_applied") < unix.index("Offline state migration...")
+    assert 'evermatter_sync_uv_cli "$CLI_SYNC" "$SERVED"' in unix
+    assert unix.index("evermatter_assert_install_applied") < unix.index("Offline state migration...")
     assert unix.index("Offline state migration...") < unix.index('-m exomem doctor --profile "$PROFILE"')
     assert unix.index('-m exomem doctor --profile "$PROFILE"') < unix.index("Starting $SERVICE_ID...")
     assert unix.index("Starting $SERVICE_ID...") < unix.index("Serving version:")
-    assert unix.index("Serving version:") < unix.index('exomem_sync_uv_cli "$CLI_SYNC" "$SERVED"')
+    assert unix.index("Serving version:") < unix.index('evermatter_sync_uv_cli "$CLI_SYNC" "$SERVED"')
 
 
 _BOOTSTRAPS = [

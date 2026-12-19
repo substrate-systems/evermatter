@@ -81,6 +81,56 @@ def test_current_path_and_stable_reference_close(vault: Path) -> None:
     assert stable.resolved_paths == (rel,)
 
 
+def test_withheld_slashed_title_cannot_make_a_readable_citation_ambiguous(vault: Path) -> None:
+    title = "Ridge / Ledger"
+    readable = "Knowledge Base/Sources/Articles/readable.md"
+    withheld = "Knowledge Base/Sources/Articles/withheld.md"
+    _captured(vault, readable)
+    _captured(vault, withheld)
+    resolver = vault_module.WikilinkResolver.from_entries(vault, ((readable, title), (withheld, title)))
+
+    result = source_closure.inspect_source_closure(
+        vault, _compiled(title), resolver=resolver, authorize_path=lambda path: path == readable,
+    )
+
+    assert result.closed
+    assert result.resolved_paths == (readable,)
+
+
+def test_a_visible_namesake_outside_the_ranked_slice_still_makes_a_backlink_ambiguous(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from evermatter import find, working_set
+
+    original = "Knowledge Base/Sources/Articles/original.md"
+    ranked = "Knowledge Base/Notes/ranked.md"
+    namesake = "Knowledge Base/Notes/other.md"
+    shared_title = "Shared title"
+    _captured(vault, original, ingested_into=f'ingested_into: ["[[{shared_title}]]"]')
+    (vault / ranked).write_text(_compiled(original), encoding="utf-8")
+    (vault / namesake).write_text(_compiled(), encoding="utf-8")
+    resolver = vault_module.WikilinkResolver.from_entries(
+        vault, ((original, "Original"), (ranked, shared_title), (namesake, shared_title)),
+    )
+    monkeypatch.setattr(find, "borrow_query_resolver", lambda *_args, **_kwargs: resolver)
+
+    assert working_set._compiled_first(vault, [original, ranked], visible=None) == [original, ranked]
+
+
+def test_a_fresh_source_path_beats_an_older_source_with_that_title(vault: Path) -> None:
+    live = "Knowledge Base/Sources/Articles/new.md"
+    old = "Knowledge Base/Sources/Articles/old.md"
+    key = live.removesuffix(".md")
+    _captured(vault, old)
+    snapshot = vault_module.WikilinkResolver.from_entries(vault, ((old, key),))
+    _captured(vault, live)
+
+    result = source_closure.inspect_source_closure(vault, _compiled(key), resolver=snapshot)
+
+    assert result.closed
+    assert result.resolved_paths == (live,)
+
+
 def test_external_locators_and_ineligible_pages_do_not_close(vault: Path) -> None:
     ineligible = "Knowledge Base/Notes/Insights/not-an-original.md"
     _captured(vault, ineligible, page_type="insight")

@@ -169,7 +169,10 @@ or a native preservation step that holds an unstarted publication record for its
 Before dispatch, curation SHALL create that record once in the run, bound to invocation, operation, episode attempt and prepared effect digest.
 Before the attempt's witnessed batch installs its first destination, the vault SHALL mark the record started in its own write, which rollback SHALL NOT revert.
 For a native step, the recovery proof SHALL NOT read the step's output paths.
-A missing, changed or started record SHALL leave the attempt uncertain, and so SHALL writer-lease coordination across hosts.
+Recovery SHALL require the exact unstarted record and a matching marker outside the vault, its backups and any cloned data volume.
+When a marker exists, curation SHALL remove it and flush its directory before the first destination install.
+If independent runtime storage is unavailable, curation SHALL allow normal publication without granting automatic retry after interruption.
+A missing, changed, started, restored or legacy record without this proof SHALL leave the attempt uncertain.
 Other steps SHALL NOT receive a recovery proof.
 Generic failures, absent receipts or file witnesses alone, matching bytes and mutable progress SHALL NOT prove no effect.
 Reconciliation SHALL validate exact original plan/approval and invocation, exclude conflicting
@@ -224,7 +227,7 @@ Recovery SHALL NOT reseal historical plans. Rollback SHALL require a release tha
 
 - **WHEN** a native preservation attempt stops after it installed a core path, and someone then moves that path
 - **THEN** its publication record shows started, curation records no recovery proof and the leaf stays uncertain
-- **AND** an attempt that stopped before its first install receives a recovery proof and retries once with its sealed allocation
+- **AND** an attempt stopped before its first install with the matching independent marker receives a recovery proof and retries once with its sealed allocation
 
 ### Requirement: Leaf support preserves immutable original and reading provenance
 

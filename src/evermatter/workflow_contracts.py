@@ -23,6 +23,7 @@ from .vault import (
     PathGuardError,
     PlannedWrite,
     batch_atomic_write,
+    free_name_key,
     plan_log_writes,
     read_bounded_guarded_bytes,
     read_guarded_text,
@@ -352,19 +353,24 @@ def migration_marker_path(vault_root: Path) -> Path:
 
 def ensure_migration_marker(vault_root: Path, *, review_required: bool = False) -> dict[str, Any]:
     """Create the semantic migration marker before changing a shipped scaffold."""
+    from .vault_store import read
+
     marker = _held_marker(vault_root)
     if marker is not None:
         return marker
     review_required = review_required or _managed_scaffold_sentinel_exists(vault_root)
     path = migration_marker_path(vault_root)
     try:
+        # A disk guard of a stored page would refuse the old projection that may remain; the store's
+        # create-only expectation binds the page's absence instead.
+        stored = read.serves(Path(vault_root), path.relative_to(vault_root).as_posix())
         batch_atomic_write(
             [
                 PlannedWrite(
                     path=path,
                     content=_marker_text(review_required),
                     create_only=True,
-                    guard=_absent_guard(vault_root, path),
+                    guard=None if stored else _absent_guard(vault_root, path),
                 )
             ],
             vault_root=Path(vault_root),
@@ -680,7 +686,7 @@ def prepare_contract_save(
         path = root / f"{filename}.md"
         stored = _stored_listing(vault_root, root)
         names = stored[0] if stored is not None else [item.name for item in root.glob("*.md")]
-        if any(name.casefold() == path.name.casefold() for name in names):
+        if any(free_name_key(name) == free_name_key(path.name) for name in names):
             raise WorkflowContractError("WORKFLOW_CONTRACT_PATH_CONFLICT", "title path exists")
         try:
             guard = _absent_guard(vault_root, path)
@@ -710,10 +716,14 @@ def _guarded_source(vault_root: Path, path: Path) -> tuple[str, PathGuard]:
     try:
         return read_guarded_text(root, path)
     except FileNotFoundError:
+        from .vault_store import read
+
+        relative = path.relative_to(root).as_posix()
         # `read_guarded_text` cannot retain an ancestor that does not lead to a
         # leaf. Capture the absent leaf before classifying it as missing so a
         # symlinked/reparse parent never becomes a benign no-file result.
-        PathGuard.capture(root, path.relative_to(root).as_posix(), leaf_policy="absent")
+        if not read.serves(root, relative):
+            PathGuard.capture(root, relative, leaf_policy="absent")
         raise
 
 

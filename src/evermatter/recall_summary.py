@@ -8,8 +8,8 @@ names the packet itself lists.
 `project` is the MCP seam's split of that same packet into `compact` (the
 default) and `full`. Compact keeps one closed list of keys; everything else a
 full reply carries under `diagnostics`. A block that is empty, unavailable or
-unchanged leaves the compact reply; `limits` or `user_summary` say what that
-means for the agent.
+unchanged leaves the compact reply, except the rules in force, which stay in
+every state; `limits` or `user_summary` say what that means for the agent.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from typing import Any
 _SUMMARY_LEADS = "Memory found <n> leads for this message, including <titles>."
 _SUMMARY_LEAD_ONE = "Memory found one lead for this message: <titles>."
 _SUMMARY_NONE = "Nothing in the part of memory that was searched matches this message."
+_SUMMARY_UNFINISHED = "Memory did not finish searching, so it cannot say whether it holds this; see limits. Call search_memory with the names or key words in the message before you answer."
 _SUMMARY_INCOMPLETE = "Memory could not search everything; see limits."
 _SUMMARY_HELD = "What you hold from your earlier recall in this conversation still applies."
 
@@ -42,12 +43,15 @@ _ABSTAINED = {
 _LIMIT_OUT_OF_TIME = "Memory ran out of time, so part of it was not searched."
 _LIMIT_DID_NOT_FIT = "More leads matched than this reply could hold; ask again with a larger max_chars, or use search_memory."
 _LIMIT_UNAVAILABLE = "Part of memory could not be read this time (<blocks>)."
+_LIMIT_PROFILES_UNREAD = "This message's own topics were not checked for goals; only the goals of the project you are working in were looked up."
 _LIMIT_STALE = "Recent changes may not be searchable yet."
 _LIMIT_COLLECTIONS_REACHED = "Records were not searched. <names> may hold rows for this; read them with query_records before relying on this answer."
 _LIMIT_PLANNING_REACHED = "Planning items were not read for <names>."
 _LIMIT_PLANNING_ROUTE = " Use <tool> if the answer depends on current plans."
+_LIMIT_PLANNING_AGENDA = "The agenda shows only the dated and waiting items of <names>."
 _LIMIT_INCOMPLETE_RECORDS = "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: check query_records before saying what the person has, bought or planned."
 _LIMIT_COLLECTIONS_UNAVAILABLE = "The list of Records collections could not be loaded; query_records lists them."
+_LIMIT_RULES_OFF = "Rules in force were not checked: that check is turned off on this server."
 
 _LIMIT_CAP = 4
 
@@ -55,6 +59,7 @@ _LIMIT_CAP = 4
 _BLOCK_NAMES = {
     "skills": "the Records list",
     "positions": "recorded positions",
+    "standing_rules": "rules in force",
     "domain_profiles": "topic profiles",
     "domain_registers": "topic vocabulary",
     "task_context": "the leads for this message",
@@ -74,6 +79,8 @@ _FIT_REASONS = frozenset({"budget", "lane_truncated"})
 _LANE_TRUNCATED = "lane_truncated"
 _LANE_FAILED = "lane_failed"
 _UNAVAILABLE = "unavailable"
+#: The standing-rules reasons that mean an operator turned the check off: the slice, or the block's own budget at 0.
+_RULES_OFF = frozenset({"slice_off", "disabled"})  # nosemgrep: ep-word-set -- closed reasons the block declares.
 #: The entry states of the `records` block (`records_rows`) that carry rows.
 _SERVED_STATES = frozenset({"ready", "partial"})  # nosemgrep: ep-word-set -- closed states the records block declares.
 _UNCHANGED = "unchanged"
@@ -93,6 +100,10 @@ TOP_LEVEL_KEEP = frozenset(
         "limits",
         "next_action",
         "positions",
+        # The rules in force on the turn's leads, in every state: "no rule" and "could not check" differ.
+        "standing_rules",
+        # The owner's dated agenda, which follows `positions`: its counts, rows and what it could not check.
+        "agenda",
         "stance",
         "task_context",
         "turn_slice",
@@ -105,6 +116,8 @@ TOP_LEVEL_KEEP = frozenset(
         "continuity",
         "served_context_id",
         "capture_policy",
+        # The subjects the owner has quieted: it outranks `capture_policy`, so it must reach the agent beside it.
+        "capture_scopes",
         "episode_due",
         "abstained",
         "abstention",
@@ -128,11 +141,12 @@ TOP_LEVEL_KEEP = frozenset(
 #: under `diagnostics.blocks.<name>.fields`.
 BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     "positions": frozenset({"about", "items"}),
+    "standing_rules": frozenset({"about", "state", "reason", "supersession", "items", "overflow_refs", "omitted"}),
     "stance": frozenset({"items"}),
     "task_context": frozenset({"candidates", "methods"}),
     "turn_slice": frozenset({"description", "items"}),
     "map": frozenset({"description", "items"}),
-    "skills": frozenset({"advice", "names_advice", "names", "items", "turn_items"}),
+    "skills": frozenset({"advice", "names_advice", "names", "items", "turn_items", "note"}),
     "domain_profiles": frozenset({"about", "profiles", "items"}),
     "domain_registers": frozenset({"registers", "omitted"}),
 }
@@ -140,6 +154,7 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
 #: Item-list keys inside a kept block whose items the projection reduces.
 _BLOCK_ITEM_LISTS: Mapping[str, tuple[str, ...]] = {
     "positions": ("items",),
+    "standing_rules": ("items",),
     "stance": ("items",),
     "task_context": ("candidates",),
     "turn_slice": ("items",),
@@ -172,13 +187,28 @@ ITEM_KEEP = frozenset(
         "lines",
         "state",
         "domain",
+        # The projects a profile came from: `domain_profiles.profiles[].subjects`.
+        "subjects",
         # A domain register's tied keys and the count it left out.
         "keys",
         "keys_omitted",
+        # A cited recording's timed lines, which the lead's own text leaves out.
+        "recording_passage",
     }
 )
 
 METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract", "skill"})
+#: Item keys a block keeps beyond ITEM_KEEP: a rule's page, whether it shares the turn's words, and the rule it replaced.
+_BLOCK_ITEM_KEEP: Mapping[str, frozenset[str]] = {
+    "standing_rules": ITEM_KEEP | frozenset({"page_ref", "shares_turn_terms", "replaced"}),
+}
+#: The blocks whose every state the compact reply keeps, so a client tells "none" from "could not check".
+_EVERY_STATE = frozenset({"standing_rules"})
+#: A task lead also keeps the connections the allowance already charged it with (`context_task.item_line`), so an
+#: agent reading the compact reply sees a fact another page records about the lead, and the count it left out.
+CANDIDATE_ITEM_KEEP = ITEM_KEEP | frozenset({"links", "links_omitted", "links_truncated"})
+#: The fields of a kept link: what the hook's own line shows (title, read handle, reason) and the ended-relation mark.
+LINK_KEEP = frozenset({"title", "target_ref", "why", "history"})
 DUE_ITEM_KEEP = frozenset({"id", "category", "ref", "fingerprint", "due_since", "anchor"})
 
 #: Kept top-level keys that carry a flat list of items, reduced to ITEM_KEEP in
@@ -263,13 +293,28 @@ def _collections_listed(packet: Mapping[str, Any]) -> bool:
     return isinstance(names, Mapping) and bool(names.get(_COLLECTION_KIND))
 
 
-def _limits(packet: Mapping[str, Any]) -> list[str]:
+def _agenda_plans(packet: Mapping[str, Any]) -> set[str] | None:
+    """The plans the agenda names. None means a compact block cannot prove which plans it read."""
+    block = packet.get("agenda")
+    if not isinstance(block, Mapping) or block.get("available", True) is False or "counts" not in block:
+        return set()
+    plans = block.get("plans")
+    if isinstance(plans, list):
+        return {str(name) for name in plans}
+    # A missing or compressed list carries no plan identities.
+    return None
+
+
+def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[frozenset[str], list[str]]:
+    """Every cause that fired, and the sentences of those that fit the cap."""
+    from .vault_store.read import PARSER_PASS_LANE
+
     entries = _missing_entries(packet)
     reasons = {str(e.get("reason") or "") for e in entries}
 
     fired = dict.fromkeys(
-        ("out_of_time", "did_not_fit", "unavailable", "collections_unavailable", "stale", "collections_reached",
-         "planning_reached", "incomplete_records"),
+        ("out_of_time", "did_not_fit", "unavailable", "rules_off", "profiles_unread", "collections_unavailable", "stale",
+         "collections_reached", "planning_reached", "incomplete_records"),
         False,
     )
     abstained = bool(packet.get("abstained"))
@@ -290,7 +335,10 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
         if not isinstance(block, Mapping):
             continue
         state = block.get("state") or block.get("reason")
-        if state == _UNAVAILABLE:
+        if state == _UNAVAILABLE and name == "standing_rules" and block.get("reason") in _RULES_OFF:
+            # Turned off by the operator, not unreadable: said in its own words.
+            fired["rules_off"] = True
+        elif state == _UNAVAILABLE:
             unavailable_words.append(_BLOCK_NAMES[name])
     if "task_lookup_unavailable" in reasons:
         unavailable_words.append(_BLOCK_NAMES["task_context"])
@@ -303,13 +351,25 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
     if isinstance(generation, Mapping) and generation.get("collection_store") == _UNAVAILABLE:
         unavailable_words.append(_COLLECTION_STORE_PAGES)
     fired["unavailable"] = bool(unavailable_words) or _LANE_FAILED in reasons
+    # A known project's goals served while neither selection reading ran: the turn's own topics were never read. An
+    # empty turn selects nothing by design, so it is not a gap. Read from the full block, which compaction may drop.
+    profiles = packet.get("domain_profiles")
+    fired["profiles_unread"] = (
+        not empty_turn and isinstance(profiles, Mapping) and profiles.get("state") == "ready"
+        and profiles.get("selection") == "none"
+    )
 
     map_block = packet.get("map")
+    lag = packet.get("lag")
+    parser_pass = PARSER_PASS_LANE in (packet.get("degraded") or ())
+    # The parser warning already describes incomplete coverage of stored pages. Only other lag describes recent saves.
+    recent_writes_pending = lag and (
+        not parser_pass or isinstance(lag, Mapping) and (lag.get("derived_pending") or lag.get("derived_failed"))
+    )
     fired["stale"] = bool(
         (isinstance(generation, Mapping) and generation.get("index_stale"))
         or (isinstance(map_block, Mapping) and map_block.get("stale"))
-        # The store-registry lag notice means recent saves are not searchable yet.
-        or packet.get("lag")
+        or recent_writes_pending
     )
 
     slice_items = _items(packet.get("turn_slice"))
@@ -319,13 +379,25 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
         _served_collections(packet),
     )
     planning_items = [item for item in slice_items if item.get("collection_profile") == "planning"]
-    planning = _collection_names(planning_items, set())
+    # The agenda reads only a plan's dated, waiting and ended items, so a plan it covered keeps a route to the rest,
+    # in words that do not call the items it listed unread.
+    read_by_agenda = _agenda_plans(packet)
+
     planning_tool = next((item["collection_read_tool"] for item in planning_items if item.get("collection_read_tool")), "")
-    planning_sentence = _LIMIT_PLANNING_REACHED.replace("<names>", _join_names(planning)) if planning else ""
+    if read_by_agenda is None:
+        names = _collection_names(planning_items, set())
+        planning_sentence = f"Agenda coverage for {_join_names(names)} is unclear." if names else ""
+    else:
+        planning = _collection_names([item for item in planning_items if _title(item) not in read_by_agenda], set())
+        covered = _collection_names([item for item in planning_items if _title(item) in read_by_agenda], set())
+        planning_sentence = " ".join(
+            sentence.replace("<names>", _join_names(names))
+            for sentence, names in ((_LIMIT_PLANNING_REACHED, planning), (_LIMIT_PLANNING_AGENDA, covered)) if names
+        )
     if planning_sentence and planning_tool:
         planning_sentence += _LIMIT_PLANNING_ROUTE.replace("<tool>", planning_tool)
     fired["collections_reached"] = bool(reached)
-    fired["planning_reached"] = bool(planning)
+    fired["planning_reached"] = bool(planning_sentence)
     fired["incomplete_records"] = (
         any(fired[cause] for cause in ("out_of_time", "did_not_fit", "unavailable", "collections_unavailable", "stale"))
         # A records gap means the reply reached collections whose rows it left out.
@@ -341,6 +413,8 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
             if unavailable_words
             else _LIMIT_UNAVAILABLE.replace(" (<blocks>)", "")
         ),
+        "rules_off": _LIMIT_RULES_OFF,
+        "profiles_unread": _LIMIT_PROFILES_UNREAD,
         "collections_unavailable": _LIMIT_COLLECTIONS_UNAVAILABLE,
         "stale": _LIMIT_STALE,
         "collections_reached": (
@@ -361,18 +435,30 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
         else:
             break
         kept.append(cause)
-    return [sentences[cause] for cause in kept]
+    return frozenset(cause for cause in fired if fired[cause]), [sentences[cause] for cause in kept]
 
 
-def _user_summary(packet: Mapping[str, Any], limits: list[str], *, empty_turn: bool) -> str:
-    abstention = packet.get("abstention")
-    if packet.get("abstained") or isinstance(abstention, Mapping):
-        if _LIMIT_OUT_OF_TIME in limits:
-            return _ABSTAINED["out_of_time"]
-        reason = str((abstention or {}).get("reason") or "")
-        if reason == "unresolved" and empty_turn:
-            return _ABSTAINED["empty_turn"]
-        return _ABSTAINED.get(reason, _ABSTAINED["other"])
+def _abstained(packet: Mapping[str, Any]) -> bool:
+    return bool(packet.get("abstained")) or isinstance(packet.get("abstention"), Mapping)
+
+
+def _found_nothing_unfinished(packet: Mapping[str, Any], fired: frozenset[str], *, empty_turn: bool) -> bool:
+    """Whether recall served and left nothing for this message because it did not search all it should have."""
+    return (
+        ("out_of_time" in fired or "unavailable" in fired)
+        and not (empty_turn or _abstained(packet) or _leads(packet) or _any_unchanged(packet))
+    )
+
+
+def _user_summary(
+    packet: Mapping[str, Any], fired: frozenset[str], limits: list[str], *, empty_turn: bool, unfinished: bool,
+) -> str:
+    if _abstained(packet):
+        # The agenda does not depend on the search, so a recall that abstained still says what the day holds.
+        return _abstained_summary(packet.get("abstention"), fired, empty_turn=empty_turn) + _agenda_line(packet)
+    if unfinished:
+        # Agents repeat the first sentence, so a search that was cut must not open with "nothing matches".
+        return _SUMMARY_UNFINISHED + _agenda_line(packet)
 
     leads = _leads(packet)
     if leads:
@@ -392,7 +478,25 @@ def _user_summary(packet: Mapping[str, Any], limits: list[str], *, empty_turn: b
         summary = _SUMMARY_NONE
     if limits:
         summary += " " + _SUMMARY_INCOMPLETE
-    return summary
+    return summary + _agenda_line(packet)
+
+
+def _abstained_summary(abstention: Any, fired: frozenset[str], *, empty_turn: bool) -> str:
+    if "out_of_time" in fired:
+        return _ABSTAINED["out_of_time"]
+    reason = str((abstention or {}).get("reason") or "")
+    if reason == "unresolved" and empty_turn:
+        return _ABSTAINED["empty_turn"]
+    return _ABSTAINED.get(reason, _ABSTAINED["other"])
+
+
+def _agenda_line(packet: Mapping[str, Any]) -> str:
+    """The agenda's one line of counts, which the owner's reply carries beside the leads."""
+    from . import agenda
+
+    block = packet.get("agenda")
+    line = agenda.counts_line(block) if isinstance(block, Mapping) else ""
+    return " " + line if line else ""
 
 
 def _block_unchanged(block: Any) -> bool:
@@ -406,9 +510,22 @@ def _any_unchanged(packet: Mapping[str, Any]) -> bool:
 
 
 def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
-    """Set `user_summary` and `limits` on the final packet, on every door."""
-    limits = _limits(packet)
-    packet["user_summary"] = _user_summary(packet, limits, empty_turn=empty_turn)
+    """Set `user_summary` and `limits` on the final packet, on every door.
+
+    Here the packet shows every cause, so here its `next_action` is brought in line with a search that did not finish.
+    """
+    from . import read_next_action, serving_vault
+    from .vault_store.read import PARSER_PASS_LANE, PARSER_PASS_SUMMARY
+
+    fired, limits = _limits(packet, empty_turn=empty_turn)
+    unfinished = _found_nothing_unfinished(packet, fired, empty_turn=empty_turn)
+    summary = _user_summary(packet, fired, limits, empty_turn=empty_turn, unfinished=unfinished)
+    if unfinished:
+        read_next_action.attach_unfinished(packet)
+    if PARSER_PASS_LANE in (packet.get("degraded") or ()):
+        summary = f"{PARSER_PASS_SUMMARY} {summary}"
+    # Which vault answered, read at render time; a read-only vault says so, so the person knows where a save would go.
+    packet["user_summary"] = f"{summary} {serving_vault.summary_suffix(mark_read_only=True)}" if summary else summary
     if limits:
         packet["limits"] = limits
 
@@ -437,19 +554,52 @@ def _reduce_list(block: Mapping[str, Any], key: str, keep: frozenset[str]) -> An
     return [_reduce_item(item, keep) for item in value]
 
 
+def _reduce_candidate(item: Any) -> Any:
+    reduced = _reduce_item(item, CANDIDATE_ITEM_KEEP)
+    if isinstance(reduced, dict) and isinstance(reduced.get("links"), list):
+        reduced["links"] = [_reduce_item(link, LINK_KEEP) for link in reduced["links"]]
+    return reduced
+
+
+def _dropped_candidate_fields(item: Any) -> dict[str, Any]:
+    dropped = _dropped_item_fields(item, CANDIDATE_ITEM_KEEP)
+    links = item.get("links") if isinstance(item, Mapping) else None
+    # The compact reply serves each link's kept fields, so only the trimmed ones go here, link by link:
+    # repeating the whole list would carry every `why` twice. `_restore_item` puts them back.
+    trimmed = [_dropped_item_fields(link, LINK_KEEP) for link in links] if isinstance(links, list) else []
+    if any(trimmed):
+        dropped["links"] = trimmed
+    return dropped
+
+
+def _restore_item(item: Any, extra: Any) -> Any:
+    """An item with its dropped fields merged back; a candidate's per-link dropped fields merge link by link."""
+    if not isinstance(item, Mapping) or not isinstance(extra, Mapping):
+        return item
+    restored = {**item, **extra}
+    if isinstance(item.get("links"), list) and isinstance(extra.get("links"), list):
+        restored["links"] = [
+            {**link, **more} if isinstance(link, Mapping) and isinstance(more, Mapping) else link
+            for link, more in zip(item["links"], extra["links"], strict=False)
+        ]
+    return restored
+
+
 def _compact_block(name: str, block: Any) -> dict[str, Any] | None:
     """The kept face of a served block, or None for an empty, unavailable or unchanged one."""
     if not isinstance(block, Mapping):
         return block if block else None
     state = block.get("state") or block.get("reason")
-    if state in {"empty", _UNAVAILABLE, _UNCHANGED} or block.get("unchanged") is True:
+    if name not in _EVERY_STATE and (state in {"empty", _UNAVAILABLE, _UNCHANGED} or block.get("unchanged") is True):
         return None
     kept = BLOCK_KEEP[name]
     out = {key: value for key, value in block.items() if key in kept}
     for key in _BLOCK_ITEM_LISTS.get(name, ()):
         if key in out:
-            out[key] = _reduce_list(block, key, ITEM_KEEP)
+            out[key] = _reduce_list(block, key, _BLOCK_ITEM_KEEP.get(name, ITEM_KEEP))
     if name == "task_context":
+        if isinstance(out.get("candidates"), list):
+            out["candidates"] = [_reduce_candidate(item) for item in block["candidates"]]
         methods = block.get("methods")
         if isinstance(methods, Mapping):
             out["methods"] = {
@@ -469,7 +619,10 @@ def _block_diagnostics(name: str, block: Any) -> dict[str, Any] | None:
         value = block.get(key)
         if not isinstance(value, list):
             continue
-        dropped = [_dropped_item_fields(item, ITEM_KEEP) for item in value]
+        if (name, key) == ("task_context", "candidates"):
+            dropped = [_dropped_candidate_fields(item) for item in value]
+        else:
+            dropped = [_dropped_item_fields(item, _BLOCK_ITEM_KEEP.get(name, ITEM_KEEP)) for item in value]
         if any(dropped):
             items[key] = dropped
     if name == "task_context":
@@ -618,8 +771,6 @@ def expand(reply: Mapping[str, Any]) -> dict[str, Any]:
                 continue
             items = merged.get(list_name)
             if isinstance(items, list) and isinstance(dropped, list):
-                merged[list_name] = [
-                    {**item, **extra} for item, extra in zip(items, dropped, strict=False)
-                ]
+                merged[list_name] = [_restore_item(item, extra) for item, extra in zip(items, dropped, strict=False)]
         packet[name] = merged
     return packet

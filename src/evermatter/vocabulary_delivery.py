@@ -285,10 +285,10 @@ class WorkerDelivery:
     def carrier_work(self) -> None:
         if self._path is None:
             return
-        with mutation_lock.waiting_until(self.deadline):
+        with mutation_lock.waiting_until(self.deadline), call_spans.span("write_advice.tag_advisory"):
             advisory = _tag_advisory(self.vault_root, self._path)
             self.result = _with_tag_advisory(self.result, advisory)
-        with mutation_lock.waiting_until(time.monotonic()):
+        with mutation_lock.waiting_until(time.monotonic()), call_spans.span("write_advice.topic_carrier"):
             self._carrier = _carrier_work(self.vault_root, self.result, self._path)
 
     def take_carrier(self) -> None:

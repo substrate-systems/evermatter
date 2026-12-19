@@ -126,6 +126,74 @@ def test_only_a_current_named_workstation_note_gets_title_precedence(
     assert packet["task_context"]["candidates"][0]["title"] == expected_lead
 
 
+def test_everyday_words_in_a_long_turn_do_not_name_a_notes_title(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The title check counted every word of the turn, so "how", "to" and "make" named an unrelated note and moved
+    it ahead of the note that the turn asks about."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    _write(vault, "Knowledge Base/Notes/Research/Spring evening talk.md", (
+        "---\ntype: research-note\nstatus: active\ntitle: Spring evening talk\n---\n\n# Spring evening talk\n\n"
+        "The guest lecturer spoke about principles, dreams and ambition. "
+        "He said it is important to stand out by finishing what you start.\n"
+    ))
+    _write(vault, "Knowledge Base/Notes/Research/Morning routine.md", (
+        "---\ntype: research-note\nstatus: active\ntitle: How to make the most of the morning routine\n---\n\n"
+        "# How to make the most of the morning routine\n\n"
+        "Wake early, stretch, and write down what is important before you read any messages.\n"
+    ))
+    index = working_set_index.WorkingSetIndex(vault)
+    try:
+        index.rebuild()
+    finally:
+        index.close()
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+
+    packet = _activate(vault, turn=(
+        "At Brackenmoor there was a lecturer, I think it was Edrin but I'm not sure, who talked about principles, "
+        "dreams, ambition and how important it is to make yourself stand out. What did he actually say?"
+    ), max_chars=8000)
+
+    titles = [item["title"] for item in packet["task_context"]["candidates"]]
+    assert titles[:2] == ["Spring evening talk", "How to make the most of the morning routine"]
+
+
+def test_a_title_that_the_turn_names_in_distinctive_words_still_leads(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Counting only the keyword reading's kept words must still move a note that the turn names ahead of a note
+    that only shares its words."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    _write(vault, "Knowledge Base/Notes/Research/Hillside orchard pruning plan.md", (
+        "---\ntype: research-note\nstatus: active\ntitle: Hillside orchard pruning plan\n---\n\n"
+        "# Hillside orchard pruning plan\n\n"
+        "Cut back the old apple trees in late winter, a third of each crown a year. "
+        "Keep the cuttings for the compost bays.\n"
+    ))
+    _write(vault, "Knowledge Base/Notes/Research/Winter jobs list.md", (
+        "---\ntype: research-note\nstatus: active\ntitle: Winter jobs list\n---\n\n# Winter jobs list\n\n"
+        "Agreed this winter: pruning on the hillside orchard waits for dry weather. "
+        "Remind the orchard team about pruning saws and the hillside ladder.\n"
+    ))
+    index = working_set_index.WorkingSetIndex(vault)
+    try:
+        index.rebuild()
+    finally:
+        index.close()
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+
+    packet = _activate(
+        vault, turn="Remind me what we agreed for the hillside orchard pruning this winter.", max_chars=8000,
+    )
+
+    titles = [item["title"] for item in packet["task_context"]["candidates"]]
+    assert titles[:2] == ["Hillside orchard pruning plan", "Winter jobs list"]
+
+
 def test_a_cold_matrix_in_a_running_service_is_reported_and_reloaded_in_the_background(
     vault: Path, planted: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -112,7 +112,7 @@ from mcp.client.streamable_http import streamable_http_client
 NOTE = "Written in the scratch restore." + chr(10) * 2 + "## Observations" + chr(10) * 2 + "- [rehearsal] scratch write #rehearsal" + chr(10)
 
 async def main():
-    headers = {"Authorization": "Bearer " + os.environ["EXOMEM_CLOUD_CELL_TOKEN"]}
+    headers = {"Authorization": "Bearer " + (os.environ.get("EVERMATTER_CLOUD_CELL_TOKEN") or os.environ["EXOMEM_CLOUD_CELL_TOKEN"])}
     async with httpx.AsyncClient(headers=headers, timeout=120) as http, streamable_http_client(
         "http://127.0.0.1:8765/mcp", http_client=http
     ) as streams:
@@ -644,9 +644,9 @@ async def step_2_provision(ctx: Context, record: StepRecord) -> None:
 
 # Read the running image's registry and configured discovery shape; command names can share a public rendering.
 CLOUD_DISCOVERY_POLICY_COMMAND = (
-    "import json,os;from exomem.commands import product_commands_for;"
-    "from exomem.command_surface import DEFAULT_TOOL_SHAPE,listed_names;"
-    "from exomem import cloud_origin;shape=DEFAULT_TOOL_SHAPE;tier2=not os.environ.get('EXOMEM_DISABLE_TIER2');"
+    "import json,os;from evermatter.commands import product_commands_for;"
+    "from evermatter.command_surface import DEFAULT_TOOL_SHAPE,listed_names;"
+    "from evermatter import cloud_origin;shape=DEFAULT_TOOL_SHAPE;tier2=not (os.environ.get('EVERMATTER_DISABLE_TIER2') or os.environ.get('EXOMEM_DISABLE_TIER2'));"
     "personal=product_commands_for('mcp',expose_tier2=tier2);"
     "cloud=product_commands_for('mcp',expose_tier2=tier2,cloud=True,upload_bridge=cloud_origin.upload_enabled());"
     "names=lambda commands:{name for command in commands for name in listed_names(command,shape)};"
@@ -1005,8 +1005,9 @@ async def step_9_read_only(ctx: Context, record: StepRecord) -> None:
             "read_kept_working": ctx.a.phrase in read.text(),
         }
     )
-    if refused.error_code != "CLOUD_CELL_READ_ONLY":
-        raise StepFailure(f"a write in read-only mode was not refused with CLOUD_CELL_READ_ONLY: {refused.error_code}")
+    # A cell of this release refuses with VAULT_READ_ONLY; an older cell image still answers with the earlier code.
+    if refused.error_code not in ("VAULT_READ_ONLY", "CLOUD_CELL_READ_ONLY"):
+        raise StepFailure(f"a write in read-only mode was not refused with VAULT_READ_ONLY: {refused.error_code}")
     if ctx.a.phrase not in read.text():
         raise StepFailure("reads stopped working in read-only mode")
     snapshot_logs(ctx)

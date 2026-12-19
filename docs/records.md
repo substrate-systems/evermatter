@@ -96,7 +96,7 @@ Records collection with a declared natural key and a short field list, where the
 an object field count too; it declares only the keys of a minimal manifest, so no saved views,
 references, rollups, templates or governance; and the vault has created fewer than three collections
 automatically in the last 24 hours. A vault with a collection store and a vault of plain
-files both qualify. The limits live in `exomem.automatic_collection`. Every other creation,
+files both qualify. The limits live in `evermatter.automatic_collection`. Every other creation,
 every Planning collection and every schema change other than adding fields, merge or deletion still needs your
 confirmation. The inventory shows `created_automatically` for each collection, so you can
 review what the agent created. A file collection whose create the inventory cannot place in
@@ -345,6 +345,40 @@ older vaults could reach before the append check existed, and one in which every
 further append for that key refuses: update one of the named items to a distinct
 natural key, or delete/archive one, then retry. An update that leaves the key
 unchanged is never refused, so the corrective edit itself always goes through.
+
+### Row references and composite natural keys
+
+A string field can refer to a row of another collection with
+`references: {collection: <collection id>}`. The field holds the target row's
+natural key, and a read follows it with `related` or a path such as `item.title`.
+A row that matches nothing reads `unresolved`, and the write is not refused.
+
+When the target's natural key has more than one field, the declaring field adds
+`key`, which maps each key field of the target to a top-level, single-valued
+field of the row that holds the reference:
+
+```yaml
+item_mark:
+  type: string
+  references:
+    collection: <the Catalogue collection id>
+    key: {library: lending_library, shelfmark: item_mark}
+```
+
+The declaring field is one of the mapped fields, and each other mapped field has
+the type of the key field it supplies. A missing, incomplete, unneeded or
+mistyped `key` is refused when you create or revise the collection, and the
+refusal names every key field of the target. A reference whose target keeps one
+natural-key field takes no `key`.
+
+The mapped values together are the key. A row whose declaring field holds a
+value while another mapped field holds none reads `unresolved`, and an
+unresolved report adds `key`, the value of each key field, beside `value`. A
+canonical row ref in the declaring field names its row by itself. A reader needs
+every mapped field and every key field of the target, and a caller who lacks one
+of them gets `QUERY_FIELD_UNAVAILABLE` for the reference. Revising the
+declaration, including the mapping, rebuilds the inverse index; an inverse read
+reports `warming` until it is rebuilt.
 
 Agent writes use stable item identity, stale-write guards, bounded edits, durable
 commits, same-vault mutation serialisation, auditable reasons, and receipts.

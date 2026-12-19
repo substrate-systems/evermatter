@@ -1,5 +1,5 @@
-"""Operator tooling over the observability surface: `exomem trace <request_id>`
-joins every correlated source for one request; `exomem logs tail|grep` reads
+"""Operator tooling over the observability surface: `evermatter trace <request_id>`
+joins every correlated source for one request; `evermatter logs tail|grep` reads
 the per-process JSONL log files directly. Read-only, best-effort, and never
 touches the network.
 """
