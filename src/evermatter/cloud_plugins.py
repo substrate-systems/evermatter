@@ -106,15 +106,37 @@ def release_identity(root: Path) -> dict:
         "version": tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"][
             "version"
         ],
-        "skill_contract": workflow_skills.skill_contract(),
+        "skills_digest": workflow_skills.skills_digest(),
         "corpus_digest": _sha256(corpus.read_bytes()),
         "profile": definition["profile"],
         "resource": definition["resource"],
     }
 
 
+def _released(root: Path) -> bool:
+    """Whether the committed archives and ``release.json`` are the ones of the project's own version.
+
+    A release writes them, and nothing else does: it bumps the version, so they no longer match and the build
+    replaces them. A change between two releases leaves them as they are. When every change to a skill wrote them,
+    each release conflicted with every open pull request that touched one.
+    """
+    try:
+        release = json.loads((root / "plugins/cloud/generated/release.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    return release["version"] == release_identity(root)["version"]
+
+
 def _json_bytes(value: dict) -> bytes:
     return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def zip_entry(name: str) -> zipfile.ZipInfo:
+    """An archive entry with a fixed date and mode, so that equal content gives equal archives."""
+    info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.external_attr = 0o100644 << 16
+    return info
 
 
 def _zip_tree(source: Path, target: Path) -> None:
@@ -123,11 +145,8 @@ def _zip_tree(source: Path, target: Path) -> None:
             if not path.is_file():
                 continue
             relative = path.relative_to(source).as_posix()
-            info = zipfile.ZipInfo(relative, (1980, 1, 1, 0, 0, 0))
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = 0o100644 << 16
             archive.writestr(
-                info, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9
+                zip_entry(relative), path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9
             )
 
 
@@ -302,16 +321,25 @@ def _claude_hooks(root: Path, target: Path) -> None:
     )
 
 
+def skill_files(release: str | None, *, shared_references: bool = False) -> dict[str, str]:
+    """Every file of every skill, by its path in a plugin's ``skills/`` folder."""
+    return {
+        f"{name}/{relative}": content
+        for name in (
+            workflow_skills.CORE_SKILL_NAME,
+            *(str(item["name"]) for item in workflow_skills.list_skills()),
+        )
+        for relative, content in package_skills.skill_payload(
+            name, release=release, shared_references=shared_references
+        ).items()
+    }
+
+
 def _write_skills(skills: Path, release: str | None, *, shared_references: bool = False) -> None:
-    for name in (
-        workflow_skills.CORE_SKILL_NAME,
-        *(str(item["name"]) for item in workflow_skills.list_skills()),
-    ):
-        payload = package_skills.skill_payload(name, release=release, shared_references=shared_references)
-        for relative, content in payload.items():
-            path = skills / name / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8", newline="\n")
+    for relative, content in skill_files(release, shared_references=shared_references).items():
+        path = skills / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8", newline="\n")
 
 
 def _build_gemini_edition(definition: dict, version: str, target: Path) -> None:
@@ -341,6 +369,7 @@ def build_packages(
     identity = release_identity(root)
     workflow_skills.validate_skill_contract()
     destination = Path(output) if output is not None else root / "plugins/cloud/generated"
+    archives = output is not None or not _released(root)
     destination.mkdir(parents=True, exist_ok=True)
     if package_output is None:
         package_output = root / _PACKAGED_SOURCE if output is None else destination / "package"
@@ -366,10 +395,13 @@ def build_packages(
         if target.exists():
             shutil.rmtree(target)
         target.mkdir()
-        _write_skills(
-            target / "skills", release, shared_references=bool(identity_override.get("shared_references"))
-        )
-        _validate_skill_descriptions(target / "skills")
+        # A server adds the skills of its own install when it serves the packaged edition. With the skills in that
+        # committed archive, any two branches that edit a skill would conflict on it.
+        if not packaged:
+            _write_skills(
+                target / "skills", release, shared_references=bool(identity_override.get("shared_references"))
+            )
+            _validate_skill_descriptions(target / "skills")
         assets = target / "assets"
         assets.mkdir()
         shutil.copyfile(root / "plugins/cloud/assets/icon.png", assets / "icon.png")
@@ -584,12 +616,14 @@ def build_packages(
                 )
             )
             _validate_openai(root, target)
-        _zip_tree(target, (package_output if packaged else destination) / f"{edition}.zip")
+        if packaged or archives:
+            _zip_tree(target, (package_output if packaged else destination) / f"{edition}.zip")
     gemini = destination / "gemini"
     if gemini.exists():
         shutil.rmtree(gemini)
     _build_gemini_edition(definition, identity["version"], gemini)
-    _zip_tree(gemini, destination / "gemini.zip")
+    if archives:
+        _zip_tree(gemini, destination / "gemini.zip")
     if output is None:
         # The gallery crawler reads the root manifest; it is the archive's manifest, byte for byte.
         shutil.copyfile(gemini / GEMINI_MANIFEST, root / GEMINI_MANIFEST)
@@ -600,11 +634,17 @@ def build_packages(
         if path.is_file() and path.name != "release.json"
     }
     release = {**identity, "files": files}
-    (destination / "release.json").write_bytes(_json_bytes(release))
+    if archives:
+        (destination / "release.json").write_bytes(_json_bytes(release))
     return release
 
 
-def check_packages(root: Path, output: Path | None = None) -> dict:
+def check_packages(root: Path, output: Path | None = None, *, published: bool = False) -> dict:
+    """Compare the committed packages with a fresh build.
+
+    Between two releases the archives hold the last release, which the tree has since passed, so they are left out.
+    ``published`` checks them too: it asks whether the archives that a person submits are this tree's own.
+    """
     root = Path(root)
     actual = Path(output) if output is not None else root / "plugins/cloud/generated"
     issues: list[str] = []
@@ -639,7 +679,12 @@ def check_packages(root: Path, output: Path | None = None) -> dict:
             for path in expected.rglob("*")
             if path.is_file()
         }
-        for name in sorted(actual_files.keys() | expected_files.keys()):
+        last_release = (
+            {name for name in expected_files if "/" not in name}
+            if output is None and not published and _released(root)
+            else set()
+        )
+        for name in sorted((actual_files.keys() | expected_files.keys()) - last_release):
             if name not in actual_files:
                 issues.append(f"missing: {name}")
             elif name not in expected_files:

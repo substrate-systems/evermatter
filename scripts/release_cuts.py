@@ -404,6 +404,7 @@ def verify_metadata(source: str, head: str) -> str:
             timeout=60,
         )
         check_packages(root, version)
+        check_archives(root)
     return version
 
 
@@ -471,6 +472,29 @@ def child_environment(root: Path) -> dict:
         XDG_STATE_HOME=str(root / ".test-state"),
     )
     return environment
+
+
+def check_archives(root: Path) -> None:
+    """Refuse a release whose committed Cloud archives are not the ones its own tree builds.
+
+    `cloud-plugin.py check` leaves the archives of a built version alone, and a release publishes them for good.
+    ``root`` is a disposable copy. With ``release.json`` gone, the build takes no archive as already released. Only a
+    release is held to this: between two releases main keeps the last archives beside newer skills.
+    """
+    generated = root / "plugins/cloud/generated"
+
+    def archives() -> dict[str, bytes]:
+        return {path.name: path.read_bytes() for path in generated.iterdir() if path.is_file()}
+
+    committed = archives()
+    (generated / "release.json").unlink(missing_ok=True)
+    evidence.command(
+        "uv", "run", "--frozen", "python", "scripts/cloud-plugin.py", "build",
+        cwd=root, env=child_environment(root),
+    )
+    built = archives()
+    if stale := sorted(name for name in committed.keys() | built.keys() if committed.get(name) != built.get(name)):
+        raise ValueError("committed Cloud archives differ from the release's own build: " + ", ".join(stale))
 
 
 def check_packages(root: Path, version: str) -> None:
