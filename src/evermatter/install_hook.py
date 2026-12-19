@@ -93,10 +93,10 @@ _CONTINUATION_EVENTS = {
         ("SessionStart", "compact|resume"),
     ),
 }
-# The retrieve hook's session-start entry (`_session_start_item`). Only Claude gets it: Claude Code sends the first
-# prompt once synchronous SessionStart hooks end. Codex gets it once a test on the real client shows the same.
+# The retrieve hook's session-start entry (`_session_start_item`). Claude Code sends the first
+# prompt once synchronous SessionStart hooks end. Codex runs them after the prompt is submitted and waits for them.
 SESSION_START_FLAG = "--session-start"
-_SESSION_START_CLIENTS = ("claude",)
+_SESSION_START_CLIENTS = ("claude", "codex")
 # Above the hook's 7 s session-start budget, with room for the interpreter start.
 SESSION_START_TIMEOUT = 10
 DEFAULT_CLIENT = "claude"
