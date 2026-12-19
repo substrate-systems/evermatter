@@ -584,33 +584,74 @@ def test_a_read_of_a_saved_video_says_how_to_read_its_comments(saves, video):
     assert "comment 2" in json.dumps(rows)
 
 
-def test_a_state_that_cannot_be_read_never_fails_the_reply(saves, video, monkeypatch):
-    """The state of the parts is an addition. A person who hears that a stored video failed saves it again or gives up."""
+@pytest.mark.parametrize("unreadable", ["page", "record", "index"])
+def test_a_state_that_cannot_be_read_says_so_and_never_fails_the_reply(saves, video, monkeypatch, unreadable):
+    """An unreadable Source read as captions that are there, and an unreadable record as comments that nobody asked for."""
     saves.save()
     _until(lambda: saves.comments_state() == "present")
     (source,) = saves.sources()
 
     def broken(*_args, **_kwargs):
-        raise RuntimeError("the store is busy")
+        raise OSError("the disk does not answer")
 
-    monkeypatch.setattr(link_comments, "parts_for", broken)
+    if unreadable == "page":
+        monkeypatch.setattr(link_comments, "_frontmatter", broken)
+    elif unreadable == "record":
+        monkeypatch.setattr(link_acquisition, "read_record", broken)
+    else:
+        monkeypatch.setattr(duplicates, "sources_by_url", lambda *_args, **_options: (None, False))
     page = saves.read(source.relative_to(saves.vault).as_posix())
-    assert "The moon pulls the sea." in page["body"] and page["parts_unchecked"] is True
-    assert (saves.by_url()["state"], saves.by_url()["parts_unchecked"]) == ("found", True)
-    other = "https://www.youtube.com/watch?v=bbbbbbbbbbb"
-    reply = saves.save(other)
-    assert reply["outcome"] == "saved_text_only" and reply["parts_unchecked"] is True
+    assert "The moon pulls the sea." in page["body"]
+    for reply in (page, saves.by_url()):
+        assert reply["parts_unchecked"] and "parts" not in reply
 
 
-def test_comments_that_cannot_be_asked_for_never_fail_the_save(saves, video, monkeypatch):
-    """A fault in the request for comments came after the filing, so a stored video was answered as failed."""
-    def broken(*_args, **_kwargs):
-        raise RuntimeError("the record cannot be written")
+def _refuse_comment_records(monkeypatch) -> None:
+    real = link_acquisition._write
 
-    monkeypatch.setattr(link_acquisition.Acquirer, "open_comments", broken)
-    assert saves.save()["outcome"] == "saved_text_only"
-    assert saves.save()["outcome"] == "already_saved"
+    def write(vault_root, record):
+        if record.get("kind") == link_acquisition.COMMENTS:
+            raise OSError("the disk is full")
+        real(vault_root, record)
+
+    monkeypatch.setattr(link_acquisition, "_write", write)
+
+
+def test_a_record_that_cannot_be_written_never_fails_the_save_or_blocks_the_comments(saves, video, monkeypatch):
+    """The stored video was answered as failed, and its comments job stayed listed without a thread until a restart."""
+    with monkeypatch.context() as full:
+        _refuse_comment_records(full)
+        assert saves.save()["outcome"] == "saved_text_only"
+        assert saves.save()["outcome"] == "already_saved"
+        assert saves.comments_state() == "not_fetched"
+
+    assert saves.save()["parts"]["comments"]["state"] == "present"
     assert len(saves.sources()) == 1
+
+
+@pytest.mark.parametrize(("cause", "outcome"), [("extractor", "saved_link_only"), ("rate_limited", "failed")])
+def test_a_failed_read_keeps_its_own_answer_when_it_cannot_be_noted(saves, video, monkeypatch, cause, outcome):
+    """The note came after the filing, so a link that was filed was answered as a failed fetch without its cause."""
+    video.behave(answers={"text": failure(cause)})
+    _refuse_comment_records(monkeypatch)
+
+    reply = saves.save()
+
+    assert reply["outcome"] == outcome and reply["diagnostics"]["cause"] == cause
+
+
+def test_a_result_that_cannot_be_written_releases_the_address(saves, video, monkeypatch):
+    """The job stayed listed after its thread ended, so each later save of the link waited for nothing."""
+    def broken(*_args, **_kwargs):
+        raise OSError("the disk is full")
+
+    with monkeypatch.context() as full:
+        full.setattr(link_acquisition, "_write_while_open", broken)
+        saves.save()
+
+    started = time.monotonic()
+    assert saves.save()["outcome"] in ("saved_text_only", "already_saved")
+    assert time.monotonic() - started < link_acquisition.WAIT_SECONDS
 
 
 def test_a_page_with_an_address_that_does_not_parse_still_reads(saves):

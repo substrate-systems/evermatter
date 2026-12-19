@@ -267,12 +267,20 @@ The job SHALL keep at most the owner's comment limit, or 1,000 when the owner se
 
 ### Requirement: The state of the parts never fails its reply
 
-The parts of a video are an addition to the reply of a save, an address lookup and a page read. When their state cannot be read, the reply SHALL stand whole with `parts_unchecked`. A stored address that does not parse SHALL read as no video.
+The parts of a video are an addition to the reply of a save, an address lookup and a page read. When a Source, the address record or the index cannot be read, the reply SHALL stand whole with `parts_unchecked` and what to do. It SHALL NOT show another state instead. A fault in writing the address record SHALL NOT change the outcome of a save, and SHALL NOT stop a later save from asking again.
 
-#### Scenario: The store cannot answer for the parts
-- **WHEN** a save has stored its Source and the state of the parts cannot be read
-- **THEN** the reply says that the video is saved and carries `parts_unchecked`
-- **AND** a lookup and a page read of that video answer in the same way
+#### Scenario: The state of the parts cannot be read
+- **WHEN** a video is stored, and its Source, its address record or the index cannot be read
+- **THEN** a lookup of its address and a read of its page answer in full with `parts_unchecked`, and without `parts`
+
+#### Scenario: The request for comments cannot be written
+- **WHEN** a save files a video and the address record cannot be written
+- **THEN** the reply says that the video is saved
+- **AND** the next save of the link, with the record writable again, brings the comments
+
+#### Scenario: A failed read cannot be noted
+- **WHEN** the read of a video fails and the address record cannot be written
+- **THEN** the reply keeps its outcome and the cause of the failed read
 
 #### Scenario: A page holds an address that does not parse
 - **WHEN** an agent reads a page whose `url` is not a valid address

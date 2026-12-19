@@ -559,19 +559,8 @@ def page_of(link: str) -> str | None:
 # --------------------------------------------------------------------------- the parts of a saved video
 
 
-def _extraction_pending(vault_root: Path, path: str) -> bool:
-    """Whether the stored file of the Source at `path` still waits for its text to be extracted."""
-    from .vault import parse_frontmatter, read_guarded_text
-
-    try:
-        text, _guard = read_guarded_text(vault_root, vault_root / path)
-    except (OSError, ValueError):
-        return False
-    return str(parse_frontmatter(text)[0].get("extracted_by", "")).strip().lower() == "pending"
-
-
 def _record(vault_root: Path, canonical: str) -> dict[str, Any] | None:
-    record = base._read(vault_root, record_id(canonical))
+    record = base.read_record(vault_root, record_id(canonical))
     if record is None or (record["state"] == base._CLOSED and record["expires_at"] < base._now()):
         return None  # a part's record outlives its job, not its retention: what a Source holds stays `present`
     return record
@@ -581,9 +570,11 @@ def _record(vault_root: Path, canonical: str) -> dict[str, Any] | None:
 _UNSEEN = {"state": NOT_FETCHED, "reason": "this sign-in can read none for this video"}
 
 
-def _comments_part(vault_root: Path, record: Mapping[str, Any] | None, paths: Sequence[str], *, owner: bool) -> dict[str, Any]:
-    for path in paths:
-        link = _read_link(vault_root, path)
+def _comments_part(
+    vault_root: Path, record: Mapping[str, Any] | None, pages: Iterable[Mapping[str, Any]], *, owner: bool
+) -> dict[str, Any]:
+    for frontmatter in pages:
+        link = _link_in(frontmatter)
         if link is None or (page := page_of(link)) is None:
             continue
         if duplicates.withheld(vault_root, page):
@@ -617,15 +608,23 @@ def _comments_part(vault_root: Path, record: Mapping[str, Any] | None, paths: Se
             "next_step": "save the link again to ask for them"}
 
 
-def _read_link(vault_root: Path, path: str) -> str | None:
+def _frontmatter(vault_root: Path, path: str) -> Mapping[str, Any]:
     from .vault import parse_frontmatter, read_guarded_text
 
+    text, _guard = read_guarded_text(vault_root, vault_root / path)
+    return parse_frontmatter(text)[0]
+
+
+def _link_in(frontmatter: Mapping[str, Any]) -> str | None:
+    links = transcript_links.links_in(frontmatter.get("discussion"))
+    return links[0] if links else None
+
+
+def _read_link(vault_root: Path, path: str) -> str | None:
     try:
-        text, _guard = read_guarded_text(vault_root, vault_root / path)
+        return _link_in(_frontmatter(vault_root, path))
     except (OSError, ValueError):
         return None
-    links = transcript_links.links_in(parse_frontmatter(text)[0].get("discussion"))
-    return links[0] if links else None
 
 
 def reads_video(row: link_providers.ProviderRow) -> bool:
@@ -658,9 +657,10 @@ def parts_for(vault_root: Path, canonical: str, sources: Sequence[Mapping[str, A
     # that they may read show, and the same answer for a video that the owner keeps private and one that nobody saved.
     owner = raw_protection.is_owner(effective_principal())
     record = _record(vault_root, canonical) if owner else None
-    holding = [s["path"] for s in sources if s.get("holds_content")]
+    pages = {s["path"]: _frontmatter(vault_root, s["path"]) for s in sources}  # one that cannot be read raises: its parts are unknown
+    holding = [pages[s["path"]] for s in sources if s.get("holds_content")]
     if holding:
-        pending = any(_extraction_pending(vault_root, path) for path in holding)
+        pending = any(str(page.get("extracted_by", "")).strip().lower() == "pending" for page in holding)
         captions: dict[str, Any] = {"state": PENDING if pending else PRESENT}
     elif record is not None and record.get("captions"):
         captions = dict(record["captions"])
@@ -669,7 +669,7 @@ def parts_for(vault_root: Path, canonical: str, sources: Sequence[Mapping[str, A
     else:
         captions = {"state": NOT_FETCHED, "reason": "no Source of this video holds its captions, and the service holds no record of a failed read",
                     "next_step": "save the link again to read them"}
-    return {"captions": captions, "comments": _comments_part(vault_root, record, [s["path"] for s in sources], owner=owner)}
+    return {"captions": captions, "comments": _comments_part(vault_root, record, pages.values(), owner=owner)}
 
 
 def parts(vault_root: Path, canonical: str, extra: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any] | None:
@@ -681,6 +681,9 @@ def parts(vault_root: Path, canonical: str, extra: Iterable[Mapping[str, Any]] =
     for source in extra:
         known.setdefault(source["path"], source)
     return parts_for(vault_root, canonical, list(known.values()))
+
+
+PARTS_UNCHECKED = "the captions and comments of this video could not be checked just now; ask again for this reply to see them"
 
 
 def with_parts(reply: dict[str, Any], address: str, read: Callable[[], dict[str, Any] | None]) -> dict[str, Any]:
@@ -696,7 +699,7 @@ def with_parts(reply: dict[str, Any], address: str, read: Callable[[], dict[str,
     except Exception:  # noqa: BLE001 - see above
         log.warning("the parts of a saved video could not be read", exc_info=True)
         found = None
-    return {**reply, "parts": found} if found is not None else {**reply, "parts_unchecked": True}
+    return {**reply, "parts": found} if found is not None else {**reply, "parts_unchecked": PARTS_UNCHECKED}
 
 
 def wants_comments(found: Mapping[str, Any]) -> bool:

@@ -231,8 +231,17 @@ def ref_for(job_id: str) -> str:
 
 def _read(vault_root: Path, job_id: str) -> dict[str, Any] | None:
     try:
+        return read_record(vault_root, job_id)
+    except OSError:
+        return None
+
+
+def read_record(vault_root: Path, job_id: str) -> dict[str, Any] | None:
+    """The record, or None when there is none or it is damaged, because the next save then replaces it. A record that
+    the system cannot read now raises: its content is unknown."""
+    try:
         document = json.loads(_record_path(vault_root, job_id).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         return None
     ok = isinstance(document, dict) and document.get("id") == job_id and document.get("version") == RECORD_VERSION
     return document if ok else None
@@ -381,7 +390,11 @@ class Acquirer:
                 if job_id in self._open:
                     return None
                 self._index(record)
-            _write(self.vault_root, record)
+            try:
+                _write(self.vault_root, record)
+            except BaseException:
+                self._abandon(job_id)
+                raise
         return record
 
     # ----- lifecycle
@@ -449,8 +462,7 @@ class Acquirer:
             if len(self._open) - len(self._comments) >= MAX_OPEN_JOBS:
                 return None
             self._index(record)
-        _write(self.vault_root, record)
-        self._run(record["id"])
+        self._begin(record)
         return record["id"], True
 
     def _index(self, record: dict[str, Any]) -> None:
@@ -460,6 +472,32 @@ class Acquirer:
         if record.get("kind") == COMMENTS:
             self._comments.add(record["id"])
         _touch_lease(self.vault_root, record["id"])  # this process owns the job from here on
+
+    def _begin(self, record: dict[str, Any]) -> None:
+        """Write an indexed record and start its job."""
+        try:
+            _write(self.vault_root, record)
+            self._run(record["id"])
+        except BaseException:
+            self._abandon(record["id"])
+            raise
+
+    def _abandon(self, job_id: str) -> None:
+        """Take a job that has no running thread out of the index, and leave its record for the next save or start.
+
+        In the index, every later save of its address would join it and wait for nothing until a restart.
+        """
+        event, _token = self._leave_index(job_id)
+        _drop_lease(self.vault_root, job_id)
+        if event is not None:
+            event.set()
+
+    def _leave_index(self, job_id: str) -> tuple[threading.Event | None, str | None]:
+        with self._lock:
+            self._by_address = {key: held for key, held in self._by_address.items() if held != job_id}
+            self._comments.discard(job_id)
+            self._threads.pop(job_id, None)
+            return self._open.pop(job_id, None), self._tokens.pop(job_id, None)
 
     def _run(self, job_id: str) -> None:
         thread = threading.Thread(target=self._work, args=(job_id,), name="exomem-link-acquirer", daemon=True)
@@ -474,12 +512,7 @@ class Acquirer:
             event.wait(seconds)
 
     def _finish(self, record: dict[str, Any]) -> None:
-        with self._lock:
-            event = self._open.pop(record["id"], None)
-            self._by_address.pop(_address_key(record), None)
-            self._comments.discard(record["id"])
-            self._threads.pop(record["id"], None)
-            token = self._tokens.pop(record["id"], None)
+        event, token = self._leave_index(record["id"])
         if record.get("owner") in (None, token) or record["state"] != _OPEN:
             # The job settled, or this process still owns it: no owner needs the lease any more. A job that
             # another process adopted keeps the lease its new owner rewrites.
@@ -488,12 +521,20 @@ class Acquirer:
             event.set()
 
     def _work(self, job_id: str) -> None:
+        try:
+            self._carry_out(job_id)
+        except Exception:  # noqa: BLE001 - the thread ends here, and the record could not take the job's result
+            log.warning("link acquisition job %s could not be settled", job_id, exc_info=True)
+            self._abandon(job_id)
+
+    def _carry_out(self, job_id: str) -> None:
         from . import (
             link_comments,  # imported here: `link_comments` builds on this module's record store
         )
 
-        record = _read(self.vault_root, job_id)
+        record = read_record(self.vault_root, job_id)
         if record is None:
+            self._abandon(job_id)
             return
         token = self.token(job_id)
         comments = record.get("kind") == COMMENTS
@@ -552,9 +593,10 @@ class Acquirer:
                     record.update(state=_CLOSED, result=link_comments.over_the_limit())
                 if record["state"] == _OPEN:
                     self._index(record)
-            _write(self.vault_root, record)
-        if record["state"] == _OPEN:
-            self._run(job_id)
+            if record["state"] == _OPEN:
+                self._begin(record)
+            else:
+                _write(self.vault_root, record)
 
     def note_failed_read(self, fresh: dict[str, Any]) -> None:
         """Leave the address record the result of a `text` step that read nothing, and open no job (`link_comments.read_failed`)."""
@@ -685,10 +727,8 @@ def acquire(
     holding, link_only, check_pending = _earlier_save_check(vault_root, address.given, deadline=deadline)
     if holding is not None:
         found = {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}}
-        try:
+        with _beside_the_filing("the missing comments of a saved video could not be asked for"):
             _ask_again(vault_root, address, title=title, principal=principal, scopes=scopes, source=found["source"])
-        except Exception:  # noqa: BLE001 - the Source is stored; the parts of the reply say what became of the comments
-            log.warning("the missing comments of a saved video could not be asked for", exc_info=True)
         _wait_for_comments(vault_root, address, principal, deadline=comments_deadline)
         return _with_parts(vault_root, address.canonical, _reply_for(None, found, title=title))
     job_id = uuid.uuid4().hex
@@ -749,6 +789,15 @@ def _ask_again(
         write_intake.principal_record(principal), scopes, write_intake.surface_record(), title=title,
         canonical=address.canonical, row=row, item_id=item.item_id, source=source, queued_write=None, stated=None,
         captions=None))
+
+
+@contextlib.contextmanager
+def _beside_the_filing(what_failed: str) -> Iterator[None]:
+    """Keep a fault in the record of a video's parts out of the answer about the video: what the save filed, or why it filed nothing, stands."""
+    try:
+        yield
+    except Exception:  # noqa: BLE001 - see above; the parts of the reply still show what the record holds
+        log.warning(what_failed, exc_info=True)
 
 
 def _with_parts(vault_root: Path, canonical: str, answer: dict[str, Any]) -> dict[str, Any]:
@@ -1128,10 +1177,8 @@ class _Job:
                 # The write path refused the save; its error names the fix, and it holds no page content.
                 result = {"outcome": FAILED, "reason": f"the save was refused: {error.message}", "fix": error.remediation}
             if result is not None:
-                try:
+                with _beside_the_filing("the comments of a saved video could not be asked for"):
                     self._ask_comments(result)
-                except Exception:  # noqa: BLE001 - the filing stands; the parts of the reply say what became of the comments
-                    log.warning("the comments of a saved video could not be asked for", exc_info=True)
             if result is not None and self.check_unready:
                 result.setdefault("diagnostics", {})["earlier_save_check"] = "unknown"
             if result is not None and self.unsettled and result.get("queued_write") is not None:
@@ -1497,10 +1544,11 @@ class _Job:
             return
         assert self.row is not None
         item = link_providers.canonical_address(self.row, self.address.fetch)
-        self.acquirer.note_failed_read(link_comments.fresh(
-            self.record["principal"], self.record["scopes"], self.record.get("surface"), title=self.request["title"],
-            canonical=self.address.canonical, row=self.row, item_id=item.item_id, source=None, queued_write=None,
-            stated=None, captions={"state": link_comments.FAILED, "reason": done["reason"], "next_step": done["fix"]}))
+        with _beside_the_filing("the failed read of a video could not be noted"):
+            self.acquirer.note_failed_read(link_comments.fresh(
+                self.record["principal"], self.record["scopes"], self.record.get("surface"), title=self.request["title"],
+                canonical=self.address.canonical, row=self.row, item_id=item.item_id, source=None, queued_write=None,
+                stated=None, captions={"state": link_comments.FAILED, "reason": done["reason"], "next_step": done["fix"]}))
 
     def _without_captions(self, principal: Any, details: media_text.Details) -> dict[str, Any]:
         """File the details of a video whose captions could not be read; a later save reads the video again."""

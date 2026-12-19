@@ -170,19 +170,27 @@ A `comments` part that is `present` carries the whole call that reads them, most
 
 The instruction to ask the person to run `evermatter save` for a video link goes. That command stays for a signed-in or paid post.
 
-### D10. An addition never fails the reply that carries it
+### D10. The answer about the video never depends on the record of its parts
 
-Reviews rejected this change four times. The first findings were in the route. Each later one was in a small addition to a reply, a page or the opening text, made while correcting the finding before. So the additions get one rule and one place, and the change takes no further behaviour.
+Several reviews rejected this change. Most findings after the first round were in behaviour that was added between two rounds: to a reply, a page or the opening text. No rule covered such an addition, so each one brought its own fault. This section gives the rule and the places that hold it. The change takes no further behaviour, and that stop is the real control.
 
-- **One way in.** `link_comments.with_parts` adds the state of the parts to the save, the address lookup and the page read. It answers "no video" for any address that does not parse. A state that cannot be read becomes `parts_unchecked`. No caller reads the parts for a reply in another way.
-- **Asking for comments is an addition too.** The first save and a repeat save answer with what is stored also when the comments cannot be asked for, and the parts say so.
-- **A site's words are data in every reader.** One function finds the extracted text, at a heading that opens a line (D4).
-- **One clock** bounds the waits of a call (D8).
-- **The opening text** keeps each rule that another requirement puts there. A test holds the three grounding rules and the sentence on links.
+**The rule.** What a save filed, why it filed nothing, whether an address is saved, and what a page holds are the answer. The state of the captions and the comments is an addition. A fault in the addition never changes the answer, and it is never shown as a state that the service does not know.
 
-Rejected: a guard in each of the three callers, which is how two of them were missed. Also rejected: to leave the parts out of the page read. A real model then finds the saved video by search and cannot reach its comments.
+- **Reading the state.** `link_comments.with_parts` is the one way to add it to a save, an address lookup and a page read. An address that does not parse is no video. When a Source, the address record or the index cannot be read, the reply says `parts_unchecked`, with what to do. A damaged record counts as no record, because the next save replaces it. A save that just filed a Source states that Source's parts also while the index is behind, because it holds the Source itself.
+- **Writing the record.** Three writes happen beside a filing: the request for comments of a first save, the same request of a repeat save, and the note of a failed read. `_beside_the_filing` holds all three. A fault goes to the log, and the next save asks again.
+- **A job without a thread leaves the index.** A record that cannot be written at the start or at the end of a job takes the job out of the index and releases the callers that wait for it. If it stayed, each later save of that address would join a job that does not run, until a restart. This holds for the fetch of a page too.
 
-This change closes with these corrections. These points move to the next batch: an agent that ranks albums by the likes of one comment instead of by the number of mentions, the path of an owner-only discussion page in a plain Source, and the dataset line that is built at import.
+Three earlier classes of finding have no mechanism here, only the stop above and the review: a limit in the spec that differs from the code, a list that is kept by hand in two places, and what a reply tells a caller who is not the owner.
+
+Rejected: a guard in each caller, which is how some of them were missed. Also rejected: to leave the parts out of the page read. A real model then finds the saved video by search and cannot reach its comments.
+
+Deferred to the next batch. The last one gives a wrong state, and only after the person moves or deletes a page by hand:
+
+- An agent ranks albums by the likes of one comment instead of by the number of mentions.
+- A plain Source names the path of its owner-only discussion page, whose content stays closed.
+- The line that tells how to read a dataset is built at import.
+- A download of the captions that gives an empty or broken file fails the whole read, so the details that were already read are dropped. The reply says that the read failed.
+- A discussion page that the person moves or deletes still counts as present, because the Source's pointer stays. Its comments are not read again.
 
 ## Risks
 

@@ -146,12 +146,10 @@ def lookup(vault_root: Path, url: str, sha256: str | None = None) -> dict[str, A
     }
     if sha256 is not None:
         reply["same_bytes"] = _same_bytes(vault_root, sha256)
-    if state != "unknown":
-        from . import link_comments  # imported here: `link_comments` reads this module's settings
+    from . import link_comments  # imported here: `link_comments` reads this module's settings
 
-        reply = link_comments.with_parts(
-            reply, canonical, lambda: link_comments.parts_for(vault_root, canonical, sources))
-    return reply
+    return link_comments.with_parts(
+        reply, canonical, lambda: link_comments.parts_for(vault_root, canonical, sources) if state != "unknown" else None)
 
 
 def _same_bytes(vault_root: Path, sha256: str) -> dict[str, Any]:
