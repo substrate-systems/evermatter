@@ -37,7 +37,7 @@ from contextlib import AsyncExitStack, ExitStack
 from pathlib import Path
 
 from ..isolation import mcp_server
-from . import connectors, save_fault, warmup
+from . import connectors, save_fault, spend, warmup
 from . import withhold as withholding
 from .server import loopback_mcp
 from .turns import session_plan
@@ -69,6 +69,35 @@ def require_sdk(environ: dict[str, str]) -> None:
         raise SystemExit(
             "--actor openai needs OPENAI_API_KEY (the eval account's key); none is set"
         )
+
+
+#: HTTP statuses that say the request ran out of time. The OpenAI SDK raises them as ``APIStatusError``.
+TIMEOUT_STATUSES = frozenset({408, 504})
+
+
+def fault_class(error: BaseException) -> str:
+    """``timeout``, ``quota`` (the account's own limit), ``infrastructure`` (the provider or the network) or ``harness``.
+
+    Read from the exception's type and HTTP status, never from its message or the model's words.
+    """
+    if isinstance(error, TimeoutError):
+        return "timeout"
+    try:
+        import openai
+    except ImportError:
+        return "harness"
+    if isinstance(error, openai.APITimeoutError):  # a subclass of the connection error, so it comes first
+        return "timeout"
+    if isinstance(error, openai.APIConnectionError):
+        return "infrastructure"
+    if isinstance(error, openai.APIStatusError):
+        if error.status_code in TIMEOUT_STATUSES:
+            return "timeout"
+        if error.status_code == 429:
+            return "quota"
+        if error.status_code >= 500:
+            return "infrastructure"
+    return "harness"
 
 
 def arguments_of(raw: object) -> object:
@@ -336,6 +365,7 @@ def play(
     skills: bool = True,
     custom_instructions: str | None = None,
     journey=None,
+    usd_per_mtok: Mapping[str, float] | None = None,
 ) -> dict:
     """Run the case's session on the seeded vault; returns it as ``__main__.play_claude`` documents.
 
@@ -361,7 +391,8 @@ def play(
 
     With ``journey`` (``__main__.JourneyUnit``) the case's ``sessions`` are played in order, each a fresh agent and
     conversation on the one loopback server; ``journey.before`` and ``journey.after`` run around each session while
-    that server is live.
+    that server is live. ``usd_per_mtok`` (``spend.parse_usd_per_mtok``) prices each journey session's tokens; without
+    it a session's cost is unknown. ``journey.before`` returning False (the run's spend cap) ends the journey there.
     """
     shown = case.get("server_instructions", True)
     # One builder for both paths, as headed sections, so the client's own memory cannot read as the server's text
@@ -427,8 +458,10 @@ def play(
                         mint,
                         remote_owner=case.get("remote_owner", False),
                         arm_env=arm_env,
-                        fault=fault is not None,
                         https_origin=case.get("https_origin", False),
+                        # The hooks sit in the server, idle until `journey.before` arms one: any client meets them.
+                        fault=fault is not None
+                        or (journey is not None and any("save_fault" in step for step in case["sessions"])),
                     )
                 )
                 if withhold:
@@ -440,8 +473,8 @@ def play(
                 warm: dict = record if number == 0 else {}
                 if number and withholder:
                     withholder.disarm()
-                if journey is not None:
-                    journey.before(number, served)
+                if journey is not None and not journey.before(number, served):
+                    break
                 session_started = time.monotonic()
                 if http:
                     spec = served
@@ -473,6 +506,7 @@ def play(
                     record["follow_up_warm_seconds"] = warm.get("warm_seconds")
                 if journey is not None:
                     trace = traces[number]
+                    used = usage_of(trace["responses"])
                     journey.after(
                         number,
                         served,
@@ -483,11 +517,13 @@ def play(
                             for call in tool_calls(items, turn=turn_number)
                         ],
                         seconds=round(time.monotonic() - session_started, 1),
-                        usage=[usage_of(trace["responses"])],
-                        notional_usd=[None],
+                        usage=[used],
+                        notional_usd=[spend.priced(used, usd_per_mtok) if usd_per_mtok else None],
                         fault=None,
                     )
     except Exception as error:  # noqa: BLE001 - a provider error, a timeout or a server fault is unknown, never a product failure
+        if journey is not None:
+            journey.cap.add(None)  # the session that faulted never reached its grade, and its tokens were spent
         # The SDK attaches what a run that stopped part-way (the turn limit, a bad model output) had done by then,
         # and its tokens were spent; any other fault leaves only the turns that had already finished.
         stopped = getattr(error, "run_data", None)
@@ -507,6 +543,7 @@ def play(
             "tools": [call["name"] for call in calls],
             "calls": calls,
             "fault": f"{type(error).__name__}: {str(error)[:300]}",
+            "fault_class": fault_class(error),
         }
     calls_by_session = keep_run(record, root, model, traces, started, servers)
     unplaced = sorted(
@@ -519,6 +556,7 @@ def play(
             "tools": [call["name"] for call in calls_by_session[0]],
             "calls": calls_by_session[0],
             "fault": f"calls that name no attached server: {', '.join(unplaced)}",
+            "fault_class": "harness",
         }
     main = answers[0]
     (root / "answer.txt").write_text(main[-1])
