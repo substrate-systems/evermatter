@@ -1515,6 +1515,43 @@ def test_a_save_of_an_owned_page_can_land_during_the_outside_walk(
     assert media_bindings.head_total(stored).used_bytes == 20
 
 
+def test_the_sweeps_outside_walk_reads_no_page_while_a_request_runs(stored, selected_store, store_thread, monkeypatch):
+    """Defect: every sweep walked the whole managed tree outside its bulk pass, so the walk never waited for requests
+    and slowed each one that ran beside it (GIL)."""
+    import time
+
+    from evermatter import foreground_priority
+
+    allow(selected_store, stored, 100)
+    outside = f"{NOTES}/.outside/original.bin"
+    companion = stored / f"{outside}.md"
+    companion.parent.mkdir()
+    companion.write_bytes(counted_page(outside, 20, "first-version"))
+    assert media_bindings.recover(stored)
+    read_header, first_read = vault_module.read_frontmatter_header, []
+
+    def stamping(*args, **kwargs):
+        first_read.append(time.monotonic())
+        return read_header(*args, **kwargs)
+
+    monkeypatch.setattr(vault_module, "read_frontmatter_header", stamping)
+    running, request_ended = threading.Event(), []
+
+    def request():
+        with foreground_priority.foreground():
+            running.set()
+            time.sleep(0.5)
+            request_ended.append(time.monotonic())
+
+    beside = threading.Thread(target=request, daemon=True)
+    beside.start()
+    assert running.wait(timeout=5)
+    assert media_bindings.check_outside(stored)
+    beside.join(timeout=5)
+
+    assert first_read and first_read[0] >= request_ended[0]
+
+
 def test_an_outside_change_is_counted_when_a_follow_publishes_during_the_walk(
         stored, selected_store, store_thread, monkeypatch):
     """Catches the sweep's check giving up whenever a follow publishes during its walk: under steady saves a follow

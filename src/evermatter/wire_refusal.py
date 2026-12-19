@@ -63,6 +63,12 @@ def refusal(name: str, error: Exception, *, tool: WireTool | None, tools: Mappin
         sentences.append(f"{names(nested[:_MAX_LISTED])} {'is' if len(nested) == 1 else 'are'} not a field.")
     for first in list(others.values())[:_MAX_LISTED]:
         sentences.append(f"`{_path(first['loc']) or 'the call'}`: {first['msg']}.")
+    if tool.captures:
+        from . import vault_skills
+
+        # A note writer sent the Agent Skills format's own keys: the caller meant a skill, which a note never becomes.
+        if vault_skills.skill_attempt(unknown) and (route := vault_skills.create_route("public")):
+            sentences.append(route)
 
     # A key missing inside an argument's value (an item of a list) makes that argument invalid; only a missing
     # field of the tool itself is a missing argument.

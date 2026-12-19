@@ -157,10 +157,8 @@ def _record_degradation(lane: str) -> None:
 def degradation_counts() -> dict[str, int]:
     """Snapshot of per-lane post-warm silent-degradation counts (process-scoped).
 
-    Keys: "vector" (vector lane failed post-warm → BM25-only ranking), "clip"
-    (CLIP image lane failed → image search skipped), "no_candidates" (every lane
-    produced nothing → keyword fallback). Empty when nothing degraded this
-    process. These count genuine fallbacks, NOT warm-time deferrals.
+    A lane records a failure when it could not finish. An empty ranking and a
+    deferred warmup both leave these counts alone.
     """
     with _DEGRADATION_LOCK:
         return dict(_DEGRADATION_COUNTS)
@@ -287,6 +285,30 @@ def _store_lexical_profile(vault_root: Path) -> dict:
         "registry": state.registry,
         "unowned_rows_as_of": state.unowned_rows_as_of,
     }
+
+
+
+def refuse_stale_store_rows(vault_root: Path, *, reads_projects: bool, reads_semantics: bool = False) -> None:
+    """Refuse as warming a store-mode search whose answer would read rows older than their rule.
+
+    Every search entry point that reads stored project membership calls this (`find`, passage search), so
+    none can answer from rows of an earlier membership rule. Check before looking up cached misses: an
+    admission or parser change needs no page commit.
+    """
+    from . import lexstore
+    from .vault_store import read as store_read
+
+    if not lexstore.store_catalogue() or not (reads_projects or reads_semantics):
+        return
+
+    with store_read.snapshot(vault_root) as view:
+        # A project match refuses only while the stored membership predates the membership rule (the admission
+        # generation). A parser pass leaves it valid, so that search answers through the pass like any other.
+        withheld = (reads_projects and store_read.membership_withheld(view.connection)) or (
+            reads_semantics and store_read.parser_withheld(view.connection)
+        )
+    if withheld:
+        _raise_catalog_outcome(lexstore.CatalogReadiness("stale", False, lexstore.backend()), "search")
 
 
 def _managed_reader() -> bool:
@@ -1092,6 +1114,7 @@ class _EmptyPendingCoverage:
     servable = True
     empty = True
     rows: dict[str, Any] = {}
+    paths: frozenset[str] = frozenset()
 
     @staticmethod
     def covers(_rel_path: str) -> bool:
@@ -1525,6 +1548,10 @@ def _validated_find_limit(
 
 
 def _request_pending_coverage(vault_root: Path, *, managed: bool, timings: FindTimings | None):
+    # A store-mode commit writes no pending custody: its snapshot is the whole answer, and a
+    # receipt that file mode left behind names bytes the store has since replaced (D9).
+    if find_corpus.store_serves(vault_root):
+        return _EMPTY_PENDING_COVERAGE
     with _span(timings, "pending_visibility", source=find_types.SOURCE_INDEX):
         pending = freshness.recall_pending_coverage(vault_root)
         if not pending.servable:
@@ -2189,17 +2216,12 @@ def find(
         result_level,
         requested_plan,
     )
-    if lexstore.store_catalogue() and (
+    reads_projects = structured_filters.reads_project_membership(requested_plan)
+    reads_semantics = (
         effective_result_level != "page" or requested_plan.has_unit_predicate or bool(query.strip())
-    ):
-        from .vault_store import read as store_read
-
-        # Qualify semantic inputs before even a cached miss: parser changes need no page commit.
-        with store_read.snapshot(vault_root) as view:
-            # Answer read: a request that answers (`serving_answers`) searches the snapshot's rows through the
-            # pass and reports it (the `parser_pass` degraded lane); any other caller is refused as before.
-            if store_read.parser_withheld(view.connection):
-                _raise_catalog_outcome(lexstore.CatalogReadiness("stale", False, lexstore.backend()), "search")
+    )
+    if lexstore.store_catalogue() and (reads_projects or reads_semantics):
+        refuse_stale_store_rows(vault_root, reads_projects=reads_projects, reads_semantics=reads_semantics)
     # A filter that names `unit.dimension` at its top level asks for that dimension's group. The
     # groups' display behaviours read edges from the same graph read as membership.
     group_keys: tuple[str, ...] = ()
@@ -7184,7 +7206,7 @@ def _browse_hits(
         frame = None if emitted.frame is None else emitted.metadata[emitted.frame]
         hit = Hit(
             path=page.rel_path,
-            type=page.page_type,
+            type=page.listed_type,
             scope=page.scope_under(type_basis),
             title=page.title,
             updated=page.updated,
@@ -7360,7 +7382,7 @@ def _keyword_hit(
 ) -> Hit:
     """The keyword result projection, including its parent-first frame fallback."""
     hit = Hit(
-        path=page.rel_path, type=page.page_type, scope=page.scope_under(type_basis), title=page.title,
+        path=page.rel_path, type=page.listed_type, scope=page.scope_under(type_basis), title=page.title,
         updated=page.updated, excerpt=excerpt, media_type=page.media_type, media_file=page.media_file,
         capture_date_source=page.capture_date_source_under(type_basis), label=page.picture_label,
         status=page.status, superseded_by=page.superseded_by,
@@ -7731,11 +7753,8 @@ def _find_semantic(
 ) -> list[Hit] | _SelectedHits:
     """Hybrid (BM25+vector) or vector-only mode.
 
-    `failed_out` (distinct from `degraded_out`): a POST-WARM lane FAILURE — the
-    vector or CLIP `except`, or the all-lanes-empty keyword fallback — appends
-    the failed lane name here and bumps the process degradation counter. This is
-    the "the lane broke and we silently served a weaker ranking" signal, versus
-    `degraded_out`'s "the lane was deferred while a model preload is warming".
+    `failed_out` names lanes that failed after warming. `degraded_out` names lanes
+    deferred while a model warms.
     """
     with _span(timings, "semantic.preflight"):
         # Lazy imports — keep keyword-mode users out of the torch import path.
@@ -7874,11 +7893,8 @@ def _find_semantic(
         _raise_catalog_outcome(error.readiness, "bm25")
 
     if not bundle.had_rankings:
-        # Both rankers failed or produced nothing. Degrade to keyword.
-        log.info("semantic search produced no candidates; falling back to keyword")
-        _record_degradation("no_candidates")
-        if failed_out is not None:
-            failed_out.append("keyword")
+        # Candidate lanes already report their own failures. An empty ranking can be complete.
+        log.info("semantic search returned no candidates; trying keyword search")
         # `collect_candidates` opened and closed its own `keyword` span above,
         # so this hydration ran outside every span of that name and the sources
         # it declared were written into `_pending_sources` and never read. The
@@ -8319,7 +8335,7 @@ def _find_semantic(
                     timed_passages.add(page.rel_path)
             hit = Hit(
                 path=page.rel_path,
-                type=page.page_type,
+                type=page.listed_type,
                 scope=page.scope_under(type_basis),
                 title=page.title,
                 updated=page.updated,
@@ -8806,9 +8822,13 @@ def _find_outside_kb(
     saying so: a stale answer is silently wrong, and a corpus build is the
     7.6 s this stage exists to remove.
 
-    An OFFLINE (unmanaged) caller keeps exactly today's path, including the
-    in-process rung. A CLI user against a cold vault has no catalogue to
-    consult and must still get the out-of-KB page.
+    A request on a store-mode vault reads the store's own rows the same way, and
+    declines the same way. Under the `python` lexical backend it keeps the
+    in-process rung over the store corpus instead.
+
+    Any other OFFLINE (unmanaged) caller keeps the in-process rung. A CLI user
+    against a cold vault has no catalogue to consult and must still get the
+    out-of-KB page.
     """
     if not query_norm or limit < 1:
         return []
@@ -8816,6 +8836,8 @@ def _find_outside_kb(
 
     type_basis = type_basis or note_types.Basis(vault_root)
     managed = _managed_reader()
+    # The `python` kill switch keeps the in-process rung over the store corpus (`store_rows_serve`).
+    indexed = managed or (lexstore.store_catalogue() and lexstore.store_rows_serve(vault_root))
     if managed and snapshot is not None and snapshot.projection_is_lagging("vault"):
         # Ordinary recall can use its proven pending overlay, but widening has
         # no such overlay and requires the current vault catalogue. Its cache
@@ -8830,7 +8852,7 @@ def _find_outside_kb(
     #: query that lost its `allowed_paths` would still look correct.
     post_eligibility: set[str] | None = None
 
-    if managed:
+    if indexed:
         # The eligible set for the reserve, resolved from the SAME page
         # catalogue the knowledge-base eligibility reads (Lane 2's
         # `plan_index_eligibility` at vault scope). With no filter plan the
@@ -8847,17 +8869,17 @@ def _find_outside_kb(
             _mark_source(timings, stage_name, find_types.SOURCE_DECLINED)
             return []
     else:
-        eligible_paths = (
-            _resolve_eligible_filter_paths(
-                vault_root,
-                scope="vault",
-                plan=filter_plan,
-                snapshot=snapshot,
-                type_basis=type_basis,
-            )
-            if filter_plan is not None
-            else None
-        )
+        try:
+            with _optional_lane(_OUTSIDE_KB_STAGE):
+                eligible_paths = (
+                    _resolve_eligible_filter_paths(
+                        vault_root, scope="vault", plan=filter_plan, snapshot=snapshot,
+                        type_basis=type_basis,
+                    ) if filter_plan is not None else None
+                )
+        except SearchDeadlineReached:
+            _mark_source(timings, stage_name, find_types.SOURCE_DECLINED)
+            return []
         post_eligibility = eligible_paths
         split = managed_splitter()
         allowed_outside = (
@@ -8867,8 +8889,16 @@ def _find_outside_kb(
         )
     admitted_paths = None
     if admit_path is not None:
-        with _span(timings, _nested_name(timings, "filter_eligibility"), source=find_types.SOURCE_INDEX):
-            admitted_paths = snapshot.admitted_paths("vault", admit_path)
+        try:
+            with (
+                _optional_lane(_OUTSIDE_KB_STAGE),
+                _span(timings, _nested_name(timings, "filter_eligibility"), source=find_types.SOURCE_INDEX),
+            ):
+                admitted_paths = snapshot.admitted_paths("vault", admit_path)
+        except request_budget.ReadBudgetExhausted:
+            request_budget.note_truncated(_OUTSIDE_KB_STAGE)
+            _mark_source(timings, stage_name, find_types.SOURCE_DECLINED)
+            return []
         split = managed_splitter()
         admitted_outside = {path for path in admitted_paths if split(path) is None}
         allowed_outside = admitted_outside if allowed_outside is None else allowed_outside & admitted_outside
@@ -8889,7 +8919,7 @@ def _find_outside_kb(
     lexical_backend = lexstore.cache_token(vault_root)
     catalog_served = False
     try:
-        lexical_repair = (not managed) and _bounded_lexical_repair_allowed(vault_freshness)
+        lexical_repair = (not indexed) and _bounded_lexical_repair_allowed(vault_freshness)
         bm25_hits: list[tuple[str, float]] | None
         if not lexical_repair and lexstore.maintained_content_index_enabled():
             catalog_result = lexstore.search_bm25_result(
@@ -8907,13 +8937,13 @@ def _find_outside_kb(
                     # The widening is optional for every reader: the search answers without it and its
                     # budget says so.
                     request_budget.note_truncated(_OUTSIDE_KB_STAGE)
-                if managed or stopped:
+                if indexed or stopped:
                     _mark_source(timings, stage_name, find_types.SOURCE_DECLINED)
                     return []
                 _raise_catalog_outcome(catalog_result.readiness, _OUTSIDE_KB_STAGE)
             bm25_hits = list(catalog_result.value or [])
             catalog_served = True
-        elif managed:
+        elif indexed:
             # Only reachable with the sidecar retired outright, which leaves a
             # managed reader no index to widen from.
             _mark_source(timings, stage_name, find_types.SOURCE_DECLINED)
@@ -8964,7 +8994,7 @@ def _find_outside_kb(
                 candidates.append(path)
                 score_by_path[path] = float(_score)
     except RetrievalIndexWarming:
-        if managed:
+        if indexed:
             _mark_source(timings, stage_name, find_types.SOURCE_DECLINED)
             return []
         raise
@@ -9077,7 +9107,7 @@ def _find_outside_kb(
             hits.append(
                 Hit(
                     path=page.rel_path,
-                    type=page.page_type,
+                    type=page.listed_type,
                     scope=page.scope_under(type_basis),
                     title=page.title,
                     updated=page.updated,
@@ -9633,9 +9663,11 @@ def _schedule_query_resolver_rebuild(
     """Share one background resolver build among all readers waiting for this vault."""
     def build(root: Path):
         # A cache that predates the watcher can match its digest but lacks its checkpoint.
-        watched = not find_corpus.store_serves(root) and freshness.is_live(root, "vault")
+        watched = find_corpus.file_events_serve(root, "vault")
         started = time.monotonic()
         resolver = _get_query_resolver(root, require_checkpoint=require_checkpoint or watched)
+        if resolver is None:
+            log.info("title index build ended without a usable checkpoint")
         return started, watched, resolver
 
     return _schedule_resolver_warm(
@@ -9696,10 +9728,17 @@ def schedule_store_corpus_warm(vault_root: Path, *, stop: threading.Event) -> bo
 
     if stop.is_set() or not semantic_contract.corpus_context_cache_enabled():
         return False
+
+    def publish(root: Path) -> bool:
+        published = semantic_contract.publish_store_corpus(root)
+        if not published:
+            log.info("store corpus warm ended without publishing")
+        return published
+
     return _schedule_resolver_warm(
         vault_root,
         _STORE_CORPUS_WARMS,
-        semantic_contract.publish_store_corpus,
+        publish,
         "exomem-store-corpus-warm",
         stop=stop,
         optional=False,
@@ -9735,7 +9774,7 @@ def _schedule_resolver_warm(
         except foreground_priority.BulkCancelled:
             return
         except Exception as error:  # noqa: BLE001 - a daemon must not escape
-            log.warning("background rebuild skipped (%s)", error)
+            log.warning("background rebuild %s failed (%s)", thread_name, type(error).__name__)
         finally:
             with _RECALL_REBUILD_LOCK:
                 inflight.pop(key)
@@ -9820,8 +9859,14 @@ def _get_query_resolver(
         if freshness is None:
             snapshot = FreshnessSnapshot(root, bound_wait=True) if bound_wait else FreshnessSnapshot(root)
             freshness = snapshot.vault()
-        checkpoint = freshness_module.consumer_checkpoint(root, "vault", bound_wait=bound_wait)
-        if checkpoint.triple != freshness:
+        # A store-mode key is itself the checkpoint: the build reads the revision that it names, and
+        # the file registry's checkpoint never names a store revision (D3).
+        store_keyed = find_corpus.store_serves(root)
+        checkpoint = (
+            None if store_keyed
+            else freshness_module.consumer_checkpoint(root, "vault", bound_wait=bound_wait)
+        )
+        if checkpoint is not None and checkpoint.triple != freshness:
             checkpoint = None
         cached = _RESOLVER_CACHE.get(root)
         if not require_checkpoint and cached and cached[0] == freshness:
@@ -9831,16 +9876,17 @@ def _get_query_resolver(
         # read; taken outside `_RESOLVER_LOCK`, because the corpus proof takes the corpus lock. A declined
         # proof leaves the build from the store below.
         resident = None
-        if not require_checkpoint and find_corpus.store_serves(root):
+        if not require_checkpoint and store_keyed:
             from . import semantic_contract
 
             resident = semantic_contract.current_store_writer_resolver(root)
         with request_budget.locked(_RESOLVER_LOCK) if bound_wait else _RESOLVER_LOCK:
             cached = _RESOLVER_CACHE.get(root)
-            if require_checkpoint and checkpoint is None:
+            if require_checkpoint and checkpoint is None and not store_keyed:
                 return None
             if (cached and cached[0] == freshness
-                    and (not require_checkpoint or _RESOLVER_CHECKPOINTS.get(root) == checkpoint)):
+                    and (not require_checkpoint or store_keyed
+                         or _RESOLVER_CHECKPOINTS.get(root) == checkpoint)):
                 return cached[1]
             # A matching disk digest alone cannot certify when the resolver was built.
             # Rebuild against the observed checkpoint instead of stamping old entries.
@@ -9929,6 +9975,29 @@ def await_query_resolver_build(vault_root: Path, seconds: float):
         if not watched and started >= requested:
             return resolver
     return None
+
+
+def await_store_title_resolver(vault_root: Path, seconds: float):
+    """Use the store service's existing corpus publisher for a cold title read."""
+    from . import semantic_contract
+    from .collection_store import runtime
+
+    root = Path(vault_root).resolve()
+    with _RECALL_REBUILD_LOCK:
+        warm = _STORE_CORPUS_WARMS.get(root)
+    if warm is None:
+        if not runtime.request_corpus_warm(root):
+            # No store service in this process publishes the corpus, so nothing would ever end the wait.
+            return await_query_resolver_build(root, seconds)
+        with _RECALL_REBUILD_LOCK:
+            warm = _STORE_CORPUS_WARMS.get(root)
+    if warm is not None:
+        with foreground_priority.awaiting_bulk():
+            try:
+                warm.result(timeout=seconds)
+            except TimeoutError:
+                return None
+    return semantic_contract.current_store_writer_resolver(root)
 
 
 def writer_resolver_is_resident(vault_root: Path) -> bool:
@@ -10418,6 +10487,8 @@ def _writer_resolver_snapshot(
                 if resident is not None:
                     measured["store_resident"] = 1
                     return resident
+                # The resident corpus below is proved by the file registry, which names no store revision.
+                break
             declined: dict[str, int] = {}
             entries = semantic_contract.current_writer_resolver_entries(
                 root,

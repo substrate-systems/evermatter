@@ -21,6 +21,7 @@ never parses a note itself.
     python arm_side.py withhold                 # prints what the transport needs to withhold one write's acknowledgement
     python arm_side.py probe VAULT PATH         # prints the note at the vault-relative PATH
     python arm_side.py sources VAULT            # prints every Source page and every page citing Sources
+    python arm_side.py skills VAULT             # prints every skill the arm recognises, and every page's memory id
     python arm_side.py mint                     # session JSON on stdin; prints a sign-in token for a loopback server
     python arm_side.py vault_id VAULT           # makes the vault's collection store if it has none; prints its `store.vault_id`
 """
@@ -685,6 +686,59 @@ def surfaced_refs(vault: Path) -> dict:
     return {"pages": pages, "rows": rows}
 
 
+def skills(vault: Path) -> dict:
+    """The vault's skills as the arm recognises them, and every content page's memory id, read from the files alone.
+
+    ``skills`` holds one entry per page that ``vault_skills.recognise`` accepts: the skill's name and description, its
+    knowledge-base-relative path, the SHA-256 of the page's bytes, whether its status class switches it off, and its
+    invocation mode as the product's own ``skill_block.classify`` reads it (None on an arm that has no modes).
+    ``pages`` is what a read could name (path and memory id), as ``surfaced_refs`` gives it, without the Records
+    query: the journey reads it while the unit's server is live, and that query would open the collection store.
+    The product's own top-level ``_`` folders are left out, as the runner's ``page_digests`` leaves them out.
+    """
+    from evermatter import lifecycle_statuses, memory_refs, vault_skills
+    from evermatter.vault import kb_root, parse_frontmatter
+
+    try:
+        from evermatter.skill_block import classify as classify_mode
+    except ImportError:  # an arm older than invocation modes reports no mode, so a mode check on it is unknown
+        classify_mode = None
+
+    root = kb_root(vault)
+    basis = lifecycle_statuses.Basis(vault)
+    found, pages = [], []
+    for page in sorted(root.rglob("*.md")) if root.is_dir() else ():
+        rel = page.relative_to(root)
+        if rel.parts[0].startswith("_"):
+            continue
+        raw = page.read_bytes()
+        frontmatter, _, _ = parse_frontmatter(raw.decode("utf-8", errors="replace"))
+        pages.append({"path": rel.as_posix(), "memory_id": memory_refs.read_identity(frontmatter).id})
+        skill = vault_skills.recognise(rel.as_posix(), frontmatter)
+        if skill is None:
+            continue
+        try:
+            lifecycle = basis.classify(
+                frontmatter.get("status"), path=page.relative_to(vault).as_posix(), frontmatter=frontmatter
+            ).require()
+        except lifecycle_statuses.ClassificationUnavailable:
+            lifecycle = None
+        found.append(
+            {
+                "name": skill.name,
+                "description": skill.description,
+                "path": rel.as_posix(),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "lifecycle_class": lifecycle,
+                "switched_off": vault_skills.switched_off(lifecycle),
+                "mode": classify_mode(vault, page.relative_to(vault).as_posix(), frontmatter, basis=basis)[1]
+                if classify_mode is not None
+                else None,
+            }
+        )
+    return {"skills": found, "pages": pages}
+
+
 def write_tools() -> dict:
     """The tools the arm's own surface classes as writes: each typed tool whose effect is ``write``, and the write door.
 
@@ -694,6 +748,21 @@ def write_tools() -> dict:
     from evermatter import public_surface, public_tools
 
     typed = [name for name, tool in public_tools.TOOLS.items() if tool.effect == "write"]
+    return {"tools": sorted([*typed, public_surface.DOORS["write"]])}
+
+
+def save_tools() -> dict:
+    """The write tools whose call can land the person's content, as the arm marks them (``captures``), and the
+    write door.
+
+    A connector check counts saves. A write tool without the mark, such as the settings tool, also answers a
+    call with nothing to change by showing state, so counting it as a save failed sessions that only looked.
+    """
+    from evermatter import public_surface, public_tools
+
+    typed = [name for name, tool in public_tools.TOOLS.items() if tool.effect == "write" and tool.captures]
+    if not typed:
+        raise SystemExit("the arm marks no write tool as one that saves content; the connector checks cannot count saves")
     return {"tools": sorted([*typed, public_surface.DOORS["write"]])}
 
 
@@ -933,6 +1002,8 @@ if __name__ == "__main__":
         result = instructions()
     elif command == "write_tools":
         result = write_tools()
+    elif command == "save_tools":
+        result = save_tools()
     elif command == "tool_classes":
         result = tool_classes()
     elif command == "surfaced_refs":
@@ -945,6 +1016,8 @@ if __name__ == "__main__":
         result = withhold()
     elif command == "sources":
         result = sources(Path(args[0]))
+    elif command == "skills":
+        result = skills(Path(args[0]))
     elif command == "mint":
         result = mint(json.load(sys.stdin))
     elif command == "vault_id":

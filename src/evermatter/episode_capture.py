@@ -393,7 +393,7 @@ def parse(body: str) -> ParsedRecap | None:
         f"### {_SAID_HEADING}\n\n" + "\n".join(f"- {statement}" for statement in statements),
         f"### {_SAID_HEADING}\n\n" + "\n\n".join(f"> {statement}" for statement in statements),
     )
-    if not any(sections.values()) or body not in (listed, quoted):
+    if not (any(sections.values()) or statements) or body not in (listed, quoted):
         return None
     return ParsedRecap(sections, statements)
 
@@ -419,7 +419,7 @@ def prepare(
     point; a line break or tab folds into a space instead), `EPISODE_TOO_LARGE`
     (the subject cap, the Decided cap, the `about` cap or the body bound, each
     named with the size that passed it),
-    `EPISODE_EMPTY` (nothing worked on, decided or left open) and
+    `EPISODE_EMPTY` (nothing worked on, decided, left open or said) and
     `EPISODE_CREDENTIAL` (a credential-shaped value anywhere the agent wrote
     prose, or as the `client` label). An otherwise invalid `client` label is
     dropped rather than refused: attribution is optional and never costs the
@@ -442,8 +442,8 @@ def prepare(
         raise _error("EPISODE_CREDENTIAL", "a recap may not carry credential-shaped text")
     label = client if isinstance(client, str) and CLIENT_LABEL_RE.fullmatch(client) else None
 
-    if not any(sections.values()):
-        raise _error("EPISODE_EMPTY", "a recap needs something worked on, decided or left open")
+    if not (any(sections.values()) or statements):
+        raise _error("EPISODE_EMPTY", "a recap needs something worked on, decided, left open or said")
     prose = (title, line, *(item for items in sections.values() for item in items), *statements)
     if any(scrubber.scrub_text(text)[1] for text in prose):
         raise _error("EPISODE_CREDENTIAL", "a recap may not carry credential-shaped text")

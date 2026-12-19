@@ -25,6 +25,7 @@ from . import (
     activation_manifest,
     call_spans,
     capabilities,
+    find_corpus,
     freshness,
     lifecycle_statuses,
     memory_schema,
@@ -34,6 +35,7 @@ from . import (
     origin_bindings,
     page_lineage,
     prior_claims,
+    project_membership,
     promotions,
     provenance,
     relation_barrier,
@@ -2357,6 +2359,42 @@ def _check_unit_names(
             )
 
 
+#: The namespace of the id a governed write gives a skill page that has none. The id is derived from the page's
+#: path and exact prior bytes, so a preview and its commit name the same id without a token carrying it.
+_SKILL_ID_NAMESPACE = uuid.UUID("6f1f5a2e-6d0c-4c55-9a43-6b8f0c1d2e7a")
+
+
+def _skill_page_source(
+    root: Path, path: str, before_source: str, after_source: str, before_hash: str, status_basis: lifecycle_statuses.Basis,
+) -> str:
+    """The page a governed write commits to a skill's Markdown: its invocation keys checked, and a stable id added
+    when the page has none, so the write and every later one are recorded in its history and can be reverted.
+
+    A skill page written before ids were given to skills, or a reference copied in by hand, gets one on its first
+    governed edit. Any other page is returned unchanged.
+    """
+    after_frontmatter = vault.parse_frontmatter(after_source)[0]
+    if vault_skills.is_skill_file(path):
+        before_frontmatter = vault.parse_frontmatter(before_source)[0]
+        refusal = vault_skills.policy_refusal(after_frontmatter, before_frontmatter)
+        if refusal is not None:
+            raise SemanticWriteError("INVALID_SKILL_KEYS", refusal)
+        refusal = vault_skills.status_refusal(status_basis, path, after_frontmatter, before_frontmatter)
+        if refusal is not None:
+            raise SemanticWriteError("INVALID_SKILL_STATUS", refusal)
+    if not vault_skills.tracked_page(root, path, after_frontmatter):
+        return after_source
+    from . import memory_refs  # deferred: memory_refs imports the writers
+
+    if memory_refs.read_identity(after_frontmatter).present:
+        return after_source
+    identity = str(uuid.uuid5(_SKILL_ID_NAMESPACE, f"{path}\0{before_hash}"))
+    try:
+        return memory_refs.add_id_to_markdown(vault_skills.with_frontmatter(after_source), identity)[0]
+    except memory_refs.ReferenceError as error:
+        raise SemanticWriteError(error.code, error.reason) from error
+
+
 def _preflight_existing(
     vault_root: Path,
     *,
@@ -2426,6 +2464,8 @@ def _preflight_existing(
         raise SemanticWriteError(
             page_lineage.PROTECTED_CODE, page_lineage.protected_reason(lineage_change)
         )
+    # After the lineage check, which refuses a caller's id change: this id is the server's own, for a page that has none.
+    after_source = _skill_page_source(root, path, before_source, after_source, raw_before_hash, status_basis)
     with mutation_timing_span(timings, "preflight.origin_inputs"):
         after_source = _place_origin_source(path, after_source, before_source=before_source)
         origin_inputs = _prepare_origin_inputs(root, path, after_source, before_source=before_source)
@@ -2466,8 +2506,11 @@ def _preflight_existing(
         corpus_registry, corpus_language = semantic_contract.corpus_registry_overrides(
             root, registry, language
         )
+    # A store-mode commit moves the revision, so no pre-commit corpus can prime the resolver after it,
+    # and the file registry's triple names no store revision (D3).
+    registry_keyed = not find_corpus.store_serves(root)
     with mutation_timing_span(timings, "preflight.resolver_freshness"):
-        resolver_freshness_before = freshness.triple(root, "vault")
+        resolver_freshness_before = freshness.triple(root, "vault") if registry_keyed else None
     with (
         _write_metric("evermatter_write_corpus_context_ms", str(operation)),
         mutation_timing_span(timings, "preflight.corpus_context"),
@@ -2479,7 +2522,7 @@ def _preflight_existing(
             status_basis=status_basis,
             writer_preflight=True,
         )
-    resolver_freshness_after = freshness.triple(root, "vault")
+    resolver_freshness_after = freshness.triple(root, "vault") if registry_keyed else None
     resolver_freshness = (
         resolver_freshness_before if resolver_freshness_before == resolver_freshness_after else None
     )
@@ -3409,7 +3452,7 @@ def _records_routing_facets(state: Any) -> dict[str, list[str]]:
     facets = {
         "type": _frontmatter_strings(frontmatter, "type"),
         "category": [*_frontmatter_strings(frontmatter, "category"), *unit_categories],
-        "project": _frontmatter_strings(frontmatter, "project", "projects"),
+        "project": sorted(project_membership.all_projects(frontmatter)),
         "tags": _frontmatter_strings(frontmatter, "tags"),
     }
     return {key: list(dict.fromkeys(values)) for key, values in facets.items() if values}
