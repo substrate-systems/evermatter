@@ -22,7 +22,7 @@ A Records or Planning manifest SHALL let a string field, an array of strings, or
 
 ### Requirement: A value resolves only through its declared key
 
-A value that parses as a canonical record or plan row ref SHALL be read only as that ref, and a ref to another collection SHALL NOT resolve. Any other value SHALL match the target row whose natural-key field equals it under the target's natural-key normalisation: Unicode NFC for strings and ISO form for dates, case-sensitive, untrimmed. A malformed date SHALL read `unresolved`, never an error. A null, absent or empty value SHALL be no reference. A value repeated in one array SHALL count once.
+A canonical record or plan row ref SHALL resolve only to its named row in the target collection. Other values for a single-field key SHALL match the target's natural-key field. Comparison SHALL use the target's key normalisation: Unicode NFC for strings, ISO form for dates, case-sensitive, untrimmed. A malformed date SHALL read `unresolved`, never an error. A null, absent or empty value SHALL be no reference. A value repeated in one array SHALL count once.
 
 #### Scenario: Case differs
 
