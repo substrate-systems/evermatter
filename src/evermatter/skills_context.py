@@ -335,6 +335,8 @@ def guard_block(root: Path, caller: Any, block: dict[str, Any]) -> dict[str, Any
         return _empty("unavailable")
     block, served, _offered = pinned
     # The units carry the page path a release-gated vault needs for an identified page's memory ref.
-    if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, copy.deepcopy(served), purpose=caller.purpose)):
+    with egress.one_guard_pass(root):
+        verdicts = egress.classify_units(root, copy.deepcopy(served), purpose=caller.purpose)
+    if any(verdict != egress.UNIT_KEPT for verdict in verdicts):
         return _empty("unavailable")
     return copy.deepcopy(block)

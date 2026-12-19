@@ -304,6 +304,8 @@ def test_broker_http_stream_uses_canonical_safe_fetch_and_bounds_reads(broker_au
             response = await client.post("/internal/artifacts/fetch/v1", json=body, headers=headers)
             assert response.status_code == 200 and response.content == DATA
             assert response.headers["x-exomem-artifact-sha256"] == hashlib.sha256(DATA).hexdigest()
+            assert response.headers["x-evermatter-artifact-sha256"] == response.headers["x-exomem-artifact-sha256"]
+            assert response.headers["x-evermatter-artifact-filename"] == response.headers["x-exomem-artifact-filename"]
             assert response.headers["content-length"] == str(len(DATA))
             assert not app.active_cells and not list(tmp_path.iterdir())
             duplicate = await client.post("/internal/artifacts/fetch/v1", json=body, headers=headers)
