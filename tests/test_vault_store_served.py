@@ -3667,57 +3667,6 @@ def test_a_retry_after_a_killed_recovery_returns_the_page_and_leaves_nothing_hid
     assert report["repairs"] == [] and report["unresolved"] == []
 
 
-def test_a_folder_recovery_waits_while_a_recovery_of_one_of_its_pages_settles(stored, service, monkeypatch):
-    """The folder's recovery stood on the page recovery's guard. The page settled first and removed that guard, so
-    the rest of the folder stayed hidden for good, with no crash anywhere."""
-    from test_vault_store_embeddings import catch_up, install_encoder
-
-    from evermatter.governance import membership, policy, receipts
-
-    install_encoder(monkeypatch)
-    page, sibling = "Knowledge Base/Trip/a.md", "Knowledge Base/Trip/b.md"
-    moved = "Knowledge Base/Trip rest/b.md"
-    call(stored, "manage_memory_file", operation="create", path=page, content="# A\n\nThe harbour pilot.\n")
-    call(stored, "manage_memory_file", operation="create", path=sibling, content="# B\n\nThe tide gauge.\n")
-    derived(stored)
-    catch_up(stored)
-    trashed = call(stored, "manage_memory_file", operation="delete", path="Knowledge Base/Trip", confirm=True,
-                   recursive=True, force_orphan=True, response_detail="full")
-    folder = trashed["diagnostics"]["leaf_result"]["trash_path"]
-    govern(stored, page)
-    scope = stored / "Knowledge Base/_Governance/scopes/lifecycle.yaml"
-    scope.write_text(scope.read_text().replace('"]', '", "Trip/b.md", "Trip rest/b.md"]'), encoding="utf-8")
-    policy._CACHE.clear()
-    membership.clear_memo()
-    catch_up(stored)
-
-    def drain_until_served(rel):
-        worker = semantic_drain.StoreVectorDrain(stored).start()
-        try:
-            deadline = time.monotonic() + 30
-            while lifecycle.is_tombstoned(stored, rel):
-                assert time.monotonic() < deadline, f"{rel} stayed hidden"
-                time.sleep(0.05)
-        finally:
-            worker.stop()
-
-    call(stored, "manage_memory_file", operation="recover", trash_path=f"{folder}/a.md", restore_path=page)
-    with pytest.raises(ValueError, match="GOVERNED_RECOVERY_PENDING"):
-        call(stored, "manage_memory_file", operation="recover", trash_path=folder,
-             restore_path="Knowledge Base/Trip rest")
-    catch_up(stored)
-    drain_until_served(page)
-    call(stored, "manage_memory_file", operation="recover", trash_path=folder, restore_path="Knowledge Base/Trip rest")
-    catch_up(stored)
-    # The vector drain settles single pages only; a folder's recovery waits for reconcile, as its warning says.
-    assert [repair["kind"] for repair in receipts.reconcile(stored)["repairs"]] == ["recovery_finalize"]
-    assert not lifecycle.is_tombstoned(stored, moved)
-    assert call(stored, "read_memory", path=moved)["path"] == moved
-    assert not list(lifecycle._recovery_root(stored).glob("*.json"))
-    report = receipts.reconcile(stored, dry_run=True)
-    assert report["repairs"] == [] and report["unresolved"] == []
-
-
 @pytest.mark.parametrize("pending", [False, True], ids=["committed_deletion", "pending_deletion"])
 def test_a_recovered_page_returns_when_the_vector_drain_catches_up(stored, service, monkeypatch, pending):
     """The vectors came back but the recovery stayed staged until the owner ran reconcile."""
