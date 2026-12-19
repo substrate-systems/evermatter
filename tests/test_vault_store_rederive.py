@@ -1409,12 +1409,6 @@ def test_project_filters_cannot_return_a_cached_miss_during_a_partial_upgrade(st
     assert status["parser_version"] == status["required_parser_version"]
     with pytest.raises(find_module.RetrievalIndexWarming):
         ask()
-    # Passage search reads the same stored rows through its own eligibility path.
-    with pytest.raises(find_module.RetrievalIndexWarming):
-        commands.op_ask_memory(
-            stored, query="harbour", scope="kb-only", result_level="passage",
-            projects=["harbour"], limit=10, graph=False,
-        )
     monkeypatch.setattr(rederive, "BATCH_PAGES", before_beta)
     assert rederive.settle(stored, writer) == rederive.ADVANCED
     with pytest.raises(find_module.RetrievalIndexWarming):

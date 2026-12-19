@@ -7979,10 +7979,7 @@ def op_activate_context(
                         with principal_module.declared_purpose_scope(purpose):
                             bounded = replace(
                                 bounded,
-                                refs=tuple(
-                                    page_names_module.resolve_hint(vault_root, ref)
-                                    for ref in bounded.refs
-                                ),
+                                refs=page_names_module.resolve_hints(vault_root, bounded.refs),
                             )
                     # The dispatcher runs this as a foreground request, ahead of in-process
                     # bulk passes (`writer_lease._foreground_priority_request`).
