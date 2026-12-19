@@ -2,12 +2,17 @@
 
 ### Requirement: One installed copy of a client hook answers each event
 
-Where a client runs both a hook that the Evermatter plugin registers and the same Evermatter hook registered in the client's user settings, only the settings copy SHALL answer. The plugin copy SHALL exit without output for an event whose user settings entry runs the same hook. When the settings file is absent, unreadable or malformed, the plugin copy SHALL answer.
+Where a plugin and the client's user settings both register the same Evermatter hook for an event, the plugin copy SHALL exit without output when the settings command's script exists and runs against the native MCP connection. In every other case, including an absent, unreadable or malformed settings file, the plugin copy SHALL answer.
 
 #### Scenario: Both copies are registered
 
-- **WHEN** the user settings and the plugin both register the capture hook and a turn lands work
+- **WHEN** the user settings run the capture hook against the native MCP connection, an Evermatter plugin registers it too, and a turn lands work
 - **THEN** the agent receives one capture check, from the settings copy
+
+#### Scenario: The settings copy is not equal
+
+- **WHEN** the settings command names a missing script or does not select the native MCP connection
+- **THEN** the plugin copy answers
 
 #### Scenario: Only the plugin is installed
 
@@ -16,83 +21,27 @@ Where a client runs both a hook that the Evermatter plugin registers and the sam
 
 ### Requirement: Stop feedback is not shown as an error
 
-Where an Evermatter Stop hook asks the agent to continue a turn, it SHALL use the client's documented non-error feedback channel when the client has one and its version is known to continue the turn. Otherwise it SHALL block the stop. This applies to the capture check, the episode ask and the candidate-coverage ask, and it changes neither when they fire nor their text.
+Where an Evermatter Stop hook continues a turn, it SHALL use the client's documented non-error feedback channel when the client's version is known to support it, and SHALL otherwise return a decision to block. The channel SHALL NOT change when the capture check, the episode ask or the candidate-coverage ask fires, or its text.
 
 #### Scenario: Claude Code shows the check as feedback
 
-- **WHEN** the capture check fires on a Claude Code version known to continue on Stop feedback
-- **THEN** the hook returns the check as `hookSpecificOutput.additionalContext`, the turn continues and no decision to block is returned
+- **WHEN** the capture check fires on a Claude Code version that supports Stop feedback
+- **THEN** the hook returns the check as `hookSpecificOutput.additionalContext`, returns no decision to block, and the turn continues
 
 #### Scenario: A client without the channel still gets the check
 
 - **WHEN** the capture check fires on Codex, or on a Claude Code version that is older or unknown
-- **THEN** the hook blocks the stop with the same text
+- **THEN** the hook returns a decision to block with the same text
 
 ## MODIFIED Requirements
 
-### Requirement: The client capture nudge fires on landings
-
-Where a client hook enforces the capture contract, at every prominence level
-below the most aggressive it SHALL send the per-turn capture reminder only when
-the latest turn contains a landing or a hand-over. A landing is a shell command that did not fail and runs
-`git commit`, `git push`, `git merge`, `git tag`, `yadm commit`, `yadm push`,
-`gh pr create`, `gh pr merge` or `gh release create`. A hand-over is a call of Claude's `Write` tool that did not fail, whose written file name the turn's reply also names as a whole token. The detector SHALL match
-parsed command words, not substrings of prose, SHALL recognise the Claude and
-Codex transcript shapes, and SHALL NOT count a command that reports an explicit non-zero exit code or an error result. A command with no reported exit code, such as a Codex call that returned while the command was still running, counts. A dry run, a merge `--abort` or `--quit`, a push that deletes a remote ref, and a `git tag` that only lists, verifies or deletes are not landings.
-A hand-over SHALL NOT count for the episode ask, which follows its own landing rule. The most aggressive level SHALL keep the reply-length gate. At every level the
-reminder SHALL stay silent for a turn that already wrote to the knowledge base,
-SHALL respect `stop_hook_active` and the cooldown, and the episode ask SHALL
-follow its own landing rule.
-
-Where the client's transcript marks the turn as started by a background task, the hook SHALL remember that the reminder is due and SHALL NOT send it on that turn. The next turn that the transcript does not mark so SHALL count as a landing turn. A successful write to the knowledge base SHALL clear the remembered reminder. A turn with no mark, or an unknown one, SHALL count as started by a person.
-
-#### Scenario: A long reply without a landing is not nudged
-
-- **WHEN** a turn at `balanced` ends with a long reply and its only commands are reads such as `git log` or `gh pr view`
-- **THEN** the capture nudge does not fire
-
-#### Scenario: A landing is nudged
-
-- **WHEN** a turn at `balanced` runs `git push` successfully and wrote nothing to the knowledge base
-- **THEN** the capture nudge fires, whatever the reply length
-
-#### Scenario: A failed landing is not a landing
-
-- **WHEN** the turn's `git push` reports an error or a non-zero exit code
-- **THEN** the capture nudge does not fire
-
-#### Scenario: The most aggressive level keeps the length gate
-
-- **WHEN** a turn at `maximal` has a long reply and no landing
-- **THEN** the capture nudge fires
-
-#### Scenario: A file the reply hands over is nudged
-
-- **WHEN** a turn at `balanced` writes a file with Claude's `Write` tool, names that file in its reply, runs no landing command and wrote nothing to the knowledge base
-- **THEN** the capture nudge fires
-
-#### Scenario: A file the reply does not name is not nudged
-
-- **WHEN** a turn at `balanced` edits a file and its reply never names that file
-- **THEN** the capture nudge does not fire
-
-#### Scenario: An unattended landing is checked on the person's next turn
-
-- **WHEN** a background task starts a turn at `balanced` that runs `git push` successfully and saves nothing, and the person's next turn lands nothing
-- **THEN** the capture nudge does not fire on the first turn and fires once at the end of the second
-
-#### Scenario: A save clears a remembered reminder
-
-- **WHEN** a reminder is remembered and a later turn writes to the knowledge base before the person's next turn ends
-- **THEN** the remembered reminder does not fire
-
 ### Requirement: Stop-hook blocks are one short paragraph
 
-Where a client Stop hook blocks to ask for a capture or an episode record, the reason SHALL be one short paragraph, asserted by a byte ceiling per block. The capture check SHALL be the same short text on every fire, with no first-fire or post-compaction full text, and SHALL NOT carry the capture doctrine. It SHALL name the rules that prevent known incidents (the live-policy pointer, no transcripts, `replace_memory` supersedes a contradicted conclusion and, at once, advice the user says failed, stated intent to Planning and observed outcome to Records, transient code, test and CI output stays out, and nothing durable means stop).
+Where a client Stop hook continues the turn, on any channel, to ask for a capture or an episode record, the reason SHALL be one short paragraph, asserted by a byte ceiling per text. The capture check SHALL be the same short text on every fire, with no first-fire or post-compaction full text, and SHALL NOT carry the capture doctrine. It SHALL name the rules that prevent known incidents (the live-policy pointer, no transcripts, `replace_memory` supersedes a contradicted conclusion and, at once, advice the user says failed, stated intent to Planning and observed outcome to Records, transient code, test and CI output stays out, and nothing durable means stop).
 
-The capture check SHALL name the source of each group of rules: the person's capture setting or the Evermatter skill. It SHALL tell the agent to end without mentioning the check when nothing is worth saving.
+The capture check SHALL say that the person's capture setting decides what to save and that its other rules come from the Evermatter skill. It SHALL ask the agent to end without comment when nothing is worth saving.
 
-The capture check SHALL end with a pointer to the installed Exomem skill or compact bootstrap when the skill is unavailable. The agent SHALL reuse an already-held current operating contract. The pointer SHALL NOT require a vault copy of the shipped references.
+The capture check SHALL carry a pointer to the installed Exomem skill or compact bootstrap when the skill is unavailable. The agent SHALL reuse an already-held current operating contract. The pointer SHALL NOT require a vault copy of the shipped references.
 
 The episode ask SHALL keep the `episode_memory` record call, the episode key and its do-nothing escape. When the hook runs against the native MCP connection, its preamble SHALL be one clause of at most 90 bytes that says to skip when Exomem is not connected or cannot capture and to bootstrap first if the contract is absent. Shortening a block SHALL NOT change when it fires.
 
@@ -119,4 +68,43 @@ The episode ask SHALL keep the `episode_memory` record call, the episode key and
 #### Scenario: The person can find where a rule comes from
 
 - **WHEN** the capture check is shown
-- **THEN** each group of rules in it names the capture setting or the Evermatter skill as its source
+- **THEN** it names the capture setting and the Evermatter skill as the sources of its rules
+
+### Requirement: The client capture reminder can be delivered on the session's next prompt
+
+Where a client hook sends the per-turn capture reminder, a delivery setting SHALL choose when the reminder reaches the agent. The value `stop` SHALL continue the turn with the reminder. The value `next-turn` SHALL leave the reminder for the session's next prompt and SHALL NOT continue the turn.
+The setting SHALL resolve from the environment variable `EVERMATTER_CAPTURE_NUDGE_DELIVERY`, then from the key `capture_nudge_delivery` of the machine config file, then default to `stop`. The first layer that sets a value decides, and any value other than `next-turn` SHALL mean `stop`.
+In `next-turn` mode the Stop hook SHALL apply every gate of the per-turn reminder, including the landing or length gate, the knowledge-base write gate, `stop_hook_active` and the cooldown. It SHALL then record the cooldown, log `nudge deferred` and leave a pending marker for the session beside its cooldown stamp. If it cannot write the marker, it SHALL continue the turn as in `stop` mode.
+On the session's next prompt the UserPromptSubmit hook SHALL add the same reminder text to its `additionalContext`, whatever its own gates decided for that prompt, then delete the marker and log `nudge delivered`, so the reminder reaches the agent once. It SHALL drop a marker older than six hours without delivering it. A failure to read or delete the marker SHALL NOT fail the prompt hook.
+The episode ask and the candidate-coverage ask SHALL continue the turn in both modes. The Stop hook and the UserPromptSubmit hook SHALL resolve the same state directory for each client.
+
+#### Scenario: A deferred reminder arrives on the next prompt
+
+- **WHEN** `next-turn` is set and a turn at `balanced` runs `git push` successfully and wrote nothing to the knowledge base
+- **THEN** the turn ends and the session's pending marker exists
+- **AND** the session's next prompt carries the capture reminder in its `additionalContext`, even when the prompt is too short for the retrieval hook to answer
+
+#### Scenario: A deferred reminder is delivered once
+
+- **WHEN** the prompt after a deferred reminder has carried it
+- **THEN** the pending marker is gone and the following prompt carries no capture reminder
+
+#### Scenario: A stale reminder is dropped
+
+- **WHEN** a pending marker is more than six hours old at the session's next prompt
+- **THEN** the prompt carries no capture reminder and the marker is deleted
+
+#### Scenario: The episode ask still continues the turn
+
+- **WHEN** `next-turn` is set and the episode ask is due on a Stop
+- **THEN** the turn continues with the episode ask and no pending marker is written
+
+#### Scenario: The default stays stop
+
+- **WHEN** no delivery setting is present, or its value is not `next-turn`
+- **THEN** a landing turn continues with the capture reminder
+
+#### Scenario: A reminder that cannot be deferred still arrives
+
+- **WHEN** `next-turn` is set and the pending marker cannot be written
+- **THEN** the turn continues with the capture reminder

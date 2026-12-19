@@ -1,37 +1,39 @@
 ## Context
 
-The Stop hook is enforcement only. The connected agent decides what to save, and clients without hooks get the same rules from the server. This change must not reduce what is saved.
+The Stop hook is enforcement only. The connected agent decides what to save, and clients without hooks get the same rules from the server.
 
 ## Decisions
 
-### The plugin copy yields to the settings copy
+### The plugin copy yields to an equal settings copy
 
-The plugin copy knows it is one, because its registration passes `--hook-home-env CLAUDE_PLUGIN_DATA`. It reads the client's user settings file and looks for a command that runs the same Evermatter hook script under the same event. If it finds one, it exits without output.
+Claude Code sets `CLAUDE_PLUGIN_ROOT` for a plugin's hook, so the hook knows that it is a plugin copy. It reads the client's user settings file and yields only when all of these hold for the same event:
 
-- The settings copy wins because the installer updates it with each release. A plugin copy updates on the marketplace's schedule.
-- An unreadable or malformed settings file means "not registered", so the copy runs. A repeated check costs less than no check.
-- Rejected: a shared claim file that the first copy wins. The older copy would win at random, and its text would be the one shown.
+1. A command runs the same Evermatter hook script, under its current or former name.
+2. That script file exists.
+3. The command selects `--activation-mode mcp`.
+
+The third condition keeps a plugin copy from yielding to the older reminder, or to a copy that stays silent until the client restarts. In MCP mode that silence does not apply. In every other case, an unreadable settings file included, the plugin copy runs, because a repeated check costs less than no check.
+
+One function holds this rule, and the three hooks call it.
+
+- Rejected: a shared claim file that the first copy wins. Either copy could win, and an older one would decide the text.
 
 ### Stop feedback uses the client's non-error channel
 
-Claude Code documents `hookSpecificOutput.additionalContext` on Stop as non-error feedback that continues the conversation. `--client claude` selects it. Codex documents only the block.
+Claude Code documents `hookSpecificOutput.additionalContext` on Stop as non-error feedback that continues the conversation. Its changelog lists that output under 2.1.163. The hook reads the client version from the transcript's latest row that carries one, and compares it as numbers. At 2.1.163 or later it uses the channel. An older, absent or unreadable version keeps the block, because an older client could drop the text without a sign.
 
-An older Claude Code that does not know the field would drop the check without a sign. The hook therefore keeps the block unless the transcript's client version is at least the oldest version on which the new field was seen to continue the turn. An absent or unreadable version keeps the block.
+### The check fires when it did before
 
-### A client-started turn remembers its landing
-
-Claude Code records `origin.kind` on the message that starts a turn. `task-notification` marks a turn that a finished background task started. The field is not documented, so an absent or unknown value counts as a person's turn, which is today's behaviour.
-
-On a `task-notification` turn the hook applies every gate, then sets a per-session flag in place of the check. The next turn that a person started counts as a landing turn when the flag is set. A successful save clears the flag.
-
-- Rejected: checking only turns that a person started, and forgetting the others. Unattended work lands most commits, and its checks prompt real saves.
-- Rejected: moving the check to the next prompt by default. That was already tried as `next-turn`, and the count did not support it.
+- Rejected: checking only turns that a person started. The transcript does not reliably say who started a turn: the mark is undocumented, has several values, and often lies outside the part of the transcript that the hook reads. Checks after unattended turns also prompt real saves.
+- Rejected: a longer cooldown. It removes a small share of the checks, and some of those prompt saves.
+- Rejected: `next-turn` as the default. That was tried, and the count did not support it.
 
 ### The text names its sources
 
-The check stays one short paragraph under its byte ceiling. Each group of rules is followed by its source: the person's capture setting, which `memory_settings` reads, or the Evermatter skill.
+The check stays one short paragraph. Naming two sources raises the byte ceiling of the MCP-mode check from 470 to 520. No rule is dropped.
 
 ## Risks
 
-- A session that ends with no further turn from a person loses the remembered check. The episode ask still covers it, when it is due.
-- A prompt that another program types into the terminal is recorded as a person's. The hook cannot tell them apart, and does not guess from the text.
+- The text still appears on screen as "Stop hook says: …" each time the check fires. No documented field hides it while the agent still reads it.
+- The agent may still comment that there is nothing to save. The text asks it not to, and cannot force it. Task 4.3 measures this, and the result is reported as found.
+- The check still runs after unattended turns.
