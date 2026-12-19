@@ -1384,7 +1384,9 @@ _READ_READERS: ContextVar[_ReadReaders | None] = ContextVar("collection_store_re
 
 @contextmanager
 def read_readers() -> Iterator[None]:
-    """Let the budgeted lends of one read reuse the readers it opened, and close them when the read ends.
+    """Let the budgeted lends of one read reuse the readers it opened, and close them when the scope ends.
+
+    A store read enters it inside its reader-gate slot (``StoreServer._read_slot``), so no reader outlives the slot.
 
     Each fresh reader pays a connect, a schema parse, the governed views and its pragmas. A lent-again reader holds
     no snapshot (``_quiet``), so it reads the latest commit as a fresh one would. A scope inside another keeps the

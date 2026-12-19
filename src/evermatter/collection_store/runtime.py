@@ -2767,8 +2767,6 @@ class StoreServer:
         name = (f"store.read_beside@{_call_site(sys._getframe(1))}"[:call_spans.NAME_MAX_CHARS] if on_path
                 else "store.read_beside")
         with call_spans.span(name, fields), ExitStack() as bounds:
-            # Each try's budgeted lends reuse the readers that the read already opened; they close when it ends.
-            bounds.enter_context(connection.read_readers())
             deadline = None
             # The read's slot sits in its own stack, so a pause between two tries can give it back (design D6).
             held = bounds.enter_context(ExitStack())
@@ -3056,7 +3054,9 @@ class StoreServer:
                                         until=wait_until)
         if slot is None:
             raise connection.readers_busy("the store's readers are in use; send the same read again shortly")
-        with slot, reader_gate.holding(slot):
+        # The slot's lends reuse their readers (`read_readers`). Those close before the slot is given back: a
+        # closed gate waits only for slots, then replaces the store file, which an open reader would refuse.
+        with slot, reader_gate.holding(slot), connection.read_readers():
             yield
 
     def _read_beside(self, work, *, initial, collection, progress, queue, records_query, records_read, exits,
