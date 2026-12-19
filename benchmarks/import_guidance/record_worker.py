@@ -5,7 +5,7 @@ throwaway copy of that checkout's fixture vault and writes what the tools return
 
 The plan is the scenario's `record` object. Its `steps` run in order. A step is `{"tool", "arguments", "as"}`:
 `as` names the reply so a later step can read it (`{"$ref": "name.field"}`) and a scenario can serve it
-(`{"$shape": "name"}`); `{"$product": "skill_contract"}` in an argument is that arm's skill digest;
+(`{"$shape": "name"}`); `{"$product": "skill_contract"}` in an argument is the value that arm's skills carry;
 `arguments_from` starts a step from an earlier step's arguments without its `validate_only`; `expect` lists
 top-level fields the reply must hold, so a scenario that assumes a state (indexing still pending) fails here
 instead of serving a different one. `{"settle_graph": true}` writes

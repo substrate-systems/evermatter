@@ -2752,7 +2752,7 @@ def _session_bootstrap_projection(compact: dict) -> dict:
         if key in compact:
             session[key] = compact[key]
     session["loaded_operating_rules_prerequisite"] = (
-        "The installed skill operating rules are loaded and match skill_contract."
+        "The installed skill operating rules are loaded and carry this server's release in skill_contract."
     )
     session["compact_fallback"] = (
         "Request profile='compact' when local operating rules are unavailable or stale."

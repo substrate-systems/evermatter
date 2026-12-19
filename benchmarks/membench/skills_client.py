@@ -48,10 +48,11 @@ def stage_skills(mode: str, arm_root: Path, cwd: Path) -> Path:
     """
     skills = cwd / ".claude" / "skills"
     if mode == "deferred-skill":
-        schema = arm_root / "src" / "evermatter" / "_scaffold" / "_Schema"
+        packaged = arm_root / "plugins" / "claude-code" / "skills" / workflow_skills.CORE_SKILL_NAME
         target = skills / workflow_skills.CORE_SKILL_NAME
         shutil.rmtree(target, ignore_errors=True)
-        shutil.copytree(schema, target, ignore=shutil.ignore_patterns("project-keys.yaml"))
+        # The packaged copy, not the source: packaging writes the arm's release into it.
+        shutil.copytree(packaged, target, ignore=shutil.ignore_patterns("project-keys.yaml"))
         return target / "SKILL.md"
     shutil.rmtree(skills, ignore_errors=True)
     shutil.copytree(arm_root / "plugins" / "claude-code" / "skills", skills)
