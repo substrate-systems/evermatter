@@ -178,8 +178,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # run it asked first only once the tool it called said so. The server instructions sit at their fixed cap. Each
 # ceiling and the total round up to the next 10 bytes; with skill-lifecycle the merged wire is 41,267 bytes.
 # `memory_settings.domain`, which resets one domain's saving value, and the `why` text that now covers a domain change
-# added 105 B on 2026-12-17 (scope-capture-to-the-subject); the merged wire is 41,372 bytes.
-TOTAL_BUDGET = 41_380
+# added 90 B on 2026-12-17 (scope-capture-to-the-subject); the merged wire is 41,357 bytes.
+TOTAL_BUDGET = 41_360
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -215,7 +215,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-connected-sources): 3,108 B.
     # Its description names a skill's files (skill-lifecycle): 3,148 B.
     "manage_memory": 3150,
-    "memory_settings": 1100,
+    "memory_settings": 1080,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
     # 2026-11-25 (legacy arguments on a derived collection).

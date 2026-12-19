@@ -1440,7 +1440,7 @@ class MemorySettings(Wire):
     why: str | None = Field(default=None, description="Why the person wants it; kept with a notice or domain change.")
     domain: str | None = Field(
         default=None,
-        description="A domain, to reset its saving_without_asking value.")
+        description="A domain, to reset its saving value.")
     detail: Detail | None = _DETAIL
 
 

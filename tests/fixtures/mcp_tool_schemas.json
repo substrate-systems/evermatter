@@ -1038,7 +1038,7 @@
         },
         "domain": {
           "type": "string",
-          "description": "A domain, to reset its saving_without_asking value."
+          "description": "A domain, to reset its saving value."
         },
         "detail": {
           "enum": [
