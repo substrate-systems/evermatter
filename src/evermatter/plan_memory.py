@@ -523,10 +523,12 @@ def value_refusal(
     if item_id is not None and (not snapshot_checks or type(item_id) is not str):
         return None
     root = Path(vault_root)
+    by_declaration = False
 
     def decide(
         selector: str, manifest: structured_collections.CollectionManifest,
     ) -> CollectionError | OpError | None:
+        nonlocal by_declaration
         writer = preview.selected_writer(root, manifest)
         if writer is None:
             return None
@@ -556,9 +558,13 @@ def value_refusal(
         call["collection"] = selector
         first = preview.row_save_refusal(root, "planning", action, call, released_manifest=manifest)
         if first is not None and snapshot_checks and first.code in records.DECLARATION_FIELD_CODES:
+            by_declaration = first.code in records.DECLARED_NAME_CODES
             return first
         same = refusal is not None and first is not None and (
             (first.code, first.reason) == (refusal.code, refusal.reason))
+        # A Planning value is judged by the declaration, except that an update may keep the value the item already
+        # holds; a queued save cannot give the item a value that it would itself be refused for.
+        by_declaration = same
         return refusal if same else None
 
     refusal = collection_refs.decide_on_declaration(
@@ -570,7 +576,8 @@ def value_refusal(
         collection_remediation(refusal) if refusal.code in records.DECLARATION_FIELD_CODES
         else collection_refs.RESEND_WITH_A_DECLARED_VALUE
     )
-    return OpError(code, _public_error_message(refusal, code), remediation)
+    kind = collection_refs.DeclaredValueError if by_declaration else OpError
+    return kind(code, _public_error_message(refusal, code), remediation)
 
 
 def _windowed_refusal(
