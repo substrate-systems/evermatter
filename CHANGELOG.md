@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.251.0](https://github.com/substrate-systems/evermatter/compare/v0.250.0...v0.251.0) (2026-12-19)
+
+
+### What's new
+
+- **Asks which memory to save to**
+
+  With two memories connected and no choice made\, your assistant now asks which one should keep something new\, instead of saving it in whichever one it read last\.
+
+
+### Features
+
+* **release:** hold a release until a real agent passes the acceptance journeys ([#4257](https://github.com/substrate-systems/evermatter/issues/4257)) ([76a055f](https://github.com/substrate-systems/evermatter/commit/76a055ff49eca5b915e7b5ee409875225e46ef4f))
+
+
+### Bug Fixes
+
+* ask which memory to save to when several are connected and none is chosen ([#4250](https://github.com/substrate-systems/evermatter/issues/4250)) ([2476785](https://github.com/substrate-systems/evermatter/commit/2476785a855dbae1e76d7174b4679e36beb02534))
+* **skills:** let two skill changes conflict only where they edit the same lines ([#4277](https://github.com/substrate-systems/evermatter/issues/4277)) ([b9ad33a](https://github.com/substrate-systems/evermatter/commit/b9ad33a3b19b68355dda6f9ae22a6fcad08d4d47))
+
+Acceptance unavailable: it is turned off.
+
+
 ## [0.250.0](https://github.com/substrate-systems/evermatter/compare/v0.249.1...v0.250.0) (2026-12-19)
 
 
