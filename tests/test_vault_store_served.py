@@ -3667,6 +3667,41 @@ def test_a_retry_after_a_killed_recovery_returns_the_page_and_leaves_nothing_hid
     assert report["repairs"] == [] and report["unresolved"] == []
 
 
+def test_a_recovered_page_whose_own_check_outlasts_the_hold_still_returns(stored, service, monkeypatch):
+    """The page's own exactness check ran before the bounded receipt check, so a page whose check outlasted the
+    hold failed that check at every sweep and stayed hidden until the owner ran reconcile."""
+    from test_vault_store_embeddings import catch_up, install_encoder
+
+    from evermatter.vault_store import projector
+
+    install_encoder(monkeypatch)
+    govern(stored, BETA)
+    derived(stored)
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True, force_orphan=True)
+    [item] = tombstones(stored)[0]["manifest"]
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="recover", trash_path=item["trash_path"])
+    catch_up(stored)
+    exact = lifecycle._restored_derivatives_exact
+
+    def a_large_page(operation):
+        time.sleep(projector.HOLD_BUDGET_SECONDS + 0.05)
+        return exact(operation)
+
+    monkeypatch.setattr(lifecycle, "_restored_derivatives_exact", a_large_page)
+    worker = semantic_drain.StoreVectorDrain(stored).start()
+    try:
+        deadline = time.monotonic() + 30
+        while lifecycle.is_tombstoned(stored, BETA):
+            assert time.monotonic() < deadline, "the recovered page stayed hidden"
+            time.sleep(0.05)
+    finally:
+        worker.stop()
+    assert call(stored, "read_memory", path=BETA)["path"] == BETA
+    assert not list(lifecycle._recovery_root(stored).glob("*.json"))
+
+
 @pytest.mark.parametrize("pending", [False, True], ids=["committed_deletion", "pending_deletion"])
 def test_a_recovered_page_returns_when_the_vector_drain_catches_up(stored, service, monkeypatch, pending):
     """The vectors came back but the recovery stayed staged until the owner ran reconcile."""

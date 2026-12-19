@@ -1616,10 +1616,10 @@ def begin_recovery(
     # holds it or that it holds, whose item never left the trash; keep only the one whose intent this request
     # reuses. A retry that stood on a closed one's guard would leave it staged, and its paths hidden, for good.
     # The decision is by intent, not by destination: a marker whose intent already ended is never reused.
+    records = _records(vault_root) if overlapping else []
     for path, marker in overlapping:
         if unresolved is not None and marker.get("event_id") == unresolved[0]:
             continue
-        records = _records(vault_root)
         if not _marker_shape_valid(marker, frozenset({"recovery"}), records):
             continue
         earlier = _operation_from_marker(
@@ -1998,11 +1998,16 @@ def finish_recovery(
         return True
     if not _index_report_is_exact(index_report):
         return False
-    if classify_recovery(operation) != operation.target_digest:
-        return False
     with receipts._receipt_lock(operation.vault_root) if evidence is not None else nullcontext():
         if evidence is not None:
+            # The bounded check comes before the page's own exactness check, which grows with the page: a page that
+            # overran the hold after it would fail this check at every sweep and never settle (D7a allows the overrun).
             evidence.verify_prefix()
+        if classify_recovery(operation) != operation.target_digest:
+            return False
+        if evidence is not None:
+            # Again after that check, without the deadline: it is part of this one page settlement.
+            evidence.verify_prefix(bounded=False)
         _record_lifecycle(operation, "recovery", operation.target_digest, evidence)
         _checkpoint("recovery_record")
         if evidence is not None:
