@@ -494,6 +494,7 @@
     "too-long change/contain-cloud-controller-compromise/cloud-controller-containment :: The controller cannot decrypt a cell's backups",
     "too-long change/declare-collection-capture-methods/attention-queue :: Unreflected observations is a structured family derived from collection claims",
     "too-long change/declare-collection-capture-methods/command-surface :: Compiled and Evidence writes may return one advisory Records routing hint",
+    "too-long change/suggest-a-collection-only-on-a-telling-word/command-surface :: Compiled and Evidence writes may return one advisory Records routing hint",
     "too-long change/declare-collection-capture-methods/context-activation :: A routed collection serves its declared capture method",
     "too-long change/declare-collection-capture-methods/structured-collections :: A collection manifest may declare one capture method",
     "too-long change/detect-co-tenant-gpu-pressure/resource-governance :: Auto-Quiet Is Optional And Soft-Fail",
