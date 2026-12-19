@@ -269,13 +269,13 @@ A marker that names no guard, or names an unknown kind, takes the full reconcili
 One staged recovery at a time owns an item.
 A retry reuses an interrupted recovery's intent when that intent is still open and names the same item and destination.
 Before it stages, the retry closes every other staged recovery of the item, or of a folder that holds it or that it holds, whose item never left the trash.
+This repairs an interrupted recovery. It does not make two live recoveries safe, as the last paragraph of this section says.
 The decision is by intent, not by destination: an intent that already ended is never reused, so its marker is closed too.
 Closing aborts the intent if it is still open and removes the marker and its own guard, as reconcile's abort does.
 Without that, the retry settles and the interrupted recovery stays staged, which hides its paths for good.
 
-The vector drain settles only a page whose guard is a committed deletion or the recovery's own guard.
-A recovery that stands on another recovery's guard is left to reconcile, which finds that guard through the naming rule.
-That happens when a process dies between writing a guard and writing its marker, or when an earlier recovery's placement is ambiguous and so was not closed.
+The vector drain settles only a single page whose guard holds that one item and is a committed deletion or the recovery's own guard.
+Reconcile settles the rest, and finds a recovery's guard through the naming rule.
 
 In store mode, a recovery can start before the deletion that trashed the item has settled.
 Restoring the item destroys the trash placement that proves the deletion.
@@ -289,6 +289,13 @@ The drain accepts only a settled guard. A recovery staged over a pending marker 
 Recovering before the deletion settles needs its own design, and this change does not include it.
 That undo-after-delete path would have to withdraw the pending deletion before the store commits the recovery.
 It must also find the right guard after a crash between the two.
+
+Two live recoveries that overlap are older behaviour that this change does not fix, and that can hide a page for good without a crash.
+A recovery of a folder can stand on the guard of a recovery of one of its pages that has left the trash, or the other way round.
+Two pages recovered out of one folder that a governed deletion trashed both stand on the folder's deletion marker.
+Whichever recovery settles first removes the shared guard, and the other then stays staged, so its page stays hidden.
+For sibling pages of a governed trashed folder this is the normal outcome, not a race: the drain leaves both to reconcile, which settles one.
+Folder recovery that keeps one guard per live recovery needs its own design, together with undo-after-delete.
 
 #### D7b. Measure ordinary vector lag independently of the recovery
 
