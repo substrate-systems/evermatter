@@ -819,9 +819,26 @@ def require_caught_up(vault_root: Path) -> None:
     """Refuse a direct read that found no page while the rows of the writes acknowledged before this
     request still lag (``request_snapshot``): its old path or its title may name a page that those
     rows do not hold yet."""
-    scope = _REQUEST.get()
-    if scope is not None and scope.held_back and scope.root == _as_path(vault_root):
+    if request_held_back(vault_root):
         raise rows_behind()
+
+
+def request_held_back(vault_root: Path) -> bool:
+    """Whether this request stopped waiting for the rows of the writes acknowledged before it began
+    (``request_snapshot``), so what it reads from them may not show those writes yet."""
+    scope = _REQUEST.get()
+    return scope is not None and scope.held_back and scope.root == _as_path(vault_root)
+
+
+def request_held_back_file(vault_root: Path, file_name: str) -> bool:
+    """Whether this request stopped waiting for derivation while a page named ``file_name`` was among the writes it
+    left behind (``request_held_back``), so that page's rows may not show it yet."""
+    from . import derivation
+
+    scope = _REQUEST.get()
+    if scope is None or not scope.held_back or scope.root != _as_path(vault_root):
+        return False
+    return derivation.holds_back_file(scope.view.connection, scope.view.revision, file_name)
 
 
 def require_link_rows(conn: Connection) -> None:
@@ -902,6 +919,16 @@ def parser_withheld(conn: Connection, *, exact: bool = False) -> bool:
     return registry is not None and registry.parser_behind and (
         exact or not _SERVING_ANSWERS.get() or not registry.serving_upgrade
     )
+
+
+def membership_withheld(conn: Connection) -> bool:
+    """Whether the snapshot's stored project membership is older than this build's membership rule.
+
+    Only the admission generation records that rule (`page_admission.FACTS_VERSION`). A parser pass leaves the
+    stored membership valid, so a project-filtered read answers through it and reports it like any other read.
+    """
+    registry = derived_registry(conn)
+    return registry is not None and registry.admission_behind
 
 
 def require_current_parser(conn: Connection, *, exact: bool = False) -> None:
@@ -1137,9 +1164,7 @@ def registry_notice(state: StoreReadiness) -> dict | None:
 
 def notice_for_caller(notice: dict, *, restricted: bool) -> dict:
     """The notice for this caller: a restricted caller keeps the sentence and the marker, without the lag figures."""
-    if restricted:
-        notice.pop("lag", None)
-    return notice
+    return {key: value for key, value in notice.items() if key != "lag"} if restricted else notice
 
 
 def request_registry_notice(vault_root: Path) -> dict | None:

@@ -40,7 +40,7 @@ from typing import Any, TypeVar
 
 import yaml
 
-from .. import context_refs, held_fs, kbdir, memory_refs, reserved_paths
+from .. import context_refs, held_fs, kbdir, memory_refs, project_membership, reserved_paths
 from ..cli_ops import OpError
 from ..kbdir import managed_join, managed_root, managed_split_parts
 from . import artifact_census
@@ -2369,6 +2369,14 @@ def _as_str_tuple(
     return tuple(value)
 
 
+def _project_names(
+    value: Any, rel: str, field_name: str, findings: list[dict[str, str]]
+) -> tuple[str, ...]:
+    """A scope's project names, read as a page's are: a restriction naming ` harbour ` still selects it."""
+    names = _as_str_tuple(value, rel, field_name, findings)
+    return tuple(project_membership.project_name(name) for name in names)
+
+
 def _valid_constraint(value: object) -> bool:
     if not isinstance(value, str):
         return False
@@ -2586,14 +2594,14 @@ def _parse_scope(data: dict[str, Any], rel: str) -> tuple[Scope | None, list[dic
         residual=residual,
         serves_view=serves_view,
         paths=_as_str_tuple(data.get("paths"), rel, "paths", findings),
-        projects=_as_str_tuple(data.get("projects"), rel, "projects", findings),
+        projects=_project_names(data.get("projects"), rel, "projects", findings),
         tags=_as_str_tuple(data.get("tags"), rel, "tags", findings),
         types=_as_str_tuple(data.get("types"), rel, "types", findings),
         classes=_as_str_tuple(data.get("classes"), rel, "classes", findings),
         refs=_as_str_tuple(data.get("refs"), rel, "refs", findings),
         sensitivity=_sensitivity_keys(data, rel, findings),
         exclude_paths=_as_str_tuple(exclude.get("paths"), rel, "exclude.paths", findings),
-        exclude_projects=_as_str_tuple(exclude.get("projects"), rel, "exclude.projects", findings),
+        exclude_projects=_project_names(exclude.get("projects"), rel, "exclude.projects", findings),
         exclude_tags=_as_str_tuple(exclude.get("tags"), rel, "exclude.tags", findings),
         exclude_types=_as_str_tuple(exclude.get("types"), rel, "exclude.types", findings),
         exclude_classes=_as_str_tuple(exclude.get("classes"), rel, "exclude.classes", findings),

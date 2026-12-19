@@ -113,6 +113,11 @@ class FillRowOperation(_GuardedSemanticEditOperation):
     overwrite: bool = False
 
 
+class RevertOperation(_GuardedSemanticEditOperation):
+    kind: Literal["revert"]
+    revision: str = Field(description="A revision's `version` from a read with part history; the page as it stood before that change is restored.")
+
+
 EditOperation = Annotated[
     ReplaceBodyOperation
     | ReplaceTagsOperation
@@ -120,7 +125,8 @@ EditOperation = Annotated[
     | BatchReplaceOperation
     | EditSectionOperation
     | PatchFrontmatterOperation
-    | FillRowOperation,
+    | FillRowOperation
+    | RevertOperation,
     Field(discriminator="kind"),
 ]
 
@@ -153,6 +159,7 @@ LEGACY_EDIT_FIELDS = frozenset(
         "relation_disposition",
         "relation_review_hash",
         "relation_review_reason",
+        "revision",
     }
 )
 
@@ -259,6 +266,8 @@ def _legacy_operation(legacy: dict[str, Any]) -> dict[str, Any]:
         or ("new_string" in legacy and not section_selected)
     ):
         modes.append("replace_string")
+    if "revision" in legacy:
+        modes.append("revert")
     if not modes and "tags" in legacy:
         modes.append("replace_tags")
 
@@ -270,7 +279,7 @@ def _legacy_operation(legacy: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(
             "INVALID_EDIT: legacy flat edit must select exactly one mode; use nested "
             "`operation` with kind replace_body, replace_tags, replace_string, "
-            "batch_replace, edit_section, patch_frontmatter, or fill_row"
+            "batch_replace, edit_section, patch_frontmatter, fill_row, or revert"
         )
 
     operation = {"kind": modes[0], **legacy}

@@ -1,0 +1,91 @@
+schema_version: 1
+registry: connected-sources
+# The providers that `record_memory` reaches for a person (`connected-sources`). A `source` row is one that
+# `refresh_source` pulls items from into a Records collection; a `destination` row is one that `deliver_list` hands a
+# list to. Every row names one HTTPS address on one host; the service sends nothing anywhere else. The service reads
+# this pack as shipped: a vault overlay changes nothing, because a row names an outbound host.
+#
+# Common attributes: `role` (source or destination), `credential` (none: the only kind the service implements),
+# `url` (the HTTPS template; a source row's `{account}` is percent-encoded into one path segment), `deployments`
+# (`on` or `off` per column, quoted because YAML reads a bare on as true), `reason` (one line, when a column is off),
+# `max_bytes` (the largest answer read) and, optionally, `wait_header` (the provider's own header naming the seconds
+# to wait after a 429, read when `Retry-After` is absent). A source row also sets `interval_ms`, the least time between its requests.
+#
+# A source row adds: `account` (what the person calls their account there), `cursor` (`param`, the query parameter
+# that takes the lower bound; `item`, the item's own path of the cursor value; `field`, the collection field that
+# stores it; `unit`, seconds or milliseconds), `page` (`param` and `size` of the page-size parameter, and `items`,
+# the path of the items inside one answer), `overlap_seconds`, `max_pages` (per call), `collection` (`title` and
+# `item_schema` of the collection a first refresh creates) and `import` (the saved import that reads the kept
+# answers: `format` and `mapping`, whose rows path is `items[]`, the file a refresh keeps, oldest first).
+#
+# A destination row adds: `request` (`title`, `items`, `destination` and `description`: the names of the request
+# fields), `item_keys` (the keys a list item may carry; `title` is required), `max_items`, and `answer` (`link`,
+# `expires_at` and `unit`: the answer fields that hold the import link and its expiry).
+entries:
+  listenbrainz:
+    label: ListenBrainz
+    description: >-
+      Listening history: one row per listen, from the account's public listens. Listens that reach ListenBrainz
+      more than two days after they were played, such as a back-fill of older history, are not fetched.
+    attributes:
+      role: source
+      credential: none
+      url: 'https://api.listenbrainz.org/1/user/{account}/listens'
+      deployments: {personal: 'on', hosted: 'off', business: 'off'}
+      reason: A Cloud vault cannot reach ListenBrainz yet.
+      interval_ms: 1000
+      max_bytes: 8388608
+      wait_header: X-RateLimit-Reset-In
+      account: ListenBrainz username
+      cursor: {param: min_ts, item: listened_at, field: listened_at, unit: seconds}
+      page: {param: count, size: 1000, items: 'payload.listens[]'}
+      overlap_seconds: 172800
+      max_pages: 10
+      collection:
+        title: Music Plays
+        item_schema:
+          natural_key: [listened_at, recording_msid]
+          fields:
+            listened_at: {type: datetime, required: true}
+            recording_msid: {type: string, required: true}
+            artist: {type: string, required: true}
+            track: {type: string, required: true}
+            release: {type: string}
+            recording_mbid: {type: string}
+            release_mbid: {type: string}
+            artist_mbids: {type: array, items: {type: string}}
+            submission_client: {type: string}
+            sources: {type: array, items: {type: link}}
+      import:
+        format: json-document
+        mapping:
+          rows: 'items[]'
+          on_invalid: skip
+          fields:
+            recording_msid: recording_msid
+            artist: track_metadata.artist_name
+            track: track_metadata.track_name
+            release: track_metadata.release_name
+            recording_mbid: track_metadata.mbid_mapping.recording_mbid
+            release_mbid: track_metadata.mbid_mapping.release_mbid
+            artist_mbids: track_metadata.mbid_mapping.artist_mbids
+            submission_client: track_metadata.additional_info.submission_client
+          time:
+            from: [{instant: listened_at, unix: seconds}]
+            instant: listened_at
+  soundiiz:
+    label: Soundiiz
+    description: >-
+      Hands a tracklist to Soundiiz, which opens it as a playlist import into the person's music app. The import link
+      lasts 24 hours; the person confirms the transfer there.
+    attributes:
+      role: destination
+      credential: none
+      url: 'https://soundiiz.com/go/import-playlist'
+      deployments: {personal: 'on', hosted: 'off', business: 'off'}
+      reason: A Cloud vault cannot reach Soundiiz yet.
+      max_bytes: 65536
+      request: {title: title, items: tracklist, destination: destination, description: description}
+      item_keys: [title, artists, album, isrc]
+      max_items: 200
+      answer: {link: shareUrl, expires_at: expiresAt, unit: seconds}

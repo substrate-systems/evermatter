@@ -149,6 +149,7 @@ from . import (
     lifecycle_statuses,
     logging_config,
     note_types,
+    project_membership,
     relation_registry,
     request_budget,
     reserved_paths,
@@ -687,8 +688,15 @@ def audit(
         if not names:
             yield False
             return
-        check = request_budget.current_checkpoint()
-        if not corpus_complete or (check is not None and check.remaining() <= 0):
+        runnable = corpus_complete
+        if runnable:
+            try:
+                foreground_priority.yield_in_bulk()
+                request_budget.checkpoint()
+            except request_budget.ReadBudgetExhausted:
+                # The check has not started. The context manager must still yield its skip decision.
+                runnable = False
+        if not runnable:
             for name in names:
                 budget.note_skipped(f"audit.{name}")
                 metadata.setdefault("coverage", {})[name] = "unknown"
@@ -699,8 +707,6 @@ def audit(
         if "coverage" in metadata:
             previous_metadata["coverage"] = dict(metadata["coverage"])
         try:
-            # Each check is one unit of a review pass: a request in flight holds it here, never inside a check.
-            foreground_priority.yield_in_bulk()
             yield True
             request_budget.checkpoint()
         except request_budget.ReadBudgetExhausted:
@@ -4327,10 +4333,8 @@ def _check_frontmatter_compliance(
                 )
         # `tenant:` belongs only on pages of a project the registry declares tenant-scoped.
         if fm.get("tenant"):
-            more = fm.get("projects")
-            declared = [fm.get("project"), *(more if isinstance(more, list) else [])]
-            named = [item for item in declared if isinstance(item, str)]
-            if not set(named) & tenant_scoped:
+            named = sorted(project_membership.all_projects(fm))
+            if tenant_scoped.isdisjoint(named):
                 findings.append(
                     AuditFinding(
                     category="frontmatter_compliance",
@@ -4433,17 +4437,9 @@ def _check_unregistered_project_keys(
         fm = page.frontmatter
         if not isinstance(fm, dict):
             continue
-        seen: list[tuple[str, str]] = []  # (field, key)
-        single = fm.get("project")
-        if isinstance(single, str) and single:
-            seen.append(("project", single))
-        plural = fm.get("projects")
-        if isinstance(plural, list):
-            for v in plural:
-                request_budget.checkpoint()
-                if isinstance(v, str) and v:
-                    seen.append(("projects", v))
-        for field, key in seen:
+        singular = project_membership.all_projects({"project": fm.get("project")})
+        for key in sorted(project_membership.all_projects(fm)):
+            field = "project" if key in singular else "projects"
             request_budget.checkpoint()
             if key in valid:
                 continue
@@ -5645,7 +5641,7 @@ def _check_unfinished_experiments(
     type_basis = note_types.Basis(vault_root)
     today = today or dt.date.today()
     rows: list[tuple[int, str, AuditFinding]] = []
-    for page in pages:
+    for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
         if not type_basis.selects(page.page_type, note_types.trial):
             continue
@@ -5786,7 +5782,7 @@ def _check_prediction_window(
     language = semantic_language_registry.load_registry(vault_root)
 
     rows: list[tuple[int, str, str, AuditFinding]] = []
-    for page in pages:
+    for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
         if page.path.name in ("index.md", "log.md"):
             continue
@@ -6499,14 +6495,11 @@ def _backfill_prefilter(
 
     frontmatter = page.frontmatter or {}
     cheap_terms = collection_claims.normalize_terms([page.title, *page.tags])
-    projects = frontmatter.get("projects")
     facets = collection_claims.normalize_match(
         {
             "type": frontmatter.get("type"),
             "category": frontmatter.get("category"),
-            "project": [frontmatter.get("project"), *projects]
-            if isinstance(projects, list)
-            else frontmatter.get("project"),
+            "project": sorted(project_membership.all_projects(frontmatter)),
             "tags": list(page.tags),
         }
     )
@@ -8259,7 +8252,7 @@ def _check_stale_review(
     type_basis = note_types.Basis(vault_root)
 
     rows: list[tuple[float, int, AuditFinding]] = []
-    for page in pages:
+    for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
         if not type_basis.selects(page.page_type, note_types.stale_reviewed):
             continue
@@ -8369,18 +8362,18 @@ def _contradiction_w_dormancy() -> float:
 
 
 def _contradiction_family(frontmatter: Mapping[str, Any]) -> str | None:
-    """Return the page's `project` key as its contradiction family, else None.
+    """Return the page's home project as its contradiction family, else None.
 
     The architecture-cluster noise is same-family adjacency: many pages about one
     project that are expected to sit close. Two notes are 'same-family' when they
-    carry the same `project` key, wherever they are filed. The key, not the folder,
-    decides: a home or a type folder can hold several projects, and a project's
-    notes can live in several folders. A page with no `project` has no family.
+    share a home project, wherever they are filed. The membership, not the folder,
+    decides: a home or a type folder can hold several projects, and a project's notes
+    can live in several folders. The home is the page's `project` key, whatever else
+    `projects` lists (`project_membership.single_project`). A page with no project, or
+    one that names several without a single `project` home, has no one family.
     """
-    project = frontmatter.get("project")
-    if not isinstance(project, str) or not project.strip():
-        return None
-    return project.strip().casefold()
+    project = project_membership.single_project(frontmatter)
+    return project.casefold() if project else None
 
 
 def _pair_dormancy(

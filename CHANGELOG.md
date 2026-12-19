@@ -5,6 +5,209 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.250.0](https://github.com/substrate-systems/evermatter/compare/v0.249.1...v0.250.0) (2026-12-19)
+
+
+### What's new
+
+- **Fewer good saves are turned away**
+
+  A note that links one of your saved skills\, or a recap that only holds something you said\, now saves the first time your assistant sends it\.
+
+- **Skills you can save\, pause and undo**
+
+  Asking your assistant to save a skill now makes one that every assistant can use and that shows up on your next question\, and you can keep it for when you ask by name\, switch it off or undo a change\.
+
+- **Bring in new listens and send playlists**
+
+  On your own Evermatter server\, ask your assistant to pull your latest ListenBrainz listens into your music history\, or to send a list of songs to your music app through a ready import link\.
+
+- **Page counts by topic work again**
+
+  Your assistant can count your pages by topic and by section heading again\, where it used to say the count was unknown\.
+
+
+### Features
+
+* **records:** refresh listens from a connected source and send lists out ([#4168](https://github.com/substrate-systems/evermatter/issues/4168)) ([9ea0937](https://github.com/substrate-systems/evermatter/commit/9ea0937d956982384a03f37346ad8106b8b54820))
+* **skills:** give vault skills a full lifecycle that agents follow ([#4219](https://github.com/substrate-systems/evermatter/issues/4219)) ([8bf6b17](https://github.com/substrate-systems/evermatter/commit/8bf6b17d1f995ebebaeb900809d81a380fa567eb))
+
+
+### Bug Fixes
+
+* **store:** read no file-mode registry on store-mode reads, and refuse unknown recall candidates ([#4256](https://github.com/substrate-systems/evermatter/issues/4256)) ([aa4a7a4](https://github.com/substrate-systems/evermatter/commit/aa4a7a4ec380e9bbd929cbea534b8d421473228e))
+
+
+## [0.249.1](https://github.com/substrate-systems/evermatter/compare/v0.249.0...v0.249.1) (2026-12-19)
+
+
+### What's new
+
+- **Notes can cite saved sources in every vault**
+
+  In vaults that keep their pages at the top level\, a note can now cite a saved source\, links to other notes connect\, and moving a page finishes\.
+
+- **Upkeep waits while you ask**
+
+  After an update or a restart\, background upkeep now pauses while your assistant is getting you an answer\.
+
+- **Packs with many collections finish installing**
+
+  Installing a pack with several collections now goes on each time your assistant asks\, instead of repeating its first answer for ten minutes\.
+
+- **Recall gives standing guidance priority**
+
+  When time is short\, your assistant now looks up your standing guidance before hints about earlier attempts and keeps the context it has already found\.
+
+
+### Bug Fixes
+
+* **packs:** run every pack call on the vault as it is ([#4269](https://github.com/substrate-systems/evermatter/issues/4269)) ([dd18d87](https://github.com/substrate-systems/evermatter/commit/dd18d87b2723a22d5bbf4ab167b2650f70919ec8))
+* **recall:** say how the person's own request resolved on a task refresh ([#4266](https://github.com/substrate-systems/evermatter/issues/4266)) ([5548641](https://github.com/substrate-systems/evermatter/commit/5548641f7f9c20fd9d843e1d683aa03d20a10603))
+* **recall:** serve standing guidance first and keep title lookup and widening within budget ([#4248](https://github.com/substrate-systems/evermatter/issues/4248)) ([2960def](https://github.com/substrate-systems/evermatter/commit/2960defa21d52ac6838edf0445f5dd648547f8c5))
+* **store:** count a stored page once in a vault without a wrapper folder ([#4270](https://github.com/substrate-systems/evermatter/issues/4270)) ([6895320](https://github.com/substrate-systems/evermatter/commit/68953201dcab68df5edef47fb2c52dfb554c9d8b))
+* **store:** keep the replica watch from opening the replica while publication holds it ([#4265](https://github.com/substrate-systems/evermatter/issues/4265)) ([bb65973](https://github.com/substrate-systems/evermatter/commit/bb65973ce6515a165253083a65b33f2312885ac3))
+
+
+### Performance
+
+* **service:** keep saves and requests ahead of background work ([#4251](https://github.com/substrate-systems/evermatter/issues/4251)) ([4b01bd0](https://github.com/substrate-systems/evermatter/commit/4b01bd0ee816e9b840496b744f1ab3e1f07a18da))
+
+
+## [0.249.0](https://github.com/substrate-systems/evermatter/compare/v0.248.2...v0.249.0) (2026-12-19)
+
+
+### What's new
+
+- **Wrong saves are refused at once**
+
+  When Evermatter is busy\, a save that cannot work\, such as a wrong value or a misspelled title\, is refused at once and says what to change\. A page\'s short file name now also finds the page\.
+
+- **Saves no longer wait behind background work**
+
+  Saving no longer waits long while Evermatter tidies up in the background\.
+
+- **Fewer repeated checks with many skills**
+
+  When you keep many saved skills\, your assistant now repeats fewer checks as each turn starts\, which trims a small amount of work\.
+
+
+### Features
+
+* **headers:** write every internal header under both spellings ([#3866](https://github.com/substrate-systems/evermatter/issues/3866)) ([7236f45](https://github.com/substrate-systems/evermatter/commit/7236f45524a43b364b9e01046138155db5fcbc47))
+
+
+### Bug Fixes
+
+* refuse at accept what the commit refuses, and keep saves from waiting behind store work ([#4207](https://github.com/substrate-systems/evermatter/issues/4207)) ([e098f4b](https://github.com/substrate-systems/evermatter/commit/e098f4b8ceb1e2490d5194713f00075cfa3bccf1))
+* **service:** give an upgrade's stop its own budget and kill a worker that will not exit ([#4261](https://github.com/substrate-systems/evermatter/issues/4261)) ([6741c9a](https://github.com/substrate-systems/evermatter/commit/6741c9a04a1c7468c325afa1390618de8c4d3115))
+
+
+### Performance
+
+* **skills:** check held skill pages with fewer repeated reads ([#4254](https://github.com/substrate-systems/evermatter/issues/4254)) ([a71f616](https://github.com/substrate-systems/evermatter/commit/a71f6160341bd0bd4ca46668667b43290e6e510c))
+
+
+## [0.248.2](https://github.com/substrate-systems/evermatter/compare/v0.248.1...v0.248.2) (2026-12-18)
+
+
+### What's new
+
+- **Pack upgrades keep your edits together**
+
+  When a pack upgrade keeps your edited version of a collection\, it now also keeps the instructions that use it\, and a busy vault asks you to try again instead of reporting a problem\.
+
+- **Saving works on more Windows drives**
+
+  On some Windows drives\, or when the path to your vault was written in a shortened form\, saving could fail every time\. It now saves\.
+
+
+### Bug Fixes
+
+* **packs:** hold skills with their collection and report a busy store as busy ([#4144](https://github.com/substrate-systems/evermatter/issues/4144)) ([c8c47b8](https://github.com/substrate-systems/evermatter/commit/c8c47b8d33da405ca25919d16d76d547cb5b0cdd))
+* **windows:** store large file numbers, resolve the vault path, and load every test module ([#4245](https://github.com/substrate-systems/evermatter/issues/4245)) ([2d0e3d3](https://github.com/substrate-systems/evermatter/commit/2d0e3d31f2a0b3c62681f7292977411e95014607))
+* **wording:** call the server the user's memory and knowledge and name the all-cells switch in its chart refusals ([#4198](https://github.com/substrate-systems/evermatter/issues/4198)) ([902b256](https://github.com/substrate-systems/evermatter/commit/902b25673c70279470cae209d533fe3f93858917))
+
+
+## [0.248.1](https://github.com/substrate-systems/evermatter/compare/v0.248.0...v0.248.1) (2026-12-18)
+
+
+### What's new
+
+- **Faster keyword recall**
+
+  Keyword searches can rank matching pages faster in large vaults while keeping the same results\.
+
+- **Record lists open faster by name**
+
+  Asking about a list of records by its name now starts answering sooner\, and a slow question about records gets more time to finish before it gives up\.
+
+- **Saves reply faster in large libraries**
+
+  Saving a note\, an observation or a record now replies sooner when you keep many record lists\, because it reads only the lists the save touches\.
+
+- **Quicker checks of offloaded files**
+
+  The background file check no longer rechecks every offloaded file each time\, so it does less work while you use your assistant\.
+
+- **Read\-only memory points to the writable one**
+
+  When a save from the command line reaches a read\-only memory\, the message now names the memory that takes saves instead\.
+
+
+### Bug Fixes
+
+* **read-only:** keep a rebound vault read-only, and point a refused save at the writable vault ([#4235](https://github.com/substrate-systems/evermatter/issues/4235)) ([49de5a1](https://github.com/substrate-systems/evermatter/commit/49de5a149e84557c69c606ceff483adc1dd25883))
+* **read-only:** keep the install manifest on the served vault, and say why a service file is not read ([#4239](https://github.com/substrate-systems/evermatter/issues/4239)) ([f29d672](https://github.com/substrate-systems/evermatter/commit/f29d67261e7b89dddde5e9734f4e40c0bad817f6))
+* **read-only:** name only a wait a person can keep, and the folder that is closed ([#4242](https://github.com/substrate-systems/evermatter/issues/4242)) ([69c0afd](https://github.com/substrate-systems/evermatter/commit/69c0afd178c5ab5eea64847b0274aa9828efe644))
+* **store:** stop re-settling evicted originals on every sweep ([#4238](https://github.com/substrate-systems/evermatter/issues/4238)) ([ee49f7a](https://github.com/substrate-systems/evermatter/commit/ee49f7a92ed5c593b6d2b29bda6ab83b916df65e))
+* **units:** make the withheld move step and its weak-relation step true, and give link names a public helper ([#4232](https://github.com/substrate-systems/evermatter/issues/4232)) ([9246d94](https://github.com/substrate-systems/evermatter/commit/9246d94eae6137e9bb1d7e259f7f1db8e95f56b3))
+
+
+### Performance
+
+* make record queries, saves and keyword recall faster on large vaults ([#4240](https://github.com/substrate-systems/evermatter/issues/4240)) ([94aa85c](https://github.com/substrate-systems/evermatter/commit/94aa85cf162160908e7d492f1c62b4b562e58c41))
+
+
+## [0.248.0](https://github.com/substrate-systems/evermatter/compare/v0.247.1...v0.248.0) (2026-12-18)
+
+
+### What's new
+
+- **Edits that delete a linked line say so**
+
+  When your assistant deletes a line that other notes link to by rewriting a note\'s text\, it now names those notes\, so you hear which links no longer lead anywhere\.
+
+- **Search answers during more updates**
+
+  Search and recall now keep answering during updates that also rebuild how stored notes are kept\, and say when results may be incomplete until the update finishes\.
+
+- **Clear answers from a read\-only memory**
+
+  When your memory is read\-only\, saving a link now says plainly that nothing was saved\, and opening an older recording\'s page says it waits for writes instead of claiming it is gone\.
+
+- **See which memory answered**
+
+  Your assistant now says which memory answered or saved\, and an old memory can stay readable without taking new saves while you move to a new one\.
+
+- **Deleted lines name the links they break**
+
+  When your assistant deletes a line that other notes link to\, it now tells you which notes have links that no longer lead anywhere\.
+
+
+### Features
+
+* name the vault behind every answer and add a vault read-only mode ([#4038](https://github.com/substrate-systems/evermatter/issues/4038)) ([9b7bae6](https://github.com/substrate-systems/evermatter/commit/9b7bae6f14a88be89cb0690c216b42b07a4eeeb5))
+
+
+### Bug Fixes
+
+* say plainly when a read-only memory refuses, and close the read-only mode's remaining gaps ([#4231](https://github.com/substrate-systems/evermatter/issues/4231)) ([ed97ec5](https://github.com/substrate-systems/evermatter/commit/ed97ec5bf5c30089b88f3572ece7e91f63002cef))
+* **search:** keep answering when an update also rebuilds stored notes ([#4224](https://github.com/substrate-systems/evermatter/issues/4224)) ([68a0f5e](https://github.com/substrate-systems/evermatter/commit/68a0f5eafee930cb3e05d6e94681d064d5ff1e0f))
+* **units:** name the linking pages when a text edit drops or retires a linked line ([#4228](https://github.com/substrate-systems/evermatter/issues/4228)) ([9f1950d](https://github.com/substrate-systems/evermatter/commit/9f1950dfb90b019417a7028d78f25b28478546ee))
+* **units:** name the pages whose links a removed line breaks ([#4226](https://github.com/substrate-systems/evermatter/issues/4226)) ([0b6c339](https://github.com/substrate-systems/evermatter/commit/0b6c33982cc6be9a9e9ee61f4a1e7f79bcdba883))
+
+
 ## [0.247.1](https://github.com/substrate-systems/evermatter/compare/v0.247.0...v0.247.1) (2026-12-18)
 
 

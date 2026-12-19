@@ -343,6 +343,7 @@ def test_alert_evaluator_scrapes_content_free_snapshot_and_requires_delivery(
             assert timeout == 10
             headers = dict(request.header_items())
             assert headers["X-exomem-alert-transition"] == "transition-0001"
+            assert headers["X-evermatter-alert-transition"] == "transition-0001"
             assert b"exomem-reconcile" in request.data
             return Response(self.final_url)
 

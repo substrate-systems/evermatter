@@ -232,6 +232,34 @@ def test_the_manifest_records_the_vault_the_service_serves(tmp_path: Path) -> No
     assert json.loads(_manifest(env).read_text(encoding="utf-8"))["vault_root"] == "/vaults/one"
 
 
+def _sync(env: dict[str, str], vault: str, target: str) -> subprocess.CompletedProcess[str]:
+    return _bash(f'evermatter_sync_managed_manifest_vault python3 "{vault}" "{target}"', env)
+
+
+@pytest.mark.parametrize(
+    ("schema_version", "vault"),
+    [
+        # A relative vault_root names no vault, which would hold every CLI writer on the machine.
+        (1, "vaults/new"),
+        # A later manifest version is the newer release's to write; install_info refuses to read it.
+        (2, "/vaults/new"),
+    ],
+)
+def test_the_installer_leaves_a_manifest_it_cannot_keep_valid(tmp_path: Path, schema_version: int, vault: str) -> None:
+    env = _home(tmp_path)
+    manifest = _manifest(env)
+    manifest.parent.mkdir(parents=True)
+    original = json.dumps(
+        {"schema_version": schema_version, "service_target": "http://127.0.0.1:8765", "vault_root": "/vaults/old"}
+    )
+    manifest.write_text(original, encoding="utf-8")
+
+    result = _sync(env, vault, "http://127.0.0.1:8765")
+
+    assert result.returncode == 0, result.stderr
+    assert manifest.read_text(encoding="utf-8") == original
+
+
 def test_cli_sync_keeps_an_operator_owned_launcher(tmp_path: Path) -> None:
     env = _home(tmp_path)
     bin_dir = tmp_path / "bin"

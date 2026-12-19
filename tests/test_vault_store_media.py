@@ -19,6 +19,7 @@ import os
 import sqlite3
 import threading
 import types
+from pathlib import PurePosixPath
 
 import pytest
 import test_media_store as media_store_suite
@@ -35,6 +36,7 @@ from evermatter import (
     delete_file,
     extract,
     file_watcher,
+    foreground_priority,
     media_allowance,
     media_bindings,
     media_jobs,
@@ -315,6 +317,132 @@ def test_evicting_and_restoring_an_original_is_no_outside_change(
 
     assert restored.imported == [] and named.imported == []
     assert media_state(vault, rel) == before
+
+
+def test_a_sweep_does_not_settle_an_evicted_original_again_until_the_next_full_pass(
+    vault, stored_original, original_thread, monkeypatch
+):
+    """A sweep that settles every evicted original again on each pass, because its file is gone and
+    the walk never sees it: a vault that offloaded many originals pays that per-path work at every
+    sweep, while the full pass is the one that still looks at each of them."""
+    rel = stored_original
+    settling = importer.Importer(vault, run=original_thread.run)
+    settling.sweep()
+    before = media_state(vault, rel)
+    assert media_store.evict(vault, vault / rel)
+
+    first, second = settling.sweep(), settling.sweep()
+
+    assert rel in first.managed and rel not in second.managed
+    assert second.removed == [] and second.unjudged == {} and second.deferred == []
+    assert media_state(vault, rel) == before
+
+    monkeypatch.setattr(importer, "FULL_HASH_SECONDS", 0)
+    full = settling.sweep()
+
+    assert rel in full.managed and full.removed == []
+    assert media_state(vault, rel) == before
+
+
+def test_a_person_renaming_a_fetched_original_before_the_next_sweep_keeps_one_record(
+    vault, stored_original, original_thread
+):
+    """A sweep that skips the remembered evicted path also takes it out of the rename pairing: a
+    person who fetched the original back and renamed it outside Evermatter gets a second record, and
+    the old one fetches the bytes back to the old path."""
+    rel = stored_original
+    renamed = str(PurePosixPath(rel).with_name("renamed-" + PurePosixPath(rel).name))
+    settling = importer.Importer(vault, run=original_thread.run)
+    settling.sweep()
+    assert media_store.evict(vault, vault / rel)
+    settling.sweep()
+    assert rel not in settling.sweep().managed
+    recorded = rows(vault, "SELECT sha256 FROM store_binaries WHERE path = ?", rel)
+    assert media_store.hydrate_evicted(vault, vault / rel)
+    os.rename(vault / rel, vault / renamed)
+
+    report = settling.sweep()
+
+    assert report.moved == {renamed: rel}
+    assert rows(vault, "SELECT path FROM store_binaries WHERE path = ?", rel) == []
+    assert rows(vault, "SELECT sha256 FROM store_binaries WHERE path = ?", renamed) == recorded
+
+
+def test_a_missing_original_the_media_store_could_not_answer_for_is_asked_about_again(
+    vault, stored_original, original_thread, monkeypatch
+):
+    """A sweep that also remembers a path the media store could not read: one transient read error
+    then hides a person's delete of the original until the full pass."""
+    rel = stored_original
+    settling = importer.Importer(vault, run=original_thread.run)
+    settling.sweep()
+    (vault / rel).unlink()
+    monkeypatch.setattr(store_media, "managed", lambda *_: store_media.UNREADABLE)
+    assert rel in settling.sweep().unjudged
+    monkeypatch.setattr(store_media, "managed", lambda *_: None)
+
+    deleted = settling.sweep()
+
+    assert deleted.removed == [rel]
+    assert rows(vault, "SELECT path FROM store_binaries WHERE path = ?", rel) == []
+
+
+def test_a_replaced_original_that_goes_missing_is_settled_not_skipped_as_evicted(
+    vault, stored_original, original_thread
+):
+    """A sweep that skips an evicted path by its path alone: a person replaced the restored original
+    and then deleted it, and the delete of the new bytes stays unrecorded until the full pass."""
+    rel = stored_original
+    settling = importer.Importer(vault, run=original_thread.run)
+    settling.sweep()
+    assert media_store.evict(vault, vault / rel)
+    settling.sweep()
+    assert rel not in settling.sweep().managed
+    recorded = rows(vault, "SELECT sha256 FROM store_binaries WHERE path = ?", rel)
+    assert media_store.hydrate_evicted(vault, vault / rel)
+    (vault / rel).write_bytes((vault / rel).read_bytes() + b" and a person's edit")
+    assert settling.import_paths([rel]).imported == [rel]
+    assert rows(vault, "SELECT sha256 FROM store_binaries WHERE path = ?", rel) != recorded
+    (vault / rel).unlink()
+
+    changed = settling.sweep()
+
+    assert changed.removed == [rel] and changed.managed == []
+    assert rows(vault, "SELECT path FROM store_binaries WHERE path = ?", rel) == []
+
+
+def test_settling_evicted_originals_gives_way_to_a_request(vault, stored_original, original_thread, monkeypatch):
+    """A pass that settles each evicted original without a pause: on a vault with many of them, the daily
+    full pass competes with every request until it ends."""
+    rel = stored_original
+    settling = importer.Importer(vault, run=original_thread.run)
+    settling.sweep()
+    assert media_store.evict(vault, vault / rel)
+    running = threading.Event()
+
+    def request():
+        with foreground_priority.foreground():
+            running.set()
+            threading.Event().wait(0.3)
+
+    caller = threading.Thread(target=request, daemon=True)
+    managed = importer.media.managed
+
+    def checked(*arguments):  # a request that arrives while the pass checks its first original
+        answer = managed(*arguments)
+        if not running.is_set():
+            caller.start()
+            assert running.wait(10)
+        return answer
+
+    monkeypatch.setattr(importer.media, "managed", checked)
+    budget = foreground_priority.PassBudget()
+    with foreground_priority.bulk(budget=budget):
+        kept = settling._without_media_store_changes([rel, rel], importer.ImportReport())
+    caller.join(10)
+
+    assert kept == []
+    assert budget.waited > 0
 
 
 def test_moving_an_evicted_original_fetches_it_first_and_the_media_store_still_knows_it(

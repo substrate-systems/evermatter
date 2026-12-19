@@ -29,6 +29,7 @@ from . import (
     memory_refs,
     note_types,
     origin_bindings,
+    project_membership,
     promotions,
     provenance,
     relation_barrier,
@@ -964,10 +965,10 @@ def check_entity_page(
     namesake of another type returns the `IdentityPreparation`; the caller decides whether it can
     record that decision.
     """
-    project, tags = frontmatter.get("project"), frontmatter.get("tags")
+    tags = frontmatter.get("tags")
     instance = entity_instance(
         vault_root,
-        project=project if isinstance(project, str) else None,
+        project=project_membership.single_project(frontmatter),
         tags=[tag for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else None,
         registry_scope=None,
     )

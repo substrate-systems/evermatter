@@ -1490,16 +1490,17 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     if status == 201 and "save" in ticket:
         body = _saved_answer(body)
         if not cloud_cell.is_cloud_issuer_family(ticket["principal"].issuer_family):
-            response_headers[upload_handoff.RECEIPT_HEADER] = _receipt_header(body)
+            wire_headers.write(response_headers, upload_handoff.RECEIPT_HEADER, _receipt_header(body))
     if "save" in ticket and cloud_cell.is_cloud_issuer_family(ticket["principal"].issuer_family):
         if status == 201:
             receipt_state = body["diagnostics"].get("state")
-            response_headers[upload_sessions.STATE_HEADER] = (
+            wire_headers.write(response_headers, upload_sessions.STATE_HEADER, (
                 upload_sessions.STATE_ALREADY_SAVED if receipt_state == upload_sessions.STATE_ALREADY_SAVED
                 else upload_sessions.STATE_SAVED
-            )
+            ))
         elif status == 202:
-            response_headers[upload_sessions.STATE_HEADER] = _bound_verdict(save) or upload_sessions.STATE_UNKNOWN
+            wire_headers.write(
+                response_headers, upload_sessions.STATE_HEADER, _bound_verdict(save) or upload_sessions.STATE_UNKNOWN)
     return _upload_response(body, status=status, headers=response_headers)
 
 
@@ -1564,7 +1565,8 @@ def _upload_response(body: dict, *, status: int = 200, headers: dict[str, str] |
             cut = plain[: _OUTCOME_HEADER_BYTES - len(_CUT_MARK)].decode("utf-8", "ignore")
             plain = cut.encode("utf-8") + _CUT_MARK
         if plain:
-            response.raw_headers.append((upload_handoff.OUTCOME_HEADER.lower().encode("ascii"), plain))
+            response.raw_headers.extend(
+                wire_headers.write_pairs([(upload_handoff.OUTCOME_HEADER.lower().encode("ascii"), plain)]))
     return response
 
 
@@ -2238,11 +2240,13 @@ class _CloudOriginalDownloadResponse(Response):
                     # Every answer, including a refused range, names the whole file's identity.
                     identity = {
                         **_RECOVERY_HEADERS,
-                        "x-exomem-sha256": descriptor["sha256"],
                         "repr-digest": repr_digest(descriptor["sha256"]),
-                        "x-exomem-size": str(descriptor["size"]),
                         "content-disposition": "attachment; filename*=utf-8''" + quote(descriptor["file_name"], safe=""),
                     }
+                    # The identity headers go out under both spellings: the
+                    # gateway relays only the exomem ones to older clients.
+                    wire_headers.write(identity, "x-exomem-sha256", descriptor["sha256"])
+                    wire_headers.write(identity, "x-exomem-size", str(descriptor["size"]))
                     ranges = Headers(scope=scope).getlist("range")
                     if len(ranges) > 1 or "," in "".join(ranges):
                         # One slice is the contract; repeated Range headers or a multipart answer are not offered.
@@ -2362,7 +2366,7 @@ def _tus_headers(
             save = (receipt.get("save") or (receipt.get("diagnostics") or {}).get("save")
                     if isinstance(receipt, Mapping) else None)
             state = _bound_verdict(save)
-        headers[upload_sessions.STATE_HEADER] = state
+        wire_headers.write(headers, upload_sessions.STATE_HEADER, state)
     return headers
 
 #: What a spent session-route ticket's refusal tells the caller, unless a save call issued the ticket.
@@ -2495,10 +2499,13 @@ async def _serve_session_create(
     def opened(session: upload_sessions.Session, secret: str) -> Response:
         return Response(
             status_code=201,
-            headers=_tus_headers(session, **{
-                "Location": f"{upload_sessions.SESSIONS_PATH}/{session.id}",
-                upload_sessions.SECRET_HEADER: secret,
-            }),
+            headers=_tus_headers(
+                session,
+                Location=f"{upload_sessions.SESSIONS_PATH}/{session.id}",
+                # One spelling only: the Cloud gateway rewrites this header to a capsule-bound value, so a second
+                # spelling would carry a conflicting value to any path that relays it. A credential has one name.
+                **{upload_sessions.SECRET_HEADER: secret},
+            ),
         )
 
     async def check_destination(hold: bool = False) -> None:
@@ -2722,6 +2729,7 @@ async def _serve_upload_session(
         )
     except upload_sessions.SessionError as exc:
         # Behind the gateway a bare 404 or 410 proves nothing; the mark says this cell knows the session is gone.
+        # One spelling only: the gateway consumes this mark and must never relay it, so it has no second name.
         gone = {upload_sessions.CELL_REFUSAL_HEADER: upload_sessions.SESSION_GONE} if cloud and exc.gone else {}
         return _tus_refusal(exc.code, exc.reason, exc.status, **gone)
     who = None
@@ -2781,7 +2789,7 @@ async def _serve_upload_session(
             outcome = answer["outcome"]
             view = {**view, "outcome": outcome, "receipt": answer}
             if not cloud:
-                headers[upload_handoff.RECEIPT_HEADER] = _receipt_header(answer)
+                wire_headers.write(headers, upload_handoff.RECEIPT_HEADER, _receipt_header(answer))
         return _upload_response({"outcome": upload_handoff.outcome_sentence(outcome), **view}, headers=headers)
     if request.method == "HEAD":
         if state == upload_sessions.FAILED:
@@ -2952,7 +2960,8 @@ def register_transfer_routes(
                         return lane
         return "evidence"
 
-    def _authorized(request: Request, *, scope: str = "upload") -> bool:
+    def _authorized(request: Request, *, scope: str = "upload", recheck: bool = False) -> bool:
+        # A `recheck` repeats a check this request already passed, so it notes the owner's credential only once.
         if scope == "upload" and local_ingress.current_grant() is not None:
             # Local ingress: the gate in front of this route verified this
             # request's local client token, the only credential it accepts.
@@ -2962,7 +2971,8 @@ def register_transfer_routes(
             if header.startswith("Bearer "):
                 presented = header[len("Bearer ") :].strip()
                 if secrets.compare_digest(presented.encode(), config.upload_token.encode()):
-                    local_ingress.note_owner_credential("upload_token", request.headers)
+                    if not recheck:
+                        local_ingress.note_owner_credential("upload_token", request.headers)
                     return True
                 if scope == "download":
                     # Only a capability naming its minting principal opens
@@ -3428,7 +3438,7 @@ out.textContent=r.status+' '+await r.text();}}catch(err){{out.textContent='Error
                     notice = await run_in_threadpool(
                         artifact_recovery.restore_notice, vault_root, held, who, expected=error.snapshot,
                     ) if active and held is not None else None
-                    if not active or not _authorized(request, scope="download"):
+                    if not active or not _authorized(request, scope="download", recheck=True):
                         return JSONResponse({"code": "UNAUTHORIZED", "reason": "missing or invalid download credential"},
                                             status_code=401)
                     if notice is None:
@@ -3439,7 +3449,9 @@ out.textContent=r.status+' '+await r.text();}}catch(err){{out.textContent='Error
                     status_code=503,
                 )
             # The credential is checked again after the awaits, as the restore branch does: it can expire mid-request.
-            if not await auth_sessions.origin_session_active(who) or not _authorized(request, scope="download"):
+            if not await auth_sessions.origin_session_active(who) or not _authorized(
+                request, scope="download", recheck=True,
+            ):
                 return JSONResponse(
                     {"code": "UNAUTHORIZED", "reason": "missing or invalid download credential"},
                     status_code=401,

@@ -195,6 +195,8 @@ EXCLUDED_FIELD_CODE = "EXCLUDED_FIELD"
 #: stamps with its instant. The page schema fixes both; they are protocol keys, not vocabulary.
 TYPE_FIELD = "type"
 UPDATED_FIELD = "updated"
+#: The frontmatter key that a new page stamps once with its creation instant.
+CREATED_FIELD = "created"
 
 # The broader `auto_*` exclusion documented in
 # `_scaffold/_Schema/references/frontmatter.md` is deliberately deferred: it is
@@ -570,6 +572,9 @@ def resolve_vault(env_var: str = "EVERMATTER_VAULT_PATH") -> Path:
     not point at a vault, or if the vault cannot say its layout (`layout.LayoutError`, which
     names the record to write). (This is cross-platform: there are no machine-specific
     fallback paths — every host sets the env var to its own vault.)
+
+    The returned root is canonical. Writers compare a page's path with the resolved root, so a root that keeps
+    another spelling of the folder, such as a symlink or a Windows 8.3 short name, refuses every edit.
     """
     override = os.environ.get(env_var)
     if not override:
@@ -579,7 +584,7 @@ def resolve_vault(env_var: str = "EVERMATTER_VAULT_PATH") -> Path:
             f'  macOS/Linux:  export {env_var}="/path/to/your/Obsidian"\n'
             f'  Windows:      setx {env_var} "C:/path/to/your/Obsidian"'
         )
-    path = Path(override)
+    path = Path(override).resolve()
     if not _is_vault(path):
         raise RuntimeError(
             f"{env_var}={override!r} does not look like a vault "
@@ -1093,7 +1098,18 @@ def authored_title(frontmatter: Any, body: str) -> str | None:
 
 
 def resolve_display_title(frontmatter: dict[str, Any], body: str, path: Path | str) -> str:
-    """Canonical display-title precedence shared by every read surface."""
+    """Canonical display-title precedence shared by every read surface.
+
+    A frontmatter `title` wins, then a skill page's `name` (`vault_skills.recognise`), then the first H1, then the
+    file stem. Every `SKILL.md` page shares its stem, so without the name a search lists each skill as "SKILL";
+    the name also outranks an H1 so that a link or a read by the skill's name finds its page.
+    """
+    declared = frontmatter.get("title") if isinstance(frontmatter, Mapping) else None
+    if declared is None or not str(declared).strip():
+        from . import vault_skills  # deferred: vault_skills imports this module
+
+        if skill := vault_skills.recognise(Path(path).as_posix(), frontmatter):
+            return skill.name
     title = authored_title(frontmatter, body)
     if title is not None:
         return title
@@ -7664,6 +7680,10 @@ def _batch_atomic_write_locked(
 
         with call_spans.span("commit_tail.census"):
             artifact_census.note_created(vault_root, replaced)
+        from . import context_catalogue
+
+        # A recall serves the catalogue's stored rows, so a skill page this batch wrote is folded once the command commits.
+        context_catalogue.fold_written_skills(vault_root, _under_vault(vault_root, replaced))
 
     if fast_receipt is not None:
         if canonical_commit_monotonic is None:  # pragma: no cover - receipt implies a batch
@@ -9548,6 +9568,18 @@ def walk_vault_md_admits(
     return walk_entry_admits(vault_root, path, listings, _walk_vault_md_entry)
 
 
+def _under_vault(vault_root: Path, paths: Iterable[Path]) -> list[str]:
+    """The vault-relative spelling of each path under `vault_root`; a path outside it is left out."""
+    root = Path(vault_root)
+    out = []
+    for path in paths:
+        try:
+            out.append(relative_posix(path, root))
+        except ValueError:
+            continue
+    return out
+
+
 def relative_posix(path: Path | str, anchor: Path) -> str:
     """`path.relative_to(anchor).as_posix()`, cheaply for a path a walk built under `anchor`.
 
@@ -10265,6 +10297,12 @@ def _inbound_target_forms(target_rel_path: str) -> tuple[str, str, str, str]:
     target = target_rel_path.replace("\\", "/").removesuffix(".md")
     full = managed_form(target)
     return target, full, managed_relative(full), target.rsplit("/", 1)[-1]
+
+
+def page_link_names(target_rel_path: str) -> tuple[str, str, str]:
+    """The names a wikilink can give this page: its full path, its path inside the managed tree, its basename."""
+    _target, full, stripped, basename = _inbound_target_forms(target_rel_path)
+    return full, stripped, basename
 
 
 def _inbound_candidate_keys(

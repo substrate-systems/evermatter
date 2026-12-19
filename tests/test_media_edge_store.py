@@ -77,6 +77,29 @@ def test_an_oversized_refusal_states_the_edges_bound(tmp_path: Path):
             _upload(_store(host, port, tmp_path))
 
 
+def test_an_upload_declares_the_object_under_both_header_spellings(tmp_path: Path):
+    declared: list[dict[bytes, bytes]] = []
+
+    async def stub(scope, receive, send):
+        if scope["path"].endswith("/admit"):
+            declared.append(dict(scope["headers"]))
+            status, body = 204, {}
+        else:
+            status, body = 201, {"version": "v"}
+        payload = b"" if status == 204 else json.dumps(body).encode()
+        await send({"type": "http.response.start", "status": status,
+                    "headers": [(b"content-type", b"application/json"),
+                                (b"content-length", str(len(payload)).encode())]})
+        await send({"type": "http.response.body", "body": payload})
+
+    with _listening(stub) as (host, port):
+        _upload(_store(host, port, tmp_path))
+
+    admit = declared[0]
+    assert admit[b"x-exomem-size"] == admit[b"x-evermatter-size"] == str(len(DATA)).encode()
+    assert admit[b"x-exomem-sha256"] == admit[b"x-evermatter-sha256"] == hashlib.sha256(DATA).hexdigest().encode()
+
+
 def test_an_unreachable_edge_is_an_outage(tmp_path: Path):
     with socket.socket() as closed:
         closed.bind(("127.0.0.1", 0))

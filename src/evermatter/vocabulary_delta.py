@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import due_state
+from . import due_state, request_budget
 from .vocabulary.bootstrap import one_line
 
 log = logging.getLogger(__name__)
@@ -92,6 +92,7 @@ def _admitted(root: Path, plane: tuple[Any, frozenset[str]]) -> list[tuple[Any, 
         if base.cross_registry:
             continue
         for scope in scopes:
+            request_budget.checkpoint()
             try:
                 spec = instances.select(root, base, scope)
                 # Admission precedes every read: a refused instance contributes nothing.
@@ -211,6 +212,7 @@ def _additions(
     since = dt.datetime.now(dt.UTC).date() - dt.timedelta(days=bootstrap.NEW_WINDOW_DAYS)
     found: dict[tuple[str, str], tuple[str, Any]] = {}
     for spec, snapshot in admitted:
+        request_budget.checkpoint()
         if not _history_kept(root, spec):
             continue
         if contract.history_refusal(root, spec, policy=policy, tombstones=tombstones) is not None:
@@ -284,6 +286,7 @@ def pending(vault_root: Path, *, session: str | None = None, limit: int = MAX_CH
         return Pending(block, claim, previous)
     if not rows or limit >= MAX_CHARS:
         # Nothing to say, or an entry no block could ever hold: record the digest so the next call is a compare.
+        request_budget.checkpoint()
         due_state.claim(SCOPE, claim, previous=previous, vault_root=root, session=session)
     return None
 
@@ -313,7 +316,16 @@ def for_packet(
         room = int(budget.get("limit_chars") or 0) - used
         if room <= 0:
             return
-        owed = pending(vault_root, session=session, limit=room)
+        owed = None
+        # Held back, not only a start threshold: this read runs after the compile releases its holds, so
+        # nothing else keeps time for delivery.
+        with request_budget.optional_read(
+            "activation.vocabulary_delta", reserve=request_budget.ACTIVATION_STAGE_RESERVE_SECONDS,
+        ) as run:
+            if run:
+                candidate = pending(vault_root, session=session, limit=room)
+                request_budget.checkpoint()
+                owed = candidate
         if owed is None or (after_release is None and deliver(owed, vault_root, session=session) is None):
             return
         from . import context_views

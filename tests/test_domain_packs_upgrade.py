@@ -198,12 +198,41 @@ def test_a_collection_change_that_existing_rows_refuse_is_held_and_the_collectio
 
     result = confirmed_upgrade(service, write_folder(tmp_path, needs_author, "v2"))
 
-    assert result["held"] == ["books"]
+    assert result["held"] == ["books", "reading"]
     assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()
     reason = entry_of(service).parts["books"].held
     assert reason["reason"] == "revise_refused" and "author" in reason["note"]
     assert not schema_of(service, "Books")["fields"]["author"].get("required")
     assert "long-sittings" in collection_text(service, "Reading sessions")
+    # The skill links the held Books collection, so its new step waits with it instead of describing rows that Books cannot take.
+    skill = entry_of(service).parts["reading"].held
+    assert skill["reason"] == "collection_held" and "books" in skill["note"]
+    assert "total pages read" not in (service.root / SKILL_PAGE).read_text()
+
+
+def test_a_collection_the_owner_edited_holds_the_skills_that_link_it_in_the_preview_and_the_upgrade(service, tmp_path):  # noqa: F811
+    confirmed_install(service, write_folder(tmp_path, files_of("v1"), "v1"))
+    books = next(item["collection_id"] for item in listed(service) if item["title"] == "Books")
+
+    def owner_edits_books():
+        _, text = record_memory.collection_manifest(service.root, books)
+        owner_text = text.replace("One row per book.", "One row per book I own.")
+        guards = record_memory.record_memory(service.root, action="validate", collection=books, manifest_text=owner_text)["lifecycle_guards"]
+        with writer_lease.mutation_step("test: owner edit"):
+            record_memory.record_memory(service.root, action="revise", collection=books, manifest_text=owner_text, why="owner edit", **guards)
+
+    in_store(service, owner_edits_books)
+    pack_changes_books = edited(files_of("v2"), "collections/books.md", "One row per book.", "One row per book you read.")
+    source = write_folder(tmp_path, pack_changes_books, "v2")
+
+    shown = preview_upgrade(service, source)
+    actions = {item["part"]: item["action"] for item in shown["parts"]}
+    assert actions["books"] == "hold" and actions["reading"] == "hold" and actions["sessions"] == "apply"
+
+    result = upgrade(service, source, None, shown["plan_id"])
+
+    assert result["held"] == ["books", "reading"]
+    assert "total pages read" not in (service.root / SKILL_PAGE).read_text() and "long-sittings" in collection_text(service, "Reading sessions")
 
 
 def test_a_new_reference_to_a_retained_compound_key_fails_before_upgrade(service, tmp_path):  # noqa: F811
@@ -228,7 +257,7 @@ def test_a_changed_natural_key_is_held_and_says_that_the_version_needs_a_new_col
 
     result = confirmed_upgrade(service, write_folder(tmp_path, new_key, "v2"))
 
-    assert result["held"] == ["books"]
+    assert result["held"] == ["books", "reading"]  # the reading skill links books, so it waits with it
     assert entry_of(service).parts["books"].held["reason"] == "needs_new_collection"
     assert "needs a new collection" in entry_of(service).parts["books"].held["note"]
     assert schema_of(service, "Books")["natural_key"] == ["book_key"]
@@ -354,7 +383,9 @@ def test_a_stop_between_two_collection_revisions_resumes_without_redoing_the_fir
 
     with second_revise_busy() as calls:
         paused = upgrade(service, source, None, plan_id)
-    assert paused["paused"] is True and "pack.upgrade again" in paused["outcome"] and len(calls) == 2
+    assert paused["paused"] is True and "pack.upgrade again with the same source and plan_id" in paused["outcome"] and len(calls) == 2
+    # An upgrade that creates no collection has no count of new collections to show.
+    assert "new collections" not in paused["outcome"] and "busy" in paused["outcome"]
 
     unfinished = entry_of(service)
     assert unfinished.state == "upgrading" and unfinished.version == "1.1.0" and unfinished.plan_id == plan_id

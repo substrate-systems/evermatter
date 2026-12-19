@@ -665,6 +665,22 @@ def read_scope(root, *, finalize=False, initial=None, check=None, verify=None, r
             _READ.reset(token)
 
 
+@contextmanager
+def outside_read_scope():
+    """Run a dispatched call as a request of its own, without the enclosing call's ownership read scope.
+
+    A call that holds no writer boundary and dispatches its own keyed writes (`commands.invocation_dispatches_write`)
+    reads ownership once, at its own preflight. A collection that one of its writes creates is not in that proof, so
+    each dispatched call proves ownership afresh, as a direct call does.
+    """
+    token = _READ.set(None)
+    try:
+        with state_paths.outside_resolution_scope():
+            yield
+    finally:
+        _READ.reset(token)
+
+
 def fresh_proof(root):
     """Prove the binding again outside any read scope and resolution memo, to route a fresh try."""
     with state_paths.outside_resolution_scope(), state_paths.resolution_scope():
