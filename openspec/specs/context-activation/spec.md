@@ -1576,7 +1576,7 @@ When a domain carries a `proactive_capture` value below the vault-wide one, `act
 - **THEN** the next activation serves the block again, and the one after does not
 
 ### Requirement: An unreadable registry is served, never cleared
-When the domain registry cannot be read, activation SHALL serve a `capture_scopes` block that says the owner's subject settings could not be read and that the agent asks before saving unasked. It SHALL NOT serve the cleared marker.
+When a caller's view admits the domain registry and the registry cannot be read, activation SHALL serve a `capture_scopes` block that says the owner's subject settings could not be read and that the agent asks before saving unasked. It SHALL NOT serve the cleared marker. The block SHALL follow the same budget and digest rules as a list of lowered domains.
 
 #### Scenario: An unreadable registry is not a cleared list
 - **WHEN** a caller holds a list of lowered domains and the domain overlay then cannot be read
