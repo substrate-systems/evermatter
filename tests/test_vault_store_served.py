@@ -1673,8 +1673,9 @@ def test_a_worker_evidence_save_routes_after_the_commit_in_the_writers_snapshot(
 def test_a_worker_edit_warms_the_resolver_off_the_store_thread(stored, monkeypatch):
     """Defect: the resolver warm after an edit's commit holds the store thread.
 
-    A store vault has no live freshness registry, so its preflight takes no freshness and no warm
-    runs. The test holds the vault's freshness steady, as a live registry between events does.
+    A store-mode preflight reads no freshness registry, whose triple names no store revision, so it
+    queues no warm today. The test holds a live registry triple anyway, and fails any warm that runs
+    on the store thread.
     """
     from test_collection_store_s1_gate import _until
 
@@ -1701,7 +1702,7 @@ def test_a_worker_edit_warms_the_resolver_off_the_store_thread(stored, monkeypat
 
     assert reply["path"] == ALPHA
     assert b"logs the evening tide" in read.owned_bytes(stored, ALPHA)
-    assert primes == [(False, live)]
+    assert not [key for on_store_thread, key in primes if on_store_thread]
 
 
 def test_a_worker_save_whose_advice_cannot_run_says_so_and_keeps_its_review_state(

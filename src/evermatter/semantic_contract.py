@@ -2267,6 +2267,11 @@ def current_reference_identity_snapshot(
             on_decline(reason)
 
     root = Path(vault_root)
+    if find_corpus.store_serves(root):
+        # This authority is captioned at the file registry's checkpoint, which names no store
+        # revision, and a store-mode watcher seeds no registry (D9). Checked first so a store-mode
+        # decline names its own reason: file_events_serve is also false there.
+        return decline("store_mode")
     if not find_corpus.file_events_serve(root, "vault"):
         return decline("events_not_live")
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
