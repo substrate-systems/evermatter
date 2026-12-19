@@ -593,6 +593,18 @@ def test_export_refuses_an_oversized_skill_before_parsing_its_text(vault):
     assert str(oversized.value) == str(withheld.value)
     assert not (vault / EXPORT_ZIP).exists()
 
+    # Through the command, the reply also hides withheld names, and still must not tell the two cases apart.
+    command = next(item for item in commands.product_commands_for("mcp") if item.name == "manage_packs")
+    selection = {"version": "1.0.0", "title": "Note pack", "description": "Keep small notes.", "skills": [SKILL_PAGE]}
+    replies = []
+    for page_exists in (True, False):
+        if not page_exists:
+            (vault / SKILL_PAGE).unlink()
+        with request_scope(owner_principal(surface="mcp")), pytest.raises(OpError) as refused:
+            writer_lease.invoke_command(command, vault, action="export", pack="note-pack", selection=selection)
+        replies.append((refused.value.code, refused.value.message, refused.value.remediation))
+    assert replies[0] == replies[1]
+
 
 def test_a_collection_still_being_set_up_refuses_export_as_busy_not_as_a_wrong_selection(vault, tmp_path, monkeypatch):
     # A new collection answers busy until its setup finishes; an agent told to fix its selection would drop a valid path.

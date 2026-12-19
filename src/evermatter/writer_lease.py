@@ -6155,9 +6155,6 @@ class _ReplayRoute:
     capture_attempt_control: bool
     capture_attempt_operation: bool
     bypass_generic_replay: bool
-    # An identical unkeyed call runs again instead of reading the stored reply. Unlike the bypass, it keeps a key of
-    # its own, because only a keyed write waits out a busy boundary or a warm-up.
-    repeats_run: bool
 
 
 def _replay_route(command: Any, kwargs: dict[str, Any]) -> _ReplayRoute:
@@ -6213,8 +6210,6 @@ def _replay_route(command: Any, kwargs: dict[str, Any]) -> _ReplayRoute:
         # Erasure reports current progress. Save settlement checks receipt access again on every call.
         bypass_generic_replay=(authorization_issuance or capture_attempt_operation
                                or command.name == "erase_captured_source" or settles_save),
-        # A paused install asks for the same call again, and the pack's record makes that repeat safe.
-        repeats_run=command.name == "manage_packs",
     )
 
 
@@ -6239,7 +6234,7 @@ def replay_origin(
     """
     control = invoke_control_arguments()
     route = _replay_route(command, {name: value for name, value in kwargs.items() if name not in control})
-    if route.bypass_generic_replay or (route.repeats_run and not kwargs.get("idempotency_key")):
+    if route.bypass_generic_replay:
         return None
     manager = get_manager()
     digest = _command_digest(command, route.kwargs)
@@ -7847,8 +7842,6 @@ class LeaseManager:
             idempotency_key = None
             implicit_idempotency_scope = None
             effective_public_idempotency_key = None
-        elif route.repeats_run and implicit_idempotency_scope:
-            implicit_idempotency_scope = f"{implicit_idempotency_scope}\0call:{uuid.uuid4()}"
         invocation_read_only = command.read_only if read_only is None else read_only
         if invocation_read_only:
             # Reads never take the mutation boundary, hosted or local: every
@@ -12103,10 +12096,10 @@ def invoke_command(
         # stored handle for 600 s after a cancel would hand back a dead job.
         implicit_idempotency_scope = None
         dispatch_command = replace(command, leaf=maintenance_jobs.start_leaf(command, injected, kwargs))
-    if implicit_idempotency_scope is not None and curation_module.continues_when_repeated(
-        command.name, kwargs
+    if implicit_idempotency_scope is not None and (
+        command.name == "manage_packs" or curation_module.continues_when_repeated(command.name, kwargs)
     ):
-        # A continuing action (resume, relocate) advances as far as one call's budget allows, and
+        # A continuing action (resume, relocate, a paused pack install) advances as far as one call's budget allows, and
         # every call carries the same arguments, so the call's own request id joins the scope: a
         # new call runs the next steps instead of replaying the last reply for 600 s, while a
         # retry of one call, the busy and warm-up waits and a vocabulary binding keep a canonical

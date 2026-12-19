@@ -222,7 +222,8 @@ def _skills(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]:
     return found
 
 
-_SKILL_FIX = "Give the exact vault path of the skill's SKILL.md page, within the pack's limits, or omit the skill."
+# No file name: the reply hides the name of a withheld page, so this text would differ from the one for a missing page.
+_SKILL_FIX = "Give the exact vault path of the skill's own page, within the pack's limits, or omit the skill."
 
 
 def _unavailable_part(subject: str, fix: str = _SKILL_FIX) -> PackError:
