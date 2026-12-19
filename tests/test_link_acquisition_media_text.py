@@ -584,6 +584,35 @@ def test_a_read_of_a_saved_video_says_how_to_read_its_comments(saves, video):
     assert "comment 2" in json.dumps(rows)
 
 
+def test_a_state_that_cannot_be_read_never_fails_the_reply(saves, video, monkeypatch):
+    """The state of the parts is an addition. A person who hears that a stored video failed saves it again or gives up."""
+    saves.save()
+    _until(lambda: saves.comments_state() == "present")
+    (source,) = saves.sources()
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("the store is busy")
+
+    monkeypatch.setattr(link_comments, "parts_for", broken)
+    page = saves.read(source.relative_to(saves.vault).as_posix())
+    assert "The moon pulls the sea." in page["body"] and page["parts_unchecked"] is True
+    assert (saves.by_url()["state"], saves.by_url()["parts_unchecked"]) == ("found", True)
+    other = "https://www.youtube.com/watch?v=bbbbbbbbbbb"
+    reply = saves.save(other)
+    assert reply["outcome"] == "saved_text_only" and reply["parts_unchecked"] is True
+
+
+def test_comments_that_cannot_be_asked_for_never_fail_the_save(saves, video, monkeypatch):
+    """A fault in the request for comments came after the filing, so a stored video was answered as failed."""
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("the record cannot be written")
+
+    monkeypatch.setattr(link_acquisition.Acquirer, "open_comments", broken)
+    assert saves.save()["outcome"] == "saved_text_only"
+    assert saves.save()["outcome"] == "already_saved"
+    assert len(saves.sources()) == 1
+
+
 def test_a_page_with_an_address_that_does_not_parse_still_reads(saves):
     """Every page read asks whether the page's address is a video, so a typed address must not break the read."""
     saves.save("https://[your-site]/post", content="Words about a garden.", source_kind="article")

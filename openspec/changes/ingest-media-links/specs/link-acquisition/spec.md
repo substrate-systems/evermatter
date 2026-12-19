@@ -265,6 +265,19 @@ The job SHALL keep at most the owner's comment limit, or 1,000 when the owner se
 - **THEN** the discussion file holds at most 1,000 comments and states 5,000
 - **AND** the `comments` part gives both counts
 
+### Requirement: The state of the parts never fails its reply
+
+The parts of a video are an addition to the reply of a save, an address lookup and a page read. When their state cannot be read, the reply SHALL stand whole with `parts_unchecked`. A stored address that does not parse SHALL read as no video.
+
+#### Scenario: The store cannot answer for the parts
+- **WHEN** a save has stored its Source and the state of the parts cannot be read
+- **THEN** the reply says that the video is saved and carries `parts_unchecked`
+- **AND** a lookup and a page read of that video answer in the same way
+
+#### Scenario: A page holds an address that does not parse
+- **WHEN** an agent reads a page whose `url` is not a valid address
+- **THEN** the read returns the page, without parts
+
 ### Requirement: A reply states each part of a saved video
 
 The reply of a `media-text` save, its acquisition ref, the `sources.by_url` reply and a full read of the video's Source SHALL list the parts `captions` and `comments`. Each SHALL carry one state from `present`, `pending`, `failed`, `unavailable` and `not_fetched`. `present` SHALL mean that the part can be read now. `unavailable` SHALL mean that the site states that there are none. `failed` SHALL give its reason and the next call.
@@ -310,10 +323,6 @@ When a Source holds the content of a `media-text` link and its `comments` part i
 #### Scenario: A later chat has no link
 - **WHEN** an agent finds the Source of a saved video by search and reads the page
 - **THEN** the reply lists the parts, with the call that reads the comments
-
-#### Scenario: A page read cannot tell the state of the parts
-- **WHEN** the lookup behind the parts fails or cannot answer during a page read
-- **THEN** the read returns the page whole with `parts_unchecked`
 
 #### Scenario: The comments can be read
 - **WHEN** a reply lists `comments` as `present`

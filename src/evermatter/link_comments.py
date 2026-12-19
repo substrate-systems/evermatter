@@ -24,7 +24,7 @@ import secrets
 import tempfile
 import time
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -681,6 +681,22 @@ def parts(vault_root: Path, canonical: str, extra: Iterable[Mapping[str, Any]] =
     for source in extra:
         known.setdefault(source["path"], source)
     return parts_for(vault_root, canonical, list(known.values()))
+
+
+def with_parts(reply: dict[str, Any], address: str, read: Callable[[], dict[str, Any] | None]) -> dict[str, Any]:
+    """`reply` with the `parts` that `read` finds for the video at `address`; unchanged when that is no video.
+
+    The one way to add the parts to a save, a lookup or a page read. The reply stands without them, so a state that cannot
+    be read shows as `parts_unchecked` and never fails a save that is stored or a page that is there.
+    """
+    if not names_video(address):
+        return reply
+    try:
+        found = read()
+    except Exception:  # noqa: BLE001 - see above
+        log.warning("the parts of a saved video could not be read", exc_info=True)
+        found = None
+    return {**reply, "parts": found} if found is not None else {**reply, "parts_unchecked": True}
 
 
 def wants_comments(found: Mapping[str, Any]) -> bool:

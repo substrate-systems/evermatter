@@ -685,7 +685,10 @@ def acquire(
     holding, link_only, check_pending = _earlier_save_check(vault_root, address.given, deadline=deadline)
     if holding is not None:
         found = {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}}
-        _ask_again(vault_root, address, title=title, principal=principal, scopes=scopes, source=found["source"])
+        try:
+            _ask_again(vault_root, address, title=title, principal=principal, scopes=scopes, source=found["source"])
+        except Exception:  # noqa: BLE001 - the Source is stored; the parts of the reply say what became of the comments
+            log.warning("the missing comments of a saved video could not be asked for", exc_info=True)
         _wait_for_comments(vault_root, address, principal, deadline=comments_deadline)
         return _with_parts(vault_root, address.canonical, _reply_for(None, found, title=title))
     job_id = uuid.uuid4().hex
@@ -752,15 +755,13 @@ def _with_parts(vault_root: Path, canonical: str, answer: dict[str, Any]) -> dic
     """Add the state of the video's captions and comments to the answer of a save that stored, or found, its Source."""
     from . import link_comments
 
-    if answer["outcome"] not in _STATES_A_VIDEO or not link_comments.names_video(canonical):
+    if answer["outcome"] not in _STATES_A_VIDEO:
         return answer
     source = answer.get("source")
     # The index may not hold the Source of this very save yet, so the answer names it itself.
     held = [{"path": source["path"], "holds_content": answer["outcome"] != SAVED_LINK_ONLY}] if source else []
-    found = contextvars.copy_context().run(_parts_now, vault_root, canonical, held)
-    if found is not None:
-        answer["parts"] = found
-    return answer
+    return link_comments.with_parts(
+        answer, canonical, lambda: contextvars.copy_context().run(_parts_now, vault_root, canonical, held))
 
 
 def _parts_now(vault_root: Path, canonical: str, held: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -1127,7 +1128,10 @@ class _Job:
                 # The write path refused the save; its error names the fix, and it holds no page content.
                 result = {"outcome": FAILED, "reason": f"the save was refused: {error.message}", "fix": error.remediation}
             if result is not None:
-                self._ask_comments(result)
+                try:
+                    self._ask_comments(result)
+                except Exception:  # noqa: BLE001 - the filing stands; the parts of the reply say what became of the comments
+                    log.warning("the comments of a saved video could not be asked for", exc_info=True)
             if result is not None and self.check_unready:
                 result.setdefault("diagnostics", {})["earlier_save_check"] = "unknown"
             if result is not None and self.unsettled and result.get("queued_write") is not None:

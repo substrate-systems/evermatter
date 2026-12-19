@@ -149,9 +149,8 @@ def lookup(vault_root: Path, url: str, sha256: str | None = None) -> dict[str, A
     if state != "unknown":
         from . import link_comments  # imported here: `link_comments` reads this module's settings
 
-        found = link_comments.parts_for(vault_root, canonical, sources)
-        if found is not None:
-            reply["parts"] = found
+        reply = link_comments.with_parts(
+            reply, canonical, lambda: link_comments.parts_for(vault_root, canonical, sources))
     return reply
 
 

@@ -170,6 +170,20 @@ A `comments` part that is `present` carries the whole call that reads them, most
 
 The instruction to ask the person to run `evermatter save` for a video link goes. That command stays for a signed-in or paid post.
 
+### D10. An addition never fails the reply that carries it
+
+Reviews rejected this change four times. The first findings were in the route. Each later one was in a small addition to a reply, a page or the opening text, made while correcting the finding before. So the additions get one rule and one place, and the change takes no further behaviour.
+
+- **One way in.** `link_comments.with_parts` adds the state of the parts to the save, the address lookup and the page read. It answers "no video" for any address that does not parse. A state that cannot be read becomes `parts_unchecked`. No caller reads the parts for a reply in another way.
+- **Asking for comments is an addition too.** The first save and a repeat save answer with what is stored also when the comments cannot be asked for, and the parts say so.
+- **A site's words are data in every reader.** One function finds the extracted text, at a heading that opens a line (D4).
+- **One clock** bounds the waits of a call (D8).
+- **The opening text** keeps each rule that another requirement puts there. A test holds the three grounding rules and the sentence on links.
+
+Rejected: a guard in each of the three callers, which is how two of them were missed. Also rejected: to leave the parts out of the page read. A real model then finds the saved video by search and cannot reach its comments.
+
+This change closes with these corrections. These points move to the next batch: an agent that ranks albums by the likes of one comment instead of by the number of mentions, the path of an owner-only discussion page in a plain Source, and the dataset line that is built at import.
+
 ## Risks
 
 - **Site changes.** A change at YouTube can break yt-dlp until the next Evermatter release. The save then keeps the link with the neutral reason, and diagnostics hold the extractor's message.
