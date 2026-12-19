@@ -128,7 +128,7 @@ The cut SHALL proceed when every journey passed and SHALL stop when one failed, 
 
 ### Requirement: A release page states its acceptance result
 
-The release page SHALL state once which journeys verified the release, with each step that failed in any run of the source, or that acceptance is unavailable and why.
+The release page SHALL state once which journeys verified the release, with each step that failed and each journey that ran out of time in any run of the source, or that acceptance is unavailable and why.
 
 #### Scenario: Every journey passes
 
