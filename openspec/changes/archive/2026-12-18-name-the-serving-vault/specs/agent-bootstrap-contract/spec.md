@@ -30,7 +30,7 @@ The system SHALL expose a read-only `bootstrap` operation that returns a version
 
 ### Requirement: Skill-aware session bootstrap
 
-The system SHALL accept the opt-in bootstrap profile `session` for clients that already loaded the installed Evermatter operating rules and present its metadata `skill_contract`. The server SHALL derive that contract as SHA-256 over canonical JSON mapping logical source paths to LF-normalized text for the core skill, `references/*.md`, and standalone workflow `SKILL.md` files discovered from the canonical manifest, with only `metadata.skill_contract` removed before hashing. It SHALL resolve the handshake before constructing compact state: an absent or mismatched contract SHALL return the actual `compact` profile in the same call with a closed unavailable reason. A valid session request SHALL return live policy and capability state without repeating the generic static authoring contract. It SHALL preserve the compact contract's filtered server identity, the `store` it reaches, active capabilities, engagement and delegation envelope, governance, workflow contracts, relation vocabulary currency, active entity registry, source taxonomy, selected knowledge-pack guidance and selection rule, and due state when present. It SHALL retain the compact due-state and family-disposition post-write guidance cluster. The response SHALL identify its prerequisite and generic fallback. Existing `compact`, `full`, and `diagnostics` behavior SHALL remain available.
+The system SHALL accept the opt-in bootstrap profile `session` for clients that already loaded the installed Evermatter operating rules and present its metadata `skill_contract`. A presented value SHALL match only when it is the server's own release. The server SHALL resolve the handshake before constructing compact state: an absent or mismatched contract SHALL return the actual `compact` profile in the same call with a closed unavailable reason. A valid session request SHALL return live policy and capability state without repeating the generic static authoring contract. It SHALL preserve the compact contract's filtered server identity, the `store` it reaches, active capabilities, engagement and delegation envelope, governance, workflow contracts, relation vocabulary currency, active entity registry, source taxonomy, selected knowledge-pack guidance and selection rule, and due state when present. It SHALL retain the compact due-state and family-disposition post-write guidance cluster. The response SHALL identify its prerequisite and generic fallback. Existing `compact`, `full`, and `diagnostics` behavior SHALL remain available.
 
 #### Scenario: Skill-aware client requests current state
 - **WHEN** a client calls bootstrap with profile `session`
@@ -44,7 +44,7 @@ The system SHALL accept the opt-in bootstrap profile `session` for clients that 
 - **AND** `store.read_only` is `true` while the vault serves read-only
 
 #### Scenario: Stale skill receives portable compact contract
-- **WHEN** a client omits `skill_contract` or presents a digest that differs from the server's canonical skill contract
+- **WHEN** a client omits `skill_contract` or presents a value that differs from the server's release
 - **THEN** the same call returns `profile="compact"` and a closed unavailable reason
 - **AND** compact resolution and due-state delivery execute once
 
