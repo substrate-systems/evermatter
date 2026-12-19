@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from . import collection_claims
+from . import collection_claims, project_membership
 
 FAMILY = "recurring_outcomes"
 
@@ -208,16 +208,11 @@ def page_facets(frontmatter: Mapping[str, Any]) -> dict[str, frozenset[str]]:
     consumer does. Group membership is a frontmatter question by design: the
     audit reads only the frontmatter of linked pages, never their bodies.
     """
-    projects = frontmatter.get("projects")
     return collection_claims.normalize_match(
         {
             "type": frontmatter.get("type"),
             "category": frontmatter.get("category"),
-            "project": (
-                [frontmatter.get("project"), *projects]
-                if isinstance(projects, list)
-                else frontmatter.get("project")
-            ),
+            "project": sorted(project_membership.all_projects(frontmatter)),
             "tags": frontmatter.get("tags"),
         }
     )

@@ -2580,29 +2580,27 @@ def op_bootstrap(
     due_block: dict | None = None
     due_unavailable = False
     budget = request_budget_module.current()
-    check = request_budget_module.nearest_checkpoint()
     try:
         from . import due_state as due_state_module
 
-        if not request_budget_module.skipped_at_deadline(due_stage):
-            with request_budget_module.checking(check), egress_module.disclosure_boundary(vault_root, "bootstrap"):
+        with request_budget_module.optional_read(
+            due_stage, reserve=request_budget_module.DELIVERY_RESERVE_SECONDS,
+        ) as run:
+            if run:
+                with egress_module.disclosure_boundary(vault_root, "bootstrap"):
+                    pending_due = due_state_module.served(vault_root)
                 request_budget_module.checkpoint()
-                due_block = due_state_module.served(vault_root)
-                request_budget_module.checkpoint()
+                due_block = pending_due
         if due_block is not None:
             # Attached unconditionally, and RECORDED only where the full block is
             # actually handed over (see the end of this function): the compact core
             # serves a counts summary, and recording that as the delivery would burn
             # the session's one emission, so the next recall would omit the list.
             payload["due_state"] = due_block
-    except request_budget_module.ReadBudgetExhausted:
-        if budget is None:
-            raise
-        # A busy read stops at once, with time left; the list is the only thing lost, never the instructions.
-        due_block = None
-        budget.note_truncated(due_stage)
     except Exception:  # noqa: BLE001 — a due-state count never breaks a bootstrap
         log.debug("due-state projection unavailable for bootstrap", exc_info=True)
+        if budget is not None and budget.remaining() <= 0:
+            budget.note_truncated(due_stage)
         # Said, so a lost list never reads as a vault with nothing due.
         due_unavailable = True
     try:
@@ -3612,14 +3610,6 @@ def op_find(
             info = readiness_module.warming_info() or {}
             # Null outside the warm-up window (a recall build): not zero seconds.
             warming["since_s"] = info.get("since_s")
-    # Degraded marker: a semantic lane FAILED post-warm (not merely deferred) so
-    # the hits are a silently weaker ranking — vector→BM25, or every-lane-empty→
-    # keyword. Distinct from `warming`: warming is the transient, expected boot
-    # window; `degraded` means a lane broke (e.g. a corrupt embedding sidecar or
-    # a crashing model) and the fallback should be investigated, not waited out.
-    if restricted:
-        # Whether any lane matched is decided over the whole corpus.
-        failed = [component for component in failed if component != "keyword"]
     if registry_lag:
         # Keep simultaneous lane failures when the registry notice marks a parser pass.
         failed = [*failed, *registry_lag.pop("degraded", ())]
@@ -8931,6 +8921,7 @@ def _op_activate_context_body(
                     abstain=_abstain,
                     trigger=trigger,
                     conversation=conversation,
+                    intent_resolution=intent_resolution,
                     caller=caller,
                 )
             # Served or abstained, before `serve` or inside it: `turn_leads` alone turns the outcome into a state.
@@ -8997,13 +8988,19 @@ def _op_activate_context_body(
                     )
                 # Optional slice work must not stop the built map reaching its final authorization check.
                 with find_types.timing_span(timings, "working_set.guard"):
+                    # The slice's guard ran earlier, so the human-intent evidence is checked again here.
                     guarded = egress_module.guard_working_set(
-                        vault_root, packet, egress_module.AnnotatedHits(hits=[]), purpose=purpose
+                        vault_root, packet, egress_module.AnnotatedHits(hits=[]), purpose=purpose,
+                        intent_resolution=intent_resolution,
                     )
             if guarded is None:
+                if intent_resolution is not None:
+                    intent_resolution["status"] = "unavailable"
                 return _abstain(activation_result_module.WITHHELD, carry_thread=False)
             packet = guarded
         except Exception:  # noqa: BLE001 - an unreadable map never grants disclosure
+            if intent_resolution is not None:
+                intent_resolution["status"] = "unavailable"
             log.warning("activation map unavailable; abstaining", exc_info=True)
             return _abstain(activation_result_module.UNAVAILABLE)
         if "domain_profiles" in packet:
@@ -9470,8 +9467,7 @@ def _resolve_read_page(vault_root: Path, value: str) -> str:
             request_budget_module.checking(request_budget_module.nearest_checkpoint()),
         ):
             return page_names_module.resolve_page(vault_root, value, serve_stale=True)
-    except request_budget_module.ReadBudgetExhausted:
-        # A BaseException: uncaught, the MCP middleware re-raises it for a call that bound no checkpoint.
+    except (request_budget_module.ReadBudgetExhausted, page_names_module.PageLookupDeadline):
         budget.note_truncated(_READ_PAGE_LOOKUP_STAGE)
         raise page_names_module.PageLookupDeadline() from None
 

@@ -119,7 +119,7 @@ class PageTitlesWarming(find.RetrievalIndexWarming):
 
     # Declared again: the terminal filter reads each class's own declaration, not an inherited one.
     fixed_terminal = True
-    MESSAGE = "page titles are still being indexed; retry shortly, or name the page by its path or id"
+    MESSAGE = "page titles are not ready yet; retry shortly, or name the page by its path or id"
     REMEDIATION = (
         "Retry the call shortly, or name the page by its path or id: those need no title index."
     )
@@ -129,11 +129,11 @@ class PageTitlesWarming(find.RetrievalIndexWarming):
 
 
 class PageLookupDeadline(find.RetrievalIndexWarming):
-    """A read can exhaust its allowance on a path before it consults the title index."""
+    """A lookup needs to stop before spending its response allowance."""
 
     fixed_terminal = True
     MESSAGE = "The page lookup ran out of time."
-    REMEDIATION = "Retry the same read shortly."
+    REMEDIATION = "Retry the same request shortly."
 
     def __init__(self) -> None:
         super().__init__(
@@ -248,7 +248,20 @@ def _default_resolver(root: Path):
         if borrowed is not None:
             route["borrowed"] = 1
             return borrowed
-        built = find.await_query_resolver_build(root, min(_TITLES_BUILD_WAIT_SECONDS, budget.remaining()))
+        wait = min(
+            _TITLES_BUILD_WAIT_SECONDS, budget.remaining(),
+            budget.request.remaining() - request_budget.DELIVERY_RESERVE_SECONDS,
+        )
+        checkpoint = request_budget.current_checkpoint()
+        if checkpoint is not None:
+            wait = min(wait, checkpoint.remaining())
+        if wait <= 0:
+            route["deadline"] = 1
+            raise PageLookupDeadline()
+        if stored and semantic_contract.corpus_context_cache_enabled():
+            built = find.await_store_title_resolver(root, wait)
+        else:
+            built = find.await_query_resolver_build(root, wait)
         if built is not None:
             route["awaited"] = 1
             return built
@@ -607,14 +620,15 @@ def resolve_hint(root: Path, value: str) -> str:
     """The path of the one page `value` names as a title or short id, else `value` unchanged.
 
     For a value that only hints (a read page the conversation held): a hint that half-missed is
-    still a hint, so nothing refuses and nothing is said about why it matched no page.
+    still a hint, so nothing refuses and nothing is said about why it matched no page. A request
+    with too little time left to look a title up leaves the hint unresolved the same way.
     """
     raw = str(value or "").strip()
     if memory_refs.names_reference(raw):
         return value
     try:
         return resolve_page(Path(root), raw)
-    except (AmbiguousTitle, PageTitlesWarming, ValueError):
+    except (AmbiguousTitle, PageTitlesWarming, PageLookupDeadline, ValueError):
         return value
 
 

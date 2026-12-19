@@ -242,10 +242,7 @@ def test_positions_are_served_when_a_later_block_spends_the_budget(vault: Path, 
 
     assert packet["positions"]["state"] == "ready", (packet["positions"], budget.skipped, budget.truncated)
     assert [unit["ref"] for unit in packet["positions"]["items"]]
-    assert "working_set.profiles" in budget.skipped
-
-
-
+    assert "working_set.recurrence" in budget.truncated
 
 
 def _tool(command: str) -> str:

@@ -61,6 +61,15 @@ When a keyword search prefers current pages and would return a superseded page, 
 - **WHEN** a superseded page names two successors
 - **THEN** keyword search follows the first one only
 
+### Requirement: A successor link names its page by path
+
+Keyword search SHALL follow a successor link that gives the page's path from the vault's root or from the managed folder. It SHALL follow no bare title and no path that leaves the vault.
+
+#### Scenario: The managed folder is opened as its own vault
+
+- **WHEN** a superseded page names its successor by a path from the managed folder
+- **THEN** keyword search leads to that successor, as it does for a path from the vault's root
+
 ### Requirement: An added successor never reaches past what the caller may see
 
 Keyword search SHALL add no successor when the caller may not see a page on the way to it. A search over a projection that a restricted caller reads SHALL add no successor that its own lanes did not select.

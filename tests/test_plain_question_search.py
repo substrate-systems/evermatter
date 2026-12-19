@@ -40,6 +40,11 @@ OLD_BADGE = f"{NOTES}/Badge rule.md"
 PRIVATE_BADGE = f"{PRIVATE}/Badge rule next.md"
 PRIVATE_BADGE_LINK = f"[[{PRIVATE_BADGE[:-3]}]]"
 SITE_RULES_LINK = f"[[{SITE_RULES[:-3]}]]"
+OLD_KILN = f"{NOTES}/Kiln rota 2024.md"
+NEW_KILN = f"{NOTES}/Kiln rota 2025.md"
+OLD_STRAY = f"{NOTES}/Stray link.md"
+DOCK_CLIP = f"{NOTES}/Dock.mp4"
+DOCK = f"{DOCK_CLIP}.md"
 
 PAGES = {
     COURIER: ("updated: 2025-01-01", "Larkline is the courier that takes our parcels to other countries."),
@@ -73,6 +78,21 @@ PAGES = {
         "- [site access] Visitors wear a yellow badge. ^badge",
     ),
     PRIVATE_BADGE: ("updated: 2025-01-27\nstatus: active", "Guests sign the book at the desk."),
+    # Obsidian writes this link when the managed folder is opened as its own vault.
+    OLD_KILN: (
+        f'updated: 2025-01-28\nstatus: superseded\nsuperseded_by:\n  - "[[{NEW_KILN[len("Knowledge Base/"):-3]}]]"',
+        "The glazing rota starts on Monday.",
+    ),
+    NEW_KILN: ("updated: 2025-01-29\nstatus: active", "Firing now begins midweek."),
+    OLD_STRAY: (
+        'updated: 2025-01-30\nstatus: superseded\nsuperseded_by:\n  - "[[../outside]]"', "The awning folds at dusk.",
+    ),
+    # `external` may see the video's page and not its frame.
+    DOCK: (f"updated: 2025-01-31\nmedia_file: {DOCK_CLIP}", "A walrus on the dock."),
+    f"{PRIVATE}/dock-frame.jpg.md": (
+        f"updated: 2025-01-31\nparent_media: {DOCK_CLIP}\nmedia_file: {PRIVATE}/dock-frame.jpg\nframe_ts: 1.0",
+        "zebra walrus",
+    ),
     # Each is a better match for the forklift question than the site rules are.
     **{
         f"{PRIVATE}/Forklift {number}.md": ("updated: 2025-01-25", "The forklift permit lapses soon.")
@@ -190,6 +210,27 @@ def test_a_page_the_caller_may_not_see_neither_answers_nor_holds_an_answer_back(
         (NEW_LEASE, {"kind": "successor", "of": PRIVATE_LEASE})
     ]
     assert _matches(post, "garage lease march", EXTERNAL, limit=5) == [(NEW_LEASE, {"kind": "partial"})]
+
+
+def test_a_match_in_a_withheld_frame_leaves_no_trace_on_its_video(post) -> None:
+    """The video's page came back with no text and no `match`, which told the caller that a hidden frame matched."""
+    hits = _answer(post, "zebra walrus", EXTERNAL, limit=5)
+
+    assert [(hit["path"], hit.get("match")) for hit in hits] == [(DOCK, {"kind": "partial"})]
+    assert "walrus on the dock" in hits[0]["excerpt"]
+
+
+def test_a_successor_named_from_the_managed_folder_is_found(post) -> None:
+    """In a vault whose managed folder is opened on its own, no superseded page led to its replacement."""
+    assert _paths(post, "glazing rota Monday", limit=1) == [NEW_KILN]
+
+
+def test_a_successor_link_that_leaves_the_vault_names_no_page(post) -> None:
+    """A link to a real file outside the vault failed a restricted caller's whole search."""
+    (post.parent / "outside.md").write_text("---\nstatus: active\n---\n# Outside\n")
+
+    assert _paths(post, "awning folds dusk", EXTERNAL, limit=5) == [OLD_STRAY]
+    assert _paths(post, "awning folds dusk", limit=5) == [OLD_STRAY]
 
 
 def test_withheld_pages_at_the_top_of_the_ranking_do_not_empty_the_answer(post, monkeypatch) -> None:

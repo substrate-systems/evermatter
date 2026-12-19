@@ -75,7 +75,7 @@ from ..collection_store.preview import (
     unserved_notice_path,
 )
 from ..find_types import Hit, SemanticUnitHit
-from ..kbdir import managed_form, managed_join, managed_root_rel, managed_split
+from ..kbdir import managed_form, managed_join, managed_root_rel, managed_split, stays_in_vault
 from ..plan_row_release import PagesWithPlanRows, PlanRowRelease
 from ..published_admission import (
     Admission,
@@ -4014,7 +4014,7 @@ def _refused_successors(
     }
     if not named or not caller_restricted(vault_root, principal=who):
         return frozenset()
-    successors = _resolve_reference_targets(vault_root, named)
+    successors = _resolve_reference_targets(vault_root, filter(stays_in_vault, named))
     announce(successors)
     return frozenset(path for path in successors if not may_name(path))
 
@@ -5444,7 +5444,8 @@ def guard_working_set(
         record="all",
     )
     if intent_resolution is not None:
-        witness = intent_resolution.pop("_witness", {})
+        # Kept for a later guard of the same request: `maps` guards its slice, then the whole map.
+        witness = intent_resolution.get("_witness", {})
         # Reuse this guard's authority. Private losses must not change task markers.
         intent_ctx = _packet_release(
             vault_root, witness, release, policy=policy,
@@ -9530,13 +9531,12 @@ class _ArtifactReferenceGate:
         if self._indexed:
             return
         if not self._policy_empty() or self.tombstones:
-            # Which census this request resolved against, so a slow index says whether it walked the vault: the
-            # call's span sums it, so a call's value counts its gates indexed from the published census.
-            # Left out when the index failed: an unknown branch is not 0.
+            # The span counts failures too. Only completed gates count as published or walked.
             fields: dict[str, int] = {}
             with call_spans.span("egress.artifact_gate.index", fields):
                 self._index()
                 fields["published_census"] = int(self.census.published)
+                fields["walked_census"] = int(not self.census.published)
         # Set only once the index is whole: a gate reused after a refused index indexes again and refuses again,
         # where an early flag would let it run on the empty census and release every reference.
         self._indexed = True

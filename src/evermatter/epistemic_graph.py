@@ -52,6 +52,7 @@ from . import (
     mutation_lock,
     name_mentions,
     note_types,
+    project_membership,
     recall_policy,
     relation_registry,
     request_budget,
@@ -12234,7 +12235,7 @@ class EpistemicGraphIndex:
                     continue
                 measurement = activation.measure_document(
                     parent.structure, parent.relations, language=parent.language,
-                    project=activation._page_project(dict(parent.frontmatter)), page_type=row[6],
+                    project=project_membership.single_project(parent.frontmatter), page_type=row[6],
                     body_wikilinks=int(parent.metadata["body_wikilinks"]),
                     frontmatter_counts=dict(parent.metadata["frontmatter_link_counts"]),
                 )
@@ -15965,7 +15966,7 @@ def _file_node(
         page_type=page.page_type,
         lifecycle_status=page.status,
         tags=tuple(str(tag) for tag in page.tags),
-        project=_page_project(frontmatter),
+        project=project_membership.single_project(frontmatter),
         origin_date=str(origin_date) if origin_date not in (None, "") else None,
         updated_date=str(updated) if updated not in (None, "") else None,
         access_tier=access.access_tier(vault_root, page.rel_path),
@@ -16140,7 +16141,7 @@ def _structural_edges_for_page(
     if state.candidates is None:
         raise ValueError("SEMANTIC_STRUCTURE_UNAVAILABLE")
     core = relation_registry.core_registry()
-    project = _page_project(page.frontmatter)
+    project = project_membership.single_project(page.frontmatter)
     rel = page.rel_path
     file_key = _file_key(rel)
     stamps = _parent_stamps(state)
@@ -16456,7 +16457,7 @@ def _edges_for_page(
     """Every edge one already-selected document authors, for contract profiling."""
     registry = registry or relation_registry.core_registry()
     source_hash = source_hash or vault_module.content_hash(page.body)
-    project = _page_project(page.frontmatter)
+    project = project_membership.single_project(page.frontmatter)
 
     def page_edge(*args, **kwargs) -> GraphEdge:
         return _edge(
@@ -16804,16 +16805,6 @@ def _page_target(raw_target: str) -> str:
     `|` and `#` are wikilink syntax, so they end the page name in a target.
     """
     return _split_target_fragment(raw_target)[0]
-
-
-def _page_project(frontmatter: dict[str, Any]) -> str | None:
-    value = frontmatter.get("project")
-    if value not in (None, ""):
-        return str(value)
-    projects = frontmatter.get("projects")
-    if isinstance(projects, list) and len(projects) == 1:
-        return str(projects[0])
-    return None
 
 
 def _target_exists_on_disk(vault_root: Path) -> Callable[[str], bool]:
@@ -18424,7 +18415,7 @@ class GraphView:
             )
             resolution = registry.resolve(
                 raw,
-                project=_page_project(dict(parent.frontmatter)),
+                project=project_membership.single_project(dict(parent.frontmatter)),
                 page_type=parent.page_type,
                 source_kind=source_kind,
                 target_kind=metadata.get("target_kind"),

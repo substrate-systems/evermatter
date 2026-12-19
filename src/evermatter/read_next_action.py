@@ -412,14 +412,18 @@ def attach(packet: dict[str, Any], *, search: bool = False, trigger: str | None 
         packet.setdefault("diagnostics", []).append("next_action_unavailable")
 
 
+#: The moves that an unfinished recall does not replace.
+_KEPT_WHEN_UNFINISHED = frozenset({"method_reset", "review_due", "method_selected", "skill_check"})
+
+
 def attach_unfinished(packet: dict[str, Any]) -> None:
     """Point a recall that did not finish and found no lead at search, in place of the move its blocks chose.
 
-    The recall reply calls this on its final packet: a block can be cut or refused after `attach` ran. A method reset
-    stays first, as it does before a refresh.
+    The recall reply calls this on its final packet: a block can be cut or refused after `attach` ran. A move that
+    asks for something other than leads stays, because it may not come again and `user_summary` asks for the search.
     """
     earlier = packet.get("next_action") or {}
-    if earlier.get("state") == "method_reset":
+    if earlier.get("state") in _KEPT_WHEN_UNFINISHED:
         return
     try:
         action = _move_for("unfinished", packet, "")
