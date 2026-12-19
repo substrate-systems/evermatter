@@ -5417,7 +5417,8 @@ def guard_working_set(
         record="all",
     )
     if intent_resolution is not None:
-        witness = intent_resolution.pop("_witness", {})
+        # Kept for a later guard of the same request: `maps` guards its slice, then the whole map.
+        witness = intent_resolution.get("_witness", {})
         # Reuse this guard's authority. Private losses must not change task markers.
         intent_ctx = _packet_release(
             vault_root, witness, release, policy=policy,

@@ -8909,6 +8909,7 @@ def _op_activate_context_body(
                     abstain=_abstain,
                     trigger=trigger,
                     conversation=conversation,
+                    intent_resolution=intent_resolution,
                     caller=caller,
                 )
             # Served or abstained, before `serve` or inside it: `turn_leads` alone turns the outcome into a state.
@@ -8975,13 +8976,19 @@ def _op_activate_context_body(
                     )
                 # Optional slice work must not stop the built map reaching its final authorization check.
                 with find_types.timing_span(timings, "working_set.guard"):
+                    # The slice's guard ran earlier, so the human-intent evidence is checked again here.
                     guarded = egress_module.guard_working_set(
-                        vault_root, packet, egress_module.AnnotatedHits(hits=[]), purpose=purpose
+                        vault_root, packet, egress_module.AnnotatedHits(hits=[]), purpose=purpose,
+                        intent_resolution=intent_resolution,
                     )
             if guarded is None:
+                if intent_resolution is not None:
+                    intent_resolution["status"] = "unavailable"
                 return _abstain(activation_result_module.WITHHELD, carry_thread=False)
             packet = guarded
         except Exception:  # noqa: BLE001 - an unreadable map never grants disclosure
+            if intent_resolution is not None:
+                intent_resolution["status"] = "unavailable"
             log.warning("activation map unavailable; abstaining", exc_info=True)
             return _abstain(activation_result_module.UNAVAILABLE)
         if "domain_profiles" in packet:
