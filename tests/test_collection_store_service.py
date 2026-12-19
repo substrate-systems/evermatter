@@ -5482,6 +5482,40 @@ def test_a_save_waiting_for_the_store_queues_within_the_intake_budget(service, m
         write_intake.stop(root)
 
 
+def test_a_save_the_intake_cannot_queue_waits_out_long_store_work_and_commits(service, monkeypatch):
+    """Only the caller can retry a save that the intake never queues, here one with no idempotency identity. A busy
+    answer at the intake wait, while the store thread runs other work, would lose a save that lands a moment later."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from evermatter import write_intake
+
+    intake_wait = 0.3
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", str(intake_wait))
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        entered.set()
+        assert release.wait(20)
+
+    write_intake.start(service.root)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            occupied = pool.submit(runtime._SERVERS[service.root].call, occupy)
+            try:
+                assert entered.wait(5)
+                write = pool.submit(call, service.root, "record_memory", action="append", collection=CID,
+                                    item={"title": "Behind the work"}, item_key=LATER, why="record the row")
+                time.sleep(5 * intake_wait)
+                assert not write.done(), write.exception()
+            finally:
+                release.set()
+            occupied.result(timeout=10)
+            assert write.result(timeout=20)["outcome"] == "committed"
+    finally:
+        write_intake.stop(service.root)
+    assert sorted(titles(service.root, CID)) == ["Behind the work", "Canonical"]
+
+
 @pytest.mark.parametrize("intake_unreadable", [False, True], ids=["available", "unreadable"])
 def test_zero_intake_wait_allows_an_idle_store_to_commit(service, monkeypatch, intake_unreadable):
     """Zero intake wait removes retries, not the first attempt at an idle store."""
@@ -5573,6 +5607,150 @@ def test_a_busy_record_with_a_stale_guard_queues_for_the_same_first_refusal(serv
         _until(lambda: write_intake.read(root, ref=ref)["queued_write"]["state"] == "failed")
         error = write_intake.read(root, ref=ref)["queued_write"]["error"]
         assert (error["code"], error["message"]) == (direct.value.code, direct.value.message)
+    finally:
+        write_intake.stop(root)
+
+
+def _busy_call(root, tool, scope, **arguments):
+    """One save under the busy intake's own scope, so that a held store thread queues it."""
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == tool)
+    with request_scope(OWNER):
+        return writer_lease.invoke_command(command, root, implicit_idempotency_scope=scope, **arguments)
+
+
+def _queue_an_unrelated_append(root):
+    """An append into the collection, queued while the store thread is held: an open save that edits no declaration."""
+    queued = _busy_call(root, "record_memory", "principal:session-a", action="append", collection=INCIDENT_LOG,
+                        item={"title": "Another entry"}, item_key=LATER, why="record another entry")
+    assert queued["state"] == "queued"
+    return queued["queued_write"]["ref"]
+
+
+@pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
+@pytest.mark.parametrize(("changes", "code"), [({"status": "resolved"}, "SCHEMA_ENUM"),
+                                               ({"colour": "red"}, "SCHEMA_UNKNOWN_FIELD")])
+@pytest.mark.parametrize("by_id", [False, True], ids=["by-key", "by-id"])
+def test_a_store_row_edit_with_a_value_its_declaration_refuses_is_refused_behind_an_open_save(
+        service, monkeypatch, changes, code, by_id):
+    """Defect: any open save hid the declared-value check of a store row edit, because the row's own guards can change
+    while a save is open. The declaration alone refuses these values whatever row is edited, so the edit came back
+    queued and failed only at its replay with the commit's refusal."""
+    from evermatter import write_intake
+
+    root = service.root
+    view = call(root, "record_memory", action="query", collection=INCIDENT_LOG)
+    (record,) = view["rows"]
+    target = ({"item_id": record["id"]} if by_id else
+              {"item_key": ROW, "expected_container_hash": view["snapshot"],
+               "expected_item_version": record["item_version"]})
+    update = dict(action="update", collection=INCIDENT_LOG, changes=changes, why="correct the entry", **target)
+    with pytest.raises(OpError) as direct:
+        call(root, "record_memory", **update)
+    assert direct.value.code == code
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            first = _queue_an_unrelated_append(root)
+            with pytest.raises(OpError) as refused:
+                _busy_call(root, "record_memory", "principal:session-b", **update)
+            assert (refused.value.code, refused.value.message) == (direct.value.code, direct.value.message)
+            assert [item["ref"] for item in _queue_listing(root)] == [first]
+    finally:
+        write_intake.stop(root)
+
+
+@pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
+def test_a_store_row_edit_the_row_itself_refuses_still_queues_behind_an_open_save(service, monkeypatch):
+    """A stale guard is the row's to judge, and an earlier queued save can change it, so an edit whose value is also
+    refused still waits for its replay, where the stale guard is the first refusal."""
+    from evermatter import write_intake
+
+    root = service.root
+    guards = {**_incident_guards(root), "expected_container_hash": "0" * 64}
+    update = dict(action="update", collection=INCIDENT_LOG, item_key=ROW, changes={"status": "resolved"},
+                  why="resolve the entry", **guards)
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            first = _queue_an_unrelated_append(root)
+            queued = _busy_call(root, "record_memory", "principal:session-b", **update)
+            assert queued["state"] == "queued"
+        ref = queued["queued_write"]["ref"]
+        _until(lambda: write_intake.read(root, ref=ref)["queued_write"]["state"] == "failed")
+        assert write_intake.read(root, ref=ref)["queued_write"]["error"]["code"] == "STALE_RECORD"
+        assert write_intake.read(root, ref=first)["queued_write"]["state"] == "applied"
+    finally:
+        write_intake.stop(root)
+
+
+def test_a_plan_item_edit_with_a_value_its_declaration_refuses_is_refused_behind_an_open_save(service, monkeypatch):
+    """Defect: the same hiding for Planning, where a horizon the declaration does not allow queued behind any open save
+    and failed at its replay."""
+    from evermatter import write_intake
+
+    root = service.root
+    _create_release_plan_with_effort(root)
+    call(root, "plan_memory", action="add", collection=RELEASE_PLAN, why="plan the release",
+         item={"title": "Ship it", "kind": "outcome", "status": "active", "commitment": "committed", "horizon": "week"})
+    (row,) = call(root, "plan_memory", action="query", collection=RELEASE_PLAN)["rows"]
+    update = dict(action="update", collection=RELEASE_PLAN, item_id=row["id"], changes={"horizon": "day"},
+                  why="shorten the horizon")
+    with pytest.raises(OpError) as direct:
+        call(root, "plan_memory", **update)
+    assert direct.value.code == "INVALID_PLAN"
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            queued = _busy_call(root, "plan_memory", "principal:session-a", action="add", collection=RELEASE_PLAN,
+                                why="plan another", item={"title": "Another", "kind": "area"})
+            assert queued["state"] == "queued"
+            with pytest.raises(OpError) as refused:
+                _busy_call(root, "plan_memory", "principal:session-b", **update)
+            assert (refused.value.code, refused.value.message) == (direct.value.code, direct.value.message)
+            assert [item["ref"] for item in _queue_listing(root)] == [queued["queued_write"]["ref"]]
+    finally:
+        write_intake.stop(root)
+
+
+@pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
+@pytest.mark.parametrize("tool", ["record_memory", "plan_memory"])
+def test_a_store_save_to_a_collection_title_the_catalogue_does_not_hold_is_refused_behind_an_open_save(
+        service, monkeypatch, tool):
+    """Defect: any open save kept a save to a mistyped collection title queued, so INVALID_COLLECTION_PATH came only at its
+    replay. The title names no collection of the store, and an open append cannot add one, so it is refused at once."""
+    from evermatter import write_intake
+
+    root = service.root
+    missing = "Incident Logs"
+    arguments = ({"action": "append", "item": {"title": "An incident"}, "item_key": LATER, "why": "record an incident"}
+                 if tool == "record_memory" else {"action": "add", "item": {"title": "Ship it"}, "why": "plan it"})
+    with pytest.raises(OpError) as direct:
+        call(root, tool, collection=missing, **arguments)
+    assert direct.value.code == "INVALID_COLLECTION_PATH"
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            first = _queue_an_unrelated_append(root)
+            with pytest.raises(OpError) as refused:
+                _busy_call(root, tool, "principal:session-b", collection=missing, **arguments)
+            assert (refused.value.code, refused.value.message) == (direct.value.code, direct.value.message)
+            assert refused.value.remediation == direct.value.remediation
+            assert [item["ref"] for item in _queue_listing(root)] == [first]
+    finally:
+        write_intake.stop(root)
+
+
+@pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
+@pytest.mark.parametrize("spelled", [INCIDENT_LOG, INCIDENT_LOG.upper()], ids=["title", "title-in-capitals"])
+def test_a_store_save_to_a_collection_the_catalogue_holds_still_queues_behind_an_open_save(
+        service, monkeypatch, spelled):
+    """The title check refuses only a title that no collection carries, in whatever case the title is typed."""
+    from evermatter import write_intake
+
+    root = service.root
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            first = _queue_an_unrelated_append(root)
+            queued = _busy_call(root, "record_memory", "principal:session-b", action="append", collection=spelled,
+                                item={"title": "One more entry"}, item_key="more", why="record another entry")
+            assert queued["state"] == "queued"
+            assert [item["ref"] for item in _queue_listing(root)] == [first, queued["queued_write"]["ref"]]
     finally:
         write_intake.stop(root)
 

@@ -234,6 +234,15 @@ def test_a_runtime_credential_cannot_condemn(harness: Harness):
     assert head.headers[STATUS_HEADER] == "current"
 
 
+def test_a_head_reports_the_objects_identity_under_both_spellings(harness: Harness):
+    data = b"a stored original"
+    version = harness.put(data).json()["version"]
+    head = harness.request("HEAD", f"{OBJECTS_PATH}{name_of(data)}?version={version}")
+    assert head.status_code == 200
+    for name in (SIZE_HEADER, SHA256_HEADER, STATUS_HEADER):
+        assert head.headers[name.replace("x-exomem-", "x-evermatter-")] == head.headers[name]
+
+
 @pytest.mark.parametrize(("method", "suffix"), [("PUT", ""), ("POST", "/admit"), ("GET", "?version=1"),
                                                 ("HEAD", "?version=1")])
 def test_a_collector_credential_can_only_condemn(harness: Harness, method: str, suffix: str):
