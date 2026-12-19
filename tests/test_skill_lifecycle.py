@@ -187,6 +187,15 @@ def _history(mcp) -> list[dict]:
     return _tool(mcp, "read_page", {"page": SKILL, "part": "history"})["revision_history"]["revisions"]
 
 
+def test_a_skill_whose_description_is_sent_as_a_field_is_told_where_it_goes(vault, mcp):
+    """An agent that declared the skill type sent `description` and got no route, so it guessed twice more."""
+    call = {"type": "skill", "title": "slate-tasting", "content": "Taste the slate."}
+    for misplaced in ({"fields": {"description": "Use when tasting."}}, {"description": "Use when tasting."}):
+        assert "To save a skill" in _tool(mcp, "create_note", {**call, **misplaced})["error"]["message"]
+        note = _tool(mcp, "create_note", {**call, **misplaced, "type": "insight"})["error"]
+        assert "To save a skill" not in str(note)
+
+
 def test_reverting_to_a_revision_restores_the_earlier_description_and_body(vault, mcp):
     """An agent that broke a skill needs one call to put it back, not a hand-copied rewrite of the old text."""
     _create(mcp, SKILL, "1. Taste.\n", {"name": "tasting-notes", "description": "Use when the person tastes a coffee."})

@@ -531,7 +531,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "For a body edit: unit references it may remove."
+          "description": "Body edit or revert: unit refs it may remove."
         },
         "revision": {
           "type": "string",

@@ -74,6 +74,19 @@ Self-hosted routes are supported channels, not directory fallbacks. Run
 MCP clients can use either a local stdio command or a remote HTTP endpoint; see
 [remote-quickstart.md](remote-quickstart.md) for the remote path.
 
+## Update an installed skill
+
+Evermatter tells your assistant when the skill in an app and the server stay on different releases for over a week. Bring them to the same release:
+
+1. If your own server is behind the latest release, upgrade the server.
+2. If you installed the plugin from a marketplace, update it in the app's plugin settings.
+3. If you uploaded a plugin for your own server, download it again from `https://<host>/claude-plugin.zip` and upload it in place of the old one.
+4. If you uploaded a plugin file from a GitHub release, download the same file from the [latest release](https://github.com/substrate-systems/evermatter/releases/latest) and upload it in place of the old one.
+5. If you uploaded skill archives, run `evermatter package-skills` and upload the new archives in place of the old ones.
+6. If Claude Code or Codex loads the skill from a folder on your machine, run `evermatter install-skill --client claude --force` there, with `codex` for Codex. This replaces the folder, with any edits you made in it.
+
+Start a new chat. The assistant then loads the new skill.
+
 ## Fallbacks
 
 Use manual skill archives or custom instructions when a client has no supported
