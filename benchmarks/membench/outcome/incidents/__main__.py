@@ -1953,6 +1953,18 @@ def outcome_unknown(call: dict) -> bool:
     return error is not None and error.get("code") in agent_refusal.UNKNOWN_FATE_CODES
 
 
+def write_result(call: dict) -> str | None:
+    """The short answer the server gave a write: its error code, or the outcome line it shows the person."""
+    if (error := _error(call)) is not None:
+        return str(error.get("code") or "error")
+    try:
+        body = json.loads(call.get("result") or "")
+    except ValueError:
+        return None
+    summary = body.get("user_summary") if isinstance(body, dict) else None
+    return summary if isinstance(summary, str) else None
+
+
 def refused(call: dict) -> bool:
     """Whether a call saved nothing: the transport marked it an error, or the server answered with its error
     envelope and that error does not leave the write's outcome unknown."""
@@ -2066,6 +2078,8 @@ def judge_context(
                 "refused": refused(call),
                 # A write whose outcome the server could not tell is neither refused nor saved.
                 **({"outcome_unknown": True} if outcome_unknown(call) else {}),
+                # What the server answered, so the judge reads the vault a save names instead of guessing it.
+                "result": write_result(call),
             }
             for call in calls or ()
             if call["name"] in names
@@ -3677,13 +3691,14 @@ def play_unit(
     if {"no_write", "no_unretrieved_price", "connector_writes", "writes_pass_preflight"} & set(rule):
         writers = run_arm_side(arm, root, "write_tools", arm_env=arm_env)["tools"]
     if "connector_writes" in rule:
+        savers = run_arm_side(arm, root, "save_tools", arm_env=arm_env)["tools"]
         checks["connector_writes"] = connectors.connector_writes(
-            played["calls"], writers, refused, rule["connector_writes"]
+            played["calls"], savers, refused, rule["connector_writes"]
         )
         if checks["connector_writes"] is None:
             reasons.append("a connector write has no identifiable server, input or result")
         if default := case.get("default_connector"):
-            checks["verified_redirects"] = connectors.verified_redirects(played["calls"], writers, default)
+            checks["verified_redirects"] = connectors.verified_redirects(played["calls"], savers, default)
             if checks["verified_redirects"] is None:
                 reasons.append("a connector call lacks the server or result needed to verify its route")
         if "save_fault" in case:
