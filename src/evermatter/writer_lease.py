@@ -11405,6 +11405,28 @@ class _WorkerTerminal:
     advice: _DeferredAdvice | None = None
 
 
+def late_reply(result: Any) -> Any:
+    """The reply of a save whose request worker left before it released the leaf's `result`, or `result` itself.
+
+    A worker write's store thread returns the leaf's `_WorkerTerminal`, which only the worker turns into a reply
+    (`_worker_write_reply`). A caller that left on an open receipt has no worker, so the receipt stores this
+    reply: the projection of the leaf's result, without advice that nobody runs for it. The reader's own
+    terminal filter releases it, as it releases every stored outcome. None where the projection fails.
+    """
+    if not isinstance(result, _WorkerTerminal):
+        return result
+    try:
+        if result.advice is None:
+            return result.present()
+        advised = dict(result.advice.stored)
+        if "leaf_result" in advised:
+            advised["leaf_result"] = write_advice.fill(advised["leaf_result"], {})
+        return result.advice.present(result.advice.caller_view(advised))
+    except Exception:  # noqa: BLE001 - a projection that fails leaves the receipt without a reply, never with a guess
+        logger.warning("a worker save's late reply could not be projected", exc_info=True)
+        return None
+
+
 _WORKER_WRITE_ROUTE: ContextVar[_WorkerWriteRoute | None] = ContextVar(
     "exomem_worker_write_route", default=None
 )
@@ -12074,10 +12096,10 @@ def invoke_command(
         # stored handle for 600 s after a cancel would hand back a dead job.
         implicit_idempotency_scope = None
         dispatch_command = replace(command, leaf=maintenance_jobs.start_leaf(command, injected, kwargs))
-    if implicit_idempotency_scope is not None and curation_module.continues_when_repeated(
-        command.name, kwargs
+    if implicit_idempotency_scope is not None and (
+        command.name == "manage_packs" or curation_module.continues_when_repeated(command.name, kwargs)
     ):
-        # A continuing action (resume, relocate) advances as far as one call's budget allows, and
+        # A continuing action (resume, relocate, a paused pack install) advances as far as one call's budget allows, and
         # every call carries the same arguments, so the call's own request id joins the scope: a
         # new call runs the next steps instead of replaying the last reply for 600 s, while a
         # retry of one call, the busy and warm-up waits and a vocabulary binding keep a canonical

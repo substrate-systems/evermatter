@@ -21,6 +21,7 @@ from . import (
     capture_dates,
     capture_metadata,
     originals,
+    project_membership,
     semantic_labels,
     semantic_language_registry,
     semantic_units,
@@ -509,6 +510,20 @@ def reads_position(plan: FilterPlan) -> bool:
 
     visit(plan.root)
     return found
+
+
+def reads_project_membership(plan: FilterPlan) -> bool:
+    """Whether the answer depends on the catalogue's project projection."""
+    def visit(node: FilterNode | None) -> bool:
+        if node is None:
+            return False
+        if isinstance(node, Predicate):
+            return node.field.name == "page.project"
+        if isinstance(node, Not):
+            return visit(node.child)
+        return any(visit(child) for child in node.children)
+
+    return visit(plan.root)
 
 
 def named_dimensions(plan: FilterPlan) -> frozenset[str]:
@@ -1603,24 +1618,9 @@ def page_view(page: Any, type_basis: Basis) -> dict[str, Any]:
     ):
         if source_key in frontmatter:
             out[target_key] = frontmatter[source_key]
-    projects: list[Any] = []
-    project_declared = "project" in frontmatter or "projects" in frontmatter
-    if "project" in frontmatter:
-        project = frontmatter["project"]
-        if project is not None:
-            projects.append(project)
-    if "projects" in frontmatter:
-        attached = frontmatter["projects"]
-        if isinstance(attached, list):
-            projects.extend(attached)
-        elif attached is not None:
-            projects.append(attached)
-    # `project` and legacy `projects` are one query field. Preserve declaration
-    # separately from membership so $exists distinguishes absent metadata from
-    # an explicitly null/empty declaration while collection operators still
-    # see the union of all non-null values.
-    if project_declared:
-        out["project"] = projects
+    # An explicit null or empty declaration still satisfies the existence operator.
+    if "project" in frontmatter or "projects" in frontmatter:
+        out["project"] = sorted(project_membership.all_projects(frontmatter))
     recorded = frontmatter.get("updated") if "updated" in frontmatter else None
     if "updated" not in frontmatter and "captured" in frontmatter:
         recorded = frontmatter["captured"]
@@ -2181,6 +2181,9 @@ def _canonicalize_string(field: str, value: str, *, path: str = "$") -> str:
         return value.strip().casefold()
     if field in {"page.tags", "page.speakers", "unit.tags"}:
         return value.casefold()
+    if field == "page.project":
+        # An operand and a page's name meet in one comparison, so the operand is trimmed as the page's is.
+        return project_membership.project_name(value)
     if field in {"unit.category", "unit.category_key"}:
         try:
             return semantic_units.canonicalize_category(value)

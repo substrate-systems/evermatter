@@ -132,6 +132,27 @@ def test_a_deadline_that_cuts_task_discovery_still_serves_the_slices_rule(vault:
     assert [item["text"] for item in reply["standing_rules"]["items"]] == [LATER, UNDATED]
 
 
+def test_a_rule_read_that_runs_out_of_time_costs_only_the_rules(vault: Path, maps: pytest.MonkeyPatch) -> None:
+    """A read stopped at its time share must not stop the recall, or read as a page without rules."""
+    _schedule(vault)
+    _ready(vault)
+
+    admit = session_units.admit
+
+    def out_of_time(*args, with_pairs=False, **kwargs):
+        if with_pairs:  # only the rules ask for each rule's predecessor
+            raise request_budget.ReadBudgetExhausted()
+        return admit(*args, with_pairs=with_pairs, **kwargs)
+
+    maps.setattr(session_units, "admit", out_of_time)
+
+    reply = _recall_over_mcp(maps)
+
+    block = reply["standing_rules"]
+    assert (block["state"], block["reason"], block["items"]) == ("unavailable", "budget", [])
+    assert reply["turn_slice"]["items"]
+
+
 def test_an_empty_turn_still_carries_an_empty_block(vault: Path, maps: pytest.MonkeyPatch) -> None:
     """The session fetch has no turn and no lead: the block says so rather than leaving the client to guess."""
     _schedule(vault)

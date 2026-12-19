@@ -5,6 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.249.0](https://github.com/substrate-systems/evermatter/compare/v0.248.2...v0.249.0) (2026-12-19)
+
+
+### What's new
+
+- **Wrong saves are refused at once**
+
+  When Evermatter is busy\, a save that cannot work\, such as a wrong value or a misspelled title\, is refused at once and says what to change\. A page\'s short file name now also finds the page\.
+
+- **Saves no longer wait behind background work**
+
+  Saving no longer waits long while Evermatter tidies up in the background\.
+
+- **Fewer repeated checks with many skills**
+
+  When you keep many saved skills\, your assistant now repeats fewer checks as each turn starts\, which trims a small amount of work\.
+
+
+### Features
+
+* **headers:** write every internal header under both spellings ([#3866](https://github.com/substrate-systems/evermatter/issues/3866)) ([7236f45](https://github.com/substrate-systems/evermatter/commit/7236f45524a43b364b9e01046138155db5fcbc47))
+
+
+### Bug Fixes
+
+* refuse at accept what the commit refuses, and keep saves from waiting behind store work ([#4207](https://github.com/substrate-systems/evermatter/issues/4207)) ([e098f4b](https://github.com/substrate-systems/evermatter/commit/e098f4b8ceb1e2490d5194713f00075cfa3bccf1))
+* **service:** give an upgrade's stop its own budget and kill a worker that will not exit ([#4261](https://github.com/substrate-systems/evermatter/issues/4261)) ([6741c9a](https://github.com/substrate-systems/evermatter/commit/6741c9a04a1c7468c325afa1390618de8c4d3115))
+
+
+### Performance
+
+* **skills:** check held skill pages with fewer repeated reads ([#4254](https://github.com/substrate-systems/evermatter/issues/4254)) ([a71f616](https://github.com/substrate-systems/evermatter/commit/a71f6160341bd0bd4ca46668667b43290e6e510c))
+
+
 ## [0.248.2](https://github.com/substrate-systems/evermatter/compare/v0.248.1...v0.248.2) (2026-12-18)
 
 

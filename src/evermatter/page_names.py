@@ -119,7 +119,7 @@ class PageTitlesWarming(find.RetrievalIndexWarming):
 
     # Declared again: the terminal filter reads each class's own declaration, not an inherited one.
     fixed_terminal = True
-    MESSAGE = "page titles are still being indexed; retry shortly, or name the page by its path or id"
+    MESSAGE = "page titles are not ready yet; retry shortly, or name the page by its path or id"
     REMEDIATION = (
         "Retry the call shortly, or name the page by its path or id: those need no title index."
     )
@@ -129,11 +129,11 @@ class PageTitlesWarming(find.RetrievalIndexWarming):
 
 
 class PageLookupDeadline(find.RetrievalIndexWarming):
-    """A read can exhaust its allowance on a path before it consults the title index."""
+    """A lookup needs to stop before spending its response allowance."""
 
     fixed_terminal = True
     MESSAGE = "The page lookup ran out of time."
-    REMEDIATION = "Retry the same read shortly."
+    REMEDIATION = "Retry the same request shortly."
 
     def __init__(self) -> None:
         super().__init__(
@@ -248,7 +248,20 @@ def _default_resolver(root: Path):
         if borrowed is not None:
             route["borrowed"] = 1
             return borrowed
-        built = find.await_query_resolver_build(root, min(_TITLES_BUILD_WAIT_SECONDS, budget.remaining()))
+        wait = min(
+            _TITLES_BUILD_WAIT_SECONDS, budget.remaining(),
+            budget.request.remaining() - request_budget.DELIVERY_RESERVE_SECONDS,
+        )
+        checkpoint = request_budget.current_checkpoint()
+        if checkpoint is not None:
+            wait = min(wait, checkpoint.remaining())
+        if wait <= 0:
+            route["deadline"] = 1
+            raise PageLookupDeadline()
+        if stored and semantic_contract.corpus_context_cache_enabled():
+            built = find.await_store_title_resolver(root, wait)
+        else:
+            built = find.await_query_resolver_build(root, wait)
         if built is not None:
             route["awaited"] = 1
             return built
@@ -377,6 +390,40 @@ def _ambiguous(root: Path, paths: list[str], field: str, *, named: str) -> Ambig
     )
 
 
+#: How much of a title's slug `may_answer_to` looks for. Any cut that a file name takes keeps more than this.
+_NAME_START = 16
+
+
+def given_names(title: Any, slug: Any) -> tuple[str, ...] | None:
+    """The title and the `slug`, if any, that a save gives the page it adds, for `may_answer_to`; None where it
+    names no title, since the server then chooses one."""
+    if not isinstance(title, str) or not title.strip():
+        return None
+    return (title.strip(), slug) if isinstance(slug, str) and slug else (title.strip(),)
+
+
+def may_answer_to(given: Iterable[str], name: str) -> bool:
+    """Whether the page that a save adds may be the one that the bare `name` names, by its title or its file name.
+
+    `given` holds the title and the `slug`, if any, that the save gives the page. A file name is that slug, or the
+    title's slug or cleaned text, cut to a cap, after an optional date and before an optional number or tag
+    (`vault.resolve_filename_slug`). Which of them a save writes is known only when it lands, so this asks whether
+    `name` holds the start of any of them, and says True when unsure. It cannot tell for a title that has no slug
+    of its own, or one past the cap, whose cut may drop any long word.
+    """
+    whole = vault.slugify_title(name, max_length=0).replace("-", "")
+
+    def may(text: str) -> bool:
+        slug = vault.slugify_title(text, max_length=0)
+        return (
+            vault.title_key(text) == vault.title_key(name)
+            or slug == vault.slugify_title("") or len(slug) > vault.SLUG_MAX_LENGTH
+            or slug.replace("-", "")[:_NAME_START] in whole
+        )
+
+    return any(map(may, given))
+
+
 def prefer_editable(rel_path: str) -> bool:
     """Whether an edit can change the page at `rel_path`: not raw material or navigation."""
     name = rel_path.replace("\\", "/").rsplit("/", 1)[-1]
@@ -394,6 +441,7 @@ def resolve_page(
     field: str = "path",
     serve_stale: bool = False,
     resolver_for: Callable[[], Any | None] | None = None,
+    by_stem: bool = False,
 ) -> str:
     """The path of the page `value` names, as a title or a short id when it is neither a ref nor a path.
 
@@ -409,6 +457,9 @@ def resolve_page(
     `_default_resolver`, which a cold process without a request budget builds in full, as a write may, and
     which under a budget waits briefly for a background build, then refuses with `PageTitlesWarming`.
     A caller that passes a lookup which returns None leaves the title unresolved, as one that names nothing.
+    `by_stem` adds one step after the title: a bare file name (no folder) that no title carries names the page
+    whose file has that stem, as a wikilink to it resolves. Only a caller that never creates the page it names
+    may ask for it, because a create would otherwise land on the page that holds the stem.
     """
     root = Path(root)
     raw = str(value or "").strip()
@@ -465,12 +516,19 @@ def resolve_page(
     paths = [
         match.path for match in matches if not reserved_paths.classify_logical(match.path).blocked
     ]
+    named = f"are titled \u201c{raw}\u201d"
+    stem = vault.wikilink_page_key(raw)
+    if not paths and by_stem and stem and "/" not in stem:
+        with egress.decide_without_receipt(root):
+            matches = vault.wikilink_candidates(resolver.candidates_by_key, resolver.stems.get(stem, ()), visible=visible)
+        paths = [match.path for match in matches if not reserved_paths.classify_logical(match.path).blocked]
+        named = f"have the file name \u201c{raw}\u201d"
     if len(paths) > 1 and prefer is not None:
         paths = [path for path in paths if prefer(path)] or paths
     if 1 < len(paths) <= _MAX_CANDIDATES_READ:
         paths = _current(root, paths) or paths
     if len(paths) > 1:
-        raise _ambiguous(root, paths, field, named=f"are titled \u201c{raw}\u201d")
+        raise _ambiguous(root, paths, field, named=named)
     return resolve_reference(root, paths[0] if paths else raw)
 
 
@@ -562,14 +620,15 @@ def resolve_hint(root: Path, value: str) -> str:
     """The path of the one page `value` names as a title or short id, else `value` unchanged.
 
     For a value that only hints (a read page the conversation held): a hint that half-missed is
-    still a hint, so nothing refuses and nothing is said about why it matched no page.
+    still a hint, so nothing refuses and nothing is said about why it matched no page. A request
+    with too little time left to look a title up leaves the hint unresolved the same way.
     """
     raw = str(value or "").strip()
     if memory_refs.names_reference(raw):
         return value
     try:
         return resolve_page(Path(root), raw)
-    except (AmbiguousTitle, PageTitlesWarming, ValueError):
+    except (AmbiguousTitle, PageTitlesWarming, PageLookupDeadline, ValueError):
         return value
 
 

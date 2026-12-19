@@ -111,15 +111,16 @@ def compile_block(
     a share of the request's budget, inside whatever hold the caller entered.
     """
     about = bool(turn.strip())
+    block, served, counted = _block("unavailable", "budget", about=about), [], []
     try:
-        if working_set.budget_exhausted(STAGE):
-            block, served, counted = _block("unavailable", "budget", about=about), [], []
-        else:
-            with request_budget.capped(request_budget.standing_rules_seconds()):
-                block, served, counted = _compile(
-                    root, caller, slice_block=slice_block, query=f"{turn}\n{focus}", snapshot=snapshot,
-                    today=today or date.today(), about=about,
-                )
+        if not working_set.budget_exhausted(STAGE):
+            # The optional read is inside the cap, so a wait for the store also ends at the block's own share.
+            with request_budget.capped(request_budget.standing_rules_seconds()), request_budget.optional_read(STAGE) as run:
+                if run:
+                    block, served, counted = _compile(
+                        root, caller, slice_block=slice_block, query=f"{turn}\n{focus}", snapshot=snapshot,
+                        today=today or date.today(), about=about,
+                    )
     except working_set_currency.CurrencyUnavailable:
         # A page resolution changed while the units were read; the turn may retry, so say so rather than empty.
         block, served, counted = _block("unavailable", "currency", about=about), [], []

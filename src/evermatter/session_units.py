@@ -20,6 +20,7 @@ from . import (
     epistemic_graph,
     lifecycle_statuses,
     relation_registry,
+    request_budget,
     semantic_contract,
     semantic_index,
     semantic_units,
@@ -112,6 +113,7 @@ def admit(
     admitted_pages = {}
     wanted: set[tuple[str, str]] = set()
     for path in sorted(paths):
+        request_budget.checkpoint()
         source, guard = vault.read_guarded_text(root, root / path)
         guards[path] = guard
         page = semantic_contract.build_page_state(root, path, source)
@@ -133,6 +135,7 @@ def admit(
         root, admitted_pages, relation_registry.load_registry(root),
     ) if units is not None and admitted_pages else {}
     for path, page in admitted_pages.items():
+        request_budget.checkpoint()
         document = documents.get(path, page.document)
         relations = page.definitions.snapshots["relations"].typed if page.definitions is not None else None
         readable = [
@@ -168,6 +171,7 @@ def admit(
             ))
     admitted = []
     for group_items in candidates.values():
+        request_budget.checkpoint()
         wire = [working_set._served_unit(item) for item in group_items]  # noqa: SLF001 - the existing unit admission shape
         verdicts = egress.classify_units(root, wire, purpose=caller.purpose)
         admitted.extend(item for item, verdict in zip(group_items, verdicts, strict=True) if verdict == egress.UNIT_KEPT)

@@ -35,7 +35,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from . import find_corpus, note_cohesion, note_types, semantic_authoring
+from . import note_cohesion, note_types, project_membership, semantic_authoring
 
 if TYPE_CHECKING:
     from . import lifecycle_statuses
@@ -76,11 +76,12 @@ def project_key(frontmatter: Mapping[Any, Any]) -> str | None:
     """The page's one project key, or None when it names none or several.
 
     A page that names several projects has no single home to question, and the project
-    key is the home the question is about.
+    key is the home the question is about. The question reads the whole membership, so a page
+    that lists a second project in `projects` is not asked (`single_project` would answer
+    with its `project` key).
     """
-    keys = {key.strip() for key in find_corpus.all_projects(dict(frontmatter))}
-    keys.discard("")
-    return next(iter(keys)) if len(keys) == 1 else None
+    names = project_membership.all_projects(frontmatter)
+    return next(iter(names)) if len(names) == 1 else None
 
 
 def folder_of(rel_path: str) -> str:

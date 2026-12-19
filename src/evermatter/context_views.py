@@ -1755,69 +1755,84 @@ def _activation_packet(
         if positions is not None:
             from . import positions as positions_block
 
-            # Compiled as soon as the task context has recorded its reach, before the recurrence pointers, the
-            # profiles and the skills. Those are optional catalogues, and the positions answer for the pages the
-            # task context served, so a spent budget cuts them first. The block has its own bound, the vault's
-            # `positions_max_chars`, so it neither reduces `max_chars` nor counts as spent from it.
-            with find_types.timing_span(timings, "working_set.positions"):
-                try:
-                    packet["positions"] = positions(prepared.caller)
-                except Exception:  # noqa: BLE001 - optional positions must leave the map and the task context available
-                    log.warning("positions unavailable", exc_info=True)
-                    packet["positions"] = positions_block._empty("unavailable")  # noqa: SLF001
+            # Positions answer for the task pages already served, so they read before optional profile selection.
+            stage = "working_set.positions"
+            packet["positions"] = positions_block._empty("unavailable")  # noqa: SLF001
+            with (
+                find_types.timing_span(timings, stage),
+                # The activation's stage gate decides the start; the read only bounds its store waits. A held-back
+                # reserve here would stack on the task context's completion hold.
+                request_budget.optional_read(stage) as run,
+            ):
+                if run and not working_set.budget_exhausted(stage):
+                    try:
+                        current_positions = positions(prepared.caller)
+                        request_budget.checkpoint()
+                        packet["positions"] = current_positions
+                    except Exception:  # noqa: BLE001 - optional positions cannot break recall
+                        log.warning("positions unavailable", exc_info=True)
         if standing_rules is not None:
             # After `positions`. A slice that never ran was turned off by its operator: unknown, not "no rule".
             packet["standing_rules"] = standing_block if standing_block is not None else standing_rules_block.unavailable(
                 root, prepared.caller, "slice_off", turn=turn,
             )
-        # Attached last of the turn-reading blocks: the pointers size from what
-        # is LEFT after the map, the task context and the slice, so they never
-        # cost another lane an item.
-        recurrence_block = None
-        # Gated like the profiles: the pointers read the recurrence view, which costs what the vault's groups cost.
-        if not working_set.budget_exhausted("working_set.recurrence"):
-            try:
-                recurrence_block = _recurrence_block(root, prepared.caller, packet)
-            except Exception:  # noqa: BLE001 - optional pointers cannot break recall
-                log.warning("recurrence pointers unavailable", exc_info=True)
-        if recurrence_block is not None:
-            packet["recurrence"], recurrence_chars = recurrence_block
-            count_attached(packet, recurrence_chars)
         reading = None
         if domain_profiles.enabled():
             # Compiled after the slice and the task context, which encode the turn when they run; the selection
             # reads the vector either one held. Its own bound neither reduces `max_chars` nor counts in `used_chars`,
             # so the profiles never cut the map or the leads.
-            with find_types.timing_span(timings, "working_set.profiles"):
-                if working_set.budget_exhausted("working_set.profiles"):
-                    # The request cannot afford the selection's two reads: the profiles are unknown, not absent.
-                    packet["domain_profiles"] = domain_profiles._empty("unavailable")  # noqa: SLF001
-                else:
+            stage = domain_profile_selection.BUDGET_STAGE
+            # A cut selection must not influence the skills listing or report an empty profile set.
+            packet["domain_profiles"] = domain_profiles._empty("unavailable")  # noqa: SLF001
+            with (
+                find_types.timing_span(timings, stage),
+                # The activation's stage gate decides the start; the read only bounds its store waits. A held-back
+                # reserve here would stack on the task context's completion hold.
+                request_budget.optional_read(stage) as run,
+            ):
+                if run and not working_set.budget_exhausted(stage):
                     try:
                         from . import vocabulary_topics
 
                         subjects = vocabulary_topics.working_subjects(root, repository=repository, workspace=workspace)
                         with _profile_keyword_basis(root, caller, purpose, snapshot) as lexical:
                             # One reading serves the profiles and, below, the skills catalogue's overflow order.
-                            reading = domain_profiles.read(
+                            selected = domain_profiles.read(
                                 root, caller, turn=turn, turn_vector=working_set_runtime.remembered_turn_vector(turn),
                                 catalogue=catalogue, lexical=lexical,
                                 subject_domains=tuple(dict.fromkeys(
                                     topic for subject in subjects for topic in subject.topics
                                 )),
                             )
-                            packet["domain_profiles"] = domain_profiles.compile_block(
-                                root, caller, turn=turn, catalogue=catalogue, known_generations=known_profiles, reading=reading,
+                            request_budget.checkpoint()
+                            profiles = domain_profiles.compile_block(
+                                root, caller, turn=turn, catalogue=catalogue,
+                                known_generations=known_profiles, reading=selected,
                                 subjects=[
                                     domain_profiles.Subject(subject.label, subject.how, frozenset(
-                                        vocabulary_resolution.resolve_topics(reading.taxonomy, subject.topics).resolved
+                                        vocabulary_resolution.resolve_topics(
+                                            selected.taxonomy, subject.topics,
+                                        ).resolved
                                     ))
                                     for subject in subjects
                                 ],
                             )
-                    except Exception:  # noqa: BLE001 - optional profiles must leave the map, stance, skills and turn context available
+                        request_budget.checkpoint()
+                        packet["domain_profiles"] = profiles
+                        reading = selected
+                    except Exception:  # noqa: BLE001 - optional profiles cannot discard the rest of the packet
                         log.warning("domain profiles unavailable", exc_info=True)
-                        packet["domain_profiles"] = domain_profiles._empty("unavailable")  # noqa: SLF001
+        # Recurrence pointers use only the space remaining after the map and leads.
+        with request_budget.optional_read("working_set.recurrence") as run:
+            if run and not working_set.budget_exhausted("working_set.recurrence"):
+                try:
+                    recurrence_block = _recurrence_block(root, prepared.caller, packet)
+                    request_budget.checkpoint()
+                    if recurrence_block is not None:
+                        packet["recurrence"], recurrence_chars = recurrence_block
+                        count_attached(packet, recurrence_chars)
+                except Exception:  # noqa: BLE001 - optional pointers cannot break recall
+                    log.warning("recurrence pointers unavailable", exc_info=True)
         if skills_listing is not None:
             # Only an overflowing listing reads the turn: its `turn_items` name the unlisted skills of the domains
             # the profiles selected and the pages the task context reached. A request with no time left for that
