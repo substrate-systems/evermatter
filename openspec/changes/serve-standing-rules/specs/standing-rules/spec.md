@@ -87,6 +87,17 @@ The terminal guard SHALL decide the block by the rules that decide `positions`. 
 - **WHEN** a page had no text bound at compile and has a small bound at the terminal guard
 - **THEN** the block is `unavailable` with reason `guard`
 
+### Requirement: A Page Released Without Its Sources Serves No Lines
+Unit admission SHALL refuse every unit of a page that the caller may read only with its sources' names removed. This covers every block that admission feeds: `standing_rules`, `positions`, the stance and the domain profiles. The terminal guard of each block SHALL decide the same again. The refused units SHALL NOT be counted or named. The caller's read of the page itself is unchanged.
+
+#### Scenario: A guest reaches an approved page whose source is withheld
+- **WHEN** a caller's turn reaches a page that an approval releases to that caller without naming its withheld source
+- **THEN** the blocks serve, count and name no unit of that page, also when the page's title names the source
+
+#### Scenario: The owner reaches the same page
+- **WHEN** a caller who may read the source recalls the same turn
+- **THEN** the blocks serve the page's units
+
 ### Requirement: The Standing Rules Block States Whether Replacement Was Checked
 The block SHALL carry `supersession: checked` when recall retired cross-page replaced units for the caller, and `supersession: unchecked` otherwise.
 

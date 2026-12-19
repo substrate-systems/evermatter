@@ -5198,9 +5198,13 @@ def classify_units(
     principal: RequestPrincipal | None = None,
     purpose: str | None = None,
     held: HeldUnits | None = None,
+    whole_pages: bool = False,
 ) -> list[str]:
     """What the working-set guard would do with each would-be packet unit,
     decided in one pass by the rule `guard_working_set` applies to `units`.
+
+    `whole_pages` also refuses every unit of a page that the caller may read only with its sources' names stripped.
+    A block that serves lines out of their page asks for it: no field it serves can then name such a source.
 
     The compiler asks this while it chooses lenses, slots, pointers and
     abstention (`ReaderView`). Each path refused to the caller is receipted
@@ -5216,8 +5220,14 @@ def classify_units(
     policy, release_gate_active = gate_state(root, principal=who)
     if policy.blocked or (not policy.empty and not who.resolved):
         return [UNIT_WITHHELD_SILENTLY] * len(units)
-    if held is None:
-        return _decide_units(root, units, policy, release_gate_active, who, purpose)[0]
+    if held is None or whole_pages:  # a held verdict was decided without `whole_pages`
+        verdicts, ctx = _decide_units(root, units, policy, release_gate_active, who, purpose)
+        if not whole_pages or ctx is None:
+            return verdicts
+        return [
+            UNIT_WITHHELD_SILENTLY if verdict == UNIT_KEPT and _is_stripped(unit, ctx) else verdict
+            for unit, verdict in zip(units, verdicts, strict=True)
+        ]
     with call_spans.span(f"{held.verdicts.span}_held", {"units": 0}) as held_fields:
         reading = _HeldRead.open(root, policy, who, purpose, units, held)
         reused = set() if reading is None else reading.reusable()
@@ -5233,6 +5243,12 @@ def classify_units(
     for index, verdict in zip(live, decided, strict=True):
         verdicts[index] = verdict
     return verdicts
+
+
+def _is_stripped(unit: Mapping[str, Any], ctx: _PacketRelease) -> bool:
+    """Whether the unit's page is released to the caller only with its sources' names stripped."""
+    decision = ctx.decisions.get(str((unit.get("provenance") or {}).get("path") or ""))
+    return decision is not None and bool(decision.release_strip)
 
 
 def _decide_units(
@@ -6623,11 +6639,13 @@ def _guarded_unit(
     decision = decisions.get(path)
     if decision is not None and decision.release_strip:
         # The approval releases the page's claims, never the sources they came from. Prose that the strip would
-        # change names such a source and cannot be edited (see above), so the whole unit goes. A cut text may hold
-        # half a name, which the strip cannot see. A unit's ref ends in its authored anchor, which may be a name too.
+        # change names such a source and cannot be edited (see above), so the whole unit goes. A shortened text may hold
+        # half a name, which the strip cannot see, so `uncut` carries the text it was cut from. A unit's ref ends in
+        # its authored anchor, which may be a name too.
         prose = {field: unit[field] for field in _WORKING_SET_PROSE_FIELDS if field in unit}
         prose["anchor"] = str(unit.get("ref") or "").partition("#")[2]
-        if unit.get("cut") or bridges.strip_provenance(prose, decision.release_strip) != prose:
+        prose["uncut"] = unit.get("uncut") or ""
+        if bridges.strip_provenance(prose, decision.release_strip) != prose:
             return None
         stripped = bridges.strip_provenance(out.get("provenance") or {}, decision.release_strip)
         if isinstance(stripped, Mapping):

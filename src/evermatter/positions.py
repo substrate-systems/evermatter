@@ -364,7 +364,7 @@ def guard_block(
         return fail(None)
     block, served, counted = pinned
     decided = copy.deepcopy([*served, *counted])
-    if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, decided, purpose=caller.purpose)):
+    if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, decided, purpose=caller.purpose, whole_pages=True)):
         return fail(block)
     lines = (prose or (lambda kept: len(kept.get("items", ()))))(block)
     if not _within_page_bounds(root, caller, lines, served, {unit["provenance"]["path"] for unit in counted}):

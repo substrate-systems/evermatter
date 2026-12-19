@@ -146,7 +146,8 @@ def test_a_rule_read_that_runs_out_of_time_costs_only_the_rules(vault: Path, map
 
     maps.setattr(session_units, "admit", out_of_time)
 
-    reply = _recall_over_mcp(maps)
+    with request_budget.window(60):
+        reply = _recall_over_mcp(maps)
 
     block = reply["standing_rules"]
     assert (block["state"], block["reason"], block["items"]) == ("unavailable", "budget", [])
@@ -378,31 +379,37 @@ def test_the_page_a_rule_names_as_replaced_changes_nothing_of_the_block(vault: P
     assert missing == released == withheld
 
 
-def test_a_released_bridge_serves_no_rule_that_names_the_source_it_came_from(
-    vault: Path, maps: pytest.MonkeyPatch,
+@pytest.mark.parametrize("source_title", ["Private source title", "Workload constraint"], ids=["in-a-line", "in-the-page-title"])
+def test_a_released_bridge_serves_a_guest_no_line_that_could_name_its_source(
+    vault: Path, maps: pytest.MonkeyPatch, source_title: str,
 ) -> None:
-    """A guest may read an approved bridge with its source stripped, yet recall served the units that name the source."""
-    ref = bridges.SOURCE_REF
+    """A guest may read an approved bridge with its source's name stripped, yet recall served its lines and title as authored."""
+    from evermatter import context_views
+
     with principal.library_scope():
         bridges._write_bridge_fixture(
-            vault, approval=True, review="2099-12-01", bridge_lede="The workload constraint for evening capacity.\n\n",
+            vault, approval=True, review="2099-12-01", source_title=source_title,
+            bridge_lede="The workload constraint for evening capacity.\n\n",
             bridge_padding=(
-                "- [decision] Evening capacity follows Private source title ^titled\n"
-                f"- [decision] Evening capacity follows {bridges.SOURCE_PATH.removesuffix('.md')} ^pathed\n"
-                f"- [decision] Evening capacity follows {ref} ^referred\n\n"
+                f"- [decision] Evening capacity follows {source_title} ^titled\n"
+                "- [preference] Evening capacity should grow in spring ^held\n\n"
             ),
         )
+    open_page = _page(vault, "harbour-shifts", body="Harbour shifts.\n\n- [decision] Evening shifts end at ten ^ten\n")
     _ready(vault)
     turn = "What does the workload constraint say about evening capacity?"
 
     full = _activate(vault, _external(), turn=turn, max_chars=8000)
     compact = _recall_over_mcp(maps, turn=turn, caller=_external())
-    hook_text = hook._format_map_with_slice(full, 20000, "", "")[0]
 
+    assert [item["path"] for item in full["turn_slice"]["items"]] == [bridges.BRIDGE_PATH]
     for block in (full["standing_rules"], compact["standing_rules"]):
-        assert [item["text"] for item in block["items"]] == ["Do not assume unlimited evening capacity"]
-    for reply in (json.dumps(full, default=str), json.dumps(compact, default=str), hook_text):
-        assert [mark for mark in ("Private source title", "private-source", ref.rpartition("/")[2]) if mark in reply] == []
+        assert (block["state"], block["items"], block["overflow_refs"], block["omitted"]) == ("empty", [], [], 0)
+    # The positions, the stance and the domain profiles take their lines from this admission too.
+    with principal.request_scope(_external()):
+        caller = context_views.CallerView.current(vault, principal=_external())
+        items, _basis = session_units.admit(vault, caller, {bridges.BRIDGE_PATH, open_page}, lambda _page: True)
+    assert [(item.path, item.text) for item in items] == [(open_page, "Evening shifts end at ten")]
 
 
 def test_a_rule_a_finding_replaced_on_its_page_is_not_served_as_in_force(vault: Path, maps: pytest.MonkeyPatch) -> None:

@@ -173,7 +173,7 @@ def admit(
     for group_items in candidates.values():
         request_budget.checkpoint()
         wire = [working_set._served_unit(item) for item in group_items]  # noqa: SLF001 - the existing unit admission shape
-        verdicts = egress.classify_units(root, wire, purpose=caller.purpose)
+        verdicts = egress.classify_units(root, wire, purpose=caller.purpose, whole_pages=True)
         admitted.extend(item for item, verdict in zip(group_items, verdicts, strict=True) if verdict == egress.UNIT_KEPT)
     vault.recheck_path_guards(root, (guards[path] for path in {item.path for item in admitted}))
     basis = lifecycle_statuses.Basis(root)

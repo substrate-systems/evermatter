@@ -111,12 +111,12 @@ class _Candidate:
     topics: tuple[str, ...]
     #: The catalogue's signature of the page the entry was read from: one input of a held release verdict.
     signature: str = ""
-    #: Whether the summary leaves out part of the authored description. Egress reads it for a released bridge's page.
-    cut: bool = False
+    #: The authored description that the summary was cut from. Egress reads it for a released bridge's page.
+    uncut: str = ""
 
     def unit(self) -> dict[str, Any]:
         """The unit shape that admission and terminal egress decide for this item."""
-        return {**served_unit(self.item, self.path), "cut": self.cut}
+        return {**served_unit(self.item, self.path), "uncut": self.uncut}
 
 
 def _records_manifest_paths(root: Path) -> list[str]:
@@ -227,7 +227,7 @@ def compile_listing(
         summary = vault_skills.summary(entry.description, summary_chars)
         return _Candidate(
             {"kind": kind, "name": name, "summary": summary, "ref": entry.ref or entry.path},
-            entry.path, entry.topics, entry.source_signature, cut=summary != " ".join(entry.description.split()),
+            entry.path, entry.topics, entry.source_signature, uncut=" ".join(entry.description.split()),
         )
 
     # Native omission is the caller's own listing, so it follows the visibility test and counts nowhere.

@@ -237,6 +237,7 @@ def test_a_caller_who_cannot_see_a_skill_is_told_nothing_of_it(skills_vault):
 
 @pytest.mark.parametrize(("description", "listed"), [
     ("Plan evening capacity.", True),
+    ("Plan evening capacity. Nights stay out.", True),
     ("Plan evening capacity from Shift plan. Nights stay out.", False),
 ])
 def test_a_summary_cut_inside_the_title_of_a_bridges_source_is_not_listed(skills_vault, description, listed):
