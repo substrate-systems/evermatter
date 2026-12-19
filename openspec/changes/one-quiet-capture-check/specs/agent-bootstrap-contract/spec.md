@@ -1,29 +1,5 @@
 ## ADDED Requirements
 
-### Requirement: One installed copy of a client hook answers each event
-
-Where a plugin and the client's user settings both register the same Evermatter hook for an event, the plugin copy SHALL exit without output and without changing state when the settings command's script exists and the settings run the prompt hook against the native MCP connection. The capture hook's own settings command SHALL select that connection too. In every other case, including an absent, unreadable or malformed settings file, the plugin copy SHALL answer.
-
-#### Scenario: Both copies are registered
-
-- **WHEN** the user settings run the capture hook against the native MCP connection, an Evermatter plugin registers it too, and a turn lands work
-- **THEN** the agent receives one capture check, from the settings copy
-
-#### Scenario: The settings copy is not equal
-
-- **WHEN** the settings command's script is missing, or the settings do not select the native MCP connection
-- **THEN** the plugin copy answers
-
-#### Scenario: A resumed session gets its continuation text once
-
-- **WHEN** both copies register the continuation hook, the settings run the prompt hook against the native MCP connection, and a session resumes
-- **THEN** only the settings copy answers, and the plugin copy writes no state
-
-#### Scenario: Only the plugin is installed
-
-- **WHEN** the user settings register no Evermatter hook for the event
-- **THEN** the plugin copy answers
-
 ### Requirement: Stop feedback is not shown as an error
 
 Where an Evermatter Stop hook continues a turn, it SHALL use the client's documented non-error feedback channel when the client's version is known to support it, and SHALL otherwise return a decision to block. The channel SHALL NOT change when the capture check, the episode ask or the candidate-coverage ask fires, or its text.
@@ -40,16 +16,16 @@ Where an Evermatter Stop hook continues a turn, it SHALL use the client's docume
 
 ### Requirement: The capture check names its rules and their sources
 
-The capture check SHALL name the rules that prevent known incidents: no transcripts, a contradicted conclusion or advice the user says failed is superseded at once, intent goes to Planning and outcomes to Records, transient code, test and CI output stays out. It SHALL say that the person's capture setting decides what to save and that the other rules come from the Evermatter skill. It SHALL ask the agent to end without comment when nothing is worth saving.
+The capture check SHALL name the rules that prevent known incidents: no transcripts, supersede a contradicted conclusion and failed advice at once, intent to Planning and outcomes to Records, no transient code, test or CI output. It SHALL say that the capture setting decides what to save, name `memory_settings`, call the listed rules its own, and name no source that lacks a rule it lists. It SHALL ask the agent to end without comment when nothing is durable.
 
 #### Scenario: The person can find where a rule comes from
 
 - **WHEN** the capture check is shown
-- **THEN** it names the capture setting and the Evermatter skill as the sources of its rules
+- **THEN** it names the capture setting and `memory_settings`, and calls its listed rules its own
 
 ### Requirement: The capture check points at rules the agent can read
 
-The capture check SHALL carry a pointer to the installed Evermatter skill, or to compact bootstrap when the skill is unavailable. The agent SHALL reuse an already-held current operating contract. The pointer SHALL NOT require a vault copy of the shipped references.
+The capture check SHALL carry a pointer to compact bootstrap (`read_instructions`), which returns the portable operating contract whether or not the skill is installed. The agent SHALL reuse an already-held current operating contract. The pointer SHALL NOT require a vault copy of the shipped references.
 
 #### Scenario: The skill is not installed
 

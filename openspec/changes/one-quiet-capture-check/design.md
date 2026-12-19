@@ -4,21 +4,12 @@ The Stop hook is enforcement only. The connected agent decides what to save, and
 
 ## Decisions
 
-### The plugin copy yields to an equal settings copy
+### No run-time yield between copies
 
-Claude Code sets `CLAUDE_PLUGIN_ROOT` for a plugin's hook, so the hook knows that it is a plugin copy. It reads the client's user settings file and yields only when all of these hold for the same event:
-
-1. A command runs the same Evermatter hook script, under its current or former name.
-2. The Python script that the command runs exists. A shell wrapper alone does not count.
-3. The settings file's prompt hook selects `--activation-mode mcp`, and its Python script exists. For the capture hook, its own command selects it too.
-
-The third condition keeps a plugin copy from yielding to the older reminder, or to a copy that stays silent until the client restarts. In MCP mode that silence does not apply. The continuation hook takes no mode flag, so the prompt hook's mode decides for it. Its plugin copy therefore yields together with the prompt hook's plugin copy, whose state it clears. A copy that yields exits before it reads or writes any state.
-
-In every other case, an unreadable settings file included, the plugin copy runs, because a repeated check costs less than no check.
-
-One function holds this rule, and the three hooks call it.
-
+- Rejected: a plugin copy that yields when the user settings file registers the same hook. Claude Code can run a session without the user settings (`--setting-sources project`, SDK sessions), and the hook cannot see which sources a session loaded. Review reproduced a session where the plugin copy yielded to a settings copy that never ran, so the session got no Evermatter hook at all. A repeated check costs less than none.
 - Rejected: a shared claim file that the first copy wins. Either copy could win, and an older one would decide the text.
+
+The duplicate is removed where both registrations are known: by configuration today, and by the installer in a later change.
 
 ### Stop feedback uses the client's non-error channel
 
@@ -32,11 +23,12 @@ Claude Code documents `hookSpecificOutput.additionalContext` on Stop as non-erro
 
 ### The text names its sources
 
-The check stays one short paragraph. Naming two sources raises the byte ceiling of the MCP-mode check from 470 to 520. No rule is dropped.
+The check says that the capture setting decides what to save, and that its listed rules are its own, kept from past save mistakes. The installed skill does not hold all of them, so the check does not name the skill as their source. It points at `memory_settings` for the setting and at `read_instructions` for the full contract. The check stays one short paragraph. The short text's ceiling rises from 320 to 340 bytes, and the MCP-mode check's from 470 to 520. No rule is dropped.
 
 ## Risks
 
-- The rule does not compare versions. An installed copy older than the plugin still answers, and can still show the error line until the installer updates it.
+- Two registered copies still give two checks until the duplicate is removed. An installed copy older than this change can still show the error line until the installer updates it.
+- The check's supersede rule and the skill's supersession reference disagree on whether a contradiction supersedes a conclusion. This change does not settle that; it only stops naming the skill as the rule's source.
 - The text still appears on screen as "Stop hook says: …" each time the check fires. No documented field hides it while the agent still reads it.
 - The agent may still comment that there is nothing to save. The text asks it not to, and cannot force it. Task 4.3 measures this, and the result is reported as found.
 - The check still runs after unattended turns.

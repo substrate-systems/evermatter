@@ -1,4 +1,4 @@
 ---
 title: A quieter reminder to save
 ---
-In Claude Code, the reminder to save what matters now shows once, no longer looks like an error, and says where its rules come from.
+In Claude Code, the reminder to save what matters no longer looks like an error, and it says where its rules come from.

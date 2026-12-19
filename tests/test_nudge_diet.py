@@ -36,8 +36,8 @@ checkpoint = _load("evermatter_continuation_checkpoint")
 #: Byte ceilings for what a hook injects (served-JSON is a few bytes larger).
 CEILINGS = {
     # 285 -> 320: advice the user says failed is superseded at once (2026-11-09 dogfood incident).
-    # 320 -> 335: the check names the capture setting and the skill as the sources of its rules.
-    "capture short": (capture.REMINDER_SHORT, 335),
+    # 320 -> 340: the check names the capture setting and memory_settings, and calls its rules its own.
+    "capture short": (capture.REMINDER_SHORT, 340),
     # 195 -> 270 (189 -> 268 in use): the ask gains the close sentence, which keeps the
     # live-policy condition, a valid record call and the completion-before-citation rule.
     "episode ask": (capture.EPISODE_ASK, 270),
@@ -110,7 +110,7 @@ def test_the_short_capture_check_uses_rules_available_without_a_vault_copy():
 
     A vault reference can be absent even when Evermatter is connected and can capture.
     """
-    assert "Evermatter skill" in capture.REMINDER_SHORT
+    assert "memory_settings" in capture.REMINDER_SHORT
     assert "read_instructions" in capture.REMINDER_SHORT
     assert "read_memory" not in capture.REMINDER_SHORT
 
@@ -125,7 +125,7 @@ def test_the_short_capture_check_keeps_the_incident_rules_by_name():
     for rule in (
         "capture setting",
         "no chat transcripts",
-        "supersede_note supersedes",
+        "supersede_note a contradicted conclusion",
         "intent->Planning",
         "outcome->Records",
         "transient code/test/CI",

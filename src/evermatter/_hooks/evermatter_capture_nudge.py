@@ -171,14 +171,15 @@ _KB_WRITES = (
     "upload_files",
 )
 #: The capture check, one short line on every fire. It names the rules that prevent known
-#: incidents and points at the installed skill or portable operating contract.
+#: incidents as this check's own, since the skill does not hold them all, and points at the
+#: capture setting and the portable operating contract.
 #: A connected vault need not contain a readable copy of the shipped references.
 #: The hook is structural; it does not carry the doctrine.
 REMINDER_SHORT = (
-    "[Evermatter capture check] Your capture setting decides what to save. From the Evermatter skill "
-    "(or read_instructions): no chat transcripts; supersede_note supersedes a contradicted conclusion, "
-    "and now advice the user says failed; intent->Planning, outcome->Records; no transient code/test/CI. "
-    "Nothing durable: end without comment."
+    "[Evermatter capture check] Your capture setting decides what to save. Rules from past save mistakes: "
+    "no chat transcripts; supersede_note a contradicted conclusion, and now advice the user says failed; "
+    "intent->Planning, outcome->Records; no transient code/test/CI. Nothing durable: end silently. "
+    "See memory_settings and read_instructions."
 )
 
 #: The episode ask. `{key}` is the session's episode key.
@@ -1443,17 +1444,6 @@ def deferred_reminder() -> str:
     return _capture_reason(REMINDER_SHORT)
 
 
-def _yields_to_settings_copy(client: str | None) -> bool:
-    if not os.environ.get("CLAUDE_PLUGIN_ROOT"):
-        return False
-    try:
-        return _state_core().yields_to_settings_copy(
-            "evermatter_capture_nudge.py", "Stop", client=client or _hook_client()
-        )
-    except Exception:  # noqa: BLE001 — a missing sibling never silences the hook
-        return False
-
-
 #: The first Claude Code release whose changelog lists `additionalContext` on Stop.
 _STOP_FEEDBACK_VERSION = (2, 1, 163)
 
@@ -1501,8 +1491,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = parser.parse_args(argv or [])
     except SystemExit:
-        return 0
-    if _yields_to_settings_copy(args.client):
         return 0
     # Inherited names are renamed first, so a flag below wins over every name for its setting.
     conflicts = _normalize_env_aliases()
