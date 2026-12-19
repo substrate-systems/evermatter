@@ -30,7 +30,7 @@ The check says that the capture setting decides what to save, and that its liste
 - Two registered copies still give two checks until the duplicate is removed. An installed copy older than this change can still show the error line until the installer updates it.
 - The check's own rules disagree with the shipped skill twice: the skill gives conversation transcripts a home, and its supersession reference says a contradiction alone does not supersede a conclusion. This change does not settle either; it only stops naming the skill as the rules' source. A later change moves the incident rules into the served contract, so they have one home that the check can name.
 - The text still appears on screen as "Stop hook says: …" each time the check fires. No documented field hides it while the agent still reads it.
-- The agent may still comment that there is nothing to save. The text asks it not to, and cannot force it. Task 4.3 measures this, and the result is reported as found.
+- The agent may still comment that there is nothing to save. The text asks it not to, and cannot force it. Task 3.3 measures this, and the result is reported as found.
 - The check still runs after unattended turns.
 
 ## Spec shape
