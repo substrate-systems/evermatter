@@ -111,9 +111,10 @@ class AccessLogMiddleware:
                 spelling.encode("latin-1")
                 for spelling in wire_headers.spellings(_REQUEST_ID_HEADER.decode("latin-1"))
             }
+            # The minted id is stamped under both spellings.
             headers = [
                 *[pair for pair in headers if pair[0].lower() not in spellings],
-                (_REQUEST_ID_HEADER, request_id.encode("latin-1")),
+                *wire_headers.write_pairs([(_REQUEST_ID_HEADER, request_id.encode("latin-1"))]),
             ]
             scope = {**scope, "headers": headers}
         scope[ACCESS_REQUEST_ID_SCOPE_KEY] = request_id
@@ -138,7 +139,7 @@ class AccessLogMiddleware:
                 response_status["status"] = int(message.get("status", 0))
                 response_headers = [
                     *(message.get("headers") or []),
-                    (_REQUEST_ID_HEADER, request_id.encode("latin-1")),
+                    *wire_headers.write_pairs([(_REQUEST_ID_HEADER, request_id.encode("latin-1"))]),
                 ]
                 message = {**message, "headers": response_headers}
             await send(message)

@@ -134,6 +134,14 @@ def worker(root, socket_path, standby=False):
         return {"marker": marker, "pid": os.getpid()}
 
     @app.tool
+    async def ignore_sigterm() -> dict:
+        # A worker too busy to shut down cleanly: only SIGKILL ends it.
+        import signal
+
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        return {"pid": os.getpid()}
+
+    @app.tool
     async def escaped_child(orphan_after_standby: bool = False) -> dict:
         if orphan_after_standby:
             code = """import os, sys, time
@@ -254,12 +262,14 @@ async def daemon(root, port, unit, env_file=None):
         directory / "worker.sock", host="127.0.0.1", port=port, environment_file=env_file
     )
     event(root, "supervisor-start", mark=os.environ.get("EVERMATTER_FIXTURE_MARK", ""))
-    # A drain held by a real request in seconds, not the production 30 s.
+    # A drain held by a real request in seconds, not the production 30 s, and a
+    # cutover short enough that the stop's grace is its floor, not the 40 s remainder.
     drain = {
         name: float(os.environ[variable])
         for name, variable in (
             ("drain_timeout", "EVERMATTER_FIXTURE_DRAIN_SECONDS"),
             ("drain_start_age", "EVERMATTER_FIXTURE_DRAIN_START_AGE"),
+            ("transition_timeout", "EVERMATTER_FIXTURE_CUTOVER_SECONDS"),
         )
         if variable in os.environ
     }

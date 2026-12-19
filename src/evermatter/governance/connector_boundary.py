@@ -191,6 +191,7 @@ def snapshot(root: Path, compiled: policy.Policy | None = None, *, maintenance: 
     except (OSError, ValueError) as error:
         if isinstance(error, BoundaryUnavailable):
             raise
+        state_paths.note_live_read()  # this read is outside the request's pinned host state
         return _read_snapshot(root, compiled, maintenance=maintenance)
     if compiled is not None and configured and compiled.fingerprint != fingerprint:
         raise BoundaryUnavailable()
@@ -347,6 +348,7 @@ def ceiling(root: Path, who: RequestPrincipal, compiled: policy.Policy | None = 
         return Ceiling(denied)
     from . import read_view
 
+    state_paths.note_live_read()  # the view is served by the live policy
     active = compiled if compiled is not None else policy.load(Path(root))
     scope_id = None if active.blocked else read_view.serving_scope(active, who.read_view)
     if scope_id is None:
@@ -570,6 +572,7 @@ def _permits_denied(root: Path, path: str, bound: Ceiling, who: RequestPrincipal
     gated = _ceiling_gate(root, path, bound)
     if gated is not None:
         return gated
+    state_paths.note_live_read()  # a restricted caller's membership reads the live policy and the page
     compiled = policy.load(root)
     return _permits_membership(root, path, bound, compiled, content=content, who=who, artifact_copy=artifact_copy)
 

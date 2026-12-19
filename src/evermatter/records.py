@@ -115,7 +115,10 @@ _CANDIDATE_CONTENT_CODES = frozenset(
 #: Refusals that only the declaration and the names a save supplies decide: an undeclared field and
 #: a missing required one. A check before the save runs gives them once no open save can change the
 #: declaration.
-DECLARATION_FIELD_CODES = frozenset({"SCHEMA_UNKNOWN_FIELD", "SCHEMA_REQUIRED_FIELD"})
+#: An undeclared field needs no row. A required field that an update omits is the row's to supply,
+#: so a stored row that lacks it stays the replay's to refuse.
+DECLARED_NAME_CODES = frozenset({"SCHEMA_UNKNOWN_FIELD"})
+DECLARATION_FIELD_CODES = DECLARED_NAME_CODES | {"SCHEMA_REQUIRED_FIELD"}
 HELD_FATE = "Nothing was added to the collection; the refused candidate is kept as a held candidate."
 _HOLD_FAILED_WARNING = (
     "HELD_CANDIDATE_NOT_WRITTEN: the refused candidate could not be preserved; "
