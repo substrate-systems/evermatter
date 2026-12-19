@@ -446,6 +446,20 @@ def catchup_is_eligible(
     return (gen - c.generation) <= max_generations
 
 
+def catchup_paths(
+    conn: sqlite3.Connection, log: PathChangeLog, cached, epoch: int, generation: int,
+    instance: int, *, max_generations: int, max_paths: int,
+) -> list[str] | None:
+    """Return a complete bounded delta from this snapshot, or None when a full load is necessary."""
+    if not catchup_is_eligible(
+        cached, epoch, generation, instance,
+        run=read_logged_run(conn, log), max_generations=max_generations,
+    ):
+        return None
+    changed = changed_paths_since(conn, log, cached.generation, limit=max_paths)
+    return changed if len(changed) <= max_paths else None
+
+
 def peek_sidecar_token(
     path: Path, *, generation_key: str = "generation", nonblocking: bool = False
 ) -> tuple[int, int, int] | None:

@@ -312,12 +312,20 @@ class _Publisher:
             self.dirty = None if self.dirty == dirty else (now, self.dirty[1])
 
     def watch(self):
+        from . import replica
         from .takeover import replica_watch_signature
 
-        signature = replica_watch_signature(self.runtime.root)
-        if signature == self.signature:
-            return
-        state = self.runtime.replica_state(signature)
+        # Hashing the replica holds it open, and on Windows that open has no share-delete, so a
+        # publication's delete-access open of the same file is refused (IO_REFUSED). Hash only while
+        # no publication runs; a busy tick keeps the old signature and rechecks. The watch never takes
+        # the publication's serial lock: a coalesced publication that finds it taken skips its window.
+        with replica.watch_turn(self.runtime.root) as free:
+            if not free:
+                return
+            signature = replica_watch_signature(self.runtime.root)
+            if signature == self.signature:
+                return
+            state = self.runtime.replica_state(signature)
         self.signature = signature
         with self.condition:
             self.adopted = state == "adopted"

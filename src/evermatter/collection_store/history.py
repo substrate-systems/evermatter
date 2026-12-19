@@ -689,7 +689,7 @@ def release_inputs(root):
 class PageContext:
     """One release projector; retained windows contain only bounded scalar evidence."""
 
-    def __init__(self, conn, root, manifest, *, cache=None, through=None):
+    def __init__(self, conn, root, manifest, *, cache=None, through=None, contract=None):
         from ..governance import membership
         from ..vault_store import sensitivity_lineage
         from . import governance
@@ -705,8 +705,10 @@ class PageContext:
         if self.policy.blocked:
             governance.OperationAuthorization.refuse()
         self.membership = membership
+        if contract is None:
+            contract = governance.subject_factory(conn, manifest.collection_id, "unbound")
         (self.path, self.source, self.layout, self.view_mode, self.metadata, self.declared,
-         self.make, raw, version, digest) = governance.subject_factory(conn, manifest.collection_id, "unbound")
+         self.make, raw, version, digest) = contract
         self.manifest_subject = self.make(self.path, None, self.path, "collection", raw, version, digest, "manifest")
         basis = self.manifest_subject.basis
         # An event shows a row's earlier versions, so it reads the classes they held too (the history companion).

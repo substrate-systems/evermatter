@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from . import freshness, install_names, privacy_log, request_budget
 from .find_types import ParsedPage
 from .kbdir import managed_root, managed_split, outside_managed_root
+from .project_membership import all_projects as all_projects
 from .vault import _FM_PATTERN as FRONTMATTER_PATTERN
 from .vault import (
     CORPUS_EXCLUDED_DIR_NAMES,
@@ -540,6 +541,16 @@ def store_serves(vault_root: Path) -> bool:
     from .vault_store import mode
 
     return mode.store_mode_for_reads(vault_root)
+
+
+def file_events_serve(vault_root: Path, scope: str) -> bool:
+    """Whether ``scope``'s registry of file events names every change to this vault's pages.
+
+    Never in store mode: the importer settles writes there and nothing maintains the registry, yet a
+    worker promoted from standby rebaselines it live, so ``freshness.is_live`` alone says yes for ever.
+    Every check of "do file events prove this" asks here, not ``is_live``.
+    """
+    return not store_serves(vault_root) and freshness.is_live(vault_root, scope)
 
 
 def corpus_paths(
@@ -1444,35 +1455,3 @@ def passes_filters(
         if exclude_file_types and kind in {ft.lower() for ft in exclude_file_types}:
             return False
     return True
-
-
-def all_projects(fm: dict) -> set[str]:
-    """Every project a page's `project` and `projects` keys name.
-
-    Frozen frontmatter holds a YAML list as a tuple (`semantic_contract`), and an unquoted
-    wikilink (`[[travel]]`) parses as a nested list, so sequences and sets are read item by
-    item at any depth: `str()` of a container is one wrong key that no page names. A mapping
-    names no project, and neither does a boolean (YAML reads `project: no` or `yes` as one) or
-    another false value, which the rule before item-by-item reading skipped too. A YAML alias
-    cycle (`&p [*p]`) is skipped.
-    """
-    out: set[str] = set()
-    reading: set[int] = set()
-
-    def add(value: object) -> None:
-        if isinstance(value, str):  # the common case first: one plain project name
-            if value:
-                out.add(value)
-        elif isinstance(value, (list, tuple, set, frozenset)):
-            if id(value) in reading:
-                return
-            reading.add(id(value))
-            for item in value:
-                add(item)
-            reading.discard(id(value))
-        elif value and not isinstance(value, (bool, Mapping)):
-            out.add(str(value))
-
-    add(fm.get("project"))
-    add(fm.get("projects"))
-    return out
