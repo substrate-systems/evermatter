@@ -493,6 +493,23 @@ def test_a_kept_save_whose_redeem_was_refused_with_overrides_says_wherever_it_is
     assert [save.get("overrides_not_kept") for save in without] == [None, None]
 
 
+def test_a_redeem_refused_with_overrides_keeps_the_refusal_words_without_the_values_it_sent(
+    vault: Path, monkeypatch,
+) -> None:
+    """Defect: a refused redeem that sent overrides stored only "Correct the input and send your overrides again",
+    so every later notice of the kept save named no field to change."""
+    mcp, ref = _kept_record(vault, monkeypatch)
+    link = "https://files.example.test/upload/abc123?sig=s3cr3t"
+    _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": {"shade": link}, "why": "record the corrected entry"}))
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        stored = write_intake.read(vault, ref=ref)["queued_write"]["error"]
+
+    assert "shade" in stored["message"]
+    assert stored["overrides_fields"] == ["options", "why"]
+    assert "s3cr3t" not in str(stored) and "corrected entry" not in str(stored)
+
+
 def test_an_applied_save_keeps_nothing_of_the_overrides_that_a_refused_redeem_sent(vault: Path, monkeypatch) -> None:
     """Defect: the row kept a refused redeem's overrides after a later redeem applied the save, although an applied
     save drops its input."""

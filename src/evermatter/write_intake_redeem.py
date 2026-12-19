@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 import time
 from collections.abc import Mapping
@@ -580,14 +581,52 @@ def _uncommitted(error: Exception) -> bool:
     return write_intake_kept.commit_answer(error) is False
 
 
-def _override_refusal(code: str) -> _Ending:
-    from . import write_intake_kept
+_GENERIC_OVERRIDE_REFUSAL = "The save was refused. Correct the input and send your overrides again."
+_SENT_VALUE = "<sent value>"
+#: A link's shape, which a refusal can echo from an override's `download_url` in another spelling than the one sent.
+_LINK = re.compile(r"https?://\S+")
 
-    return write_intake_kept.KEPT, code, {
-        "code": code,
-        "message": "The save was refused. Correct the input and send your overrides again.",
-        write_intake_kept.OVERRIDES_NOT_KEPT: True,
-    }, None
+
+def _sent_strings(value: Any) -> list[str]:
+    """Every non-empty string inside an override value."""
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, Mapping):
+        return [text for item in value.values() for text in _sent_strings(item)]
+    if isinstance(value, (list, tuple)):
+        return [text for item in value for text in _sent_strings(item)]
+    return []
+
+
+def _without_sent_values(text: str, overrides: Mapping[str, Any]) -> str:
+    """`text` with every string the overrides sent, and every link, blanked."""
+    # Longest first, so a value that contains a shorter one is blanked whole.
+    for sent in sorted(set(_sent_strings(overrides)), key=len, reverse=True):
+        text = text.replace(sent, _SENT_VALUE)
+    return _LINK.sub(_SENT_VALUE, text)
+
+
+def _override_refusal(code: str, refusal: Mapping[str, Any] | None = None,
+                      overrides: Mapping[str, Any] | None = None) -> _Ending:
+    """The stored refusal of a redeem that sent overrides: its own words, without the values it sent.
+
+    The row keeps no override (`OVERRIDES_NOT_KEPT`), and a validator can echo one, so each sent string and each link
+    is blanked; the fields the overrides set are named, so the next redeem knows what to correct. A settlement retry
+    holds only the code, and falls back to the generic line.
+    """
+    from . import write_intake_kept
+    from .governance import scrubber
+
+    stored: dict[str, Any] = {"code": code, "message": _GENERIC_OVERRIDE_REFUSAL}
+    if refusal is not None and overrides is not None:
+        words = {name: _without_sent_values(str(refusal[name]), overrides)
+                 for name in ("message", "remediation") if refusal.get(name)}
+        cleaned, hit = scrubber.scrub_value(words)
+        if not hit:
+            stored.update(cleaned)
+        stored["overrides_fields"] = sorted(str(name) for name in overrides)
+    stored[write_intake_kept.OVERRIDES_NOT_KEPT] = True
+    return write_intake_kept.KEPT, code, stored, None
 
 
 def _returned(error: Exception, overrides: Any = None) -> _Ending:
@@ -604,7 +643,8 @@ def _returned(error: Exception, overrides: Any = None) -> _Ending:
         if refusal.get(name) is not None
     }
     if overrides:
-        return _override_refusal(str(refusal.get("code") or "OP_ERROR"))
+        return _override_refusal(str(refusal.get("code") or "OP_ERROR"), refusal,
+                                 overrides if isinstance(overrides, Mapping) else {})
     return write_intake_kept.KEPT, str(refusal.get("code") or "OP_ERROR"), stored, None
 
 
