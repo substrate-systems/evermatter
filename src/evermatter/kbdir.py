@@ -306,7 +306,9 @@ def managed_form(path: str, *, layout: Layout | str | None = None) -> str:
 
 def stays_in_vault(path: str) -> bool:
     """Whether a link's path can name a vault page: one that leaves the vault names none, also when its file exists."""
-    return not path.startswith("/") and ".." not in path.split("/")
+    # A text check before resolution: a Windows path may use backslashes and a drive, so both count.
+    parts = path.replace("\\", "/").split("/")
+    return not path.startswith(("/", "\\")) and ":" not in parts[0] and ".." not in parts
 
 
 def managed_relative(path: str, *, layout: Layout | str | None = None) -> str:

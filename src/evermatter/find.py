@@ -68,7 +68,7 @@ from .find_types import (
     SemanticUnitHit,
 )
 from .governance import policy as governance_policy
-from .kbdir import managed_form, managed_root, managed_split, managed_splitter, stays_in_vault
+from .kbdir import managed_root, managed_split, managed_splitter
 from .published_admission import AdmittedPredicate
 
 if TYPE_CHECKING:
@@ -7619,7 +7619,9 @@ def _beyond_literal(
                 visible=lambda path: (admitted_paths is None or path in admitted_paths) and recall.visible(path),
             )
             if successor is not None and successor.rel_path not in ordered and may_answer(successor):
-                if successor.rel_path not in matched:
+                # A literal group whose match came from a child, such as a withheld frame, must not speak for it.
+                literal = matched.get(successor.rel_path)
+                if literal is None or literal.source_path != successor.rel_path:
                     recall.linked[successor.rel_path] = group.path
                     matched[successor.rel_path] = _page_group(successor, successor)
                 ordered[successor.rel_path] = matched[successor.rel_path]
@@ -7633,25 +7635,24 @@ def _current_successor(
 ) -> ParsedPage | None:
     """The current page at the end of a superseded page's links, or None.
 
-    It follows the first link of each page, as `evolution` does. A link is written from the vault's root or,
-    when the managed folder is opened as its own vault, from that folder, so both are tried, as egress does.
-    A page that `visible` refuses reads as a link to nothing, so the chain never crosses it or shows that it
-    exists.
+    It follows the first link of each page, as `evolution` does. The vault's own link resolver reads the link,
+    so every spelling that a writer or `audit_fix` puts there names its page: a path from the vault's root or
+    the managed folder, or the shortest unique name. A page that `visible` refuses reads as a link to nothing,
+    so the chain never crosses it or shows that it exists.
     """
-    from . import context_pack
+    from . import vault
 
     page: ParsedPage | None = None
     seen: set[str] = set()
     while links:
-        target = context_pack._wikilink_target(links[0])
-        if not target or not stays_in_vault(target):
+        canonical, unresolved = vault.normalize_wikilink(
+            links[0], reader.vault_root, resolver_factory=lambda: shared_resolver(reader.vault_root),
+            visible=visible,
+        )
+        if unresolved is not None:
             return None
-        written = target if target.endswith(".md") else f"{target}.md"
-        page = None
-        for path in dict.fromkeys((written, managed_form(written))):
-            page = reader.linked_page(path) if visible(path) else None
-            if page is not None:
-                break
+        path = f"{canonical.partition('#')[0]}.md"
+        page = reader.linked_page(path) if visible(path) else None
         if page is None or page.rel_path in seen:
             return None
         seen.add(page.rel_path)
@@ -7995,9 +7996,11 @@ def _find_keyword(
         recall, scope=scope, limit=limit, eligible_paths=eligible_paths, admitted_paths=admitted_paths,
         freshness_key=freshness_key, repair=lexical_repair, failed_out=failed_out, timings=timings,
     )
-    # A ranked page is here for its own rank: the literal hit in `by_path` can come from a child that is withheld.
+    # A ranked page or an added successor is here for itself: the literal hit in `by_path` can come from a child
+    # that is withheld.
     answer = (
-        (None if group.path in ranked else by_path.get(group.path)) or reader.hit(group, ranked, recall.linked)
+        (None if group.path in ranked or group.path in recall.linked else by_path.get(group.path))
+        or reader.hit(group, ranked, recall.linked)
         for group in groups
     )
     return [hit for hit in answer if hit is not None]

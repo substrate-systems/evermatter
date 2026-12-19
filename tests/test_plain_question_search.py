@@ -42,9 +42,14 @@ PRIVATE_BADGE_LINK = f"[[{PRIVATE_BADGE[:-3]}]]"
 SITE_RULES_LINK = f"[[{SITE_RULES[:-3]}]]"
 OLD_KILN = f"{NOTES}/Kiln rota 2024.md"
 NEW_KILN = f"{NOTES}/Kiln rota 2025.md"
+OLD_SHED = f"{NOTES}/Shed key 2024.md"
+NEW_SHED = f"{NOTES}/Shed key 2025.md"
 OLD_STRAY = f"{NOTES}/Stray link.md"
 DOCK_CLIP = f"{NOTES}/Dock.mp4"
 DOCK = f"{DOCK_CLIP}.md"
+YARD_CLIP = f"{NOTES}/Yard.mp4"
+YARD = f"{YARD_CLIP}.md"
+OLD_YARD = f"{NOTES}/Yard rota.md"
 
 PAGES = {
     COURIER: ("updated: 2025-01-01", "Larkline is the courier that takes our parcels to other countries."),
@@ -84,6 +89,12 @@ PAGES = {
         "The glazing rota starts on Monday.",
     ),
     NEW_KILN: ("updated: 2025-01-29\nstatus: active", "Firing now begins midweek."),
+    # The link text that a writer or a link repair leaves when the name is unique: the page's name alone.
+    OLD_SHED: (
+        f'updated: 2025-01-29\nstatus: superseded\nsuperseded_by:\n  - "[[{NEW_SHED.rsplit("/", 1)[-1][:-3]}]]"',
+        "The shed key hangs by the door.",
+    ),
+    NEW_SHED: ("updated: 2025-01-30\nstatus: active", "The office keeps it now."),
     OLD_STRAY: (
         'updated: 2025-01-30\nstatus: superseded\nsuperseded_by:\n  - "[[../outside]]"', "The awning folds at dusk.",
     ),
@@ -92,6 +103,16 @@ PAGES = {
     f"{PRIVATE}/dock-frame.jpg.md": (
         f"updated: 2025-01-31\nparent_media: {DOCK_CLIP}\nmedia_file: {PRIVATE}/dock-frame.jpg\nframe_ts: 1.0",
         "zebra walrus",
+    ),
+    # `external` may see the replacing video's page and not the frame that holds the question's words. The old
+    # page was touched last, so it leads and brings its successor in.
+    OLD_YARD: (
+        f'updated: 2025-02-04\nstatus: superseded\nsuperseded_by:\n  - "[[{YARD[:-3]}]]"', "The heron crossing rota.",
+    ),
+    YARD: (f"updated: 2025-02-03\nstatus: active\nmedia_file: {YARD_CLIP}", "A clip about the yard."),
+    f"{PRIVATE}/yard-frame.jpg.md": (
+        f"updated: 2025-02-03\nparent_media: {YARD_CLIP}\nmedia_file: {PRIVATE}/yard-frame.jpg\nframe_ts: 1.0",
+        "heron crossing",
     ),
     # Each is a better match for the forklift question than the site rules are.
     **{
@@ -223,6 +244,20 @@ def test_a_match_in_a_withheld_frame_leaves_no_trace_on_its_video(post) -> None:
 def test_a_successor_named_from_the_managed_folder_is_found(post) -> None:
     """In a vault whose managed folder is opened on its own, no superseded page led to its replacement."""
     assert _paths(post, "glazing rota Monday", limit=1) == [NEW_KILN]
+
+
+@pytest.mark.parametrize("who", [OWNER, EXTERNAL], ids=["owner", "external"])
+def test_a_successor_named_by_its_name_alone_is_found(post, who) -> None:
+    """A link repair shortens a successor link to the page's name, and search then lost the successor."""
+    assert _paths(post, "shed key hangs door", who, limit=1) == [NEW_SHED]
+
+
+def test_an_added_successor_speaks_for_itself_and_not_for_a_withheld_frame(post) -> None:
+    """In file mode the successor came back with the frame's empty trace instead of its own text."""
+    hits = {hit["path"]: hit for hit in _answer(post, "heron crossing", EXTERNAL, limit=5)}
+
+    assert hits[YARD]["match"] == {"kind": "successor", "of": OLD_YARD}
+    assert "clip about the yard" in hits[YARD]["excerpt"]
 
 
 def test_a_successor_link_that_leaves_the_vault_names_no_page(post) -> None:
