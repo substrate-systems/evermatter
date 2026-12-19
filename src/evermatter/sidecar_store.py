@@ -44,11 +44,20 @@ def indexing(vault_root: Path, work: Callable[[], _Result]) -> _Result:
     The removal clears each index once. A writer that read the Source before the commit, with a model pass between its
     read and its write, would put the text back after that (OpenSpec remove-saved-source, D3).
     """
+    noted = _latest_removal(vault_root)
     while True:
-        token = _INDEXING.set((vault_root, _latest_removal(vault_root)))
+        token = _INDEXING.set((vault_root, noted))
         try:
             return work()
-        except ReadBeforeRemoval:
+        except ReadBeforeRemoval as refused:
+            before, noted = noted, _latest_removal(vault_root)
+            if noted == before:
+                # A request keeps the revision that it began with, so it would read the same pages again.
+                from .collection_store.connection import CollectionStoreError
+
+                raise CollectionStoreError(
+                    "VAULT_STORE_SNAPSHOT_CHANGED", "a Source was removed during this request; retry the request",
+                ) from refused
             log.info("a Source was removed while an index was being written; reading the pages again")
         finally:
             _INDEXING.reset(token)
@@ -57,15 +66,21 @@ def indexing(vault_root: Path, work: Callable[[], _Result]) -> _Result:
 def require_unchanged() -> None:
     """Refuse the write when a removal came since ``indexing`` began. Call it under the index's write lock, so that a
     removal that comes later has to wait for the rows before it clears them."""
-    if (noted := _INDEXING.get()) is not None and _latest_removal(noted[0]) != noted[1]:
+    if (noted := _INDEXING.get()) is not None and _latest_removal(noted[0], now=True) != noted[1]:
         raise ReadBeforeRemoval
 
 
-def _latest_removal(vault_root: Path) -> int:
-    from .vault_store import removal
+def _latest_removal(vault_root: Path, *, now: bool = False) -> int:
+    """The latest removal that the pages read here can know of, or with ``now`` the latest that the store holds.
 
-    with removal.reader(vault_root) as conn:
-        return 0 if conn is None else removal.latest(conn)
+    Inside a request the first one comes from the request's own view, which is also what its pages are read from.
+    """
+    from .vault_store import mode, read, removal
+
+    if not mode.store_mode_for_reads(vault_root):
+        return 0
+    with read.snapshot(vault_root, join_request=not now) as view:
+        return removal.latest(view.connection)
 
 
 def apply_sidecar_pragmas(conn: sqlite3.Connection) -> None:

@@ -144,6 +144,7 @@ LINEAGE_NO_PAGE: dict[str, str] = {
     "govern_memory:simulate": "the counts of the simulated paths",
     "inspect_source_url": "the state of a URL that no Source holds",
     "list_trash": "the trash, which holds nothing",
+    "remove_source": "the refusal of an install without an owner sign-in",
     "manage_memory_file:trash-list": "the trash, which holds nothing",
     "memory_settings": "the settings",
     "plan_memory:inspect": "the planning inventory",

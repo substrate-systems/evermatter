@@ -175,6 +175,7 @@ _OPTIONAL_COMMANDS = frozenset(
         "inspect_captured_sources",
         "inspect_name_drift",
         "inspect_source_url",
+        "remove_source",
         "inspect_capture_erasure_policy",
         "erase_captured_source",
         "read_guarded_note",

@@ -55,7 +55,7 @@ def save(writer, *puts, binaries=(), origin=write.Origin.GOVERNED, **more):  # n
 def confirmed(**changes):
     fields = {
         "reference": f"evermatter://memory/{ID}", "pages": {SOURCE: sha(SOURCE_TEXT)}, "originals": {ORIGINAL: sha(PDF)},
-        "address": ADDRESS,
+        "addresses": (ADDRESS,),
     }
     return removal.Confirmed(**{**fields, **changes})
 

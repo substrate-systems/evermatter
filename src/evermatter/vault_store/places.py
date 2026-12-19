@@ -58,10 +58,14 @@ class Empty:
 
 @dataclass(frozen=True, slots=True)
 class Kept:
-    """A copy that removal does not write again, and how the owner deletes it."""
+    """A copy that removal does not write again, and how the owner deletes it.
+
+    The service makes a ``renewed`` copy again by itself, so one that is newer than the cleaning holds nothing.
+    """
 
     reason: str
     delete: str
+    renewed: bool = False
 
 
 #: How a table is cleared. A file takes `Whole` in place of `Rows`.

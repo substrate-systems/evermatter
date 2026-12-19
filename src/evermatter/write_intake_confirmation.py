@@ -17,13 +17,15 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
 from . import write_intake_settle
+from .source_removal import Review
 
 PRIVATE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
-# The form holds two opaque tokens. Bound the body before parsing it.
+# The form holds two opaque tokens and the number of the chosen button. Bound the body before parsing it.
 _FORM_BYTES = 512
 
 
-async def form_fields(request: Request) -> tuple[str, str] | None:
+async def form_fields(request: Request) -> tuple[str, str, int | None] | None:
+    """The form's transaction, its token and the number of the button, for a form with several."""
     media_type = request.headers.get("content-type", "").split(";", 1)[0].strip()
     if media_type != "application/x-www-form-urlencoded":
         return None
@@ -33,12 +35,13 @@ async def form_fields(request: Request) -> tuple[str, str] | None:
             return None
         body.extend(chunk)
     try:
-        form = parse_qs(body.decode("ascii"), strict_parsing=True, max_num_fields=2)
+        form = parse_qs(body.decode("ascii"), strict_parsing=True, max_num_fields=3)
+        choice = int(form.pop("choice")[0]) if "choice" in form else None
     except ValueError:
         return None
     if set(form) != {"txn_id", "csrf_token"}:
         return None
-    return form["txn_id"][0], form["csrf_token"][0]
+    return form["txn_id"][0], form["csrf_token"][0], choice
 
 
 def page(title: str, message: str, *, status_code: int) -> HTMLResponse:
@@ -80,14 +83,44 @@ def review_form(review: dict[str, Any], txn_id: str, csrf_token: str) -> HTMLRes
         <dt>{target_label}</dt><dd>{target}</dd>
       </dl>
       {stored}
-      <form class="button-group" method="post" action="{write_intake_settle.CONFIRM_PATH}">
-        <input type="hidden" name="txn_id" value="{escape(txn_id)}">
-        <input type="hidden" name="csrf_token" value="{escape(csrf_token)}">
-        <button class="btn-primary" type="submit">{action}</button>
-      </form>
+      {_form(f'<button class="btn-primary" type="submit">{action}</button>', txn_id, csrf_token)}
     </main>
     """
     return _page(action, content, status_code=200)
+
+
+def removal_form(review: Review, txn_id: str, csrf_token: str, *, notice: str = "") -> HTMLResponse:
+    """The page that shows what the removal of a Source takes, with one button for each thing to confirm."""
+    lists = "".join(
+        f'<h2 style="font-size: 1rem; margin-top: 1rem">{escape(heading)} ({entries["total"]})</h2>'
+        '<ul style="padding-left: 1.25rem">'
+        + "".join(f"<li>{escape(entry)}</li>" for entry in entries["first"])
+        + (f"<li>and {more} more</li>" if (more := entries["total"] - len(entries["first"])) else "") + "</ul>"
+        for heading, entries in review.lists
+    )
+    buttons = "".join(
+        f'<button class="btn-primary" type="submit" name="choice" value="{number}">{escape(option.label)}</button>'
+        for number, option in enumerate(review.options)
+    )
+    content = f"""
+    <main class="container">
+      <h1>{escape(review.heading)}</h1>
+      {f'<p role="alert"><strong>{escape(notice)}</strong></p>' if notice else ""}
+      <p>{escape(review.text)}</p>
+      <div style="text-align: left; overflow-wrap: anywhere">{lists}</div>
+      {_form(buttons, txn_id, csrf_token)}
+    </main>
+    """
+    return _page(review.heading, content, status_code=200)
+
+
+def _form(buttons: str, txn_id: str, csrf_token: str) -> str:
+    return f"""
+      <form class="button-group" method="post" action="{write_intake_settle.CONFIRM_PATH}">
+        <input type="hidden" name="txn_id" value="{escape(txn_id)}">
+        <input type="hidden" name="csrf_token" value="{escape(csrf_token)}">
+        {buttons}
+      </form>"""
 
 
 def _page(title: str, content: str, *, status_code: int) -> HTMLResponse:

@@ -126,7 +126,7 @@ def test_a_store_that_is_away_holds_up_nothing_else_and_gets_its_turn(copied, tm
 
     assert marker.state == removal.PURGING
     assert removal_replicas.stores_away(marker) == [MIRROR]
-    assert marker.work.keys() == {"places", "versions", "kept"}
+    assert marker.work.keys() == {"places", "versions", "kept", "citing", "cleaned"}
     assert PICTURE not in str(marker.work)
     assert [name for name, (state, _) in marker.work["places"].items() if state != removal_work.REMOVED] == ["replicas"]
     assert _objects(copied.first) == []

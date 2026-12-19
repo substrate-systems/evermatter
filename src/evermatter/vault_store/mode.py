@@ -280,6 +280,7 @@ STORE_FIGURES = (
     "unit_anchors",
     "case_twins",
     "sensitivity_lineage",
+    "source_removals",
     "wal",
     "collection_import",
     "listing_cache",
@@ -371,7 +372,7 @@ def _reason(error: Exception) -> str:
 def _store_figures(vault_root: Path) -> dict:
     from .. import listing_cache
     from ..collection_store import served_import
-    from . import derivation, read, rederive, sensitivity_lineage, unit_anchors, wal_record
+    from . import derivation, read, rederive, removal, sensitivity_lineage, unit_anchors, wal_record
 
     reader, _ = connection._open_read_only(
         connection.store_path(vault_root), connection.BUSY_TIMEOUT_MS
@@ -418,6 +419,7 @@ def _store_figures(vault_root: Path) -> dict:
         # Counted at this call, from the stored case keys, as of their last refresh (``case_twin_figure``).
         twins = case_twin_figure(reader) if "store_path_keys" in present else UNKNOWN
         lineage = sensitivity_lineage.figures(reader)
+        markers = removal.markers(reader) if removal.MARKERS in present else None
         # Status already reports the two parser versions at the top level.
         parser_pass = {
             key: value
@@ -452,6 +454,11 @@ def _store_figures(vault_root: Path) -> dict:
         "case_twins": twins,
         # Whether the store can prove each item's sensitivity classes, and what it cannot prove, by cause.
         "sensitivity_lineage": lineage,
+        # `sources.remove` with the old reference of the Source says what is left and opens the page for it.
+        "source_removals": UNKNOWN if markers is None else {
+            "cleaning": sum(marker.state == removal.PURGING for marker in markers),
+            "with_a_returned_file": sum(marker.returned for marker in markers),
+        },
         "wal": wal,
         "collection_import": served_import.status(vault_root),
         # This process's own listing cache, and the vault's mismatch record that every server process honours.

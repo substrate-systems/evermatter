@@ -9,11 +9,11 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from . import places, projector, relationship_files, removal, state_registry, write
+from . import ownership, places, projector, relationship_files, removal, state_registry, write
 from .removal_work import (
     Task,
     Unfinished,
@@ -33,6 +33,8 @@ if TYPE_CHECKING:
     from ..embedding_index import EmbeddingIndex
 
 _WITHIN = "IN (SELECT value FROM json_each(?1))"
+#: One unit on the store thread deletes this many original files after one look at who still files them.
+ORIGINALS_PER_UNIT = 50
 
 
 def _own(task: Task, step: str) -> Iterator[tuple[Path, places.Database]]:
@@ -48,7 +50,8 @@ def _own(task: Task, step: str) -> Iterator[tuple[Path, places.Database]]:
 
 def files(task: Task) -> None:
     """Wait for the projector, which deletes the removed files and writes the changed ones. A file that it left because
-    its bytes differ is recorded as returned. The store does not hold the receipts of corrections, so they go here."""
+    its bytes differ is recorded as returned. The store does not hold the further parts of a text or the receipts of
+    corrections, so they go here."""
     from .. import held_fs, source_corrections
 
     pages = [*task.pages, *task.rewritten, *task.marker.work.get("related", ())]
@@ -64,6 +67,9 @@ def files(task: Task) -> None:
         raise Unfinished(f"{waiting} files wait to be written or deleted")
     if held:
         raise Unfinished(f"{held} changed files wait for the owner, and the service did not write over them")
+    for rel, sha256, _ in task.marker.work.get("pages", ()):
+        if rel in free and ownership.classify(rel) is ownership.Ownership.NONE:
+            task.store(lambda _writer, rel=rel, sha256=sha256: _delete_part(task.root, rel, sha256))
     with held_fs.acquire(projector.anchor(task.root)).require() as filesystem:
         for rel in (*free, *map(relationship_files.path_for, set(free) & set(task.pages))):
             disk = projector.observe(filesystem, rel, keep_body=True)
@@ -71,6 +77,17 @@ def files(task: Task) -> None:
                 task.store(lambda writer, rel=rel, disk=disk: _note_if_returned(writer, rel, disk))
     for identity in task.identities:
         source_corrections.forget(task.root, identity)
+
+
+def _delete_part(root: Path, rel: str, sha256: str) -> None:
+    from .. import held_fs
+
+    with held_fs.acquire(projector.anchor(root)).require() as filesystem:
+        disk = projector.observe(filesystem, rel)
+        if disk is not None and disk.sha256 == sha256:
+            projector.unlink_exact(filesystem, rel, disk)
+    with suppress(OSError):  # another file still lies in the folder
+        (root / rel).parent.rmdir()
 
 
 def _note_if_returned(writer: CollectionWriter, rel: str, disk: projector.OnDisk) -> None:
@@ -176,17 +193,24 @@ def _without_bullets(text: str, names: set[str]) -> str:
 
 
 def originals(task: Task) -> None:
-    """Delete each original from the pool, with the copy that an integrity check kept, unless another record holds it."""
-    for digest in dict.fromkeys(sha256 for _, sha256 in task.originals):
-        task.store(lambda writer, digest=digest: _drop_original(task.root, writer.connection, digest))
+    """Delete each original from the pool, with the copy that an integrity check kept, unless another page files it."""
+    digests = list(dict.fromkeys(sha256 for _, sha256 in task.originals))
+    for start in range(0, len(digests), ORIGINALS_PER_UNIT):
+        batch = digests[start:start + ORIGINALS_PER_UNIT]
+        task.store(lambda writer, batch=batch: _drop_originals(task.root, writer.connection, batch))
 
 
-def _drop_original(root: Path, conn: Connection, digest: str) -> None:
-    """Runs inside the vault boundary, which a filing of the same bytes also holds until its record is there."""
+def _drop_originals(root: Path, conn: Connection, digests: list[str]) -> None:
+    """Runs inside the vault boundary, which a filing of the same bytes also holds until the store has it."""
+    held = removal.filed(conn, digests)
+    for digest in digests:
+        if digest not in held:
+            _drop_original(root, digest)
+
+
+def _drop_original(root: Path, digest: str) -> None:
     from .. import held_fs, original_fixity, original_pool
 
-    if conn.execute("SELECT 1 FROM store_binaries WHERE sha256 = ?", (digest,)).fetchone():
-        return
     original_fixity.kept_path(root, digest).unlink(missing_ok=True)
     try:
         with original_pool.open_object(root, digest, None) as source:

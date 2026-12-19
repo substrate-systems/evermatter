@@ -1846,6 +1846,11 @@ class FileWatcher:
                 "failed %d",
                 len(report.media_derived), report.media_attempted, len(report.media_failed),
             )
+        if report.returned:
+            log.warning(
+                "file watcher: left %d file(s) of a removed Source out of the store; the vault status counts them "
+                "until the owner deletes or keeps them", len(report.returned),
+            )
         for rel in report.deferred:
             self._pend_import(rel)
 

@@ -57,7 +57,7 @@ def add_page(root, address):
     importer.Importer(root).import_paths([page])
     return removal.Confirmed(
         reference="evermatter://memory/3f6f4e0a-3a39-4f5e-9f3e-5b2f3f0f9c12",
-        pages={page: sha(read.owned_bytes(root, page))}, address=address)
+        pages={page: sha(read.owned_bytes(root, page))}, addresses=(address,) if address else ())
 
 
 def test_a_link_job_from_before_the_removal_fetches_nothing(service, stored, origin):  # noqa: F811

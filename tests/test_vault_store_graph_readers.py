@@ -62,6 +62,7 @@ from evermatter import (
     request_budget,
     semantic_index,
     semantic_units,
+    sidecar_store,
     warmup,
     working_set,
     writer_lease,
@@ -378,7 +379,21 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
                 events["request_threads"].append(scope.thread)
             yield
 
+    real_latest_removal = sidecar_store._latest_removal
+    removal_checks = []
+
+    def checking_removals(vault_root, *, now=False):
+        # An index that a request writes asks the store once more for a removal since its pages were read. That is no
+        # second view of the pages.
+        removal_checks.extend([1] if now else [])
+        try:
+            return real_latest_removal(vault_root, now=now)
+        finally:
+            removal_checks.clear()
+
     def counting(*arguments, **keywords):
+        if removal_checks:
+            return real_reader(*arguments, **keywords)
         events["snapshots"].append(1)
         events["snapshot_threads"].append(threading.get_ident())
         return real_reader(*arguments, **keywords)
@@ -401,6 +416,7 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
         # The one reader that every graph_sync artifact read passes through, whichever state reader
         # or caller (the media worker included) asks for it.
         patch.setattr(graph_sync, "_read_bounded_bytes", reading_graph_state)
+        patch.setattr(sidecar_store, "_latest_removal", checking_removals)
         for owner_module, name in (
             (epistemic_graph, "graph_lag"),
             (epistemic_graph, "schedule_background_rebuild"),

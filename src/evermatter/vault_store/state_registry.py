@@ -123,9 +123,9 @@ STATE: dict[str, Database | Files] = {
     ".foreign-*": Files("a store from another machine that was put aside", Kept(
         "its history differs from this store's", "delete the file in the state folder")),
     "vault-backup/exomem-state-stage/": Files("the staged state of a backup", Kept(
-        "a backup copies the state here first", "the next backup replaces it")),
+        "a backup copies the state here first", "the next backup replaces it", renewed=True)),
     "vault-backup/sample-*/": Files("a sample that a backup check restored", Kept(
-        "a backup check restores one file here", "the next check deletes it")),
+        "a backup check restores one file here", "the next check deletes it", renewed=True)),
     "vault-backup/": Files("the record of backups", Empty("dates and results of backups, and the cache of the backup tool")),
     # ----------------------------------------------------------------------------------- what comes from the pages
     ".claims.sqlite": Database("the claims", {
@@ -254,6 +254,9 @@ STATE: dict[str, Database | Files] = {
     "collections-preflight-*/": Files("the earlier files of Records", Empty("the owner's own Records", keeps_name=True)),
     "collection-import-finish.json": Files("the earlier files of Records", NO_PAGE),
     "*.lock": Files("locks", NO_PAGE),
+    # Last, so that each copy that the code makes keeps its own entry. No code makes one that only this entry names.
+    "collections.sqlite.*": Files("a copy of the store that was put aside", Kept(
+        "the whole store was copied to the state folder by hand", "delete the file in the state folder")),
 }
 
 #: The folder that the service keeps for all its vaults.

@@ -2,9 +2,8 @@
 
 The commit lists each copy that the removed pages named (``copies``). Once no upload of the original runs, the list
 also takes what a stopped upload left, and becomes ``versions``: the store, the object and the bytes' digest. An object
-name is random, so a store deletes whole objects. Only filings of the same bytes can share one. The store's own table of
-originals names those filings, and their pages say whether one lists the object, under the vault boundary that a
-publication also holds.
+name is random, so a store deletes whole objects. Only filings of the same bytes can share one, and the page of such a
+filing lists it. That page is read in the store, under the vault boundary that a publication also holds.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 from .. import held_fs, originals
-from . import projector
+from . import projector, removal
 from .removal_work import Task, Unfinished
 
 if TYPE_CHECKING:
@@ -152,23 +151,21 @@ def _delete(task: Task, store: str, name: str, digest: str) -> str | None:
 
 
 def _shared(task: Task, ledger: MediaJobStore | None, store: str, name: str, digest: str) -> bool:
-    """Whether another filing of the same bytes lists this copy. One whose page cannot be read keeps the copy."""
-    from .. import reserved_paths
+    """Whether the page of another filing lists this copy. One whose frontmatter cannot be read keeps the copy."""
     from ..media_jobs import holder_alive
-    from ..vault import parse_frontmatter
 
     with task.read() as conn:
-        filings = [path for (path,) in conn.execute("SELECT path FROM store_binaries WHERE sha256 = ?", (digest,))]
-    for path in filings:
-        try:
-            # Each page that can belong to the filing: the page of one in the Trash still names the path it came from.
-            for _, data in originals.companion_candidates(task.root, path):
-                fields, _, _ = parse_frontmatter(data.decode("utf-8"), custody=True)
-                if any((copy.store, copy.object) == (store, name) for copy in _listed(fields)):
-                    return True
-        except (ValueError, reserved_paths.ReservedPathLeafError) as error:
-            raise Unfinished("another original with the same bytes cannot be read") from error
-    if filings and ledger is not None:
+        # A page without fields can still be a damaged companion, so its first bytes are searched for the name.
+        for (fields,) in conn.execute(
+            "SELECT frontmatter_json FROM store_pages "
+            "WHERE instr(COALESCE(frontmatter_json, CAST(substr(body, 1, 65536) AS TEXT)), ?)", (name,),
+        ):
+            if fields is None:
+                raise Unfinished("a page that names a copy of the original cannot be read")
+            if any((copy.store, copy.object) == (store, name) for copy in _listed(json.loads(fields))):
+                return True
+        filed = bool(removal.filed(conn, (digest,)))
+    if filed and ledger is not None:
         # An offload of another filing takes a hold on the copy that it is going to list.
         with closing(ledger._connect(readonly=True)) as conn:
             if any(holder_alive(*row) for row in conn.execute(

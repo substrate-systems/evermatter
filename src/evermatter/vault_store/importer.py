@@ -1338,8 +1338,8 @@ class Importer:
                 sha256,
                 body,
             )
-        if not held:
-            report.returned.append(rel)
+        if not held:  # the queued delete of a removed Source comes first; the next look says what the file is
+            report.deferred.append(rel)
             return
         report.held.append(rel)
         log.warning(

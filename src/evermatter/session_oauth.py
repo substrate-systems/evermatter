@@ -35,7 +35,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.routing import Route
 from typing_extensions import override
 
-from . import local_ingress, write_intake_confirmation, write_intake_settle
+from . import local_ingress, source_removal, write_intake_confirmation, write_intake_settle
 from .auth_sessions import (
     ACCESS_TOKEN_TTL_SECONDS,
     InvalidRefreshToken,
@@ -69,6 +69,8 @@ class _ReviewTransaction(BaseModel):
     verifier: str
     expires_at: float
     owner_id: int | None = None
+    #: A digest of what the page showed, when the decision is about a list.
+    shown: str | None = None
 
 
 class EvermatterSessionAccessToken(AccessToken):
@@ -454,10 +456,17 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
 
     @staticmethod
     def _review_stale(error: OpError) -> HTMLResponse:
+        # The link still works after another refusal, such as a deletion of the same page that has not finished.
+        stale = error.code in ("CONFIRM_LINK_STALE", "KEPT_DECISION_UNAVAILABLE")
         return write_intake_confirmation.page(
-            "Confirmation link unavailable", f"{error.message} {error.remediation}",
-            status_code=410,
+            "Confirmation link unavailable" if stale else "Nothing was changed",
+            f"{error.message} {error.remediation}", status_code=410 if stale else 409,
         )
+
+    @staticmethod
+    def _review_of(link: str):
+        """The module that prepared this link. Each one offers `preview` and `confirm`."""
+        return source_removal if source_removal.is_link(link) else write_intake_settle
 
     async def _bound_review(self, request: Request, txn_id: str,
                             key: str) -> _ReviewTransaction | None:
@@ -480,7 +489,7 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
         link = request.query_params.get("link", "")
         try:
             # Validate possession before allocating OAuth state. This reads no stored input.
-            await run_in_threadpool(write_intake_settle.preview, vault_root, link, details=False)
+            await run_in_threadpool(self._review_of(link).preview, vault_root, link, details=False)
         except OpError as error:
             return self._review_stale(error)
         txn_id = _REVIEW_STATE_PREFIX + secrets.token_urlsafe(32)
@@ -516,10 +525,16 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
         proved_owner = proof["exomem_identity"]["github_user_id"]
         if proved_owner != owner_id or self._review_owner_id() != owner_id:
             return self._review_denied()
+        return await self._review_page(vault_root, txn_id, transaction.model_copy(update={"owner_id": owner_id}))
+
+    async def _review_page(
+        self, vault_root: Path, txn_id: str, transaction: _ReviewTransaction, *, notice: str = "",
+    ) -> HTMLResponse:
+        """The form for a signed-in owner, with what the store holds now."""
         try:
             with request_scope(owner_principal(surface="review-confirmation")):
                 review = await run_in_threadpool(
-                    write_intake_settle.preview, vault_root, transaction.link, details=True,
+                    self._review_of(transaction.link).preview, vault_root, transaction.link, details=True,
                 )
         except OpError as error:
             return self._review_stale(error)
@@ -533,11 +548,12 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
                                                         expires_at=transaction.expires_at), ttl=ttl,
         )
         # A late OAuth callback cannot recreate a consumed form. It can only take the login key.
-        await self._review_transactions.put(
-            key=f"form:{txn_id}", value=transaction.model_copy(update={"owner_id": owner_id}),
-            ttl=ttl,
-        )
-        response = write_intake_confirmation.review_form(review, txn_id, csrf)
+        if isinstance(review, source_removal.Review):
+            transaction = transaction.model_copy(update={"shown": review.shown})
+            response = write_intake_confirmation.removal_form(review, txn_id, csrf, notice=notice)
+        else:
+            response = write_intake_confirmation.review_form(review, txn_id, csrf)
+        await self._review_transactions.put(key=f"form:{txn_id}", value=transaction, ttl=ttl)
         self._set_consent_state_cookie(response, csrf, txn_id, now)
         return response
 
@@ -547,7 +563,7 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
         fields = await write_intake_confirmation.form_fields(request)
         if fields is None:
             return self._review_denied()
-        txn_id, csrf = fields
+        txn_id, csrf, choice = fields
         if not txn_id.startswith(_REVIEW_STATE_PREFIX):
             return self._review_denied()
         key = f"form:{txn_id}"
@@ -565,14 +581,24 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
             return self._review_denied()
         await self._consent_csrf_store.delete(key=csrf_key)
         try:
-            result = await run_in_threadpool(
-                write_intake_settle.confirm, vault_root, transaction.link,
-            )
+            if source_removal.is_link(transaction.link):
+                with request_scope(owner_principal(surface="review-confirmation")):
+                    result = await run_in_threadpool(
+                        source_removal.confirm, vault_root, transaction.link, shown=transaction.shown, choice=choice,
+                    )
+            else:
+                result = await run_in_threadpool(write_intake_settle.confirm, vault_root, transaction.link)
             response = write_intake_confirmation.page(
                 "Decision complete", result["user_summary"], status_code=200,
             )
         except OpError as error:
-            response = self._review_stale(error)
+            if error.code == source_removal.CHANGED:
+                # The owner is still signed in here, so the new list comes as a new form with a new token.
+                response = await self._review_page(vault_root, txn_id, transaction, notice=error.message)
+                if response.status_code == 200:
+                    return response
+            else:
+                response = self._review_stale(error)
         self._clear_consent_state_for_transaction(request, response, txn_id, include_legacy=False)
         self._clear_consent_binding_cookie(request, response, txn_id)
         return response

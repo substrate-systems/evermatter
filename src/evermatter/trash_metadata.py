@@ -169,6 +169,12 @@ def _backlink(fields: dict[str, object]) -> str | None:
     return path
 
 
+def retired_payload(fields: dict[str, object]) -> str | None:
+    """Where the Trash holds an original that was deleted without its page, as that page names it."""
+    metadata = _backlink(fields)
+    return None if metadata is None else metadata[:-len(METADATA_SUFFIX)]
+
+
 def _companion_fields(text: str | None) -> dict[str, object]:
     from .vault import MALFORMED_FRONTMATTER_ERRORS, parse_frontmatter
 
@@ -471,6 +477,19 @@ class PlacementCensus:
                     raise PlacementChanged(path, "the store records a Trash placement that the disk lacks") from error
                 self.placements[root] = None
         return self.placements[root]
+
+    def origin(self, path: str) -> str | None:
+        """Where an item of the Trash was before its deletion, or None when no placement that can be read says so."""
+        current = PurePosixPath(path)
+        for root in (current, current.with_suffix(""), *current.parents):
+            if not is_inside_trash(root.as_posix()):
+                break
+            try:
+                if (placement := self._placement(root.as_posix())) is not None:
+                    return original_path(placement, trash_root=root.as_posix(), current_path=path)
+            except (ValueError, reserved_paths.ReservedPathLeafError):
+                return None
+        return None
 
     def retirement(self, binary: str) -> Retirement | None:
         """Read only the named Trash placement; the caller supplies its current binding."""

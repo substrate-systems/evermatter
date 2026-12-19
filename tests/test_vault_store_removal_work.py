@@ -34,7 +34,7 @@ from evermatter import (
     working_set_index,
     writer_lease,
 )
-from evermatter.vault_store import derivation, held, removal, removal_work
+from evermatter.vault_store import derivation, held, importer, removal, removal_work
 
 #: Words that no other page holds. The title is in names that stay, so it is not one of them.
 WORDS = ("zqwumbat", "zqwdahlia", "zqwreason", "zqwaddress", "zqwtag")
@@ -77,7 +77,7 @@ def remove(root, *, originals=True):
                                     "WHERE p.path = ?", SOURCE)
     return removal.remove(root, removal.Confirmed(
         reference=f"evermatter://memory/{identity}", pages={SOURCE: sha(raw)},
-        originals={ORIGINAL: sha(PDF)} if originals else {}, address="https://example.org/zqwaddress",
+        originals={ORIGINAL: sha(PDF)} if originals else {}, addresses=("https://example.org/zqwaddress",),
     ))
 
 
@@ -231,6 +231,25 @@ def test_a_new_page_at_the_removed_path_keeps_all_that_is_its_own(stored, served
         catch_up(stored)
     with closing(embeddings.get_embedding_index(stored)._connect()) as conn:
         assert conn.execute("SELECT COUNT(*) FROM chunks WHERE file_path = ?", (SOURCE,)).fetchone()[0] > 0
+
+
+def test_a_file_that_the_owner_puts_at_a_removed_path_becomes_a_page(stored, served, writer):  # noqa: F811
+    """Defect: the file lies there before the old one was deleted, so the store holds it as an edit of a page that is
+    gone, the queued deletion waits behind it, and the removal never ends."""
+    settle(stored, writer)
+    remove(stored)
+    raw = b"---\ntitle: Harbour notes\ntype: source\nexomem_id: 0d9f4f5e-5d0e-4c39-8d7c-3a1c4c1f2a77\n---\n# Harbour notes\n"
+    (stored / SOURCE).write_bytes(raw)
+    files = importer.Importer(stored, run=lambda unit: unit(writer))
+    files.import_paths([SOURCE])
+
+    assert work(stored, writer).state == removal.REMOVED
+
+    assert held.list_held(stored) == []
+    files.import_paths([SOURCE])
+    assert (stored / SOURCE).read_bytes() == raw
+    assert store_rows(stored, "SELECT body FROM store_pages WHERE path = ?", SOURCE) == [(raw,)]
+    assert not marker_of(stored).returned
 
 
 def test_the_graph_s_record_of_past_saves_stays(stored, served, writer):  # noqa: F811

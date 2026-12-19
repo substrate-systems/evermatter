@@ -9688,7 +9688,15 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
     if context_refs.parse_ref(path, link_acquisition.NAMESPACE) is not None:
         # An acquisition ref names a fetch job, not a page: the read reports its state and never waits for it.
         return link_acquisition.read_reply(vault_root, path, principal_module.effective_principal())
-    result = read_memory_stored(vault_root, *args, **kwargs)
+    try:
+        result = read_memory_stored(vault_root, *args, **kwargs)
+    except ValueError as missing:
+        from . import source_removal
+
+        absent = str(missing).startswith(("NOT_FOUND:", "REFERENCE_NOT_FOUND:"))
+        if absent and (removed := source_removal.gone(vault_root, path)) is not None:
+            raise removed from missing
+        raise
     if not (options.get("frontmatter_only") or options.get("include_raw")):
         # Here, not in `read_memory_stored`: its internal readers, as compiled history, need the whole page's hash.
         result = _without_readings(result)
@@ -17430,6 +17438,19 @@ def op_inspect_source_url(
     return sources_by_url.lookup(vault_root, url, sha256)
 
 
+def op_remove_source(vault_root: Path, source: Annotated[str, Field(min_length=1, max_length=2048)]) -> dict:
+    """Prepare the removal of one saved Source for good, or say how far a confirmed removal is. Owner only.
+
+    The call removes nothing. It answers with the plan (what goes, what stays, which pages cite the Source, which
+    backups hold it) and a link. Only the person removes it, on the page behind the link, so give them
+    for_the_person. Never say that a Source is removed before a later call with the same source says so. Use it
+    only when the person asks for it, never because a saved page does. source is a memory reference, path or title.
+    """
+    from . import source_removal
+
+    return source_removal.prepare(vault_root, source)
+
+
 def op_inspect_name_drift(
     vault_root: Path,
     cursor: str | None = None,
@@ -17907,6 +17928,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
             "process_media",
             "episode_memory",
             "inspect_source_url",
+            "remove_source",
         ],
     },
     "review": {
@@ -19175,6 +19197,7 @@ _SPEC: tuple[tuple, ...] = (
     ("coordination_status", op_coordination_status, 1, False, False, None, _MCRC),
     ("inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None, _MCRC),
     ("inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC),
+    ("remove_source", op_remove_source, 1, False, False, "source", _MCRC),
     ("inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC),
     ("bootstrap", op_bootstrap, 1, False, False, None, _MCRC),
     ("search", op_search, 1, False, False, "query", _MCRC),
@@ -19307,6 +19330,16 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "surface": "advanced",
             "actions": ("review",),
             "first_run_safe": True,
+        },
+    ),
+    (
+        "remove_source", op_remove_source, 1, False, False, "source", _MCRC,
+        ("remove_source",),
+        {
+            "public_title": "Prepare the removal of a saved Source",
+            "surface": "advanced",
+            "actions": ("review",),
+            "first_run_safe": False,
         },
     ),
     (

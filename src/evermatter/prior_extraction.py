@@ -23,6 +23,7 @@ from . import (
     preserve,
     speaker_names,
     temporal,
+    transcript_links,
 )
 from .asr_facts import AsrFacts
 from .capture_metadata import CaptureFacts
@@ -175,6 +176,9 @@ def render(
     tags = [tag for tag in listed_tags if isinstance(tag, str)] if isinstance(listed_tags, list) else []
     title = f"Prior extraction {ordinal}: {artifact_name}"
     superseded = lifecycle_statuses.pack_status_for_class("superseded")
+    # The words of a transcript stay known as its words, so a removal of the transcript finds this copy too.
+    copied = [f"{key}: {yaml_scalar(frontmatter[key])}" for key in (transcript_links.TEXT_FROM,)
+              if isinstance(frontmatter.get(key), str)]
     lines = [
         "---",
         *inherited,
@@ -186,6 +190,7 @@ def render(
         f'  - "[[{sidecar_link}]]"',
         f"updated: {date_iso}",
         *extraction,
+        *copied,
         *preserve._part_field_lines(parts),
         "tags: [" + ", ".join(yaml_scalar(tag) for tag in tags) + "]",
         "ingested_into: []",

@@ -85,6 +85,7 @@ SAMPLES = {
     "inspect_capture_erasure_policy": {"system": "archive"},
     "inspect_name_drift": {},
     "inspect_source_url": {"url": "https://example.test/posts/1"},
+    "remove_source": {"source": SOURCE},
     "bootstrap": {},
     "search": {"query": "lighthouse"},
     "fetch": {"id": CLAIM},
@@ -343,6 +344,7 @@ PATH_POLICY_SAMPLES = frozenset({
 # Every caller may see the untagged CSV dataset collection; structured-files refuses it as non-Markdown storage.
 OWNER_REFUSALS = {
     "manage_packs:preview": "PACK_SOURCE_NOT_FOUND:",
+    "remove_source": "SOURCE_REMOVAL_UNAVAILABLE:",
     "get_video_frames": "NOT_A_VIDEO:",
     "read_media": "NOT_A_VIDEO:",
     "adoption_studio:status": "RUN_NOT_FOUND:",
@@ -813,6 +815,10 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
             with scope():
                 expected[caller] = comparable(answer(command, vault, arguments, source_schema), inbound_links=links)
         assert expected["owner"]["mutated"] is False and expected["owner"]["pages"], expected["owner"]
+    if sample == "remove_source":
+        # Each caller is refused in both modes. The owner's refusal in store mode names the sign-in that is missing.
+        expected["owner"]["reason"] = (
+            "SOURCE_REMOVAL_UNAVAILABLE: Nothing was removed: the owner sign-in that confirms it is missing.")
     if sample == "observe_memory:supersede":
         # The store preview binds a stored relationship to its transition token.
         for caller, scope in callers.items():

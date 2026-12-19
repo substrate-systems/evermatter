@@ -5,7 +5,7 @@ is data, not code. The governed pointer write reads this registry to decide whic
 values it may change on a page in an append-only tree, so the pointer set is part of the
 append-only contract: a field gains a role only in the shipped pack, through review. A
 vault overlay or a schema save may retire a shipped field, and nothing else. Code knows
-only the closed `role`, `writer`, `carries`, `shape` and `source` values.
+only the closed `role`, `writer`, `carries`, `shape`, `erase` and `source` values.
 
 A `provenance` field records where an imported file came from. Filing writes it onto each
 Source of a stage whose series file states an origin; `source` says where the value comes
@@ -71,6 +71,14 @@ CARRIES = frozenset({CARRIES_PROJECT_KEY, CARRIES_PAGE_LINK})
 SHAPE_LIST = "list"
 # nosemgrep: ep-word-set -- The closed attribute values that the registry schema fixes, not vocabulary.
 SHAPES = frozenset({SHAPE_LIST})
+#: The closed `erase` values: what the removal of a Source does over a pointer field (`source_removal`). Every
+#: pointer declares one, so a new field cannot leave a page or a copied text behind unnoticed.
+ERASE_WITH_PARENT = "with-parent"
+ERASE_WITH_LAST_OWNER = "with-last-owner"
+ERASE_COPIED_TEXT = "copied-text"
+ERASE_STAYS = "stays"
+# nosemgrep: ep-word-set -- The closed attribute values that the registry schema fixes, not vocabulary.
+ERASES = frozenset({ERASE_WITH_PARENT, ERASE_WITH_LAST_OWNER, ERASE_COPIED_TEXT, ERASE_STAYS})
 PACK = "page-fields.yaml"
 #: The attribute names that every field takes, and the two that only a provenance field takes. The pointer-only
 #: names are what the schema's attribute set holds beyond these (`_POINTER_ONLY_ATTRIBUTES`, below `SPEC`).
@@ -149,6 +157,13 @@ def _check_role_attributes(attributes: Mapping[str, Any]) -> None:
             raise registry.RegistryError("INVALID_PAGE_FIELD: only a link field names a link record key")
     elif _PROVENANCE_ONLY_ATTRIBUTES & attributes.keys():
         raise registry.RegistryError("INVALID_PAGE_FIELD: only a provenance field takes source or envelope")
+    else:
+        if attributes.get("erase") not in ERASES:
+            raise registry.RegistryError(
+                "INVALID_PAGE_FIELD: erase must be one of " + ", ".join(sorted(ERASES)))
+        key = attributes.get("link_key")
+        if "link_key" in attributes and (not isinstance(key, str) or not key or len(key) > _MAX_FIELD_CHARS):
+            raise registry.RegistryError("INVALID_PAGE_FIELD: link_key names one key of the field's value")
 
 
 def _meaning(entry: registry.Entry) -> dict[str, Any]:
@@ -199,11 +214,12 @@ SPEC = registry.RegistrySpec(
     adapter=_Adapter(PACK, lambda: SPEC, _check),
     fields=frozenset({"label", "description", "status", "attributes"}),
     # The page-fields schema fixes these attribute names.
-    attributes=frozenset({"field", "role", "writer", "carries", "shape", "source", "envelope", "link"}),
+    attributes=frozenset({
+        "field", "role", "writer", "carries", "shape", "erase", "link_key", "source", "envelope", "link"}),
     immutable=frozenset(
         {
             "attributes.field", "attributes.role", "attributes.writer", "attributes.carries",
-            "attributes.shape", "attributes.source", "attributes.envelope", "attributes.link",
+            "attributes.shape", "attributes.erase", "attributes.link_key", "attributes.source", "attributes.envelope", "attributes.link",
         }
     ),
     # Agents meet pointer fields only through a pointer write's refusal, not the bootstrap.
@@ -237,6 +253,26 @@ SHIPPED_IDENTITY_FIELDS = frozenset(
     entry.attributes["field"]
     for entry in registry.pack_entries(PACK)
     if entry.attributes.get("role") == IDENTITY_ROLE
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ErasedPointer:
+    """A shipped pointer field that a removal follows: its `erase` value, and where its value holds the link.
+
+    `link_key` names the key of a value that is a mapping, else it is None.
+    """
+
+    field: str
+    erase: str
+    link_key: str | None
+
+
+# A field that a vault retired is still on the pages that were written before, so the shipped entries decide.
+ERASED_POINTERS = tuple(
+    ErasedPointer(entry.attributes["field"], entry.attributes["erase"], entry.attributes.get("link_key"))
+    for entry in registry.pack_entries(PACK)
+    if entry.attributes.get("role") == POINTER_ROLE and entry.attributes["erase"] != ERASE_STAYS
 )
 
 

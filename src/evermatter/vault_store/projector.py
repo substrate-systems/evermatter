@@ -1640,12 +1640,15 @@ def record_held(
     """Hold ``rel`` for a person to resolve, inside the caller's transaction.
 
     One row for each path: a second outside change replaces the bytes and keeps the first
-    detection time, so a person's repeated saves are one held item. Returns False when the file is a
-    removed Source's: the store keeps no copy of it, and its removal records that a file returned.
+    detection time, so a person's repeated saves are one held item. Returns False when the file lies
+    at the path of a removed Source: the store keeps no copy of it. Its removal records that a file
+    returned, or the importer takes another file there as new once the queued delete is done.
     """
-    if kind == HELD_EDIT and removal.returned_file(tx, rel, sha256, body):
-        removal.note_returned(tx, sha256, rel)
-        return False
+    if kind == HELD_EDIT:
+        if returned := removal.returned_file(tx, rel, sha256, body):
+            removal.note_returned(tx, sha256, rel)
+        if returned or removal.vacated(tx, rel):
+            return False
     tx.execute(
         "INSERT INTO store_held(path, kind, base_revision, store_revision, sha256, "
         "body, detected_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
