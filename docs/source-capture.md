@@ -151,6 +151,73 @@ Current admitted matrices can serve resident scoring. Cold, lagging or capacity-
 Reader-held matrices retain their charge after replacement or eviction.
 The [passage reference](../benchmarks/passage-evidence/README.md) records the measured configuration and its limits.
 
+## Removal
+
+`sources.remove` removes one saved Source for good. `sources.erase`, in the next section, stays the operation of service callers.
+The vault must run in store mode, and the service needs a public address and an owner sign-in.
+Where one of them is missing, the operation does not appear in the list of operations, and a call names what is missing.
+
+### Remove a Source
+
+1. Call `inspect_memory` operation `sources.remove` with `{"source": "<reference or path>"}`. The call changes nothing.
+2. Read the plan to the owner, and give them the link in `confirm.url`.
+3. The owner opens the link, signs in and checks the list on the page.
+4. The owner chooses "Remove this Source". The page then shows the first result.
+5. Call the operation again with the same `source` while `state` is `cleaning`. It ends as `removed`, or as `copies_remain` when a copy stays.
+
+Only the owner can ask for the plan and confirm it. An agent cannot confirm: the operation takes no confirmation, and only the owner's sign-in opens the page.
+The link works once and ends after 24 hours. If the Source or the list changed after the page showed it, the page refuses, removes nothing and shows the new list.
+
+### What goes and what stays
+
+The plan and the page count every entry and show the first ten of a long list.
+
+- **Goes:** the Source's page, its originals, the further parts of a long text, the pages that only it owns, such as a discussion page, and every earlier version of these.
+- **Stays, without the copied text:** a recording that copied its text from the removed Source.
+- **Stays:** a page that cites the Source. It can still quote the Source, so the reply lists it.
+- **Stays:** the content of an original that another Source also keeps. The plan names that Source.
+
+Removal goes past the trash. No operation brings the Source back.
+
+### What the reply says
+
+The first sentence of `user_summary` has one of three forms:
+
+1. The Source is removed.
+2. The Source is removed from Evermatter, and copies remain in the named places, each with its end date or with "no end date".
+3. The Source is gone from reading and search, but the named places still hold it or could not be checked.
+
+`left` gives each place that is not clean: `remaining` is a copy that stays, and `unknown` is a check that failed.
+`name_stays` lists the places that can keep the Source's name, such as the history of changes.
+The work continues after a restart. `sources.remove` with the old reference always reports how far it is.
+
+Scraps of the Source's text can remain inside Evermatter's database files and in later backups. No read or search reaches them. The plan, the page and each reply say this.
+
+### Copies that the service cannot remove
+
+- **Backups.** The reply gives the latest date on which the keep rules end the last backup with the Source. A restored backup brings the Source back.
+- **A replica store whose key cannot delete.** The reply names the store. Delete the object there.
+- **A replica store that is away.** The work waits for it. The owner can open a new link and stop waiting, and the copy there then stays.
+- **A copy of the whole store in the state folder.** The reply names it. Each backup takes an exported copy along, so delete that copy first.
+- **A folder that a rollback exported to, and a portable export.** They lie outside the places that the service can see, so the reply does not name them. Delete the files there yourself.
+
+### When the file comes back
+
+A file with the same bytes, or a file at the old path that carries the old reference, is not adopted. The reply says that a file came back, and the owner chooses on the page to delete it or to keep it as a new Source.
+A save that waited through the removal is refused. A new save of the same file or address after the removal succeeds.
+
+The record of a removal lies in the vault's store. Two copies do not have it:
+
+- a portable export from before the removal: the vault that imports it holds the Source again;
+- the synced copy of the collections, `_Collections/collections.sqlite`: a store that is rebuilt from it alone adopts a file that comes back.
+
+In both cases, remove the Source again.
+
+### Before a downgrade
+
+An earlier release does not know the record of removals. Run `sources.remove` for each removed Source, and wait while `state` is `cleaning`, before you install one.
+While the earlier release runs, a file that comes back is adopted, and a queued save or an older replica can bring the Source back. Unfinished work waits until this release runs again.
+
 ## Erasure
 
 A service caller erases one captured Source incarnation with `manage_memory` operation `sources.erase`.

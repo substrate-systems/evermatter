@@ -1369,6 +1369,8 @@ turns every store collection back into its file layout and then retires the
 store. Only the owner can export, with the service stopped on every host and the
 operator credential, `EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN`, set.
 
+If someone removed a Source, first read [Before a downgrade](source-capture.md#before-a-downgrade).
+
 1. Stop the Evermatter service on every host that serves the vault.
 2. Preview the export: `evermatter collections export --vault <vault> --dry-run`
 3. If the verdict is `blocked`, resolve each collection that the preview names, then preview again.
@@ -2630,6 +2632,8 @@ export, it records the
 shared-storage requirement in the restored archive's state first. An earlier
 release then refuses the restored archive, so it never serves pages without
 their originals.
+
+An export from before the [removal of a Source](source-capture.md#removal) brings that Source back.
 
 To restore an export:
 
