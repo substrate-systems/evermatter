@@ -168,9 +168,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `observations.move` and `observations.embed` joined the read door's enum on 2026-12-15, so an MCP client can preview a
 # move or an embed before it lands a line on a profile (relocation preview), 41 B. Round the total and the
 # inspect_memory ceiling up to the next 10 bytes.
+# `records.refresh_source` and `records.deliver_list` joined the write door's enum (add-connected-sources), 48 B,
+# and the door's description names them in one sentence, 139 B: a real model asked to pull a person's listens found
+# neither operation from the enum alone.
 # On 2026-12-14 (skill-lifecycle) edit_note gained the `revert` action and its `revision` field, create_note names the
-# skill type, and manage_memory names a skill's files. The total rounds the merged wire, 40,165 bytes, up to 10.
-TOTAL_BUDGET = 40_170
+# skill type, and manage_memory names a skill's files. The total rounds the merged wire, 40,343 bytes,
+# up to the next 10 bytes.
+TOTAL_BUDGET = 40_350
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -202,8 +206,10 @@ TOOL_CEILINGS: dict[str, int] = {
     # `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` joined the write door
     # (add-domain-packs): 2,897 B.
     # `media.attach_readings` joined it (keep-originals-exact-to-the-agent): 2,921 B.
-    # Its description names a skill's files (skill-lifecycle): 2,966 B.
-    "manage_memory": 2970,
+    # `records.refresh_source` and `records.deliver_list` joined it, and its description names them
+    # (add-connected-sources): 3,108 B.
+    # Its description names a skill's files (skill-lifecycle): 3,148 B.
+    "manage_memory": 3150,
     "memory_settings": 1030,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on

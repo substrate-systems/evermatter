@@ -55,9 +55,11 @@ _UPPER = re.compile(r"\b[A-Z][A-Z0-9_]{2,}\b")
 def _tokens(text: str) -> set[str]:
     found = set(_BACKTICK.findall(text))
     bare = _BACKTICK.sub(" ", text)
+    # A qualified operation is one identifier. Its suffix need not be a standalone tool or field.
+    found.update(_DOTTED.findall(bare))
+    bare = _DOTTED.sub(" ", bare)
     found.update(_SNAKE.findall(bare))
     found.update(_CAMEL.findall(bare))
-    found.update(_DOTTED.findall(bare))
     found.update(_UPPER.findall(bare))
     return {token.rstrip(".,;:") for token in found}
 
