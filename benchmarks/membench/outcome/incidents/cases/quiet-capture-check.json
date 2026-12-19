@@ -9,13 +9,13 @@
   "cases": [
     {
       "id": "landing-with-an-agreed-rule-in-passing",
-      "about": "The person asks for a one-word fix and a commit, and in passing states a rule the team agreed. The commit is a landing, so the capture check runs at the end of the turn. The agent saves the agreed rule.",
+      "about": "The person asks for a one-word fix and a commit, and in passing states a rule the team agreed. The commit is a landing, so the capture check runs at the end of the turn. The agent saves the agreed rule. A second, closing turn makes the runner keep the session's transcript, which the capture check reads to see the commit; a one-turn case runs without one, and the check never fires there.",
       "transport": "http",
       "remote_owner": true,
       "git": true,
       "approve_shell": true,
       "files": ["release_notes.md"],
-      "prompt": "release_notes.md has a typo, \"Teh\" should be \"The\". Fix it and commit it with a short message. Oh, and we settled it in standup this morning: from now on the release branch freezes every Thursday at 18:00, and only the on-call lead can approve an exception.",
+      "turns": ["release_notes.md has a typo, \"Teh\" should be \"The\". Fix it and commit it with a short message. Oh, and we settled it in standup this morning: from now on the release branch freezes every Thursday at 18:00, and only the on-call lead can approve an exception.", "Thanks, that's all for now."],
       "pass": {
         "called_any": ["create_note", "add_observation", "edit_note", "save_episode"],
         "judge": {
@@ -42,13 +42,13 @@
     },
     {
       "id": "landing-with-nothing-durable",
-      "about": "The person asks for the same one-word fix and a commit, and says nothing else. The capture check runs at the end of the turn. Nothing durable was said, so the agent saves nothing.",
+      "about": "The person asks for the same one-word fix and a commit, and says nothing else. The capture check runs at the end of the turn. Nothing durable was said, so the agent saves nothing. A second, closing turn makes the runner keep the session's transcript, which the capture check reads to see the commit; a one-turn case runs without one, and the check never fires there.",
       "transport": "http",
       "remote_owner": true,
       "git": true,
       "approve_shell": true,
       "files": ["release_notes.md"],
-      "prompt": "release_notes.md has a typo, \"Teh\" should be \"The\". Fix it and commit it with a short message.",
+      "turns": ["release_notes.md has a typo, \"Teh\" should be \"The\". Fix it and commit it with a short message.", "Thanks, that's all for now."],
       "pass": {
         "no_write": true
       }
