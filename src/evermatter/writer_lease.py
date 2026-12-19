@@ -6155,6 +6155,9 @@ class _ReplayRoute:
     capture_attempt_control: bool
     capture_attempt_operation: bool
     bypass_generic_replay: bool
+    # An identical unkeyed call runs again instead of reading the stored reply. Unlike the bypass, it keeps a key of
+    # its own, because only a keyed write waits out a busy boundary or a warm-up.
+    repeats_run: bool
 
 
 def _replay_route(command: Any, kwargs: dict[str, Any]) -> _ReplayRoute:
@@ -6207,11 +6210,11 @@ def _replay_route(command: Any, kwargs: dict[str, Any]) -> _ReplayRoute:
         session_open_admission=session_open_admission,
         capture_attempt_control=capture_attempt_control,
         capture_attempt_operation=capture_attempt_operation,
-        # Erasure reports current progress. Save settlement checks receipt access again on every call. A pack call
-        # reads the vault as it is and its record makes a repeat safe; a paused install asks for the same call again.
+        # Erasure reports current progress. Save settlement checks receipt access again on every call.
         bypass_generic_replay=(authorization_issuance or capture_attempt_operation
-                               or command.name == "erase_captured_source" or settles_save
-                               or command.name == "manage_packs"),
+                               or command.name == "erase_captured_source" or settles_save),
+        # A paused install asks for the same call again, and the pack's record makes that repeat safe.
+        repeats_run=command.name == "manage_packs",
     )
 
 
@@ -6236,7 +6239,7 @@ def replay_origin(
     """
     control = invoke_control_arguments()
     route = _replay_route(command, {name: value for name, value in kwargs.items() if name not in control})
-    if route.bypass_generic_replay:
+    if route.bypass_generic_replay or (route.repeats_run and not kwargs.get("idempotency_key")):
         return None
     manager = get_manager()
     digest = _command_digest(command, route.kwargs)
@@ -7844,6 +7847,8 @@ class LeaseManager:
             idempotency_key = None
             implicit_idempotency_scope = None
             effective_public_idempotency_key = None
+        elif route.repeats_run and implicit_idempotency_scope:
+            implicit_idempotency_scope = f"{implicit_idempotency_scope}\0call:{uuid.uuid4()}"
         invocation_read_only = command.read_only if read_only is None else read_only
         if invocation_read_only:
             # Reads never take the mutation boundary, hosted or local: every

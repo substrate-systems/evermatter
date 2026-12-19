@@ -498,6 +498,9 @@ def test_an_unverified_short_link_never_scans_reference_owners(vault, monkeypatc
     assert not exported["written"] and any(item["kind"] == "link_outside" for item in exported["refused"])
     with pytest.raises(PackError, match="unavailable for export"):
         export(vault, collections=[], skills=[short_id])
+    # The refusal names the place in the caller's own list, so the caller knows which skill to correct.
+    with pytest.raises(PackError, match="skill selection 2 is unavailable"):
+        export(vault, collections=[], skills=[SKILL_PAGE, short_id])
 
 
 def test_an_unverified_file_collection_identity_does_not_discover_collections(vault, monkeypatch):
