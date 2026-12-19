@@ -1,92 +1,94 @@
 ## ADDED Requirements
 
-### Requirement: The page address names the page and the moment only
+### Requirement: The address names the page and the moment only
 
-A personal server with an HTTPS address SHALL serve the saved-file page at `/open/<page id>`. The id SHALL be the stable id of the memory page that holds the file. The address SHALL hold the moment as `t=<start>-<end>` in seconds or `page=<number>`. It SHALL hold no path, title or file name. The server SHALL resolve the id to the current file at each request.
+A personal server with an HTTPS address SHALL serve the saved-file page at `/open/<page id>`. The id SHALL be the stable id of the memory page that holds the file, and the server SHALL resolve it at each request. The address SHALL hold the moment as `t=<start>-<end>` in seconds or `page=<number>`. It SHALL hold no path, title or file name.
 
 #### Scenario: A kept address after a rename
 
-- **WHEN** a person keeps the address of a recording, and the recording and its page are then renamed and moved
+- **WHEN** a person keeps the address of a recording, and the recording and its memory page are then renamed
 - **THEN** the same address opens the recording at the same moment
 
 ### Requirement: download_files takes a moment
 
-`download_files` SHALL take `start_sec` and `end_sec`, or `pdf_page`, with exactly one page in `pages`. It SHALL refuse a moment with several pages, an end at or before the start, and a moment that the kind of file lacks. Each refusal SHALL name the argument to change. No new tool SHALL be added.
-
-#### Scenario: A quoted minute
-
-- **WHEN** an agent asks for one recording with `start_sec` 3080 and `end_sec` 3110
-- **THEN** the reply's link opens the page at that range
+`download_files` SHALL take `start_sec` and `end_sec`, or `pdf_page`, with exactly one page in `pages`. It SHALL refuse an end at or before the start, and a moment that the kind of file lacks. Each refusal SHALL name the argument to change. No new tool SHALL be added.
 
 #### Scenario: A page number for a recording
 
 - **WHEN** an agent asks for a recording with `pdf_page` 5
 - **THEN** the call is refused, and the refusal says to use `start_sec` and `end_sec`
 
-### Requirement: The reply tells the agent to give the person the link
+### Requirement: The reply leads with what opens
 
-When a page link exists, the `download_files` outcome SHALL lead with a sentence that tells the agent to give the person this link. The sentence SHALL name the file and the moment, when one was given. The reply SHALL hold the link as `link`. It SHALL mark the raw download link as the agent's own fetch, and SHALL say how long the link opens without a sign-in.
+When a page link exists, the outcome SHALL lead with a sentence that the agent can repeat as is. The sentence SHALL name what opens and the moment, and the link SHALL follow it. The raw download link SHALL be marked as the agent's own fetch. Wherever `read_media` offers a person a link to an original, it SHALL offer this link.
 
 #### Scenario: A person asks to hear the quote
 
 - **WHEN** an agent asks for a recording from 3080 to 3110 seconds
-- **THEN** the outcome leads with the page link and says that it plays from 51:20 to 51:50
+- **THEN** the outcome starts with `The recording opens at 51:20 on your own device:` and the link
 
-### Requirement: The reply offers a lasting address only when one works
+### Requirement: The reply states who can open the link
 
-With an owner sign-in configured, the reply SHALL hold `lasting_link`, the page address without a grant, and SHALL say that it needs the owner's sign-in. Without one, the reply SHALL leave it out and say why. Without an HTTPS address or a unique page id, the reply SHALL keep the existing delivery and name what is missing.
+The reply SHALL say that anyone who opens the link within 15 minutes can view and download this one file for up to 4 hours. With an owner sign-in, it SHALL hold `lasting_link`, the address without a grant, and say that it needs that sign-in. Otherwise it SHALL say that later opens need a new link. Without an HTTPS address or a unique page id, it SHALL give no page link and name what is missing.
 
 #### Scenario: A server without an owner sign-in
 
 - **WHEN** an agent asks for a file on a server with an HTTPS address and no owner sign-in
-- **THEN** the reply holds `link`, holds no `lasting_link` and says that later opens need a new link
+- **THEN** the reply holds `link` and no `lasting_link`
 
 ### Requirement: The first click opens without a sign-in
 
-The link SHALL carry a grant of at most 15 minutes in the URL fragment. The page SHALL exchange it for a pass that opens this file in this browser for 4 hours. The exchange SHALL refuse a grant for other bytes than the file's. The pass SHALL act as the caller that asked for the link. It SHALL end at its end time, at a restart, or when that caller's login ends.
+The link SHALL carry a grant of at most 15 minutes in the URL fragment. The page SHALL exchange it for a pass. A pass SHALL open this one file, with the bytes that the grant names, in this browser for 4 hours. It SHALL act as the caller that asked for the link. It SHALL end at its end time, at a restart, or when that caller's login ends. No reply SHALL outlive it.
 
 #### Scenario: A long recording on the first click
 
 - **WHEN** a person opens the link within 15 minutes and plays the recording for an hour
-- **THEN** play and seeking continue after the grant has expired
+- **THEN** play, seeking and a reload still work after the grant has expired
 
-#### Scenario: A pass at another file
+### Requirement: One open file never ends another
 
-- **WHEN** a browser with a pass for one file asks for another file
-- **THEN** the server answers as for a browser without a pass
+Each pass SHALL have its own cookie, limited to the path of its page. A new grant for the same page SHALL extend that pass. One grant SHALL give passes to at most 20 browsers. The server SHALL hold a bounded number of passes, far above real use. Past the bound, it SHALL drop the one that ends first.
+
+#### Scenario: Two links in two tabs
+
+- **WHEN** a person opens links to two recordings in two tabs, and then a second link to the first recording
+- **THEN** both recordings play on and still seek
 
 ### Requirement: The address alone opens nothing
 
-The server SHALL send the same static page for every address. A visitor without a pass or a session SHALL get the same answer for every id, whether the file exists or not. A request that fetches the address without running the page SHALL create no pass, session or sign-in, and SHALL NOT use up the grant.
+The server SHALL send the same static page for every address. A visitor without a pass or a session SHALL get the same answer for every id. A request that does not run the page SHALL create no pass or session, and SHALL NOT use up the grant.
 
 #### Scenario: A chat app fetches a preview
 
-- **WHEN** a chat app fetches the link for a preview before the person opens it
+- **WHEN** a chat app fetches the link before the person opens it
 - **THEN** the preview names no file, and the person's first click still opens the file
 
-#### Scenario: A forwarded address
+### Requirement: The owner signs in from the page
 
-- **WHEN** another person opens the address after the grant has expired
-- **THEN** the page offers the owner's sign-in and shows nothing about the file
-
-### Requirement: The owner signs in once for each browser
-
-Without a pass, the page SHALL offer the existing owner sign-in and return the person to the same address and moment. Only the configured owner SHALL get a browser session. The session SHALL last 90 days from the sign-in, with no renewal. Its cookie SHALL be `HttpOnly`, `Secure` and `SameSite=Strict`, with the path `/open`.
+Without a pass, the page SHALL offer `Sign in`, an ordinary link that starts the existing owner sign-in and returns to the same address. The state SHALL stay bound to the browser that started it. Only the configured owner SHALL get a browser session. It SHALL last 90 days, with no renewal. Its cookie SHALL be `HttpOnly`, `Secure` and `SameSite=Strict`, with the path `/open`.
 
 #### Scenario: A kept address after a restart
 
-- **WHEN** the server has restarted and the owner opens a kept address in a browser without a session
-- **THEN** the page asks for the sign-in, and then opens the file at its moment
-- **AND** another address opens in that browser without a sign-in
+- **WHEN** the server has restarted and the owner signs in at a kept address
+- **THEN** the file opens at its moment, and another address opens in that browser without a sign-in
 
 #### Scenario: Another account signs in
 
 - **WHEN** a person signs in with an account that is not the owner's
-- **THEN** the browser gets no session
+- **THEN** the browser gets no session, and the person reads that the owner's account is needed
+
+### Requirement: The page says why a sign-in is not possible
+
+Without an owner sign-in on the server, the page SHALL say that sign-in is not set up, and SHALL NOT show `Sign in`. It SHALL tell the person to ask for a new link. When the server cannot read the session store, the page SHALL say that it cannot check the sign-in now and offer `Try again`. It SHALL then send no file bytes and end no session.
+
+#### Scenario: The session store cannot be read
+
+- **WHEN** a remembered browser opens an address while the session store cannot be read
+- **THEN** the page offers `Try again`, and the same session opens the file after the store recovers
 
 ### Requirement: A remembered browser can only view
 
-A browser session SHALL open files on this page and nothing else. Every other route SHALL refuse it, as a cookie and as a bearer token. A page route SHALL change nothing except a pass, a sign-in or the browser's own session. A request that changes one of these SHALL carry the server's own `Origin`.
+A browser session SHALL open files on this page and nothing else. Every other route SHALL refuse it, as a cookie and as a bearer token. Only the exchange of a grant and `Sign out` SHALL change access from the page. Each SHALL carry the server's own `Origin`.
 
 #### Scenario: A stolen session at another route
 
@@ -95,99 +97,89 @@ A browser session SHALL open files on this page and nothing else. Every other ro
 
 #### Scenario: A request from another site
 
-- **WHEN** a page on another site posts to a page route from the owner's browser
-- **THEN** the server refuses the request and changes nothing
+- **WHEN** another site posts to `Sign out` from the owner's browser
+- **THEN** the server refuses the request, and the browser stays signed in
 
 ### Requirement: The owner can end a remembered browser
 
-The owner SHALL be able to end a browser session on the page and with the existing session command. The session list SHALL name it as a browser and show its sign-in time. A change of the configured owner SHALL end it. A reply that still sends SHALL stop within one minute of the end.
+`Sign out` on the page, the existing session command and a change of the owner account SHALL end a browser session. `Sign out` SHALL also end the pass for this file. The session list SHALL name it as a browser. Each request SHALL check the session against the store, never against a cached answer. The existing sweep SHALL remove the records of ended sessions.
 
 #### Scenario: A lost phone
 
 - **WHEN** the owner ends the phone's session from the command line
 - **THEN** the next request from that phone gets the signed-out page
 
-### Requirement: An unreadable session store is not a signed-out browser
-
-When the server cannot read the session store, the page SHALL say that it cannot check the sign-in now and SHALL offer a retry. The server SHALL send no file bytes and SHALL NOT end the session.
-
-#### Scenario: The session store is busy
-
-- **WHEN** a remembered browser opens an address while the session store cannot be read
-- **THEN** the page offers a retry, and the same session opens the file after the store recovers
-
-### Requirement: A server without an owner sign-in says so
-
-On a server without an owner sign-in, the page SHALL offer no sign-in. After the grant and the pass have ended, it SHALL say that the link has expired. It SHALL tell the person to ask their assistant for a new one.
-
-#### Scenario: An old link on a server without a sign-in
-
-- **WHEN** a person opens a link after its grant has expired on a server without an owner sign-in
-- **THEN** the page says that the link has expired and offers no sign-in
-
 ### Requirement: A withheld file answers as a missing file
 
-An unknown id, a withheld file, a removed file and an id that names several pages SHALL get one answer. Its status, headers and body SHALL be equal, with a pass and with a session. This SHALL hold for the opening request, the picture of a PDF page, the bytes and the download.
+One equal answer SHALL cover an unknown id, a withheld file, a removed file and an id on several memory pages. This SHALL hold with a pass and with a session. Before a file is proven, the recorded digest SHALL decide its release. A withheld file SHALL show no waiting or failed state.
 
-#### Scenario: A withheld recording
+#### Scenario: A withheld recording after a restart
 
-- **WHEN** governance withholds a recording from the caller, and the caller opens its address and an unknown id
-- **THEN** both answers are equal, with a pass and with a session
+- **WHEN** governance withholds an unproven recording, and the caller opens its address and an unknown id
+- **THEN** both answers have the same status, headers and body
 
 ### Requirement: Access is checked at each request and during a long reply
 
-The server SHALL check the pass or session and the full release of the file at each open and each byte request. While one reply still sends, it SHALL repeat the check at least once a minute and stop when it fails. A pass SHALL be decided for the caller that asked for the link, and a session for the owner.
+The server SHALL check the pass or session and the full release of the file at each open and each byte request. While a reply still sends, it SHALL repeat the check at least once a minute and stop when it fails. A pass SHALL be decided for the caller that asked for the link, and a session for the owner.
 
 #### Scenario: A file withheld during play
 
 - **WHEN** the owner withholds a recording while a person plays it
 - **THEN** the running reply stops within a minute, and the next request gets the missing-file answer
 
-#### Scenario: A restricted agent's link
+### Requirement: One proof runs for each file version
 
-- **WHEN** an agent that may not read a file in full gives a link for it
-- **THEN** the call answers as for a missing file and holds no link
+The server SHALL prove a file version against its recorded SHA-256 once. It SHALL remember the result until the file changes or the server restarts. Every request, tab and call SHALL share that proof. It SHALL run outside the request budget and within the existing two slots, one background proof at a time. `download_files` SHALL NOT wait for it.
+
+#### Scenario: Many tabs on a long recording after a restart
+
+- **WHEN** ten tabs open one recording whose proof takes longer than the request budget, and then seek
+- **THEN** the server reads the whole file once, and each tab opens the recording and seeks in it
+
+### Requirement: The page always ends in a state that the person sees
+
+For a released file, the page SHALL show one of three states: opening with the share read, ready, or failed with the reason and `Try again`. A proof SHALL fail at a limit for its wait and for its run. While an evicted original is restored, the page SHALL say so, with the estimate when one exists. It SHALL open the file by itself when it is ready.
+
+#### Scenario: The server is busy
+
+- **WHEN** downloads hold both slots until the wait limit
+- **THEN** the page says that the server is busy with other files, and offers `Try again`
+
+#### Scenario: A file that changed on disk
+
+- **WHEN** the bytes of a released file do not match its recorded SHA-256
+- **THEN** the page says that the file changed after it was saved, and sends no bytes
 
 ### Requirement: The page streams the original with seeking
 
-The server SHALL stream the stored bytes and SHALL answer a byte range with the whole range that was asked. It SHALL make no copy on disk. It SHALL remember the proof of a file version, so that a later request reads only the range that was asked. A page reply SHALL NOT take one of the limited download slots.
+The server SHALL answer a byte range with the whole range that was asked, from the stored bytes, with no copy on disk. A page reply SHALL NOT take a download slot. An unread reply SHALL end at a limit, and so SHALL the oldest reply when a browser holds too many for one file. The player SHALL then continue when the person resumes.
 
-#### Scenario: Seeking in a long recording
+#### Scenario: A player that was paused for long
 
-- **WHEN** a person moves to five places in a long recording that the server has already proven
-- **THEN** each request reads only the range that the browser asked for
-
-#### Scenario: A paused player
-
-- **WHEN** three browsers hold paused recordings
-- **THEN** an agent's download of another file still starts
+- **WHEN** a person resumes a recording after the server has ended the unread reply
+- **THEN** the recording plays on from the same moment
 
 ### Requirement: The page opens at the moment
 
-The page SHALL show the title, the moment and a download. A recording or video SHALL start at the moment's start, wait for the person to press play, and continue past the end. The moment SHALL be a control that returns to its start. When the moment lies past the end of the file, the page SHALL say so and start at the beginning.
+The page SHALL show the title, the moment and a download. A recording or video SHALL start at the moment, wait for the person to press play, and continue past the end. The moment SHALL be a control that returns to its start. When the moment lies past the end of the file, the page SHALL say so and start at the beginning.
 
 #### Scenario: A quote on a phone
 
 - **WHEN** a person opens a link with `t=3080-3110` on a phone and presses play
 - **THEN** the recording plays from 51:20, and the page shows `51:20 – 51:50`
 
-### Requirement: A PDF opens at the quoted page
+### Requirement: A PDF opens in the browser's own viewer
 
-For a PDF, the page SHALL show a picture of the quoted page and its number. It SHALL offer the previous page, the next page and a link to the original PDF. The server SHALL draw the picture in a child process with a memory and a time limit. When it cannot draw the page, the page SHALL say so and keep the link and the download.
+For a PDF, the page SHALL name the quoted page in words and offer the download. `Open PDF` SHALL open the original in the browser's own viewer, with the page number in the address. The server SHALL NOT read the PDF's content.
 
 #### Scenario: A table in a report
 
-- **WHEN** a person opens a link with `page=5` on a phone
-- **THEN** the page shows page 5 of the PDF
-
-#### Scenario: A damaged PDF
-
-- **WHEN** the PDF reader fails on the file
-- **THEN** the page says that the file cannot be shown and offers the download
+- **WHEN** a person opens a link with `page=5` and presses `Open PDF`
+- **THEN** the viewer gets the address of the original with `#page=5`
 
 ### Requirement: A file without a view is offered as a download
 
-When the browser cannot play a recording, a video or an image, the page SHALL say so in one line and offer the download. A file of any other kind SHALL get the download and no view. The server SHALL convert no audio, video or image.
+When the browser cannot play a recording, a video or an image, the page SHALL say so in one line and offer the download. A file of any other kind SHALL get the download and no view. The server SHALL convert no file.
 
 #### Scenario: A video format that the browser lacks
 
@@ -196,35 +188,21 @@ When the browser cannot play a recording, a video or an image, the page SHALL sa
 
 ### Requirement: A stored file never runs as a page
 
-The server SHALL take the served content type from the file kind, never from the type stored on the memory page. It SHALL send HTML, SVG and every other kind without a view only as an attachment. Each byte reply SHALL carry `nosniff` and a content security policy that sandboxes it.
+The served content type SHALL come from the file kind, never from the type on the memory page. HTML, SVG and every other kind without a view SHALL be sent only as an attachment. Each byte reply SHALL carry `nosniff` and a content security policy that allows no script.
 
 #### Scenario: A saved web page
 
 - **WHEN** a person with a session opens the byte address of a stored HTML or SVG file
 - **THEN** the browser downloads it, and no script in it runs
 
-#### Scenario: HTML under a picture's name
+### Requirement: The page protects itself and its controls work
 
-- **WHEN** a stored file is named as a PNG, holds HTML, and its memory page gives the type `text/html`
-- **THEN** the server sends it as `image/png` with `nosniff`, and no script in it runs
+The page SHALL allow only its own script and style, and images, media and requests from its own origin. No site SHALL be able to frame it. The page and the byte replies SHALL carry `Referrer-Policy: no-referrer`, `Cache-Control: no-store` and `nosniff`. Every control SHALL work under this policy.
 
-### Requirement: The page protects itself and leaks nothing
+#### Scenario: Sign out in a real browser
 
-The page SHALL carry a content security policy that allows only its own script and style, and images, media and requests from its own origin. The policy SHALL allow no site to frame the page. The page and the byte replies SHALL carry `Referrer-Policy: no-referrer`, `Cache-Control: no-store` and `nosniff`.
-
-#### Scenario: Another site frames the page
-
-- **WHEN** another site puts the page in a frame
-- **THEN** the browser shows nothing in the frame
-
-### Requirement: The page says when a file is not ready
-
-While the server proves a file or restores an evicted original, the page SHALL say which of the two it waits for. It SHALL show the restore estimate when one exists. It SHALL open the file by itself when it is ready. It SHALL NOT present this state as a missing file.
-
-#### Scenario: An evicted recording
-
-- **WHEN** a person opens the address of a recording whose original is evicted
-- **THEN** the page says that the file is coming back from storage, and then opens at the moment
+- **WHEN** the owner presses `Sign out` in Chrome or in a WebKit browser
+- **THEN** the server accepts the request, and the page shows `Sign in`
 
 ### Requirement: Cloud keeps its download link
 

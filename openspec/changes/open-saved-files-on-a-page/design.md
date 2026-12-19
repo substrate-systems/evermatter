@@ -1,31 +1,19 @@
 ## Context
 
-On a personal server, `download_files` returns `<base>/download?grant=<id>`. The grant lives 15 minutes, in the memory of the serving process. The route serves ranges, checks release at each request and always sends the file as an attachment.
+On a personal server, `download_files` returns `<base>/download?grant=<id>`. The grant lives 15 minutes, in the memory of the serving process. The route always sends the file as an attachment.
 
 These facts shape the design:
 
-- Every memory page can carry a stable id. The id survives a rename or a move, and it resolves to the current path.
+- Every memory page can carry a stable id, which survives a rename and resolves to the current path.
 - The server already signs the owner in from a browser, to confirm a kept save (`session_oauth._review_route`). It keeps no browser session afterwards.
-- `SessionAuthority` can issue a session with a fixed end. It refuses a session made for another audience. `evermatter auth sessions` lists sessions, and `evermatter auth revoke` ends one or all.
-- The issuing login check that `/download` uses fails when the agent's access token expires, which can be before the grant does.
-- An ordinary original has no recorded proof of its digest. The server therefore reads and hashes the whole file for each request. Each seek costs one request or more.
-- At most two originals can be held at once for download, for the whole service.
-- Search hits on recordings carry the matched time, and transcript lines carry their start times. Text from a PDF carries a `[page N]` line for each page.
+- The server hashes a whole original for each request, within a budget of 50 seconds. A larger file fails as if it were missing. Two slots bound this work, and a download keeps its slot until its last byte.
+- Search hits on recordings carry the matched time. PDF text carries a `[page N]` line for each page.
 
 ## Goals / Non-Goals
 
-**Goals**
+**Goals.** One tap on a phone or a computer shows the quoted moment. The address stays useful, and alone it opens nothing. A stolen viewing cookie reads no other route and changes nothing.
 
-- One tap on a phone or a computer shows the quoted moment.
-- The address stays useful, and it alone opens nothing.
-- A lost or stolen viewing cookie cannot read other routes or change anything.
-
-**Non-goals**
-
-- Sharing with other people.
-- Conversion of audio, video or image formats.
-- Editing, search or a list of files on the page.
-- The page on Evermatter Cloud.
+**Non-goals.** Sharing, conversion of formats, editing, search, a list of files, and the page on Evermatter Cloud. A picture of a PDF page is its own step, if a real phone shows that its viewer misses the page.
 
 ## Decisions
 
@@ -37,213 +25,151 @@ These facts shape the design:
 | PDF | `/open/<page id>?page=5` |
 | Image or the whole file | `/open/<page id>` |
 
-The page id is the stable id of the memory page that holds the file. The server resolves it to the current file at each request. No table of links is needed.
+The page id is the stable id of the memory page that holds the file. The server resolves it at each request, so no table of links is needed.
 
-Rejected:
-
-- A path or a title in the address: it leaks into chat logs and previews, and a rename breaks it.
-- A new short id for each link: it needs a stored table, and each lost row is a dead link.
-- A signed link with a long life: it works for whoever holds it.
+Rejected: a path or title, which leaks and breaks on a rename; a signed link with a long life, which works for whoever holds it.
 
 ### D2. The grant travels in the fragment
 
 The link is `/open/<page id>?t=3080-3110#<grant id>`. A browser does not send the fragment to the server. `/upload/send` already carries its ticket this way.
 
-The server sends the same static page for every address. The page's script removes the fragment from the address bar and posts the grant id to the server. So a link preview gets a page that names no file, and access logs and referrers never hold the grant.
+The server sends the same static page for every address. Its script removes the fragment and posts the grant id. So previews, access logs and referrers never hold the file's name or the grant.
 
-The grant is not single-use. A mail or chat scanner that runs scripts would use it up before the person taps. Whoever holds the link within 15 minutes can open that one file, as with today's link.
+The grant is not single-use, because a scanner in a chat app would use it up first. The reply states the exposure in these words: `Anyone who opens this link within 15 minutes can view and download this one file for up to 4 hours.`
 
-Rejected: the grant in the query, as today. A preview fetch would open the file's title and hold a working grant.
+### D3. A pass opens one file in one browser
 
-### D3. A grant becomes a pass for one browser and one file
+The grant uses the existing signer and link table, with its own audience, so it does not work at `/download`. For a valid grant the browser gets a pass: a row in the server's memory and a random value in a cookie.
 
-The grant uses the existing signer and link table, with its own delivery audience. `/download` therefore refuses a page grant, and the page refuses a download grant.
+- **One cookie for each page.** Its `Path` is `/open/<page id>`. Two open files never share or replace a pass.
+- **One file, 4 hours.** The file must have the SHA-256 that the grant names. No reply outlives the pass.
+- **The caller is the agent that asked.** The pass ends when that agent's login ends (`origin_login_state`), and at a restart.
+- **A new grant for the same page extends the pass** in that browser, and takes over its caller.
+- **Bounds.** One grant gives passes to at most 20 browsers, so one link cannot fill the table. The server holds 4,096 passes, far above real use, and past that drops the one that ends first.
 
-For a valid grant, the server gives the browser a pass:
-
-- It is a row in the memory of the serving process and a random value in a cookie.
-- It opens one page id, for 4 hours. The file must have the SHA-256 that the grant names.
-- It carries the principal of the agent that asked for the link. A restricted agent's link shows only what that agent may read.
-- It ends at a restart, at its end time or when the agent's login ends. The check is `origin_login_state`, which outlives the agent's access token.
-
-Four hours cover one sitting with a long recording and its pauses. With only the grant's 15 minutes, a recording would stop in the middle.
-
-Rejected:
-
-- Grant checks at each byte request: play stops when the grant expires.
-- A pass that renews itself: an open tab would keep access for days.
-- A pass on disk: a restart only costs a sign-in, so the storage has no use.
+Rejected: the grant's 15 minutes as the limit, which stops a long recording in the middle.
 
 ### D4. The remembered browser uses the existing owner sign-in
 
-The page offers one `Sign in` button. The button posts to the server, which starts the same GitHub sign-in as the kept-save confirmation. The transaction holds the page id and the moment, so the person returns to the same address and no free return address exists. Only the configured owner gets a session. A preview never starts a sign-in, because a button press starts it.
+`Sign in` is an ordinary link to `GET /open/<page id>/sign-in`. `_review_route` redirects to GitHub and sets a cookie that binds the state to this browser (`session_oauth.py:495`). Only a navigation can follow that redirect; the page's policy blocks a form or a script request there. The cookie holds several sign-ins, so two tabs can sign in at once.
 
-The session is a normal row in the existing store, from `SessionAuthority.issue_expiring`, with these properties:
+The stored state holds the page id and the moment, so no free return address exists. Only the configured owner gets a session, from `SessionAuthority.issue_expiring`:
 
 | Property | Value | Reason |
 |---|---|---|
 | Audience | `<base>/open` | Every other route refuses it without new code |
-| Life | 90 days, fixed | One sign-in a season; a lost phone does not stay signed in for ever |
-| Refresh token | None | Nothing can extend it |
-| Cookie | `__Secure-` name, `Path=/open`, `HttpOnly`, `Secure`, `SameSite=Strict` | Scripts cannot read it, and other routes and other sites never carry it |
+| Life | 90 days, fixed, no refresh token | A lost phone does not stay signed in for ever |
+| Cookie | `__Secure-` name, `Path=/open`, `HttpOnly`, `Secure`, `SameSite=Strict` | No script, other route or other site gets it |
+| Check | Against the store, with no stale cache | An ended session stops at the next request |
 
-`Strict` works here. The static page needs no cookie, and its own requests come from the same site. A browser probe confirmed this for a link from another site and for the return from a sign-in on another site.
+**Cross-site requests.** The grant exchange and `Sign out` are posts from the page's script and need the server's own `Origin`. They use `fetch` in its default mode. In a probe, WebKit sent `Origin: null` for `mode: 'same-origin'` under `no-referrer`, which the check would refuse. Another site can start a sign-in, but only the owner can finish it, in the owner's own browser.
 
-**CSRF position.** Other sites cannot send the cookie. The three posts (`pass`, `sign-in`, `forget`) also need an `Origin` equal to the server's own address. All other page routes only read. No token field is needed.
+**End.** `Sign out` ends the session for every file in this browser, and this file's pass. A pass for another file lasts until its own end. `evermatter auth revoke` and a change of the owner account also end the session. The existing sweep runs at each sign-in and removes ended records once their 90 days are over; `Sign out` removes its record at once.
 
-**End.** The owner has three ways:
+Rejected: the agent's MCP session in a cookie, which can write; a signed cookie without a row, which the owner cannot end.
 
-- `Forget this browser` on the page.
-- `evermatter auth revoke <id>`. The list names these sessions as browsers, with their sign-in time. `--all` also ends the agents' sessions.
-- A change of the configured owner account.
-
-If the session store cannot be read, the page says that the server cannot check the sign-in now. It never treats this state as signed in or as signed out.
-
-Rejected:
-
-- The agent's MCP session in a cookie: it can write and call every tool.
-- A signed cookie without a stored row: the owner could not end one browser.
-- `Path=/` with the `__Host-` prefix: the cookie would go to every route.
-- A new login system or password: a second secret for the same person.
-
-### D5. An install without an owner sign-in
+### D5. Installs
 
 | Install | First click | Later |
 |---|---|---|
-| HTTPS address and owner sign-in | Opens | Asks for the sign-in once |
-| HTTPS address, no owner sign-in | Opens | `This link has expired. Ask your assistant for a new one.` |
+| HTTPS address and owner sign-in | Opens | Asks for the sign-in |
+| HTTPS address, no owner sign-in | Opens | Says that sign-in is not set up |
 | No HTTPS address | No page link | The reply keeps today's delivery and says why |
-
-Without an owner sign-in, the reply leaves out the lasting address and tells the agent why. A page on the local listener is left out: that listener refuses browsers by contract, and the file is already in the person's folder on that computer.
 
 ### D6. One check for each request, as the right caller
 
-At each open and each byte request, the server does these steps in order:
+At each open and each byte request, the server finds the session or the pass and resolves the id. It decides full release for that caller, and reads from the held file. A reply that still sends repeats the check once a minute.
 
-1. Find the browser's session or, without one, its pass.
-2. Resolve the page id to the current file.
-3. Decide release for the caller, at full disclosure: the agent for a pass, the owner for a session.
-4. Read the bytes from the held file.
+An unknown id, a withheld file, a removed file and an id on two memory pages get one equal answer. Before the proof of D7 is ready, the recorded digest decides release, and the proven bytes decide again. So a withheld file never shows a waiting state.
 
-A reply that still sends after a minute repeats steps 1 to 3, at most once a minute, and stops when one fails. A browser can keep one reply open for a whole recording, so a check at its start alone would not stop it.
+Where governance applies, the first opening writes one receipt before any byte leaves. It covers the later requests of that pass, or of that session for 4 hours. They decide release without a new receipt (`record=False`).
 
-An unknown id, a withheld file, a removed file and an id on two pages get one answer. Its status, headers and body are equal. A visitor without a pass or session gets the sign-in state for every id, so the page confirms nothing to them.
+### D7. One proof for each file version
 
-Where governance applies, each request writes a disclosure receipt, as `/download` does today.
+A proof reads the whole file once and compares its SHA-256 with the recorded one. It runs in the background, outside the request budget.
 
-### D7. Ranges are answered as asked, and a digest is proven once
+- **Shared.** Every tab, the agent's call, `/download` and the excerpt use the same proof. The server remembers it until the file changes or the server restarts. It sits behind `media_store.cached_sha256`, which the download, the release check and the previews already ask.
+- **Bounded.** One background proof runs at a time, in one of the two slots, so it never blocks both. It waits at most 2 minutes for its turn.
+- **It always ends.** It fails when the disk gives no data for a minute, or after 30 minutes. The page reads this from the progress, so a stuck disk also shows as failed.
 
-The byte route streams the range that the browser asks for, in chunks, from the held file. It makes no copy on disk. It takes neither of the two download slots, so a paused player cannot block a download. A paused reply costs one open file and no thread.
+`download_files` starts the proof and does not wait. It takes the digest and size from the memory page, as the excerpt link does today. `/download` waits for the proof within its own budget, and then answers `ORIGINAL_BUSY`, not "unavailable".
 
-The server keeps the proven digest of each exact file version in memory, for a bounded number of files. The version is the file's identity, size and change times, which the held-file reader already compares. The agent's call already reads the whole file to prove it. So the first click and each seek read only their own range. After a restart, the first open reads the file once. The page shows `Opening the file…` meanwhile, and the person's browser asks again until the proof is ready.
+Rejected: no proof, which plays changed bytes under an old quote.
 
-Rejected:
+### D8. Byte replies
 
-- A cut of each open-ended range into small replies. It would re-check release more often and hold nothing open. In a probe, Chrome accepted it, but a WebKit build could no longer seek in a long recording.
-- No digest proof: a file that changed on disk would play under a quote from the old one.
-- A proxy cache or a transcoded copy: disk cost for each file, and a second copy to govern.
+The server answers the range that the browser asks for, in chunks, from the held file. It makes no copy and takes no slot. With small replies instead, a WebKit build could no longer seek.
 
-### D8. What the page shows
+A browser keeps at most 6 replies open for one file; a new one ends the oldest. A reply that the browser does not read for 2 minutes ends, and the player asks again on resume. Chrome did so by itself in a probe. The WebKit build crashed with and without this limit, so task 1.1 checks it on a phone. If a player reports an error, the page loads the file once more at the same time.
 
-The page holds the title, the player or picture, the moment and `Download`. The moment is a button, such as `51:20 – 51:50`, that jumps back to its start. The player starts at the moment, waits for the person to press play, and continues past the end.
+### D9. What the page shows
 
-A PDF shows as a picture of the quoted page, with `Previous`, `Next` and `Open PDF`. The server draws that page in the existing bounded PDF reader: a child process with a memory and time limit. `Open PDF` opens the original in the browser's own viewer at that page. This design assumes that phone browsers do not reliably show a PDF inside a page, or open one at a page number. No phone was tested for it. The picture gives a phone and a computer the same result.
-
-Rejected for PDF:
-
-- The browser's viewer in a frame. A probe opened the right page in Chrome on a computer. If task 4.3 shows that phones do the same, the frame can replace the picture.
-- A bundled PDF viewer script: a large dependency on this origin that needs its own security updates.
-
-The transcript lines around the moment do not appear. The agent quotes the words in the chat, and the page is there to check them against the recording. A transcript is machine text with its own errors and its own release decision.
-
-All texts on the page:
+The page holds the title, the player or picture, the moment, `Download` and, for a session, `Sign out`. A PDF shows `Page 5` and `Open PDF`, a link to the original at `#page=5`. The transcript does not appear: the page is there to check the agent's quote against the recording.
 
 | State | Text | Action |
 |---|---|---|
 | Signed out | `Sign in to open this file.` | `Sign in` |
-| Expired, no owner sign-in | `This link has expired. Ask your assistant for a new one.` | |
-| Missing or withheld | `This file is not available.` | |
-| Digest proof | `Opening the file…` | |
-| Evicted original | `Getting the file back from storage.` and the estimate, when one exists | |
+| No owner sign-in | `This link no longer opens. Sign-in is not set up on this server. Ask your assistant for a new link.` | |
+| Not available | `This file is not available.` | |
+| Opening | `Opening the file… 40%` | |
+| Evicted original | `Getting the file back from storage.` and the estimate | |
+| Failed | `The server is busy with other files.`, `The file could not be read.` or `The file changed after it was saved.` | `Try again` |
 | Not playable | `This browser cannot play this file.` | `Download` |
 | No view for this type | `This file cannot be shown here.` | `Download` |
 | Moment past the end | `The recording ends before 51:20.` | |
 | Sign-in check failed | `Cannot check your sign-in now.` | `Try again` |
 | Network failure | `Cannot reach the server.` | `Try again` |
-| Forgotten | `This browser is forgotten.` | `Sign in` |
+| Refused or late sign-in | `Sign-in did not work. Open the link again and use the owner's account.` | |
 
-### D9. Formats, and files that could run as a page
+### D10. Formats, and files that could run as a page
 
-The kind comes from the existing file-kind registry (`media_types`), not from a new list. The kinds `audio`, `video` and `image` go to the browser's own player. If that player reports an error, the page says so and offers the download. A `pdf` follows D8. Every other kind, HTML and SVG included, has no view: the server sends it only as an attachment.
+The kind comes from the existing registry (`media_types`), and the content type from the kind. `audio`, `video`, `image` and `pdf` use the browser's own player or viewer. Every other kind, HTML and SVG included, is only an attachment.
 
-The served content type comes from the file kind, never from the type stored on the page. The byte replies carry these headers:
+- **Byte replies** carry `nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`. Chrome plays media and opens a PDF at its page with this policy. If a phone's PDF viewer refuses it, PDF replies drop `sandbox`.
+- **The page** allows its own script and style by hash, and images, media and requests from its own origin. It allows no frame, form target or base address.
+- **Both** carry `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
 
-- `X-Content-Type-Options: nosniff`.
-- `Content-Security-Policy: default-src 'none'; sandbox`. Chrome still plays media and opens a PDF with this policy.
+### D11. The agent's call
 
-The page itself carries:
+`download_files` takes `start_sec` and `end_sec`, as `read_media` does, or `pdf_page`. The agent takes the moment from its evidence and leaves it out when it has none.
 
-- A policy that allows its own script and style by hash, and images, media and requests from its own origin. It allows no frame around it, no form target and no base address.
-- `Referrer-Policy: no-referrer`, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+The outcome leads with a sentence that the agent can repeat: `The recording opens at 51:20 on your own device: <link>`. The exposure sentence of D2, the size and the SHA-256 follow. `link` holds the link, and `lasting_link` the address without the grant, for a note. The raw link stays under `deliveries`, for the agent's own fetch.
 
-### D10. The agent's call
+`read_media` offers the same page link where it offers a person a link today: the audio excerpt and the image's original. Its excerpt stays for the agent's own listening. `audio-moments` and the shipped media skill still send the person the excerpt, so this change corrects both.
 
-`download_files` takes `start_sec` and `end_sec`, the names that `read_media` already uses, or `pdf_page`. A moment needs exactly one page in `pages`. A wrong combination is refused with the argument to change.
+Rejected: a link on each search hit, which makes grants that nobody opens; a new tool beside a similar one.
 
-The agent has the moment from its evidence: the matched time on a search hit, a time on a transcript line, or the `[page N]` line in PDF text. If it has none, it leaves the moment out. It must not invent one.
-
-The reply has three new parts:
-
-- The outcome leads with a sentence for the person, such as `Give the person this link. It plays "Weekly call" from 51:20 to 51:50: <link>`.
-- `link` holds that link. The Cloud reply uses this name already.
-- `lasting_link` holds the address without the grant, for a note. It needs the owner's sign-in.
-
-The raw link stays under `deliveries`, marked as the agent's own fetch. The size and SHA-256 stay in the outcome, because the active change `route-attachments-on-upload` requires them there. The tool description says first that the call gives a person a link that plays or shows a saved file at a moment.
-
-Rejected:
-
-- A link on each search hit: it would create a grant for files that nobody opens.
-- A new tool: the choice between two similar tools is itself a source of errors.
-
-### D11. Removed and renamed files
+### D12. Removed and renamed files
 
 | Event | Open page | Kept address |
 |---|---|---|
-| File or page renamed or moved | Continues; the next request finds the new place | Opens |
-| File replaced with other bytes | A pass ends; a session shows the new file after a reload, if the page records it | Opens the file that the page now records |
-| File changed on disk without a record | `This file is not available.` | The same |
-| File or page removed, or in the trash | Stops at the next request with `This file is not available.` | The same text |
-| Restored with the same id | Opens after a reload | Opens |
-| Page superseded | Continues | Opens the old page's file |
-| Same id on two pages | `This file is not available.` | The same, until one id changes |
-| Original evicted to a store | Waits for the restore | Waits for the restore |
+| Renamed or moved | Continues | Opens |
+| Replaced, and the memory page records it | A pass ends; a session shows the new file after a reload | Opens the new file |
+| Changed on disk without a record | `The file changed after it was saved.` | The same |
+| Removed, in the trash, or its id on two memory pages | `This file is not available.` | The same, until restored or fixed |
+| Superseded memory page | Continues | Opens the old page's file |
+| Evicted to a store | Waits for the restore | Waits for the restore |
 | Server address changed | Stops | Dead; the id still finds the page through an agent |
 
-A page without an id gets no page link. The reply keeps today's delivery and names the existing command that adds ids.
+A memory page without an id gets no link. The reply names the existing command that adds ids.
 
 ## Evermatter Cloud, later
 
-The address shape and the agent's call do not change. The web app serves `<app origin>/open/<page id>?t=3080-3110`, and the app's own sign-in replaces the grant, the pass and the browser session. Cloud needs:
+The address and the agent's call do not change. The app's own sign-in replaces the grant, the pass and the browser session. Cloud needs:
 
 1. A signed-in route in the web app that serves the same static page.
-2. A gateway ticket that names a page id. Today's ticket names a path, and the cell must resolve the id at each request.
-3. `link` in the cell's reply set to the new address, instead of the download route with a path.
-4. A check that a ranged request for an evicted recording waits and then plays. Cloud already serves one range for each request.
-
-Until then, the Cloud reply keeps its download link and states the moment in words.
+2. A gateway ticket that names a page id instead of a path. The cell resolves the id at each request.
+3. `link` in the cell's reply set to the new address.
+4. A check that a ranged request for an evicted recording waits and then plays.
 
 ## Risks / Trade-offs
 
-- [A person forwards the link within 15 minutes] → It opens one file, as today. The reply names the 15 minutes.
-- [Chat apps open links in their own browser, with separate cookies] → The sign-in is remembered for each app. The first click does not need it.
-- [A chat client removes the fragment] → The page asks for the sign-in. Nothing leaks.
-- [A phone browser differs from the tested engines] → The browser check uses two engines at phone width. One tap on a real phone closes the change.
-- [A hostile PDF] → The page is drawn in a child process with limits. A failure shows `This file cannot be shown here.` with the download.
-- [An install without the media extra cannot draw a PDF page] → The page gives `Open PDF` and the page number.
-- [The first open of a very large file after a restart waits for the digest] → The page says so. Each later request in that process is quick.
+- [A person forwards the link within 15 minutes] → The other person can view and keep that one file. The reply says so.
+- [Chat apps open links in their own browser] → Each app needs its own sign-in later. The first click does not.
+- [A phone differs from the tested engines] → A probe page on real phones comes first, and the release waits for it. The WebKit build downloaded the PDF instead of showing it.
 
-Old debt, reported and not changed here: two slow downloads on `/download` still block a third. That route gains the remembered digest, because it holds files through the same code.
+Old debt, not changed here: two slow downloads on `/download` still block a third. `governance/companions.py:73` can hash a file from a mail or an archive outside the two slots. The page never does, because it passes its own proof.
 
 ## Migration Plan
 
-The change adds routes and optional arguments. It changes no stored data. Rollback is the previous release: kept addresses then answer 404, and the browser sessions expire unused.
+The change adds routes and optional arguments, and changes no stored data. After a rollback, kept addresses answer 404 and the browser sessions expire unused.

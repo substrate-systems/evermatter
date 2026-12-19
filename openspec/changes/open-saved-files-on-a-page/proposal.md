@@ -4,12 +4,12 @@ An agent quotes a moment in a saved recording, video, image or PDF and wants to 
 
 ## What Changes
 
-- **A page for one saved file.** A personal server serves `/open/<page id>`. The page plays or shows the file at the quoted moment, shows the time range and offers the download.
-- **A lasting address.** The address holds the stable id of the memory page and the moment. It never holds a path, a title or a file name.
-- **Two ways in.** The first click works without a sign-in, through a grant that lives 15 minutes. After that, the same address asks for the owner's sign-in once and remembers that browser.
-- **A browser session that can only view.** Every other route refuses it. The owner can end it from the page or from the command line.
-- **The existing call gives the link.** `download_files` takes a moment: `start_sec` and `end_sec`, or `pdf_page`. Its reply tells the agent to give the person this link, with the moment. There is no new tool.
-- **Large files stay cheap.** The page streams the original with seeking. Seeking no longer makes the server read the whole file again.
+- **A page for one saved file.** A personal server serves `/open/<page id>`. The page plays or shows the file at the quoted moment and offers the download. A PDF opens in the browser's own viewer at the quoted page.
+- **A lasting address.** It holds the stable id of the memory page and the moment, never a path or a title.
+- **Two ways in.** The first click works without a sign-in, through a grant that lives 15 minutes. After that, the same address asks for the owner's sign-in and remembers that browser.
+- **A browser session that can only view.** Every other route refuses it, and the owner can end it.
+- **The existing call gives the link.** `download_files` takes a moment: `start_sec` and `end_sec`, or `pdf_page`. `read_media` offers the same link where it offers a person a link today.
+- **Large files open.** The server proves each file version once, in the background, and the page shows the progress. A large file no longer looks like a missing one.
 
 The raw download link stays in the reply for an agent that fetches the bytes itself.
 
@@ -19,10 +19,15 @@ The raw download link stays in the reply for an agent that fetches the bytes its
 
 - `saved-file-page`: the page, its address, the two ways in, the browser session, what the page shows, and how an agent gets the link.
 
+### Modified Capabilities
+
+- `audio-moments`: the audio excerpt is for the agent. The person gets the page link.
+- `disclosure-evidence`: one receipt covers an opened file, not each byte range.
+
 ## Impact
 
-- Code: `server_transfer.py` (the routes), `session_oauth.py` (a second use of the owner sign-in), `auth_sessions.py` (a second audience), `artifact_recovery.py` and `upload_tokens.py` (the page grant and one digest for each file version), `document_identity.py` (its PDF reader also draws a page), `commands.py` and `public_tools.py` (`download_files`).
+- Code: `server_transfer.py`, `session_oauth.py`, `auth_sessions.py`, `artifact_recovery.py`, `media_store.py`, `upload_tokens.py`, `commands.py`, `image_view.py` and `public_tools.py`.
 - One static page file. No new dependency, table or setting.
 - `download_files` gains three optional arguments, so clients that cache the tool list need a refresh.
-- Docs: the download guide, the deployment guide, the tool reference and the shipped skill.
-- Evermatter Cloud keeps its signed-in download link in this change. `design.md` says what Cloud needs so that the address and the call stay the same.
+- Docs: the download guide, the deployment guide, the tool reference, and the shipped skill with its media skill.
+- Evermatter Cloud keeps its signed-in download link in this change.
