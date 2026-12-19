@@ -2345,12 +2345,13 @@ def test_image_admission_runtime_release_verifier_appends_a_verified_release_and
     writes no entry that is not a release of the listed repository at or above the floor."""
     repository = RELEASE_CLOUD_IMAGE.split("@")[0]
     cron_job = release_verifier.cron_job([{"repository": repository, "builder": RELEASE_BUILDER}])
-    release_verifier.start(cron_job, "release-217")
+    job_name = "published-release"
+    release_verifier.start(cron_job, job_name)
 
     # The Job ends inside its own deadline, so the record is final when it does. Newer releases join the
     # candidates over time, so the test judges the shape of every new entry, not a fixed list.
-    release_verifier.outcome("release-217", seconds=330)
-    release_verifier.log("release-217")
+    release_verifier.outcome(job_name, seconds=330)
+    release_verifier.log(job_name)
     record = release_verifier.record()
 
     assert record["images"].get(RELEASE_CLOUD_IMAGE) == RELEASE_VERSION
@@ -2371,8 +2372,8 @@ def test_image_admission_runtime_release_verifier_refuses_another_releases_diges
 ) -> None:
     """Task 4.2a: the proof binds a digest to its release tag, which Kyverno's family check never did.
 
-    One Job in the verifier image, with its rendered arguments, checks two claims of release 0.217.0: the digest
-    that release built must verify, and the previous release's digest, signed by the same workflow, must not."""
+    One Job in the verifier image checks two digests against the fixture's release tag. The tag's own digest must
+    verify, and the digest from an earlier release signed by the same workflow must be refused."""
     cron_job = release_verifier.cron_job([{"repository": RELEASE_CLOUD_IMAGE.split("@")[0], "builder": RELEASE_BUILDER}])
     release_verifier.start(
         cron_job, "version-binding", command=["python3", "-c", VERSION_BINDING_SCRIPT],
@@ -2862,6 +2863,9 @@ def test_image_admission_runtime_admits_cells_with_image_verification_down(
     seeded = cellctl_cell.seeded_image  # A: the digest the record qualifies and the cell already runs
     repository = seeded.split("@")[0]
     next_release = f"{repository}@sha256:{'b' * 64}"  # U
+    # Derive the synthetic upgrade version so it stays above the floor when the published pin advances.
+    major, minor, patch = (int(part) for part in RELEASE_VERSION.split("."))
+    next_version = f"{major}.{minor}.{patch + 1}"
     pending_release = f"{repository}@sha256:{'c' * 64}"  # P: published but not yet qualified
     platform_image = f"{RELEASE_CELLCTL_IMAGE.split('@')[0]}@sha256:{'b' * 64}"
     controller = "deployment/kyverno-admission-controller"
@@ -2920,7 +2924,7 @@ def test_image_admission_runtime_admits_cells_with_image_verification_down(
         "apiVersion": "release.exomem.io/v1alpha1",
         "kind": "CellImageQualification",
         "metadata": {"name": "current", "namespace": RELEASE_POLICY},
-        "spec": {"floor": RELEASE_VERSION, "images": {seeded: RELEASE_VERSION, next_release: "0.218.0"}},
+        "spec": {"floor": RELEASE_VERSION, "images": {seeded: RELEASE_VERSION, next_release: next_version}},
     }])
     apply("workload-qualification.yaml")
     apply("workload-qualification-bindings.yaml")
