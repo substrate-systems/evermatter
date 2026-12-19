@@ -77,6 +77,8 @@ def test_initialize_carries_the_three_grounding_rules() -> None:
     text = server.SERVER_INSTRUCTIONS
     for rule in ("Check query_records purchases before", "Say what memory couldn't check", "Date remembered prices"):
         assert rule in text
+    # Without it, a client that defers tool texts looks for a shared video on the web. The condition keeps the capture setting.
+    assert "first call save_source with its url, if allowed" in text
 
 
 def test_initialize_limits_conversation_to_relevant_excerpts() -> None:
