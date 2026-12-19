@@ -1196,8 +1196,8 @@ def test_a_cell_workload_with_evermatter_names_needs_a_release_that_reads_them(k
 # These are the cloud and cellctl images of one published release and their release family assertions,
 # which the verifier reads from the public registry and checks against Sigstore's public log. Another
 # release serves as well: replace both digests together.
-RELEASE_CLOUD_IMAGE = "ghcr.io/substrate-systems/evermatter@sha256:e991b64599db7db12973c3788b07adb2d47af9b6b8a9741908ddd718a4f9a903"
-RELEASE_VERSION = "0.217.0"
+RELEASE_CLOUD_IMAGE = "ghcr.io/substrate-systems/evermatter@sha256:bf3563b7cb469287b562f1588c0411f493c839dc42fd7a73d9d8c8f666d3be96"
+RELEASE_VERSION = "0.249.0"
 # An earlier release with the same signed family and repository isolates the version check.
 PREVIOUS_CLOUD_IMAGE = "ghcr.io/substrate-systems/evermatter@sha256:2ae4b87b4e646b097ae96b42a77096294233104256e836add569befe1013a2d0"
 # v0.215.0 writes the previous catalogue schema. The target must build a new catalogue on its claim.
@@ -1207,7 +1207,7 @@ PREVIOUS_CATALOGUE_IMAGE = (
 )
 RELEASE_CELLCTL_IMAGE = (
     "ghcr.io/substrate-systems/evermatter-cellctl"
-    "@sha256:daf7946510e9e1eff6b0be1a57bc24f4ba0031743dbb184a713f9e9e8ea6ad64"
+    "@sha256:83ae58c7308146db4aef80d7d32c3effb9991895678f8882e72341b7ed23e6f0"
 )
 RELEASE_BUILDER = "substrate-systems/evermatter"
 # The registry that holds an unsigned image, reached over the Docker bridge (distribution 3.0.0).
