@@ -134,6 +134,9 @@ SHARED_RULE_PHRASES = {
     "rule 3, the bootstrap core": (
         "default connector first, even if", "read-only", "VAULT_READ_ONLY", "redirect", "store.vault_id values",
     ),
+    "rule 3, the tools that create an item": (
+        "writable connectors show different store.vault_id values", "ask which to use before writing",
+    ),
 }
 
 
@@ -145,6 +148,7 @@ def test_the_server_and_the_skills_state_the_same_routing_rules(monkeypatch) -> 
         "rule 1, the read-only refusal": serving_vault.refusal(None).message,
         "rule 2, every other failed write": serving_vault.FAILED_WRITE_RULE,
         "rule 3, the bootstrap core": serving_vault.WRITABLE_SERVERS_RULE,
+        "rule 3, the tools that create an item": serving_vault.NEW_ITEM_RULE,
     }
     # The block marks names as code; the server's plain text does not.
     block = " ".join(memory_connectors_block(SCHEMA_ROOT / "SKILL.md").replace("`", "").split())

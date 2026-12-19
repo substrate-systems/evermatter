@@ -26,6 +26,10 @@ from check_release_pr_files import _extra_files, unreleased_changes, version_upd
 ORIGIN_DIRECTORY = evidence.RELEASE_ORIGINS
 INTENT_START, INTENT_END = "<!-- release-cut-intent\n", "\n-->"
 POLLS, POLL_SECONDS = 360, 20
+# The acceptance journeys take longer than Full's tail; 90 minutes after Full bounds a stuck run.
+ACCEPTANCE_POLLS, ACCEPTANCE_POLL_SECONDS = 180, 30
+# The runs a cut may spend on one source before it stops and asks for a decision (docs/release.md).
+ACCEPTANCE_RUNS = 3
 
 
 def git(*args: str, cwd: Path | None = None) -> str:
@@ -537,6 +541,100 @@ def authenticate_evidence(source: str, producer: dict) -> dict:
     return authenticated
 
 
+def acceptance_enabled() -> bool:
+    """The maintainer's switch, the repository variable of the same name (docs/release.md)."""
+    return os.environ.get("RELEASE_ACCEPTANCE") == "on"
+
+
+def acceptance_runnable(source: str) -> bool:
+    """Whether ``source`` holds the acceptance workflow; a commit from before the gate does not."""
+    return bool(git("ls-tree", "--name-only", source, "--", evidence.ACCEPTANCE_WORKFLOW))
+
+
+def request_acceptance(pr: dict, intent: dict, runs: int) -> None:
+    """Start one more acceptance run on the cut branch, unless an earlier request is not listed among ``runs`` yet."""
+    requested = intent.get("acceptance_requests", 0)
+    if requested > runs:
+        return
+    # Persist before dispatch, as Full's fallback does, so a controller that dies here starts no second run.
+    intent["acceptance_requests"] = runs + 1
+    save_intent(pr, intent)
+    try:
+        evidence.command(
+            "gh",
+            "workflow",
+            "run",
+            Path(evidence.ACCEPTANCE_WORKFLOW).name,
+            "--ref",
+            intent["branch"],
+            env={
+                **os.environ,
+                "GH_TOKEN": os.environ.get("RELEASE_ACTIONS_TOKEN", os.environ["GH_TOKEN"]),
+            },
+        )
+    except subprocess.SubprocessError as error:
+        # Refused or timed out: let the next retry ask again. A run that did start only counts as one of the three.
+        intent["acceptance_requests"] = requested
+        save_intent(pr, intent)
+        raise ValueError("GitHub did not start the acceptance run; retry the same source") from error
+
+
+def start_acceptance(pr: dict, intent: dict) -> None:
+    """Start a cut's first acceptance run beside Full, so the cut waits for the longer of the two, not their sum."""
+    if not acceptance_enabled() or not acceptance_runnable(intent["source"]):
+        return
+    _, _, runs = evidence.select_acceptance(intent["source"], os.environ["GH_REPO"])
+    if runs == 0:
+        request_acceptance(pr, intent, runs)
+
+
+def gate_acceptance(pr: dict, intent: dict) -> dict:
+    """The cut's acceptance decision; raises, naming the journeys, when it stops the cut.
+
+    A result that another run could change gets one, up to ``ACCEPTANCE_RUNS`` runs for the source. A cut that landed
+    keeps the decision it landed on: a new read could contradict what its release already says.
+    """
+    source, enabled, seen = intent["source"], acceptance_enabled(), {}
+    if pr.get("merged"):
+        return intent.get("acceptance") or evidence.acceptance_unavailable("the cut landed without a result")
+    if not acceptance_runnable(source):
+        return evidence.acceptance_unavailable("this source predates the acceptance gate")
+    for _ in range(ACCEPTANCE_POLLS):
+        plays, pending, runs = evidence.select_acceptance(source, os.environ["GH_REPO"], seen)
+        decision = evidence.acceptance_decision(plays, enabled=enabled)
+        if not pending or not enabled:
+            if decision["final"] or runs >= ACCEPTANCE_RUNS:
+                if decision["proceed"]:
+                    return decision
+                raise ValueError(
+                    f"{decision['statement']}, after {runs} runs; see docs/release.md, When acceptance stops a cut"
+                )
+            request_acceptance(pr, intent, runs)
+        time.sleep(ACCEPTANCE_POLL_SECONDS)
+    raise ValueError("acceptance evidence is pending; retry the same source after its run completes")
+
+
+def release_statement(record: dict) -> str | None:
+    """The acceptance sentence a release page carries; None for a release from before the gate."""
+    acceptance = record.get("acceptance")
+    if not acceptance:
+        return None
+    statement = acceptance["statement"]
+    return statement[0].upper() + statement[1:] + "."
+
+
+def annotate_release(record: dict) -> None:
+    """Add the acceptance statement to the published release page once, before reconcile copies its notes."""
+    statement = release_statement(record)
+    if statement is None:
+        return
+    release = evidence.api(f"releases/tags/{record['tag']}")
+    body = release.get("body") or ""
+    if statement in body:
+        return
+    write_api("PATCH", f"releases/{release['id']}", {"body": f"{body.rstrip()}\n\n{statement}\n"})
+
+
 def qualify(cut: dict, *, evidence_only: bool = False) -> dict:
     source, branch = cut["source"], evidence.cut_branch(cut["source"])
     if cut["branch"] != branch:
@@ -571,12 +669,15 @@ def qualify(cut: dict, *, evidence_only: bool = False) -> dict:
         "predecessor": previous,
         "policy": evidence.release_pr_check_policy(),
         "fallback_requested": bool(checkpoint and checkpoint.get("fallback_requested")),
+        "acceptance_requests": int((checkpoint or {}).get("acceptance_requests", 0)),
     }
-    if checkpoint and checkpoint.get("evidence"):
-        intent["evidence"] = checkpoint["evidence"]
+    for kept in ("evidence", "acceptance"):
+        if checkpoint and checkpoint.get(kept):
+            intent[kept] = checkpoint[kept]
     if not pr.get("merged"):
         evidence.release_pr(pr["number"], source, head)
         save_intent(pr, intent)
+        start_acceptance(pr, intent)
     if intent.get("evidence"):
         intent["evidence"] = authenticate_evidence(source, intent["evidence"])
     else:
@@ -610,6 +711,7 @@ def qualify(cut: dict, *, evidence_only: bool = False) -> dict:
             raise ValueError(
                 "Full evidence is pending; retry the same source after its producer completes"
             )
+    intent["acceptance"] = gate_acceptance(pr, intent)
     if evidence_only and not pr.get("merged"):
         return {**cut, "predecessor": previous, "policy": intent["policy"]}
     for _ in range(evidence.CHECK_POLLS):
@@ -673,6 +775,8 @@ def make_origin(pr: dict, intent: dict) -> dict:
         "evidence": intent["evidence"],
         "required_checks": intent["policy"],
         "predecessor": intent["predecessor"],
+        # Absent from a cut that predates the acceptance gate.
+        **({"acceptance": intent["acceptance"]} if intent.get("acceptance") else {}),
     }
 
 
@@ -1133,6 +1237,7 @@ def main() -> None:
                 .decode()
                 .strip()
             )
+            annotate_release(record)
     elif args.operation == "reconcile":
         record = json.loads(args.state.read_text())
         reconcile(record)

@@ -1136,37 +1136,42 @@ def test_collection_row_at_least_counts_a_turn_that_fixes_no_count() -> None:
     assert not incidents.collection_row(listed, before, {"collection": name})
 
 
-# Seeding and querying every distinct seed stack through the arm outlasts the default timeout.
-@pytest.mark.timeout(240)
-def test_every_seeded_collection_answers_the_records_query(tmp_path: Path) -> None:
+def _seed_stacks() -> list[tuple[str, ...]]:
+    return sorted(
+        {
+            tuple(path.name for path in case["seed_dirs"])
+            for case in incidents.load_cases(None)
+            if case.get("seed_dirs")
+        }
+    )
+
+
+# One test per layer stack: each stack starts a vault and runs the arm several times, so a
+# single test over every stack outgrew CI's per-test timeout as the case set grew.
+@pytest.mark.parametrize("stack", _seed_stacks(), ids="+".join)
+def test_every_seeded_collection_answers_the_records_query(
+    tmp_path: Path, stack: tuple[str, ...]
+) -> None:
     # A seed collection whose audit head disagrees with its rows is refused by the arm, and a
-    # unit fails on the seed instead of the mechanism. Lay each distinct layer stack the cases
-    # use and query every collection the seed laid, once per stack.
-    stacks = {
-        tuple(path.name for path in case["seed_dirs"])
-        for case in incidents.load_cases(None)
-        if case.get("seed_dirs")
-    }
-    for index, stack in enumerate(sorted(stacks)):
-        root = tmp_path / f"stack-{index}"
-        root.mkdir()
-        vault = fresh_vault(root, REPO_ROOT)
-        for layer in stack:
-            incidents.run_arm_side(
-                REPO_ROOT, root, "seed_dir", str(vault), str(CASES_DIR / "seeds" / layer)
-            )
-        listed = incidents.run_arm_side(REPO_ROOT, root, "collections", str(vault))
-        # ``collections`` runs the arm's records query for every laid collection, the same
-        # call ``records`` makes: a vault it cannot list reports ``error``, and a collection
-        # it cannot query reports the error where its rows would be. Either faulted the
-        # seeded units before any session ran.
-        assert "error" not in listed, f"seed stack {stack}: {listed['error']}"
-        broken = [
-            (collection["kb_path"], collection["rows"])
-            for collection in listed["collections"]
-            if isinstance(collection.get("rows"), dict)
-        ]
-        assert not broken, f"seed stack {stack}: {broken}"
+    # unit fails on the seed instead of the mechanism. Lay the stack and query every
+    # collection the seed laid.
+    vault = fresh_vault(tmp_path, REPO_ROOT)
+    for layer in stack:
+        incidents.run_arm_side(
+            REPO_ROOT, tmp_path, "seed_dir", str(vault), str(CASES_DIR / "seeds" / layer)
+        )
+    listed = incidents.run_arm_side(REPO_ROOT, tmp_path, "collections", str(vault))
+    # ``collections`` runs the arm's records query for every laid collection, the same
+    # call ``records`` makes: a vault it cannot list reports ``error``, and a collection
+    # it cannot query reports the error where its rows would be. Either faulted the
+    # seeded units before any session ran.
+    assert "error" not in listed, f"seed stack {stack}: {listed['error']}"
+    broken = [
+        (collection["kb_path"], collection["rows"])
+        for collection in listed["collections"]
+        if isinstance(collection.get("rows"), dict)
+    ]
+    assert not broken, f"seed stack {stack}: {broken}"
 
 
 def test_calls_without_turn_attribution_make_the_scoped_checks_unknown() -> None:

@@ -10,7 +10,7 @@ private vault content.
 ## Requirements
 
 ### Requirement: Agent Bootstrap Contract
-The system SHALL expose a read-only `bootstrap` operation that returns a versioned operating contract for agents using Exomem without a native skill. The contract MUST be deterministic, structured JSON and MUST NOT inspect or summarize private vault content. Its entity-capture section SHALL list the active vault-aware entity type IDs and explain that unknown recurring types are registered only through the governed save leaf with a rationale. The complete compact reference payload (`section=all`) and the `full` and `diagnostics` profiles SHALL carry `store`, an object whose `kind` is `personal`, `hosted` or `cloud` and whose `name` is the label a person uses for that deployment (`personal Exomem`, `Exomem Hosted` or `Exomem Cloud`), because two connectors can present the same display name. The `diagnostics_reading` section serves it.
+The system SHALL expose a read-only `bootstrap` operation that returns a versioned operating contract for agents using Evermatter without a native skill. The contract MUST be deterministic, structured JSON and MUST NOT inspect or summarize private vault content. Its entity-capture section SHALL list the active vault-aware entity type IDs and explain that unknown recurring types are registered only through the governed save leaf with a rationale. The complete compact reference payload (`section=all`) and the `full` and `diagnostics` profiles SHALL carry `store`, the block that `serving-vault-identity` defines, because two connectors can present the same display name. The `diagnostics_reading` section serves it. Over MCP, the result seam adds it to the compact core too.
 
 #### Scenario: Compact bootstrap returns the operating contract
 - **WHEN** `bootstrap` is called with default arguments
@@ -19,9 +19,14 @@ The system SHALL expose a read-only `bootstrap` operation that returns a version
 - **AND** the response does not include note bodies, excerpts, paths from the user's vault contents, or private project names
 
 #### Scenario: Bootstrap names the store it reaches
-- **WHEN** `bootstrap(section="all")` is called on a personal deployment, and again on an Exomem Cloud cell
-- **THEN** `store.kind` is `personal` with `store.name` "personal Exomem" in the first response, and `cloud` with "Exomem Cloud" in the second
+- **WHEN** `bootstrap(section="all")` is called on a personal deployment, and again on an Evermatter Cloud cell
+- **THEN** `store.kind` is `personal` with `store.name` "personal Evermatter" in the first response, and `cloud` with "Evermatter Cloud" in the second
+- **AND** `store.vault_id` is the collection store's `store_id` in the first response and the cell id in the second
 - **AND** the response still carries no vault content
+
+#### Scenario: The compact core names the vault over MCP
+- **WHEN** an agent calls the default bootstrap over MCP on a vault labelled "Home notes"
+- **THEN** the result carries `store` with `label` "Home notes"
 
 #### Scenario: Entity capture exposes active extension types
 - **WHEN** a vault defines active entity type `place` and calls bootstrap
@@ -786,7 +791,7 @@ Bootstrap SHALL expose the active relation contract version, core registry versi
 
 ### Requirement: Skill-aware session bootstrap
 
-The system SHALL accept the opt-in bootstrap profile `session` for clients that have already loaded the installed Exomem operating rules and present its metadata `skill_contract`. A presented value SHALL match only when it is the server's own release. The server SHALL resolve the handshake before constructing compact state: an absent or mismatched contract SHALL return the actual `compact` profile in the same call with a closed unavailable reason. A valid session request SHALL return live policy and capability state without repeating the generic static authoring contract. It SHALL preserve the compact contract's filtered server identity, the `store` it reaches, active capabilities, engagement and delegation envelope, governance, workflow contracts, relation vocabulary currency, active entity registry, source taxonomy, selected knowledge-pack guidance and selection rule, and due state when present. It SHALL retain the compact due-state and family-disposition post-write guidance cluster. The response SHALL identify its prerequisite and generic fallback. Existing `compact`, `full`, and `diagnostics` behavior SHALL remain available.
+The system SHALL accept the opt-in bootstrap profile `session` for clients that already loaded the installed Evermatter operating rules and present its metadata `skill_contract`. A presented value SHALL match only when it is the server's own release. The server SHALL resolve the handshake before constructing compact state: an absent or mismatched contract SHALL return the actual `compact` profile in the same call with a closed unavailable reason. A valid session request SHALL return live policy and capability state without repeating the generic static authoring contract. It SHALL preserve the compact contract's filtered server identity, the `store` it reaches, active capabilities, engagement and delegation envelope, governance, workflow contracts, relation vocabulary currency, active entity registry, source taxonomy, selected knowledge-pack guidance and selection rule, and due state when present. It SHALL retain the compact due-state and family-disposition post-write guidance cluster. The response SHALL identify its prerequisite and generic fallback. Existing `compact`, `full`, and `diagnostics` behavior SHALL remain available.
 
 #### Scenario: Skill-aware client requests current state
 - **WHEN** a client calls bootstrap with profile `session`
@@ -796,7 +801,8 @@ The system SHALL accept the opt-in bootstrap profile `session` for clients that 
 
 #### Scenario: Session profile names the store
 - **WHEN** a client calls bootstrap with profile `session` and a current `skill_contract`
-- **THEN** `store.kind` is `personal` on a personal deployment and `cloud` on an Exomem Cloud cell, each with its `name`
+- **THEN** `store.kind` is `personal` on a personal deployment and `cloud` on an Evermatter Cloud cell, each with its `name` and `vault_id`
+- **AND** `store.read_only` is `true` while the vault serves read-only
 
 #### Scenario: Stale skill receives portable compact contract
 - **WHEN** a client omits `skill_contract` or presents a value that differs from the server's release
