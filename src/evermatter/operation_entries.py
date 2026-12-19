@@ -1173,6 +1173,19 @@ SINGLETON_CUSTODY: Mapping[str, tuple[CustodyRow, ...]] = MappingProxyType({  # 
 })
 
 
+def titles_the_page_it_creates(command: str) -> bool:
+    """Whether a call to `command` that adds a page gives it the title that the call's `title` argument carries.
+
+    That holds where the command's add custody names `title` first: a save of such a command makes a page appear
+    under that title, and under a file name derived from it or from its `slug`. So a check for a missing page
+    reads those arguments instead of waiting for the save (`page_names.may_answer_to`).
+    """
+    return any(
+        row.custody.effect == "create" and row.custody.target[0] == ("title",)
+        for row in SINGLETON_CUSTODY.get(command, ())
+    )
+
+
 def singleton_custody(command: str, arguments: Mapping[str, object]) -> Custody | None:
     """The custody of a call to a command without operation entries; None when no row matches."""
     for row in SINGLETON_CUSTODY.get(command, ()):
