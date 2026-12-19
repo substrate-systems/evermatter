@@ -533,6 +533,7 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
         and not vault_store_read.serves(root, claim_page_path(path))
         and _remembered_unclaimed(root, path)
     ):
+        state_paths.note_live_read()  # that memo is validated by the file's stat, which no request scope pins
         return None
     # Supplied bytes for a page spelling are the bytes parsed below, never the disk, so the same path with
     # the same bytes always answers the same and no file version or racy window is involved. The digest is
@@ -561,6 +562,7 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
     # Store metadata proves only absence of this schema key; claims and unknown metadata still parse.
     if not _OVERLAY.get() and artifact_copy is None and _stored_unclaimed(root, page_path, supplied_digest, content):
         return None
+    state_paths.note_live_read()  # only the request's stored claim metadata is pinned; the rest reads files, originals and overlays
     remembered_read = None
     if raw is None:
         if classified.disposition is not reserved_paths.PathDisposition.ORDINARY:

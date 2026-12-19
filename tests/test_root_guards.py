@@ -150,7 +150,10 @@ def test_a_nested_scan_of_the_managed_files_reads_everything_below_the_wrapper(t
 _CATALOGUE_CHECKPOINTS = {"without a checkpoint": None, "with a checkpoint": lambda: None}
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="a root user reads a folder that has no permissions")
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="Windows has no folder permission bits, and a root user reads a folder that has none",
+)
 @pytest.mark.parametrize("checkpoint", _CATALOGUE_CHECKPOINTS.values(), ids=_CATALOGUE_CHECKPOINTS.keys())
 def test_an_unreadable_editor_folder_does_not_fail_the_identity_catalogue(root_vault: Path, checkpoint) -> None:
     """The catalogue walked the whole vault root, so one folder the service could not list failed every catalogue."""

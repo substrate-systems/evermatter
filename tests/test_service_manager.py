@@ -112,6 +112,26 @@ def test_stop_proves_a_worker_process_group_has_exited(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def _stop_escalation(kill_after: str, timeout: str) -> dict:
+    completed = subprocess.run(
+        [sys.executable, str(Path(__file__).parent / "fixtures/stop_escalation.py"), kill_after, timeout],
+        capture_output=True, text=True, timeout=60, check=True,
+    )
+    return json.loads(completed.stdout.splitlines()[-1])
+
+
+def test_the_opt_in_stop_kills_a_tree_that_ignores_sigterm_and_forks_during_the_sweep():
+    """Fails when the escalation misses a descendant outside the group or one forked after the kill."""
+    assert _stop_escalation("0.3", "10") == {"outcome": "stopped", "left": 0, "returncode": -9}
+
+
+def test_a_stop_without_the_opt_in_never_sends_sigkill():
+    """Fails when an ordinary stop escalates, which only the upgrade's stopping step may do."""
+    held = _stop_escalation("none", "1")
+    assert held["outcome"] == "timed out"
+    assert held["left"] > 0
+
+
 class _Ingress:
     def __init__(self):
         self.events = []
@@ -150,6 +170,8 @@ class _Ingress:
 class _Runtime:
     def __init__(self):
         self.events = []
+        # Each stop's budget and whether it may escalate to SIGKILL.
+        self.stops = []
         self.pid = 100
         self.failure = None
 
@@ -159,8 +181,9 @@ class _Runtime:
             raise ValueError("target is not compatible")
         return target
 
-    async def stop(self, timeout):
+    async def stop(self, timeout, kill_after=None):
         self.events.append("stop")
+        self.stops.append({"timeout": timeout, "kill_after": kill_after})
         self.pid = 0
 
     async def migrate(self, target, timeout):
@@ -629,8 +652,9 @@ class _ExitedRuntime(_Runtime):
         self.returncode = -11
         self.replacement_fails = replacement_fails
 
-    async def stop(self, timeout):
+    async def stop(self, timeout, kill_after=None):
         self.events.append("stop")
+        self.stops.append({"timeout": timeout, "kill_after": kill_after})
         self.returncode = None
 
     async def start(self, target, timeout):
@@ -2830,7 +2854,7 @@ def test_upgrade_keeps_a_ready_standby_while_a_slow_worker_stops(tmp_path):
     async def scenario():
         manager, ingress, runtime, target = _standby_supervisor(tmp_path)
 
-        async def stop(timeout):
+        async def stop(timeout, kill_after=None):
             runtime.events.append("stop")
             # Model the old worker finishing a native load after the restart allowance.
             if runtime.pid and timeout < 18:
@@ -2857,7 +2881,7 @@ def test_an_owned_forward_over_the_stop_allowance_blocks_migration_and_promotion
         worker = threading.Thread(target=lambda: release.wait(5), daemon=True)
         worker.start()
 
-        async def stop(timeout):
+        async def stop(timeout, kill_after=None):
             runtime.events.append("stop")
             await asyncio.wait_for(asyncio.to_thread(worker.join), min(timeout, 0.02))
             runtime.pid = 0
@@ -4545,3 +4569,148 @@ def test_restarting_an_older_active_worker_omits_a_newer_targets_lifecycle_argum
             asyncio.run(runtime.start(target, timeout=1))
     assert "--lifecycle-state-compatibility" not in commands[0]
     assert commands[1][commands[1].index("--lifecycle-state-compatibility") + 1] == cancellation
+
+
+def _clear_upgrade_budget_settings(monkeypatch, module):
+    for variable in (
+        module.STANDBY_WARM_ENV, module.COLD_START_ENV,
+        module.UPGRADE_STOP_GRACE_ENV, module.UPGRADE_STOP_PROOF_ENV,
+    ):
+        monkeypatch.delenv(variable, raising=False)
+
+
+def test_a_long_drain_leaves_the_stop_and_the_migrator_their_own_budgets(tmp_path, monkeypatch):
+    """Fails when the stop or the migrator only gets what the drain left of the cutover."""
+    module = _manager()
+    _clear_upgrade_budget_settings(monkeypatch, module)
+
+    async def scenario():
+        manager, ingress, runtime, target = _supervisor(tmp_path)
+        manager.transition_timeout = 1.0
+        migrations = []
+
+        async def long_drain(timeout):
+            ingress.events.append("drain")
+            await asyncio.sleep(0.8)  # most of the cutover, as a drain of its whole attempt
+            return True
+
+        async def migrate(target, timeout):
+            migrations.append(timeout)
+            await _Runtime.migrate(runtime, target, timeout)
+
+        ingress.drain = long_drain
+        runtime.migrate = migrate
+        result = await manager.upgrade(target)
+        assert result["ok"] is True, result
+        [stop] = runtime.stops
+        assert stop["kill_after"] == module.DEFAULT_UPGRADE_STOP_GRACE_SECONDS
+        assert stop["timeout"] == stop["kill_after"] + module.DEFAULT_UPGRADE_STOP_PROOF_SECONDS
+        assert migrations == [module.MIGRATION_SECONDS]
+        # Ingress stays paused through the stop's proof window, never refused.
+        assert ingress.events == ["pause", "drain", "detach", ("resume", "new-upstream")]
+
+    asyncio.run(scenario())
+
+
+def test_only_the_upgrades_stopping_step_may_escalate(tmp_path):
+    """Fails when a stop sized against the unit's stop timeout, or a failure path's, sends SIGKILL."""
+    module = _manager()
+
+    def escalating(runtime):
+        return [stop["kill_after"] is not None for stop in runtime.stops]
+
+    async def scenario():
+        for name in ("store", "failed", "restart"):
+            (tmp_path / name).mkdir(mode=0o700)
+        # The stop before a store-default migration.
+        manager, _, runtime, target = _store_default_supervisor(tmp_path / "store")
+        assert (await manager.upgrade(target))["ok"] is True
+        assert escalating(runtime) == [True, False]
+        # The failure path's second attempt after a replacement fails.
+        manager, _, runtime, target = _supervisor(tmp_path / "failed")
+        runtime.failure = "start"
+        assert (await manager.upgrade(target))["ok"] is False
+        assert escalating(runtime) == [True, False]
+        # The in-place restart of a worker that exited on its own.
+        runtime = _ExitedRuntime()
+        manager, _ = _restarting_supervisor(tmp_path / "restart", runtime, lambda: 0.0)
+        assert await manager.restart_worker() is None
+        assert escalating(runtime) == [False]
+        assert runtime.stops[0]["timeout"] == module.STOP_ALLOWANCE_SECONDS
+
+    asyncio.run(scenario())
+
+
+def test_an_out_of_range_stop_setting_warns_once_and_uses_its_default(tmp_path, monkeypatch, caplog):
+    """Fails when a typo in the unit's environment file stops the supervisor or is silently honoured."""
+    module = _manager()
+    monkeypatch.setenv(module.UPGRADE_STOP_GRACE_ENV, "1")
+    monkeypatch.setenv(module.UPGRADE_STOP_PROOF_ENV, "forever")
+    with caplog.at_level(logging.WARNING, logger=module.__name__):
+        manager, *_ = _supervisor(tmp_path)
+    warnings = [record.getMessage() for record in caplog.records if record.name == module.__name__]
+    assert len(warnings) == 2, warnings
+    grace = next(warning for warning in warnings if module.UPGRADE_STOP_GRACE_ENV in warning)
+    proof = next(warning for warning in warnings if module.UPGRADE_STOP_PROOF_ENV in warning)
+    assert "5" in grace and "120" in grace
+    assert "10" in proof and "600" in proof
+    budgets = manager.status()["budgets"]
+    assert budgets["stop_grace_floor_seconds"] == 10.0
+    assert budgets["stop_proof_seconds"] == 60.0
+    monkeypatch.setenv(module.UPGRADE_STOP_GRACE_ENV, "30")
+    monkeypatch.setenv(module.UPGRADE_STOP_PROOF_ENV, "600")
+    assert module.upgrade_stop_grace_floor() == 30.0
+    assert module.upgrade_stop_proof_window() == 600.0
+
+
+def test_the_polling_client_waits_out_a_proof_window_the_unit_raised(tmp_path, monkeypatch):
+    """Fails when the operator reports failure while the supervisor still waits inside its budgets."""
+    from evermatter import service_upgrade
+
+    module = _manager()
+    _clear_upgrade_budget_settings(monkeypatch, module)
+    manager = module.Supervisor(
+        module.private_directory(tmp_path / "managed"),
+        initial_target={"python": sys.executable, "version": "1.2.3"},
+        ingress=_Ingress(),
+        runtime=_Runtime(),
+        identity={"unit": "sample.service", "invocation": "abc", "boot": "boot"},
+        stop_proof=600.0,
+    )
+    stopping = {**manager.status(), "phase": "upgrading", "transition": "raised"}
+    # What this client would allow on its own, as it does for an older supervisor.
+    own = service_upgrade._transition_budget({"phase": "upgrading"})
+    target = {"python": sys.executable, "version": "1.2.4"}
+    now = [1_000.0]
+    monkeypatch.setattr(service_upgrade.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(service_upgrade.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
+    ready_at = now[0] + own + 300  # inside the raised proof window's extra 540 s
+
+    def control(_runtime_dir, _request):
+        if now[0] < ready_at:
+            return stopping
+        return {
+            "phase": "ready",
+            "active": dict(target),
+            "last_transition": {"transition": "raised", "ok": True},
+        }
+
+    monkeypatch.setattr(service_upgrade, "control", control)
+    result = service_upgrade._wait_for_target(
+        tmp_path, target, {"accepted": True, "transition": "raised"}, interval=5.0
+    )
+    assert result["phase"] == "ready"
+
+
+def test_the_polling_client_computes_the_budgets_an_older_supervisor_does_not_report(tmp_path, monkeypatch):
+    """Fails when a status without budgets shortens the deadline or ignores this client's own settings."""
+    from evermatter import service_upgrade
+
+    module = _manager()
+    _clear_upgrade_budget_settings(monkeypatch, module)
+    manager, *_ = _supervisor(tmp_path)
+    older = {"phase": "upgrading"}
+    assert service_upgrade._transition_budget(older) == service_upgrade._transition_budget(manager.status())
+    default = service_upgrade._transition_budget(older)
+    monkeypatch.setenv(module.UPGRADE_STOP_PROOF_ENV, "600")
+    assert service_upgrade._transition_budget(older) == default + 540

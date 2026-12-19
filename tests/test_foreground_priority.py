@@ -634,6 +634,88 @@ def test_a_bulk_pass_keeps_progressing_under_overlapping_requests() -> None:
     assert took[0] < foreground_priority.MAX_YIELD_SECONDS + 4 * units * unit_seconds
 
 
+def test_passes_beside_one_long_request_share_one_progress_floor(monkeypatch) -> None:
+    """Defect: each pass took its own floor, so beside one long recall a review pass, a freshness sweep and the
+    other passes each worked half the time and together starved it."""
+    monkeypatch.setattr(foreground_priority, "MAX_YIELD_SECONDS", 0.2)
+    window, unit_seconds = 3.0, 0.01  # a sleep, so the unit costs time but not the GIL
+    request_running, request_over = threading.Event(), threading.Event()
+    worked: list[float] = []
+
+    def request() -> None:
+        with foreground_priority.foreground():
+            request_running.set()
+            time.sleep(window)
+        request_over.set()
+
+    def bulk_pass() -> None:
+        units = 0
+        with foreground_priority.bulk():
+            while not request_over.is_set():
+                foreground_priority.yield_in_bulk()
+                time.sleep(unit_seconds)
+                units += 1
+        worked.append(units * unit_seconds)
+
+    beside = threading.Thread(target=request, daemon=True)
+    beside.start()
+    assert request_running.wait(timeout=5)
+    passes = [threading.Thread(target=bulk_pass, daemon=True) for _ in range(3)]
+    for thread in passes:
+        thread.start()
+    for thread in [beside, *passes]:
+        thread.join(timeout=window + 10)
+
+    # One pass's floor is half the window after its grace; three separate floors would be about three halves.
+    assert len(worked) == 3
+    assert sum(worked) < 0.75 * window, worked
+
+
+def test_a_pass_that_shared_the_floor_still_gives_way_to_the_next_request_alone(monkeypatch) -> None:
+    """Defect: the pass priced all its earlier work at the count it read now, so after sharing the floor with
+    two short passes it owed waits it had already taken and gave the next request no wait at all."""
+    monkeypatch.setattr(foreground_priority, "MAX_YIELD_SECONDS", 0.2)
+    unit_seconds = 0.01  # a sleep, so the unit costs time but not the GIL
+    short_over, long_over = threading.Event(), threading.Event()
+    log: list[tuple[float, float]] = []
+
+    def bulk_pass(until: threading.Event, record: bool) -> None:
+        with foreground_priority.bulk():
+            while not until.is_set():
+                waited = foreground_priority.yield_in_bulk()
+                time.sleep(unit_seconds)
+                if record:
+                    log.append((time.monotonic(), waited))
+
+    def request(seconds: float) -> None:
+        with foreground_priority.foreground():
+            time.sleep(seconds)
+
+    first = threading.Thread(target=request, args=(4.0,), daemon=True)
+    first.start()
+    time.sleep(0.05)
+    long_pass = threading.Thread(target=bulk_pass, args=(long_over, True), daemon=True)
+    shorts = [threading.Thread(target=bulk_pass, args=(short_over, False), daemon=True) for _ in range(2)]
+    for thread in [long_pass, *shorts]:
+        thread.start()
+    first.join(timeout=10)
+    short_over.set()
+    for thread in shorts:
+        thread.join(timeout=5)
+    time.sleep(0.1)
+    began = time.monotonic()
+    second = threading.Thread(target=request, args=(1.5,), daemon=True)
+    second.start()
+    second.join(timeout=10)
+    ended = time.monotonic()
+    long_over.set()
+    long_pass.join(timeout=5)
+
+    # Alone at the default share it waits about half of the second request; repriced, it waited none.
+    waited = sum(wait for at, wait in log if began <= at < ended)
+    assert waited > 0.3, waited
+
+
 def test_overlapping_requests_receive_only_one_bulk_grace_wait(monkeypatch) -> None:
     """Continuous foreground traffic cannot charge the initial grace twice."""
     clock = [0.0]
@@ -756,15 +838,17 @@ def test_the_wait_share_is_a_setting_that_keeps_its_default(
     """A pass waits a share of its work after one grace wait. The environment the process
     starts with sets the share; unset, or a value that is not a share in [0, 1), keeps the
     0.5 that every pass used before it was a setting."""
-    budget = foreground_priority.PassBudget()
-    budget.started = 0.0
+    def allowance_after_100s_of_work() -> float:
+        budget = foreground_priority.PassBudget()
+        budget.started = 0.0
+        return budget.allowance(100.0)
 
     monkeypatch.delenv(foreground_priority.WAIT_SHARE_ENV, raising=False)
-    default = budget.allowance(100.0)
+    default = allowance_after_100s_of_work()
     monkeypatch.setenv(foreground_priority.WAIT_SHARE_ENV, "0.9")
-    raised = budget.allowance(100.0)
+    raised = allowance_after_100s_of_work()
     monkeypatch.setenv(foreground_priority.WAIT_SHARE_ENV, "1.5")
-    refused = budget.allowance(100.0)
+    refused = allowance_after_100s_of_work()
 
     # 0.5 waits one second per second of work, 0.9 nine.
     assert default == pytest.approx(foreground_priority.MAX_YIELD_SECONDS + 100.0)

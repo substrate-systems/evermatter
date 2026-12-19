@@ -16,7 +16,7 @@ from ..set_frontmatter_field import SetFrontmatterError, set_frontmatter_field
 from ..structured_collections import CollectionError
 from . import build, canonical, collisions, mapped, yaml_text
 from . import record as record_mod
-from .errors import PackError, checkpoint
+from .errors import PackError, checkpoint, raise_if_busy
 from .format import KIND_COLLECTION, KIND_SKILL, Pack
 from .source import read_kept_version
 
@@ -55,7 +55,9 @@ def refresh_holds(root: Path, entry: record_mod.PackRecord, pack: Pack) -> list[
         else:
             try:
                 _manifest, text = inventory.resolve(target, recorded_page=pages.get(part_record.id))
-            except (CollectionError, OpError):
+            except (CollectionError, OpError) as error:
+                # A busy store says nothing about the collection: report it as busy, never as a hold the owner must resolve.
+                raise_if_busy(error)
                 text = None
         if text is None:
             part_record.held = {"reason": BLOCKING, "differences": [], "blocking": [],

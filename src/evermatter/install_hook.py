@@ -93,15 +93,16 @@ _CONTINUATION_EVENTS = {
         ("SessionStart", "compact|resume"),
     ),
 }
-# The retrieve hook's session-start entry (`_session_start_item`). Only Claude gets it: Claude Code sends the first
-# prompt once synchronous SessionStart hooks end. Codex gets it once a test on the real client shows the same.
+# The retrieve hook's session-start entry (`_session_start_item`). Claude Code sends the first
+# prompt once synchronous SessionStart hooks end. Codex runs them after the prompt is submitted and waits for them.
 SESSION_START_FLAG = "--session-start"
-_NATIVE_FETCH_CLIENTS = ("claude",)
+_SESSION_START_CLIENTS = ("claude", "codex")
 # Above the hook's 7 s session-start budget, with room for the interpreter start.
 SESSION_START_TIMEOUT = 10
 # The retrieve hook's repository-switch entry (`_repository_switch_item`). Claude only: its `if` filter starts the
 # hook for a `cd` alone, and a client without one would start an interpreter after every tool call.
 REPOSITORY_SWITCH_FLAG = "--repository-switch"
+_REPOSITORY_SWITCH_CLIENTS = ("claude",)
 # Retrieve entries with one job of their own. The flag keeps each from replacing another on a shared event.
 _OWN_JOB_FLAGS = {"session_start": SESSION_START_FLAG, "repository_switch": REPOSITORY_SWITCH_FLAG}
 DEFAULT_CLIENT = "claude"
@@ -751,6 +752,16 @@ def _repository_switch_item(
     if item.get("commandWindows"):
         item["commandWindows"] += f" {REPOSITORY_SWITCH_FLAG}"
     return item
+
+
+def _native_fetch_items(hook_dir: Path, client: str, home: Path) -> list[dict]:
+    """The retrieve entries that fetch only in native activation, for the clients each one supports."""
+    items = []
+    if client in _SESSION_START_CLIENTS:
+        items.append(_session_start_item(hook_dir, client, home))
+    if client in _REPOSITORY_SWITCH_CLIENTS:
+        items.append(_repository_switch_item(hook_dir, client, home))
+    return items
 
 
 def _command_basenames(command: str) -> set[str]:
@@ -1466,11 +1477,13 @@ def check_hooks(
                         f"{item['event']} checkpoint interception is {'configured' if configured else 'unavailable'}",
                     )
 
-        if activation_mode == "mcp" and client in _NATIVE_FETCH_CLIENTS:
-            for check_id, label, item in (
-                ("config.SessionStart.session_context", "session-start fetch", _session_start_item(hd, client, home)),
-                ("config.PostToolUse.repository_switch", "repository-switch fetch", _repository_switch_item(hd, client, home)),
-            ):
+        if activation_mode == "mcp":
+            fetch_checks = {
+                "session_start": ("config.SessionStart.session_context", "session-start fetch"),
+                "repository_switch": ("config.PostToolUse.repository_switch", "repository-switch fetch"),
+            }
+            for item in _native_fetch_items(hd, client, home):
+                check_id, label = fetch_checks[item["kind"]]
                 if data is None:
                     unevaluated(check_id)
                     continue
@@ -2216,9 +2229,8 @@ def install_hook(
         installed.append(
             _nudge_item(py_name, sh_name, event, hook_dir, client, home, activation_mode, timeout)
         )
-    if specs is _HOOK_SPECS and activation_mode == "mcp" and client in _NATIVE_FETCH_CLIENTS:
-        installed.append(_session_start_item(hook_dir, client, home))
-        installed.append(_repository_switch_item(hook_dir, client, home))
+    if specs is _HOOK_SPECS and activation_mode == "mcp":
+        installed.extend(_native_fetch_items(hook_dir, client, home))
     if specs is _HOOK_SPECS:
         _deploy_file(_HOOK_DIR_SRC / _LOCAL_CREDENTIAL_SCRIPT, hook_dir / _LOCAL_CREDENTIAL_SCRIPT)
         _deploy_file(_HOOK_DIR_SRC / _CONTINUATION_SCRIPT, hook_dir / _CONTINUATION_SCRIPT)
@@ -2241,10 +2253,8 @@ def install_hook(
         # Legacy mode uses a different home; ownership still follows the prior MCP profile.
         refresh_home = home if activation_mode is not None else _profile_home(client, settings_path)
         prior_refresh_items = _refresh_items(hook_dir, client, refresh_home)
-        if client in _NATIVE_FETCH_CLIENTS:
-            # These entries fetch only in native activation, so another mode prunes them too.
-            prior_refresh_items.append(_session_start_item(hook_dir, client, refresh_home))
-            prior_refresh_items.append(_repository_switch_item(hook_dir, client, refresh_home))
+        # These entries fetch only in native activation, so another mode prunes them too.
+        prior_refresh_items += _native_fetch_items(hook_dir, client, refresh_home)
         for script, wrapper in _RETRIEVE_PREVIOUS_NAMES:
             prior_refresh_items += _refresh_items(
                 hook_dir, client, refresh_home, script=script, wrapper=wrapper

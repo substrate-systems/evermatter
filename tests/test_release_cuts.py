@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -153,6 +154,8 @@ def test_two_native_cuts_keep_intervening_source_dependencies_and_generated_inst
     root.mkdir()
     archive = subprocess.check_output(("git", "archive", "HEAD"), cwd=ROOT)
     subprocess.run(("tar", "-xf", "-", "-C", str(root)), input=archive, check=True)
+    # The real releases' origin records name commits that this new repository does not hold.
+    shutil.rmtree(root / cuts.evidence.RELEASE_ORIGINS)
     repository(root)
     git(root, "remote", "add", "origin", str(root))
     monkeypatch.setenv("NODE_PATH", os.environ["RELEASE_PLEASE_NODE_MODULES"])
@@ -212,6 +215,16 @@ def test_two_native_cuts_keep_intervening_source_dependencies_and_generated_inst
     tampered_instructions = commit(root, "chore: altered generated instructions")
     with pytest.raises(subprocess.CalledProcessError):
         cuts.verify_metadata(source, tampered_instructions)
+    git(root, "checkout", "--quiet", "--detach", head)
+    # A swapped archive with its hash swapped too would be published for good.
+    generated = root / "plugins/cloud/generated"
+    release = json.loads((generated / "release.json").read_text())
+    (generated / "claude.zip").write_bytes((generated / "openai.zip").read_bytes())
+    release["files"]["claude.zip"] = release["files"]["openai.zip"]
+    (generated / "release.json").write_text(json.dumps(release, indent=2, ensure_ascii=False) + "\n")
+    tampered_archive = commit(root, "chore: swapped archive")
+    with pytest.raises(ValueError, match="own build: claude.zip, release.json"):
+        cuts.verify_metadata(source, tampered_archive)
     git(root, "checkout", "--quiet", "--detach", head)
     plugin_manifest = root / "plugins/claude-code/.claude-plugin/plugin.json"
     value = json.loads(plugin_manifest.read_text())
@@ -563,11 +576,11 @@ def test_two_native_cuts_keep_intervening_source_dependencies_and_generated_inst
     assert [
         (package["name"], package["version"])
         for package in current_lock["package"]
-        if package["name"] != "exomem"
+        if package["name"] != "evermatter"
     ] == [
         (package["name"], package["version"])
         for package in previous_lock["package"]
-        if package["name"] != "exomem"
+        if package["name"] != "evermatter"
     ]
     assert (
         "selected evidence boundary"
@@ -585,6 +598,22 @@ def test_two_native_cuts_keep_intervening_source_dependencies_and_generated_inst
         proposal["version"],
         {"version": proposal["version"], "reconciliation_commit": reconciled},
     )
+    # A skill change after the release keeps the last archives, and the next cut must still accept that source.
+    generator.write_text(generator.read_text() + "\nA later change.\n")
+    subprocess.run(
+        ("uv", "run", "--frozen", "python", "scripts/refresh-skill-contract.py"),
+        cwd=root,
+        env=env,
+        capture_output=True,
+        check=True,
+        timeout=180,
+    )
+    generate(root, tmp_path / "runtime")
+    later = commit(root, "feat: later skill change")
+    assert not git(root, "diff", "--name-only", reconciled, later, "--", "plugins/cloud/generated/release.json")
+    with cuts.reconciliation_tree(later, record, "") as (_, projected):
+        assert projected == git(root, "rev-parse", f"{later}^{{tree}}")
+    git(root, "reset", "--quiet", "--hard", reconciled)
     second_cut = cuts.prepare(reconciled)
     second_branch = second_cut["branch"]
     assert second_cut["source"] == reconciled and second_cut["propose"] is True

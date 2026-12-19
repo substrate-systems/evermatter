@@ -133,6 +133,9 @@ guards, and never replay an obsolete intent blindly.
 - Write plans: `manage_memory` with `plans.create`, `plans.revise` or `plans.rebaseline`.
 - Write Records: `records.create`, `records.revise`, `records.rebaseline`, `records.retract`, `records.discard`,
   `records.bulk_upsert` and `records.import`.
+- Connected sources: `records.refresh_source` saves a source's new items into its collection, and
+  `records.deliver_list` hands a list to a destination and returns its link. `read_instructions` on each names
+  the providers this service offers.
 - `plans.rebaseline` and `records.rebaseline` take the exact inspect-reported codes as `acknowledged_gap_codes`.
 - Renaming, retyping or removing a field, a merge, a deletion and a migration of a collection are confirmed
   `revise` or `rebaseline` calls.

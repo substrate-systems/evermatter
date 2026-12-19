@@ -1634,8 +1634,9 @@ def test_a_worker_evidence_save_routes_after_the_commit_in_the_writers_snapshot(
 def test_a_worker_edit_warms_the_resolver_off_the_store_thread(stored, monkeypatch):
     """Defect: the resolver warm after an edit's commit holds the store thread.
 
-    A store vault has no live freshness registry, so its preflight takes no freshness and no warm
-    runs. The test holds the vault's freshness steady, as a live registry between events does.
+    A store-mode preflight reads no freshness registry, whose triple names no store revision, so it
+    queues no warm today. The test holds a live registry triple anyway, and fails any warm that runs
+    on the store thread.
     """
     from test_collection_store_s1_gate import _until
 
@@ -1662,7 +1663,7 @@ def test_a_worker_edit_warms_the_resolver_off_the_store_thread(stored, monkeypat
 
     assert reply["path"] == ALPHA
     assert b"logs the evening tide" in read.owned_bytes(stored, ALPHA)
-    assert primes == [(False, live)]
+    assert not [key for on_store_thread, key in primes if on_store_thread]
 
 
 def test_a_worker_save_whose_advice_cannot_run_says_so_and_keeps_its_review_state(
@@ -2170,6 +2171,37 @@ def test_a_restored_vault_rebuilds_its_projection_once(stored, monkeypatch):
 
     assert receipt["outcome"] == "committed"
     assert len(rebuilds) == 1, f"{len(rebuilds)} rebuilds after one commit that followed the restore"
+
+
+def test_a_background_rebuild_of_the_projection_gives_way_to_a_request(stored, monkeypatch):
+    """Defect: the rebuild audits the whole vault in Python on its own thread. Outside a bulk pass the audit never
+    waits for requests, so each request that ran beside it, as after an upgrade, was slowed throughout."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import due_state, due_state_queue, foreground_priority
+
+    worker_writes(monkeypatch)
+    records_due_state(monkeypatch)
+    recompute, units = due_state.recompute, []
+
+    def audited(*args, **kwargs):
+        for _page in foreground_priority.yielding_in_bulk([None]):  # as each of the audit's loops does
+            units.append((threading.current_thread().name, time.monotonic()))
+        return recompute(*args, **kwargs)
+
+    with store_thread(stored):
+        # `lost` is also false before the store thread opens the queue, so wait for the queue itself.
+        _until(lambda: due_state_queue.serves(stored) and not due_state_queue.lost(stored), seconds=30)
+        monkeypatch.setattr(due_state, "recompute", audited)
+        monkeypatch.setattr(due_state_queue, "_sync", lambda: False)  # on its own thread, as the service runs it
+        with foreground_priority.foreground():
+            due_state_queue._held(stored).request_rebuild()
+            time.sleep(0.5)
+            request_ended = time.monotonic()
+        _until(lambda: units, seconds=30)
+
+    assert units[0][0] == "exomem-due-state-rebuild"
+    assert units[0][1] >= request_ended
 
 
 def test_a_save_keeps_the_projection_update_that_another_process_saved(stored, monkeypatch):
@@ -2905,6 +2937,8 @@ def test_a_search_right_after_a_save_finds_the_page_once_another_request_ends(
     request held the store thread, though the thread derives the page as soon as that request
     ends. The bounded wait for an acknowledged save's rows holds while a request runs (design
     D10)."""
+    # The wait, not its length, is under test: a busy machine can need more than the production second.
+    monkeypatch.setattr(derivation, "READ_WAIT_SECONDS", 30.0)
     server = runtime._SERVERS[stored.resolve()]
     entered, release = threading.Event(), threading.Event()
 
@@ -5707,3 +5741,45 @@ def test_a_stored_note_named_with_fullwidth_brackets_takes_an_observation(stored
             content="The fused rank held on a second corpus.",
         )
     assert preview
+
+
+def test_a_save_that_outlasts_its_caller_settles_its_receipt_with_the_save_outcome(stored, monkeypatch):
+    """Defect: the receipt of a saved observation read as the text of an internal object instead of the saved page
+    and its hash, because the store's request returned its leaf's result where only the caller's worker projects it."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import request_budget, write_intake
+
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_BUDGET_MS", "300")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_CEILING_MS", "1000")
+    with store_thread(stored):
+        page = call(stored, "remember", **QUOKKA)["path"]
+        release, commit = threading.Event(), write.commit
+
+        def held(*arguments, **keywords):
+            assert release.wait(30)
+            return commit(*arguments, **keywords)
+
+        monkeypatch.setattr(write, "commit", held)
+        write_intake.start(stored)
+        try:
+            token = request_budget.set_current(
+                request_budget.RequestBudget(seconds=request_budget.DELIVERY_RESERVE_SECONDS + 4.0))
+            try:
+                receipt = call(stored, "observe_memory", path=page, operation="add", category="rule",
+                               content="Count them yearly.", idempotency_key="observe-after-the-caller-left")
+            finally:
+                request_budget.reset_current(token)
+            assert receipt["user_summary"].startswith("Not confirmed yet:")
+            release.set()
+            ref = receipt["queued_write"]["ref"]
+            _until(lambda: write_intake.read(stored, ref=ref)["queued_write"]["state"] == "applied", seconds=30)
+            outcome = write_intake.read(stored, ref=ref)["queued_write"]["outcome"]
+        finally:
+            release.set()
+            write_intake.stop(stored)
+    assert outcome["path"] == page
+    assert outcome["after_hash"] and outcome["unit_ref"].startswith("evermatter://")
+    assert "_WorkerTerminal" not in json.dumps(outcome)

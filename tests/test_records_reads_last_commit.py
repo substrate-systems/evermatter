@@ -784,12 +784,12 @@ def test_a_read_that_the_governance_store_lock_outlasts_names_the_store(
     # The test suite extends every query profile. Exercise the service's own Records deadline here.
     monkeypatch.setitem(query_runtime.PROFILES, "records", _query_deadline_off_the_runner_clock["records"])
     started = time.monotonic()
-    with governance_store_locked(service.root, query_runtime.WALL_BACKSTOP_MS / 1000 + 1):
+    with governance_store_locked(service.root, query_runtime.wall_backstop_ms() / 1000 + 1):
         with pytest.raises(OpError) as refused:
             call(service.root, "record_memory", **QUERY)
         ended = time.monotonic() - started
     assert refused.value.code == "QUERY_BUSY" and "governance store" in str(refused.value)
-    assert ended < 2 * query_runtime.WALL_BACKSTOP_MS / 1000, "the read waited past its own deadline"
+    assert ended < 2 * query_runtime.wall_backstop_ms() / 1000, "the read waited past its own deadline"
 
 
 @contextmanager
@@ -827,7 +827,7 @@ def test_a_restricted_read_beside_the_store_waits_for_its_receipt_within_its_dea
     if held == "past-the-deadline":
         # The test suite extends every query profile. Exercise the service's own Records deadline here.
         monkeypatch.setitem(query_runtime.PROFILES, "records", _query_deadline_off_the_runner_clock["records"])
-        seconds = query_runtime.WALL_BACKSTOP_MS / 1000 + 1
+        seconds = query_runtime.wall_backstop_ms() / 1000 + 1
     emit = egress.emit_boundary_receipt
     with ExitStack() as lock:
         locked = []
@@ -851,7 +851,7 @@ def test_a_restricted_read_beside_the_store_waits_for_its_receipt_within_its_dea
         assert "store.read_inside.restricted_release" in names and "store.call" not in names
     else:
         assert reply.get("refused") == "QUERY_BUSY" and "governance store" in reply["message"], reply
-        assert ended < 2 * query_runtime.WALL_BACKSTOP_MS / 1000, "the read waited past its own deadline"
+        assert ended < 2 * query_runtime.wall_backstop_ms() / 1000, "the read waited past its own deadline"
 
 
 def test_a_restricted_read_whose_policy_check_the_governance_store_lock_outlasts_names_the_store_at_its_deadline(
@@ -879,7 +879,7 @@ def test_a_restricted_read_whose_policy_check_the_governance_store_lock_outlasts
         def load_while_another_write_holds_the_lock(*args, **kwargs):
             if not locked:
                 locked.append(lock.enter_context(
-                    governance_store_locked(root, query_runtime.WALL_BACKSTOP_MS / 1000 + 1)))
+                    governance_store_locked(root, query_runtime.wall_backstop_ms() / 1000 + 1)))
             return load(*args, **kwargs)
 
         monkeypatch.setattr(policy, "_load_guarded", load_while_another_write_holds_the_lock)
@@ -889,7 +889,7 @@ def test_a_restricted_read_whose_policy_check_the_governance_store_lock_outlasts
         ended = time.monotonic() - started
     assert locked, "another write held the lock as the policy check started"
     assert refused.value.code == "QUERY_BUSY" and "governance store" in str(refused.value), refused.value
-    assert ended < query_runtime.WALL_BACKSTOP_MS / 1000 + 0.75, "the read waited past its own deadline"
+    assert ended < query_runtime.wall_backstop_ms() / 1000 + 0.75, "the read waited past its own deadline"
 
 
 def test_a_read_that_spent_its_deadline_elsewhere_stops_waiting_for_the_governance_store_lock_at_it(service, monkeypatch):
@@ -2629,7 +2629,7 @@ def test_a_read_whose_release_differs_by_row_ends_with_its_page_or_the_allowance
         assert "Private row" not in [row["title"] for row in answer["rows"]]
     else:
         assert isinstance(answer, OpError) and answer.code == "QUERY_COST_LIMIT", answer
-        assert elapsed < 2 * query_runtime.WALL_BACKSTOP_MS / 1000, "the read outlasted its Records deadline"
+        assert elapsed < 2 * query_runtime.wall_backstop_ms() / 1000, "the read outlasted its Records deadline"
 
 
 @pytest.mark.parametrize("fits", [True, False], ids=["allowance-fits", "allowance-one-short"])
@@ -3677,8 +3677,9 @@ def test_the_due_copy_closes_the_gate_waits_out_open_snapshots_and_empties_the_w
         with query_runtime.query_snapshot(store, limits=query_runtime.QueryLimits()) as snapshot:
             snapshot.connection.execute("SELECT count(*) FROM sqlite_master").fetchone()  # the snapshot is open
             for number in range(12):
-                call(root, "record_memory", action="append", collection=CID, item={"title": f"Row {number}"},
-                     why="grow the WAL behind the open snapshot")
+                # An append behind the copy's wait for this snapshot answers busy after the intake wait: it retries.
+                append_once_served(root, CID, item={"title": f"Row {number}"},
+                                   why="grow the WAL behind the open snapshot")
             _until(lambda: server._wal_pending > runtime.CHECKPOINT_WAL_PAGES)
             _until(lambda: gate._closed)  # the due turn waits for the open snapshot
             late = pool.submit(lambda: call(root, "record_memory", **QUERY))
@@ -3703,8 +3704,8 @@ def test_a_read_whose_deadline_ends_at_the_gate_closed_for_the_wal_copy_names_th
     with query_runtime.query_snapshot(store, limits=query_runtime.QueryLimits()) as snapshot:
         snapshot.connection.execute("SELECT count(*) FROM sqlite_master").fetchone()  # the snapshot is open
         for number in range(12):
-            call(root, "record_memory", action="append", collection=CID, item={"title": f"Row {number}"},
-                 why="grow the WAL behind the open snapshot")
+            # An append behind the copy's wait for this snapshot answers busy after the intake wait: it retries.
+            append_once_served(root, CID, item={"title": f"Row {number}"}, why="grow the WAL behind the open snapshot")
         _until(lambda: server._wal_pending > runtime.CHECKPOINT_WAL_PAGES)
         _until(lambda: gate._closed)  # the due turn waits for the open snapshot
         with monkeypatch.context() as short, pytest.raises(OpError) as refused:

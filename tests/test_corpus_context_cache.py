@@ -289,6 +289,34 @@ def test_markdown_change_reconciles_without_full_rebuild(
     assert second.pages[_PAGE_REL].title == "One"
 
 
+def test_a_change_during_a_reconcile_costs_no_full_rebuild(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect that this guards: a page that changed while a reader took in an earlier change made that reader
+    parse every page of the vault again."""
+    _shared_context(vault)
+    (vault / _PAGE_REL).write_text(_page(title="One, edited"), encoding="utf-8")
+    second = "Knowledge Base/Notes/Insights/two.md"
+    reconcile, reconciles = semantic_contract._reconcile_markdown_delta, []
+
+    def overlapped(*args, **kwargs):
+        context = reconcile(*args, **kwargs)
+        if not reconciles:
+            (vault / second).write_text(_page(title="Two, edited meanwhile"), encoding="utf-8")
+        reconciles.append(context)
+        return context
+
+    def fail_full_rebuild(*args, **kwargs):
+        raise AssertionError("a change during a reconcile must not rebuild the whole corpus")
+
+    monkeypatch.setattr(semantic_contract, "_reconcile_markdown_delta", overlapped)
+    monkeypatch.setattr(semantic_contract, "_build_corpus_context_uncached", fail_full_rebuild)
+    answer = _shared_context(vault)
+
+    assert answer.pages[_PAGE_REL].title == "One, edited"
+    assert answer.pages[second].title == "Two, edited meanwhile"
+
+
 def test_markdown_delete_reconciles_without_full_rebuild(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -361,7 +361,10 @@ def test_an_ordinary_editor_list_uses_no_projection_witness(stored, importing):
     assert not rows(stored, "SELECT path FROM store_held")
 
 
-def test_a_periodic_sweep_reads_no_file_while_a_request_runs(stored, importing, monkeypatch):
+@pytest.mark.parametrize(
+    "seed", [True, False, None], ids=["the-first-sweep-after-a-start", "a-later-sweep", "an-import-of-events"]
+)
+def test_a_sweep_reads_no_file_while_a_request_runs(stored, importing, monkeypatch, seed):
     """Hashing every owned file is CPU-bound Python: unyielded, it slowed every request (GIL)."""
     path = stored / ALPHA
     edited_page = path.read_bytes() + b"\nA line written in an outside editor.\n"
@@ -387,7 +390,12 @@ def test_a_periodic_sweep_reads_no_file_while_a_request_runs(stored, importing, 
     assert running.wait(timeout=5)
 
     # The sweep runs on this thread, which owns the test's store writer.
-    assert file_watcher.FileWatcher(stored, importer=importing)._sweep_store(seed=False) is True
+    watcher = file_watcher.FileWatcher(stored, importer=importing)
+    if seed is None:
+        watcher._pending_import = {ALPHA}  # as an outside editor's event names it
+        watcher._import_pending()
+    else:
+        assert watcher._reconcile_once(seed=seed) is True
     beside.join(timeout=5)
 
     assert first_read and first_read[0] >= request_ended[0]
@@ -421,11 +429,11 @@ def test_a_busy_boundary_in_the_sweeps_media_recovery_lets_the_pass_finish_its_f
     watcher = file_watcher.FileWatcher(stored, importer=importing)
     watcher._seed_published.set()
 
-    assert watcher._sweep_store(seed=False) is True
+    assert watcher._sweep_store() is True
     assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", ALPHA) == [(edited_page,)]
     assert len(bindings) == 1, "the pass recovered the media bindings after its media step"
 
-    assert watcher._sweep_store(seed=False) is True
+    assert watcher._sweep_store() is True
     assert len(recoveries) == 2, "a later pass runs the media recovery again"
 
 

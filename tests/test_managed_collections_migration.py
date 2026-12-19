@@ -60,7 +60,14 @@ from evermatter import (
 )
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import authority, capability, chain, connection, custody, legacy_import
+from evermatter.collection_store import (
+    authority,
+    capability,
+    chain,
+    connection,
+    custody,
+    legacy_import,
+)
 from evermatter.governance.principal import library_scope
 from evermatter.lease_coordinator import create_app
 
@@ -204,9 +211,9 @@ class Handoff(Launcher):
         # The standby is simulated, so no process shows that it runs. It runs until the handoff ends.
         return True
 
-    async def stop(self, timeout):
+    async def stop(self, timeout, *, kill_after=None):
         self.serving = False
-        await super().stop(timeout)
+        await super().stop(timeout, kill_after=kill_after)
 
     async def start_standby(self, target, timeout):
         # What the standby process runs as the last step of its warm, beside the serving worker,
