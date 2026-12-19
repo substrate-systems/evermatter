@@ -1580,6 +1580,20 @@ def begin_recovery(
     vault_root: Path, *, trash_rel: str, source_rel: str, settle_pending: bool = False,
 ) -> LifecycleOperation:
     assert_not_protected(vault_root, source_rel)
+    # A retry to another destination supersedes an interrupted recovery of the same item that never left the
+    # trash. Close it first: a retry that stood on its guard would leave it staged, and its paths hidden, for good.
+    # A retry to the same destination reuses that recovery's intent below instead.
+    for path, marker in staged_recoveries(vault_root):
+        if marker.get("trash_root") != trash_rel or marker.get("source_root") == source_rel:
+            continue
+        records = _records(vault_root)
+        if not _marker_shape_valid(marker, frozenset({"recovery"}), records):
+            continue
+        earlier = _operation_from_marker(
+            vault_root, path, marker, guard_path=_staged_guard_path(_tombstone_root(vault_root), marker),
+        )
+        if earlier is not None and classify_recovery(earlier) == earlier.prior_digest:
+            _abort_staged_recovery(earlier, path, records)
     tombstone_path = None
     tombstone_marker = None
     for path, marker in _iter_tombstones(vault_root):
@@ -2620,6 +2634,18 @@ def pending_recoveries(
             yield PendingRecovery(operation, marker, guard)
 
 
+def _abort_staged_recovery(operation: LifecycleOperation, path: Path, records: list[dict[str, Any]]) -> None:
+    """Close a staged recovery whose item never left the trash: its intent, its marker and its own guard."""
+    vault_root = operation.vault_root
+    if not _has_terminal(records, str(operation.event_id)):
+        receipts.abort_event(vault_root, str(operation.event_id), outcome="not_restored")
+    _unlink_durable(vault_root, path)
+    if operation.tombstone_path is not None:
+        tombstone = _read_json(vault_root, operation.tombstone_path)
+        if tombstone is not None and tombstone.get("operation") == "recovery_guard":
+            _unlink_durable(vault_root, operation.tombstone_path)
+
+
 def reconcile(vault_root: Path, *, dry_run: bool = False) -> dict[str, Any]:
     """Reconcile markers independently of unresolved critical intents."""
     repairs: list[dict[str, Any]] = []
@@ -2662,13 +2688,7 @@ def reconcile(vault_root: Path, *, dry_run: bool = False) -> dict[str, Any]:
                 repair = {"kind": "recovery_abort", "event_id": str(operation.event_id)}
                 repairs.append(repair)
                 if not dry_run:
-                    if not _has_terminal(records, str(operation.event_id)):
-                        receipts.abort_event(vault_root, str(operation.event_id), outcome="not_restored")
-                    _unlink_durable(vault_root, path)
-                    if operation.tombstone_path is not None:
-                        tombstone = _read_json(vault_root, operation.tombstone_path)
-                        if tombstone is not None and tombstone.get("operation") == "recovery_guard":
-                            _unlink_durable(vault_root, operation.tombstone_path)
+                    _abort_staged_recovery(operation, path, records)
             elif current == operation.target_digest:
                 repair = {"kind": "recovery_finalize", "event_id": str(operation.event_id)}
                 repairs.append(repair)

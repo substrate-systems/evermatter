@@ -3595,28 +3595,44 @@ def test_a_recovery_before_its_deletion_settles_is_refused_and_a_retry_returns_t
     assert lifecycle.reconcile(stored, dry_run=True)["repairs"] == []
 
 
-def test_a_retry_to_another_path_after_a_killed_recovery_is_repaired_by_reconcile(stored, service, monkeypatch):
-    """A retry stood on the killed recovery's own guard, and reconcile looked for that guard under a deletion
-    marker's name. It repaired nothing, so the restored page stayed hidden for good."""
+@pytest.mark.parametrize("governed_trash", [False, True], ids=["ungoverned_trash", "governed_trash"])
+def test_a_retry_to_another_path_after_a_killed_recovery_returns_the_page_and_leaves_nothing_hidden(
+    stored, service, monkeypatch, governed_trash,
+):
+    """A retry to another path stood on the killed recovery's guard. Reconcile looked for an earlier recovery's own
+    guard under a deletion marker's name, and nothing closed the killed recovery, so its paths stayed hidden."""
     from test_vault_store_embeddings import catch_up, install_encoder
 
-    from evermatter.governance import membership, policy
+    from evermatter.governance import membership, policy, receipts
 
     install_encoder(monkeypatch)
+    other = BETA.replace("Beta.md", "Beta restored.md")
+
+    def cover_both():
+        scope = stored / "Knowledge Base/_Governance/scopes/lifecycle.yaml"
+        scope.write_text(scope.read_text().replace('"]', f'", "{other.removeprefix("Knowledge Base/")}"]'),
+                         encoding="utf-8")
+        policy._CACHE.clear()
+        membership.clear_memo()
+
+    if governed_trash:
+        govern(stored, BETA)
+        cover_both()
     derived(stored)
     catch_up(stored)
-    # Trashed while no policy covers the page, so no deletion marker guards it.
     trashed = call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True,
                    force_orphan=True, response_detail="full")
-    trash_path = trashed["diagnostics"]["leaf_result"]["trash_path"]
-    assert tombstones(stored) == []
-    other = BETA.replace("Beta.md", "Beta restored.md")
-    govern(stored, BETA)
-    scope = stored / "Knowledge Base/_Governance/scopes/lifecycle.yaml"
-    scope.write_text(scope.read_text().replace('"]', f'", "{other.removeprefix("Knowledge Base/")}"]'),
-                     encoding="utf-8")
-    policy._CACHE.clear()
-    membership.clear_memo()
+    if governed_trash:
+        [item] = tombstones(stored)[0]["manifest"]
+        trash_path = item["trash_path"]
+    else:
+        trash_path = trashed["diagnostics"]["leaf_result"]["trash_path"]
+    if not governed_trash:
+        # Trashed while no policy covers the page: the first recovery writes its own guard.
+        assert tombstones(stored) == []
+        govern(stored, BETA)
+        cover_both()
+    catch_up(stored)
 
     def killed(point):
         if point == "recovery_marker":
@@ -3625,14 +3641,22 @@ def test_a_retry_to_another_path_after_a_killed_recovery_is_repaired_by_reconcil
     with monkeypatch.context() as dying, pytest.raises(KeyboardInterrupt):
         dying.setattr(lifecycle, "_checkpoint", killed)
         call(stored, "manage_memory_file", operation="recover", trash_path=trash_path)
-    [guard] = tombstones(stored)
-    assert guard["operation"] == "recovery_guard"
+    assert len(list(lifecycle._recovery_root(stored).glob("*.json"))) == 1
     call(stored, "manage_memory_file", operation="recover", trash_path=trash_path, restore_path=other)
     catch_up(stored)
-    lifecycle.reconcile(stored)
-    assert not lifecycle.is_tombstoned(stored, other)
+    worker = semantic_drain.StoreVectorDrain(stored).start()
+    try:
+        deadline = time.monotonic() + 30
+        while lifecycle.is_tombstoned(stored, other):
+            assert time.monotonic() < deadline, "the recovered page stayed hidden"
+            time.sleep(0.05)
+    finally:
+        worker.stop()
     assert call(stored, "read_memory", path=other)["path"] == other
-    assert lifecycle.reconcile(stored, dry_run=True)["repairs"] == []
+    assert not list(lifecycle._recovery_root(stored).glob("*.json"))
+    assert not lifecycle.is_tombstoned(stored, BETA)
+    report = receipts.reconcile(stored, dry_run=True)
+    assert report["repairs"] == [] and report["unresolved"] == []
 
 
 @pytest.mark.parametrize("pending", [False, True], ids=["committed_deletion", "pending_deletion"])

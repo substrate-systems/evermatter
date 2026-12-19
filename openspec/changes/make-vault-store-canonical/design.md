@@ -257,8 +257,7 @@ Trace several ready pages with substantial history. Check one metadata pass per 
 
 A staged recovery is safe to finish only against the guard that hid the item. That guard is one of two files.
 A deletion's marker hides a page that a governed deletion trashed.
-A recovery guard hides an item that was trashed without governance. The recovery that first restores it writes that guard.
-A retry after an interrupted recovery finds the earlier recovery's guard first and stands on it.
+A recovery guard hides an item that was trashed without governance. The recovery that restores it writes that guard.
 
 The staged marker records the guard's id and its kind, `deletion` or `recovery_guard`.
 One naming rule maps an id and a kind to the guard's file.
@@ -267,14 +266,22 @@ An id alone cannot tell an earlier recovery's guard from a deletion marker.
 A copied naming rule then sends reconcile to a file that does not exist, and the restored page stays hidden.
 A marker that names no guard, or names an unknown kind, takes the full reconciliation path.
 
-The vector drain settles only a page whose guard is a committed deletion or the recovery's own guard.
-A retry that stands on another recovery's guard waits for reconcile, which settles the pair in order.
+One staged recovery at a time owns an item. A retry to the same destination reuses the interrupted recovery's intent.
+A retry to another destination first closes an interrupted recovery of the same item whose item never left the trash.
+Closing it aborts its intent and removes its marker and its own guard, as reconcile's abort does.
+Without that, the retry settles and the interrupted recovery stays staged, which hides its paths for good.
 
-A recovery can start before the deletion that trashed the item has settled.
+The vector drain settles only a page whose guard is a committed deletion or the recovery's own guard.
+A recovery that stands on another recovery's guard is left to reconcile, which finds that guard through the naming rule.
+That happens only when a process dies between writing a guard and writing its marker.
+
+In store mode, a recovery can start before the deletion that trashed the item has settled.
 Restoring the item destroys the trash placement that proves the deletion.
 When the pending deletion is already exact, the recovery settles it first and then stands on the settled marker.
 Otherwise the recovery refuses with `GOVERNED_DELETION_PENDING` and leaves the item in the trash.
-Reconcile settles the deletion, and a retry then returns the page.
+Once reconcile settles the deletion, a retry returns the page.
+Reconcile cannot settle a deletion whose placement is ambiguous or whose residue is unknown. That item stays in the trash, as the pending deletion already leaves it.
+File-mode recovery still stages over a pending deletion. That mode is retiring (D15), and the stranding there is recorded debt.
 The drain accepts only a settled guard. A recovery staged over a pending marker would therefore stay hidden for good.
 
 Recovering before the deletion settles needs its own design, and this change does not include it.
