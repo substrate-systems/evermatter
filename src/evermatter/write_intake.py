@@ -4446,11 +4446,15 @@ def _plural(count: int, one: str, many: str) -> str:
 
 
 def _listed_tool(command: str) -> str:
-    """The tool that the serving surface lists for a command, never the internal command name."""
+    """The tools that the serving surface lists for a command, never the internal command name.
+
+    A row keeps its command, not its operation, and a command can reach the person through several tools (a
+    relation decision and an entity creation share one). Naming only the first would label a creation with the
+    tool of the decision, so every carrier is named, as `capabilities.active_tools_text` does for prose.
+    """
     from . import capabilities
 
-    tools = capabilities.active_tools(command, "write")
-    return tools[0] if tools else capabilities.NO_LISTED_TOOL
+    return capabilities.active_tools_text(command, "write")
 
 
 def _later_save_next_step(count: int) -> str:

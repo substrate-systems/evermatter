@@ -424,14 +424,14 @@ def signed_logins(monkeypatch):
                         lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
 
 
-def _keep_as(vault: Path, who, title: str | None, *, unknown: bool = False) -> str:
-    """A refused `remember` that `who` sent, kept as the intake keeps it; returns its reference."""
+def _keep_as(vault: Path, who, title: str | None, *, unknown: bool = False, command: str = "remember") -> str:
+    """A refused save of `command` (a `remember` unless told) that `who` sent, kept as the intake keeps it; returns its reference."""
     principal = write_intake.principal_record(who)
     code, message = (kept.OUTCOME_UNKNOWN, "the save may have landed") if unknown else (
         "SCHEMA_ENUM", "status: 'done' is not one of the declared values")
     arguments = {"content": "# Field notes"} if title is None else {"title": title, "content": f"# {title}"}
     row = kept.keep(vault, kept.Attempt(
-        command="remember", arguments=arguments, form="leaf",
+        command=command, arguments=arguments, form="leaf",
         principal=principal, surface=None, scope=write_intake_access.recorded_scope(principal),
         error_code=code, error={"code": code, "message": message, "remediation": "Use a declared status."},
         state=write_intake.FAILED if unknown else kept.KEPT, title=title,
@@ -637,6 +637,23 @@ def test_a_save_with_neither_title_nor_note_is_named_plainly_and_its_tool_is_the
     assert notice.splitlines()[1].startswith("Not confirmed: a save with no title. It may have landed")
     assert "create_note" in notice.splitlines()[-1] and "remember" not in notice
     assert block is not None and block["saves"][0]["command"] == "create_note"
+
+
+def test_a_titleless_failed_entity_save_is_labelled_with_the_tool_that_creates_entities(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect (2026-12-18): a failed entity creation with no title was labelled with the first tool that its command
+    lists, a review decision tool, so the person was pointed away from the tool that carries the save."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, None, unknown=True, command="connect_memory")
+    listed = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True,
+        product_commands=("decide_review_item", "manage_memory"), tool_shape="public")
+
+    with capabilities.active_surface(listed):
+        block = write_intake._pending_unsettled(vault, write_intake._unsettled_scopes(sender))  # noqa: SLF001
+
+    assert block is not None and "manage_memory" in block["saves"][0]["command"].split("/")
 
 
 # --------------------------------------------------------------------------- how a named failure clears

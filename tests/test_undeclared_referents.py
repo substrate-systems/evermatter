@@ -149,6 +149,7 @@ def test_a_write_lists_up_to_three_names_it_newly_links_that_name_no_page_and_no
                 "arguments": {"name": item["name"], "ref": _page_path(written)},
             },
         }
+        assert item["add_arguments"] == ["entity_type", "summary"], "the route names what it leaves to the agent"
         assert item["review"].startswith(f"{review_state.REVIEW_PREFIX}write-advisory/")
         assert re.fullmatch(r"[0-9a-f]{24}", item["fingerprint"])
 
@@ -542,7 +543,7 @@ def test_a_restricted_writer_reads_a_folder_of_withheld_pages_like_a_folder_that
     assert seen["Harbourworks"] == seen["Saltmarsh"]
 
 
-def test_the_offered_route_without_a_type_asks_for_one_and_lists_the_active_types(
+def test_the_offered_route_without_a_type_asks_for_the_fields_it_lacks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The block's route names no entity type, so following it as offered must say which argument to add."""
@@ -555,7 +556,22 @@ def test_the_offered_route_without_a_type_asks_for_one_and_lists_the_active_type
     })
 
     error = refused["error"]
-    assert error["code"] == "MISSING_ARGUMENT"
     assert "requires entity_type" in error["message"]
-    assert "concept" in error["message"], "the refusal lists the types the registry accepts"
     assert "--help" not in error["message"], "an MCP caller has no command line to run"
+
+
+def test_an_empty_entity_type_is_refused_with_the_types_the_registry_accepts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A type sent as an empty text passes the declared-field check, so the leaf's own refusal lists the choices."""
+    _vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+
+    refused = call("manage_memory", {
+        "operation": "connections.create_entity",
+        "arguments": {"entity_type": "", "name": "Kestrel", "summary": "A synthetic concept named Kestrel."},
+    })
+
+    error = refused["error"]
+    assert error["code"] == "MISSING_ARGUMENT"
+    assert "concept" in error["message"], "the refusal lists the types the registry accepts"
