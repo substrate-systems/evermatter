@@ -2,7 +2,7 @@
 
 ## 1. Broker and configuration
 
-- [ ] 1.1 Coordinate and release the Substrate gateway's supplier grant. Reject stale bindings, ungranted parts and mismatched continuations.
+- [ ] 1.1 Coordinate and release the Substrate gateway's supplier grant. Reject stale bindings, ungranted parts and mismatched cursor scope.
 - [ ] 1.2 Set the hosted YouTube row and disabled cell list. Prove an empty list yields a citation and zero supplier calls.
 - [ ] 1.3 Reuse the supplier adapter shape and bound every response. Check missing captions, unknown availability and partial discussions with loopback responses.
 
@@ -17,7 +17,7 @@
 ## 3. Source and acceptance
 
 - [ ] 3.1 File Cloud parts after `ingest-media-links` lands. Verify original retrieval time on cache reuse and account isolation.
-- [ ] 3.2 Use `choose-video-text-parts` for optional comments and replies. Verify a plain save makes no discussion call.
+- [ ] 3.2 Use `choose-video-text-parts` for optional comments and replies. Verify plain, first-save comments-only and later larger reads.
 - [ ] 3.3 Exercise the account cap and fleet stop at the MCP boundary. Verify link-only fallback, part states, reset date and one fleet alert.
 - [ ] 3.4 Update the shipped reference and generate the connector files. Verify a disabled cell still saves a citation.
 - [ ] 3.5 Review the exact release patch with two independent passes for credentials and spend.

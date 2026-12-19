@@ -22,9 +22,9 @@ The Cloud broker SHALL call a caption supplier only for a cell listed by the ope
 - **WHEN** a supplier grant names an obsolete cell incarnation or account binding
 - **THEN** the broker refuses supplier access before lookup, accounting or dispatch
 
-#### Scenario: A continuation requests another thread
-- **WHEN** a continuation for a different thread is used with a valid supplier grant
-- **THEN** the broker refuses the continuation before dispatch
+#### Scenario: Stored cursor state names another thread
+- **WHEN** the broker selects a cursor for requested replies and its stored scope names another thread
+- **THEN** the broker refuses to use that cursor
 
 ### Requirement: Cloud video parts use the same Source contract
 
@@ -43,6 +43,11 @@ The Cloud route SHALL use the hosted defaults and requested-parts contract from 
 - **THEN** the cell returns or files the requested part and states its coverage
 - **AND** a save that requests neither part makes no comments or replies call
 
+#### Scenario: A first save requests only comments
+- **WHEN** the authenticated cell has no video Source and the caller requests only comments
+- **THEN** the grant permits the default words required to establish the Source and the requested discussion
+- **AND** a later comments-only request for that Source does not fetch captions again
+
 ### Requirement: The Cloud broker reuses confirmed public parts
 
 The broker SHALL persist reusable parts with fresh positive public proof, retrieval times and pagination state. That proof SHALL be required for cross-account cache reads, in-flight joins and continuations. It MUST NOT put unlisted, private or unknown material or account activity in the public store. Each cell SHALL retain its own access rules and provenance. Retention and cache capacity SHALL bound the data and its cursor state.
@@ -52,7 +57,7 @@ The broker SHALL persist reusable parts with fresh positive public proof, retrie
 - **THEN** the broker uses the stored part with its original provenance and spends no supplier credits
 
 #### Scenario: A requester extends a discussion
-- **WHEN** a granted discussion continuation has a stored next cursor and current public proof for the stored pages
+- **WHEN** a new same-link request asks for more discussion and the broker holds a next cursor for confirmed public pages of that item
 - **THEN** the broker reuses the saved pages and continues from that cursor within the requested limit
 
 #### Scenario: Visibility cannot be confirmed
