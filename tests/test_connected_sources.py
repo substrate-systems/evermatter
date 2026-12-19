@@ -314,6 +314,8 @@ def test_a_collection_of_thousands_of_listens_keeps_refreshing(service, origin, 
                   query={"version": 1, "select": ["recording_msid"],
                          "order_by": [{"field": "listened_at", "direction": "desc"}], "page": {"limit": 1}})
     assert [row["recording_msid"] for row in newest["rows"]] == ["latest"]
+    # For teardown only: the fixture's stop publishes the store within this budget, and 5 s is short for 5,001 rows.
+    monkeypatch.setattr(service.manager, "_mutation_timeout_seconds", 60.0)
 
 
 def test_a_listen_stamped_far_ahead_does_not_hide_later_listens(service, origin, silent):
