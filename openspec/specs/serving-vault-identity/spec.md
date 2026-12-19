@@ -1,4 +1,10 @@
-## ADDED Requirements
+# serving-vault-identity Specification
+
+## Purpose
+
+Every answer and every write names the vault that served it, so that a person and an agent with several memory connectors can tell which vault holds what. The rules here say how an agent picks the vault for a new item, how a read-only vault sends a save to its primary, and how a failed or unconfirmed save is reported without moving it to another vault.
+
+## Requirements
 
 ### Requirement: Every MCP result names the vault that served it
 
@@ -198,11 +204,11 @@ The agent SHALL follow rule 2. It SHALL report every failed write other than a `
 #### Scenario: The primary's save fails
 
 - **WHEN** the agent sends a refused write to the primary, and the primary answers `MUTATION_OUTCOME_UNKNOWN`
-- **THEN** the agent writes nothing through any other connector and tells the person that the write failed
+- **THEN** the agent writes nothing through any other connector and tells the person that the write may not have landed
 
 ### Requirement: The agent asks first when several writable vaults could take a write
 
-The agent SHALL follow rule 3. With no named destination, the agent SHALL try the default connector first, even when it is read-only; only its refusal with a primary redirects the save. With neither a choice nor a default, when writable servers show distinct `store.vault_id` values, the agent SHALL ask which to use before its first write. A `store.read_only` server SHALL NOT count as writable.
+The agent SHALL follow rule 3. With no named destination, the agent SHALL try the default connector first, even when it is read-only; only its refusal with a primary redirects the save. With neither a choice nor a default, when writable servers show distinct `store.vault_id` values, the agent SHALL ask which to use before its first write. A `store.read_only` server SHALL NOT count as writable. A connector the agent only read from SHALL NOT count as a default.
 
 #### Scenario: Two writable servers and no instruction
 
@@ -230,6 +236,16 @@ The agent SHALL follow rule 3. With no named destination, the agent SHALL try th
 
 - **WHEN** the person has said which server takes new notes
 - **THEN** the agent writes there without asking
+
+### Requirement: Each tool that creates an item carries the ask
+
+Each tool that creates a new item SHALL carry rule 3 in its description, worded as the skills word it: with no chosen or default connector, when writable connectors show different `store.vault_id` values, the agent asks which to use before writing. Two connectors to one vault need no question. An agent that loads no skill reads only the tool it is about to call.
+
+#### Scenario: A client that loads no skill
+
+- **WHEN** two writable memory servers with different `store.vault_id` values are attached, the agent has read from one, and no skill is loaded
+- **AND** the person asks to save a note without naming one
+- **THEN** the agent asks which one to use and writes nothing until the person answers
 
 ### Requirement: The connector rules keep their carriers' limits
 

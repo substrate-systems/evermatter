@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import (
+    foreground_priority,
     held_fs,
     media_capacity,
     media_version_counts,
@@ -2717,17 +2718,20 @@ def check_outside(vault: Path) -> bool:
         placements = trash_metadata.PlacementCensus(vault)
         rows: dict[str, SideRow] = {}
         displaced: list[tuple[str, originals.DisplacedReference, Binding | None, bool, bool]] = []
-        for rel, data, error in _left_out(vault, []):
-            if data is None:
-                if isinstance(error, _KeptChanging):
-                    return False
-                rows[rel] = _unknown(rel, error, flagged=False, owned=False)
-                continue
-            facts = classify(vault, rel, data, selected=selected, placements=placements, owned=False)
-            if facts.side is not None:
-                rows[rel] = facts.side
-            if facts.displaced is not None:
-                displaced.append((rel, *facts.displaced, False))
+        # The walk yields to requests between entries only in a bulk pass, and every sweep runs this one.
+        # Under the identity gate the thread holds a boundary, so it never parks there.
+        with foreground_priority.bulk():
+            for rel, data, error in _left_out(vault, []):
+                if data is None:
+                    if isinstance(error, _KeptChanging):
+                        return False
+                    rows[rel] = _unknown(rel, error, flagged=False, owned=False)
+                    continue
+                facts = classify(vault, rel, data, selected=selected, placements=placements, owned=False)
+                if facts.side is not None:
+                    rows[rel] = facts.side
+                if facts.displaced is not None:
+                    displaced.append((rel, *facts.displaced, False))
         if displaced:
             from .media_store import recorded_versions
 

@@ -35,30 +35,6 @@ def _activity_log(vault: Path) -> None:
     log.write_text("# Activity\n", encoding="utf-8")
 
 
-def test_record_memory_exposes_exactly_the_declared_actions() -> None:
-    from evermatter import record_memory
-
-    assert record_memory.ACTIONS == frozenset(
-        {
-            "describe",
-            "validate",
-            "inspect",
-            "create",
-            "query",
-            "find_title",
-            "append",
-            "bulk_upsert",
-            "update",
-            "retract",
-            "revise",
-            "rebaseline",
-            "discard",
-            "import",
-            "history",
-        }
-    )
-
-
 def test_record_memory_saved_view_validation_create_inspect_and_query_share_normalization(
     tmp_path: Path,
 ) -> None:

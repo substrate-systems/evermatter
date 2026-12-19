@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from . import freshness, install_names, privacy_log, request_budget
 from .find_types import ParsedPage
 from .kbdir import managed_root, managed_split, outside_managed_root
+from .project_membership import all_projects as all_projects
 from .vault import _FM_PATTERN as FRONTMATTER_PATTERN
 from .vault import (
     CORPUS_EXCLUDED_DIR_NAMES,
@@ -375,11 +376,16 @@ def stored_relative(path: Path, vault_root: Path) -> str | None:
 
     if not store_serves(vault_root):
         return None
+    rel = _vault_relative(path, vault_root)
+    return rel if rel is not None and read.owned_as_page(vault_root, rel) else None
+
+
+def _vault_relative(path: Path, vault_root: Path) -> str | None:
+    """The vault-relative spelling of ``path``, or None when it lies outside the vault."""
     try:
-        rel = path.absolute().relative_to(vault_root.absolute()).as_posix()
+        return path.absolute().relative_to(vault_root.absolute()).as_posix()
     except ValueError:
         return None
-    return rel if read.owned_as_page(vault_root, rel) else None
 
 
 CACHE = FrontmatterCache()
@@ -535,6 +541,16 @@ def store_serves(vault_root: Path) -> bool:
     from .vault_store import mode
 
     return mode.store_mode_for_reads(vault_root)
+
+
+def file_events_serve(vault_root: Path, scope: str) -> bool:
+    """Whether ``scope``'s registry of file events names every change to this vault's pages.
+
+    Never in store mode: the importer settles writes there and nothing maintains the registry, yet a
+    worker promoted from standby rebaselines it live, so ``freshness.is_live`` alone says yes for ever.
+    Every check of "do file events prove this" asks here, not ``is_live``.
+    """
+    return not store_serves(vault_root) and freshness.is_live(vault_root, scope)
 
 
 def corpus_paths(
@@ -1208,6 +1224,44 @@ def page_stat(path: Path, vault_root: Path) -> PageStat:
     return PageStat(found.st_mtime, found.st_mtime_ns, found.st_size)
 
 
+def page_stats(paths: Iterable[Path], vault_root: Path) -> dict[Path, PageStat]:
+    """``page_stat`` of each of ``paths``, read together: the pages the store serves share one mode read and one
+    batched metadata read in one snapshot, and every other page keeps its own ``page_stat``.
+
+    A path whose ``page_stat`` raises ``OSError`` is absent from the answer, as it is skipped wherever that error is
+    caught; any other error still raises. A store that cannot be read leaves every stored page absent.
+    ``tests/test_held_verdict_readability.py`` keeps each answer equal to ``page_stat``'s.
+    """
+    from .vault_store import read
+
+    wanted = list(dict.fromkeys(paths))
+    stored: dict[Path, str] = {}
+    if store_serves(vault_root):
+        relative = {path: rel for path in wanted if (rel := _vault_relative(path, vault_root)) is not None}
+        served = read.serves_many(vault_root, relative.values())
+        stored = {path: rel for path, rel in relative.items() if served[rel]}
+    found: dict[Path, PageStat] = {}
+    if stored:
+        try:
+            with read.snapshot(vault_root) as view:
+                metas = view.page_metas(stored.values())
+        except OSError:
+            metas = {}
+        for path, rel in stored.items():
+            # A page that the store serves but holds no row for is a missing file: it stays absent, as
+            # ``page_stat`` raises for it, and is never answered from the file.
+            if (meta := metas.get(rel)) is not None:
+                found[path] = PageStat(meta.mtime, meta.mtime_ns, meta.size)
+    for path in wanted:
+        if path in stored:
+            continue
+        try:
+            found[path] = page_stat(path, vault_root)
+        except OSError:
+            continue
+    return found
+
+
 def stored_page_signature(path: Path, vault_root: Path) -> freshness.FileSignature | None:
     """The store's change signature for the page at ``path``, or None when a file answers for it.
 
@@ -1336,8 +1390,9 @@ def _parse_page_after_checkpoint(
         display_title = provenance.withheld_prose(str(authored_title), owner_path=rel_path)
         if display_title != str(authored_title):
             display_frontmatter = {**frontmatter, "title": display_title}
+    # The vault-relative path, so a skill's name titles it only where `vault_skills.recognise` admits the path.
     title = resolve_display_title(
-        display_frontmatter, provenance.withheld_prose(body, owner_path=rel_path), path
+        display_frontmatter, provenance.withheld_prose(body, owner_path=rel_path), rel_path
     )
 
     return ParsedPage(
@@ -1374,7 +1429,7 @@ def passes_filters(
 
         if not access.is_indexable(vault_root, page.rel_path):
             return False
-    if types and page.page_type not in types:
+    if types and page.listed_type not in types:
         return False
     if projects:
         page_projects = all_projects(page.frontmatter)
@@ -1401,35 +1456,3 @@ def passes_filters(
         if exclude_file_types and kind in {ft.lower() for ft in exclude_file_types}:
             return False
     return True
-
-
-def all_projects(fm: dict) -> set[str]:
-    """Every project a page's `project` and `projects` keys name.
-
-    Frozen frontmatter holds a YAML list as a tuple (`semantic_contract`), and an unquoted
-    wikilink (`[[travel]]`) parses as a nested list, so sequences and sets are read item by
-    item at any depth: `str()` of a container is one wrong key that no page names. A mapping
-    names no project, and neither does a boolean (YAML reads `project: no` or `yes` as one) or
-    another false value, which the rule before item-by-item reading skipped too. A YAML alias
-    cycle (`&p [*p]`) is skipped.
-    """
-    out: set[str] = set()
-    reading: set[int] = set()
-
-    def add(value: object) -> None:
-        if isinstance(value, str):  # the common case first: one plain project name
-            if value:
-                out.add(value)
-        elif isinstance(value, (list, tuple, set, frozenset)):
-            if id(value) in reading:
-                return
-            reading.add(id(value))
-            for item in value:
-                add(item)
-            reading.discard(id(value))
-        elif value and not isinstance(value, (bool, Mapping)):
-            out.add(str(value))
-
-    add(fm.get("project"))
-    add(fm.get("projects"))
-    return out

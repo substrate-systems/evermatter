@@ -3514,9 +3514,13 @@ def _skill_line(item: dict) -> str:
     longer than it was counted could be dropped here and never offered again. This standalone hook cannot import
     the service, so a parity test keeps the two in step. An item with no kind is a skill.
     """
-    name, summary, ref = (" ".join(str(item.get(key) or "").split()) for key in ("name", "summary", "ref"))
+    name, summary, when, ref = (
+        " ".join(str(item.get(key) or "").split()) for key in ("name", "summary", "when", "ref")
+    )
     kind = "collection" if item.get("kind") == "collection" else "skill"
     text = f"- {kind} {name}: {summary}" if summary else f"- {kind} {name}"
+    if when:
+        text = f"{text} (when: {when})"
     return f"{text} [{ref}]" if ref else text
 
 
@@ -3576,14 +3580,18 @@ def _format_skills_block(block: object) -> str:
     if not isinstance(block, dict):
         return ""
     parts: list[str] = []
-    ready = block.get("state") == "ready"
-    lines = _skill_lines(block.get("items")) if ready else []
-    names = _skill_names_line(block) if ready else ""
+    # A `behind` block lists what the service holds and says that a recent skill write may be missing from it.
+    listed = block.get("state") in ("ready", "behind")
+    lines = _skill_lines(block.get("items")) if listed else []
+    names = _skill_names_line(block) if listed else ""
+    note = " ".join(str(block.get("note") or "").split()) if block.get("state") == "behind" else ""
     if lines or names:
         advice = " ".join(str(block.get("advice") or "").split()) or _SKILLS_FALLBACK_ADVICE
         omitted = block.get("omitted")
         tail = [f"- skills and collections: {omitted} more not listed."] if type(omitted) is int and omitted > 0 else []
         parts.extend([_SKILLS_FRAME + advice, *lines, *([names] if names else []), *tail])
+    if note:
+        parts.append(f"- skills: {note}")
     turn = _skill_lines(block.get("turn_items"))
     if turn:
         parts.extend([_SKILLS_TURN_HEADER, *turn])

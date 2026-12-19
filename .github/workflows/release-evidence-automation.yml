@@ -43,6 +43,8 @@ jobs:
       pull-requests: write
     env:
       LAND: ${{ vars.RELEASE_AUTO_MERGE != 'off' }}
+      # `on` makes a cut wait for the acceptance journeys (acceptance.yml); otherwise it proceeds and its page says so.
+      RELEASE_ACCEPTANCE: ${{ vars.RELEASE_ACCEPTANCE }}
     steps:
       - name: Mint the release App token
         id: app-token
@@ -107,6 +109,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: python3 scripts/release_cuts.py push-generated --candidate candidate
+      # Also starts the acceptance journeys on the cut branch and waits for their evidence (release_cuts.py gate_acceptance).
       - name: Retain authentic evidence before minting the landing token
         if: env.LAND == 'true'
         env:

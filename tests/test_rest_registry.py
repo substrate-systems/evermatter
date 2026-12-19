@@ -811,6 +811,7 @@ def test_edit_memory_rest_and_openapi_use_discriminated_primary_shape(
         "edit_section",
         "patch_frontmatter",
         "fill_row",
+        "revert",
     }
     guarded_fields = {
         "kind",

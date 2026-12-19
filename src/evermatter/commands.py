@@ -90,6 +90,7 @@ from . import (
     retrieval_models,
     semantic_census,
     serving_vault,
+    skill_notes,
     source_capture,
     source_corrections,
     upload_tokens,
@@ -121,6 +122,7 @@ from . import episode_workflow as episode_workflow_module
 from . import epistemic_graph as epistemic_graph_module
 from . import evolution as evolution_module
 from . import find as find_module
+from . import find_corpus as find_corpus_module
 from . import foreground_priority as foreground_priority_module
 from . import freshness as freshness_module
 from . import get_page as get_page_module
@@ -194,6 +196,7 @@ from . import sensitivity_classes as sensitivity_classes_module
 from . import set_frontmatter_field as set_frontmatter_field_module
 from . import set_take as set_take_module
 from . import skill_block as skill_block_module
+from . import source_closure as source_closure_module
 from . import source_coverage as source_coverage_module
 from . import speech_attach_schema as speech_attach_schema_module
 from . import state_paths as state_paths_module
@@ -2580,29 +2583,27 @@ def op_bootstrap(
     due_block: dict | None = None
     due_unavailable = False
     budget = request_budget_module.current()
-    check = request_budget_module.nearest_checkpoint()
     try:
         from . import due_state as due_state_module
 
-        if not request_budget_module.skipped_at_deadline(due_stage):
-            with request_budget_module.checking(check), egress_module.disclosure_boundary(vault_root, "bootstrap"):
+        with request_budget_module.optional_read(
+            due_stage, reserve=request_budget_module.DELIVERY_RESERVE_SECONDS,
+        ) as run:
+            if run:
+                with egress_module.disclosure_boundary(vault_root, "bootstrap"):
+                    pending_due = due_state_module.served(vault_root)
                 request_budget_module.checkpoint()
-                due_block = due_state_module.served(vault_root)
-                request_budget_module.checkpoint()
+                due_block = pending_due
         if due_block is not None:
             # Attached unconditionally, and RECORDED only where the full block is
             # actually handed over (see the end of this function): the compact core
             # serves a counts summary, and recording that as the delivery would burn
             # the session's one emission, so the next recall would omit the list.
             payload["due_state"] = due_block
-    except request_budget_module.ReadBudgetExhausted:
-        if budget is None:
-            raise
-        # A busy read stops at once, with time left; the list is the only thing lost, never the instructions.
-        due_block = None
-        budget.note_truncated(due_stage)
     except Exception:  # noqa: BLE001 — a due-state count never breaks a bootstrap
         log.debug("due-state projection unavailable for bootstrap", exc_info=True)
+        if budget is not None and budget.remaining() <= 0:
+            budget.note_truncated(due_stage)
         # Said, so a lost list never reads as a vault with nothing due.
         due_unavailable = True
     try:
@@ -3601,14 +3602,6 @@ def op_find(
             info = readiness_module.warming_info() or {}
             # Null outside the warm-up window (a recall build): not zero seconds.
             warming["since_s"] = info.get("since_s")
-    # Degraded marker: a semantic lane FAILED post-warm (not merely deferred) so
-    # the hits are a silently weaker ranking — vector→BM25, or every-lane-empty→
-    # keyword. Distinct from `warming`: warming is the transient, expected boot
-    # window; `degraded` means a lane broke (e.g. a corrupt embedding sidecar or
-    # a crashing model) and the fallback should be investigated, not waited out.
-    if restricted:
-        # Whether any lane matched is decided over the whole corpus.
-        failed = [component for component in failed if component != "keyword"]
     if registry_lag:
         # Keep simultaneous lane failures when the registry notice marks a parser pass.
         failed = [*failed, *registry_lag.pop("degraded", ())]
@@ -5219,6 +5212,7 @@ def op_edit(
     relation_review_reason: str | None = None,
     identity_decision: dict | None = None,
     retire_units: list[str] | None = None,
+    revision: str | None = None,
 ) -> dict:
     """Lightweight in-place edit of a page (body, tags, a surgical snippet,
     a batch, an opinion row, or one frontmatter field).
@@ -5323,6 +5317,8 @@ def op_edit(
             validate-only semantic preflight.
         relation_review_reason: Audit reason for reviewed-none.
         retire_units: Exact unit references this body edit may remove.
+        revision: Revert mode: a revision's `version` from a history read. Restores the page,
+            body and frontmatter, as it stood before that change.
 
     Returns:
         Shape varies by mode (take-row -> {path, row, warnings};
@@ -5363,6 +5359,7 @@ def op_edit(
         ("edits", edits is not None),
         ("row_key", row_key is not None),
         ("field", field is not None),
+        ("revision", revision is not None),
         )
         if on
     ]
@@ -5375,8 +5372,23 @@ def op_edit(
     if retire_units and (row_key is not None or field is not None):
         raise ValueError("INVALID_EDIT: retire_units applies to body edits")
     retired = tuple(retire_units or ())
+    if revision is not None and (retired or new_body is not None or tags is not None or old_string is not None or heading is not None):
+        raise ValueError("INVALID_EDIT: a revert restores a whole revision; send it without other edits")
     try:
-        if edits is not None:
+        if revision is not None:
+            result = edit_module.revert(
+                vault_root,
+                path=path,
+                why=why,
+                revision=revision,
+                expected_hash=expected_hash,
+                validate_only=validate_only,
+                semantic_transition_token=transition_token,
+                relation_disposition=relation_disposition,
+                relation_review_hash=relation_review_hash,
+                relation_review_reason=relation_review_reason,
+            )
+        elif edits is not None:
             result = multi_edit_module.multi_edit(
                 vault_root,
                 path=path,
@@ -6242,7 +6254,8 @@ def op_note(
     suggested next actions. Treat it as write-shape feedback, not semantic truth.
 
     Args:
-        summary: Optional one-line page description, at most 1024 characters.
+        summary: Optional one-line page description, at most 1024 characters; a skill's
+            required description.
         topics: Domain key or list of keys; new keys register with this write.
         content: Markdown body written after frontmatter. The writer adds or
             normalizes the leading `# <title>` H1, followed by the section
@@ -6334,6 +6347,14 @@ def op_note(
         validation failure, raises a structured error with code=INVALID_NOTE,
         the missing fields, and the reason.
     """
+    skill_type = note_types.Basis(vault_root).resolve(note_type).note_type
+    if skill_type is not None and note_types.agent_skill(skill_type):
+        # A skill is an Agent Skills page, not a compiled note, so it takes the file writer's path.
+        arguments = {name: value for name, value in locals().items() if name not in {"vault_root", "skill_type"}}
+        try:
+            return skill_notes.create(vault_root, skill_type, arguments)
+        except create_file_module.CreateFileError as e:
+            raise ValueError(_leaf_error_message(e)) from e
     result = _invoke_note(
         vault_root,
         content=content,
@@ -8684,6 +8705,11 @@ def _op_activate_context_body(
             # Maps never inherit an anchors token through the wrapper's abstention carry.
             packet["generation"]["continuity_thread"] = "absent"
             packet["generation"]["conversation"] = working_set_conversation_module.ABSENT
+            from . import skills_context, vault_skills
+
+            if reason == working_set_runtime_module.WARMING and vault_skills.enabled():
+                # A warming recall lists no skill yet: say the listing may be missing some, never that there are none.
+                packet["skills"] = skills_context.behind_block()
         return packet
 
     packet_mode = working_set_runtime_module.activation_packet_mode()
@@ -8766,8 +8792,11 @@ def _op_activate_context_body(
     #   - LIVE and MATCHING: `require_live_recall=True` resolves from the live
     #     registry with no walk — the ordinary fast path, unchanged.
     managed_runtime = readiness_module.runtime_managed()
-    event_indexes_on = freshness_module.event_indexes_enabled()
-    recall_live = freshness_module.recall_is_live(vault_root, "kb")
+    # A store-mode vault's snapshot is its recall projection: it has no registry to seed, wait
+    # for or prove live, so none of the three cases above applies (D3).
+    store_mode = find_corpus_module.store_serves(vault_root)
+    event_indexes_on = not store_mode and freshness_module.event_indexes_enabled()
+    recall_live = not store_mode and freshness_module.recall_is_live(vault_root, "kb")
     # One warm-up deadline for this turn, shared by the seed wait here and the identity wait in
     # readiness below, so the two waits never add up to more than it. It is set by the first wait
     # that needs it, so a warm process reads nothing more of its budget than before.
@@ -8925,6 +8954,7 @@ def _op_activate_context_body(
                     abstain=_abstain,
                     trigger=trigger,
                     conversation=conversation,
+                    intent_resolution=intent_resolution,
                     caller=caller,
                 )
             # Served or abstained, before `serve` or inside it: `turn_leads` alone turns the outcome into a state.
@@ -8991,13 +9021,19 @@ def _op_activate_context_body(
                     )
                 # Optional slice work must not stop the built map reaching its final authorization check.
                 with find_types.timing_span(timings, "working_set.guard"):
+                    # The slice's guard ran earlier, so the human-intent evidence is checked again here.
                     guarded = egress_module.guard_working_set(
-                        vault_root, packet, egress_module.AnnotatedHits(hits=[]), purpose=purpose
+                        vault_root, packet, egress_module.AnnotatedHits(hits=[]), purpose=purpose,
+                        intent_resolution=intent_resolution,
                     )
             if guarded is None:
+                if intent_resolution is not None:
+                    intent_resolution["status"] = "unavailable"
                 return _abstain(activation_result_module.WITHHELD, carry_thread=False)
             packet = guarded
         except Exception:  # noqa: BLE001 - an unreadable map never grants disclosure
+            if intent_resolution is not None:
+                intent_resolution["status"] = "unavailable"
             log.warning("activation map unavailable; abstaining", exc_info=True)
             return _abstain(activation_result_module.UNAVAILABLE)
         if "domain_profiles" in packet:
@@ -9464,8 +9500,7 @@ def _resolve_read_page(vault_root: Path, value: str) -> str:
             request_budget_module.checking(request_budget_module.nearest_checkpoint()),
         ):
             return page_names_module.resolve_page(vault_root, value, serve_stale=True)
-    except request_budget_module.ReadBudgetExhausted:
-        # A BaseException: uncaught, the MCP middleware re-raises it for a call that bound no checkpoint.
+    except (request_budget_module.ReadBudgetExhausted, page_names_module.PageLookupDeadline):
         budget.note_truncated(_READ_PAGE_LOOKUP_STAGE)
         raise page_names_module.PageLookupDeadline() from None
 
@@ -9491,6 +9526,7 @@ def read_memory_stored(
     relationship_after: tuple[str, str] | None = None,
     expand_embeds: bool = False,
     pending_write_refs: list[str] | None = None,
+    for_edit: bool = False,
 ) -> dict:
     """Read a page, exact unit, evermatter://map view, or topic brief.
 
@@ -9518,6 +9554,8 @@ def read_memory_stored(
         expand_embeds: Include the contents of up to 64 units embedded by this page.
         pending_write_refs: Up to five refs from your earlier saves. The reply lists only those still
             waiting; a ref it leaves out may be saved or failed, so read that ref to check.
+        for_edit: Serve a switched-off skill's text, only to show, edit or revert it. The agent's read
+            (`op_read_memory`) applies it; an internal reader always gets the text.
     """
     from .vault_store import read as store_read
 
@@ -9702,7 +9740,10 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
     with principal_module.declared_purpose_scope(options.get("purpose")):
         result = _with_cited_by(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))
         # Before the links are shown by title: the block reads the stored path-form links of a skill's steps.
-        result = _with_skill_block(vault_root, result, purpose=options.get("purpose"))
+        result = _with_skill_block(
+            vault_root, result, purpose=options.get("purpose"), for_edit=bool(options.get("for_edit")),
+            frontmatter_only=bool(options.get("frontmatter_only")), brief=bool(options.get("brief")),
+        )
         # Before the links are shown by title, as the block above: the links are read from the stored body.
         result = _with_picture_pointers(
             vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")), purpose=options.get("purpose"),
@@ -9723,24 +9764,61 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
 
 op_read_memory.__name__ = op_read_memory.__qualname__ = "op_read_memory"
 
-def _with_skill_block(vault_root: Path, result: dict, *, purpose: str | None) -> dict:
+def _with_skill_block(
+    vault_root: Path, result: dict, *, purpose: str | None, for_edit: bool = False, frontmatter_only: bool = False,
+    brief: bool = False,
+) -> dict:
     """`result` with the `skill` block when it is a page read released in full whose page is a vault skill.
 
-    The block says how to follow the skill and lists the skills its body links (`skill_block`). A reply of
-    another kind, a frontmatter-only read and a page below full release carry none.
+    The block says how to follow the skill and lists the skills its body links (`skill_block`). A frontmatter-only
+    read and a brief whose seed is a skill carry the mode fields alone (`skill_block.settings_for_page`): an agent
+    asked to switch a skill off read it these ways and, seeing no switch, never found one. A reply of another kind
+    and a page below full release carry none. A switched-off skill's read leaves its text out unless it was made
+    `for_edit` (`skill_block.without_text`).
     """
+    if brief:
+        return _with_brief_skill_settings(vault_root, result, purpose=purpose, for_edit=for_edit)
     body, frontmatter, path = result.get("body"), result.get("frontmatter"), result.get("path")
     if (
-        not isinstance(body, str)
+        not (isinstance(body, str) or frontmatter_only)
         or not isinstance(frontmatter, Mapping)
         or not isinstance(path, str)
         or result.get("release_level", egress_module.LEVEL_FULL) != egress_module.LEVEL_FULL
     ):
         return result
     try:
-        block = skill_block_module.for_page(vault_root, path, frontmatter, body, purpose=purpose)
+        if frontmatter_only:
+            block = skill_block_module.settings_for_page(vault_root, path, frontmatter, for_edit=for_edit)
+        else:
+            block = skill_block_module.for_page(
+                vault_root, path, frontmatter, body, purpose=purpose, for_edit=for_edit,
+            )
     except Exception:  # noqa: BLE001 - a skill block never breaks a page read; the page is served without it
         log.debug("skill block: page read block unavailable", exc_info=True)
+        return result
+    if block is None:
+        return result
+    return {**skill_block_module.without_text(result, block, for_edit=for_edit), "skill": block}
+
+
+def _with_brief_skill_settings(vault_root: Path, result: dict, *, purpose: str | None, for_edit: bool) -> dict:
+    """A brief `result` with the seed's skill mode fields when its seed is a vault skill released in full.
+
+    The terminal guard still decides the seed (`topic_brief.guard_response`): a brief it withholds is served
+    unavailable, without these fields.
+    """
+    seed = result.get("seed")
+    path = seed.get("path") if isinstance(seed, Mapping) else None
+    # A skill page's file name is fixed by the Agent Skills format, so any other seed costs no read.
+    if not isinstance(path, str) or not vault_skills_module.names_skill_file(path):
+        return result
+    try:
+        if egress_module.release_level_for(vault_root, path, purpose=purpose, record=False) != egress_module.LEVEL_FULL:
+            return result
+        frontmatter = get_page_module.get_page(vault_root, path=path).frontmatter
+        block = skill_block_module.settings_for_page(vault_root, path, frontmatter, for_edit=for_edit)
+    except Exception:  # noqa: BLE001 - the mode fields never break a brief; the brief is served without them
+        log.debug("skill block: brief settings unavailable", exc_info=True)
         return result
     return result if block is None else {**result, "skill": block}
 
@@ -9970,7 +10048,8 @@ def op_remember(
     Details: references/writing.md.
 
     Args:
-        summary: Optional one-line page description, at most 1024 characters.
+        summary: Optional one-line page description, at most 1024 characters; a skill's
+            required description.
         topics: Domain key or list of keys; new keys register with this write.
         content: Markdown body after frontmatter.
         note_type: research-note, insight, failure, pattern, experiment, or production-log.
@@ -10238,8 +10317,9 @@ def op_observe_memory(
     if early is not None:
         raise early.leaf_error()
     if not memory_refs_module.names_reference(raw_path):
+        # An observation never creates its page, so a bare file name may name the page that holds that stem.
         path = page_names_module.resolve_page(
-            vault_root, path, prefer=page_names_module.prefer_editable, field="path"
+            vault_root, path, prefer=page_names_module.prefer_editable, field="path", by_stem=True
         )
     try:
         if memory_refs_module.has_ref_prefix(raw_path) and egress_module.caller_restricted(vault_root):
@@ -17194,6 +17274,8 @@ def op_record_memory(
         "discard",
         "import",
         "history",
+        "refresh_source",
+        "deliver_list",
     ],
     collection: str | None = None,
     title: str | None = None,
@@ -17242,6 +17324,7 @@ def op_record_memory(
     effective_at: str | None = None,
     corrects: str | None = None,
     timeline: dict[str, Any] | None = None,
+    connection: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence.
 
@@ -17277,6 +17360,7 @@ def op_record_memory(
         effective_at: Append, update or bulk_upsert on a store collection: when the values took effect, a date or an RFC 3339 instant with offset, no later than the write; omitted, the write time (basis `written`). A row's own effective_at wins on bulk_upsert.
         corrects: Update only: the transition_id of the write whose point this update replaces.
         timeline: Query only, store collections: one field's spans of values over effective time, {field, value?, at? or from?/to?, changes?}.
+        connection: refresh_source {provider, account?}: fetch new items into the connected collection; account once. deliver_list {provider, destination?, description?} with title and rows.
     """
     result = record_memory_module.record_memory(
         vault_root,
@@ -17328,6 +17412,7 @@ def op_record_memory(
         effective_at=effective_at,
         corrects=corrects,
         timeline=timeline,
+        connection=connection,
     )
     # An item write answers `outcome: committed`; a bulk upsert answers `committed: true`. An import starts a job whose
     # batches commit later, outside this call, so the write log does not attribute them (method-use-evidence spec).
@@ -17682,7 +17767,21 @@ def invocation_writes_outside_writer(command: Command, kwargs: dict[str, Any]) -
         return True
     if invocation_dispatches_write(command, kwargs):
         return True
+    if invocation_writes_outward(command, kwargs):
+        return True
     return command.name == "transfer_artifact" and kwargs.get("operation") == "cancel"
+
+
+def invocation_writes_outward(command: Command, kwargs: dict[str, Any]) -> bool:
+    """Whether a write changes only a provider outside the vault, so it never waits for the store thread.
+
+    It stays a write for the tool's effect and the read-only cell: a delivery hands a list to another service.
+    """
+    operations = operation_entries.OPERATIONS.get(command.name)
+    if operations is None or operations.selector is None:
+        return False
+    action = kwargs.get(operations.selector)
+    return any(entry.outward and entry.matches(action, kwargs) for entry in operations.entries)
 
 
 #: The selector adapters whose read form previews or plans a write: a closed set of the registry (egress adapters).
@@ -17749,6 +17848,10 @@ def invocation_dispatches_write(command: Command, kwargs: dict[str, Any]) -> boo
     """
     from . import write_intake_redeem
 
+    if command.name == "record_memory" and kwargs.get("action") == "refresh_source":
+        # The fetch runs outside the writer; its preserve, manifest revision and import start are each their own keyed
+        # call (`source_refresh`), which takes the boundary as a direct call does.
+        return True
     return command.name == "triage_memory" and kwargs.get("action") == write_intake_redeem.ACTION
 
 
@@ -17757,7 +17860,10 @@ def invocation_held_here(command: Command, kwargs: dict[str, Any]) -> str | None
 
     A redeem's kept save and a cancel's upload ids exist only here, so a read-only refusal names no primary for them.
     """
-    if invocation_dispatches_write(command, kwargs):
+    from . import write_intake_redeem
+
+    # Only a redeem holds a kept save here; a refresh holds nothing, so its refusal names the primary as a write does.
+    if command.name == "triage_memory" and kwargs.get("action") == write_intake_redeem.ACTION:
         return "A kept save"
     if command.name == "transfer_artifact" and kwargs.get("operation") == "cancel":
         return "A held upload"
@@ -18227,12 +18333,20 @@ def _new_note_refusal(
     profile_refusal: Callable[[Path, str, Mapping[str, Any], note_types.Basis], None],
     *,
     profile_first: bool,
+    writes_skills: bool = False,
 ) -> Callable[[Path, Mapping[str, Any], Any], Exception | None]:
     """The check before queueing for a save that writes a new note: the note type itself, the fields that the
-    type requires (`note.type_field_refusal`), and the save's profile refusal, in the order its commit runs them."""
+    type requires (`note.type_field_refusal`), and the save's profile refusal, in the order its commit runs them.
+
+    With `writes_skills`, a skill type gets the skill writer's own refusal (`skill_notes.refusal`), as its commit
+    does; any other save of a skill type gets the note type check, which refuses it as the commit does.
+    """
 
     def refusal_of(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
         basis = note_types.Basis(vault_root)
+        if writes_skills and _skill_type(basis, arguments) is not None:
+            found = skill_notes.refusal(_arguments_with_defaults(operation, arguments))
+            return None if found is None else ValueError(_leaf_error_message(found))
         if (refusal := _note_type_value_refusal(vault_root, arguments, budget, basis=basis)) is not None:
             return refusal
         leaf = _arguments_with_defaults(operation, arguments)
@@ -18282,8 +18396,21 @@ def _profile_successor_refusal(
     )
 
 
+def _skill_type(basis: note_types.Basis, arguments: Mapping[str, Any]) -> note_types.NoteType | None:
+    """The save's note type when it is one that saves skills (`note_types.agent_skill`), else None."""
+    if (note_type := arguments.get("note_type")) is None:
+        return None
+    try:
+        definition = basis.resolve(note_type).require()
+    except note_types.NoteTypeUnavailable:
+        return None
+    return definition if definition is not None and note_types.agent_skill(definition) else None
+
+
 #: A `remember` commit validates the fields first; a replacement refuses a profile first.
-_note_value_refusal = _new_note_refusal(op_remember, _unreviewed_profile_refusal, profile_first=False)
+_note_value_refusal = _new_note_refusal(
+    op_remember, _unreviewed_profile_refusal, profile_first=False, writes_skills=True
+)
 _replacement_value_refusal = _new_note_refusal(op_replace_memory, _profile_successor_refusal, profile_first=True)
 
 
@@ -18297,20 +18424,80 @@ def _preview_edit_memory(vault_root: Path, arguments: Mapping[str, Any]) -> None
     op_edit_memory(vault_root, **{**arguments, "validate_only": True})
 
 
+def _preview_observe_memory(vault_root: Path, arguments: Mapping[str, Any]) -> None:
+    """Run the preview of an `observe_memory` add or update: the same call as `operation="validate"`.
+
+    A supersede or an assess previews with `validate_only` and a transition token, and the commit of either
+    reads more than the relations, so those saves are left to their replay.
+    """
+    if observe_memory_module.previews_as_validate(arguments.get("operation", "add")):
+        op_observe_memory(vault_root, **{**arguments, "operation": "validate"})
+
+
+#: The codes of the refusals that an observation's preview gives from the registry alone (`ObserveMemoryError`): a
+#: relation type and a kind that the page's project and type do not admit.
+_REGISTRY_REFUSALS = frozenset({"INVALID_SEMANTIC_RELATION", "UNSUPPORTED_SEMANTIC_KIND"})  # nosemgrep: ep-word-set -- error codes that observe_memory defines, closed and not a vocabulary.
+
+
+def _refusal_stands_ahead_of_the_queue(
+    error: Exception, vault_root: Path, arguments: Mapping[str, Any], marker: int, budget: Any,
+) -> bool:
+    """Whether no save that is queued or open ahead of this one can undo the preview's refusal `error`.
+
+    The caller has already ruled out a queued or in-flight save that sets a frontmatter field. Four refusals
+    are certain on that ground, each by what it reads:
+
+    - the barrier's refusal of a generic relation or a plain link, which reads the page's status and the
+      target's kind (`relation_barrier.is_untyped_refusal`);
+    - an observation's relation that the registry makes unavailable for the page's project and type and the
+      unit's kind, which reads no target unit: a queued observation can change a target unit's kind, so a
+      refusal that read one is left to the replay (`ObserveMemoryError.reads_target_unit`);
+    - an observation's kind that the registry does not admit for the page's project and type, which reads no
+      unit either unless the save updates one, and a kind that the registry gives only to a holder's credence.
+      Both read the page that the call names, so for a title or a bare file name they stand only while no save
+      may make that name mean another page;
+    - a cited source that resolves to no captured material, which a save that adds a page may supply, so it
+      stands only while none is open, accepted since the mark, or in flight (`Command.creates_no_page`).
+    """
+    from . import save_answer, write_intake
+
+    codes = [(getattr(cause, "code", None), cause) for cause in relation_barrier_module.causes(error)]
+    if relation_barrier_module.is_untyped_refusal(error):
+        return True
+    if any(code == source_closure_module.UNRESOLVED_CODE for code, _ in codes):
+        if any(entry.creates_page for entry in save_answer.others_in_flight()):
+            return False
+        return write_intake.page_created_since(vault_root, marker, seconds=budget.remaining()) is False
+    if not any(
+        isinstance(cause, observe_memory_module.ObserveMemoryError)
+        and code in _REGISTRY_REFUSALS and not cause.reads_target_unit
+        for code, cause in codes
+    ):
+        return False
+    raw = str(arguments.get("path") or "").strip()
+    if not raw or memory_refs_module.names_reference(raw) or page_names_module.names_file(vault_root, raw):
+        return True
+    name = _bare_name(raw)
+    return not _page_may_appear_in_flight(name) and write_intake.page_created_since(
+        vault_root, marker, seconds=budget.remaining(), name=name) is False
+
+
 def _added_relation_refusal(
     preview: Callable[[Path, Mapping[str, Any]], None],
     vault_root: Path,
     arguments: Mapping[str, Any],
     budget: Any,
 ) -> Exception | None:
-    """The refusal the relation barrier gives a save for the generic relation or plain link it adds, or None.
+    """The refusal the save's own preview gives for its relations or its cited sources, or None.
 
     The save's own preview runs the barrier, so the refusal has the commit's code, reason and options, and an
     edit is judged only on the edges it adds. The preview runs only over a corpus and a link resolver that are
     both resident and current: a preview that had to build either would hold the request thread for the whole
     vault, and the budget is spent before that build ends. A link to a page that does not resolve is allowed by
     the barrier, so the save queues. A preview that fails any other way, or runs out of `budget`, leaves the
-    save to its replay.
+    save to its replay. So does a contract refusal such as a missing relation disposition: the preview of a
+    note returns a review for it and refuses only at the commit, and what satisfies it (a link into the page,
+    the vault's bootstrap state) is written by other saves.
 
     The barrier judges the page's status and the target's kind, and a queued or in-flight save that sets a
     frontmatter field (`Command.sets_any_frontmatter_field`, whichever page it names) can change either before
@@ -18320,6 +18507,7 @@ def _added_relation_refusal(
     a refusal stands only while no such save was open at the mark or has been accepted since
     (`write_intake.declaration_mark`), and none is in flight (`save_answer.others_in_flight`). Otherwise the
     save queues and its replay judges the link against the page the earlier save left.
+    `_refusal_stands_ahead_of_the_queue` adds what each other refusal reads.
     """
     from . import save_answer, write_intake
 
@@ -18338,10 +18526,10 @@ def _added_relation_refusal(
             preview(vault_root, arguments)
     except request_budget_module.ReadBudgetExhausted:
         return None
-    except Exception as error:  # noqa: BLE001 - only the barrier's refusal is certain; the replay judges any other
-        if not relation_barrier_module.is_untyped_refusal(error) or budget.remaining() <= 0:
+    except Exception as error:  # noqa: BLE001 - only a refusal that no earlier save can undo is certain; the replay judges any other
+        if budget.remaining() <= 0 or _frontmatter_save_in_flight(save_answer):
             return None
-        if _frontmatter_save_in_flight(save_answer):
+        if not _refusal_stands_ahead_of_the_queue(error, vault_root, arguments, marker, budget):
             return None
         changed = write_intake.declaration_changed_since(vault_root, marker, seconds=budget.remaining())
         return error if changed is False else None
@@ -18611,35 +18799,64 @@ _DECLARED_REFUSAL_SECONDS = 0.5
 
 
 def _unreviewed_profile_observation_refusal(
-    vault_root: Path, arguments: Mapping[str, Any], _budget: Any,
+    vault_root: Path, arguments: Mapping[str, Any], budget: Any,
 ) -> Exception | None:
     """The `PROFILE_PREVIEW_REQUIRED` refusal that an observation's commit gives a profile page, or None.
 
     A commit that changes a profile page needs the transition token of its preview (`require_profile_preview`,
-    which `semantic_writes.preflight_existing` runs). This reads only a page that the call names by the path
-    of a file; a title or a unit reference can name another page once an earlier save lands. The page's type and the
-    registry that selects the profile type are what `declared_refusal_before_queueing` guards.
+    which `semantic_writes.preflight_existing` runs), so a call without one is refused when the page it names is a
+    profile now. A file's path names its page; a title resolves through the resident title index, which is never
+    built here, and the page's write admission, as the commit's own resolution does (`_unknown_target_page_refusal`).
+    A unit reference can move the call to another page, so it is left to the replay.
+
+    The refusal reads the page's type and the registry that makes a type a profile, and a title can name another
+    page once a save adds one. So it stands only while no queued or in-flight save may set a frontmatter field of
+    any page, with no narrowing to the pages that hold a declaration: the save may set this very page's type. For
+    a title or a bare file name it stands only while no save open or accepted since the mark may add a page that
+    the name could mean either.
     """
+    from . import save_answer, write_intake
+
     leaf = _arguments_with_defaults(op_observe_memory, arguments)
-    path = str(leaf["path"] or "").strip()
+    raw = str(leaf["path"] or "").strip()
     if (
         leaf["unit_ref"] or leaf["transition_token"] or leaf["validate_only"] or leaf["operation"] == "validate"
-        or not page_names_module.names_file(vault_root, path)
+        or not raw or memory_refs_module.names_reference(raw) or _frontmatter_save_in_flight(save_answer)
     ):
         return None
-    try:
-        rel = page_names_module.resolve_reference(vault_root, path)
-        source, _guard = vault.read_guarded_text(vault_root, vault_root / rel)
-        page_type = vault.parse_frontmatter(source)[0].get("type")
-        semantic_writes_module.require_profile_preview(
-            vault_root, page_type, previewed=False,
-            step=observe_memory_module.profile_preview_step(str(leaf["operation"]).strip().lower()),
-        )
-    except semantic_writes_module.SemanticWriteError as error:
-        return observe_memory_module.ObserveMemoryError(error.code, error.reason).leaf_error()
-    except Exception:  # noqa: BLE001 - a page that cannot be named or read is the commit's to judge
+    marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining())
+    if marker is None:
         return None
-    return None
+    names_file = page_names_module.names_file(vault_root, raw)
+    name = None if names_file else _bare_name(raw)
+    refusal = None
+    try:
+        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+            resolver = None if names_file else find_module.writer_resolver_snapshot(vault_root, allow_disk=False)
+            if resolver is None and not names_file:
+                return None
+            resolved = page_names_module.resolve_page(
+                vault_root, raw, prefer=page_names_module.prefer_editable, field="path", resolver_for=lambda: resolver,
+                by_stem=True,
+            )
+            source, _guard = vault.read_guarded_text(vault_root, vault_root / edit_module.admitted_target(vault_root, resolved))
+            semantic_writes_module.require_profile_preview(
+                vault_root, vault.parse_frontmatter(source)[0].get("type"), previewed=False,
+                step=observe_memory_module.profile_preview_step(str(leaf["operation"]).strip().lower()),
+            )
+    except semantic_writes_module.SemanticWriteError as error:
+        refusal = observe_memory_module.ObserveMemoryError(error.code, error.reason).leaf_error()
+    except Exception:  # noqa: BLE001 - a page that cannot be named or read, or a read past the budget, is the commit's to judge
+        return None
+    if refusal is None or budget.remaining() <= 0 or _frontmatter_save_in_flight(save_answer):
+        return None
+    if not names_file and (
+        _page_may_appear_in_flight(name)
+        or write_intake.page_created_since(vault_root, marker, seconds=budget.remaining(), name=name) is not False
+    ):
+        return None
+    changed = write_intake.declaration_changed_since(vault_root, marker, seconds=budget.remaining())
+    return refusal if changed is False else None
 
 
 #: The busy check of each command whose saves carry values that a collection declares: each reads the
@@ -18650,7 +18867,6 @@ _DECLARED_VALUE_REFUSALS = MappingProxyType({
     # The registry's own command names whose `note_type` argument the declared check resolves.
     "remember": _note_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
     "replace_memory": _replacement_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
-    "observe_memory": _unreviewed_profile_observation_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
 })
 
 
@@ -18729,6 +18945,25 @@ def _edit_memory_source_refusal(vault_root: Path, arguments: Mapping[str, Any], 
     return _edited_source_refusal(vault_root, arguments, lambda error: ValueError(_leaf_error_message(error)))
 
 
+def _bare_name(raw: str) -> str | None:
+    """`raw` where it has no folder, so that a title or a file name derived from one can be it; None for a path,
+    which may spell the file that any save writes."""
+    return None if any(separator in raw for separator in "/\\") else raw
+
+
+def _page_may_appear_in_flight(name: str | None) -> bool:
+    """Whether a save in flight in this process may make the page that the bare `name` means appear, or any page
+    where it is None. A save that titles its page by its own argument (`InFlight.named`) makes only a page that
+    answers to that title or to the file name it gives the page (`page_names.may_answer_to`)."""
+    from . import save_answer
+
+    return any(
+        entry.creates_page
+        and (name is None or entry.named is None or page_names_module.may_answer_to(entry.named, name))
+        for entry in save_answer.others_in_flight()
+    )
+
+
 def _unknown_target_page_refusal(
     vault_root: Path,
     raw: str,
@@ -18737,6 +18972,7 @@ def _unknown_target_page_refusal(
     field: str,
     open_target: Callable[[Path, str], object],
     refusal_for: Callable[[Exception, str], Exception],
+    by_stem: bool = False,
 ) -> Exception | None:
     """The refusal that a commit gives a target page that the vault does not hold, or None.
 
@@ -18744,16 +18980,23 @@ def _unknown_target_page_refusal(
     raises an error whose `code` is `NOT_FOUND` or `OLD_NOT_FOUND` for a missing page); this runs those same two
     steps against the resident title index, which it never builds. A save that may make the page appear
     (`Command.creates_no_page` unset), open now or accepted before this one queues, leaves the check to the
-    replay; a queue of observations does not. The refusal names the nearest titles (`page_names.near_titles`),
+    replay; a queue of observations does not. For a name with no folder, a save that titles its own page
+    (`operation_entries.titles_the_page_it_creates`) does not either when neither that title nor the file
+    name it gives the page can be the name (`page_names.may_answer_to`). A name with a separator may spell a file
+    that such a save writes, so it waits for every page-adding save. The refusal names the nearest titles (`page_names.near_titles`),
     so the caller can send the right one: `refusal_for` builds the commit's own error from the missing page's
     error and that remediation.
     """
-    from . import save_answer, write_intake
+    from . import write_intake
+    from .cli_ops import find_or_create_note_steps
 
     if not raw or memory_refs_module.names_reference(raw) or page_names_module.names_file(vault_root, raw):
         return None
     marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining())
-    if marker is None or any(entry.creates_page for entry in save_answer.others_in_flight()):
+    if marker is None:
+        return None
+    name = _bare_name(raw)
+    if _page_may_appear_in_flight(name):
         return None
     missing = None
     near: list[tuple[str, str]] = []
@@ -18765,6 +19008,7 @@ def _unknown_target_page_refusal(
                 return None
             resolved = page_names_module.resolve_page(
                 vault_root, raw, prefer=page_names_module.prefer_editable, field=field, resolver_for=lambda: resolver,
+                by_stem=by_stem,
             )
             try:
                 open_target(vault_root, resolved)
@@ -18781,9 +19025,9 @@ def _unknown_target_page_refusal(
         return None
     if missing is None:
         return None
-    if budget.remaining() <= 0 or any(entry.creates_page for entry in save_answer.others_in_flight()):
+    if budget.remaining() <= 0 or _page_may_appear_in_flight(name):
         return None
-    if write_intake.page_created_since(vault_root, marker, seconds=budget.remaining()) is not False:
+    if write_intake.page_created_since(vault_root, marker, seconds=budget.remaining(), name=name) is not False:
         return None
     if near:
         # The public tool shape names a page by its title everywhere, so a storage path would be the one place it leaks.
@@ -18797,9 +19041,7 @@ def _unknown_target_page_refusal(
         remediation = (
             "No note has that title or path, and no close title was found"
             + ("" if scanned_all else " among the titles checked in time")
-            + ". Find the note with "
-            f"{capabilities_module.active_tools_text('find')}, or create it with "
-            f"{capabilities_module.active_tools_text('remember')}, then send the call again."
+            + f". {find_or_create_note_steps()}"
         )
     return refusal_for(missing, remediation)
 
@@ -18815,6 +19057,7 @@ def _unknown_observed_page_refusal(vault_root: Path, arguments: Mapping[str, Any
     return _unknown_target_page_refusal(
         vault_root, str(arguments.get("path") or "").strip(), budget, field="path",
         open_target=edit_module.admitted_target, refusal_for=refusal_for,
+        by_stem=True,  # the commit's own resolution of an observation's page (`op_observe_memory`)
     )
 
 
@@ -18827,18 +19070,60 @@ def _unknown_predecessor_refusal(vault_root: Path, arguments: Mapping[str, Any],
     )
 
 
+#: The fields of a record or plan save that send it down a route of its own before its collection title is judged: an
+#: edit by row id binds its row first, and a save that adds fields or starts a collection creates what it names.
+_OWN_ROUTE_FIELDS = ("item_id", "new_fields", "new_collection")  # nosemgrep: ep-word-set -- closed facade field names.
+
+
+def _unknown_collection_title_refusal(profile: str) -> Callable[[Path, Mapping[str, Any], Any], Exception | None]:
+    """The busy check of a record or plan save whose `collection` is a title that the catalogue does not hold.
+
+    The commit resolves the collection before it reads anything else of the save, and refuses a title that names no
+    collection with `INVALID_COLLECTION_PATH` (`collection_refs.unknown_title_refusal`). A save that names its
+    collection by path, reference or id costs nothing here. A save that starts a collection or adds fields, and
+    an edit by `item_id`, whose binder answers first, are left to the replay. The refusal stands only while no save
+    open at the mark, accepted since it or in flight may bring a collection with that title into being
+    (`write_intake.collection_titles_given`): a save that gives another title does not count, and one whose title
+    cannot be read does. An edit of an ordinary page does not count either (`_declaration_unchanged_since`).
+    """
+
+    def refusal_of(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
+        from . import collection_refs, save_answer, write_intake
+
+        collection = arguments.get("collection")
+        if not collection_refs.names_a_title(collection) or any(arguments.get(name) is not None for name in _OWN_ROUTE_FIELDS):
+            return None
+        marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining())
+        if marker is None:
+            return None
+        refusal = collection_refs.unknown_title_refusal(vault_root, collection, budget, profile=profile)
+        key = vault.title_key(collection)
+        if refusal is None or budget.remaining() <= 0 or any(
+            entry.declares and (entry.titles is None or key in entry.titles) for entry in save_answer.others_in_flight()
+        ):
+            return None
+        return refusal if _declaration_unchanged_since(vault_root, marker, budget, title_key=key) else None
+
+    return refusal_of
+
+
 def _observation_source_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
     # A unit reference can move the observation to the page that holds the unit, which an earlier save can change.
     if arguments.get("unit_ref"):
         return None
-    return _edited_source_refusal(
-        vault_root, arguments, lambda error: observe_memory_module.page_refusal(error).leaf_error(),
-    ) or _unknown_observed_page_refusal(vault_root, arguments, budget)
+    return (
+        _edited_source_refusal(vault_root, arguments, lambda error: observe_memory_module.page_refusal(error).leaf_error())
+        or _unknown_observed_page_refusal(vault_root, arguments, budget)
+        or _unreviewed_profile_observation_refusal(vault_root, arguments, budget)
+    )
 
 
-#: The busy check of each command whose commit refuses its target page or file for what the vault already
-#: holds: each answers the refusal its own commit gives, and decides for itself whether an open save can change it.
+#: The busy check of each command whose commit refuses its target page, file or collection for what the vault
+#: already holds: each answers the refusal its own commit gives, and decides for itself whether an open save can
+#: change it.
 _TARGET_REFUSALS = MappingProxyType({
+    operation_entries.RECORDS.command: _unknown_collection_title_refusal("records"),
+    operation_entries.PLANS.command: _unknown_collection_title_refusal("planning"),
     "preserve_evidence": _taken_evidence_name_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
     "edit_memory": _edit_memory_source_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
     "observe_memory": _observation_source_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
@@ -18851,6 +19136,15 @@ _TARGET_REFUSALS = MappingProxyType({
 _RELATION_PREVIEWS = MappingProxyType({
     "remember": _preview_remember,  # nosemgrep: ep-word-dict -- a registered command name.
     "edit_memory": _preview_edit_memory,  # nosemgrep: ep-word-dict -- a registered command name.
+    "observe_memory": _preview_observe_memory,  # nosemgrep: ep-word-dict -- a registered command name.
+})
+#: For a command whose save names no relation in most calls: the call's own test of whether its preview can refuse
+#: anything, so that the usual save costs no read of the queue or the vault.
+_RELATION_PREVIEW_NEEDS = MappingProxyType({
+    # A relation is the barrier's and the registry's to judge; a rich kind is the registry's alone.
+    "observe_memory": lambda arguments: (  # nosemgrep: ep-word-dict -- a registered command name.
+        bool(arguments.get("relations")) or observe_memory_module.names_a_rich_kind(arguments.get("kind"))
+    ),
 })
 
 
@@ -18861,10 +19155,13 @@ def declared_refusal_before_queueing(
 
     `refusal_before_queueing` decides from the arguments alone. This one reads the vault, so the intake runs it only for a save
     that is about to queue. Every read shares one budget, and an answer after it queues the save. It checks
-    the target that the commit refuses first (`_TARGET_REFUSALS`), then what a collection or the note types
+    the target that the commit refuses first (`_TARGET_REFUSALS`: a page or collection title that names nothing, an
+    observation of a profile page sent without its reviewed preview), then what a collection or the note types
     declare (`_declared_value_refusal`), then the generic relation that a `remember` or an `observe_memory` save
-    names in its own lines (`_generic_line_refusal`), then the generic relation or plain link that a `remember` or
-    an `edit_memory` save adds (`_added_relation_refusal`).
+    names in its own lines (`_generic_line_refusal`), then what the save's own preview refuses (`_added_relation_refusal`):
+    the generic relation or plain link that a `remember` or an `edit_memory` save adds, a cited source that
+    resolves to nothing, and a relation or a rich kind that an `observe_memory` save names and the registry makes
+    unavailable.
     """
     from . import request_budget
 
@@ -18878,6 +19175,8 @@ def declared_refusal_before_queueing(
     if (refusal := _generic_line_refusal(command, vault_root, leaf_arguments, budget)) is not None:
         return refusal
     if (preview := _RELATION_PREVIEWS.get(command.name)) is None:
+        return None
+    if not _RELATION_PREVIEW_NEEDS.get(command.name, lambda _arguments: True)(leaf_arguments):
         return None
     return _added_relation_refusal(preview, vault_root, leaf_arguments, budget)
 
@@ -18899,18 +19198,22 @@ def _declared_value_refusal(
     between the two reads queues this one too. A declaration change made outside the queue and not committed at
     this check, such as a direct revise that holds the boundary or a saved Planning value, is not seen: the check
     refuses a value that the change adds, and the refusal tells the caller to send it again once that change
-    has committed. A Records update, and any edit by `item_id`, also depends on its current row, so
-    any open or newly accepted save leaves that check to replay. A save in flight in this process
-    counts as open too (`_changed_in_flight`).
+    has committed. A Records update, and any edit by `item_id`, also depends on its current row. A
+    refusal that the declaration and the values alone decide (`collection_refs.DeclaredValueError`)
+    holds whatever the row is, so an unrelated open save does not hide it; any other refusal of such an
+    edit, a stale or missing row or a required field the row may hold, is left to replay while a save is
+    open or newly accepted. A save in flight in this process counts as open too (`_changed_in_flight`).
     """
-    from . import write_intake
+    from . import collection_refs, write_intake
 
     value_refusal = _DECLARED_VALUE_REFUSALS.get(command.name)
     if value_refusal is None:
         return None
-    guard_sensitive = leaf_arguments.get("item_id") is not None or (
+    row_dependent = leaf_arguments.get("item_id") is not None or (
         command.name == operation_entries.RECORDS.command and leaf_arguments.get("action") == "update")
-    marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining(), guard_sensitive=guard_sensitive)
+    # The plain mark: whether the refusal reads the row is known only once it exists, and the guarded
+    # changed-check below then answers "changed" for a row refusal while any save is open.
+    marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining())
     if marker is None:
         return None
     refusal = value_refusal(vault_root, leaf_arguments, budget)
@@ -18918,13 +19221,30 @@ def _declared_value_refusal(
         return None
     if _changed_in_flight(command, leaf_arguments, refusal):
         return None
+    guard_sensitive = row_dependent and not isinstance(refusal, collection_refs.DeclaredValueError)
+    return refusal if _declaration_unchanged_since(vault_root, marker, budget, guard_sensitive=guard_sensitive) else None
+
+
+def _declaration_unchanged_since(
+    vault_root: Path, marker: int, budget: Any, *, guard_sensitive: bool = False, title_key: str | None = None,
+) -> bool:
+    """Whether no save open at `marker` or accepted since may have changed what a refusal read of a declaration.
+
+    An open edit of an ordinary note cannot, so it does not count (`write_intake.declaration_pages_changed_since`);
+    a refusal that depends on row guards (`guard_sensitive`) counts every acceptance. A refusal that read one
+    collection title passes its key, so a save that may only give other titles does not count either. A check
+    that is cut short, or a queue that cannot be read, answers False.
+    """
+    from . import write_intake
+
     changed = write_intake.declaration_changed_since(
         vault_root, marker, seconds=budget.remaining(), guard_sensitive=guard_sensitive,
     )
     if changed is True and not guard_sensitive:
-        # An open edit of an ordinary note cannot change what this refusal read, so it no longer hides the refusal.
-        changed = write_intake.declaration_pages_changed_since(vault_root, marker, seconds=budget.remaining())
-    return refusal if changed is False else None
+        changed = write_intake.declaration_pages_changed_since(
+            vault_root, marker, seconds=budget.remaining(), title_key=title_key,
+        )
+    return changed is False
 
 
 def _changed_in_flight(
@@ -19781,7 +20101,7 @@ def validate_operation_entries(commands: Iterable[Command] | None = None) -> Non
 def _reads_in_coverage(command: Command, kwargs: dict[str, Any]) -> bool:
     """The lease's own classification; a call that writes through its dispatch is a write."""
     reads = invocation_is_read_only(command, kwargs)
-    return reads and not invocation_dispatches_write(command, kwargs)
+    return reads and not invocation_dispatches_write(command, kwargs) and not invocation_writes_outward(command, kwargs)
 
 
 def _build_product_commands() -> tuple[Command, ...]:

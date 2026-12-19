@@ -17,6 +17,7 @@ from test_connector_boundary import configured_boundary as configured_boundary
 from test_private_vocabulary_instances import private_instances as private_instances
 
 from evermatter import (
+    call_spans,
     embedding_index,
     embeddings,
     readiness,
@@ -232,10 +233,11 @@ def test_a_unit_write_after_a_warm_query_changes_the_next_answer(tmp_path: Path)
     assert best_parent() == [first.path]
 
 
-def _random_vectors() -> np.ndarray:
-    return np.random.default_rng().standard_normal(
+def _random_vectors(seed: int) -> np.ndarray:
+    vectors = np.random.default_rng(seed).standard_normal(
         (UNITS_PER_PARENT, embedding_index.VECTOR_DIM)
     ).astype(np.float32)
+    return vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
 
 
 def _published_pages(tmp_path: Path, count: int = 4) -> tuple[embedding_index.EmbeddingIndex, list]:
@@ -245,92 +247,74 @@ def _published_pages(tmp_path: Path, count: int = 4) -> tuple[embedding_index.Em
         semantic_index.build_parent_index_state(tmp_path, _write_page(tmp_path, number))
         for number in range(1, count + 1)
     ]
-    for state in states:
-        index.upsert_semantic_units(state, _random_vectors(), 1.0)
+    for seed, state in enumerate(states):
+        index.upsert_semantic_units(state, _random_vectors(seed), 1.0)
     return index, states
 
 
-def _count_full_loads(index: embedding_index.EmbeddingIndex, monkeypatch: pytest.MonkeyPatch):
-    """The unwrapped full load, and the list that gains one entry per full load."""
-    full_load = index._load_unit_rows
-    loads: list[tuple] = []
-
-    def counted(*args):
-        loads.append(args)
-        return full_load(*args)
-
-    monkeypatch.setattr(index, "_load_unit_rows", counted)
-    return full_load, loads
-
-
-def _query_units(index: embedding_index.EmbeddingIndex) -> None:
-    index.search_semantic_units(np.ones(embedding_index.VECTOR_DIM, dtype=np.float32), 1, validate=False)
-
-
-def test_a_unit_write_after_a_warm_query_patches_the_resident_matrix_to_what_a_full_load_reads(
+def test_a_warm_edit_and_deletion_preserve_ranked_units_and_missing_coverage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    index, states = _published_pages(tmp_path)
-    # A parent whose record is gone is unproved, and no write below touches it.
+    index, states = _published_pages(tmp_path, count=6)
+    # Split parents across block boundaries, leaving an untouched block between the edits.
+    monkeypatch.setattr(index, "DISK_BLOCK_ROWS", UNITS_PER_PARENT + 1)
     with sqlite3.connect(index.path) as conn:
         conn.execute(
             "DELETE FROM meta WHERE key = ?", (embedding_index.COVERAGE_PREFIX + states[1].path,)
         )
-    full_load, loads = _count_full_loads(index, monkeypatch)
-    _query_units(index)
-    assert len(loads) == 1
+    query = np.full(embedding_index.VECTOR_DIM, embedding_index.VECTOR_DIM ** -0.5, dtype=np.float32)
 
-    # The first parent is rewritten, so its rows move behind the others', and the third is deleted.
+    def search():
+        gaps = []
+        hits = index.search_semantic_units(
+            query, len(states) * UNITS_PER_PARENT, validate=False, incomplete_out=gaps
+        )
+        return hits, gaps
+
+    search()
     revised = semantic_index.build_parent_index_state(
         tmp_path, _write_page(tmp_path, 1, body_suffix=" revised")
     )
-    index.upsert_semantic_units(revised, _random_vectors(), 2.0)
-    index.delete_semantic_units(states[2].path)
-    _query_units(index)
-
-    assert len(loads) == 1, "the catch-up ran, not a second full load"
-    resident = index._unit_cache
-    conn = index._connect()
+    index.upsert_semantic_units(revised, _random_vectors(10), 2.0)
+    index.delete_semantic_units(states[-1].path)
+    handle = call_spans.MCP_CALL_TOKEN.set("unit-edit")
     try:
-        conn.execute("BEGIN")
-        token = index._build_token(conn)
-        expected = full_load(conn, token, index.dim)
+        warm, gaps = search()
     finally:
-        conn.rollback()
-        conn.close()
-    assert resident.generation == expected.generation == token[3]
-    assert expected.block.parents == [states[1].path, states[3].path, revised.path]
-    assert resident.block.rows == expected.block.rows
-    assert resident.block.parents == expected.block.parents
-    assert np.array_equal(resident.block.parent_of, expected.block.parent_of)
-    assert np.array_equal(resident.block.matrix, expected.block.matrix)
-    assert resident.coverage == expected.coverage
-    assert resident.unproved == expected.unproved == {states[1].path}
+        spans = {span["name"] for span in call_spans.pop_call_spans("unit-edit")}
+        call_spans.MCP_CALL_TOKEN.reset(handle)
+    assert "embeddings.unit_matrix_catch_up" in spans
+    assert "embeddings.unit_matrix_load" not in spans
+
+    index.unload_cache()
+    cold, cold_gaps = search()
+    assert gaps == cold_gaps == [states[1].path]
+    assert revised.path in {hit.parent_path for hit in warm}
+    assert states[-1].path not in {hit.parent_path for hit in warm}
+    assert [hit[:-1] for hit in warm] == [hit[:-1] for hit in cold]
+    assert [hit.cosine for hit in warm] == pytest.approx([hit.cosine for hit in cold], abs=1e-5)
 
 
-def test_a_unit_bump_that_logged_no_parent_forces_the_full_reload(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_an_unlogged_rewrite_cannot_leave_old_scores_after_a_later_logged_edit(tmp_path: Path):
     index, states = _published_pages(tmp_path)
-    _full_load, loads = _count_full_loads(index, monkeypatch)
-    _query_units(index)
-    assert len(loads) == 1
+    query = np.ones(embedding_index.VECTOR_DIM, dtype=np.float32)
 
-    # What an older binary does: rewrite a parent's rows and bump, logging nothing.
+    def scores():
+        hits = index.search_semantic_units(
+            query, UNITS_PER_PARENT, allowed_parent_paths={states[0].path}, validate=False
+        )
+        return [hit.cosine for hit in hits]
+
+    assert any(scores())
+    # An older writer can bump the generation without recording the changed parent.
     with sqlite3.connect(index.path) as conn:
         conn.execute(
             "UPDATE semantic_unit_vectors SET vector = ? WHERE parent_path = ?",
             (np.zeros(embedding_index.VECTOR_DIM, dtype=np.float32).tobytes(), states[0].path),
         )
         sidecar_store.bump_meta(conn, embedding_index.SEMANTIC_UNIT_GENERATION)
-    # A later write that does log its parent must not wave that gap through.
-    index.upsert_semantic_units(states[1], _random_vectors(), 2.0)
-    _query_units(index)
-
-    assert len(loads) == 2
-    block = index._unit_cache.block
-    rewritten = [number for number, row in enumerate(block.rows) if row[1] == states[0].path]
-    assert rewritten and not block.matrix[rewritten].any()
+    index.upsert_semantic_units(states[1], _random_vectors(10), 2.0)
+    assert scores() == [0.0] * UNITS_PER_PARENT
 
 
 def test_the_idle_reaper_can_release_the_resident_unit_matrix(tmp_path: Path) -> None:
