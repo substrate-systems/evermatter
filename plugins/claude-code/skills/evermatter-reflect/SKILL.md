@@ -2,7 +2,7 @@
 name: evermatter-reflect
 description: 'Turn a session or project episode into reusable knowledge: decisions, failures, patterns, open questions and next actions. Use when the user asks what was learned, to reflect, to wrap up or close an episode, or to extract patterns from a session.'
 metadata:
-  skill_contract: fe3a00954e391cb02e643f68cd99fe21ad161ec365b32aa343623e3f310b0857
+  skill_contract: e901e998ba317b76135c434c7add5750957a02acf9be382c9c4d785037d51ed6
   version: "0.2.0"
 ---
 

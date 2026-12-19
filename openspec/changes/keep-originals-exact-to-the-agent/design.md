@@ -92,6 +92,19 @@ A release before PR 2 does not know the `derivative` option. An exact retry of s
 
 The first OCR write with word boxes or the first attached reading registers `media-readings-v1`. Older releases refuse that store. The supported rollback keeps the identifier and readings-aware search, plain reads and reprocessing. Never restore an export into an older release. It would expose withdrawn readings as searchable text.
 
+## D8. Merging main into this change
+
+This change edits the shipped skill text and the wire headers, and both have generated or duplicated copies. A merge of `main` resolves every generated file to `main`'s side and then rebuilds each copy from its source.
+
+1. Run `scripts/refresh-skill-contract.py`. It stamps the scaffold skills.
+2. Run `scripts/dump-tool-schemas.py`. It writes the tool schema fixture, fingerprint and pending digest.
+3. Run `scripts/cloud-plugin.py build`. It writes the Cloud plugins and `src/evermatter/_plugins/claude-server.zip`.
+4. Run `evermatter package-skills --plugin-root plugins/claude-code`. It writes the Claude Code plugin skills.
+5. Run `refresh-skill-contract.py --check`, `cloud-plugin.py check` and `generate-capabilities.py --check`. Each reports current.
+6. Confirm that every `skill_contract` line in the scaffold and in both plugin trees has one value.
+7. Search the merged tree for each `x-exomem-*` header that this change writes. Confirm that `wire_headers.write` writes it under both spellings.
+8. Run `tests/test_plugin_sync.py` and `tests/test_tool_schema_budget.py`. Both pass.
+
 ## Not verified
 
 The observed missing `media.image` connection, any client's use of the native resource or link, provider image-size limits, and the real PNG size of a photographic tile. The last is a task: the proof uses a generated image of incompressible noise, the worst case, as well as a flat one.
