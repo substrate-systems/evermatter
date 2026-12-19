@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.250.0](https://github.com/substrate-systems/evermatter/compare/v0.249.1...v0.250.0) (2026-12-19)
+
+
+### What's new
+
+- **Fewer good saves are turned away**
+
+  A note that links one of your saved skills\, or a recap that only holds something you said\, now saves the first time your assistant sends it\.
+
+- **Skills you can save\, pause and undo**
+
+  Asking your assistant to save a skill now makes one that every assistant can use and that shows up on your next question\, and you can keep it for when you ask by name\, switch it off or undo a change\.
+
+- **Bring in new listens and send playlists**
+
+  On your own Evermatter server\, ask your assistant to pull your latest ListenBrainz listens into your music history\, or to send a list of songs to your music app through a ready import link\.
+
+- **Page counts by topic work again**
+
+  Your assistant can count your pages by topic and by section heading again\, where it used to say the count was unknown\.
+
+
+### Features
+
+* **records:** refresh listens from a connected source and send lists out ([#4168](https://github.com/substrate-systems/evermatter/issues/4168)) ([9ea0937](https://github.com/substrate-systems/evermatter/commit/9ea0937d956982384a03f37346ad8106b8b54820))
+* **skills:** give vault skills a full lifecycle that agents follow ([#4219](https://github.com/substrate-systems/evermatter/issues/4219)) ([8bf6b17](https://github.com/substrate-systems/evermatter/commit/8bf6b17d1f995ebebaeb900809d81a380fa567eb))
+
+
+### Bug Fixes
+
+* **store:** read no file-mode registry on store-mode reads, and refuse unknown recall candidates ([#4256](https://github.com/substrate-systems/evermatter/issues/4256)) ([aa4a7a4](https://github.com/substrate-systems/evermatter/commit/aa4a7a4ec380e9bbd929cbea534b8d421473228e))
+
+
 ## [0.249.1](https://github.com/substrate-systems/evermatter/compare/v0.249.0...v0.249.1) (2026-12-19)
 
 
