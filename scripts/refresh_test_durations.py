@@ -34,10 +34,6 @@ xfail/skipped cases keep their recorded time. Collection-level module skips
 (`classname=""`) have no per-test node id and are dropped — pytest-split never
 sees those items either.
 
-The checked-in values are scheduling estimates in seconds. Round each to
-the nearest power of two on a logarithmic scale so that the scheduler keeps
-relative costs without publishing individual run timings.
-
 Privacy: a handful of parametrized node ids embed path-shaped *test data*
 (drive-letter paths, raw media byte strings) that the public-repository
 privacy gate (`scripts/validate-public-artifacts.py`) refuses in any checked-in
@@ -50,7 +46,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -131,8 +126,7 @@ def _privacy_clean(durations: dict[str, float]) -> dict[str, float]:
         if _scan_text(json.dumps(node), ".test_durations.json"):
             dropped.append(node)
         else:
-            # Keep even a case below the timer's resolution in the split.
-            kept[node] = 2.0 ** round(math.log2(max(seconds, 0.001)))
+            kept[node] = seconds
     if dropped:
         print(
             f"note: dropped {len(dropped)} entr{'y' if len(dropped) == 1 else 'ies'} "
