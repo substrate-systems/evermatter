@@ -123,12 +123,11 @@ def _unowned(paths):
 
 
 def expected_page_census(layout: str, *, store: bool = False) -> set[str]:
-    """`_disk_page_census`'s paths: its strict walk names a page from the managed root's own vault-relative path,
-    which is "." in a `root` vault, and its loose walk from the vault root."""
-    prefix = KB if layout == NESTED else "."
+    """`_disk_page_census`'s paths: its strict walk of the managed root and its loose walk of the vault root
+    both name a page by its vault-relative path."""
     below = {**YIELDS, **(NESTED_ONLY if layout == NESTED else {})}
     strict = {
-        f"{prefix}/{rel}"
+        fixture.managed_rel(layout, rel)
         for rel, walks in below.items()
         if "s" in walks and not (layout == ROOT and rel in ROOT_TOP_DOTS)
     }

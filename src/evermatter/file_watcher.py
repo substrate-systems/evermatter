@@ -1821,7 +1821,10 @@ class FileWatcher:
         if not rels:
             return
         try:
-            report = importer.import_paths(rels, moves)
+            # Its hashing and settling yield to requests between files only in a bulk pass; a burst of
+            # events, such as a pull, can name the whole vault.
+            with foreground_priority.bulk():
+                report = importer.import_paths(rels, moves)
         except Exception:  # noqa: BLE001 - the next sweep settles these paths from their hashes
             log.exception("file watcher: importing %d outside change(s) failed", len(rels))
             return
@@ -1943,7 +1946,7 @@ class FileWatcher:
         worse. Seed is NOT drift: the boot pass dispatches nothing (it must not
         re-embed the whole vault)."""
         if self._importer is not None:
-            return self._sweep_store(seed=seed)
+            return self._sweep_store()
         if seed and not self._stop.is_set():
             self._raw_witness.activate()
             self._raw_witness.withdraw()
@@ -2071,7 +2074,7 @@ class FileWatcher:
                 log.exception("file watcher: reconcile bm25 warm failed (scope=%s)", scope)
         return baselines_current
 
-    def _sweep_store(self, *, seed: bool = False) -> bool:
+    def _sweep_store(self) -> bool:
         """Store mode's reconcile pass: hash every owned file against the store, then the census.
 
         The first pass also settles what changed while the service was down (git, a restore). True
@@ -2079,10 +2082,11 @@ class FileWatcher:
         later pass's import, the media binding projection follows the trail and checks the pages that
         the store does not own; the first pass leaves that to `_run_reconcile`, after the seed.
 
-        A later sweep is bulk work, as the file-mode walk is: hashing every owned file is CPU-bound
-        Python, and without yields it slowed every request in the process (GIL contention). The
-        first pass never yields, as the seed never does. No request waits on what a parked sweep
-        holds: only the watcher's own threads take the importer's lock (an event import waits
+        Each sweep is bulk work, as the file-mode walk is: hashing every owned file is CPU-bound
+        Python, and without yields it slowed every request in the process (GIL contention). That
+        holds for the first pass too, the longest one, which runs while the service answers: unlike
+        the file-mode seed, recall does not wait for it (`seeds_recall_projections`). No request
+        waits on what a parked sweep holds: only the watcher's own threads take the importer's lock (an event import waits
         behind the sweep, within the progress floor), and the held filesystem is no lock.
         """
         from . import listing_cache
@@ -2092,7 +2096,8 @@ class FileWatcher:
         # In a server process the sweep's owned walk also compares each folder with the listing cache.
         comparison = listing_cache.sweep_comparison(self._vault_root)
         try:
-            with contextlib.nullcontext() if seed else foreground_priority.bulk():
+            # No stop, unlike the passes below: a stop raises at the next yield, and the sweep's can sit inside an import.
+            with foreground_priority.bulk():
                 report = importer.sweep(on_listing=None if comparison is None else comparison.compare)
             self._after_import(report)
         except Exception:  # noqa: BLE001 - a failed sweep is retried at the next interval

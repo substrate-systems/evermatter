@@ -940,7 +940,10 @@ class CollectionWriter:
         if pending_history:
             from . import history
 
-            context = history.PageContext(self.connection, self.root, manifest, cache=self.handle.release_cache)
+            context = history.PageContext(
+                self.connection, self.root, manifest, cache=self.handle.release_cache,
+                contract=self._operation.subject_contract(manifest.collection_id, "unbound"),
+            )
             published_history = {path: digest for path, digest in pending_history.items() if digest is not None}
             # Every render has a digest, so an admitted unpublished page is already pending.
             pending += len(pending_history) - len(published_history)
