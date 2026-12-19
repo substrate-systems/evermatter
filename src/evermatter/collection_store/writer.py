@@ -1019,11 +1019,7 @@ class CollectionWriter:
                      "diagnostics": record_governance._diagnostics_summary(json.loads(candidate[3]))}
                     for candidate in held[:record_governance._HELD_REFERENCE_LIMIT]
                 ],
-                "unreflected": len(observations["unreflected"]),
-                "unreflected_refs": list(observations["unreflected"])[:20],
-                "pending": len(observations["pending"]),
-                "pending_refs": list(observations["pending"])[:20],
-                "state": "blocked" if held else "unknown" if not observations["complete"] else "partial" if observations["unreflected"] else "complete",
+                **record_governance.observation_coverage(manifest, observations, held=len(held)),
             },
             "projection": {"pending_views": pending, "held_view_corrections": len(corrections)},
             **self._timeline_inspection(manifest, field_plan.manifest),
