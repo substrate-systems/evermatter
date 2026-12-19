@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -51,18 +52,42 @@ ROUTING_UNVERIFIED = "records_routing_unverified"
 ROUTING_UNVERIFIED_KEY = "_routing_unverified"
 
 
+#: How long the reads of one save's advice may run in the reply's snapshot before the rest is left out.
+#: Meanwhile the reply waits, holds a read beside the store (or the store thread itself on the fallback)
+#: and takes the interpreter lock from the store thread, for advice that cannot change the committed
+#: outcome. An allowance, not a measurement: four times the design's worker-side share of a save.
+ADVICE_SECONDS = 1.0
+
+_ADVICE_DEADLINE: ContextVar[float | None] = ContextVar("exomem_write_advice_deadline", default=None)
+
+
 class AdviceSkipped(Exception):
-    """An advice step that stopped because the call's deadline passed, so the run marks its advice unavailable."""
+    """An advice step that stopped because its allowance or the call's deadline passed, so the run marks its advice
+    unavailable."""
+
+
+def out_of_time() -> bool:
+    """Whether the advice's allowance or the call's deadline has passed, recorded on the call's budget when so.
+
+    Only a step boundary asks. A reader that an advice step calls keeps the call's own deadline: a nearer one
+    would cut its read and leave advice that looks whole.
+    """
+    deadline = _ADVICE_DEADLINE.get()
+    if deadline is not None and time.monotonic() >= deadline:
+        if (budget := request_budget.current()) is not None:
+            budget.note_skipped("write_advice")
+        return True
+    return request_budget.skipped_at_deadline("write_advice")
 
 
 def stop_at_deadline() -> None:
-    """Raise `AdviceSkipped` when the deadline has passed, between the steps of one advice.
+    """Raise `AdviceSkipped` when `out_of_time`, between the steps of one advice.
 
     An advice calls it after its first step, never before: that step can append durable review state (the
     ownership item of a created page), which a whole-entry skip in `Run.inside` would lose. `_guarded` turns the
     raise into the `INSIDE_FAILED` mark.
     """
-    if request_budget.skipped_at_deadline("write_advice"):
+    if out_of_time():
         raise AdviceSkipped
 
 
@@ -288,19 +313,29 @@ class Run:
         """Run in the served snapshot, or on the store thread when none opens."""
         from . import capture_sweep
 
-        with self._leaf_context(), capture_sweep.one_registry_index():
-            for slot, advice in self.collector.entries.items():
-                blocks = _guarded("advice inside", advice.inside)
-                if blocks is not None:
-                    self.inside_blocks[slot] = blocks
-                else:
-                    self.inside_failed = True
-            if self.delivery is not None:
-                with call_spans.span("write_advice.vocabulary_carrier"):
-                    _guarded("vocabulary carrier", self.delivery.carrier_work)
-                # Reserves the carrier's notice in review state, which the snapshot does not hold.
-                with call_spans.span("write_advice.vocabulary_take"):
-                    _guarded("vocabulary carrier take", self.delivery.take_carrier)
+        token = _ADVICE_DEADLINE.set(time.monotonic() + ADVICE_SECONDS)
+        try:
+            with self._leaf_context(), capture_sweep.one_registry_index():
+                self._inside()
+        finally:
+            _ADVICE_DEADLINE.reset(token)
+
+    def _inside(self) -> None:
+        # Each entry runs its first step whatever the time: it can append durable review state. The entry stops
+        # itself between its later steps (`stop_at_deadline`).
+        for slot, advice in self.collector.entries.items():
+            blocks = _guarded("advice inside", advice.inside)
+            if blocks is not None:
+                self.inside_blocks[slot] = blocks
+            else:
+                self.inside_failed = True
+        # The carrier only reads, so out of time it is left out as a contended hold leaves it out: unmarked.
+        if self.delivery is not None and not out_of_time():
+            with call_spans.span("write_advice.vocabulary_carrier"):
+                _guarded("vocabulary carrier", self.delivery.carrier_work)
+            # Reserves the carrier's notice in review state, which the snapshot does not hold.
+            with call_spans.span("write_advice.vocabulary_take"):
+                _guarded("vocabulary carrier take", self.delivery.take_carrier)
 
     def merged(self, *, with_due: bool, mark: str | None = None) -> Mapping[str, Any]:
         """The canonical terminal with every block this run produced, marked when advice is missing.

@@ -1523,6 +1523,42 @@ def test_a_routing_fault_costs_a_save_only_its_routing_advice(stored, monkeypatc
     assert replay["undeclared_referents"] == reply["undeclared_referents"]
 
 
+def test_a_save_whose_advice_outruns_its_allowance_replies_with_its_outcome_and_marks_the_rest(stored, monkeypatch):
+    """Defect: a save ran every advice step whatever it cost, so one slow read held the reply, and on the
+    fallback the store thread, for seconds per save. Past the allowance the rest is left out, and the reply
+    and its replay say that the advice is unavailable."""
+    from evermatter import semantic_writes, topic_carrier_considerations, write_advice
+
+    worker_writes(monkeypatch)
+    arguments = {**QUOKKA, "status": "active", "idempotency_key": "advice-allowance"}
+    structure, routing = semantic_writes._structure_suggestion, semantic_writes._records_routing
+    later: list[str] = []
+
+    def slow_structure(*args, **keywords):
+        time.sleep(0.2)
+        return structure(*args, **keywords)
+
+    def advice_routing(*args, require_visible_claims=False, **keywords):
+        # The leaf routes the stored observation too; only the reply's advice asks for visible claims.
+        if require_visible_claims:
+            later.append("routing")
+        return routing(*args, require_visible_claims=require_visible_claims, **keywords)
+
+    with store_thread(stored):
+        claimed_work(stored)
+        monkeypatch.setattr(write_advice, "ADVICE_SECONDS", 0.1, raising=False)
+        monkeypatch.setattr(semantic_writes, "_structure_suggestion", slow_structure)
+        monkeypatch.setattr(semantic_writes, "_records_routing", advice_routing)
+        monkeypatch.setattr(topic_carrier_considerations, "after_write", lambda *_a, **_k: later.append("carrier"))
+        reply = call(stored, "remember", **arguments)
+        replay = call(stored, "remember", **arguments)
+
+    unavailable = {"state": "unavailable", "reason": "advice_failed"}
+    assert reply["path"] and reply["sync"] == unavailable
+    assert later == []
+    assert replay["replayed"] is True and replay["sync"] == unavailable
+
+
 INLINE_SAVES = {
     "creation": ("remember", lambda: {
         **QUOKKA, "status": "active",
