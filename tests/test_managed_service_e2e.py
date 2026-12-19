@@ -602,6 +602,38 @@ def test_a_standby_warms_beside_the_serving_worker_and_is_promoted(tmp_path):
     asyncio.run(scenario())
 
 
+def test_a_worker_that_ignores_sigterm_is_killed_and_the_standby_promoted(tmp_path):
+    """Fails when the upgrade's stop only waits on SIGTERM and ends in recovery."""
+    from fastmcp import Client
+
+    settings = {
+        "EVERMATTER_FIXTURE_CUTOVER_SECONDS": "3",
+        # The setting's lowest value, so the test waits 5 s, not the default 10 s.
+        "EVERMATTER_UPGRADE_STOP_GRACE_SECONDS": "5",
+    }
+
+    async def scenario():
+        async with live_fixture(tmp_path, drain_env=settings) as (url, token, _):
+            async with Client(url, auth=token, timeout=30) as client:
+                serving = (await client.call_tool("ignore_sigterm")).data["pid"]
+                os.kill(serving, signal.SIGTERM)
+                await asyncio.sleep(0.3)
+                os.kill(serving, 0)  # still running: SIGTERM alone cannot stop it
+                result = await transition(tmp_path)
+                assert result["ok"] is True, result
+                assert result["handoff"]["standby"] == "ready", result
+                assert "promotion" in result["handoff"], result
+                with pytest.raises(ProcessLookupError):
+                    os.kill(serving, 0)
+                after = await client.call_tool("counted", {"marker": "after-kill"})
+                assert after.data["pid"] != serving
+                status = await control(tmp_path, "status")
+                assert status["phase"] == "ready"
+                assert status["budgets"]["stop_grace_floor_seconds"] == 5.0
+
+    asyncio.run(scenario())
+
+
 def test_a_request_that_outlasts_one_drain_is_waited_out_with_the_same_standby(tmp_path):
     """A held drain resumes the serving worker and retries with the warm standby (D9)."""
     from fastmcp import Client

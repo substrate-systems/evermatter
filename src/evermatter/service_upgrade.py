@@ -7,6 +7,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -19,6 +20,7 @@ import tempfile
 import time
 import uuid
 import zipfile
+from collections.abc import Callable
 from email.parser import BytesParser
 from pathlib import Path
 from typing import Any
@@ -581,24 +583,47 @@ def _stage_into(
     }
 
 
-def _transition_budget() -> float:
-    """How long an accepted transition may take: warm, drain retries, cutover, cold start.
+def _transition_budget(status: dict[str, Any] | None = None) -> float:
+    """How long an accepted transition may take: warm, drain retries, cutover, stop, migrator, cold start.
 
     The supervisor warms the candidate beside the serving worker before it
     pauses anything, retries a held drain within a patience window equal to
-    the warm budget, waits for background work to end its running units, and
-    once it has stopped the old worker it waits out the cold-start window for
-    the replacement to report ready. Reporting failure
-    while the supervisor is still legitimately waiting is what sends an
-    operator to `--resume` in the middle of a handoff that was going to
-    succeed, so this covers every one of those budgets, with room for a busy
-    host.
-    """
-    from .managed_stop import STOP_DRAIN_SECONDS
-    from .service_manager import cold_start_window, standby_warm_budget
+    the warm budget, waits for background work to end its running units, runs
+    the cutover up to the stop's first signal, gives the stop a grace and a
+    proof window, gives the held-upload cleanup and the migrator their own
+    budgets, and once the old worker has stopped it waits out the cold-start
+    window for the replacement to report ready. Reporting failure while the
+    supervisor is still legitimately waiting is what sends an operator to
+    `--resume` in the middle of a handoff that was going to succeed, so this
+    covers every one of those budgets, with room for a busy host.
 
-    warm = standby_warm_budget()
-    return warm + warm + STOP_DRAIN_SECONDS + cold_start_window() + 120.0
+    The budgets come from the supervisor's `status`, so the unit's settings
+    reach this client. A status from an older supervisor lacks them, and this
+    client then computes each missing one itself.
+    """
+    from . import service_manager
+    from .managed_stop import STOP_DRAIN_SECONDS
+
+    reported = status.get("budgets") if isinstance(status, dict) else None
+    reported = reported if isinstance(reported, dict) else {}
+
+    def budget(name: str, own: Callable[[], float]) -> float:
+        value = reported.get(name)
+        # A bool is an int in Python; neither it nor a non-positive value is a budget.
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0:
+            return float(value)
+        return own()
+
+    warm = budget("standby_warm_seconds", service_manager.standby_warm_budget)
+    cutover = budget("cutover_seconds", lambda: service_manager.CUTOVER_SECONDS)
+    # The grace is the cutover's remainder, floored, so the cutover and the grace
+    # together end at most one floor after the cutover would have.
+    grace_floor = budget("stop_grace_floor_seconds", service_manager.upgrade_stop_grace_floor)
+    proof = budget("stop_proof_seconds", service_manager.upgrade_stop_proof_window)
+    migration = budget("migration_seconds", lambda: service_manager.MIGRATION_SECONDS)
+    cold_start = budget("cold_start_seconds", service_manager.cold_start_window)
+    # The held-upload cleanup and the migrator each get the migration budget.
+    return warm + warm + STOP_DRAIN_SECONDS + cutover + grace_floor + proof + 2 * migration + cold_start + 120.0
 
 
 def _serves_target(status: dict[str, Any], target: dict[str, Any]) -> bool:
@@ -638,7 +663,7 @@ def _wait_for_target(
     """
     transition = initial.get("transition") if initial.get("accepted") else None
     result = initial if not transition else control(runtime_dir, {"command": "status"})
-    deadline = time.monotonic() + (_transition_budget() if budget is None else budget)
+    deadline = time.monotonic() + (_transition_budget(result) if budget is None else budget)
     migration_seen = False
     migration_deadlines: dict[tuple[float, float], float] = {}
     next_progress = time.monotonic()

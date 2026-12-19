@@ -1241,6 +1241,8 @@ def _send_upload_session(
     except (OSError, ValueError, KeyError, TypeError):
         session = None
     if session is not None:
+        # The upload secret stays on one spelling: the Cloud gateway rewrites that header into a capsule-bound
+        # value, so a second spelling could carry a different value, and a reader refuses a conflicting pair.
         held = client.head(url, headers={**tus, upload_sessions.SECRET_HEADER: secret})
         if delegated and held.status_code == 410:
             # HEAD also returns 410 for a retained failed record. GET can still give its exact failure.

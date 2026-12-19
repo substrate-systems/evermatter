@@ -703,10 +703,11 @@ def test_a_broker_that_emits_the_renamed_headers_still_saves(cell, upload_env, o
     """Every reader goes through wire_headers: a head spelled `x-evermatter-*` parses exactly the same."""
     real_head = acquisition_broker.artifact_head_headers
     real_origin = acquisition_broker._origin_headers
+    # The broker writes both spellings; drop the legacy ones so only the renamed spelling reaches the cell.
     monkeypatch.setattr(acquisition_broker, "artifact_head_headers", lambda staged: [
-        (name.replace(b"x-exomem-", b"x-evermatter-"), value) for name, value in real_head(staged)])
+        (name, value) for name, value in real_head(staged) if not name.startswith(b"x-exomem-")])
     monkeypatch.setattr(acquisition_broker, "_origin_headers", lambda status, headers: [
-        (name.replace(b"x-exomem-", b"x-evermatter-"), value) for name, value in real_origin(status, headers)])
+        (name, value) for name, value in real_origin(status, headers) if not name.startswith(b"x-exomem-")])
     monkeypatch.setattr(acquisition_broker, "ORIGIN_URL_HEADER", "x-evermatter-origin-url")
     origin.serve("/article", ARTICLE)
     cell.sign(origin.url("/article"))

@@ -425,8 +425,8 @@ def primary_admission(
         if effective_principal() != who:
             raise target_unavailable()
         # Current and proposed admission must precede a content-staleness result.
-        if access.writable_reason(root, primary_path) is not None:
-            raise target_unavailable()
+        if (protected := access.writable_reason(root, primary_path)) is not None:
+            raise protected_target_refusal(root, primary_path, protected)
         connector_boundary.require_write(root, primary_path, content=proposed_source.encode("utf-8"))
         compiled = policy.load(root)
         # A write admission: the caller's ceiling without its read view. The view's own write check decides
@@ -473,6 +473,26 @@ def primary_admission(
         return admit
 
     return PrimaryAdmission(prepare)
+
+
+def protected_target_refusal(root: Path, path: str, reason: str) -> Exception:
+    """The refusal of a primary page in a tree that `_access.yaml` protects from ordinary writes.
+
+    The owner hears the reason and what to change. A restricted caller keeps the answer that every other
+    refusal gives it: one message for a target that is withheld, absent or write-protected, so it never
+    learns which.
+    """
+    from . import access
+    from .cli_ops import LeafRefusal, target_unavailable
+    from .governance import egress
+
+    if egress.caller_restricted(root):
+        return target_unavailable()
+    return LeafRefusal(
+        "WRITE_REFUSED", f"{path}: {reason}",
+        f"Edit the page in the vault directly, or change this tree's entry in {access.ACCESS_FILENAME}, "
+        "then send the save again.",
+    )
 
 
 def lifecycle_admission(

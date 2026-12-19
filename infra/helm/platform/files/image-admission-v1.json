@@ -41,10 +41,10 @@
       "name": "kyverno-verify-mutating-webhook-cfg"
     }
   ],
-  "familyPredicateType": "https://exomem.dev/attestations/image-family/v1",
+  "familyPredicateType": "https://evermatter.ai/attestations/image-family/v1",
   "acceptedFamilyPredicateTypes": [
-    "https://evermatter.ai/attestations/image-family/v1",
-    "https://exomem.dev/attestations/image-family/v1"
+    "https://exomem.dev/attestations/image-family/v1",
+    "https://evermatter.ai/attestations/image-family/v1"
   ],
   "jobImageCheck": {
     "label": "exomem.io/image-check",

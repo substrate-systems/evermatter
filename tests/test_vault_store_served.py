@@ -2905,6 +2905,8 @@ def test_a_search_right_after_a_save_finds_the_page_once_another_request_ends(
     request held the store thread, though the thread derives the page as soon as that request
     ends. The bounded wait for an acknowledged save's rows holds while a request runs (design
     D10)."""
+    # The wait, not its length, is under test: a busy machine can need more than the production second.
+    monkeypatch.setattr(derivation, "READ_WAIT_SECONDS", 30.0)
     server = runtime._SERVERS[stored.resolve()]
     entered, release = threading.Event(), threading.Event()
 
@@ -5707,3 +5709,45 @@ def test_a_stored_note_named_with_fullwidth_brackets_takes_an_observation(stored
             content="The fused rank held on a second corpus.",
         )
     assert preview
+
+
+def test_a_save_that_outlasts_its_caller_settles_its_receipt_with_the_save_outcome(stored, monkeypatch):
+    """Defect: the receipt of a saved observation read as the text of an internal object instead of the saved page
+    and its hash, because the store's request returned its leaf's result where only the caller's worker projects it."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import request_budget, write_intake
+
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_BUDGET_MS", "300")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_CEILING_MS", "1000")
+    with store_thread(stored):
+        page = call(stored, "remember", **QUOKKA)["path"]
+        release, commit = threading.Event(), write.commit
+
+        def held(*arguments, **keywords):
+            assert release.wait(30)
+            return commit(*arguments, **keywords)
+
+        monkeypatch.setattr(write, "commit", held)
+        write_intake.start(stored)
+        try:
+            token = request_budget.set_current(
+                request_budget.RequestBudget(seconds=request_budget.DELIVERY_RESERVE_SECONDS + 4.0))
+            try:
+                receipt = call(stored, "observe_memory", path=page, operation="add", category="rule",
+                               content="Count them yearly.", idempotency_key="observe-after-the-caller-left")
+            finally:
+                request_budget.reset_current(token)
+            assert receipt["user_summary"].startswith("Not confirmed yet:")
+            release.set()
+            ref = receipt["queued_write"]["ref"]
+            _until(lambda: write_intake.read(stored, ref=ref)["queued_write"]["state"] == "applied", seconds=30)
+            outcome = write_intake.read(stored, ref=ref)["queued_write"]["outcome"]
+        finally:
+            release.set()
+            write_intake.stop(stored)
+    assert outcome["path"] == page
+    assert outcome["after_hash"] and outcome["unit_ref"].startswith("evermatter://")
+    assert "_WorkerTerminal" not in json.dumps(outcome)

@@ -851,7 +851,9 @@ async def measure(arm: Arm, root: Path, profile: dict, preparation: dict, *,
             for _ in range(3):
                 secret = arm.run_python(SESSION_ISSUE).splitlines()[-1]
                 headers = {"Authorization": f"Bearer {secret}", "x-exomem-internal-ingress": "local",
-                           "x-exomem-internal-ingress-proof": arm.ingress_key}
+                           "x-exomem-internal-ingress-proof": arm.ingress_key,
+                           "x-evermatter-internal-ingress": "local",
+                           "x-evermatter-internal-ingress-proof": arm.ingress_key}
 
                 def factory(headers=None, timeout=None, auth=None, **_):
                     return httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=str(arm.socket)),
