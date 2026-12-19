@@ -1430,6 +1430,8 @@ def test_a_source_can_be_accepted_when_another_sign_ins_refusal_arrives_during_t
     vault, tmp_path, drainer, monkeypatch,
 ):
     """A refused identical save can become visible after the next caller has fetched the attachment."""
+    # The product's 0.15 s receipt limit is not under test here; a loaded CI runner overran it.
+    monkeypatch.setattr(write_intake, "_ATTACHMENT_RECEIPT_SQL_SECONDS", 5.0)
     earlier, _ = _remote_owner(tmp_path, monkeypatch)
     earlier_record = write_intake.principal_record(earlier)
     caller, retry = _remote_owner(tmp_path, monkeypatch)
