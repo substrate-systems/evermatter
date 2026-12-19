@@ -2,7 +2,7 @@
 
 ### Requirement: One installed copy of a client hook answers each event
 
-Where a plugin and the client's user settings both register the same Evermatter hook for an event, the plugin copy SHALL exit without output when the settings command's script exists and runs against the native MCP connection. In every other case, including an absent, unreadable or malformed settings file, the plugin copy SHALL answer.
+Where a plugin and the client's user settings both register the same Evermatter hook for an event, the plugin copy SHALL exit without output and without changing state when the settings command's script exists and the settings run the prompt hook against the native MCP connection. The capture hook's own settings command SHALL select that connection too. In every other case, including an absent, unreadable or malformed settings file, the plugin copy SHALL answer.
 
 #### Scenario: Both copies are registered
 
@@ -11,8 +11,13 @@ Where a plugin and the client's user settings both register the same Evermatter 
 
 #### Scenario: The settings copy is not equal
 
-- **WHEN** the settings command names a missing script or does not select the native MCP connection
+- **WHEN** the settings command's script is missing, or the settings do not select the native MCP connection
 - **THEN** the plugin copy answers
+
+#### Scenario: A resumed session gets its continuation text once
+
+- **WHEN** both copies register the continuation hook, the settings run the prompt hook against the native MCP connection, and a session resumes
+- **THEN** only the settings copy answers, and the plugin copy writes no state
 
 #### Scenario: Only the plugin is installed
 

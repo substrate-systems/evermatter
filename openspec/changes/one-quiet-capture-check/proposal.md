@@ -10,7 +10,7 @@ The decision is how one check reaches the agent without looking like an error, w
 
 ## What Changes
 
-- **One copy.** A plugin copy of an Evermatter hook exits without output when the user settings already run the same hook against the native MCP connection.
+- **One copy.** A plugin copy of an Evermatter hook exits without output when the user settings already register the same hook and run Evermatter's hooks against the native MCP connection.
 - **No error on screen.** On Claude Code, the Stop hook sends its text through `hookSpecificOutput.additionalContext`. The turn still continues. Codex has no such channel and keeps `decision: "block"`.
 - **Named sources.** The check says that the person's capture setting decides what to save, and that its other rules come from the Evermatter skill. It asks the agent to end without comment when nothing is worth saving.
 
