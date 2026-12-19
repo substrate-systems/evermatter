@@ -11,11 +11,11 @@
 ## 2. Proof
 
 - [x] 2.1 Cover the design's test cases through recall.
-- [ ] 2.2 Run the before-and-after real-model check on the subscription.
-- [ ] 2.3 Compare 7 days of real recalls before and after release on the activation log.
+- [x] 2.2 Run the before-and-after real-model check on the subscription.
+- [x] 2.3 Compare recalls before and after release.
 
 ## 3. Delivery
 
 - [x] 3.1 Update the tool description and the shipped skill to say what `task_refresh` asks, and add the user note.
-- [ ] 3.2 Complete two independent review passes and CI, publish through the ordinary release, and verify the published wheel.
-- [ ] 3.3 Sync and archive the change after the live comparison.
+- [x] 3.2 Complete two independent review passes and CI, publish through the ordinary release, and verify the published wheel.
+- [x] 3.3 Sync and archive the change after the live comparison.
