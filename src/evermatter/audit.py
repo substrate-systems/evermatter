@@ -6256,9 +6256,9 @@ def unreflected_observation_component(
 ) -> AuditFinding | None:
     """Compose one claimed observation finding from audience-visible terms.
 
-    A page that satisfies a collection's `claims.match` predicates belongs to it
-    by declaration, so the predicates stand in for the two-term coverage floor
-    and join the signal version; a plain coverage route keeps its old version.
+    A page that satisfies a collection's whole `claims.match` belongs to it by
+    declaration, so the predicates stand in for the two-term coverage floor and
+    join the signal version. A page that holds a part of it has no predicates here.
     """
     terms = sorted({str(term) for term in matched_terms if str(term)})
     predicates = sorted({str(item) for item in matched_predicates if str(item)})
@@ -6335,9 +6335,12 @@ def unreflected_observation_component(
 BACKFILL_SAMPLE_REFS = 8
 #: PROVISIONAL: the most pre-lookback pages one recompute parses for backfill,
 #: per collection. The bound is on parsed candidates, not on the walk: a page
-#: sharing fewer than two cheap claim words and no declared predicate is never
-#: parsed. A collection that runs out resumes after its cursor next time.
+#: whose frontmatter fails a declared predicate is never parsed. A collection
+#: that runs out resumes after its cursor next time.
 BACKFILL_MAX_PAGES = 500
+#: The rule that found a group's pages, stored with the group. A group is served
+#: without routing its pages again, so one that another rule found must not show.
+BACKFILL_RULE = "declaration"
 
 
 def _claims_signal(manifest: Any) -> str:
@@ -6368,11 +6371,14 @@ def backfill_component(
 
     THE composer for the grouped kind, used by the recompute and by a serve
     under a narrower audience alike, so the count and sample a withheld page
-    would change are recomposed rather than stored. The signal version is the
-    collection plus the claims it was computed against, never the page list:
-    a decision about it holds while more matching pages accumulate, and
-    changing the claims asks again.
+    would change are recomposed rather than stored. None for a group that does
+    not carry `BACKFILL_RULE`. The signal version is the collection plus the
+    claims it was computed against, never the page list or the rule: a decision
+    about it holds while more matching pages accumulate, and changing the claims
+    asks again.
     """
+    if component.get("rule") != BACKFILL_RULE:
+        return None
     collection = str(component.get("collection") or "")
     collection_id = str(component.get("collection_id") or "")
     claims_signal = str(component.get("claims_signal") or "")
@@ -6484,19 +6490,11 @@ def _observation_page_signal(
     return terms, facets
 
 
-def _backfill_prefilter(
-    page: find_module.ParsedPage, targets: list[tuple[Any, frozenset[str]]]
-) -> list[Any]:
-    """The collections a pre-lookback page could route to, without parsing its body.
-
-    A target qualifies when the page's title and tags share at least two of its
-    claim words and the page's frontmatter does not contradict its predicates,
-    or when its declared predicates hold.
-    """
+def _backfill_prefilter(page: find_module.ParsedPage, targets: Iterable[Any]) -> list[Any]:
+    """The declaring collections a pre-lookback page could satisfy, without parsing its body."""
     from . import collection_claims
 
     frontmatter = page.frontmatter or {}
-    cheap_terms = collection_claims.normalize_terms([page.title, *page.tags])
     projects = frontmatter.get("projects")
     facets = collection_claims.normalize_match(
         {
@@ -6509,28 +6507,13 @@ def _backfill_prefilter(
         }
     )
 
-    def knowable(target: Any) -> Any:
+    def satisfiable(target: Any) -> bool:
         # Unit categories are unknowable without the parse this avoids, so a
         # `category` predicate is assumed to hold here and decided after it.
-        return replace(
-            target, match={key: values for key, values in target.match.items() if key != "category"}
-        )
+        knowable = {key: values for key, values in target.match.items() if key != "category"}
+        return all(facets.get(key, frozenset()) & values for key, values in knowable.items())
 
-    def declared(target: Any) -> bool:
-        if not target.match:
-            return False
-        cheap = knowable(target)
-        return not cheap.match or collection_claims.matched_predicates(cheap, facets) is not None
-
-    return [
-        target
-        for target, claims in targets
-        if declared(target)
-        or (
-            len(cheap_terms & claims) >= collection_claims.MIN_CLAIM_COVERAGE
-            and not collection_claims.contradicts(knowable(target), facets)
-        )
-    ]
+    return [target for target in targets if satisfiable(target)]
 
 
 def _observation_moment(page: find_module.ParsedPage) -> dt.datetime | None:
@@ -6644,9 +6627,16 @@ def _check_unreflected_observations(
     claims_payload = {
         "claims": due_state._recompute_claims(root, authorize_path=authorize)
     }
-    targets = due_state.routing_targets(root, payload=claims_payload, authorize_path=authorize)
+    targets = [
+        target
+        for target in due_state.routing_targets(
+            root, payload=claims_payload, authorize_path=authorize
+        )
+        if target.match
+    ]
     if not targets:
         return []
+    corpus = collection_claims.RoutingCorpus.of(targets)
     language = semantic_language_registry.load_registry(root)
     relations = relation_registry.load_registry(root)
     projection = due_state.load(root) or {}
@@ -6682,14 +6672,25 @@ def _check_unreflected_observations(
         return cached
 
     findings: list[AuditFinding] = []
-    # Existing pages older than the discovery lookback that a collection's
-    # claims cover. They are not individual entries -- that is what the
-    # lookback bounds -- but one grouped item per collection, so creating a
-    # collection or changing its claims looks back at what it now covers.
+    # Existing pages older than the discovery lookback that satisfy a
+    # collection's whole declaration. They are not individual entries -- that
+    # is what the lookback bounds -- but one grouped item per collection, so
+    # declaring or changing a match looks back at what it now covers.
     # Each collection parses at most BACKFILL_MAX_PAGES candidates per
     # recompute, in path order, resuming after the cursor it left last time
     # under its identity and claims signal (two collections may declare the
-    # same claims, or none); what earlier windows found is carried forward.
+    # same claims); what earlier windows found is carried forward. A group that
+    # another rule found carries nothing forward, its cursor included.
+    groups = {
+        str(component.get("collection") or ""): component
+        for component in stored_components
+        if component.get("kind") == due_state.BACKFILL_KIND
+    }
+    previous = {
+        collection: component
+        for collection, component in groups.items()
+        if component.get("rule") == BACKFILL_RULE
+    }
     stored_cursors = projection.get("backfill_cursors")
     stored_cursors = stored_cursors if isinstance(stored_cursors, Mapping) else {}
     scans: dict[str, dict[str, Any]] = {}
@@ -6700,8 +6701,10 @@ def _check_unreflected_observations(
             continue
         signal = _claims_signal(manifest)
         cursor_key = f"{manifest.collection_id}:{signal}"
-        cursor = stored_cursors.get(cursor_key)
-        scans[str(target.collection)] = {
+        collection = str(target.collection)
+        outdated = collection in groups and collection not in previous
+        cursor = None if outdated else stored_cursors.get(cursor_key)
+        scans[collection] = {
             "signal": signal,
             "cursor_key": cursor_key,
             "start": cursor if type(cursor) is str else "",
@@ -6711,9 +6714,6 @@ def _check_unreflected_observations(
             "found": [],
         }
     historical_pages: dict[str, tuple[str, str, Any]] = {}
-    prefilter_targets = [
-        (target, collection_claims.normalize_terms(target.claims)) for target in targets
-    ]
     compiled_prefixes = _compiled_area_prefixes(root)
     for page in sorted(pages, key=lambda page: page.rel_path):
         request_budget.checkpoint()
@@ -6746,7 +6746,7 @@ def _check_unreflected_observations(
             historical_pages[page.rel_path] = (
                 observation_ref, observed_at.isoformat(), artifact_path
             )
-            for target in _backfill_prefilter(page, prefilter_targets):
+            for target in _backfill_prefilter(page, targets):
                 request_budget.checkpoint()
                 scan = scans.get(str(target.collection))
                 if scan is None or page.rel_path <= scan["start"]:
@@ -6760,15 +6760,15 @@ def _check_unreflected_observations(
             if not charged:
                 continue
         terms, facets = _observation_page_signal(page, language=language, relations=relations)
-        routing = collection_claims.route(terms, targets, facets=facets)
+        routing = collection_claims.route_page(terms, facets, corpus)
         if routing is None:
             continue
         collection = str(routing["collection"])
         if historical and (
             collection not in charged
-            # Only a confident route joins the group: a moderate word overlap
-            # is not worth one question about many notes.
-            or (routing.get("strength") != "strong" and not routing.get("matched_predicates"))
+            # Only a whole declaration joins the group: a part of one is not
+            # worth one question about many notes.
+            or not routing.get("matched_predicates")
         ):
             continue
         cached = collection_state(collection)
@@ -6830,11 +6830,6 @@ def _check_unreflected_observations(
         )
         if finding is not None:
             findings.append(finding)
-    previous = {
-        str(component.get("collection") or ""): component
-        for component in stored_components
-        if component.get("kind") == due_state.BACKFILL_KIND
-    }
     for collection, scan in sorted(scans.items()):
         # The window this recompute scanned: after the start cursor, up to the
         # last charged page when the budget ran out, else to the end.
@@ -6888,6 +6883,7 @@ def _check_unreflected_observations(
                 "collection_id": str(manifest.collection_id),
                 "collection_title": str(manifest.title),
                 "claims_signal": scan["signal"],
+                "rule": BACKFILL_RULE,
                 "pages": [
                     {"path": path, "ref": ref}
                     for path, (_moment, ref) in sorted(

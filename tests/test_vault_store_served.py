@@ -1240,9 +1240,9 @@ def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serv
         assert retried["sync"] == {"state": "unavailable", "reason": cause}
 
 
-def claimed_work(root):
-    """The store's Work collection, revised to claim a census of quokkas, so the QUOKKA save
-    routes to it. The due-state projection is reconciled after the revise."""
+def claimed_work(root, match=None):
+    """The store's Work collection, revised to declare the pages that hold a finding, so the
+    QUOKKA save routes to it. The due-state projection is reconciled after the revise."""
     import yaml
     from test_collection_store_writer import manifest_path
 
@@ -1257,7 +1257,8 @@ def claimed_work(root):
     front, body, _ = vault_module.parse_frontmatter((root / path).read_text(), strict=True)
     guards = call(root, "record_memory", action="inspect", collection=path)["lifecycle_guards"]
     manifest = "---\n" + yaml.safe_dump(
-        {**front, "claims": {"terms": ["quokka", "census"]}}, sort_keys=False
+        {**front, "claims": {"terms": ["quokka", "census"], "match": match or {"category": ["finding"]}}},
+        sort_keys=False,
     ) + "---\n" + body
     call(root, "record_memory", action="revise", collection=path, why="declared routing",
          manifest_text=manifest, **guards)
@@ -1282,7 +1283,13 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
     from granted_writer import grant_writer
     from test_collection_store_s1_gate import _until
 
-    from evermatter import due_state, memory_refs, semantic_contract, write_advice
+    from evermatter import (
+        due_state,
+        memory_refs,
+        records_disposition,
+        semantic_contract,
+        write_advice,
+    )
     from evermatter import vault as vault_module
     from evermatter.collection_store.preview import bound_writer
     from evermatter.governance.principal import effective_principal
@@ -1334,6 +1341,8 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
             reply = writer_lease.invoke_command(command, stored, **arguments)
             replay = writer_lease.invoke_command(command, stored, **arguments)
             ((run, on_store, bound, seen),) = runs
+            # The save asked its one question about the page; the second run must be free to ask it.
+            records_disposition._asked_path(stored).unlink(missing_ok=True)
             expected = server.call(
                 lambda: {slot: advice.inside() for slot, advice in run.collector.entries.items()},
                 read_only=True, wake_maintenance=False,
@@ -1602,7 +1611,7 @@ def test_a_worker_evidence_save_routes_after_the_commit_in_the_writers_snapshot(
     monkeypatch.setattr(runtime, "_TERMINAL_SNAPSHOT_OPEN_SECONDS", 1.0)
     monkeypatch.setattr(runtime, "PUBLISH_SETTLE_SECONDS", 3600)
     monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 3600)
-    # The description names the census that the Work collection claims.
+    # The scope is the tag that the Work collection declares.
     arguments = {
         "scope": "fauna", "category": "counts", "filename": "census.txt",
         "content": "Quokkas counted: 41.\n", "description": "Quokka census tally",
@@ -1613,7 +1622,7 @@ def test_a_worker_evidence_save_routes_after_the_commit_in_the_writers_snapshot(
     )
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
-        work = claimed_work(stored)
+        work = claimed_work(stored, {"tags": ["fauna"]})
         # The collection's revise also runs advice. Only the save's run is checked.
         runs.clear()
         deltas.clear()

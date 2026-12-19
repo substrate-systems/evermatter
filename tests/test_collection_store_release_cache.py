@@ -368,7 +368,7 @@ def test_postcommit_advisory_does_not_reuse_a_revoked_session_grant(store, tmp_p
 
     from test_collection_store_governance import _record_writer, redeem, session
 
-    from evermatter import due_state, records
+    from evermatter import audit, due_state, records
     from evermatter.collection_store.preview import bound_writer
     from evermatter.governance import egress, membership, policy
     from evermatter.governance import store as authority_store
@@ -395,7 +395,8 @@ def test_postcommit_advisory_does_not_reuse_a_revoked_session_grant(store, tmp_p
         "categories": {"unreflected_observations": {manifest_path(): {"open": [{
             "component": {"family": "unreflected_observations", "kind": "backfill",
                           "collection": manifest_path(), "collection_id": CID,
-                          "claims_signal": "sample-claims", "pages": [{"path": source, "ref": ref}]},
+                          "claims_signal": "sample-claims", "rule": audit.BACKFILL_RULE,
+                          "pages": [{"path": source, "ref": ref}]},
             "due_since": "2026-01-01",
         }]}}},
     })
