@@ -11,5 +11,5 @@
 ## 2. Proof
 
 - [x] 2.1 End to end on a store: link by a two-field key with differing field names, read through it both ways, read a two-hop path whose second hop is composite, change the mapping, and show that withheld and missing rows read alike
-- [x] 2.2 On a real model: an agent declares a two-field reference from the tool texts alone, maps the whole key when told to map one field, and takes the query that a refused path filter hands over
+- [x] 2.2 On a real model: an agent declares a two-field reference from the tool texts alone, maps the whole key when told to map one field, and writes the typed query that a refused path filter names
 - [ ] 2.3 On the released build: a filter through a reference answers, and a composite reference resolves

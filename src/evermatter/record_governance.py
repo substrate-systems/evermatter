@@ -2356,9 +2356,10 @@ def _with_readable_columns(
 
     `readable` is the manifest after the caller's field plan, so a withheld field never
     appears in the list. The refusal's own details stay out: it carries only the reason.
-    A child expansion changes which columns a query may name, so it gets no list.
+    A child expansion changes which columns a query may name, so it gets no list. A path through a link names a
+    readable column already, so its refusal gets none either.
     """
-    if query.get("expand_children") or query.get("expand_child") is not None:
+    if query.get("expand_children") or query.get("expand_child") is not None or "link" in error.details:
         return collections.CollectionError(error.code, error.reason)
     names = collections.listed_within(record_formats.query_columns(readable))
     return collections.CollectionError(error.code, f"{error.reason}; readable columns: {names}")

@@ -58,6 +58,25 @@ A query through the reference depends on every mapped source field and on every 
 
 The normalized contract of a collection shows `key` beside the target, so an agent can verify what it declared. The digest that field grants bind includes `key` only when it is declared, so grants on existing collections keep matching.
 
+### D8. A read that cannot follow a link says so, and a plain query names the typed one
+
+A plain filter, sort or column reads the row alone. A path through a reference, such as `loan.lending_library`, needs the typed query. Before this change such a plain query failed after it had started, with the error of a busy store.
+
+The read is refused before it runs. The message names the reference and says that this read takes the row's own fields. The rest depends on the read:
+
+- **A plain query**, in Records or Planning, also gets a typed call that runs as it is shown. The call holds the collection and a page size, and nothing of the request. The message then gives the shapes that the typed query takes: the path in `select`, `where` and `order_by`. For Planning it adds that the typed query reads plans of every lifecycle.
+- **A path through a reference with several values** gets the same call. The message says that `related` takes the name of the reference and lists the linked rows, and that the typed query does not filter, sort or select by their fields.
+- **A timeline, or the read of one row,** has no typed query that answers the same question. Its message sends the agent to the linked collection.
+
+The agent writes the query. The text fits in 512 bytes, the limit of a Planning refusal. A reference name above 64 bytes is left out of the message, because a cut name reads as a real one.
+
+An earlier version translated the caller's whole query and handed it over. That failed in three ways. Plain and typed queries differ in the order of empty values, in text that starts with a number, and in the size of `in`. Planning and the child-row path rebuild a refusal from its message and drop its structured retry, and a structured retry can only name the tool that was called. A query inside the message is prose, and the reply collapses its white space.
+
+Alternatives:
+
+- Let the plain query follow links. It would give one collection two query engines with different rules for empty values and types. The typed query already does this work.
+- Show a call with the caller's path in `where`. With `exists` it drops the rows without a link, and for a path that the typed query does not take it is refused.
+
 ## Risks / Trade-offs
 
 - **An older release refuses a manifest that holds `key`.** Several readers parse every manifest, so one such manifest affects page citations, inspection and index seeding across the vault. Before a downgrade below this release, revise the declaration away. `docs/release.md` gets a section that says so.

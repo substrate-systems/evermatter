@@ -84,3 +84,27 @@ A query that depends on a composite reference SHALL be refused with `QUERY_FIELD
 
 - **WHEN** a caller who cannot read `lending_library` on Loans asks for the title of each loan's book
 - **THEN** the query is refused with `QUERY_FIELD_UNAVAILABLE`
+
+### Requirement: A read that cannot follow a reference refuses a path through it
+
+A plain query, a timeline and the read of one row SHALL refuse a path through a declared reference with `INVALID_RECORD_QUERY_FIELD` before they read rows. A plain query's message SHALL show a typed query call that runs as shown and holds no text of the request, and SHALL say where that query takes the path or the reference. The message SHALL fit in 512 UTF-8 bytes.
+
+#### Scenario: A filter through a reference names the query that follows it
+
+- **WHEN** a plain query filters a collection of renewals on `loan.lending_library`
+- **THEN** it is refused, and the message shows a typed query call and the form of `where` that takes the path
+
+#### Scenario: A reference with several values
+
+- **WHEN** a plain query names a path through a reference that holds several values
+- **THEN** the message says that `related` lists the linked rows, and that their fields do not filter, sort or select
+
+#### Scenario: A timeline through a reference
+
+- **WHEN** a timeline filters on a path through a reference
+- **THEN** the message names the linked collection as the place to read, and shows no typed query
+
+#### Scenario: A withheld field stays hidden
+
+- **WHEN** the path starts with a field that the caller may not read
+- **THEN** the answer is the one for an absent field, and names no reference

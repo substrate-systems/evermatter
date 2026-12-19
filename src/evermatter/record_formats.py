@@ -3242,10 +3242,7 @@ def query_collection(
         sort_by=sort_by,
         aggregate=aggregate,
         date_column=date_column,
-        plain={"filters": filters, "columns": columns, "sort_by": sort_by, "descending": descending,
-               "limit": limit, "date_from": date_from, "date_to": date_to, "date_column": date_column,
-               "aggregate": aggregate, "expand_children": expand_children, "expand_child": expand_child,
-               "output_format": output_format},
+        typed_follows=True,
     )
     if project_values is not None:
         filters = _emitted_link_filters(manifest, filters)
@@ -4158,12 +4155,12 @@ def _validate_query_projection_fields(
     sort_by: str | None,
     aggregate: str | None,
     date_column: str | None,
-    plain: Mapping[str, Any] | None = None,
+    typed_follows: bool = False,
 ) -> None:
     """Refuse undeclared fields, and a path through a declared reference, before canonical rows enter query machinery.
 
-    ``plain`` holds every shaping argument of a plain query, which the refusal of a path spells as the typed
-    query to send. A caller that reads one row or one timeline has no such query and passes none.
+    ``typed_follows`` marks a plain query, whose question a typed query can also answer. A timeline or the read
+    of one row has no such query.
     """
     allowed = collections._saved_view_selected_fields(
         set(query_columns(manifest)),
@@ -4193,94 +4190,40 @@ def _validate_query_projection_fields(
     # After every name passed, so a withheld name still reads as an absent one whichever argument holds it.
     for raw in requested:
         if type(raw) is str and "." in raw:
-            _refuse_a_link_path(manifest, raw, plain)
+            _refuse_a_link_path(manifest, raw, typed_follows=typed_follows)
 
 
-def _refuse_a_link_path(
-    manifest: collections.CollectionManifest, raw: str, plain: Mapping[str, Any] | None,
-) -> None:
-    """Refuse a plain filter, sort or column that names a path through a declared reference.
+def _refuse_a_link_path(manifest: collections.CollectionManifest, raw: str, *, typed_follows: bool) -> None:
+    """Refuse a filter, sort or column that names a path through a declared reference.
 
     Only a path that starts with a declared reference's own name is refused; any other dotted path meets the
-    checks it always met. The plain query reads the row alone, so it cannot follow the link; it fails after it
-    has started, as a busy store. The typed v1 query follows it, so the message holds that whole call, built from
-    all of the caller's arguments, and names each part that the call leaves out. The call is in the message and
-    not in `details`, because the layers above rebuild this refusal from its reason alone.
+    checks it always met. These reads take the row alone, so they cannot follow the link; a plain query fails
+    after it has started, as a busy store. The typed query follows it, so a plain query's refusal shows that call
+    and the shapes it takes. The call holds no text of the request: the layers above cut a message and collapse
+    its white space, and a call built from the request can then ask another question.
     """
     from . import capabilities
 
-    references = collections.declared_references(manifest.schema)
-
-    def link_of(name: object) -> collections.ReferenceDeclaration | None:
-        return next((found for found in references
-                     if type(name) is str and name.startswith(f"{found.dotted}.")), None)
-
-    declaration = link_of(raw)
-    if declaration is None:
+    link = next((found for found in collections.declared_references(manifest.schema)
+                 if raw.startswith(f"{found.dotted}.")), None)
+    if link is None:
         return
-    through = f"query field {raw[:64]!r} goes through the link {declaration.dotted!r} to another collection"
-    if plain is None:
+    # A cut name would read as a real one, and the whole text must fit the 512 bytes of a Planning message.
+    named = repr(link.dotted) if len(link.dotted.encode()) <= 64 else "a field that this read names"
+    reason = f"{named} links to another collection, and this read takes the row's own fields"
+    if not typed_follows:
         raise collections.CollectionError(
-            "INVALID_RECORD_QUERY_FIELD",
-            f"{through}, and this read takes fields of the row itself. Name {declaration.dotted!r}, then read the linked "
-            "row in its own collection.")
-    target = {"action": "query", "collection": manifest.collection_id}
-    if manifest.semantic_profile == "planning":
-        # A Planning message holds 512 bytes, which a whole query can pass, so this one names the call and no query.
-        follows = capabilities.active_call_text("record_memory", {**target, "query": {"version": 1}})
-        where = "the link's name in related" if declaration.many else "the path in where, select or order_by"
-        raise collections.CollectionError(
-            "INVALID_RECORD_QUERY_FIELD",
-            f"a plain query does not follow a link, here {declaration.dotted[:64]!r}. A typed Records query on this "
-            f"collection does: {follows}, with {where}. It has no lifecycle filter of its own, so add one to where")
-    from .collection_store import derived_query
-
-    query, omitted = derived_query.spell(manifest.schema.fields, plain)
-
-    def carried(name: object) -> bool:
-        """Whether the typed query takes ``name``: a field or a path of the row, not through a link with several values."""
-        link = link_of(name)
-        return type(name) is str and (
-            name in manifest.schema.fields or name == "item_key" or (link is not None and not link.many))
-
-    selected = query.pop("select", None)
-    if selected:
-        omitted += [f"column {name}" for name in selected if not carried(name)]
-        if kept := [name for name in selected if carried(name)]:
-            query["select"] = kept
-    leaves = query.pop("where", {"all": []})["all"]
-    # A negation is spelled as two alternatives on one field, so each leaf still names one field.
-    named = [(leaf, leaf["field"] if "field" in leaf else leaf["any"][0]["field"]) for leaf in leaves]
-    omitted += [f"the filter on {name}" for _, name in named if not carried(name)]
-    if kept := [leaf for leaf, name in named if carried(name)]:
-        query["where"] = kept[0] if len(kept) == 1 else {"all": kept}
-    if "order_by" in query:
-        [order] = query["order_by"]
-        if not carried(order["field"]):
-            omitted.append(f"the sort by {query.pop('order_by')[0]['field']}")
-        elif (spec := manifest.schema.fields.get(order["field"])) is not None:
-            # The plain sort puts an empty cell after the numbers and before the text, and reverses that. It also reads
-            # a text that starts with a number as that number, which no typed order does.
-            number = spec.type in ("integer", "number")
-            order["nulls"] = "first" if number == (order["direction"] == "desc") else "last"
-    if declaration.many:
-        query["related"] = [declaration.dotted]
-        how = "a link that holds several values opens through related, not a path"
-    else:
-        how = "a plain filter, sort or column does not follow a link"
-    tool, call = capabilities.active_spell_call("record_memory", {**target, "query": query})
-    message = (f"{through}, and {how}. The typed query does: call {tool} with {json.dumps(call, ensure_ascii=False)} "
-               "and nothing else. Columns and paging go inside the query; the next page is \"page\": {\"after\": the "
-               "reply's next_cursor}. It gives no agent history.")
-    if omitted:
-        message += f" That query leaves out {', '.join(omitted)}, so its answer is not the whole question."
-        if "aggregate" in omitted:
-            message += " A typed query counts and groups with aggregates and group_by."
-    if not declaration.key and not declaration.many:
-        message += (f" When the path ends in the linked collection's key field, filtering {declaration.dotted!r} "
-                    "itself with the same value returns the same rows.")
-    # No full stop: a caller above may add the readable columns to this sentence.
-    raise collections.CollectionError("INVALID_RECORD_QUERY_FIELD", message.removesuffix("."))
+            "INVALID_RECORD_QUERY_FIELD", f"{reason}. Read the linked row in its own collection", {"link": link.dotted})
+    typed = capabilities.active_call_text("record_memory", {
+        "action": "query", "collection": manifest.collection_id, "query": {"version": 1, "page": {"limit": 20}}})
+    takes = ("It takes the link's name in related, which lists the linked rows. It does not filter, sort or select by their fields"
+             if link.many else
+             "It takes the path in select: [path], where: {all: [{field: path, op: eq, value: ...}]} "
+             "and order_by: [{field: path, direction: asc}]")
+    lifecycle = " and reads plans of every lifecycle" if manifest.semantic_profile == "planning" else ""
+    raise collections.CollectionError(
+        "INVALID_RECORD_QUERY_FIELD", f"{reason}. A typed query follows the link{lifecycle}: {typed}. {takes}",
+        {"link": link.dotted})
 
 
 def _enforce_selected_child_cap(
