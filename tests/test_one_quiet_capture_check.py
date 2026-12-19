@@ -131,7 +131,7 @@ def test_the_continuation_copy_yields_with_the_prompt_hook_and_writes_nothing(cl
     payload = {"hook_event_name": event, "session_id": "s1", field: value, "cwd": str(client)}
     _run(client, CONTINUATION, payload)
     assert marker.exists()
-    # A settings matcher that does not cover the event leaves the plugin copy in charge.
+    # A prompt hook without the MCP mode flag (the older reminder) leaves the plugin copy in charge.
     _settings(client, mode=None)
     _run(client, CONTINUATION, payload)
     assert not marker.exists()
