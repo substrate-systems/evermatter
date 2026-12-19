@@ -4210,7 +4210,7 @@ def _refuse_a_link_path(manifest: collections.CollectionManifest, raw: str, *, t
         return
     # A cut name would read as a real one, and the whole text must fit the 512 bytes of a Planning message.
     named = repr(link.dotted) if len(link.dotted.encode()) <= 64 else "a field that this read names"
-    reason = f"{named} links to another collection, and this read takes the row's own fields"
+    reason = f"{named} is a link to another row, and this read takes the row's own fields"
     if not typed_follows:
         raise collections.CollectionError(
             "INVALID_RECORD_QUERY_FIELD", f"{reason}. Read the linked row in its own collection", {"link": link.dotted})

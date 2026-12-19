@@ -5,7 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from domain_pack_support import edited, files_of, in_store, settled, write_folder  # noqa: F401
+from domain_pack_support import (  # noqa: F401
+    edited,
+    files_of,
+    in_store,
+    settled,
+    wait_for_files_at_rest,
+    write_folder,
+)
 from test_collection_store_service import service as service  # noqa: F401
 
 from evermatter import kbdir, record_memory, writer_lease
@@ -30,6 +37,7 @@ def parts_by_id(result: dict) -> dict[str, dict]:
 
 def test_a_fresh_vault_preview_lists_the_whole_install_and_writes_nothing(service, tmp_path):  # noqa: F811
     source = write_folder(tmp_path, files_of("v1"))
+    wait_for_files_at_rest(service)
     before = tree(service.root)
 
     result = preview_in_store(service, source)
@@ -51,6 +59,7 @@ def test_a_fresh_vault_preview_lists_the_whole_install_and_writes_nothing(servic
 def test_a_skill_the_page_writer_refuses_fails_at_preview_before_install_can_start(service, tmp_path):  # noqa: F811
     files = edited(files_of("v1"), "skills/reading/SKILL.md", "description:", "confidence: high\ndescription:")
     source = write_folder(tmp_path, files)
+    wait_for_files_at_rest(service)
     before = tree(service.root)
 
     with pytest.raises(PackError) as refused:
@@ -333,6 +342,7 @@ def test_a_skill_that_only_the_commit_refuses_fails_at_preview_too(service, tmp_
     # `type: procedure` passes the writer's dry run and is refused at commit, which left an install that could never finish.
     files = edited(files_of("v1"), "skills/reading/SKILL.md", "description:", "type: procedure\ndescription:")
     source = write_folder(tmp_path, files)
+    wait_for_files_at_rest(service)
     before = tree(service.root)
 
     with pytest.raises(PackError) as refused:
@@ -348,6 +358,7 @@ def test_a_manifest_path_that_create_refuses_as_a_case_variant_fails_at_preview(
     variant = service.root / kbdir.managed_join("Records/Reading/BOOKS/_collection.md")
     variant.parent.mkdir(parents=True)
     variant.write_text("---\ntitle: Other\n---\n")
+    wait_for_files_at_rest(service)
     before = tree(service.root)
 
     with pytest.raises(PackError) as refused:
