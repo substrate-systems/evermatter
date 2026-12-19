@@ -22,7 +22,7 @@ from typing import Annotated, Any, Literal, get_args
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 from pydantic_core import PydanticCustomError
 
-from . import prominence, vault_skills
+from . import prominence, serving_vault, vault_skills
 from .context_refs import parse_ref
 from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS
 from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX, UPLOAD_EXCLUDED_FIELDS
@@ -1464,9 +1464,14 @@ _FILES_META = {"openai/fileParams": ["files"]}
 #: How to confirm a page save, said once in each page-writing tool's text and in no reply: in a store-mode vault the
 #: page file and the search index catch up after the reply, so only read_page reads the save itself.
 CONFIRM_PAGE_SAVE = "Confirm a save with read_page, not the file, a search or a hash."
+# The skill's `## Memory connectors` block holds the full rule; an agent that never loads the skill, or a client
+# without one, sees only the tool it is about to call, so the tools that pick a new item's home carry rule 3.
 
 
-def _tool(name, title, description, model, effect, translate, routes, *, writes_pages=False, **kw) -> WireTool:
+def _tool(name, title, description, model, effect, translate, routes, *, writes_pages=False, new_content=False,
+          **kw) -> WireTool:
+    if new_content:
+        description = f"{description} {serving_vault.NEW_ITEM_RULE}"
     if writes_pages:
         description = f"{description} {CONFIRM_PAGE_SAVE}"
     return WireTool(name, title, description, model, effect, translate, tuple(routes), **kw)
@@ -1501,7 +1506,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
                  bag="fields", derived=frozenset({"draft_id", "draft_hash", "draft_token"}))],
           example={"title": "Weekly releases beat batch releases", "type": "insight", "content": "Weekly releases cut rollback size.\n\n## Observations\n- [finding] Weekly releases halved rollback size #release\n\n## Relations\n- supports [[Release cadence]]"},
           captures=True,
-          writes_pages=True),
+          writes_pages=True,
+          new_content=True),
     _tool("add_observation", "Add observation",
           "Add one line (an observation) to an existing note.",
           AddObservation, "write", _add_observation,
@@ -1556,7 +1562,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
                  derived=frozenset({"fetch_link"}))],
           meta=_FILES_META,
           captures=True,
-          writes_pages=True),
+          writes_pages=True,
+          new_content=True),
     _tool("save_evidence", "Save evidence",
           "Keep proof as append-only evidence in the turn it arrives: text with a name, files, or upload={path}.",
           SaveEvidence, "write", _save_evidence,
@@ -1564,14 +1571,16 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
            Route("preserve_artifacts", inverse={"response_detail": "detail"}, bag="options")],
           meta=_FILES_META,
           captures=True,
-          writes_pages=True),
+          writes_pages=True,
+          new_content=True),
     _tool("save_episode", "Save episode",
           "Save a recap of this session: what was worked on, decided, left open or said. Give at least one. Call once at a stopping point when policy allows.",
           SaveEpisode, "write", _save_episode,
           [Route("episode_memory", when={"action": "record"}, inverse={"response_detail": "detail"})],
           claims=(("episode_memory", "record"),),
           captures=True,
-          writes_pages=True),
+          writes_pages=True,
+          new_content=True),
     _tool("upload_files", "Upload files",
           # One file on disk goes through the save's `upload` field, which measures and hashes it for the agent;
           # naming the digest fields first here led agents to hash a single file themselves before every save.
@@ -1586,7 +1595,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           claims=(("transfer_artifact", "upload"),),
           # An evidence upload with a destination saves on arrival, so it can land the capture the turn needed.
           captures=True,
-          writes_pages=True),
+          writes_pages=True,
+          new_content=True),
     _tool("download_files", "Download files",
           "Get the original files of pages back out of memory. The reply gives a link or a command that saves each.",
           DownloadFiles, "write", _download_files,
@@ -1610,7 +1620,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           AddRecord, "write", _add_record,
           [Route("record_memory", when={"action": "append"}, inverse={"response_detail": "detail"}, bag="options")],
           claims=(("record_memory", "append"),),
-          captures=True),
+          captures=True,
+          new_content=True),
     _tool("edit_record", "Edit record",
           "Change fields of one Records row.",
           EditRecord, "write", _edit_record,
@@ -1631,7 +1642,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           AddPlanItem, "write", _add_plan_item,
           [Route("plan_memory", when={"action": "add"}, inverse={"response_detail": "detail"})],
           claims=(("plan_memory", "add"),),
-          captures=True),
+          captures=True,
+          new_content=True),
     _tool("edit_plan_item", "Edit plan item",
           "Change one plan item, or move it to a new status with `status`. A day or period goes in window_start and window_end.",
           EditPlanItem, "write", _edit_plan_item,

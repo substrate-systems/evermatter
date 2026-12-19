@@ -2,7 +2,7 @@
 name: evermatter
 description: 'The user''s memory and knowledge (Evermatter). Use it when a turn touches the user''s own life or work: people they know, health, home, equipment, purchases, accounts, money, travel, plans, projects and past decisions, even mid-chat or in general terms. Before you recommend, ask the user for a fact, or write about one of these, load memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. Recall before drafting anything the user will send as themselves, even a one-line text (a message, reply, email or post in their name, any language): their voice and the people involved live in memory. The engagement level a tool reports wins: at off, search memory only when asked. Also for KB, vault, Obsidian or notes (save, log, compile, "interesting, save it", "what did I conclude"), capture as allowed. A general question about nothing of the user''s own needs no recall; a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: 5fbd6da6b4991427908437254149cc0d187fc3317588b093a370b78a1441202c
+  skill_contract: 0.250.0
   version: "0.32.0"
 ---
 
@@ -172,7 +172,7 @@ Each result's `store` block names the Evermatter that answered. When the user na
 If the user names no destination, try the default connector first, even if it is read-only. Only a `VAULT_READ_ONLY` refusal with `error.primary` can redirect the save.
 Check `read_instructions` on candidate connectors. Send the refused call once, only where `store.vault_id` matches `error.primary.vault_id` and `store.read_only` is absent or false. Never guess by name. If none matches, tell the user and write nothing elsewhere.
 Report every other failed write, a failure at the primary included. Never send its content through another memory connector.
-Without a choice or default, check each connector's `store`. If writable connectors show different `store.vault_id` values, ask which to use before writing.
+Without a choice or default, check each connector's `store`; a connector you only read from is not a default. If writable connectors show different `store.vault_id` values, ask which to use before writing.
 
 ## When Evermatter is unreachable
 

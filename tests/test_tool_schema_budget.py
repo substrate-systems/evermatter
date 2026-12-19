@@ -172,21 +172,24 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # and the door's description names them in one sentence, 139 B: a real model asked to pull a person's listens found
 # neither operation from the enum alone.
 # On 2026-12-14 (skill-lifecycle) edit_note gained the `revert` action and its `revision` field, create_note names the
-# skill type, and manage_memory names a skill's files. The total rounds the merged wire, 40,343 bytes,
-# up to the next 10 bytes.
-# save_source names a video's captions and comments beside a page (ingest-media-links, 2026-12-19), 42 B. The total and
-# the save_source ceiling round the merged wire up to 10.
-TOTAL_BUDGET = 40_390
+# skill type, and manage_memory names a skill's files; the merged wire was then 40,343 bytes.
+# The seven tools that create an item carry rule 3 on 2026-12-18 (serving-vault-identity, "Each tool that creates an
+# item carries the ask"), 924 B: an agent that loads no skill saved into the memory it read last, and on a real-model
+# run it asked first only once the tool it called said so. The server instructions sit at their fixed cap. Each
+# ceiling and the total round up to the next 10 bytes; with skill-lifecycle the merged wire is 41,267 bytes.
+# save_source names a video's captions and comments beside a page (ingest-media-links, 2026-12-19). The total and
+# the save_source ceiling round the merged wire up to the next 10 bytes.
+TOTAL_BUDGET = 41_270
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
     "add_observation": 2040,
-    "add_plan_item": 550,
+    "add_plan_item": 680,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
-    "add_record": 1580,
+    "add_record": 1710,
     "cancel_uploads": 600,
-    "create_note": 2340,
+    "create_note": 2480,
     "decide_review_item": 1200,
     "download_files": 550,
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24
@@ -223,17 +226,17 @@ TOOL_CEILINGS: dict[str, int] = {
     # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
     # it refuses took it to 1,627 B on 2026-12-09.
-    "save_episode": 1630,
-    "save_evidence": 2280,
+    "save_episode": 1700,
+    "save_evidence": 2410,
     # The one-call fetch sentence (acquire-sources-from-links), `options.link` (add-link-capture-local-file)
     # and `upload` (keep-a-sandbox-file-in-one-step), and when to keep a file unasked (keep-shown-files-unasked).
-    "save_source": 2890,
+    "save_source": 2970,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24
     # (add-unit-level-supersession).
     "supersede_note": 1410,
-    "upload_files": 2330,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
+    "upload_files": 2460,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only

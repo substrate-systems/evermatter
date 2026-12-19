@@ -484,6 +484,16 @@ seconds, tokens and notional cost. The streams are `stream-s<NN>-t<M>.jsonl`. Fo
 PYTHONPATH=benchmarks:src python -m membench.outcome.incidents --arm branch=. --actor claude --surface mcp --repeats 1 --case skills-lifecycle-journey --run-root /var/tmp/exomem-outcome-evals/runs/skills-journey-<id>
 ```
 
+### Release acceptance
+
+A release cut plays the journeys that say `acceptance: true` through `.github/workflows/acceptance.yml` and reads the
+result before it lands. `incidents/acceptance.py` runs them in a checkout of the candidate commit, with Claude Code on
+the MCP surface, under a notional cap of 5 USD. The module's docstring defines each status, and
+`settle_journeys` in `scripts/release_evidence.py` settles a journey over the runs of one commit. `docs/release.md` says how to clear a cut that it stopped.
+
+The artifact is public. To find out why a step was not graded, play the journey on your own machine, where the full
+session streams stay.
+
 ## The vault suite
 
 `membench outcome vault` asks whether a densely linked vault helps an agent answer questions that

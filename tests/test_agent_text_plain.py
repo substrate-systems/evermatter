@@ -43,6 +43,9 @@ REPLY_CONTRACT_KEYS = (
     "candidates",
     "more",
     "continuation",
+    # Every reply carries the serving vault's `store` block (serving-vault-identity); rule 3 names its id.
+    "store.vault_id",
+    "vault_id",
 )
 
 _BACKTICK = re.compile(r"`([^`\s]+)`")
