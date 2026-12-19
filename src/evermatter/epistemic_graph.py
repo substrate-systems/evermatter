@@ -8290,7 +8290,7 @@ class EpistemicGraphIndex:
                 return None
             if indexed_hashes is not None and indexed_hashes.get(rel) != source_signature[3]:
                 return None
-            # The resolver's own title key, so a title stored decomposed still matches its composed key.
+            # The resolver's own title key, so a decomposed title still matches its composed key.
             title = vault_module.title_key(page.title) or None
             if resolver.title_key_for_path(rel) != title:
                 return None
