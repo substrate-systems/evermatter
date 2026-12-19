@@ -116,6 +116,30 @@ _INSPECTION_VIEW_OPS = query_compat.OPS
 _INSPECTION_INVALID = object()
 
 
+#: Where the first Planning collection goes when a vault has none. A path, not a vocabulary: the agent may
+#: name its own collection, and this is only the ready default it can call without guessing the layout.
+_FIRST_PLANNING_FOLDER = "Planning/Inbox"
+
+
+def _first_planning_collection_route() -> dict[str, Any]:
+    """The one call that makes a vault's first Planning collection, spelled for the serving surface.
+
+    Without it an empty inventory left the agent to guess a manifest path; real-model runs on 2026-12-15 sent
+    `Planning/Tasks`, were refused as outside the vault, and saved a stated commitment as a plain note.
+    """
+    path = managed_join(f"{_FIRST_PLANNING_FOLDER}/_collection.md")
+    describe = capabilities.active_call_text("record_memory", {"action": "describe"})
+    create = capabilities.active_tools_text("plan_memory", "write")
+    return {
+        "state": "no_planning_collection",
+        "say": (
+            f"No plan collection exists yet. To keep a commitment, create one with {create} (plans.create), "
+            f"manifest_path {path!r} and the planning example from {describe} as manifest_text, then add the item."
+        ),
+        "manifest_path": path,
+    }
+
+
 def _inspection_string(value: Any, *, maximum: int, nonempty: bool = True) -> str | None:
     if type(value) is not str:
         return None
@@ -3115,6 +3139,8 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
         },
         "contract_route": {"tool": describe_route["tool"], "arguments": describe_route["args"]},
     }
+    if semantic_profile == "planning" and not inventory and not unreadable:
+        payload["next_action"] = _first_planning_collection_route()
     if selections:
         writer = bound_writer(root)
         with call_spans.span("records.inventory_evidence"), writer.read_snapshot():

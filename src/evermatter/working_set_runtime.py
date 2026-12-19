@@ -647,20 +647,27 @@ def _pack(payload: Mapping[str, Any]) -> str:
     )
 
 
-def with_capture_policy(token: str | None, digest: str) -> str:
-    """`token` with the digest of the capture policy its holder was last handed.
+#: The carried blocks whose digest a token names: the capture policy and the owner's lowered domains. Each
+#: is delivered once per change, under the one rule in `capture_carrier.owed`.
+CARRIED_DIGESTS = ("capture_policy", "capture_scopes")
+
+
+def with_capture_policy(token: str | None, digest: str, key: str = "capture_policy") -> str:
+    """`token` with the digest of the carried block its holder was last handed (`key`, one of `CARRIED_DIGESTS`).
 
     The caller echoes the token on every call, on any transport, so the digest travels with the
     conversation and the server keeps no state for it. The digest is unsigned on purpose: a forged
     digest only withholds advice from its own holder and grants no authority. The signed thread fields are untouched. A
     token this server did not write, or one the digest would push past `CONTINUITY_MAX_CHARS`,
-    comes back unchanged, and its holder is then owed the policy again.
+    comes back unchanged, and its holder is then owed the block again.
     """
     text = str(token or "").strip()
     if decode_continuity(text) is None:
         return text
+    if key not in CARRIED_DIGESTS:
+        raise ValueError(f"a token carries a digest for {', '.join(CARRIED_DIGESTS)}, not {key!r}")
     payload = json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode("utf-8", "surrogatepass"))
-    payload["capture_policy"] = str(digest)
+    payload[key] = str(digest)
     stamped = _pack(payload)
     return stamped if len(stamped) <= CONTINUITY_MAX_CHARS else text
 
@@ -753,9 +760,10 @@ def decode_continuity(token: str | None) -> dict[str, Any] | None:
     decoded["profile_generations"] = _domain_generations(payload.get("profile_generations"), CONTINUITY_MAX_PROFILES)
     # Optional in the same way: a token minted before domain registers holds none.
     decoded["register_generations"] = _domain_generations(payload.get("register_generations"), CONTINUITY_MAX_REGISTERS)
-    # Optional: a token minted before the capture policy rode the packet names none.
-    if isinstance(payload.get("capture_policy"), str):
-        decoded["capture_policy"] = payload["capture_policy"]
+    # Optional: a token minted before a carried block rode the packet names none.
+    for carried in CARRIED_DIGESTS:
+        if isinstance(payload.get(carried), str):
+            decoded[carried] = payload[carried]
     methods = payload.get("method_versions")
     decoded["method_versions"] = []
     if isinstance(methods, list) and len(methods) + len(refs) <= CONTINUITY_MAX_REFS:

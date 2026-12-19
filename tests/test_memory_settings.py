@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from evermatter import commands, memory_settings, prominence_preferences, public_surface, writer_lease
+from evermatter import (
+    commands,
+    memory_settings,
+    prominence_preferences,
+    public_surface,
+    writer_lease,
+)
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import RequestPrincipal, request_scope
 
@@ -534,3 +540,384 @@ def test_a_time_zone_belongs_to_the_identity_that_set_it(vault):
         assert time_zone_setting.current(vault).name is None
     with request_scope(RequestPrincipal("principal:alice", surface="mcp")):
         assert time_zone_setting.current(vault).name == "America/New_York"
+
+
+# --- A domain's saving value ---------------------------------------------------------------
+
+
+@pytest.fixture
+def owner():
+    from evermatter.governance.principal import owner_principal
+
+    return owner_principal()
+
+
+def _domain_row(show, domain):
+    return next((row for row in _setting(show, "saving_without_asking").get("domains", ()) if row["domain"] == domain), None)
+
+
+def test_a_domain_change_is_kept_on_the_domain_entry_and_a_reset_removes_it(owner, vault):
+    """The owner's per-domain value must reach the registry, leave the vault-wide setting alone, and be told back to the agent."""
+    from evermatter import source_taxonomy
+    from evermatter.vocabulary import registry
+
+    with request_scope(owner):
+        wide = _setting(_invoke(vault), "saving_without_asking")["value"]
+        reply = _invoke(vault, change={"saving_without_asking": {"value": "advisory", "domain": "health"}})
+        shown = _invoke(vault)
+        entry = registry.load(source_taxonomy.DOMAIN_SPEC, vault).entries["health"]
+        cleared = _invoke(vault, reset=["saving_without_asking"], domain="health")
+        shown_after = _invoke(vault)
+        after = registry.load(source_taxonomy.DOMAIN_SPEC, vault).entries["health"]
+
+    assert "Saving without asking in health is now advisory" in reply["user_summary"]
+    assert "It was unset" in reply["user_summary"], "the sentence names what the change replaced, so it can be undone"
+    assert _setting(shown, "saving_without_asking")["value"] == wide
+    assert _domain_row(shown, "health")["value"] == "advisory" and _domain_row(shown, "health")["in_force"] is True
+    assert entry.attributes["proactive_capture"] == "advisory" and entry.label == "Health"
+    assert "is now unset" in cleared["user_summary"] and "It was advisory" in cleared["user_summary"]
+    assert _domain_row(shown_after, "health") is None
+    assert not after.attributes.get("proactive_capture") and after.label == "Health"
+
+
+@pytest.mark.parametrize(
+    ("call", "code", "names"),
+    [
+        ({"change": {"saving_without_asking": {"value": "advisory", "domain": "helth"}}}, "UNKNOWN_DOMAIN", "health"),
+        ({"change": {"saving_without_asking": {"value": "loud", "domain": "health"}}}, "INVALID_SETTINGS_ARGUMENTS", "off"),
+        ({"change": {"saving_without_asking": "advisory"}, "domain": "health"}, "INVALID_SETTINGS_ARGUMENTS", "inside the change"),
+        ({"reset": ["notices"], "domain": "health"}, "INVALID_SETTINGS_ARGUMENTS", "alone"),
+    ],
+    ids=["unknown-domain", "value-outside-the-range", "domain-beside-a-plain-change", "domain-beside-another-reset"],
+)
+def test_a_domain_change_that_cannot_apply_is_refused_with_what_to_change(owner, vault, call, code, names):
+    """A refusal that does not name the closest domains or the right shape leaves the owner guessing at the call."""
+    with request_scope(owner):
+        with pytest.raises(OpError) as error:
+            _invoke(vault, **call)
+        shown = _invoke(vault)
+
+    assert error.value.code == code and names in error.value.message
+    assert _domain_row(shown, "health") is None
+
+
+def test_the_show_says_which_values_are_not_in_force_and_why(owner, vault):
+    """A value the owner can see but that does nothing must say why, or they think the subject is protected."""
+    from test_capture_scopes import write_domains
+
+    from evermatter import envelope
+
+    envelope.set_disposition("proactive_capture", "advisory")
+    write_domains(
+        vault,
+        travel={"label": "Travel", "proactive_capture": "silent"},
+        finance={"label": "Finance", "proactive_capture": "off"},
+        budgeting={"label": "Budgeting", "parent": "finance", "proactive_capture": "advisory"},
+        legacy={"label": "Legacy", "status": "deprecated", "replaced_by": "finance", "proactive_capture": "off"},
+        **{"z" * 45: {"label": "Hand edited", "proactive_capture": "off"}},
+    )
+
+    with request_scope(owner):
+        shown = _invoke(vault)
+
+    assert _domain_row(shown, "travel")["in_force"] is False and "above the vault-wide value" in _domain_row(shown, "travel")["note"]
+    assert _domain_row(shown, "budgeting")["in_force"] is False and "finance holds off" in _domain_row(shown, "budgeting")["note"]
+    assert _domain_row(shown, "legacy")["in_force"] is True and "passes to finance" in _domain_row(shown, "legacy")["note"]
+    stranded = _domain_row(shown, "z" * 45)
+    assert stranded["in_force"] is False and "no registered domain" in stranded["note"] and "reset saving_without_asking" in stranded["note"]
+
+
+@pytest.mark.parametrize(
+    ("domain", "value", "code", "names"),
+    [
+        ("legacy", "off", "DOMAIN_DEPRECATED", "finance"),
+        ("old-spelling", "off", "DOMAIN_DEPRECATED", "finance"),
+        ("travel", "silent", "INVALID_SETTINGS_ARGUMENTS", "vault-wide saving value is advisory"),
+    ],
+    ids=["deprecated-with-a-value", "deprecated-without-one", "above-the-vault-wide-value"],
+)
+def test_a_value_that_would_do_nothing_or_sit_on_a_retired_domain_is_refused_at_validation(owner, vault, domain, value, code, names):
+    """A change that the show would then mark as not in force must be refused up front, naming where the value belongs."""
+    from test_capture_scopes import write_domains
+
+    from evermatter import envelope
+
+    envelope.set_disposition("proactive_capture", "advisory")
+    write_domains(
+        vault,
+        legacy={"label": "Legacy", "status": "deprecated", "replaced_by": "finance", "proactive_capture": "off"},
+        **{"old-spelling": {"label": "Old spelling", "status": "deprecated", "replaced_by": "finance"}},
+        travel={"label": "Travel"},
+    )
+
+    with request_scope(owner):
+        with pytest.raises(OpError) as error:
+            _invoke(vault, change={"saving_without_asking": {"value": value, "domain": domain}})
+
+    assert error.value.code == code and names in error.value.message
+
+
+def test_a_value_on_a_deprecated_domain_can_be_reset(owner, vault):
+    """A deprecated domain keeps its value in force, so the owner must be able to clear it, not only see it."""
+    from test_capture_scopes import write_domains
+
+    from evermatter import capture_scopes
+
+    write_domains(
+        vault,
+        legacy={"label": "Legacy", "status": "deprecated", "replaced_by": "finance", "proactive_capture": "off"},
+        finance={"label": "Finance"},
+    )
+
+    with request_scope(owner):
+        reply = _invoke(vault, reset=["saving_without_asking"], domain="legacy")
+
+    assert "is now unset" in reply["user_summary"]
+    assert capture_scopes.domain_values(vault, with_unresolved=True) == ()
+
+
+def test_a_value_on_a_key_the_registry_no_longer_resolves_can_be_reset(owner, vault):
+    """A stranded value that the view lists but that no tool call can remove leaves the owner with a setting they cannot clear."""
+    from test_capture_scopes import write_domains
+
+    from evermatter import capture_scopes
+
+    stranded = "z" * 45
+    write_domains(vault, **{stranded: {"label": "Hand edited", "proactive_capture": "off"}}, travel={"label": "Travel"})
+
+    with request_scope(owner):
+        reply = _invoke(vault, reset=["saving_without_asking"], domain=stranded)
+        shown = _invoke(vault)
+
+    assert "is now unset" in reply["user_summary"] and "It was off" in reply["user_summary"]
+    assert _domain_row(shown, stranded) is None
+    assert capture_scopes.domain_values(vault, with_unresolved=True) == ()
+
+
+def test_a_domain_value_changed_elsewhere_makes_a_later_change_stale(owner, vault, monkeypatch):
+    """A change decided on an old view must not overwrite a domain value the owner set from another session since."""
+    from test_capture_scopes import write_domains
+
+    monkeypatch.setattr("evermatter.command_surface.mcp_session_id", lambda: "session-domain")
+    with request_scope(owner):
+        _invoke(vault)
+        write_domains(vault, health={"label": "Health", "proactive_capture": "off"})
+        with pytest.raises(OpError) as error:
+            _invoke(vault, change={"saving_without_asking": {"value": "advisory", "domain": "health"}})
+
+    assert error.value.code == "SETTINGS_STALE" and "health is off" in error.value.message
+
+
+# --- Every reply about a domain names the value in force and the domain that holds it ---------
+
+
+def _quiet_the_vault(value="silent"):
+    from evermatter import envelope
+
+    envelope.set_disposition("proactive_capture", value)
+
+
+def test_a_child_cannot_be_set_above_its_quieter_parent_and_a_reset_names_the_parent(owner, vault):
+    """A child set above its parent shows as saved but changes nothing: the owner must be told which domain decides."""
+    from test_capture_scopes import write_domains
+
+    _quiet_the_vault()
+    write_domains(
+        vault,
+        health={"label": "Health", "proactive_capture": "advisory"},
+        therapy={"label": "Therapy", "parent": "health"},
+    )
+
+    with request_scope(owner):
+        with pytest.raises(OpError) as refused:
+            _invoke(vault, change={"saving_without_asking": {"value": "silent", "domain": "therapy"}})
+        lowered = _invoke(vault, change={"saving_without_asking": {"value": "off", "domain": "therapy"}})
+        shown = _invoke(vault)
+        cleared = _invoke(vault, reset=["saving_without_asking"], domain="therapy")
+
+    assert "health holds advisory for therapy" in refused.value.message
+    assert "choose off or advisory, or change health first" in refused.value.message
+    assert "vault-wide" not in refused.value.message
+    assert lowered["user_summary"] == (
+        "Saving without asking in therapy is now off: Evermatter does not offer to save on its own. It was unset."
+    )
+    row = _domain_row(shown, "therapy")
+    assert (row["in_force"], row["applies"], row["held_by"]) == (True, "off", "therapy")
+    assert cleared["user_summary"] == (
+        "Saving without asking in therapy is now unset, and health's advisory still applies: "
+        "Evermatter suggests saves and waits for a yes. It was off."
+    )
+
+
+def test_a_replacement_cannot_be_set_above_its_deprecated_predecessor_and_a_reset_names_the_predecessor(owner, vault):
+    """The retired domain's value still applies to its replacement: the refusal and the reset must name the retired domain, not the replacement."""
+    from test_capture_scopes import write_domains
+
+    _quiet_the_vault()
+    write_domains(
+        vault,
+        health={"label": "Health", "status": "deprecated", "replaced_by": "wellbeing", "proactive_capture": "off"},
+        wellbeing={"label": "Wellbeing"},
+    )
+
+    with request_scope(owner):
+        for above in ("advisory", "silent"):
+            with pytest.raises(OpError) as refused:
+                _invoke(vault, change={"saving_without_asking": {"value": above, "domain": "wellbeing"}})
+            assert "health holds off for wellbeing" in refused.value.message
+            assert "change health first" in refused.value.message and "wellbeing holds" not in refused.value.message
+        equal = _invoke(vault, change={"saving_without_asking": {"value": "off", "domain": "wellbeing"}})
+        cleared = _invoke(vault, reset=["saving_without_asking"], domain="wellbeing")
+
+    assert equal["user_summary"].startswith("Saving without asking in wellbeing is now off: ")
+    assert cleared["user_summary"] == (
+        "Saving without asking in wellbeing is now unset, and health's off still applies: "
+        "Evermatter does not offer to save on its own. It was off."
+    )
+
+
+def test_resetting_the_deprecated_predecessor_is_allowed_and_names_what_applies_then(owner, vault):
+    """A retired domain's value is the owner's to remove, and the reply must say who decides afterwards."""
+    from test_capture_scopes import write_domains
+
+    _quiet_the_vault()
+    write_domains(
+        vault,
+        health={"label": "Health", "status": "deprecated", "replaced_by": "wellbeing", "proactive_capture": "off"},
+        wellbeing={"label": "Wellbeing", "proactive_capture": "advisory"},
+    )
+
+    with request_scope(owner):
+        first = _invoke(vault, reset=["saving_without_asking"], domain="health")
+        second = _invoke(vault, reset=["saving_without_asking"], domain="wellbeing")
+
+    assert first["user_summary"] == (
+        "Saving without asking in health is now unset, and wellbeing's advisory still applies: "
+        "Evermatter suggests saves and waits for a yes. It was off."
+    )
+    assert second["user_summary"] == (
+        "Saving without asking in wellbeing is now unset, and the vault-wide value, silent, applies: "
+        "Evermatter saves what qualifies without asking. It was advisory."
+    )
+
+
+def test_a_set_sentence_ends_each_clause_and_a_value_equal_to_the_parents_stays_the_childs_own(owner, vault):
+    """A sentence that runs two facts together reads as one wrong fact; a child that repeats its parent's value still holds its own."""
+    from test_capture_scopes import write_domains
+
+    _quiet_the_vault()
+    write_domains(
+        vault,
+        health={"label": "Health", "proactive_capture": "advisory"},
+        therapy={"label": "Therapy", "parent": "health"},
+        fitness={"label": "Fitness"},
+    )
+
+    with request_scope(owner):
+        plain = _invoke(vault, change={"saving_without_asking": {"value": "advisory", "domain": "fitness"}})
+        equal = _invoke(vault, change={"saving_without_asking": {"value": "advisory", "domain": "therapy"}})
+
+    assert plain["user_summary"] == (
+        "Saving without asking in fitness is now advisory: Evermatter suggests saves and waits for a yes. It was unset."
+    )
+    assert equal["user_summary"] == (
+        "Saving without asking in therapy is now advisory: Evermatter suggests saves and waits for a yes. It was unset."
+    )
+
+
+def test_the_show_names_the_domain_that_holds_each_value_in_every_state(owner, vault, monkeypatch):
+    """A row that says 'not in force' without the domain that decides leaves the owner to find it; a predecessor's value must not read as the replacement's."""
+    from test_capture_scopes import write_domains
+
+    _quiet_the_vault("advisory")
+    rows = {
+        "travel": {"label": "Travel", "proactive_capture": "silent"},
+        "finance": {"label": "Finance", "proactive_capture": "off"},
+        "budgeting": {"label": "Budgeting", "parent": "finance", "proactive_capture": "advisory"},
+        "legacy": {"label": "Legacy", "status": "deprecated", "replaced_by": "savings", "proactive_capture": "off"},
+        "savings": {"label": "Savings", "proactive_capture": "advisory"},
+        "z" * 45: {"label": "Hand edited", "proactive_capture": "off"},
+    }
+    write_domains(vault, **rows)
+    monkeypatch.setattr("evermatter.command_surface.mcp_session_id", lambda: "session-states")
+
+    with request_scope(owner):
+        shown = _invoke(vault)
+        write_domains(vault, **{**rows, "finance": {"label": "Finance", "proactive_capture": "advisory"}})
+        with pytest.raises(OpError) as stale:
+            _invoke(vault, change={"saving_without_asking": {"value": "off", "domain": "finance"}})
+
+    def seen(key):
+        row = _domain_row(shown, key)
+        return row["state"], row["in_force"], row["applies"], row["held_by"]
+
+    vault_wide = "the vault-wide value"
+    assert seen("travel") == ("raises", False, "advisory", vault_wide)
+    assert seen("finance") == ("in_force", True, "off", "finance")
+    assert seen("budgeting") == ("overridden", False, "off", "finance")
+    assert seen("legacy") == ("in_force", True, "off", "legacy")
+    assert seen("savings") == ("overridden", False, "off", "legacy"), "the retired domain holds it, not the replacement it flowed to"
+    assert "legacy holds off" in _domain_row(shown, "savings")["note"]
+    assert seen("z" * 45)[0] == "unresolved"
+    assert stale.value.code == "SETTINGS_STALE"
+    assert "savings is advisory but legacy holds off" in stale.value.message
+
+
+@pytest.mark.parametrize("shape", ["row-of-the-wrong-shape", "value-outside-the-range", "unquoted-off"])
+def test_the_show_says_a_domain_value_could_not_be_read_and_a_reset_clears_it(owner, vault, shape):
+    """A value the owner typed that the registry cannot read must show as unread, never as a choice, and the reset must be the way out."""
+    from test_capture_scopes import UNREADABLE_ROWS, write_overlay
+
+    from evermatter import capture_scopes
+
+    _quiet_the_vault()
+    write_overlay(vault, UNREADABLE_ROWS[shape])
+
+    with request_scope(owner):
+        shown = _invoke(vault)
+        cleared = _invoke(vault, reset=["saving_without_asking"], domain="health")
+        after = _invoke(vault)
+
+    row = _domain_row(shown, "health")
+    assert (row["value"], row["state"], row["in_force"], row["applies"]) == ("could not be read", "unreadable", False, "advisory")
+    assert "could not be read" in row["note"] and "fix the domain settings file or restore a kept version" in row["note"]
+    assert _domain_row(shown, "finance")["in_force"] is True, "a readable row beside it is unaffected"
+    assert cleared["user_summary"] == (
+        "Saving without asking in health is now unset, and the vault-wide value, silent, applies: "
+        "Evermatter saves what qualifies without asking. Its earlier value could not be read."
+    )
+    assert _domain_row(after, "health") is None
+    assert capture_scopes.value_for(vault, ["health"]) == "silent"
+    assert capture_scopes.value_for(vault, ["finance"]) == "off"
+
+
+def test_the_show_says_the_whole_domain_registry_could_not_be_read(owner, vault):
+    """A registry that is not a mapping may hide any owner value: the show must say that, not list no domains."""
+    from test_capture_scopes import UNREADABLE_ROWS, write_overlay
+
+    from evermatter import capture_scopes
+
+    write_overlay(vault, UNREADABLE_ROWS["domains-not-a-mapping"])
+
+    with request_scope(owner):
+        shown = _invoke(vault)
+
+    domains = _setting(shown, "saving_without_asking")["domains"]
+    assert domains.startswith("could not be read") and capture_scopes.REPAIR in domains
+
+
+def test_the_settings_tool_writes_a_domain_value_the_registry_reads_back(owner, vault):
+    """An unquoted `off` in the registry file reads back as false; the tool's own write must survive its own read."""
+    import yaml
+
+    from evermatter import source_taxonomy
+
+    _quiet_the_vault()
+    with request_scope(owner):
+        _invoke(vault, change={"saving_without_asking": {"value": "off", "domain": "health"}})
+        shown = _invoke(vault)
+
+    text = source_taxonomy.registry_path(vault).read_text(encoding="utf-8")
+    assert "proactive_capture: 'off'" in text
+    assert yaml.safe_load(text)["domains"]["health"]["proactive_capture"] == "off"
+    assert _domain_row(shown, "health")["state"] == "in_force"

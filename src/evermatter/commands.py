@@ -75,6 +75,7 @@ from . import capabilities as capabilities_module
 from . import capture_attempts as capture_attempts_module
 from . import capture_carrier as capture_carrier_module
 from . import capture_inventory as capture_inventory_module
+from . import capture_scopes as capture_scopes_module
 from . import client_config as client_config_module
 from . import cloud_cell as cloud_cell_module
 from . import compile_proposal as compile_proposal_module
@@ -8068,14 +8069,18 @@ def op_activate_context(
                         agenda_reserve = agenda_module.reserve(agenda_block)
                         carrier_room = requested_chars - read_next_action.MAX_CHARS - later_turns - agenda_reserve
                         capture_policy = capture_carrier_module.current(continuity, room=carrier_room)
+                        policy_reserve = capture_policy.reserve if capture_policy else 0
+                        # Beside the policy, under its own digest: the domains the owner has quieted.
+                        capture_scopes = capture_carrier_module.scopes_current(
+                            vault_root, continuity, purpose=purpose, room=carrier_room - policy_reserve,
+                        )
+                        scopes_reserve = capture_scopes.reserve if capture_scopes else 0
                         # Only the hook's own session fetch is owed this; any other caller gets None.
                         hook_cadence = hook_cadence_carrier_module.current(
                             continuity,
-                            room=carrier_room - (capture_policy.reserve if capture_policy else 0),
+                            room=carrier_room - policy_reserve - scopes_reserve,
                         )
-                        carried_reserve = (capture_policy.reserve if capture_policy else 0) + (
-                            hook_cadence.reserve if hook_cadence else 0
-                        )
+                        carried_reserve = policy_reserve + scopes_reserve + (hook_cadence.reserve if hook_cadence else 0)
                         # A ledger the turn touches holds back its own room the same way, so the packet's other
                         # lanes cannot leave a named person's sums no room. Decided under the declared purpose,
                         # as the block itself is.
@@ -8116,6 +8121,7 @@ def op_activate_context(
                             agenda_module.attach(packet, agenda_block)
                         # Outside the packet cache, like `continuity`: the live disposition is read per request.
                         capture_carrier_module.for_packet(packet, capture_policy)
+                        capture_carrier_module.for_packet(packet, capture_scopes, capture_carrier_module.SCOPES_KEY)
                         capture_carrier_module.for_packet(packet, hook_cadence, hook_cadence_carrier_module.PACKET_KEY)
                         # A named page's ledger rides its lead, so a starved task context cannot drop it, and it is
                         # charged into its reserve before any carrier without one, so a full packet cannot either.
@@ -8182,6 +8188,7 @@ def op_activate_context(
                     _carry_thread_through_abstention(packet, continuity)
                     # Last among the paths that set the token: the token names the policy its holder holds.
                     capture_carrier_module.stamp(packet, capture_policy)
+                    capture_carrier_module.stamp(packet, capture_scopes, capture_carrier_module.SCOPES_KEY)
                     _withhold_vault_generation(vault_root, packet)
                     if intent_resolution is not None:
                         packet["trigger"] = trigger
@@ -16667,9 +16674,14 @@ def _workflow_contract_schema_operation(
                 # only under the unreadable-record floor, and that is exactly
                 # the case where reporting the served level's gate here would
                 # grant proactive writes the request had already refused.
-                result["effective_capture"] = prominence_module.effective_capture(
-                    result["decision"]["capture"],
-                    prominence_module.effective_capture_level(),
+                # A domain the owner quieted withholds proactive capture whatever the level would permit.
+                result["effective_capture"] = capture_scopes_module.cap_effective_capture(
+                    vault_root,
+                    result["context"],
+                    prominence_module.effective_capture(
+                        result["decision"]["capture"],
+                        prominence_module.effective_capture_level(),
+                    ),
                 )
             return result
         if operation == "preview":

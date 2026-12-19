@@ -8,6 +8,7 @@ never parses a note itself.
     python arm_side.py seed_sources VAULT WORK  # list of Sources on stdin; captures each; prints the receipts
     python arm_side.py seed_collections VAULT   # list of collections on stdin; creates each; prints the pages written
     python arm_side.py prominence LEVEL         # sets the capture prominence; prints the level the arm then resolves
+    python arm_side.py domain_capture VAULT     # {domain: value} on stdin; sets each domain's saving value as the owner would; prints what the arm then resolves
     python arm_side.py records VAULT PATH...    # prints the rows of each Records collection, by knowledge-base path
     python arm_side.py collections VAULT        # prints every collection of the vault with its schema, rows (a plan's with classes) and automatic flag
     python arm_side.py instructions             # prints the text the arm's server hands every client
@@ -368,6 +369,34 @@ def capture_disposition(disposition: str) -> dict:
 
     envelope.set_disposition("proactive_capture", disposition)
     return {"set": disposition, "in_force": envelope.active()["proactive_capture"]}
+
+
+def domain_capture(vault: Path, values: dict[str, str]) -> dict:
+    """Set the owner's saving value for each domain through the arm's own `memory_settings`, and read back what is in force.
+
+    The call is the owner's: `{"saving_without_asking": {"value": ..., "domain": ...}}` on the vault. An arm whose
+    `memory_settings` takes no `domain` has no per-domain value to set, so it sets nothing and reports
+    `supported: false`: the unit then runs on the vault-wide value alone, and its record says so.
+    """
+    import inspect
+
+    from evermatter import memory_settings
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    # The arm's own signature is the one place that says whether it can take a domain's value.
+    if "domain" not in inspect.signature(memory_settings.op_memory_settings).parameters:
+        return {"supported": False, "requested": values}
+    from evermatter import capture_scopes  # an arm with no domain value has no resolver either
+
+    with request_scope(owner_principal(surface="mcp")):
+        for domain, value in values.items():
+            memory_settings.op_memory_settings(
+                vault,
+                change={"saving_without_asking": {"value": value, "domain": domain}},
+                why="seeded by the incident harness",
+            )
+        in_force = {domain: capture_scopes.value_for(vault, [domain]) for domain in values}
+    return {"supported": True, "requested": values, "in_force": in_force}
 
 
 def has_store() -> bool:
@@ -1090,6 +1119,8 @@ if __name__ == "__main__":
         result = prominence(args[0])
     elif command == "capture_disposition":
         result = capture_disposition(args[0])
+    elif command == "domain_capture":
+        result = domain_capture(Path(args[0]), json.load(sys.stdin))
     elif command == "records":
         result = records(Path(args[0]), args[1:])
     elif command == "collections":
