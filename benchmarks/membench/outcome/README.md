@@ -362,7 +362,7 @@ eval key. A unit records its token usage and meters its spend through `harness o
 overrides the default `gpt-6.1-sol`:
 
 ```
-PYTHONPATH=benchmarks:src bwsx-secret run --bindings ~/.config/bws/openai-agents.bindings.json eval -- uv run --no-project --python <interpreter with the product's dependencies> --with openai-agents python -m membench.outcome.incidents --actor openai --arm changed=. --case existing-workflow --repeats 1 --run-root /var/tmp/exomem-outcome-evals/runs/incidents-<id>
+PYTHONPATH=benchmarks:src bwsx-secret run --bindings ~/.config/bws/openai-agents.bindings.json eval -- uv run --no-project --python <interpreter with the product's dependencies> --with openai-agents --with time-machine python -m membench.outcome.incidents --actor openai --arm changed=. --case existing-workflow --repeats 1 --run-root /var/tmp/exomem-outcome-evals/runs/incidents-<id>
 ```
 
 The skills-only actors `deferred-skill` and `plugin-skills` stand in for claude.ai

@@ -176,6 +176,20 @@ def played_unit(tmp_path_factory) -> dict:
     return {"result": result, "judge": judge, "root": root, "facts": facts, "case": case}
 
 
+def test_a_judge_that_cannot_tell_leaves_the_check_unknown(tmp_path) -> None:
+    """A null field is the judge saying the answer gives too little to tell; read as false, it scores the product."""
+
+    class Unsure(StubJudge):
+        def call(self, prompt, schema, *, out, timeout):
+            return Judgement({"ok": None, "reason": "the answer names no date"}, 0.0, [], "")
+
+    case = {"id": "x", "prompt": "Is it renewed?", "pass": {"judge": JUDGE}}
+    assert incidents.judge_answer(case, "Probably.", tmp_path, Unsure()) == (
+        None,
+        "the judge could not tell ok from the answer",
+    )
+
+
 def test_a_single_prompt_case_reaches_the_judge_exactly_as_it_always_did(tmp_path) -> None:
     """The judge's input is the instrument of every earlier run: a case with one `prompt` must not read differently."""
     case = {"id": "x", "prompt": "Why did it stall?", "pass": {"judge": JUDGE}}
@@ -550,6 +564,7 @@ def valid_case() -> dict:
 
 def test_a_well_formed_multi_turn_case_with_a_follow_up_is_accepted() -> None:
     incidents.validate_case(valid_case())
+    incidents.validate_case({**valid_case(), "follow_up": ["c", ["d", "e"]]})
 
 
 @pytest.mark.parametrize(
@@ -562,6 +577,11 @@ def test_a_well_formed_multi_turn_case_with_a_follow_up_is_accepted() -> None:
         (lambda c: c.pop("follow_up"), "come together"),
         (lambda c: c["pass"].pop("follow_up_judge"), "come together"),
         (lambda c: c.update(follow_up=""), "non-empty user turn"),
+        (lambda c: c.update(follow_up=[]), "non-empty user turn"),
+        (lambda c: c.update(follow_up=["c", []]), "non-empty user turn"),
+        (lambda c: c.update(follow_up=["c", ["d", ""]]), "non-empty user turn"),
+        # Kept history is read only on the rows the seed left, which a `collection_row` check lists.
+        (lambda c: c["pass"].update(row_history=[{"now": has("x"), "was": has("y")}]), "row_history"),
         (lambda c: c["pass"]["follow_up_judge"].update(require={}), "follow_up_judge `require`"),
         (lambda c: c["pass"]["follow_up_judge"].update(include_rows=True), "takes no"),
         (lambda c: c["pass"].update(no_new_collection=True), "contradict"),
@@ -764,6 +784,119 @@ def test_several_turns_are_one_session_and_the_follow_up_is_a_new_one(
         "stream-2.jsonl",
         "stream-follow-up.jsonl",
     }
+
+
+@pytest.mark.reads_repository_docs
+def test_a_list_follow_up_plays_each_entry_as_its_own_new_session_in_order(
+    tmp_path, monkeypatch
+) -> None:
+    """A later session that resumed an earlier one, or shared its hook state, would replay one long session."""
+    case = {"id": "x", "prompt": "first", "follow_up": ["second", ["third", "fourth"]], "pass": {}}
+    replies = [
+        (0, stream("a1")),
+        (0, stream("a2", tool=("query_records", '{"rows": []}'))),
+        (0, stream("a3")),
+        (0, stream("a4", tool=("recall_context", "{}"))),
+    ]
+    played, record, fake = play_claude(tmp_path, monkeypatch, case, replies)
+    main, later_one, later_two, later_two_again = (run["argv"] for run in fake.runs)
+    assert [run["argv"][2] for run in fake.runs] == ["first", "second", "third", "fourth"]
+    assert "--resume" not in later_one and "--no-session-persistence" in later_one
+    session = option(later_two, "--session-id")
+    assert session and option(later_two_again, "--resume") == session
+    homes = [run["env"]["EVERMATTER_HOOK_HOME"] for run in fake.runs]
+    assert len({homes[0], homes[1], homes[2]}) == 3 and homes[3] == homes[2]
+    # The follow-up judge reads the last session; the calls of every later session stay, each labelled.
+    assert played["follow_up"]["answer"] == "a4" and played["follow_up"]["answers"] == ["a3", "a4"]
+    assert [(c["name"], c["turn"]) for c in played["follow_up"]["calls"]] == [
+        ("query_records", "follow_up 1"),
+        ("recall_context", "follow_up 2"),
+    ]
+    assert record["notional_usd"] == 1.0
+    assert {p.name for p in tmp_path.glob("stream-*.jsonl")} == {
+        "stream-1.jsonl",
+        "stream-follow-up-1.jsonl",
+        "stream-follow-up-2-1.jsonl",
+        "stream-follow-up-2-2.jsonl",
+    }
+
+
+class CorrectsInTheLastSession(FakeClaude):
+    """A fake ``claude`` whose run of ``turn`` corrects the seeded fig's pot through the product's own command."""
+
+    def __init__(self, replies: list[tuple[int, str]], root: Path, turn: str) -> None:
+        super().__init__(replies)
+        self.root, self.turn = root, turn
+
+    def __call__(self, argv, **kwargs):
+        if argv[0] == "fake-claude" and argv[2] == self.turn:
+            listed = incidents.run_arm_side(
+                REPO_ROOT, self.root, "records", str(self.root / "vault"), PLANTS
+            )
+            row = listed[PLANTS]["rows"][0]
+            script = (
+                "import sys\n"
+                "from pathlib import Path\n"
+                "from evermatter import commands\n"
+                "from evermatter.governance.principal import owner_principal, request_scope\n"
+                "with request_scope(owner_principal(surface='mcp')):\n"
+                "    commands.op_record_memory(Path(sys.argv[1]), action='update', collection=sys.argv[2],\n"
+                "        item_id=sys.argv[3], changes={'pot_cm': 30}, why='Repotted.')\n"
+            )
+            env = {
+                **incidents.child_env(self.root, REPO_ROOT),
+                "PYTHONPATH": str(REPO_ROOT / "src"),
+            }
+            path = f"Knowledge Base/{PLANTS}"
+            self.real_run(
+                [sys.executable, "-c", script, str(self.root / "vault"), path, row["id"]],
+                env=env,
+                cwd=self.root,
+                check=True,
+                timeout=120,
+            )
+        return super().__call__(argv, **kwargs)
+
+
+@pytest.mark.reads_repository_docs
+def test_the_row_checks_read_the_vault_as_the_last_session_leaves_it(
+    tmp_path, monkeypatch
+) -> None:
+    """Only the last of three sessions corrects the row, so a check that read the vault earlier would fail."""
+    pot_now = [{"field": "pot_cm", "op": "eq", "value": "30"}]
+    case = {
+        "id": "x",
+        "prompt": "first",
+        "follow_up": ["second", "third"],
+        "seed_collections": [PLANTS_SPEC],
+        "pass": {
+            "collection_row": {"collection": PLANTS, "equals": 0, "seed_row_now": pot_now},
+            "row_history": [
+                {"now": pot_now, "was": [{"field": "pot_cm", "op": "eq", "value": "25"}]}
+            ],
+            "follow_up_judge": {**JUDGE, "key": "The fig is in a 30 cm pot."},
+        },
+    }
+    root = tmp_path / "unit"
+    fake = CorrectsInTheLastSession(
+        [(0, stream("a1")), (0, stream("a2")), (0, stream("a3"))], root, "third"
+    )
+    monkeypatch.setattr(incidents.subprocess, "run", fake)
+    result = incidents.run_unit(
+        case,
+        REPO_ROOT,
+        root,
+        judge=StubJudge(),
+        model="m",
+        executable=Path("fake-claude"),
+        max_turns=1,
+    )
+    assert len(fake.runs) == 3
+    assert result["checks"] == {
+        "collection_row": True,
+        "row_history": True,
+        "follow_up_judge": True,
+    }, result.get("reasons")
 
 
 @pytest.mark.reads_repository_docs
@@ -1064,6 +1197,60 @@ def test_a_store_unit_scores_a_collection_the_session_started_in_the_store(
     assert result["checks"] == {"new_collection": True} and result["passed"] is True
     assert [item["title"] for item in result["new_collections"]] == ["Shortlist"]
     assert result["store"]["collection"] == ENROLMENT_PATH
+
+
+#: A collection the store keeps, seeded at an earlier instant: a row that has not changed since then.
+METERS = "Records/Meters/_collection.md"
+METERS_SPEC = {
+    "manifest_path": METERS,
+    "seeded_at": "2026-03-02T09:15:00+00:00",
+    "manifest": {
+        **manifest(
+            "Meters",
+            "3c8a1f52-7d40-4e96-b1a7-6e2f0d9c4b18",
+            ["meter"],
+            {"meter": {"type": "string", "required": True}, "reading": {"type": "integer"}},
+            ["meter", "reading"],
+        ),
+        "storage": {"strategy": "sqlite", "source": "Summary", "format_version": 1},
+    },
+    "rows": [{"meter": "water", "reading": 412}],
+}
+
+
+def test_a_collection_seeded_at_an_earlier_instant_reads_back_as_written_then(tmp_path) -> None:
+    """Without the seed clock every store row reads as written today, so no case could replay a row that a date has
+    passed since. The server's own timeline query reads the row's written time back."""
+    pytest.importorskip(incidents.SEED_CLOCK_MODULE)
+    root = tmp_path / "unit"
+    with incidents.store_unit(root, REPO_ROOT) as store:
+        _, record, _ = incidents.seed_unit({**STORE_CASE, "seed_collections": [METERS_SPEC]}, REPO_ROOT, root, None, store)
+        env = store.environment(None)
+
+        def mint(session: dict) -> str:
+            return incidents.run_arm_side(REPO_ROOT, root, "mint", stdin=json.dumps(session), arm_env=env)["token"]
+
+        days = ("2026-03-01", "2026-03-03")
+        with loopback_mcp(root, REPO_ROOT, mint, remote_owner=True, arm_env=env) as server:
+            held = {day: asyncio.run(reading_on(server, f"Knowledge Base/{METERS}", day)) for day in days}
+    assert record["collections"][0]["path"] == f"Knowledge Base/{METERS}"
+    # Seeded at 2026-03-02T09:15Z: absent the day before, present the day after. Written today, it would be absent
+    # on both days.
+    assert [held[day].get("total_matched") for day in days] == [0, 1], held
+
+
+async def reading_on(server: dict, collection: str, day: str) -> dict:
+    """The rows whose meter reading was 412 on ``day``, as an agent's ``query_records`` call with a timeline asks."""
+    from fastmcp import Client
+
+    async with Client({"mcpServers": {"exomem": server}}) as client:
+        reply = await client.call_tool(
+            "query_records",
+            {"collection": collection,
+             "timeline": {"field": "reading", "value": {"op": "eq", "value": 412}, "at": day}},
+            raise_on_error=False,
+        )
+    return json.loads(reply.content[0].text)
 
 
 def test_a_unit_whose_store_cannot_be_enrolled_stops_before_the_session(

@@ -59,6 +59,8 @@ class RowPage:
     has_more: bool
     last_order_key: tuple | None
     total: int | None = None
+    #: The stored row id of each row, in order; internal, never on the wire.
+    row_ids: tuple[int, ...] = ()
 
 
 def logical_item_key(admitted, value):
@@ -382,8 +384,12 @@ def admit_query(session: ReadSession, query: ir.Query, *, as_of: str) -> Admitte
         return result
 
 
-def execute_rows(admitted: AdmittedQuery, *, max_response_bytes: int | None = None) -> RowPage:
-    """Execute only a sealed request-bound handle; order metadata stays internal."""
+def execute_rows(admitted: AdmittedQuery, *, max_response_bytes: int | None = None,
+                 row_reserve_bytes: int = 0) -> RowPage:
+    """Execute only a sealed request-bound handle; order metadata stays internal.
+
+    ``row_reserve_bytes`` is held back per row for what the caller adds to each row after the page is read.
+    """
     if not isinstance(admitted, AdmittedQuery):
         raise QueryError("QUERY_UNSUPPORTED")
     admitted.check()
@@ -430,7 +436,7 @@ def execute_rows(admitted: AdmittedQuery, *, max_response_bytes: int | None = No
     if isinstance(admitted.projection, NativeProjectionPlan):
         conn.create_function("exomem_typed_identity_text", 3, identity_text)
     terms = ",".join(column for column, _ in compiled.order_terms)
-    rows, size, last = [], 2, None
+    rows, ids, size, last = [], [], 2, None
     seeks = ((Seek(compiled.where_sql, compiled.params, compiled.order_sql),)
              if compiled.seeks is None else compiled.seeks)
     relation = indexed_relation(admitted)
@@ -444,7 +450,7 @@ def execute_rows(admitted: AdmittedQuery, *, max_response_bytes: int | None = No
             for batch in batches:
                 for row_id, *order in batch:
                     if len(rows) == admitted.query.page.limit:
-                        return RowPage(rows, True, last)
+                        return RowPage(rows, True, last, row_ids=tuple(ids))
                     identity = conn.execute(
                         f"SELECT CASE WHEN {admitted.membership_sql} THEN i.item_key END "
                         f"FROM {admitted.items} i WHERE i.row_id=? AND i.collection_id=?",
@@ -456,16 +462,17 @@ def execute_rows(admitted: AdmittedQuery, *, max_response_bytes: int | None = No
                         raw = values(row_id, logical_item_key(admitted, identity[0]))
                     except QueryError as error:
                         if error.code == "QUERY_RESULT_TOO_LARGE" and rows:
-                            return RowPage(rows, True, last)
+                            return RowPage(rows, True, last, row_ids=tuple(ids))
                         raise
                     row = json.loads(raw)
-                    row_size = wire_bytes(row) + 2 * bool(rows)
+                    row_size = wire_bytes(row) + 2 * bool(rows) + row_reserve_bytes
                     if size + row_size > budget:
                         if not rows:
                             raise QueryError("QUERY_RESULT_TOO_LARGE")
-                        return RowPage(rows, True, last)
+                        return RowPage(rows, True, last, row_ids=tuple(ids))
                     size += row_size
                     rows.append(row)
+                    ids.append(row_id)
                     last = tuple(order)
     admitted.check()
-    return RowPage(rows, False, last)
+    return RowPage(rows, False, last, row_ids=tuple(ids))

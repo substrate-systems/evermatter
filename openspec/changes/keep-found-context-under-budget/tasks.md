@@ -18,4 +18,4 @@
 
 - [x] 3.1 Update the tool description and the shipped skill to say what `task_refresh` asks, and add the user note.
 - [ ] 3.2 Complete two independent review passes and CI, publish through the ordinary release, and verify the published wheel.
-- [ ] 3.3 Sync and archive the change after the live comparison.
+- [ ] 3.3 Sync and archive the change after the live comparison. First carry the wording that `serve-current-records-at-decision-time` adds to the vault-skills requirement "The catalogue's turn points the agent at it" into this change's MODIFIED block.

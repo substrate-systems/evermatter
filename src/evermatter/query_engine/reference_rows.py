@@ -23,7 +23,8 @@ import functools
 from collections import Counter
 from dataclasses import asdict, dataclass
 
-from ..collection_store import typed_storage
+from .. import record_currency
+from ..collection_store import row_ages, typed_storage
 from . import cursors, ir, reductions, row_predicates, typed_rows
 from .buckets import Accumulator
 from .errors import QueryError
@@ -33,7 +34,8 @@ from .runtime import MAX_RESULT_BYTES, wire_bytes
 from .scalars import MISSING, ScalarValueError, scalar_key
 
 _CHUNK = 256
-_PAGE_RESERVE = cursors._MAX_TOKEN_BYTES + 8
+# A page also keeps room for its continuation and for the reply's one sentence on row ages.
+_PAGE_RESERVE = cursors._MAX_TOKEN_BYTES + 8 + wire_bytes({"row_ages": record_currency.WHOLE_ROWS_ONLY})
 _ROW_BYTES = 64
 
 
@@ -408,14 +410,15 @@ class _Execution:
         return rows[position + 1:]
 
     def page(self, rows: list[_Row], render) -> dict:
-        """One page of ``rows`` within the row limit and the result byte cap, with its continuation."""
+        """One page of ``rows`` within the row limit and the result byte cap, with its continuation and row ages."""
+        ages = row_ages.for_page(self.session, self.collection_id, self.admitted.items)
         out, size, reason = [], 0, None
         for index, row in enumerate(rows):
             if index >= self.query.page.limit:
                 reason = "limit"
                 break
             rendered = render(row)
-            cost = wire_bytes(rendered) + 2 * bool(out)
+            cost = wire_bytes(rendered) + ages.reserve_bytes + 2 * bool(out)
             if size + cost > MAX_RESULT_BYTES - _PAGE_RESERVE:
                 if not out:
                     raise QueryError("QUERY_RESULT_TOO_LARGE")
@@ -429,7 +432,8 @@ class _Execution:
             token = self.codec.mint(self.binding(), as_of=self.frozen.isoformat(),
                                     boundary=rows[len(out) - 1].item_key)
         return {"rows": out, "returned": len(out), "has_more": reason is not None, "next_cursor": token,
-                "truncated": reason is not None, "truncation_reason": reason}
+                "truncated": reason is not None, "truncation_reason": reason,
+                **ages.mark(out, [row.row_id for row in rows[:len(out)]])}
 
 
 def _refuse(query, session) -> None:

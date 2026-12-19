@@ -7,6 +7,7 @@ captured at ``Popen``, as the other incident harness tests fake their inputs.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -183,6 +184,26 @@ def test_a_laid_collection_manifest_gets_its_item_directory(tmp_path: Path) -> N
     kb = tmp_path / "kb"
     arm_side.lay_seed_dir(seed, kb)
     assert (kb / "Records" / "Chess" / "Game Log" / "games").is_dir()
+
+
+def test_a_seeded_pages_authored_date_keeps_its_age_on_any_run_day(tmp_path: Path) -> None:
+    """A fixed seed date ages past the product's 90-day observation lookback, so an admitted case changes result."""
+    import datetime
+
+    from membench.outcome.incidents import arm_side
+
+    from evermatter.vault import parse_frontmatter
+
+    seed = CASES_DIR / "seeds" / "crowded-household"
+    for run_day in (datetime.date(2026, 12, 13), datetime.date(2028, 3, 1)):
+        kb = tmp_path / run_day.isoformat()
+        arm_side.lay_seed_dir(seed, kb, run_day=run_day)
+        note = (kb / "Notes" / "Insights" / "Sunday admin round-up.md").read_text(encoding="utf-8")
+        frontmatter, _, _ = parse_frontmatter(note)
+        nineteen_back = run_day - datetime.timedelta(days=19)
+        assert str(frontmatter["created"]) == str(frontmatter["updated"]) == nineteen_back.isoformat()
+        # A token left in place would leave its page undated, and the product skips an undated page.
+        assert not [path for path in kb.rglob("*.md") if "{{" in path.read_text(encoding="utf-8")]
 
 
 def test_an_unknown_top_level_key_is_refused(tmp_path: Path) -> None:
@@ -689,8 +710,9 @@ def test_every_seeded_skill_page_is_a_skill_the_server_recognises() -> None:
 
 
 _SKILL_PAGE = "Skills/text-voice/SKILL.md"
+_SKILL_ID = "0b7c6a1e-3f52-4d8e-9a41-6c2d5e8f1a90"
 _SKILL_REFS = {
-    "pages": [*_REFS["pages"], {"path": _SKILL_PAGE, "memory_id": "uuid-skill"}],
+    "pages": [*_REFS["pages"], {"path": _SKILL_PAGE, "memory_id": _SKILL_ID}],
     "rows": [],
 }
 
@@ -725,7 +747,10 @@ def test_a_read_naming_the_page_opens_it_in_its_turn_only() -> None:
     assert not _opened([by_path], {"turn": 1})
     assert not _opened([by_path], {"by": 1})
     assert _opened([_read("read_page", 1, {"path": "[[Skills/text-voice/SKILL.md]]"})], {"turn": 1})
-    assert _opened([_read("read_page", 1, {"page": "uuid-skill"})], {"turn": 1})
+    assert _opened([_read("read_page", 1, {"page": _SKILL_ID})], {"turn": 1})
+    # The id inside a memory reference, in either scheme, as the server emits it in leads.
+    assert _opened([_read("read_page", 1, {"page": f"evermatter://memory/{_SKILL_ID}"})], {"turn": 1})
+    assert _opened([_read("read_page", 1, {"page": f"exomem://memory/{_SKILL_ID}"})], {"turn": 1})
     # A refused read opened nothing, and a write that names the page is not a read of it.
     assert not _opened([_read("read_page", 1, {"path": _SKILL_PAGE}, result='{"error": {"code": "x"}}')], {"turn": 1})
     assert not _opened([_read("create_note", 1, {"path": _SKILL_PAGE})], {"turn": 1})
@@ -1082,10 +1107,11 @@ def test_every_seeded_collection_answers_the_records_query(tmp_path: Path) -> No
     # A seed collection whose audit head disagrees with its rows is refused by the arm, and a
     # unit fails on the seed instead of the mechanism. Lay each distinct layer stack the cases
     # use and query every collection the seed laid, once per stack.
+    # A stack that lays no collection gives the records query nothing to refuse, and each stack costs a fresh vault.
     stacks = {
         tuple(path.name for path in case["seed_dirs"])
         for case in incidents.load_cases(None)
-        if case.get("seed_dirs")
+        if any(next(path.rglob("_collection.md"), None) for path in case.get("seed_dirs", ()))
     }
     for index, stack in enumerate(sorted(stacks)):
         root = tmp_path / f"stack-{index}"
@@ -1107,6 +1133,61 @@ def test_every_seeded_collection_answers_the_records_query(tmp_path: Path) -> No
             if isinstance(collection.get("rows"), dict)
         ]
         assert not broken, f"seed stack {stack}: {broken}"
+
+
+def test_a_run_whose_case_seeds_at_an_instant_is_refused_without_the_clock(tmp_path, monkeypatch) -> None:
+    """Without the clock module every such unit fails on its seed after the run has started paying for others."""
+    monkeypatch.setattr(incidents, "SEED_CLOCK_MODULE", "no_such_module_for_this_test")
+    arm = tmp_path / "arm"
+    (arm / "src" / "evermatter").mkdir(parents=True)
+    (arm / "plugins" / "claude-code").mkdir(parents=True)
+    argv = ["--arm", f"main={arm}", "--case", "passed-renewal-unconfirmed", "--run-root", str(tmp_path / "run")]
+    with pytest.raises(SystemExit, match=r"passed-renewal-unconfirmed.*--with time-machine"):
+        incidents.main(argv)
+    assert not (tmp_path / "run").exists()
+
+
+#: A collection the store keeps, with the instant its seed is written at.
+HELD = {
+    "manifest_path": "Records/Meters/_collection.md",
+    "seeded_at": "2026-03-02T09:15:00+00:00",
+    "manifest": {
+        "type": "collection",
+        "title": "Meters",
+        "semantic_profile": "records",
+        "storage": {"strategy": "sqlite", "source": "Summary", "format_version": 1},
+        "item_schema": {"natural_key": ["meter"], "fields": {"meter": {"type": "string", "required": True}}},
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("change", "store", "refusal"),
+    [
+        ({"seeded_at": "2999-01-01T00:00:00+00:00"}, True, "before now"),
+        ({"seeded_at": "2026-03-02T09:15:00"}, True, "with its offset"),
+        ({"manifest": {**HELD["manifest"], "storage": {"strategy": "markdown-items", "source": "Entries"}}}, True,
+         "`seeded_at` needs a seed collection of strategy 'sqlite'"),
+        ({}, False, "needs `\"store\": true`"),
+    ],
+)
+def test_a_seed_instant_must_be_past_and_on_a_collection_the_store_keeps(
+    tmp_path: Path, change: dict, store: bool, refusal: str
+) -> None:
+    # Each refused case would run its paid units on a seed whose instant no check can read.
+    base = tmp_path / "cases"
+    base.mkdir()
+    case = {
+        "id": "dated", "prompt": "p", "transport": "http", "store": store,
+        "seed_collections": [{**HELD, **change}], "pass": {"called_any": ["query_records"]},
+    }
+    (base / "file.json").write_text(json.dumps({"incident": "2026-12-12: a seed instant test", "cases": [case]}))
+    with pytest.raises(SystemExit, match=re.escape(refusal)):
+        incidents.load_cases(None, base)
+    (base / "file.json").write_text(
+        json.dumps({"incident": "2026-12-12: a seed instant test", "cases": [{**case, "seed_collections": [HELD], "store": True}]})
+    )
+    assert [loaded["id"] for loaded in incidents.load_cases(None, base)] == ["dated"]
 
 
 def test_calls_without_turn_attribution_make_the_scoped_checks_unknown() -> None:

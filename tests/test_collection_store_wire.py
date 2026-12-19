@@ -9,7 +9,7 @@ import pytest
 from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 
-from evermatter import mutation_terminal, records
+from evermatter import mutation_terminal, record_currency, records
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection
@@ -233,16 +233,16 @@ def test_bound_direct_record_query_uses_the_store_without_file_authority(paired)
 
 def _query_parity_projection(result):
     projected = deepcopy(result)
-    for key in ("snapshot", "continuation", "generated_at", "source_versions", "source_hashes"):
+    # A store row knows when it last changed; a file collection's reply says once, in `row_ages`, that it does not.
+    for key in ("snapshot", "continuation", "generated_at", "source_versions", "source_hashes", "row_ages"):
         projected.pop(key, None)
-    for row in projected.get("rows", []):
+    for row in record_currency.returned_rows(projected):
         # The row `id` embeds the item version, which differs between the two modes.
         row.pop("item_version", None)
         row.pop("id", None)
+        for slot in (*record_currency.CHANGED_SLOTS, *record_currency.BASIS_SLOTS, *record_currency.NOTE_SLOTS):
+            row.pop(slot, None)
     if isinstance(projected.get("aggregate"), dict):
-        latest = projected["aggregate"].get("row")
-        if isinstance(latest, dict):
-            latest.pop("item_version", None)
         profile = projected["aggregate"].get("profile")
         if isinstance(profile, dict):
             for column in profile["columns"]:
@@ -469,6 +469,10 @@ def test_numeric_date_and_list_queries_match_file_mode(paired):
         results = [invoke(mode, "records", "query", collection=CID, **query)
                    for mode in (0, 1)]
         assert _query_parity_projection(results[0]) == _query_parity_projection(results[1])
+        # A `latest` row is returned outside `rows`; without its age it would read as current.
+        ages = [record_currency.CHANGED_SLOTS[0] in row for row in record_currency.returned_rows(results[1])]
+        assert all(ages) and bool(ages) is (query != {"aggregate": "sum:count"})
+        assert results[0].get("row_ages") == (record_currency.UNKNOWN if ages else None)
         if query.get("filters", [{}])[0].get("column") == "related":
             assert results[1]["total_matched"] == 2
         if query.get("filters", [{}])[0].get("column") == "flag":
