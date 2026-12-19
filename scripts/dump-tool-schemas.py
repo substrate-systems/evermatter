@@ -122,6 +122,8 @@ def _track_pending_digest(sha256: str) -> bool:
     records = plugin.get("records_pending_acceptance")
     if isinstance(records, dict):
         records["pending_tool_surface_sha256"] = sha256
+    else:
+        print(f"warning: records_pending_acceptance in {CHATGPT_PLUGIN_CONTRACT_PATH.relative_to(REPO_ROOT)} is not an object, so its pending digest stays as it was")
     text = json.dumps(plugin, ensure_ascii=False, indent=2) + "\n"
     if text != CHATGPT_PLUGIN_CONTRACT_PATH.read_text(encoding="utf-8"):
         CHATGPT_PLUGIN_CONTRACT_PATH.write_text(text, encoding="utf-8", newline="\n")

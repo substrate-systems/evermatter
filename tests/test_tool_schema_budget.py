@@ -177,7 +177,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # item carries the ask"), 924 B: an agent that loads no skill saved into the memory it read last, and on a real-model
 # run it asked first only once the tool it called said so. The server instructions sit at their fixed cap. Each
 # ceiling and the total round up to the next 10 bytes; with skill-lifecycle the merged wire is 41,267 bytes.
-TOTAL_BUDGET = 41_270
+# save_source names a video's captions and comments beside a page (ingest-media-links, 2026-12-19), 44 B. The total and
+# the save_source ceiling round the merged wire, 41,311 bytes, up to the next 10 bytes.
+TOTAL_BUDGET = 41_320
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -228,7 +230,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "save_evidence": 2410,
     # The one-call fetch sentence (acquire-sources-from-links), `options.link` (add-link-capture-local-file)
     # and `upload` (keep-a-sandbox-file-in-one-step), and when to keep a file unasked (keep-shown-files-unasked).
-    "save_source": 2970,
+    "save_source": 3020,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24

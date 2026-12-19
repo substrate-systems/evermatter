@@ -1,0 +1,224 @@
+"""The resolver child of the `media-text` route: which captions it saves, and how it reports a failure.
+
+The caption choice runs on invented extractor output, so these cases need no downloader. The last cases run the real
+child with yt-dlp (the `link` extra) against an invented extractor that stands in for the site, so nothing reaches a
+network.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from evermatter import link_resolver_child as child
+
+HOSTS = ["youtube.com", "youtu.be"]
+ADDRESS = "https://www.youtube.com/watch?v=abcdefghijk"
+
+
+def _tracks(*codes: str, translated: tuple[str, ...] = ()) -> dict[str, list[dict]]:
+    """Caption tracks as the extractor lists them: a WebVTT format and a JSON format per language."""
+    base = "https://www.youtube.com/api/timedtext?v=abcdefghijk"
+    tracks = {code: [{"ext": "json3", "url": f"{base}&lang={code}&fmt=json3"}, {"ext": "vtt", "url": f"{base}&lang={code}&fmt=vtt"}]
+              for code in codes}
+    for code in translated:
+        tracks[code] = [{"ext": "vtt", "url": f"{base}&lang=en&tlang={code}&fmt=vtt"}]
+    return tracks
+
+
+def _audio(language: str, *, original: bool) -> dict:
+    return {"format_id": f"audio-{language}", "acodec": "mp4a", "vcodec": "none", "language": language,
+            "language_preference": 10 if original else -1}
+
+
+def _choice(info: dict) -> child.Choice | None:
+    return child.choose_captions(info)
+
+
+def test_a_dubbed_video_takes_the_uploader_track_whose_primary_language_matches_the_original_audio() -> None:
+    """A regional audio code (en-US) that matches no caption code (en) and drops the uploader's own captions."""
+    info = {
+        "formats": [_audio("en-US", original=True), _audio("de", original=False)],
+        "subtitles": _tracks("en", "fr"),
+        "automatic_captions": _tracks("en-orig", translated=("de",)),
+    }
+
+    choice = _choice(info)
+
+    assert (choice.kind, choice.language, choice.match) == ("uploader", "en", "video-language")
+
+
+def test_the_whole_code_beats_a_shared_primary_language() -> None:
+    """Two uploader tracks of one language where the video's own regional one is passed over."""
+    info = {"formats": [_audio("pt-BR", original=True)], "subtitles": _tracks("pt-PT", "pt-BR")}
+
+    assert _choice(info).language == "pt-br"
+
+
+def test_a_video_without_an_uploader_track_takes_the_automatic_track_of_its_original_language_never_a_translation() -> None:
+    """A machine translation saved as what the video says, or the uploader's track in another language over the original."""
+    info = {
+        "formats": [_audio("en", original=True)],
+        "subtitles": _tracks("fr"),
+        "automatic_captions": _tracks("en-orig", "en", translated=("fr", "de")),
+    }
+
+    choice = _choice(info)
+
+    assert (choice.kind, choice.language, choice.match) == ("automatic", "en", "video-language")
+    assert "tlang" not in choice.track["url"]
+
+
+def test_only_a_foreign_uploader_track_is_saved_and_marked_as_not_the_video_language() -> None:
+    """Captions in another language that read as what the speaker said."""
+    info = {"formats": [_audio("en", original=True)], "subtitles": _tracks("fr"), "automatic_captions": {}}
+
+    choice = _choice(info)
+
+    assert (choice.kind, choice.language, choice.match) == ("uploader", "fr", "other-language")
+
+
+def test_the_live_chat_replay_is_never_a_caption_track() -> None:
+    """A stream's viewers' messages saved as the speaker's words."""
+    info = {"formats": [_audio("en", original=True)], "subtitles": {"live_chat": _tracks("live_chat")["live_chat"]}}
+
+    assert _choice(info) is None
+
+
+def test_the_video_language_comes_from_the_one_original_automatic_track_when_no_audio_is_marked() -> None:
+    """A video whose audio has no marked original, which loses its automatic captions."""
+    info = {"formats": [], "subtitles": {}, "automatic_captions": _tracks("es-orig", "es", translated=("en",))}
+
+    choice = _choice(info)
+
+    assert (choice.kind, choice.language, choice.match) == ("automatic", "es", "video-language")
+
+
+def test_a_video_of_unknown_language_takes_the_first_uploader_track_and_says_so_or_nothing() -> None:
+    """A guess at the language, or an automatic track chosen among several originals."""
+    several = {"formats": [], "subtitles": {}, "automatic_captions": _tracks("en-orig", "de-orig")}
+    uploader = {"formats": [], "subtitles": _tracks("fr", "en"), "automatic_captions": _tracks("en-orig", "de-orig")}
+
+    assert _choice(several) is None
+    chosen = _choice(uploader)
+    assert (chosen.kind, chosen.language, chosen.match) == ("uploader", "fr", "language-unknown")
+
+
+def test_a_track_without_a_webvtt_format_is_not_chosen() -> None:
+    """A choice that the child cannot read, which saves nothing where another track would have worked."""
+    info = {
+        "formats": [_audio("en", original=True)],
+        "subtitles": {"en": [{"ext": "json3", "url": "https://www.youtube.com/api/timedtext?lang=en"}]},
+        "automatic_captions": _tracks("en-orig"),
+    }
+
+    assert _choice(info).kind == "automatic"
+
+
+@pytest.mark.parametrize("message", ["failed https://example.test/a?sig=SECRET and more", "x" * 1000])
+def test_a_diagnostic_line_holds_no_address_and_stays_short(message: str) -> None:
+    """A signed address in the stored diagnostics, or an unbounded line from a site's own error text."""
+    scrubbed = child.scrub(message)
+
+    assert "SECRET" not in scrubbed and "example.test" not in scrubbed
+    assert len(scrubbed) <= 300
+
+
+def test_a_request_with_an_address_off_its_hosts_is_refused() -> None:
+    """A request whose address names another site, which the extractor would then read."""
+    request = {"step": "text", "hosts": HOSTS, "extractor": "Youtube", "max_bytes": 4096,
+               "address": "https://evil.example.test/watch?v=abcdefghijk"}
+
+    with pytest.raises(child.ChildError) as refused:
+        child.parse_request(json.dumps(request).encode())
+
+    assert refused.value.cause == "malformed"
+
+
+# --- the real child with an invented extractor ----------------------------------------------------------------------
+
+BOOTSTRAP = textwrap.dedent('''
+    import sys
+    import yt_dlp.extractor
+    from yt_dlp.extractor.common import InfoExtractor
+    from yt_dlp.globals import extractors
+    from yt_dlp.networking.exceptions import HTTPError
+    from yt_dlp.utils import ExtractorError
+
+    yt_dlp.extractor.import_extractors()
+    CASE = sys.argv.pop(1)
+
+    class YoutubeIE(InfoExtractor):
+        IE_NAME = "youtube"
+        _VALID_URL = r"https://www\\.youtube\\.com/watch\\?v=(?P<id>[\\w-]{11})"
+
+        def _real_extract(self, url):
+            video_id = self._match_id(url)
+            if CASE == "rate-limited":
+                response = type("R", (), {"status": 429, "url": url, "headers": {}, "reason": "Too Many Requests",
+                                          "read": lambda self, *a: b"", "close": lambda self: None})()
+                raise ExtractorError("Unable to download webpage", cause=HTTPError(response))
+            if CASE == "comments":
+                return {"id": video_id, "title": "A talk", "comment_count": 2, "__post_extractor": lambda: {
+                    "comments": [
+                        {"id": "c1", "parent": "root", "text": "first", "author": "A Reader", "author_id": "UC-SECRET",
+                         "author_thumbnail": "https://img.example.test/a.png", "like_count": 4},
+                        {"id": "c2", "parent": "c1", "text": "a reply", "author": "B Reader"}],
+                    "comment_count": 2}}
+            return {"id": video_id, "title": "A talk", "uploader": "A Channel", "upload_date": "20261104",
+                    "duration": 754.4, "availability": "public", "description": "About tides.\\nSecond line.",
+                    "chapters": [{"start_time": 0, "end_time": 60, "title": "Start"},
+                                 {"start_time": 60, "end_time": 90, "title": "A\\tlook \\u200fback"}],
+                    "formats": [], "subtitles": {}, "automatic_captions": {}, "comment_count": 12}
+
+    extractors.value["YoutubeIE"] = YoutubeIE
+    from evermatter import link_resolver_child
+    sys.exit(link_resolver_child.main())
+''')
+
+
+def _run_child(tmp_path: Path, case: str, request: dict) -> dict:
+    pytest.importorskip("yt_dlp")
+    script = tmp_path / "bootstrap.py"
+    script.write_text(BOOTSTRAP)
+    answer = tmp_path / "scratch" / "answer.json"
+    answer.parent.mkdir()
+    full = {"hosts": HOSTS, "extractor": "Youtube", "address": ADDRESS, "max_bytes": 1 << 20, **request}
+    done = subprocess.run(  # noqa: S603 - the interpreter and an invented script
+        [sys.executable, "-I", str(script), case, str(answer)], input=json.dumps(full).encode(), cwd=answer.parent,
+        env={"YTDLP_NO_PLUGINS": "1", "HOME": str(tmp_path)}, capture_output=True, timeout=60, check=False,
+    )
+    assert done.returncode == 0, done.stderr.decode()[-500:]
+    return json.loads(answer.read_text())
+
+
+def test_the_child_reads_a_video_with_no_captions_and_reports_its_details(tmp_path: Path) -> None:
+    """Details that never reach the parent when the video has no captions, or a duration kept as a float."""
+    answer = _run_child(tmp_path, "details", {"step": "text"})
+
+    assert answer["ok"] is True and answer["captions"] is None
+    assert answer["details"] == {
+        "title": "A talk", "uploader": "A Channel", "published": "2026-11-04", "description": "About tides.\nSecond line.",
+        "duration": 754, "availability": "public", "chapters": [
+            {"start": 0, "title": "Start"}, {"start": 60, "title": "A look back"}], "comment_count": 12}
+
+
+def test_a_rate_limit_from_the_site_is_reported_as_its_own_cause(tmp_path: Path) -> None:
+    """A 429 saved as a link-only video for good, when a later save would read it."""
+    answer = _run_child(tmp_path, "rate-limited", {"step": "text"})
+
+    assert answer["ok"] is False and answer["cause"] == "rate_limited"
+
+
+def test_the_comments_step_returns_only_the_keys_the_discussion_file_reads(tmp_path: Path) -> None:
+    """An author id or an avatar address that reaches the parent, and from there a stored file."""
+    answer = _run_child(tmp_path, "comments", {"step": "comments", "max_comments": 10, "max_replies": 5})
+
+    assert answer["ok"] is True
+    assert [c["id"] for c in answer["comments"]] == ["c1", "c2"]
+    assert "UC-SECRET" not in json.dumps(answer) and "img.example.test" not in json.dumps(answer)

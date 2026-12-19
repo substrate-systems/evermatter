@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-from . import query_data
+from . import operation_entries, query_data
 from .collection_store.import_modes import PATH_BYTES
 
 DATASET_PREVIEW_BYTES = 1024 * 1024
@@ -31,6 +31,11 @@ MAX_JSON_DEPTH = 64
 MAX_TABLE_CELLS = 100_000
 #: Inspection statuses that `_inspect_dataset` emits for a dataset that parsed.
 STATUS_READY = "ready"
+#: The card is stored once and read on every surface, so it names the public call and not one surface's own spelling.
+_READ_ROWS = (
+    f"Read, filter and count the rows with {operation_entries.call_text('query_dataset', {'path': '<data_file>'}, 'public')}; "
+    "for JSON add the list's name as record_path. Row values are not copied into this card."
+)
 STATUS_LIMITED = "limited"
 #: Largest original whose values are searchable, and the largest rendering of them.
 VALUE_DATASET_BYTES = TEXT_PREVIEW_BYTES
@@ -182,7 +187,7 @@ def _inspect_dataset(data: bytes, suffix: str) -> Inspection:
             f"Parsed records: {len(rows)}.\n\nObserved columns: {len(columns)}.\n\n"
             "The first record is assumed to be a header by the tabular query parser. "
             "Header labels are omitted here because a headerless first record can contain data. "
-            "Use query_dataset with data_file for authorized fields, rows and aggregates.",
+            + _READ_ROWS,
             fmt,
             len(rows),
             (Table(None, len(rows)),) if rows else (),
@@ -203,8 +208,7 @@ def _inspect_dataset(data: bytes, suffix: str) -> Inspection:
         body.append("No fields observed.")
     if limited:
         body.extend(["", "Field listing is limited or sampled; use an exact query to inspect records."])
-    body.extend(["", "Use query_dataset with data_file for exact rows, filters and aggregates. "
-                 "Row values are not copied into this card."])
+    body.extend(["", _READ_ROWS])
     return Inspection(
         STATUS_LIMITED if limited else STATUS_READY, "\n".join(body), fmt, len(rows), json_tables(document[0])
     )

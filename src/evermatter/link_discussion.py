@@ -29,6 +29,8 @@ _COUNT_KEYS = ("like_count",)
 _TIME_TEXT_SOURCE = "_time_text"
 _TIME_TEXT_KEY = "time_text"
 _DATE_KEY = "date"
+#: The downloader's own keys that `reduce` reads from a comment, so a process that only fetches comments can drop the rest first.
+SOURCE_KEYS = (*_TEXT_KEYS, *_FLAG_KEYS, *_COUNT_KEYS, _TIME_TEXT_SOURCE, "timestamp")
 #: Every key a comment in the file can hold, in file order; `absent_keys` lists the ones no kept comment held.
 ALLOWED_KEYS = (*_TEXT_KEYS, *_FLAG_KEYS, *_COUNT_KEYS, _TIME_TEXT_KEY, _DATE_KEY)
 
@@ -60,16 +62,21 @@ def reduce(
     max_comments: int,
     now: dt.datetime,
     max_bytes: int | None = None,
+    max_replies: int | None = None,
 ) -> Discussion:
     """The discussion file for `metadata`: the first `max_comments` comments in the order the file lists them.
 
-    No sort and no filter: a reply follows its parent in the downloader's order, so a kept reply keeps its parent.
+    No sort: a reply follows its parent in the downloader's order, so a kept reply keeps its parent.
     With `max_bytes`, the file keeps the longest such prefix whose bytes fit, because a comment's text has no length
     bound and a file above the bound that reads it could be kept but never read.
+    With `max_replies`, a thread keeps its first `max_replies` replies, and the file states both limits so that a
+    reader knows why a thread ends. Without it the file states no limit, as `evermatter save --file` writes it.
     """
     listed = metadata.get("comments")
     comments = [c for c in listed if isinstance(c, Mapping)] if isinstance(listed, list) else []
-    kept = [_reduce_comment(comment) for comment in comments[:max_comments]]
+    candidates = comments if max_replies is None else _within_reply_limit(comments, max_replies)
+    kept = [_reduce_comment(comment) for comment in candidates[:max_comments]]
+    limits = None if max_replies is None else {"max_comments": max_comments, "max_replies_per_thread": max_replies}
     stated = _count(metadata.get("comment_count"))
     captured, captured_from = _captured(metadata.get("epoch"), now)
 
@@ -78,7 +85,7 @@ def reduce(
         held_keys = {key for comment in chosen for key in comment}
         return Discussion(
             document=_document(provider, provider_id, page_url, captured, captured_from, stated, len(comments), chosen,
-                               held_keys),
+                               held_keys, limits),
             kept=count, held=len(comments), stated=stated,
         )
 
@@ -117,9 +124,23 @@ def _encoded_size(comment: dict[str, Any]) -> int:
     return len(text.encode("utf-8")) + 2 * (text.count("\n") + 1) + 2
 
 
+def _within_reply_limit(comments: list[Mapping[str, Any]], max_replies: int) -> list[Mapping[str, Any]]:
+    """The comments with each thread cut to its first `max_replies` replies; a top-level comment has parent "root"."""
+    seen: dict[object, int] = {}
+    chosen: list[Mapping[str, Any]] = []
+    for comment in comments:
+        parent = comment.get("parent")
+        if parent not in (None, "root"):
+            seen[parent] = seen.get(parent, 0) + 1
+            if seen[parent] > max_replies:
+                continue
+        chosen.append(comment)
+    return chosen
+
+
 def _document(
     provider: str, provider_id: str | None, page_url: str, captured: str, captured_from: str, stated: int | None,
-    in_metadata: int, kept: list[dict[str, Any]], held_keys: set[str],
+    in_metadata: int, kept: list[dict[str, Any]], held_keys: set[str], limits: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     return {
         "provider": provider,
@@ -130,6 +151,7 @@ def _document(
         "comment_count": UNKNOWN if stated is None else stated,
         "comments_in_metadata": in_metadata,
         "comments_kept": len(kept),
+        **(limits or {}),
         "absent_keys": [key for key in ALLOWED_KEYS if key not in held_keys],
         "comments": kept,
         # True when the bytes one query reads, not the comment maximum, stopped the file; a rerun reports it from here.

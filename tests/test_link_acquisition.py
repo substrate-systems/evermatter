@@ -969,7 +969,7 @@ def test_a_link_only_reply_says_plainly_only_the_link_was_kept_and_names_the_nex
     reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Members post", "url": origin.url("/members")})
 
     assert reply["outcome"] == "saved_link_only"
-    assert reply["user_summary"].startswith("Only the link to Members post was kept")
+    assert reply["user_summary"].startswith('Only the link to "Members post" was kept')
     assert "not stored" in reply["user_summary"]
     # The agent repeats the summary to the person as it is, so the agent's own step stays out of it.
     assert reply["next_step"].lower() not in reply["user_summary"].lower()
