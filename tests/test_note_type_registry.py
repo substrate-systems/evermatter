@@ -499,3 +499,20 @@ def test_a_type_spelled_with_case_and_padding_is_the_same_type(vault: Path) -> N
     assert checksum("Insight ") is not None
     assert checksum("Insight ") == checksum("insight")
     assert note_types.Basis(vault).selects(" INSIGHT", note_types.compiled)
+
+
+def test_a_line_category_asked_for_as_a_page_type_is_sent_to_its_line(vault: Path) -> None:
+    """Defect: create_note with note_type 'decision' got only the page-type list, and agents fell back to a plain note.
+
+    A stated decision belongs on its subject's page as a [decision] line, where recall's standing rules read it.
+    """
+    from evermatter import note_types
+
+    basis = note_types.Basis(vault)
+    refusal = note_types.write_refusal(basis, "decision", basis.resolve("decision").note_type)
+    assert refusal is not None
+    assert "line category 'decision'" in refusal
+    assert "[decision] line on the page of what it is about" in refusal
+
+    plain = note_types.write_refusal(basis, "entity", basis.resolve("entity").note_type)
+    assert plain is not None and "line category" not in plain

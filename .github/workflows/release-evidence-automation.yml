@@ -102,6 +102,8 @@ jobs:
         if: steps.cut.outputs.merged != 'true'
         working-directory: candidate
         run: |
+          # Without release.json the build replaces every archive, also on a retry of the same version.
+          rm -f plugins/cloud/generated/release.json
           uv run --frozen python scripts/cloud-plugin.py build
           uv run --frozen exomem package-skills --plugin-root plugins/claude-code
       - name: Push only generated packages with the release App

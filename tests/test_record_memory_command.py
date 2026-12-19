@@ -198,6 +198,7 @@ def test_record_memory_unknown_argument_refusal_lists_what_the_action_accepts(
 
     assert "unexpected for describe: collection" in describe.value.message
     assert "describe allowed: none" in describe.value.message
+    assert "inspect reads one collection" in describe.value.message
     assert "unexpected for inspect: limit" in inspect.value.message
     assert "inspect allowed: collection" in inspect.value.message
 

@@ -632,6 +632,49 @@ def test_a_folder_dry_run_reads_the_store_as_often_for_four_evicted_originals_as
     assert two and len(four) == len(two)
 
 
+@pytest.mark.frame_codecs
+def test_a_crop_keeps_its_citation_and_private_receipt_before_projection(stored, store_thread, tmp_path, monkeypatch):
+    """A writer that reads the Markdown projection misses a parent that already lives in the store."""
+    import json
+
+    from test_image_view import _flat_png, _panel, _save_panel
+
+    from evermatter import schema, source_imports, transcript_links
+    from evermatter import vault as pages
+
+    original = _flat_png(80, 40)
+    parents = []
+
+    def file_original(_writer):
+        with library_scope():
+            parents.append(preserve.preserve(
+                stored, scope="Test", category="photo", filename="panels.png", content_stream=io.BytesIO(original),
+                text="A pair of panels.",
+            ))
+
+    store_thread.run(file_original)
+    [parent] = parents
+    with library_scope():
+        data, claim = _panel(stored, parent.path, 0)
+
+    saves = []
+
+    def save_crop(_writer):
+        with library_scope():
+            saves.append(_save_panel(stored, schema.load_source_schema(stored), tmp_path, monkeypatch, data, claim))
+
+    store_thread.run(save_crop)
+    [item] = saves
+    assert (stored / parent.path).read_bytes() == original
+    fields = pages.parse_frontmatter(read.owned_bytes(stored, item["page"]).decode())[0]
+    assert fields["sources"] == [transcript_links.link_to(parent.sidecar_path)]
+    prefix = source_imports.receipt_root(stored).relative_to(stored).as_posix() + "/"
+    [(body,)] = rows(stored, "SELECT body FROM store_pages WHERE path GLOB ?", prefix + "*.json")
+    receipt = json.loads(body)
+    assert receipt["page"] == item["page"]
+    assert receipt["derivative"]["verdict"] == "verified"
+
+
 def test_a_new_original_that_a_store_mode_vault_offloads_can_then_be_evicted_and_restored(
     stored, selected_store, store_thread
 ):

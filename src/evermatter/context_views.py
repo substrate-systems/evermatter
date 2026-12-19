@@ -327,6 +327,11 @@ class CallerView:
         )
 
 
+def domains_admitted(vault_root: Path, *, purpose: str | None = None) -> bool:
+    """`CallerView.domains_admitted` for the bound caller, without building the rest of the view."""
+    return _registry_admitted(vault_root, None, purpose, source_taxonomy.DOMAIN_SPEC)
+
+
 def _registry_admitted(
     vault_root: Path, principal: principal_module.RequestPrincipal | None, purpose: str | None,
     spec: registry.RegistrySpec,
