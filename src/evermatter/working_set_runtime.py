@@ -43,6 +43,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -87,6 +88,36 @@ CACHE_SIZE = 16
 _PACKET_WARNING_EMITTED = False
 _SLICE_WARNING_EMITTED = False
 _RELEASED_CORPUS_TASKS_WARNING_EMITTED = False
+_COALESCE_WARNING_EMITTED = False
+
+#: How long after a vault's background build ends its next build waits before it works (`_schedule_build`).
+#: 30 s is longer than the gap between builds that a burst of saves starts, so a burst folds into one build
+#: per window, and shorter than the usual quiet gap between bursts, so a lone save waits for nothing.
+WARM_COALESCE_SECONDS = 30.0
+WARM_COALESCE_ENV = "EVERMATTER_WARM_COALESCE_SECONDS"
+
+
+def warm_coalesce_seconds() -> float:
+    """The coalescing window in seconds: `EVERMATTER_WARM_COALESCE_SECONDS`, read at each call.
+
+    Unset means `WARM_COALESCE_SECONDS`; a value that is not a finite number of seconds, 0 or more, means it too.
+    0 starts every build at once, as before coalescing.
+    """
+    global _COALESCE_WARNING_EMITTED
+    raw = os.environ.get(WARM_COALESCE_ENV)
+    if raw is None:
+        return WARM_COALESCE_SECONDS
+    try:
+        seconds = float(raw)
+    except ValueError:
+        seconds = math.nan
+    if math.isfinite(seconds) and seconds >= 0.0:
+        return seconds
+    with _CACHE_LOCK:
+        if not _COALESCE_WARNING_EMITTED:
+            log.warning("invalid %s; using %s", WARM_COALESCE_ENV, WARM_COALESCE_SECONDS)
+            _COALESCE_WARNING_EMITTED = True
+    return WARM_COALESCE_SECONDS
 
 
 def activation_packet_mode() -> str:
@@ -304,6 +335,10 @@ def background_build_state(vault_root: Path) -> dict[str, object]:
 _CACHE_LOCK = threading.Lock()
 _PACKET_CACHE: OrderedDict[tuple, tuple[dict[str, Any], tuple[str, str]]] = OrderedDict()
 _BUILDS: dict[Path, threading.Thread] = {}
+#: When the last build in a vault's slot ended, by `time.monotonic()`, whatever its job and outcome.
+_BUILD_ENDS: dict[Path, float] = {}
+#: The freshness key an activation index build waiting out its window will record, while it waits.
+_WAITING_STAMPS: dict[Path, str] = {}
 #: When the build in a vault's slot started, which job it runs, and how the last ones failed.
 _BUILD_RECORD = build_record.BuildRecord()
 _BUILD_SHUTDOWNS: dict[Path, threading.Event] = {}
@@ -1138,6 +1173,8 @@ def reset_caches_for_tests(*, packets_only: bool = False) -> None:
             return
         _BUILDS.clear()
         _BUILD_SHUTDOWNS.clear()
+        _BUILD_ENDS.clear()
+        _WAITING_STAMPS.clear()
         _REEMBED_SCHEDULED.clear()
         _INLINE_LOCKS.clear()
         _STAMP_CHECKPOINTS.clear()
@@ -1197,7 +1234,7 @@ def ensure_index(
         return UNAVAILABLE, None, False
     if not index.anchors():
         if _managed():
-            _schedule_build(root, freshness_stamp=freshness_stamp)
+            _schedule_build(root, freshness_stamp=freshness_stamp, cold=True)
             build_record.note_warming(build_record.WAITING_ON_ACTIVATION_INDEX, background_build_state(root))
             return WARMING, None, False
         with _inline_lock(root.absolute()):
@@ -2910,12 +2947,25 @@ def _warm_index(root: Path, freshness_stamp: str, stop: threading.Event | None) 
         )
 
 
+def _wait_out_window(root: Path, stop: threading.Event | None) -> None:
+    """Wait until the coalescing window since the slot's last build has passed; a stop ends the wait at once."""
+    with _CACHE_LOCK:
+        ended = _BUILD_ENDS.get(root)
+    if ended is None:
+        return
+    remaining = warm_coalesce_seconds() - (time.monotonic() - ended)
+    if remaining > 0.0:
+        # On the stop event, so `stop_builds` and the runtime's own shutdown both end the wait.
+        (stop if stop is not None else threading.Event()).wait(remaining)
+
+
 def _schedule_build(
     vault_root: Path,
     *,
     freshness_stamp: str = "",
     job: Callable[[], None] | None = None,
     label: str = "activation index",
+    cold: bool = False,
 ) -> None:
     """Single-flight a cold or stale build away from the request thread.
 
@@ -2927,6 +2977,18 @@ def _schedule_build(
     moved again in between simply reads as stale once more. A build already in
     flight keeps its own key, and the next request decides whether that was
     enough.
+
+    A build coalesces: when the slot's last build, of any job, ended less than
+    `warm_coalesce_seconds()` ago, the new one holds the slot and waits out the
+    rest of that window before it works. Every trigger in the meantime finds the
+    slot taken, so a burst of saves and requests folds into one build per window.
+    An activation index build that is still waiting records the newest key a
+    trigger brought, as that trigger read it before the walk starts. The cost is
+    freshness, not answers: requests keep serving the stored index and mark it
+    `index_stale`, so what they read lags the vault by at most the window plus
+    one build. A `cold` build starts at once, because its requests have nothing
+    to serve: an index without anchors, a catalogue never built, or a map never
+    published. A stop ends the wait at once.
 
     `job` replaces the activation index pass with a sibling sidecar's own; the
     context catalogue passes its fold here so both share one slot per vault, one
@@ -2942,7 +3004,11 @@ def _schedule_build(
     pending = _DEFERRED_BUILDS.get()
     with _CACHE_LOCK:
         stop = _BUILD_SHUTDOWNS.get(root)
-        if (stop is not None and stop.is_set()) or root in _BUILDS:
+        if stop is not None and stop.is_set():
+            return
+        if root in _BUILDS:
+            if job is None and freshness_stamp and root in _WAITING_STAMPS:
+                _WAITING_STAMPS[root] = freshness_stamp
             return
         if pending is not None and job is None:
             # Preserve the first dispatch's stamp, as the existing single-flight owner does.
@@ -2951,10 +3017,14 @@ def _schedule_build(
 
     def _warm() -> None:
         try:
+            if not cold:
+                _wait_out_window(root, stop)
+            with _CACHE_LOCK:
+                stamp = _WAITING_STAMPS.pop(root, freshness_stamp)
             # A bulk pass: its walks yield to a request in flight, never under a lock one waits on.
             with foreground_priority.bulk(stop=stop):
                 if job is None:
-                    _warm_index(root, freshness_stamp, stop)
+                    _warm_index(root, stamp, stop)
                 else:
                     job()
             _BUILD_RECORD.succeeded(root, job=label)
@@ -2969,6 +3039,8 @@ def _schedule_build(
         finally:
             with _CACHE_LOCK:
                 _BUILDS.pop(root, None)
+                _WAITING_STAMPS.pop(root, None)
+                _BUILD_ENDS[root] = time.monotonic()
 
     thread = threading.Thread(target=_warm, name="exomem-working-set-warm", daemon=True)
     with _CACHE_LOCK:
@@ -2977,6 +3049,8 @@ def _schedule_build(
         if (stop is not None and stop.is_set()) or root in _BUILDS:
             return
         _BUILDS[root] = thread
+        if job is None:
+            _WAITING_STAMPS[root] = freshness_stamp
         # Recorded when the slot is taken, so a reader never sees a scheduled build as not started.
         _BUILD_RECORD.started(root, job=label)
         try:
@@ -2984,6 +3058,7 @@ def _schedule_build(
         except Exception as error:  # noqa: BLE001 - a thread-start failure cannot fail a read
             _BUILD_RECORD.failed(root, error, job=label)
             _BUILDS.pop(root, None)
+            _WAITING_STAMPS.pop(root, None)
             log.warning("%s background build could not start", label, exc_info=True)
 
 

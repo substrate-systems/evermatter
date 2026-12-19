@@ -1301,6 +1301,16 @@ def _quiesce_graph_rebuilds():
 
 
 @pytest.fixture(autouse=True)
+def _builds_start_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A background build starts at once in a test, as before builds coalesced.
+
+    Most suites schedule, join and schedule again within milliseconds, which the shipped
+    window would hold back. A test of coalescing sets its own window.
+    """
+    monkeypatch.setenv("EVERMATTER_WARM_COALESCE_SECONDS", "0")
+
+
+@pytest.fixture(autouse=True)
 def _disable_embeddings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Skip the heavy bge-base load by default in the test suite.
 
