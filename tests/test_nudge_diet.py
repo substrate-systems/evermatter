@@ -36,7 +36,8 @@ checkpoint = _load("evermatter_continuation_checkpoint")
 #: Byte ceilings for what a hook injects (served-JSON is a few bytes larger).
 CEILINGS = {
     # 285 -> 320: advice the user says failed is superseded at once (2026-11-09 dogfood incident).
-    "capture short": (capture.REMINDER_SHORT, 320),
+    # 320 -> 335: the check names the capture setting and the skill as the sources of its rules.
+    "capture short": (capture.REMINDER_SHORT, 335),
     # 195 -> 270 (189 -> 268 in use): the ask gains the close sentence, which keeps the
     # live-policy condition, a valid record call and the completion-before-citation rule.
     "episode ask": (capture.EPISODE_ASK, 270),
@@ -80,7 +81,8 @@ def test_a_whole_mcp_block_stays_one_short_paragraph():
     key = capture.episode_key("claude", "s-size")
     fires = {
         # 405 -> 470: the preamble grows from "skip silently" to "tell the user".
-        "capture": (_mcp_fire(capture.REMINDER_SHORT), 470),
+        # 470 -> 520: the check names where its rules come from.
+        "capture": (_mcp_fire(capture.REMINDER_SHORT), 520),
         "episode": (_mcp_fire(capture.EPISODE_ASK.replace("{key}", key)), 465),
     }
     for name, (reason, ceiling) in fires.items():
@@ -121,7 +123,7 @@ def test_the_short_capture_check_keeps_the_incident_rules_by_name():
     text = capture.REMINDER_SHORT
     assert text.startswith("[Evermatter capture check]")
     for rule in (
-        "live policy",
+        "capture setting",
         "no chat transcripts",
         "supersede_note supersedes",
         "intent->Planning",

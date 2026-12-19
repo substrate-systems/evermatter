@@ -16,6 +16,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import stat
 import subprocess
 import sys
@@ -403,6 +404,66 @@ def resolve_home(client: str, environ: Mapping[str, str] | None = None) -> Path:
     if client == "claude":
         return Path(env.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")).expanduser()
     raise ValueError(f"unsupported client: {client}")
+
+
+def _settings_commands(settings: Mapping[str, Any], event: str, matched: str = "") -> list[list[str]]:
+    """The command lines, as words, that the settings run for `event` when its matcher subject is `matched`."""
+    commands = []
+    for group in settings["hooks"].get(event) or ():
+        matcher = group.get("matcher") or "*"
+        if matcher != "*" and matched not in matcher.split("|"):
+            continue
+        for hook in group["hooks"]:
+            if hook.get("type") == "command":
+                commands.append([*shlex.split(hook["command"]), *hook.get("args", ())])
+    return commands
+
+
+def _installed_command(commands: list[list[str]], script: str) -> list[str] | None:
+    """The command that runs `script`, under its current or former name, when the Python file is there to run."""
+    name = script.removeprefix("evermatter_").removeprefix("exomem_").removesuffix(".py")
+    names = {f"evermatter_{name}", f"exomem_{name}"}
+    for words in commands:
+        for word in words:
+            path = Path(os.path.expandvars(word)).expanduser()
+            stem = path.stem.replace("-", "_")
+            # The wrapper exits 0 when its Python sibling is missing, so only the sibling counts.
+            if path.suffix in {".sh", ".py"} and stem in names and path.with_name(f"{stem}.py").is_file():
+                return words
+    return None
+
+
+def _runs_native_mcp(words: list[str] | None) -> bool:
+    return words is not None and ("--activation-mode", "mcp") in zip(words, words[1:], strict=False)
+
+
+def yields_to_settings_copy(script: str, event: str, *, client: str, matched: str = "") -> bool:
+    """Whether this plugin copy of `script` stays silent because the user settings run an equal copy.
+
+    Claude Code runs a plugin's hook beside the same hook in the user settings. The settings copy
+    answers, because the installer updates it with each release. Any doubt means this copy answers:
+    a repeated check costs less than no check.
+    """
+    root = os.environ.get("CLAUDE_PLUGIN_ROOT")
+    if client != "claude" or not root:
+        return False
+    try:
+        # A client started from inside a plugin hook inherits the variable, so the settings copy can
+        # see it too. Only a script under the plugin's own root is a plugin copy.
+        if not Path(__file__).resolve().is_relative_to(Path(root).resolve()):
+            return False
+        home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")).expanduser()
+        settings = json.loads((home / "settings.json").read_text("utf-8"))
+        prompt = _installed_command(
+            _settings_commands(settings, "UserPromptSubmit"), "evermatter_retrieve_nudge.py"
+        )
+        own = _installed_command(_settings_commands(settings, event, matched), script)
+        if own is None or not _runs_native_mcp(prompt):
+            return False
+        # The continuation command takes no mode flag: the prompt hook's mode decides for it.
+        return script == "evermatter_continuation_checkpoint.py" or _runs_native_mcp(own)
+    except Exception:  # noqa: BLE001 - settings that cannot be read never silence this copy
+        return False
 
 
 def client_state_root(home: Path, client: str) -> Path:
@@ -4795,6 +4856,13 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         payload = json.loads(raw)
         if not isinstance(payload, dict):
+            return 0
+        if yields_to_settings_copy(
+            "evermatter_continuation_checkpoint.py",
+            str(payload.get("hook_event_name") or ""),
+            client=args.client,
+            matched=str(payload.get("source") or payload.get("trigger") or payload.get("reason") or ""),
+        ):
             return 0
         flags = {"EVERMATTER_HOOK_HOME": args.hook_home} if args.hook_home is not None else {}
         output = dispatch_event(args.client, payload, flags=flags)

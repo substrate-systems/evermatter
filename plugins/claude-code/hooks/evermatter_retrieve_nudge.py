@@ -5208,6 +5208,17 @@ def _fetch_context(
         return _ContextFetch(False, "none", 0, "", policy_text, False, _SESSION_NONE if session_only else "")
 
 
+def _yields_to_settings_copy(event: str, client: str | None) -> bool:
+    if not os.environ.get("CLAUDE_PLUGIN_ROOT"):
+        return False
+    try:
+        return _state_core().yields_to_settings_copy(
+            "evermatter_retrieve_nudge.py", event, client=client or _hook_client()
+        )
+    except Exception:  # noqa: BLE001 - a missing sibling never silences the hook
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     deadline = time.monotonic() + INJECT_BUDGET_SECONDS  # the hook's own budget, under its registered timeout
     parser = argparse.ArgumentParser(add_help=False)
@@ -5233,6 +5244,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = parser.parse_args(argv or [])
     except SystemExit:
+        return 0
+    if not (args.refresh or args.refresh_event) and _yields_to_settings_copy(
+        "SessionStart" if args.session_start else "UserPromptSubmit", args.client
+    ):
         return 0
     # Inherited names are renamed first, so a flag below wins over every name for its setting.
     conflicts = _normalize_env_aliases()

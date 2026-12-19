@@ -97,9 +97,10 @@ credential resolution. Transcript-based record detection and local episode
 bookkeeping stay active. `--client` and `--hook-home` bind them to the installed
 profile rather than the shared script directory.
 
-Contract (Claude Code / Codex Stop hook): read the event JSON on stdin; print
-`{"decision":"block","reason":...}` and exit 0 to block the stop and feed the
-reminder to the agent; exit 0 with no output to allow the stop. Never raises — a
+Contract (Claude Code / Codex Stop hook): read the event JSON on stdin; exit 0 with
+output to continue the turn and feed the reminder to the agent, or exit 0 with no
+output to allow the stop. `_continue_turn` picks the output: plain feedback on a Claude
+Code that supports it, else `{"decision":"block","reason":...}`. Never raises — a
 hook crash must not break the session.
 """
 
@@ -174,10 +175,10 @@ _KB_WRITES = (
 #: A connected vault need not contain a readable copy of the shipped references.
 #: The hook is structural; it does not carry the doctrine.
 REMINDER_SHORT = (
-    "[Evermatter capture check] Per live policy: no chat transcripts; supersede_note supersedes a "
-    "contradicted conclusion, and now advice the user says failed; intent->Planning, outcome->Records; "
-    "no transient code/test/CI; nothing durable: stop. "
-    'Rules: Evermatter skill or read_instructions.'
+    "[Evermatter capture check] Your capture setting decides what to save. From the Evermatter skill "
+    "(or read_instructions): no chat transcripts; supersede_note supersedes a contradicted conclusion, "
+    "and now advice the user says failed; intent->Planning, outcome->Records; no transient code/test/CI. "
+    "Nothing durable: end without comment."
 )
 
 #: The episode ask. `{key}` is the session's episode key.
@@ -1442,6 +1443,54 @@ def deferred_reminder() -> str:
     return _capture_reason(REMINDER_SHORT)
 
 
+def _yields_to_settings_copy(client: str | None) -> bool:
+    if not os.environ.get("CLAUDE_PLUGIN_ROOT"):
+        return False
+    try:
+        return _state_core().yields_to_settings_copy(
+            "evermatter_capture_nudge.py", "Stop", client=client or _hook_client()
+        )
+    except Exception:  # noqa: BLE001 — a missing sibling never silences the hook
+        return False
+
+
+#: The first Claude Code release whose changelog lists `additionalContext` on Stop.
+_STOP_FEEDBACK_VERSION = (2, 1, 163)
+
+
+def _client_version(path: str | None, max_bytes: int = 262_144) -> tuple[int, ...] | None:
+    """The client version on the latest transcript row that carries one."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            f.seek(max(0, size - max_bytes))
+            rows = f.read().decode("utf-8", "replace").splitlines()
+        for row in reversed(rows):
+            try:
+                version = json.loads(row).get("version")
+            except (ValueError, AttributeError):  # a partial first row, or one that is not an object
+                continue
+            if isinstance(version, str):
+                return tuple(int(part) for part in version.split("."))
+    except (OSError, TypeError, ValueError):
+        pass
+    return None
+
+
+def _continue_turn(reason: str, transcript: str | None) -> None:
+    """Send `reason` to the agent and keep the turn going.
+
+    Claude Code shows a block as a problem with the hook, and `additionalContext` as plain
+    feedback. An older client may ignore the second without a sign, so an unknown version blocks.
+    """
+    version = _client_version(transcript) if _hook_client() == "claude" else None
+    if version is not None and version >= _STOP_FEEDBACK_VERSION:
+        out = {"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": reason}}
+    else:
+        out = {"decision": "block", "reason": reason}
+    print(json.dumps(out))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--client", choices=("claude", "codex"))
@@ -1452,6 +1501,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = parser.parse_args(argv or [])
     except SystemExit:
+        return 0
+    if _yields_to_settings_copy(args.client):
         return 0
     # Inherited names are renamed first, so a flag below wins over every name for its setting.
     conflicts = _normalize_env_aliases()
@@ -1520,7 +1571,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     if ask is not None:
         _log(assistant_text)
-        print(json.dumps({"decision": "block", "reason": _capture_reason(ask)}))
+        _continue_turn(_capture_reason(ask), tpath)
         return 0
     attempted = any(_successful_kb_write(tool) for tool in tools) or bool(
         re.search(r"Saved\s*(?:->|→|:)", assistant_text)
@@ -1544,7 +1595,7 @@ def main(argv: list[str] | None = None) -> int:
         _log(assistant_text, "deferred")
         return 0
     _log(assistant_text)
-    print(json.dumps({"decision": "block", "reason": _capture_reason(REMINDER_SHORT)}))
+    _continue_turn(_capture_reason(REMINDER_SHORT), tpath)
     return 0
 
 
