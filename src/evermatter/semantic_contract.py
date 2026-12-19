@@ -3432,9 +3432,11 @@ def _disk_page_census(root: Path) -> frozenset[_FileEntry] | None:
             # census must refuse to vouch for that tree rather than mask it.
             if not stat.S_ISDIR(kb_info.st_mode) or vault._is_reparse(kb_info):
                 raise _CensusUnsafe
-            # The managed root's own path is "." in a `root` vault, and the strict entries have always been spelled from it.
+            # In a `root` vault this path is ".". As a prefix it would spell a page "./x", which no reader of the
+            # census asks for and the ownership test takes for a dot folder, so each stored page counted as unowned.
+            prefix = kb.relative_to(root).as_posix()
             rule = find_corpus.EntryRule(strict_name, strict_kind, listed=strict_listed)
-            walk(kb, kb.relative_to(root).as_posix(), rule, refuse, strict=True)
+            walk(kb, "" if prefix == "." else prefix, rule, refuse, strict=True)
         rule = find_corpus.EntryRule(loose_name, loose_kind, listed=loose_listed)
         walk(root, "", rule, loose_stat_error, strict=False)
     except _CensusUnsafe:
