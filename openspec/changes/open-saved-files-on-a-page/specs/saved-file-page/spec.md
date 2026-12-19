@@ -27,9 +27,33 @@ When a page link exists, the outcome SHALL lead with a sentence that the agent c
 - **WHEN** an agent asks for a recording from 3080 to 3110 seconds
 - **THEN** the outcome starts with `The recording opens at 51:20 on your own device:` and the link
 
+### Requirement: The reply promises only a file that can open
+
+Before a call gives a page link, the server SHALL open the original and compare its size with the record. It SHALL decide release from that open file and the recorded SHA-256, and read no byte of it. An evicted original SHALL be decided from its recorded SHA-256. It SHALL get a link only when the checks before a restore pass. The reply SHALL then say that the file first comes back from storage. Otherwise it SHALL hold no page link and give the reason, the same for a withheld and a missing file.
+
+#### Scenario: A recording that is gone or cut short
+
+- **WHEN** an agent asks for a recording whose file is missing or shorter than recorded
+- **THEN** the call is refused, and no reply says that the recording opens
+
+#### Scenario: A recording in storage
+
+- **WHEN** an agent asks for an evicted recording that the server can bring back
+- **THEN** the outcome says that it first comes back from storage, the link follows, and the restore has started
+
+#### Scenario: A recording that cannot come back
+
+- **WHEN** an agent asks for an evicted recording on a read-only copy of the memory
+- **THEN** the reply holds no page link and says why
+
+#### Scenario: A rule by tag
+
+- **WHEN** a rule by tag applies and an agent asks for a long recording
+- **THEN** the release is decided, and the call has read none of the recording
+
 ### Requirement: The reply states who can open the link
 
-The reply SHALL say that anyone who opens the link within 15 minutes can view and download this one file for up to 4 hours. With an owner sign-in, it SHALL hold `lasting_link`, the address without a grant, and say that it needs that sign-in. Otherwise it SHALL say that later opens need a new link. Without an HTTPS address or a unique page id, it SHALL give no page link and name what is missing.
+Every reply with a page link, `read_media` included, SHALL say that anyone who opens the link within 15 minutes can view and download this one file for up to 4 hours. With an owner sign-in, it SHALL hold `lasting_link`, the address without a grant, and say that it needs that sign-in. Otherwise it SHALL say that later opens need a new link. Without an HTTPS address or a unique page id, it SHALL give no page link and name what is missing.
 
 #### Scenario: A server without an owner sign-in
 
@@ -102,7 +126,7 @@ A browser session SHALL open files on this page and nothing else. Every other ro
 
 ### Requirement: The owner can end a remembered browser
 
-`Sign out` on the page, the existing session command and a change of the owner account SHALL end a browser session. `Sign out` SHALL also end the pass for this file. The session list SHALL name it as a browser. Each request SHALL check the session against the store, never against a cached answer. The existing sweep SHALL remove the records of ended sessions.
+`Sign out` on the page, the existing session command and a change of the owner account SHALL end a browser session. `Sign out` SHALL also end the pass for this file, and the page SHALL then say that other files opened from a link stay open. The session list SHALL name it as a browser. Each request SHALL check the session against the store, never against a cached answer. The existing sweep SHALL remove the records of ended sessions after their expiry.
 
 #### Scenario: A lost phone
 
@@ -129,12 +153,17 @@ The server SHALL check the pass or session and the full release of the file at e
 
 ### Requirement: One proof runs for each file version
 
-The server SHALL prove a file version against its recorded SHA-256 once. It SHALL remember the result until the file changes or the server restarts. Every request, tab and call SHALL share that proof. It SHALL run outside the request budget and within the existing two slots, one background proof at a time. `download_files` SHALL NOT wait for it.
+The server SHALL prove a file version against its recorded SHA-256 once. It SHALL remember the result until the file changes or the server restarts. Every request, tab and call SHALL share that proof. It SHALL run outside the request budget. Background proofs SHALL share one of the existing two slots and take turns. A request SHALL NOT hold a slot while it waits for a proof. `download_files` SHALL NOT wait for it.
 
 #### Scenario: Many tabs on a long recording after a restart
 
 - **WHEN** ten tabs open one recording whose proof takes longer than the request budget, and then seek
 - **THEN** the server reads the whole file once, and each tab opens the recording and seeks in it
+
+#### Scenario: A picture beside a long recording
+
+- **WHEN** a person opens a picture while the proof of a long recording runs
+- **THEN** the picture opens before that proof ends
 
 ### Requirement: The page always ends in a state that the person sees
 

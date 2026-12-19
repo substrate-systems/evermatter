@@ -1,18 +1,21 @@
-## 1. A check on real phones
+## 1. The phone probe, before sections 3, 4 and 5
 
-- [ ] 1.1 Put a static probe page with made-up files on an HTTPS address, with the headers of the design. Open it from a chat app on an iPhone and an Android phone. Check that the fragment arrives, that audio and video seek and resume after a long pause, and what `Open PDF` does. The release waits for this step; the build does not. Expected result: the design is corrected where a phone differs.
+- [ ] 1.1 Build the probe of D13 outside the repository. Give it the real cookie, byte ranges, timed cut, sign-in link and headers, and each fallback. Give it its own port and temporary tunnel. Ask the person for one tap on each phone. Failure it catches: a phone's player leaves out the cookie, and the first click plays nothing.
+- [ ] 1.2 Write what each phone showed into D13, and correct the design where a row applies. Stop the probe and its tunnel. Sections 3, 4 and 5 start after this step; section 2 can start at once. Expected result: each row of D13 has an answer, or names the phone that nobody could test.
 
 ## 2. One proof for each file version
 
-- [ ] 2.1 Remember proven digests behind `media_store.cached_sha256`, and share one running proof. Add the background proof with its limits and its progress.
+- [ ] 2.1 Remember proven digests behind `media_store.cached_sha256`, and share one running proof. Add the background reader with its turns, its limits and its progress. Make `/download` and the excerpt fetch wait for the proof before they take a slot.
 - [ ] 2.2 Test a proof that takes longer than the request budget. Failure it catches: a large recording looks like a missing file.
 - [ ] 2.3 Test many tabs and five seeks after a restart, and count the bytes read. Failure it catches: each tab or seek reads the whole recording again.
 - [ ] 2.4 Test a proof that fails, a disk that stops answering, and slow downloads in both slots. Failure it catches: the page says `Opening the file…` for ever.
+- [ ] 2.5 Test a picture that opens during the proof of a long recording, and two downloads that wait for a proof. Failure it catches: the picture waits for the recording, or the two downloads block the proof that they need.
 
 ## 3. The agent's call
 
-- [ ] 3.1 Add `start_sec`, `end_sec` and `pdf_page` to `download_files`, and mint the page grant from the recorded digest. Return the outcome, `link` and `lasting_link` of the design. Put the page link in the audio and image replies of `read_media`.
-- [ ] 3.2 Test the reply on the installs of D5, for a memory page without an id, and on Cloud. Failure it catches: the agent gives a person a link that can never open.
+- [ ] 3.1 Add `start_sec`, `end_sec` and `pdf_page` to `download_files`, and return the outcome, `link` and `lasting_link` of the design. Make the page link in the one function of D11, also for the audio and image replies of `read_media`. Pass the open file to the audio gate (`commands.py:12533`), the video gate (`commands.py:7432`), the excerpt link (`artifact_recovery.py:684`) and the excerpt fetch (`server_transfer.py:1289`).
+- [ ] 3.2 Test the reply on the installs of D5, for a memory page without an id, and on Cloud. Test a missing file, a cut-short file, and an evicted file that can and cannot come back. Run these through `download_files`, the audio reply and the image reply. Failure it catches: the agent gives a person a link that can never open.
+- [ ] 3.3 Count the bytes that each door reads under a tag rule: both calls, the excerpt link, the excerpt fetch and a frame of a video. Use a resident, an evicted and a protected original. Failure it catches: an access check reads a whole recording into memory, or calls an evicted file missing.
 
 ## 4. The page and its bytes
 
@@ -36,7 +39,7 @@
   1. Open two links from another site in two tabs, and play both. Open a second link to one of the files.
   2. Play at the moment, seek back and forward, and reload.
   3. End the passes, press `Sign in`, finish the sign-in, and play at the same moment.
-  4. Press `Sign out`, and check that both tabs stop.
+  4. Open a new link in one tab, press `Sign out` in the other, and check that only the tab of the new link plays on.
   5. Open an image, a PDF at its page, a damaged PDF, and a format that the browser cannot play.
 - [ ] 6.2 Run the agent flow on real models, before and after, within an agreed budget. Ask to hear or see a quoted moment, in plain and in unclear words, with and without a known time. Ask also for a file that does not exist. Count replies that give the page link with the right moment, and replies that invent a time.
 
@@ -44,5 +47,6 @@
 
 - [ ] 7.1 Update the docs that the proposal names, the purpose text of `audio-moments` and the generated capability list. Say how to end a remembered browser.
 - [ ] 7.2 Add the user note: "Links to saved recordings, videos, pictures and PDFs now open at the quoted moment, on your phone or computer."
-- [ ] 7.3 Release after task 1.1. Refresh the tool list in clients that cache it.
-- [ ] 7.4 Archive this change with `openspec archive`, with the strict gate before and after.
+- [ ] 7.3 Release. Refresh the tool list in clients that cache it.
+- [ ] 7.4 Send the person one real link to a recording, in a chat app on each phone. Ask the person to tap it, press play, and pause for more than 2 minutes before playing on. Then ask for a tap on the kept address and the sign-in. Read the rest from the server's log. Failure it catches: the released page fails on a phone although the probe passed. The change is not done before this step.
+- [ ] 7.5 Archive this change with `openspec archive`, with the strict gate before and after.

@@ -2,7 +2,7 @@
 
 ### Requirement: The Excerpt Uses The Existing Download Handle
 
-The audio read SHALL hand the excerpt to the agent through the authenticated download handle that `download_files` returns. It SHALL be an https link, never inline bytes, with no second download route. It SHALL mint the claim only for its effective range, and SHALL file nothing in the vault. Without a handle, the reply SHALL keep the measurement and state why, with the reason that `download_files` gives. The link for a person SHALL be the saved-file page at the effective range.
+The audio read SHALL give the agent the excerpt through the authenticated download handle that `download_files` returns. It SHALL be an https link, never inline bytes or a second route. It SHALL mint the claim only for its effective range and file nothing in the vault. Without a handle, the reply SHALL keep the measurement and state the reason that `download_files` gives. The person's link SHALL be the saved-file page at that range. The reply SHALL say that it opens the whole recording.
 
 #### Scenario: A person wants to hear the passage
 
@@ -20,3 +20,17 @@ The audio read SHALL hand the excerpt to the agent through the authenticated dow
 
 - **WHEN** an agent reads audio on a deployment without a signing root
 - **THEN** the reply carries the spectrogram and the band energies, and states that the excerpt is unavailable here and why
+
+### Requirement: The Excerpt Grant Comes From The Recorded Identity
+
+The audio read SHALL mint the excerpt claim from the original's recorded SHA-256 and size in its sidecar. Before it mints, it SHALL open the original, compare its size with that record, and decide release from the open file. Minting SHALL NOT stage, copy or re-hash the original. The fetch SHALL verify the held original against that recorded identity before it decodes, as the whole-file download verifies what it serves.
+
+#### Scenario: A mint without a re-hash
+
+- **WHEN** the audio read mints a handle for a large local original, also under a rule by tag
+- **THEN** the claim names the sidecar's recorded SHA-256 and size, and the mint reads no bytes of the original
+
+#### Scenario: A changed original
+
+- **WHEN** an excerpt fetch holds an original whose bytes no longer match the recorded identity
+- **THEN** the fetch refuses before decoding, as the whole-file download refuses
