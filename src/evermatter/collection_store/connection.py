@@ -644,6 +644,26 @@ def collections_moved(conn: sqlite3.Connection, pinned: int, collection_ids) -> 
     ).fetchone()[0] == 1
 
 
+def collections_committed_after(
+    conn: sqlite3.Connection, after: int, *, rows: int,
+) -> tuple[int, frozenset[str]] | None:
+    """The newest transaction row that ``conn``'s snapshot reads, and the collections whose rows after ``after``
+    name them; None past ``rows`` rows, or for an ``after`` past the newest row (another store's position).
+
+    It reads the transaction rows by their key, so its cost follows the commits since ``after``. The writer
+    already commits one row per change to a collection's rows or manifest, so a follower names the collections
+    that moved without any write of its own.
+    """
+    found = conn.execute(
+        "SELECT txn_id, collection_id FROM txns WHERE txn_id > ? ORDER BY txn_id LIMIT ?", (after, rows + 1),
+    ).fetchall()
+    if len(found) > rows:
+        return None
+    if not found:
+        return (after, frozenset()) if pin_commit(conn) == after else None
+    return found[-1][0], frozenset(cid for _txn, cid in found)
+
+
 @dataclass(slots=True)
 class _ReleaseContributors:
     collections: set[str] = field(default_factory=set)

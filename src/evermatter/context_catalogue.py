@@ -38,6 +38,7 @@ from . import (
     activation,
     build_record,
     call_spans,
+    change_journal,
     episode_capture,
     find_corpus,
     foreground_priority,
@@ -70,7 +71,8 @@ log = logging.getLogger(__name__)
 #: 5: a page of a profile note type carries a marker, so profile serving reads no corpus walk.
 #: 6: the owner's self mark (a page field with the identity role) and the page's entity type are indexed, so the owner's page is read without a scan.
 # Refresh project membership even when the page bytes have not changed.
-SCHEMA_VERSION = 7
+#: 8: a change journal names the path of every entry write, so the catalogue read model patches by path.
+SCHEMA_VERSION = 8
 SIDECAR_NAME = ".context-catalogue.sqlite"
 
 # The catalogue's entry kinds. A closed set the schema declares; topics are the
@@ -121,6 +123,122 @@ FOLD_MODES = (FOLD_INLINE, FOLD_DEFER, FOLD_BACKGROUND)
 
 #: `_graph_token` when another reader's proof of the graph sidecar is running, or a managed request has handed it to the background.
 GRAPH_UNPROVEN = "unproven"
+
+#: The catalogue's change journal. Each row names the path of an entry that one write added, changed or removed.
+#: Triggers write it in the writer's transaction, so a snapshot holds exactly the rows of the writes it sees.
+#: `catalogue_read_model` follows it, as it follows the lexical catalogue's (`lexstore.CHANGE_JOURNAL`).
+JOURNAL = "context_changes"
+_JOURNAL_BOUND = "context_changes_bound"
+#: The journal keeps only its newest rows. A fold writes one or two rows per entry it replaces, so this covers
+#: thousands of entry writes between two reads. A reader whose position is older reads every row again.
+_JOURNAL_ROWS = 16_384
+
+
+def _journal_trigger(event: str) -> str:
+    return f"context_change_entries_{event.lower()}"
+
+
+def _create_journal(conn: sqlite3.Connection) -> None:
+    """Create the change journal, its bound and the entry triggers that `conn` lacks. It owns no transaction."""
+    change_journal.create(conn, JOURNAL, _JOURNAL_BOUND, _JOURNAL_ROWS)
+    change_journal.create_triggers(conn, JOURNAL, "entries", lambda row: f"{row}.path", _journal_trigger)
+
+
+def journal_position(conn: sqlite3.Connection) -> change_journal.Position | None:
+    """Where the change journal stands in `conn`'s pinned snapshot, or None when it cannot vouch for later writes.
+
+    It cannot without its table, its bound, one of its triggers or a row.
+    """
+    required = {JOURNAL, _JOURNAL_BOUND, *(_journal_trigger(event) for event in change_journal.EVENTS)}
+    held = {name for (name,) in conn.execute(
+        "SELECT name FROM sqlite_master WHERE name IN (SELECT value FROM json_each(?))", (json.dumps(sorted(required)),),
+    )}
+    if held != required:
+        return None
+    return change_journal.position(conn, JOURNAL)
+
+
+def changed_paths(
+    conn: sqlite3.Connection, since: change_journal.Position, now: change_journal.Position,
+) -> list[str] | None:
+    """The entry paths written between two positions of `conn`'s snapshot, or None when the journal cannot vouch."""
+    return change_journal.changed(conn, JOURNAL, since, now)
+
+
+@dataclass(frozen=True, slots=True)
+class TaskRows:
+    """The task entries at one pinned snapshot of the catalogue, whole or for the paths written since a position.
+
+    `position` is the journal's position at the snapshot. `changed` names the paths written since the position
+    asked for, and `rows` then holds the entries at those paths alone; it is None when `rows` holds every entry.
+    """
+
+    position: change_journal.Position | None
+    rows: tuple[TaskEntry, ...]
+    changed: frozenset[str] | None
+
+
+_TASK_COLUMNS = "entry_id, anchor_kind, path, ref, title, status, kind"
+
+
+def read_journal_position(vault_root: Path) -> change_journal.Position | None:
+    """The journal's position in the vault's catalogue now, or None when the catalogue cannot vouch for one.
+
+    One indexed read on a read-only connection of its own, so a request can name the catalogue state it reads.
+    """
+    if disabled():
+        return None
+    path = sidecar_path(vault_root)
+    try:
+        conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=sidecar_store.BUSY_TIMEOUT_MS / 1000)
+    except sqlite3.Error:
+        return None
+    try:
+        conn.execute("BEGIN")
+        stored = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        return journal_position(conn) if stored is not None and int(stored[0]) == SCHEMA_VERSION else None
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
+def read_task_rows(vault_root: Path, since: change_journal.Position | None = None) -> TaskRows | None:
+    """The task entries at one pinned snapshot of the vault's catalogue, or None when it cannot be read.
+
+    With `since`, only the entries at the paths written after it, when the journal vouches for that gap;
+    otherwise every entry. A reader of its own opens the sidecar read-only, so it never writes DDL, and its
+    first read pins the snapshot that every later read of the call sees.
+    """
+    if disabled():
+        return None
+    path = sidecar_path(vault_root)
+    if not path.exists():
+        return None
+    try:
+        conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=sidecar_store.BUSY_TIMEOUT_MS / 1000)
+    except sqlite3.Error:
+        return None
+    try:
+        conn.execute("BEGIN")
+        stored = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        if stored is None or int(stored[0]) != SCHEMA_VERSION:
+            return None
+        now = journal_position(conn)
+        named = None if since is None or now is None else changed_paths(conn, since, now)
+        if named is None:
+            rows = conn.execute(f"SELECT {_TASK_COLUMNS} FROM entries ORDER BY entry_id")
+            return TaskRows(now, tuple(TaskEntry(*row) for row in rows), None)
+        found = conn.execute(
+            f"SELECT {_TASK_COLUMNS} FROM entries WHERE path IN (SELECT value FROM json_each(?)) ORDER BY entry_id",
+            (json.dumps(sorted(set(named))),),
+        )
+        return TaskRows(now, tuple(TaskEntry(*row) for row in found), frozenset(named))
+    except sqlite3.Error:
+        log.debug("context catalogue rows unavailable for the read model", exc_info=True)
+        return None
+    finally:
+        conn.close()
 
 
 @dataclass(frozen=True, slots=True)
@@ -367,6 +485,8 @@ class ContextCatalogue:
             conn.execute(f"CREATE INDEX IF NOT EXISTS {table}_{column} ON {table}({column})")
         conn.execute("CREATE TABLE IF NOT EXISTS pending (path TEXT PRIMARY KEY, reason TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS catalogue_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        # Created before the version check, so a sidecar of an older schema gets it in the wipe below.
+        _create_journal(conn)
         if "collection_profile" not in columns:
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
@@ -407,6 +527,8 @@ class ContextCatalogue:
             "source_refs", "entry_tags", "pending", "catalogue_meta",
         ):
             conn.execute(f"DELETE FROM {table}")
+        # No position read before the wipe may vouch for a gap across it.
+        change_journal.restart(conn, JOURNAL)
         sidecar_store.bump_meta(conn, "generation")
         conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
         conn.commit()

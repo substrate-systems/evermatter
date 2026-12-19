@@ -88,6 +88,7 @@ from typing import TYPE_CHECKING, Any, Generic, Literal, NamedTuple, TypeVar
 from . import (
     __version__,
     call_spans,
+    change_journal,
     foreground_priority,
     mutation_lock,
     request_budget,
@@ -4779,13 +4780,8 @@ class _AdmittedRecallRows:
     withheld: bool = False
 
 
-@dataclass(frozen=True, slots=True)
-class _JournalPosition:
-    """The change journal's newest row in one snapshot, and the schema version it was read under."""
-
-    schema: int
-    seq: int
-    stamp: bytes
+#: The change journal's newest row in one snapshot, and the schema version it was read under.
+_JournalPosition = change_journal.Position
 
 
 def create_change_journal(conn: sqlite3.Connection) -> None:
@@ -4795,14 +4791,7 @@ def create_change_journal(conn: sqlite3.Connection) -> None:
     journal is correct the moment it exists: a reader patches only from a position that the journal holds,
     and the first write after this gives it one.
     """
-    conn.execute(
-        f"CREATE TABLE IF NOT EXISTS {CHANGE_JOURNAL}("
-        " seq INTEGER PRIMARY KEY, path TEXT NOT NULL, stamp BLOB NOT NULL)"
-    )
-    conn.execute(
-        f"CREATE TRIGGER IF NOT EXISTS {_CHANGE_JOURNAL_BOUND} AFTER INSERT ON {CHANGE_JOURNAL} BEGIN "
-        f"DELETE FROM {CHANGE_JOURNAL} WHERE seq <= NEW.seq - {_CHANGE_JOURNAL_ROWS}; END"
-    )
+    change_journal.create(conn, CHANGE_JOURNAL, _CHANGE_JOURNAL_BOUND, _CHANGE_JOURNAL_ROWS)
     for table in _journaled_tables(conn)[1]:
         LexicalStore._create_change_triggers(conn, table)
 
@@ -4841,11 +4830,7 @@ def _journal_position(conn: sqlite3.Connection) -> _JournalPosition | None:
     """
     if not change_journal_complete(conn):
         return None
-    row = conn.execute(f"SELECT seq, stamp FROM {CHANGE_JOURNAL} ORDER BY seq DESC LIMIT 1").fetchone()
-    if row is None:
-        return None
-    (schema,) = conn.execute("PRAGMA schema_version").fetchone()
-    return _JournalPosition(schema, row[0], row[1])
+    return change_journal.position(conn, CHANGE_JOURNAL)
 
 
 def _changed_paths(
@@ -4859,15 +4844,7 @@ def _changed_paths(
     after `since` holds the same rows up to its copy point, so the gap still names every path that moved.
     The journal's bound caps the gap, so a patch reads at most `_CHANGE_JOURNAL_ROWS` paths by their key.
     """
-    if since.schema != now.schema or since.seq > now.seq:
-        return None
-    if since.seq == now.seq:
-        return [] if since.stamp == now.stamp else None
-    row = conn.execute(f"SELECT stamp FROM {CHANGE_JOURNAL} WHERE seq = ?", (since.seq,)).fetchone()
-    if row is None or row[0] != since.stamp:
-        return None
-    found = conn.execute(f"SELECT DISTINCT path FROM {CHANGE_JOURNAL} WHERE seq > ?", (since.seq,))
-    return [path for (path,) in found]
+    return change_journal.changed(conn, CHANGE_JOURNAL, since, now)
 
 
 def _restart_change_journal(conn: sqlite3.Connection) -> None:
@@ -4878,9 +4855,7 @@ def _restart_change_journal(conn: sqlite3.Connection) -> None:
     that no longer names them. The new row gives readers a position to patch forward from, and the sequence
     never repeats; its path is empty because no page path is.
     """
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (CHANGE_JOURNAL,)).fetchone():
-        conn.execute(f"INSERT INTO {CHANGE_JOURNAL}(path, stamp) VALUES ('', randomblob(8))")
-        conn.execute(f"DELETE FROM {CHANGE_JOURNAL} WHERE seq < (SELECT max(seq) FROM {CHANGE_JOURNAL})")
+    change_journal.restart(conn, CHANGE_JOURNAL)
 
 
 class _PageRow(NamedTuple):
@@ -7164,8 +7139,7 @@ _CHANGE_JOURNAL_BOUND = "catalogue_changes_bound"
 #: it replaces, so this covers about 650 page writes of four units each between two reads. A reader whose
 #: position is older reads every row again.
 _CHANGE_JOURNAL_ROWS = 16_384
-# nosemgrep: ep-word-set -- The SQLite trigger events, a closed set.
-_CHANGE_EVENTS = ("INSERT", "UPDATE", "DELETE")
+_CHANGE_EVENTS = change_journal.EVENTS
 #: Each journaled table, and the SQL that names the page path of one of its rows (`row` is NEW or OLD). The
 #: catalogue DDL creates the triggers from this mapping, and `_journal_position` requires them for each of
 #: these tables that exists; the full-text content table exists only where SQLite has FTS5.
@@ -9063,20 +9037,9 @@ class LexicalStore:
         the old path, and the new one too when it differs. Each journal row gets a random stamp, so a reader
         can tell its own last row from another catalogue's row at the same position (`_changed_paths`).
         """
-        path = _JOURNALED_PATHS[table]
-        insert = (
-            f"INSERT INTO {CHANGE_JOURNAL}(path, stamp) "
-            "SELECT changed, randomblob(8) FROM (SELECT {} AS changed) WHERE changed IS NOT NULL; "
+        change_journal.create_triggers(
+            conn, CHANGE_JOURNAL, table, _JOURNALED_PATHS[table], lambda event: _change_trigger(table, event),
         )
-        for event, rows in (
-            ("INSERT", (path("NEW"),)),
-            ("UPDATE", (path("OLD"), f"NULLIF({path('NEW')}, {path('OLD')})")),
-            ("DELETE", (path("OLD"),)),
-        ):
-            conn.execute(
-                f"CREATE TRIGGER IF NOT EXISTS {_change_trigger(table, event)} "
-                f"AFTER {event} ON {table} BEGIN " + "".join(insert.format(row) for row in rows) + "END"
-            )
 
     @staticmethod
     def _create_unit_revision_triggers(
