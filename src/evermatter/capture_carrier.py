@@ -33,6 +33,12 @@ log = logging.getLogger(__name__)
 #: The key a packet carries the block under.
 PACKET_KEY = "capture_policy"
 
+#: The key a packet carries the owner's lowered domains under, beside the policy, under its own digest.
+SCOPES_KEY = "capture_scopes"
+
+#: Said to a holder of an earlier list once the owner has lowered no domain: the list it holds no longer applies.
+SCOPES_CLEARED = {"say": "No domain saves differently from the vault-wide setting now."}
+
 
 @dataclass(frozen=True)
 class Policy:
@@ -103,6 +109,28 @@ def current(continuity: str | None, *, room: int) -> Policy | None:
         return None
 
 
+def scopes_current(vault_root: Any, continuity: str | None, *, purpose: str | None, room: int) -> Policy | None:
+    """The lowered-domains block this caller is owed, or None. Never raises: the list is advice to a read.
+
+    Served only to a caller whose view admits the domain registry. A holder of an earlier list is told
+    when it no longer applies, so a reset reaches a conversation that was handed the old sentences.
+    """
+    try:
+        from . import capture_scopes, context_views, working_set_runtime
+
+        if not context_views.domains_admitted(vault_root, purpose=purpose):
+            return None
+        served = capture_scopes.block(vault_root)
+        if served is None:
+            if (working_set_runtime.decode_continuity(continuity) or {}).get(SCOPES_KEY) is None:
+                return None
+            served = SCOPES_CLEARED
+        return owed(served, continuity, SCOPES_KEY, room=room)
+    except Exception:  # noqa: BLE001 - optional guidance never breaks an activation
+        log.debug("capture scopes unavailable (non-fatal)", exc_info=True)
+        return None
+
+
 def for_packet(packet: dict[str, Any], policy: Policy | None, key: str = PACKET_KEY) -> None:
     """Attach the owed block under `key` to an activation packet, counted inside its `limit_chars` but for `rules`. Never raises.
 
@@ -123,18 +151,18 @@ def for_packet(packet: dict[str, Any], policy: Policy | None, key: str = PACKET_
         packet.pop(key, None)
 
 
-def stamp(packet: dict[str, Any], policy: Policy | None) -> None:
-    """Name the policy digest in the token the packet returns, when its holder now holds the policy.
+def stamp(packet: dict[str, Any], policy: Policy | None, key: str = PACKET_KEY) -> None:
+    """Name the digest of the block carried under `key` in the token the packet returns, when its holder now holds it.
 
     A caller that was owed the block and did not get it is left unstamped, so the next request
     owes it again. Runs last, after every path that sets the token. Never raises.
     """
     token = packet.get("continuity")
-    if policy is None or not (policy.held or PACKET_KEY in packet) or not isinstance(token, str) or not token:
+    if policy is None or not (policy.held or key in packet) or not isinstance(token, str) or not token:
         return
     try:
         from . import working_set_runtime
 
-        packet["continuity"] = working_set_runtime.with_capture_policy(token, policy.digest)
+        packet["continuity"] = working_set_runtime.with_capture_policy(token, policy.digest, key)
     except Exception:  # noqa: BLE001 - optional guidance never breaks an activation
         log.debug("capture policy unavailable (non-fatal)", exc_info=True)

@@ -1034,7 +1034,11 @@
         },
         "why": {
           "type": "string",
-          "description": "Why the person wants it; kept with a notice change."
+          "description": "Why the person wants it; kept with a notice or domain change."
+        },
+        "domain": {
+          "type": "string",
+          "description": "A domain, to reset its saving value."
         },
         "detail": {
           "enum": [
