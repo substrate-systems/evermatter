@@ -50,7 +50,7 @@ The facets of a saved page SHALL be its `type`, its categories, its projects (`p
 
 ### Requirement: A declaration held in part suggests only for a silent page
 
-When no whole declaration holds, a collection SHALL be a candidate when the page holds at least one declared key, carries no value for every other declared key, and its title, page tags and unit tags share at least the minimum number of words with the declared claims. Words of row values SHALL NOT count towards it. The candidate with the most keys held wins, then the one that shares more claim words, and a tie is silent. The route SHALL be `moderate` and SHALL carry no `matched_predicates`.
+When no whole declaration holds, a collection SHALL be a candidate when the page holds at least one declared key, carries no value for every other declared key, and its title, tags, unit tags and an artifact's description share the minimum number of words with the declared claims. Words of row values SHALL NOT count. The candidate with the most keys held wins, then the one that shares more claim words, and a tie is silent. The route SHALL be `moderate` and SHALL carry no `matched_predicates`.
 
 #### Scenario: A note that lost its project may still belong
 - **WHEN** a note with `type: failure` and no project shares two declared words with a collection that declares `match: {type: [failure], project: [widget]}`
