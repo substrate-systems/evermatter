@@ -1098,7 +1098,18 @@ def authored_title(frontmatter: Any, body: str) -> str | None:
 
 
 def resolve_display_title(frontmatter: dict[str, Any], body: str, path: Path | str) -> str:
-    """Canonical display-title precedence shared by every read surface."""
+    """Canonical display-title precedence shared by every read surface.
+
+    A frontmatter `title` wins, then a skill page's `name` (`vault_skills.recognise`), then the first H1, then the
+    file stem. Every `SKILL.md` page shares its stem, so without the name a search lists each skill as "SKILL";
+    the name also outranks an H1 so that a link or a read by the skill's name finds its page.
+    """
+    declared = frontmatter.get("title") if isinstance(frontmatter, Mapping) else None
+    if declared is None or not str(declared).strip():
+        from . import vault_skills  # deferred: vault_skills imports this module
+
+        if skill := vault_skills.recognise(Path(path).as_posix(), frontmatter):
+            return skill.name
     title = authored_title(frontmatter, body)
     if title is not None:
         return title
@@ -7669,6 +7680,10 @@ def _batch_atomic_write_locked(
 
         with call_spans.span("commit_tail.census"):
             artifact_census.note_created(vault_root, replaced)
+        from . import context_catalogue
+
+        # A recall serves the catalogue's stored rows, so a skill page this batch wrote is folded once the command commits.
+        context_catalogue.fold_written_skills(vault_root, _under_vault(vault_root, replaced))
 
     if fast_receipt is not None:
         if canonical_commit_monotonic is None:  # pragma: no cover - receipt implies a batch
@@ -9551,6 +9566,18 @@ def walk_vault_md_admits(
     from .find_corpus import walk_entry_admits
 
     return walk_entry_admits(vault_root, path, listings, _walk_vault_md_entry)
+
+
+def _under_vault(vault_root: Path, paths: Iterable[Path]) -> list[str]:
+    """The vault-relative spelling of each path under `vault_root`; a path outside it is left out."""
+    root = Path(vault_root)
+    out = []
+    for path in paths:
+        try:
+            out.append(relative_posix(path, root))
+        except ValueError:
+            continue
+    return out
 
 
 def relative_posix(path: Path | str, anchor: Path) -> str:

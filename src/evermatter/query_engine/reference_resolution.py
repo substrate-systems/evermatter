@@ -61,15 +61,13 @@ def row_released(session, lookup, item_key: str) -> bool:
     """
     if lookup.uniform:
         return True
-    return _row_decided(session._authorization, session.connection, lookup.collection_id, item_key, session.check)
+    return _row_decided(session._authorization, lookup.collection_id, item_key, session.check)
 
 
-def _row_decided(operation, connection, collection_id: str, item_key: str, check: Callable[[], None]) -> bool:
+def _row_decided(operation, collection_id: str, item_key: str, check: Callable[[], None]) -> bool:
     check()
     try:
-        with closing(governance.iter_subjects(connection, collection_id, operation.logical_vault_id,
-                                              row_key=item_key, include_held=False,
-                                              include_sensitivity=operation.include_sensitivity)) as subjects:
+        with closing(operation.iter_subjects(collection_id, row_key=item_key, include_held=False)) as subjects:
             subject = next(subjects, None)
         return subject is not None and operation.decision(subject).level >= 6
     except (ValueError, TypeError, collections.CollectionError):
@@ -141,9 +139,7 @@ def decide_release(operation, connection, collection_id: str, wanted: list[int],
             check()
             return released
     try:
-        with closing(governance.iter_subjects(connection, collection_id, operation.logical_vault_id,
-                                              row_ids=wanted, include_held=False,
-                                              include_sensitivity=operation.include_sensitivity)) as subjects:
+        with closing(operation.iter_subjects(collection_id, row_ids=wanted, include_held=False)) as subjects:
             for subject in subjects:
                 check()
                 decided.add(subject.row_id)
@@ -157,7 +153,7 @@ def decide_release(operation, connection, collection_id: str, wanted: list[int],
         f"SELECT row_id, item_key FROM {items} WHERE row_id IN (SELECT value FROM json_each(?))",
         (json.dumps(left),)).fetchall())
     return released | {row_id for row_id in left
-                       if row_id in keys and _row_decided(operation, connection, collection_id, keys[row_id], check)}
+                       if row_id in keys and _row_decided(operation, collection_id, keys[row_id], check)}
 
 
 @dataclass(frozen=True, slots=True)

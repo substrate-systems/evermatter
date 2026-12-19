@@ -89,6 +89,7 @@ from . import (
     retrieval_models,
     semantic_census,
     serving_vault,
+    skill_notes,
     source_capture,
     source_corrections,
     upload_tokens,
@@ -120,6 +121,7 @@ from . import episode_workflow as episode_workflow_module
 from . import epistemic_graph as epistemic_graph_module
 from . import evolution as evolution_module
 from . import find as find_module
+from . import find_corpus as find_corpus_module
 from . import foreground_priority as foreground_priority_module
 from . import freshness as freshness_module
 from . import get_page as get_page_module
@@ -939,9 +941,9 @@ def op_bootstrap(
     Reads no vault content. Full includes the public reference index.
 
     Args:
-        profile: compact, full, diagnostics, or session (needs installed skill digest).
+        profile: compact, full, diagnostics, or session (needs the installed skill's skill_contract).
         workflow: Context label only.
-        skill_contract: Session digest; missing/stale returns compact plus session_profile_unavailable.
+        skill_contract: The release in the installed skill's metadata; missing/stale returns compact plus session_profile_unavailable.
         section: Compact block name; index lists available blocks.
         topic: A listed tool, a door or one door operation; returns its arguments and an example
             instead of the contract.
@@ -2580,29 +2582,27 @@ def op_bootstrap(
     due_block: dict | None = None
     due_unavailable = False
     budget = request_budget_module.current()
-    check = request_budget_module.nearest_checkpoint()
     try:
         from . import due_state as due_state_module
 
-        if not request_budget_module.skipped_at_deadline(due_stage):
-            with request_budget_module.checking(check), egress_module.disclosure_boundary(vault_root, "bootstrap"):
+        with request_budget_module.optional_read(
+            due_stage, reserve=request_budget_module.DELIVERY_RESERVE_SECONDS,
+        ) as run:
+            if run:
+                with egress_module.disclosure_boundary(vault_root, "bootstrap"):
+                    pending_due = due_state_module.served(vault_root)
                 request_budget_module.checkpoint()
-                due_block = due_state_module.served(vault_root)
-                request_budget_module.checkpoint()
+                due_block = pending_due
         if due_block is not None:
             # Attached unconditionally, and RECORDED only where the full block is
             # actually handed over (see the end of this function): the compact core
             # serves a counts summary, and recording that as the delivery would burn
             # the session's one emission, so the next recall would omit the list.
             payload["due_state"] = due_block
-    except request_budget_module.ReadBudgetExhausted:
-        if budget is None:
-            raise
-        # A busy read stops at once, with time left; the list is the only thing lost, never the instructions.
-        due_block = None
-        budget.note_truncated(due_stage)
     except Exception:  # noqa: BLE001 — a due-state count never breaks a bootstrap
         log.debug("due-state projection unavailable for bootstrap", exc_info=True)
+        if budget is not None and budget.remaining() <= 0:
+            budget.note_truncated(due_stage)
         # Said, so a lost list never reads as a vault with nothing due.
         due_unavailable = True
     try:
@@ -2753,7 +2753,7 @@ def _session_bootstrap_projection(compact: dict) -> dict:
         if key in compact:
             session[key] = compact[key]
     session["loaded_operating_rules_prerequisite"] = (
-        "The installed skill operating rules are loaded and match skill_contract."
+        "The installed skill operating rules are loaded and carry this server's release in skill_contract."
     )
     session["compact_fallback"] = (
         "Request profile='compact' when local operating rules are unavailable or stale."
@@ -3601,14 +3601,6 @@ def op_find(
             info = readiness_module.warming_info() or {}
             # Null outside the warm-up window (a recall build): not zero seconds.
             warming["since_s"] = info.get("since_s")
-    # Degraded marker: a semantic lane FAILED post-warm (not merely deferred) so
-    # the hits are a silently weaker ranking — vector→BM25, or every-lane-empty→
-    # keyword. Distinct from `warming`: warming is the transient, expected boot
-    # window; `degraded` means a lane broke (e.g. a corrupt embedding sidecar or
-    # a crashing model) and the fallback should be investigated, not waited out.
-    if restricted:
-        # Whether any lane matched is decided over the whole corpus.
-        failed = [component for component in failed if component != "keyword"]
     if registry_lag:
         # Keep simultaneous lane failures when the registry notice marks a parser pass.
         failed = [*failed, *registry_lag.pop("degraded", ())]
@@ -5219,6 +5211,7 @@ def op_edit(
     relation_review_reason: str | None = None,
     identity_decision: dict | None = None,
     retire_units: list[str] | None = None,
+    revision: str | None = None,
 ) -> dict:
     """Lightweight in-place edit of a page (body, tags, a surgical snippet,
     a batch, an opinion row, or one frontmatter field).
@@ -5323,6 +5316,8 @@ def op_edit(
             validate-only semantic preflight.
         relation_review_reason: Audit reason for reviewed-none.
         retire_units: Exact unit references this body edit may remove.
+        revision: Revert mode: a revision's `version` from a history read. Restores the page,
+            body and frontmatter, as it stood before that change.
 
     Returns:
         Shape varies by mode (take-row -> {path, row, warnings};
@@ -5363,6 +5358,7 @@ def op_edit(
         ("edits", edits is not None),
         ("row_key", row_key is not None),
         ("field", field is not None),
+        ("revision", revision is not None),
         )
         if on
     ]
@@ -5375,8 +5371,23 @@ def op_edit(
     if retire_units and (row_key is not None or field is not None):
         raise ValueError("INVALID_EDIT: retire_units applies to body edits")
     retired = tuple(retire_units or ())
+    if revision is not None and (retired or new_body is not None or tags is not None or old_string is not None or heading is not None):
+        raise ValueError("INVALID_EDIT: a revert restores a whole revision; send it without other edits")
     try:
-        if edits is not None:
+        if revision is not None:
+            result = edit_module.revert(
+                vault_root,
+                path=path,
+                why=why,
+                revision=revision,
+                expected_hash=expected_hash,
+                validate_only=validate_only,
+                semantic_transition_token=transition_token,
+                relation_disposition=relation_disposition,
+                relation_review_hash=relation_review_hash,
+                relation_review_reason=relation_review_reason,
+            )
+        elif edits is not None:
             result = multi_edit_module.multi_edit(
                 vault_root,
                 path=path,
@@ -6242,7 +6253,8 @@ def op_note(
     suggested next actions. Treat it as write-shape feedback, not semantic truth.
 
     Args:
-        summary: Optional one-line page description, at most 1024 characters.
+        summary: Optional one-line page description, at most 1024 characters; a skill's
+            required description.
         topics: Domain key or list of keys; new keys register with this write.
         content: Markdown body written after frontmatter. The writer adds or
             normalizes the leading `# <title>` H1, followed by the section
@@ -6334,6 +6346,14 @@ def op_note(
         validation failure, raises a structured error with code=INVALID_NOTE,
         the missing fields, and the reason.
     """
+    skill_type = note_types.Basis(vault_root).resolve(note_type).note_type
+    if skill_type is not None and note_types.agent_skill(skill_type):
+        # A skill is an Agent Skills page, not a compiled note, so it takes the file writer's path.
+        arguments = {name: value for name, value in locals().items() if name not in {"vault_root", "skill_type"}}
+        try:
+            return skill_notes.create(vault_root, skill_type, arguments)
+        except create_file_module.CreateFileError as e:
+            raise ValueError(_leaf_error_message(e)) from e
     result = _invoke_note(
         vault_root,
         content=content,
@@ -8678,6 +8698,11 @@ def _op_activate_context_body(
             # Maps never inherit an anchors token through the wrapper's abstention carry.
             packet["generation"]["continuity_thread"] = "absent"
             packet["generation"]["conversation"] = working_set_conversation_module.ABSENT
+            from . import skills_context, vault_skills
+
+            if reason == working_set_runtime_module.WARMING and vault_skills.enabled():
+                # A warming recall lists no skill yet: say the listing may be missing some, never that there are none.
+                packet["skills"] = skills_context.behind_block()
         return packet
 
     packet_mode = working_set_runtime_module.activation_packet_mode()
@@ -8760,8 +8785,11 @@ def _op_activate_context_body(
     #   - LIVE and MATCHING: `require_live_recall=True` resolves from the live
     #     registry with no walk — the ordinary fast path, unchanged.
     managed_runtime = readiness_module.runtime_managed()
-    event_indexes_on = freshness_module.event_indexes_enabled()
-    recall_live = freshness_module.recall_is_live(vault_root, "kb")
+    # A store-mode vault's snapshot is its recall projection: it has no registry to seed, wait
+    # for or prove live, so none of the three cases above applies (D3).
+    store_mode = find_corpus_module.store_serves(vault_root)
+    event_indexes_on = not store_mode and freshness_module.event_indexes_enabled()
+    recall_live = not store_mode and freshness_module.recall_is_live(vault_root, "kb")
     # One warm-up deadline for this turn, shared by the seed wait here and the identity wait in
     # readiness below, so the two waits never add up to more than it. It is set by the first wait
     # that needs it, so a warm process reads nothing more of its budget than before.
@@ -8919,6 +8947,7 @@ def _op_activate_context_body(
                     abstain=_abstain,
                     trigger=trigger,
                     conversation=conversation,
+                    intent_resolution=intent_resolution,
                     caller=caller,
                 )
             # Served or abstained, before `serve` or inside it: `turn_leads` alone turns the outcome into a state.
@@ -8985,13 +9014,19 @@ def _op_activate_context_body(
                     )
                 # Optional slice work must not stop the built map reaching its final authorization check.
                 with find_types.timing_span(timings, "working_set.guard"):
+                    # The slice's guard ran earlier, so the human-intent evidence is checked again here.
                     guarded = egress_module.guard_working_set(
-                        vault_root, packet, egress_module.AnnotatedHits(hits=[]), purpose=purpose
+                        vault_root, packet, egress_module.AnnotatedHits(hits=[]), purpose=purpose,
+                        intent_resolution=intent_resolution,
                     )
             if guarded is None:
+                if intent_resolution is not None:
+                    intent_resolution["status"] = "unavailable"
                 return _abstain(activation_result_module.WITHHELD, carry_thread=False)
             packet = guarded
         except Exception:  # noqa: BLE001 - an unreadable map never grants disclosure
+            if intent_resolution is not None:
+                intent_resolution["status"] = "unavailable"
             log.warning("activation map unavailable; abstaining", exc_info=True)
             return _abstain(activation_result_module.UNAVAILABLE)
         if "domain_profiles" in packet:
@@ -9458,8 +9493,7 @@ def _resolve_read_page(vault_root: Path, value: str) -> str:
             request_budget_module.checking(request_budget_module.nearest_checkpoint()),
         ):
             return page_names_module.resolve_page(vault_root, value, serve_stale=True)
-    except request_budget_module.ReadBudgetExhausted:
-        # A BaseException: uncaught, the MCP middleware re-raises it for a call that bound no checkpoint.
+    except (request_budget_module.ReadBudgetExhausted, page_names_module.PageLookupDeadline):
         budget.note_truncated(_READ_PAGE_LOOKUP_STAGE)
         raise page_names_module.PageLookupDeadline() from None
 
@@ -9485,6 +9519,7 @@ def read_memory_stored(
     relationship_after: tuple[str, str] | None = None,
     expand_embeds: bool = False,
     pending_write_refs: list[str] | None = None,
+    for_edit: bool = False,
 ) -> dict:
     """Read a page, exact unit, evermatter://map view, or topic brief.
 
@@ -9512,6 +9547,8 @@ def read_memory_stored(
         expand_embeds: Include the contents of up to 64 units embedded by this page.
         pending_write_refs: Up to five refs from your earlier saves. The reply lists only those still
             waiting; a ref it leaves out may be saved or failed, so read that ref to check.
+        for_edit: Serve a switched-off skill's text, only to show, edit or revert it. The agent's read
+            (`op_read_memory`) applies it; an internal reader always gets the text.
     """
     from .vault_store import read as store_read
 
@@ -9696,7 +9733,10 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
     with principal_module.declared_purpose_scope(options.get("purpose")):
         result = _with_cited_by(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))
         # Before the links are shown by title: the block reads the stored path-form links of a skill's steps.
-        result = _with_skill_block(vault_root, result, purpose=options.get("purpose"))
+        result = _with_skill_block(
+            vault_root, result, purpose=options.get("purpose"), for_edit=bool(options.get("for_edit")),
+            frontmatter_only=bool(options.get("frontmatter_only")), brief=bool(options.get("brief")),
+        )
         # Before the links are shown by title, as the block above: the links are read from the stored body.
         result = _with_picture_pointers(
             vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")), purpose=options.get("purpose"),
@@ -9717,24 +9757,61 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
 
 op_read_memory.__name__ = op_read_memory.__qualname__ = "op_read_memory"
 
-def _with_skill_block(vault_root: Path, result: dict, *, purpose: str | None) -> dict:
+def _with_skill_block(
+    vault_root: Path, result: dict, *, purpose: str | None, for_edit: bool = False, frontmatter_only: bool = False,
+    brief: bool = False,
+) -> dict:
     """`result` with the `skill` block when it is a page read released in full whose page is a vault skill.
 
-    The block says how to follow the skill and lists the skills its body links (`skill_block`). A reply of
-    another kind, a frontmatter-only read and a page below full release carry none.
+    The block says how to follow the skill and lists the skills its body links (`skill_block`). A frontmatter-only
+    read and a brief whose seed is a skill carry the mode fields alone (`skill_block.settings_for_page`): an agent
+    asked to switch a skill off read it these ways and, seeing no switch, never found one. A reply of another kind
+    and a page below full release carry none. A switched-off skill's read leaves its text out unless it was made
+    `for_edit` (`skill_block.without_text`).
     """
+    if brief:
+        return _with_brief_skill_settings(vault_root, result, purpose=purpose, for_edit=for_edit)
     body, frontmatter, path = result.get("body"), result.get("frontmatter"), result.get("path")
     if (
-        not isinstance(body, str)
+        not (isinstance(body, str) or frontmatter_only)
         or not isinstance(frontmatter, Mapping)
         or not isinstance(path, str)
         or result.get("release_level", egress_module.LEVEL_FULL) != egress_module.LEVEL_FULL
     ):
         return result
     try:
-        block = skill_block_module.for_page(vault_root, path, frontmatter, body, purpose=purpose)
+        if frontmatter_only:
+            block = skill_block_module.settings_for_page(vault_root, path, frontmatter, for_edit=for_edit)
+        else:
+            block = skill_block_module.for_page(
+                vault_root, path, frontmatter, body, purpose=purpose, for_edit=for_edit,
+            )
     except Exception:  # noqa: BLE001 - a skill block never breaks a page read; the page is served without it
         log.debug("skill block: page read block unavailable", exc_info=True)
+        return result
+    if block is None:
+        return result
+    return {**skill_block_module.without_text(result, block, for_edit=for_edit), "skill": block}
+
+
+def _with_brief_skill_settings(vault_root: Path, result: dict, *, purpose: str | None, for_edit: bool) -> dict:
+    """A brief `result` with the seed's skill mode fields when its seed is a vault skill released in full.
+
+    The terminal guard still decides the seed (`topic_brief.guard_response`): a brief it withholds is served
+    unavailable, without these fields.
+    """
+    seed = result.get("seed")
+    path = seed.get("path") if isinstance(seed, Mapping) else None
+    # A skill page's file name is fixed by the Agent Skills format, so any other seed costs no read.
+    if not isinstance(path, str) or not vault_skills_module.names_skill_file(path):
+        return result
+    try:
+        if egress_module.release_level_for(vault_root, path, purpose=purpose, record=False) != egress_module.LEVEL_FULL:
+            return result
+        frontmatter = get_page_module.get_page(vault_root, path=path).frontmatter
+        block = skill_block_module.settings_for_page(vault_root, path, frontmatter, for_edit=for_edit)
+    except Exception:  # noqa: BLE001 - the mode fields never break a brief; the brief is served without them
+        log.debug("skill block: brief settings unavailable", exc_info=True)
         return result
     return result if block is None else {**result, "skill": block}
 
@@ -9964,7 +10041,8 @@ def op_remember(
     Details: references/writing.md.
 
     Args:
-        summary: Optional one-line page description, at most 1024 characters.
+        summary: Optional one-line page description, at most 1024 characters; a skill's
+            required description.
         topics: Domain key or list of keys; new keys register with this write.
         content: Markdown body after frontmatter.
         note_type: research-note, insight, failure, pattern, experiment, or production-log.
@@ -17184,6 +17262,8 @@ def op_record_memory(
         "discard",
         "import",
         "history",
+        "refresh_source",
+        "deliver_list",
     ],
     collection: str | None = None,
     title: str | None = None,
@@ -17232,6 +17312,7 @@ def op_record_memory(
     effective_at: str | None = None,
     corrects: str | None = None,
     timeline: dict[str, Any] | None = None,
+    connection: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence.
 
@@ -17267,6 +17348,7 @@ def op_record_memory(
         effective_at: Append, update or bulk_upsert on a store collection: when the values took effect, a date or an RFC 3339 instant with offset, no later than the write; omitted, the write time (basis `written`). A row's own effective_at wins on bulk_upsert.
         corrects: Update only: the transition_id of the write whose point this update replaces.
         timeline: Query only, store collections: one field's spans of values over effective time, {field, value?, at? or from?/to?, changes?}.
+        connection: refresh_source {provider, account?}: fetch new items into the connected collection; account once. deliver_list {provider, destination?, description?} with title and rows.
     """
     result = record_memory_module.record_memory(
         vault_root,
@@ -17318,6 +17400,7 @@ def op_record_memory(
         effective_at=effective_at,
         corrects=corrects,
         timeline=timeline,
+        connection=connection,
     )
     # An item write answers `outcome: committed`; a bulk upsert answers `committed: true`. An import starts a job whose
     # batches commit later, outside this call, so the write log does not attribute them (method-use-evidence spec).
@@ -17672,7 +17755,21 @@ def invocation_writes_outside_writer(command: Command, kwargs: dict[str, Any]) -
         return True
     if invocation_dispatches_write(command, kwargs):
         return True
+    if invocation_writes_outward(command, kwargs):
+        return True
     return command.name == "transfer_artifact" and kwargs.get("operation") == "cancel"
+
+
+def invocation_writes_outward(command: Command, kwargs: dict[str, Any]) -> bool:
+    """Whether a write changes only a provider outside the vault, so it never waits for the store thread.
+
+    It stays a write for the tool's effect and the read-only cell: a delivery hands a list to another service.
+    """
+    operations = operation_entries.OPERATIONS.get(command.name)
+    if operations is None or operations.selector is None:
+        return False
+    action = kwargs.get(operations.selector)
+    return any(entry.outward and entry.matches(action, kwargs) for entry in operations.entries)
 
 
 #: The selector adapters whose read form previews or plans a write: a closed set of the registry (egress adapters).
@@ -17739,6 +17836,10 @@ def invocation_dispatches_write(command: Command, kwargs: dict[str, Any]) -> boo
     """
     from . import write_intake_redeem
 
+    if command.name == "record_memory" and kwargs.get("action") == "refresh_source":
+        # The fetch runs outside the writer; its preserve, manifest revision and import start are each their own keyed
+        # call (`source_refresh`), which takes the boundary as a direct call does.
+        return True
     return command.name == "triage_memory" and kwargs.get("action") == write_intake_redeem.ACTION
 
 
@@ -17747,7 +17848,10 @@ def invocation_held_here(command: Command, kwargs: dict[str, Any]) -> str | None
 
     A redeem's kept save and a cancel's upload ids exist only here, so a read-only refusal names no primary for them.
     """
-    if invocation_dispatches_write(command, kwargs):
+    from . import write_intake_redeem
+
+    # Only a redeem holds a kept save here; a refresh holds nothing, so its refusal names the primary as a write does.
+    if command.name == "triage_memory" and kwargs.get("action") == write_intake_redeem.ACTION:
         return "A kept save"
     if command.name == "transfer_artifact" and kwargs.get("operation") == "cancel":
         return "A held upload"
@@ -18217,12 +18321,20 @@ def _new_note_refusal(
     profile_refusal: Callable[[Path, str, Mapping[str, Any], note_types.Basis], None],
     *,
     profile_first: bool,
+    writes_skills: bool = False,
 ) -> Callable[[Path, Mapping[str, Any], Any], Exception | None]:
     """The check before queueing for a save that writes a new note: the note type itself, the fields that the
-    type requires (`note.type_field_refusal`), and the save's profile refusal, in the order its commit runs them."""
+    type requires (`note.type_field_refusal`), and the save's profile refusal, in the order its commit runs them.
+
+    With `writes_skills`, a skill type gets the skill writer's own refusal (`skill_notes.refusal`), as its commit
+    does; any other save of a skill type gets the note type check, which refuses it as the commit does.
+    """
 
     def refusal_of(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
         basis = note_types.Basis(vault_root)
+        if writes_skills and _skill_type(basis, arguments) is not None:
+            found = skill_notes.refusal(_arguments_with_defaults(operation, arguments))
+            return None if found is None else ValueError(_leaf_error_message(found))
         if (refusal := _note_type_value_refusal(vault_root, arguments, budget, basis=basis)) is not None:
             return refusal
         leaf = _arguments_with_defaults(operation, arguments)
@@ -18272,8 +18384,21 @@ def _profile_successor_refusal(
     )
 
 
+def _skill_type(basis: note_types.Basis, arguments: Mapping[str, Any]) -> note_types.NoteType | None:
+    """The save's note type when it is one that saves skills (`note_types.agent_skill`), else None."""
+    if (note_type := arguments.get("note_type")) is None:
+        return None
+    try:
+        definition = basis.resolve(note_type).require()
+    except note_types.NoteTypeUnavailable:
+        return None
+    return definition if definition is not None and note_types.agent_skill(definition) else None
+
+
 #: A `remember` commit validates the fields first; a replacement refuses a profile first.
-_note_value_refusal = _new_note_refusal(op_remember, _unreviewed_profile_refusal, profile_first=False)
+_note_value_refusal = _new_note_refusal(
+    op_remember, _unreviewed_profile_refusal, profile_first=False, writes_skills=True
+)
 _replacement_value_refusal = _new_note_refusal(op_replace_memory, _profile_successor_refusal, profile_first=True)
 
 
@@ -19964,7 +20089,7 @@ def validate_operation_entries(commands: Iterable[Command] | None = None) -> Non
 def _reads_in_coverage(command: Command, kwargs: dict[str, Any]) -> bool:
     """The lease's own classification; a call that writes through its dispatch is a write."""
     reads = invocation_is_read_only(command, kwargs)
-    return reads and not invocation_dispatches_write(command, kwargs)
+    return reads and not invocation_dispatches_write(command, kwargs) and not invocation_writes_outward(command, kwargs)
 
 
 def _build_product_commands() -> tuple[Command, ...]:

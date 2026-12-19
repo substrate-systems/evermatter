@@ -56,7 +56,12 @@ def test_a_skill_read_says_how_to_follow_it_and_lists_the_skill_a_step_links(ski
 
     block = _block(skills_vault, MEETING)
 
-    assert block == {"follow": skill_block.FOLLOW, "skills": [{"name": "check-earlier-notes", "ref": CHECK}]}
+    assert block == {
+        "follow": skill_block.FOLLOW,
+        "skills": [{"name": "check-earlier-notes", "ref": CHECK}],
+        "mode": "default",
+        "mode_change": skill_block.MODE_CHANGE,
+    }
 
 
 def test_a_page_that_is_no_skill_carries_no_block(skills_vault):
@@ -152,7 +157,9 @@ def test_a_switched_off_skill_a_live_skill_links_is_left_out_of_its_list(skills_
     _skill_page(skills_vault, MEETING, "meeting", "1. Run [[Skills/check-earlier-notes/SKILL]].\n")
     _refresh(skills_vault)
 
-    assert _block(skills_vault, MEETING) == {"follow": skill_block.FOLLOW, "skills": []}
+    assert _block(skills_vault, MEETING) == {
+        "follow": skill_block.FOLLOW, "skills": [], "mode": "default", "mode_change": skill_block.MODE_CHANGE,
+    }
 
 
 def test_reading_a_switched_off_skill_by_its_path_says_it_is_off_and_lists_nothing(skills_vault):
@@ -162,7 +169,9 @@ def test_reading_a_switched_off_skill_by_its_path_says_it_is_off_and_lists_nothi
 
     block = _block(skills_vault, MEETING)
 
-    assert block == {"switched_off": skill_block.SWITCHED_OFF, "skills": []}
+    assert block == {
+        "switched_off": skill_block.SWITCHED_OFF, "skills": [], "mode": "disabled", "mode_change": skill_block.MODE_CHANGE,
+    }
     assert "follow" not in block
 
 

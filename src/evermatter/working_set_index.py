@@ -155,7 +155,8 @@ log = logging.getLogger(__name__)
 #: v15 (`fix/recall-plan-anchor-row-release`) stores the canonical row ref of a plan anchor whose row lives in the
 #: collection store in `anchor_rows`: recall releases that anchor through the store's row decision, so an older
 #: sidecar holds no identity and must rebuild once.
-SCHEMA_VERSION = 15
+# Refresh project membership even when the page bytes have not changed.
+SCHEMA_VERSION = 16
 SIDECAR_NAME = ".working-set.sqlite"
 DISABLE_ENV = "EVERMATTER_DISABLE_WORKING_SET"
 _TRUE = frozenset({"1", "true", "yes", "on"})
@@ -1289,7 +1290,8 @@ def _page_entry(
     )
     head = _below_managed_root(rel).split("/", 1)[0]
     projects = (
-        tuple(find_corpus.all_projects(frontmatter)) if head not in _RAW_MATERIAL_FOLDERS else ()
+        tuple(sorted(find_corpus.all_projects(frontmatter)))
+        if head not in _RAW_MATERIAL_FOLDERS else ()
     )
     kind = _page_anchor_kind(rel, frontmatter, conventions=conventions)
     anchor: dict[str, Any] | None = None
@@ -2923,6 +2925,23 @@ class WorkingSetIndex:
         except sqlite3.Error:
             return set(), False
         return paths, complete
+
+    def anchor_rows_by_id(self, anchor_ids: Iterable[str]) -> tuple[tuple[str, str, str], ...] | None:
+        """Read the identity, path and kind of the named anchors. None means the projection could not be read."""
+        if disabled():
+            return ()
+        try:
+            with closing(sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=0)) as conn:
+                return tuple(conn.execute(
+                    """
+                    SELECT anchors.anchor_id, anchors.path, anchors.kind
+                    FROM json_each(?) AS wanted
+                    JOIN anchors ON anchors.anchor_id = wanted.value
+                    """,
+                    (json.dumps(list(anchor_ids)),),
+                ))
+        except sqlite3.Error:
+            return None
 
     def anchors(self) -> tuple[AnchorRow, ...]:
         """Every anchor row, copy-on-write cached on the sidecar's write token."""

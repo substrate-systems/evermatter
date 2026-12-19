@@ -24,7 +24,10 @@ Output is `plugins/cloud/generated/`: Claude's fixed HTTP `.mcp.json` and
 `.claude-plugin/plugin.json`, OpenAI's portable Agent Plugins 1.0 `plugin.json`
 and `mcp.json`, complete canonical skills, public assets, one deterministic ZIP
 per edition, and `release.json`. Check regenerates into temporary storage and rejects drift,
-missing/extra files and symlinks. A valid bundle is not proof of native behaviour.
+missing/extra files and symlinks. Only a release writes the ZIPs and `release.json`: the build replaces them
+when the project version changes, and leaves them alone until then. The release rebuilds them and compares
+before it tags. On main they can be newer than the published ones, so run `readiness` from a release tag. To
+build the ZIPs of your own tree, pass `--output <folder>`. A valid bundle is not proof of native behaviour.
 
 Claude has three editions. The directory edition, `generated/claude`, contains
 skills, the remote MCP connection, the icon, README and LICENSE. The Claude
@@ -151,7 +154,7 @@ Normalize observations without changing arguments, results or user turns:
   "surface": "codex",
   "conversation_id": "native-session-id",
   "observed_at": "2026-09-30T12:00:00Z",
-  "identity": {"version": "source-release", "skill_contract": "digest", "corpus_digest": "digest", "profile": "product-cloud", "resource": "https://mcp.evermatter.ai/mcp"},
+  "identity": {"version": "source-release", "skills_digest": "digest", "corpus_digest": "digest", "profile": "product-cloud", "resource": "https://mcp.evermatter.ai/mcp"},
   "package_sha256": "installed-archive-digest",
   "marker": "unique-synthetic-marker",
   "plugin_enabled": true,

@@ -22,7 +22,7 @@ def test_plugin_connects_to_the_server_and_carries_the_hooked_edition() -> None:
     # A wrong URL, a leftover placeholder, a dropped hook or skill, or a manifest
     # claude.ai rejects all leave the user with an upload that does not work.
     built = zipfile.ZipFile(io.BytesIO(self_hosted_plugin.build("https://kb.example.com/")))
-    hooked = zipfile.ZipFile(REPO_ROOT / "plugins/cloud/generated/claude-hooks.zip")
+    hooked = REPO_ROOT / "plugins/cloud/generated/claude-hooks"
 
     assert json.loads(built.read(".mcp.json")) == {
         "mcpServers": {"evermatter": {"type": "http", "url": "https://kb.example.com/mcp"}}
@@ -38,11 +38,12 @@ def test_plugin_connects_to_the_server_and_carries_the_hooked_edition() -> None:
     for name in built.namelist():
         assert b".invalid" not in built.read(name), name
         assert package_skills.RELEASE_PLACEHOLDER.encode() not in built.read(name), name
-    carried = [name for name in hooked.namelist() if name.startswith(("hooks/", "skills/"))]
+    files = [path.relative_to(hooked).as_posix() for path in hooked.rglob("*") if path.is_file()]
+    carried = [name for name in files if name.startswith(("hooks/", "skills/"))]
     assert any(name.startswith("hooks/") for name in carried)
     assert any(name.startswith("skills/") for name in carried)
     for name in carried:
-        assert built.read(name) == hooked.read(name), name
+        assert built.read(name) == (hooked / name).read_bytes(), name
 
 
 def test_plugin_name_stays_valid_and_distinct_for_long_hosts() -> None:
