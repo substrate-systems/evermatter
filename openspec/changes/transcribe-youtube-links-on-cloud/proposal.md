@@ -22,4 +22,4 @@ A Cloud user who saves a video link gets a citation without the words the video 
 
 The artifact broker owns the supplier connection, its credit ledger and the shared store. The cell still owns each Source, its discussion and its access rules. The Cloud platform owns eligibility and allowance configuration.
 
-Reuse the canonical address and part model from `ingest-media-links`. Reuse the earlier supplier branch's broker boundary and loopback evidence. Search, additional platforms, media files, speech recognition and supplier activation have their own decisions. This change carries no purchase or activation.
+Reuse the canonical address and part model from `ingest-media-links` and the request contract from `choose-video-text-parts`. The Substrate gateway issues a distinct grant for the supplier route. Reuse the earlier supplier branch's broker boundary and loopback evidence. Search, additional platforms, media files, speech recognition and supplier activation have their own decisions. This change carries no purchase or activation.
