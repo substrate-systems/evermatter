@@ -942,9 +942,9 @@ def op_bootstrap(
     Reads no vault content. Full includes the public reference index.
 
     Args:
-        profile: compact, full, diagnostics, or session (needs installed skill digest).
+        profile: compact, full, diagnostics, or session (needs the installed skill's skill_contract).
         workflow: Context label only.
-        skill_contract: Session digest; missing/stale returns compact plus session_profile_unavailable.
+        skill_contract: The release in the installed skill's metadata; missing/stale returns compact plus session_profile_unavailable.
         section: Compact block name; index lists available blocks.
         topic: A listed tool, a door or one door operation; returns its arguments and an example
             instead of the contract.
@@ -2754,7 +2754,7 @@ def _session_bootstrap_projection(compact: dict) -> dict:
         if key in compact:
             session[key] = compact[key]
     session["loaded_operating_rules_prerequisite"] = (
-        "The installed skill operating rules are loaded and match skill_contract."
+        "The installed skill operating rules are loaded and carry this server's release in skill_contract."
     )
     session["compact_fallback"] = (
         "Request profile='compact' when local operating rules are unavailable or stale."
