@@ -356,6 +356,10 @@ def test_a_link_to_a_page_the_caller_cannot_read_never_shows_and_cannot_filter_o
     assert _stored(released_rows) == [{"id": "linked", "related": link}, {"id": "unlinked"},
                                       {"id": "bare", "related": bare}]
     assert released_groups == [{"rows": 1}, {"related": bare, "rows": 1}, {"related": link, "rows": 1}]
+    # A row that leaves out the declared `id` must not show its row id as that field's value.
+    unnamed = tool(store, "record_memory", action="query", collection=SUMMARY_CID,
+                   query={"version": 1, "select": ["count"]})["rows"]
+    assert all({"id", "row_id"} & set(row) == {"row_id"} for row in unnamed)
     # Withheld, the linked row reads exactly like its unlinked twin and joins the absent-link group.
     withheld = ([{"id": "linked"}, {"id": "unlinked"}, {"id": "bare", "related": bare}],
                 [{"rows": 2}, {"related": bare, "rows": 1}])
