@@ -442,6 +442,7 @@ def test_fused_raw_record_path_is_refused_before_page_cache_hydration(
         vault,
         query="raw",
         query_norm="raw",
+        recall=find_module._KeywordRecall(),
         types=None,
         projects=None,
         tags=None,

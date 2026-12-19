@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -77,8 +78,11 @@ class RetrievalTrace:
 
     def record_keyword_hits(
         self, hits: list[Any], *, filter_only: bool, ranks: dict[str, int] | None = None,
+        answered_by: Collection[str] = (), linked: Collection[str] = (),
     ) -> None:
-        lane = "filtered_most_recent" if filter_only else "keyword"
+        """`answered_by` names the steps beyond the literal match that shaped the answer, and `linked` the
+        hits that no lane matched: each is the successor of the hit after it (`find._KeywordRecall`)."""
+        lane = "filtered_most_recent" if filter_only else "bm25" if "bm25" in answered_by else "keyword"
         reason = "empty_query" if filter_only else "requested_mode_keyword"
         self.effective_mode = "filter_only" if filter_only else "keyword"
         self.fusion_profile = None
@@ -95,8 +99,11 @@ class RetrievalTrace:
                 else {"name": "rank", "direction": "lower", "rounding": "none"}
             ),
         }
+        if lane == "bm25":
+            self.lane_profiles["keyword"] = {"status": "available_nonmatching"}
         self.final_ordering = {
-            "sort": [
+            # BM25 rank, or a successor placed ahead of its page, is an order that no page field shows.
+            "sort": [{"field": f"{lane}_rank", "direction": "ascending"}] if answered_by else [
                 {"field": "updated", "direction": "descending"},
                 {"field": "path", "direction": "descending"},
             ]
@@ -113,9 +120,9 @@ class RetrievalTrace:
             if ranks is not None:
                 rank = ranks[hit.path]
             self.evidence_by_id[hit.path] = {
-                "lanes": {lane: {"rank": rank}},
-                "ordering_path": [{"stage": lane, "rank": rank}],
-                "final_sort_tuple": [hit.updated, hit.path],
+                "lanes": {} if hit.path in linked else {lane: {"rank": rank}},
+                "ordering_path": [{"stage": "successor" if hit.path in linked else lane, "rank": rank}],
+                "final_sort_tuple": [rank] if answered_by else [hit.updated, hit.path],
                 "tie_breaks": {"path": hit.path},
             }
 
@@ -125,11 +132,15 @@ class RetrievalTrace:
         *,
         lane_profiles: dict[str, dict[str, Any]],
         ranks: dict[str, int] | None = None,
+        answered_by: Collection[str] = (),
+        linked: Collection[str] = (),
     ) -> None:
-        self.record_keyword_hits(hits, filter_only=False, ranks=ranks)
-        keyword_profile = self.lane_profiles["keyword"]
+        self.record_keyword_hits(hits, filter_only=False, ranks=ranks, answered_by=answered_by, linked=linked)
+        fallback_profiles = {
+            lane: self.lane_profiles[lane] for lane in ("keyword", *(("bm25",) if "bm25" in answered_by else ()))
+        }
         self.lane_profiles.update(lane_profiles)
-        self.lane_profiles["keyword"] = keyword_profile
+        self.lane_profiles.update(fallback_profiles)
         self.effective_mode = "keyword_fallback"
         self.rerank_profile.update(
             decision="skipped",
