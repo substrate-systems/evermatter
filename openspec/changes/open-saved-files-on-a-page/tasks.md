@@ -1,7 +1,7 @@
 ## 1. The phone probe, before sections 3, 4 and 5
 
 - [ ] 1.1 Build the probe of D13 outside the repository. Give it the real cookie, byte ranges, timed cut, sign-in link and headers, and each fallback. Give it its own port and temporary tunnel. Ask the person for one tap on each phone. Failure it catches: a phone's player leaves out the cookie, and the first click plays nothing.
-- [ ] 1.2 Write what each phone showed into D13, and correct the design where a row applies. Stop the probe and its tunnel. Sections 3, 4 and 5 start after this step; section 2 can start at once. Expected result: each row of D13 has an answer, or names the phone that nobody could test.
+- [ ] 1.2 Write what each phone showed into D13. Where a row applies, correct the design and each requirement that it changes; the rows on the fragment and the cookie change `specs/saved-file-page/spec.md`. Stop the probe and its tunnel. Start sections 3, 4 and 5 only when at least one phone has finished the probe; section 2 can start at once. Expected result: each row of D13 has an answer, or names the phone that nobody could test.
 
 ## 2. One proof for each file version
 
@@ -13,9 +13,9 @@
 
 ## 3. The agent's call
 
-- [ ] 3.1 Add `start_sec`, `end_sec` and `pdf_page` to `download_files`, and return the outcome, `link` and `lasting_link` of the design. Make the page link in the one function of D11, also for the audio and image replies of `read_media`. Pass the open file to the audio gate (`commands.py:12533`), the video gate (`commands.py:7432`), the excerpt link (`artifact_recovery.py:684`) and the excerpt fetch (`server_transfer.py:1289`).
+- [ ] 3.1 Make `companions.prove_original` the one source of a digest for access checks, as D11 says, also for pooled and evicted originals. This removes the private copy of a frame's video; update the test that counts that copy. Then add `start_sec`, `end_sec` and `pdf_page` to `download_files`, and return the outcome, `link` and `lasting_link` of the design. Make the page link in the one function of D11, also for the audio and image replies of `read_media`.
 - [ ] 3.2 Test the reply on the installs of D5, for a memory page without an id, and on Cloud. Test a missing file, a cut-short file, and an evicted file that can and cannot come back. Run these through `download_files`, the audio reply and the image reply. Failure it catches: the agent gives a person a link that can never open.
-- [ ] 3.3 Count the bytes that each door reads under a tag rule: both calls, the excerpt link, the excerpt fetch and a frame of a video. Use a resident, an evicted and a protected original. Failure it catches: an access check reads a whole recording into memory, or calls an evicted file missing.
+- [ ] 3.3 Call `download_files` and `read_media` through `invoke_command`, under a rule by tag that the path cannot decide. Use a caller with and without an authorization session. Use a resident, an evicted and a protected original, and a frame of a video. Fetch the excerpt under the same rule. Assert that no read returns the whole file, and that `download_files` still names it. Then change bytes at the same size, and assert that `read_media` withholds the file. Failures it catches: a check holds a whole recording in memory, calls an evicted file missing, or releases changed content on its old record.
 
 ## 4. The page and its bytes
 
@@ -24,7 +24,7 @@
 - [ ] 4.3 Test a stored HTML file, an SVG, and a PNG name with HTML bytes. Failure it catches: a saved web page runs a script with the owner's session.
 - [ ] 4.4 Test a kept address after a rename, a removal, and a restore from the trash. Failure it catches: a reorganised folder breaks the links in old notes.
 - [ ] 4.5 Test paused players up to the limits, beside an agent's download. Failure it catches: forgotten tabs hold files open or block every download.
-- [ ] 4.6 Test one governed playback with many ranges. Failure it catches: each seek writes a receipt, or none is written.
+- [ ] 4.6 Test one governed playback with many ranges, under a rule by tag. Failure it catches: each seek writes a receipt, or none is written, or a check holds the whole recording in memory.
 
 ## 5. The remembered browser
 

@@ -143,20 +143,23 @@ The outcome leads with a sentence that the agent can repeat: `The recording open
 
 `read_media` offers the same page link where it offers a person a link today: the audio excerpt and the image's original. Its excerpt stays for the agent's own listening. Each of these replies carries the exposure sentence too. The audio reply also says that the link opens the whole recording, because today's excerpt link holds at most 60 seconds. `audio-moments` and the shipped media skill still send the person the excerpt, so this change corrects both.
 
-**A reply promises only a file that can open.** One function makes the page link for `download_files`, the audio reply and the image replies:
+**One function gives every access check its digest.** Some checks need the SHA-256 of a file. They are for a rule that the path cannot decide, such as a rule by tag, for a protected original, and for a caller with an authorization session. `companions.prove_original` gives the digest from the first of these:
 
-1. It resolves the memory page.
-2. It opens the original where it lies, and compares its size with the recorded size.
-3. It decides release from this open file and the recorded digest.
-4. It makes the link.
+1. The file that this request already holds or has proven, in the scope of `request_byte_proofs`.
+2. The digest that the server remembers for this exact version of the file (D7).
+3. A hash that reads the file in chunks. The server then remembers it too.
 
-It reads no byte of the file. For a missing, cut-short or withheld file, `download_files` gives today's one refusal. `read_media` keeps its result, gives no link and says why. The same holds when the proof of this version has already failed.
+For an evicted original, the stored record gives the size and the digest, and the check fetches nothing. No access check holds a whole original in memory.
 
-**No access check reads a whole file into memory.** A check without the open file does so today, under a tag or type rule (`companions.py:146`) and for a protected original (`raw_protection.py:291`). So the open file also goes to the audio and video gates of `read_media`, the excerpt link and the excerpt fetch. For a frame of a video, the parent video goes along in the existing `byte_proof_scope`.
+Today the checks read the file themselves: `companions._read_artifact`, `raw_protection` and the digest reads in `governance/egress.py`. Under any rule, `egress._decide_path` also calls an evicted file missing. This change makes all of them ask the one function. In `invoke_command`, the scope already covers a call and its reply filter, so the filter reads nothing again. The HTTP routes have no such scope; they pass the file that they hold.
 
-**An evicted original stays valid.** The function cannot open it, so the recorded digest decides its release, also in `raw_protection`. As soon as any rule exists, the check that these calls use today answers "missing" for such a file. `_release_level_for_path_only_snapshot` already decides it from the recorded digest and fetches nothing. After release, `media_restore.answer` runs its checks and starts the restore in the background. Then the outcome says: `The recording first comes back from storage. Then it opens at 51:20:` and the link, with the estimate when one exists. On a read-only copy, without room or without an answer from the store, the reply gives no link and the reason.
+**The recorded digest alone never releases content.** It cannot show that bytes changed. So only a request that sends nothing of the file before the proof of D7 may hold its open file with that digest. These are `download_files`, the page, a download by grant and the excerpt fetch. `read_media` sends content from the file, so its check needs a proven digest.
 
-Rejected: a link on each search hit, which makes grants that nobody opens; a new tool beside a similar one; a link from the record alone, which promises a file that is gone; a full hash in the call, which fails for a long recording.
+**A reply promises only a file that can open.** One function makes the page link for `download_files`, the audio reply and the image replies. It opens the original where it lies, compares its size with the recorded size, and decides release. Making the link reads no byte of the file. For a missing, cut-short or withheld file, `download_files` gives today's one refusal. `read_media` keeps its result, gives no link and says why. The same holds when the proof of this version has already failed.
+
+**An evicted original first has to come back.** After release, `media_restore.answer` checks what it can without a transfer, and starts the restore in the background. These checks do not ask a network store. So the outcome says: `The recording first has to come back from storage, which can fail. Then it opens at 51:20:` and the link, with the estimate when one exists. The page shows a restore that fails. When the checks refuse, for example because the disk has no room, the reply gives no link and the reason.
+
+Rejected: a link on each search hit, which makes grants that nobody opens; a new tool beside a similar one; a link from the record alone, which promises a file that is gone; a full hash in `download_files`, which fails for a long recording.
 
 ### D12. Removed and renamed files
 
@@ -202,9 +205,9 @@ The probe also runs the fallbacks below in the same visit, so one tap decides ea
 
 **D3 and D4 when the player leaves out the cookie.** The page's own requests keep the cookie. The exchange also gives the page a random value for the bytes of this one file, and the player's address carries it as `grant=`. It ends with the pass. A page that a session opens gets such a pass too, for this file and at most 4 hours. Each byte request then checks the session as well, so `Sign out` and `evermatter auth revoke` still end it.
 
-This is not the default, because a person who copies the player's address can play that file until the pass ends. Rejected: a service worker, which browsers inside chat apps can lack; the whole file in the page's memory, which fails for a long video.
+This is not the default, because a person who copies the player's address can play that file until the pass ends. The exposure sentence of D2 then gets a second one: `So can anyone who copies the player's address from the open page.` Rejected: a service worker, which browsers inside chat apps can lack; the whole file in the page's memory, which fails for a long video.
 
-After the release, task 7.4 opens the real page on a phone. The change is not done before that. A kind of phone that nobody could test stays unproven, and the docs say so.
+After the release, task 7.4 opens the real page on a phone. The change is not done before that. At least one phone has to finish the probe before the build. The other kind of phone stays unproven if nobody could test it, and the docs say so.
 
 ## Evermatter Cloud, later
 
@@ -221,9 +224,10 @@ The address and the agent's call do not change. The app's own sign-in replaces t
 - [Chat apps open links in their own browser] → Each app needs its own sign-in later. The first click does not.
 - [A phone differs from the tested engines] → The probe of D13 comes before the build, and each result has an answer. The WebKit build downloaded the PDF instead of showing it.
 - [A file has the recorded size but changed bytes] → Only the proof can see this, so the call still gives a link. The page then says that the file changed, and sends no byte.
-- [A restore fails after the reply] → The page says that the file could not be read and offers `Try again`.
+- [A restore fails after the reply] → The reply said that it can fail. The page says that the file could not be read and offers `Try again`, which starts a new restore.
+- [An access check has to hash a long file] → The call waits for one read in chunks, once for each version. A frame of a video needs the digest of its video.
 
-Old debt, not changed here: two slow downloads on `/download` still block a third. `governance/companions.py:73` can hash a file from a mail or an archive outside the two slots. The page never does, because it passes its own proof. `/download` with a bearer credential (`server_transfer.py:3399`) still reads a file under a tag rule into memory; it gives no page link.
+Old debt, not changed here: two slow downloads on `/download` still block a third. A hash for an access check runs outside the two slots, as the whole-file read does today. `/download` with a bearer credential still reads the file that it sends into memory (`server_transfer.py:3406`); it gives no page link. The approval of a withheld file still reads it whole (`governance/tokens.py:149`).
 
 ## Migration Plan
 

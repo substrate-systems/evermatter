@@ -23,7 +23,7 @@ The audio read SHALL give the agent the excerpt through the authenticated downlo
 
 ### Requirement: The Excerpt Grant Comes From The Recorded Identity
 
-The audio read SHALL mint the excerpt claim from the original's recorded SHA-256 and size in its sidecar. Before it mints, it SHALL open the original, compare its size with that record, and decide release from the open file. Minting SHALL NOT stage, copy or re-hash the original. The fetch SHALL verify the held original against that recorded identity before it decodes, as the whole-file download verifies what it serves.
+The audio read SHALL mint the excerpt claim from the original's recorded SHA-256 and size in its sidecar. Before it mints, it SHALL open the original, compare its size with that record, and decide release. Minting SHALL NOT stage, copy or re-hash the original. The fetch SHALL verify the held original against that recorded identity before it decodes, as the whole-file download verifies what it serves.
 
 #### Scenario: A mint without a re-hash
 

@@ -27,7 +27,7 @@ The raw download link stays in the reply for an agent that fetches the bytes its
 
 ## Impact
 
-- Code: `server_transfer.py`, `session_oauth.py`, `auth_sessions.py`, `artifact_recovery.py`, `media_store.py`, `upload_tokens.py`, `commands.py`, `image_view.py`, `public_tools.py`, `governance/egress.py` and `governance/raw_protection.py`.
+- Code: `server_transfer.py`, `session_oauth.py`, `auth_sessions.py`, `artifact_recovery.py`, `media_store.py`, `upload_tokens.py`, `commands.py`, `image_view.py`, `public_tools.py`, `governance/companions.py`, `governance/egress.py` and `governance/raw_protection.py`.
 - One static page file. No new dependency, table or setting.
 - `download_files` gains three optional arguments, so clients that cache the tool list need a refresh.
 - Docs: the download guide, the deployment guide, the tool reference, and the shipped skill with its media skill.

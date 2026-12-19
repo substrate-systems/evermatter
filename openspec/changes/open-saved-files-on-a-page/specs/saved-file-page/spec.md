@@ -29,7 +29,7 @@ When a page link exists, the outcome SHALL lead with a sentence that the agent c
 
 ### Requirement: The reply promises only a file that can open
 
-Before a call gives a page link, the server SHALL open the original and compare its size with the record. It SHALL decide release from that open file and the recorded SHA-256, and read no byte of it. An evicted original SHALL be decided from its recorded SHA-256. It SHALL get a link only when the checks before a restore pass. The reply SHALL then say that the file first comes back from storage. Otherwise it SHALL hold no page link and give the reason, the same for a withheld and a missing file.
+Before a call gives a page link, the server SHALL open the original, compare its size with the record and decide release. No access check of the call SHALL hold a whole original in memory. An evicted original SHALL be decided from its record, and get a link only when the checks before a restore pass. The reply SHALL then say that the file has to come back from storage and that this can fail. Otherwise it SHALL hold no page link and give the reason, the same for a withheld and a missing file.
 
 #### Scenario: A recording that is gone or cut short
 
@@ -38,18 +38,18 @@ Before a call gives a page link, the server SHALL open the original and compare 
 
 #### Scenario: A recording in storage
 
-- **WHEN** an agent asks for an evicted recording that the server can bring back
-- **THEN** the outcome says that it first comes back from storage, the link follows, and the restore has started
+- **WHEN** an agent asks for an evicted recording, and the checks before a restore pass
+- **THEN** the outcome says that it first has to come back from storage, which can fail, the link follows, and the restore has started
 
 #### Scenario: A recording that cannot come back
 
-- **WHEN** an agent asks for an evicted recording on a read-only copy of the memory
+- **WHEN** an agent asks for an evicted recording, and the disk has no room for it
 - **THEN** the reply holds no page link and says why
 
 #### Scenario: A rule by tag
 
-- **WHEN** a rule by tag applies and an agent asks for a long recording
-- **THEN** the release is decided, and the call has read none of the recording
+- **WHEN** the path cannot decide a rule by tag, and an agent asks for a long recording
+- **THEN** the reply names the recording with its link, and no check, the reply filter included, has held the whole recording in memory
 
 ### Requirement: The reply states who can open the link
 
