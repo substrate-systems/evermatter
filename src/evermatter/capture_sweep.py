@@ -829,23 +829,14 @@ def _attachment_exists(vault_root: Path, target: str) -> bool:
     attachment is.
     """
 
+    from .reserved_paths import ordinary_file_exists
+
     try:
         normalized = managed_relative(target).lstrip("/")
-        return _ordinary_file_exists(vault_root, vault_root / target.lstrip("/")) or (
-            _ordinary_file_exists(vault_root, managed_root(vault_root) / normalized)
+        return ordinary_file_exists(vault_root, vault_root / target.lstrip("/")) or (
+            ordinary_file_exists(vault_root, managed_root(vault_root) / normalized)
         )
     except Exception:  # noqa: BLE001 -- a probe failure is never an attachment
-        return False
-
-
-def _ordinary_file_exists(vault_root: Path, candidate: Path) -> bool:
-    from . import reserved_paths
-
-    try:
-        rel = candidate.relative_to(vault_root).as_posix()
-        reserved_paths.inspect_generic_file(vault_root, rel)
-        return True
-    except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
         return False
 
 

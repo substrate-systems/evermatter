@@ -581,11 +581,14 @@ def validate_collections(root: Path, plan: Plan) -> None:
                                         part=part.id, target=target_id) from error
                     parsed[target_id] = target
             if target is not None:
+                declaration = next(item for item in structured_collections.declared_references(parsed[part.id].schema)
+                                   if f"{item.location}.references.collection" == location)
                 try:
-                    reference_declarations.require_target_shape(target, derived=bool(target.derived), field=location)
+                    reference_declarations.require_target_shape(
+                        target, declaration, derived=bool(target.derived), field=location)
                 except CollectionError as error:
                     raise PackError(error.code, f"the part {part.id!r} references {target_id!r}, which cannot be a reference target: {error.reason}.",
-                                    f"Change the natural key of {target_id!r} to one string, date or datetime field, or remove the reference.",
+                                    f"Map every natural-key field of {target_id!r} in the reference's key, change that natural key to one string, date or datetime field, or remove the reference.",
                                     part=part.id, target=target_id) from error
 
 

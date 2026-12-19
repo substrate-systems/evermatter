@@ -9,10 +9,10 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
 from contextvars import Context, ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
@@ -273,14 +273,17 @@ def _release(root: Path, copied: reserved_paths.GenericFileCopy, who, *, byte_pr
              allow_capture: bool, selected: str | None = None,
              additional_release: Callable[[reserved_paths.GenericFileCopy], bool] | None = None,
              revalidate_closed: bool = False, expected_descriptor: dict | None = None) -> tuple:
+    from .vault_store import read as store_read
+
     def fresh():
         source = reserved_paths.revalidate_held_binary(copied) if revalidate_closed else nullcontext(copied)
         with source as current:
             for proof in byte_proofs.values():
                 reserved_paths.require_generic_copy_source_version(proof)
             check_access = additional_release is not None
-            before = _admission_revision(root, who, current, check_access=check_access)
-            with request_scope(who), companions.byte_proof_scope(byte_proofs, allow_capture=allow_capture):
+            with (request_scope(who), store_read.request_snapshot(root, holder="original_release"),
+                  companions.byte_proof_scope(byte_proofs, allow_capture=allow_capture)):
+                before = _admission_revision(root, who, current, check_access=check_access)
                 allowed = egress.release_allows_download(
                     root, current.relative_path, principal=who, artifact_copy=current
                 )
@@ -294,7 +297,9 @@ def _release(root: Path, copied: reserved_paths.GenericFileCopy, who, *, byte_pr
                     descriptor = _descriptor(path, metadata, current)
                     if expected_descriptor is not None and descriptor != expected_descriptor:
                         raise RecoveryUnavailable
-            after = _admission_revision(root, who, current, check_access=check_access)
+            # Close the first snapshot so a concurrent store change cannot hide behind its revision.
+            with request_scope(who), store_read.request_snapshot(root, holder="original_release"):
+                after = _admission_revision(root, who, current, check_access=check_access)
             for proof in byte_proofs.values():
                 reserved_paths.require_generic_copy_source_version(proof)
             if not allowed or before != after:
@@ -330,6 +335,14 @@ def require_current(root: Path, copied: reserved_paths.GenericFileCopy, who, *, 
         root, copied, who, byte_proofs={} if byte_proofs is None else byte_proofs, allow_capture=True,
         selected=selected, additional_release=additional_release,
     )
+
+
+def require_retained_binding(root: Path, copied: reserved_paths.GenericFileCopy, who, descriptor: dict) -> tuple:
+    """Recheck an exact, previously hashed binding without holding or restoring its original between checks."""
+    # Commit gets its own bounded read of the same version after the writer prepares the new file.
+    copied = replace(copied, deadline=request_deadline())
+    return _release(root, copied, who, byte_proofs={}, allow_capture=True, selected=descriptor["path"],
+                    revalidate_closed=True, expected_descriptor=descriptor)
 
 
 def permits_restore_notice(root: Path, path: str, who, *, derived: bool = False) -> bool:
@@ -389,6 +402,8 @@ def stage(
     preflight: Callable[[], bool] | None = None,
     additional_release: Callable[[reserved_paths.GenericFileCopy], bool] | None = None,
     restore: str = media_store.RESTORE_INLINE,
+    delivery_deadline: float | None = None,
+    bound_revision: list[tuple] | None = None,
 ):
     """Hold one original open for a request, with no private copy, and release it on refusal and cancellation.
 
@@ -403,7 +418,9 @@ def stage(
     try:
         with ExitStack() as stack:
             try:
-                deadline = request_deadline()
+                deadline = request_deadline() if delivery_deadline is None else delivery_deadline
+                if delivery_deadline is not None and time.monotonic() >= deadline:
+                    raise RecoveryBusy
 
                 def binding():
                     return (selected, _companion(root, selected)[1]) if canonical else _resolve(root, selected)
@@ -420,7 +437,8 @@ def stage(
                     stack.enter_context(media_store.local_originals(root, (path,), read=True, walk=False))
                     # The deadline bounds reading the file. Time spent fetching an evicted one back does not count:
                     # a deadline spent on the fetch refused a file that had just arrived.
-                    deadline += time.monotonic() - fetching
+                    if delivery_deadline is None:
+                        deadline += time.monotonic() - fetching
 
                 def recorded(version):
                     return media_store.cached_sha256(root, path, version, strict_custody=strict_exit)
@@ -450,6 +468,7 @@ def stage(
                     held = stack.enter_context(
                         media_store.hold_original(
                             root, path, recorded_sha256=recorded, deadline=deadline, strict_exit=strict_exit,
+                            restore=restore if materialize else media_store.RESTORE_LOCAL_ONLY,
                         )
                     )
                 descriptor = _descriptor(path, metadata, held)
@@ -460,9 +479,11 @@ def stage(
                     and descriptor != expected
                 ):
                     raise RecoveryUnavailable
-                require_current(root, held, who, byte_proofs=byte_proofs, additional_release=additional_release)
+                revision = require_current(root, held, who, byte_proofs=byte_proofs, additional_release=additional_release)
                 if binding() != (path, metadata):
                     raise RecoveryUnavailable
+                if bound_revision is not None:
+                    bound_revision.append(revision)
                 yield held, descriptor
                 if strict_exit:
                     # Close the pin before checking the live file and authority in a fresh release scope.
@@ -560,6 +581,23 @@ def claim(root: Path, capability: str, *, delivery: str):
     return tuple(claim)
 
 
+def pixel_claim(root: Path, capability: str):
+    """An HTTPS grant for a cut of an image's pixels: (descriptor, principal, expiry, derivative), else None.
+
+    None covers a whole-file grant, a grant that cuts something else and a refused grant alike; the caller then
+    reads the grant as a whole-file claim, which refuses every derivative.
+    """
+    result = upload_tokens.artifact_claim(
+        capability, signing_root(), deployment=deployment(root), delivery=upload_tokens.ARTIFACT_HTTPS
+    )
+    if result is None or not result[3]:
+        return None
+    # `cuts` is the table's closed attribute; "pixels" is the value its image keys declare.
+    if any(upload_tokens.DERIVATIVE_KEYS[name].cuts != "pixels" for name in result[3]):
+        return None
+    return result
+
+
 def excerpt_claim(root: Path, capability: str):
     """An HTTPS claim that may name a time range: (descriptor, principal, expiry, (start, end) or None).
 
@@ -621,8 +659,6 @@ def complete_native_grant(grant: str) -> None:
 
 def delegated_principal():
     """The caller's principal for reading an original: administrative ingress never carries over."""
-    from dataclasses import replace
-
     return replace(effective_principal(), administrative_ingress=False)
 
 
@@ -654,6 +690,57 @@ def _link(base: str, token: str, expires: int) -> str:
     return f"{base}/download?grant={quote(link, safe='')}"
 
 
+def _derivative_target(root: Path, selected: str):
+    """Read the identity and current download permission once per original, without fetching its bytes."""
+    root_key = signing_root()
+    if root_key is None:
+        raise ValueError(NO_SIGNING_REASON)
+    base = _https_base()
+    if base is None:
+        raise ValueError(NO_HTTPS_REASON)
+    who = delegated_principal()
+    if not who.resolved:
+        raise RecoveryUnavailable
+    try:
+        path, metadata = _resolve(root, selected)
+    except (reserved_paths.ReservedPathLeafError, vault.VaultPathError, vault.FrontmatterError, OSError, UnicodeError) as error:
+        raise RecoveryUnavailable from error
+    # A link that fails the original's download check would be unusable from the start.
+    with request_scope(who):
+        if not egress.release_allows_download(root, path, principal=who):
+            raise ValueError(NO_DOWNLOAD_REASON)
+    return root_key, base, who, _recorded_descriptor(path, metadata)
+
+
+def box_links(
+    root: Path, selected: str, original_sha256: str, derivatives: Sequence[dict],
+) -> list[tuple[str, int]]:
+    """HTTPS links to exact PNG cuts of one readable original, one per `DERIVATIVE_KEYS` set, in order (design D1).
+
+    A link needs what the whole original's HTTPS link needs: the private signing authority and an HTTPS base URL.
+    The grants name the identity that the original's companion records, so this reads no byte of the original:
+    the caller has just shown that original, and the fetch verifies the held bytes against that identity before
+    it decodes. Each link comes with its seconds left, as a download delivery states them.
+    ValueError when this deployment mints no link or the record no longer names `original_sha256`.
+    """
+    from . import cloud_cell
+
+    # Cloud cells issue no bearer links; derivative links there are a stated non-goal of this design, not an omission.
+    if cloud_cell.cloud_mode_enabled():
+        raise RecoveryUnavailable
+    root_key, base, who, descriptor = _derivative_target(root, selected)
+    if descriptor["sha256"] != original_sha256:
+        raise RecoveryUnavailable
+    links = []
+    for derivative in derivatives:
+        token, expires = upload_tokens.mint_artifact(
+            root_key, who, descriptor, deployment=deployment(root), delivery=upload_tokens.ARTIFACT_HTTPS,
+            derivative=derivative,
+        )
+        links.append((_link(base, token, expires), max(0, int(expires - time.time()))))
+    return links
+
+
 def excerpt_file_name(file_name: str, start_sec: float, end_sec: float) -> str:
     """The excerpt's file name: the original's stem and the range in seconds, as FLAC."""
     return f"{Path(file_name).stem} {start_sec:.3f}-{end_sec:.3f}s.flac"
@@ -666,24 +753,7 @@ def prepare_excerpt(root: Path, selected: str, time_range: tuple[float, float]) 
     caller has just read it under its own checks, and the fetch verifies the held bytes against that identity before
     it decodes. Raises ValueError with the reason `download_files` gives when this deployment cannot mint a link.
     """
-    root_key = signing_root()
-    if root_key is None:
-        raise ValueError(NO_SIGNING_REASON)
-    base = _https_base()
-    if base is None:
-        raise ValueError(NO_HTTPS_REASON)
-    who = delegated_principal()
-    if not who.resolved:
-        raise RecoveryUnavailable
-    try:
-        path, metadata = _resolve(root, selected)
-    except (reserved_paths.ReservedPathLeafError, vault.VaultPathError, OSError, UnicodeError) as error:
-        raise RecoveryUnavailable from error
-    # The fetch releases the range only to a caller who may download the original: say so now, not with a dead link.
-    with request_scope(who):
-        if not egress.release_allows_download(root, path, principal=who):
-            raise ValueError(NO_DOWNLOAD_REASON)
-    descriptor = _recorded_descriptor(path, metadata)
+    root_key, base, who, descriptor = _derivative_target(root, selected)
     start, end = time_range
     token, expires = upload_tokens.mint_artifact(
         root_key, who, descriptor, deployment=deployment(root), delivery=upload_tokens.ARTIFACT_HTTPS,
