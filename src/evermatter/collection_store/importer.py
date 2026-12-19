@@ -49,6 +49,7 @@ import os
 import re
 import secrets
 import time
+import unicodedata
 import zlib
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
@@ -221,7 +222,8 @@ def contract() -> dict[str, Any]:
                     "$value the row"
                 ),
                 "time": (
-                    "optional {from: 1 to 4 ordered bases, instant?, offset?, local_date, "
+                    "optional {from: 1 to 4 ordered bases, instant?, offset?, local_date (optional when every basis "
+                    "is a unix time), "
                     "local_datetime?}: the first basis present gives the UTC instant, its offset "
                     "and the source-local day; a day is never guessed. local_datetime names a "
                     "declared string field that receives the source-local wall clock, "
@@ -229,6 +231,8 @@ def contract() -> dict[str, Any]:
                     "is {date} or {instant}, then zone (IANA name), offset (path to ±HH:MM), "
                     "offset_minutes (path) or floating: true, then seconds, milliseconds or "
                     "duration (a path), or index: $index with every {s or ms: number or path}. "
+                    "An instant base may instead take unix: seconds or milliseconds, which reads a number as UTC "
+                    "time since 1970-01-01T00:00:00Z and takes no zone, offset, increment or floating. "
                     "duration is ISO 8601: an optional -, P, weeks and days, then T with hours, "
                     "minutes and seconds, a fraction on the last unit only; years and months are "
                     "refused TIME_BASIS_INVALID. A time written to the minute, 2024-03-01T07:45, "
@@ -257,7 +261,8 @@ def contract() -> dict[str, Any]:
         },
         "saved": (
             "preview and start may pass mapping as a name: imports.<name> in the manifest holds "
-            "{format, mapping, members?}, checked at every revise; preview's mapping.absent counts "
+            "{format, mapping, members?, connection?}, checked at every revise; connection {provider, account} "
+            "names the connected source that record_memory refresh_source fetches for this import; preview's mapping.absent counts "
             "the sampled rows without each mapped path. A refresh through it rewrites every field the mapping "
             "names, even one a person edited, and keeps the rest"
         ),
@@ -614,6 +619,32 @@ def _selector(raw: Any, at: str = "import_request.members") -> str | tuple[str, 
     )
 
 
+# nosemgrep: ep-word-set -- The saved-import grammar fixes these keys.
+_SAVED_IMPORT_KEYS = ("format", "mapping", "members", "connection")
+#: The longest provider key or account name a saved import's connection holds.
+MAX_CONNECTION_NAME_BYTES = 256
+
+
+def connection_name_valid(value: Any) -> bool:
+    """A connection's provider or account: a non-empty one-line string with no outer space, within the byte bound."""
+    # Control characters (Cc) and lone surrogates (Cs) are closed Unicode categories: neither is part of a name, and a
+    # surrogate cannot be encoded to measure it.
+    return (type(value) is str and value.strip() == value and bool(value)
+            and not any(unicodedata.category(char) in {"Cc", "Cs"} for char in value)
+            and len(value.encode()) <= MAX_CONNECTION_NAME_BYTES)
+
+
+def _saved_connection(raw: Any, at: str) -> None:
+    """A connection names the provider a refresh fetches from and its account: two short strings, nothing else.
+
+    What the names mean is the refresh's business (`source_refresh`); the importer only keeps their shape.
+    """
+    if not isinstance(raw, Mapping) or set(raw) != {"provider", "account"} or not all(
+        connection_name_valid(value) for value in raw.values()
+    ):
+        _mapping_invalid(at, "a connection is {provider, account}, two non-empty one-line names", expected="object")
+
+
 def saved_imports(manifest: collections.CollectionManifest, data: Mapping[str, Any]) -> dict[str, Any]:
     """The manifest's saved imports, each proved to compile against this manifest.
 
@@ -638,9 +669,11 @@ def saved_imports(manifest: collections.CollectionManifest, data: Mapping[str, A
             type(name) is not str or not name or len(name.encode()) > _PATH_BYTES
             or not isinstance(spec, Mapping) or len(encoded.encode()) > MAX_REQUEST_BYTES
         ):
-            _mapping_invalid(at, "a saved import is a bounded {format, mapping, members?}", expected="object")
-        for key in sorted(set(spec) - {"format", "mapping", "members"}):
-            _mapping_invalid(f"{at}.{key}", "unknown saved import key", allowed=["format", "mapping", "members"])
+            _mapping_invalid(at, "a saved import is a bounded {format, mapping, members?, connection?}", expected="object")
+        for key in sorted(set(spec) - set(_SAVED_IMPORT_KEYS)):
+            _mapping_invalid(f"{at}.{key}", "unknown saved import key", allowed=list(_SAVED_IMPORT_KEYS))
+        if "connection" in spec:
+            _saved_connection(spec["connection"], f"{at}.connection")
         if spec.get("format") not in FORMATS:
             _mapping_invalid(f"{at}.format", "unsupported format", allowed=list(FORMATS))
         if "members" in spec:
@@ -1709,12 +1742,16 @@ _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # nosemgrep: ep-word-set -- The time-basis grammar fixes these keys.
 _BASIS_KEYS = (
     "date", "instant", "zone", "offset", "offset_minutes", "floating", "seconds", "milliseconds", "duration",
-    "index", "every", "clock", "fold",
+    "index", "every", "clock", "fold", "unix",
 )
 # nosemgrep: ep-word-set -- The time-basis grammar fixes these increment keys; a basis declares at most one.
 _INCREMENTS = ("seconds", "milliseconds", "duration", "index")
 # nosemgrep: ep-word-set -- The grammar's interval units, keyed to their timedelta argument.
 _UNITS = {"s": "seconds", "ms": "milliseconds"}
+#: The units of a unix-time instant, keyed to their timedelta argument.
+# nosemgrep: ep-word-set -- The time-basis grammar fixes these unix-time units.
+_UNIX_UNITS = {"seconds": "seconds", "milliseconds": "milliseconds"}
+_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 # nosemgrep: ep-word-set -- The grammar's clock and fold rules.
 _CLOCKS, _FOLDS = ("elapsed", "wall"), ("order", "earlier", "later")
 # json-document's reserved path forms: the row's index, the row itself, an enclosing scope, the document.
@@ -1798,6 +1835,8 @@ class _Basis:
     fold: str | None = None
     floating: bool = False
     label: str = ""
+    #: The unit of a unix-time instant base (`seconds` or `milliseconds`), or None for a text instant.
+    unix: str | None = None
 
     @property
     def moves(self) -> bool:
@@ -1821,6 +1860,15 @@ class _Basis:
         raw = (self.date or self.instant).read(value)
         if raw is _ABSENT or raw is None:
             return None
+        if self.unix is not None:
+            # A unix time is an instant already: the compiler refuses a zone, offset, increment or floating with it.
+            if not _finite(raw):
+                return "TIME_BASIS_INVALID", f"{at}.instant"
+            try:
+                utc = _EPOCH + dt.timedelta(**{self.unix: raw})
+            except OverflowError:
+                return "TIME_BASIS_INVALID", f"{at}.instant"
+            return utc, 0, utc.date().isoformat(), utc.replace(tzinfo=None)
         place = "offset" if self.offset is not None else "offset_minutes"
         placed = self.offset is not None or self.offset_minutes is not None
         given = (self.offset or self.offset_minutes).read(value) if placed else None
@@ -2009,7 +2057,7 @@ class Plan:
             if len(found) == 2:
                 return {}, found, basis, None
             utc, minutes, day, wall = found
-            out = {self.local_date: day}
+            out = {self.local_date: day} if self.local_date is not None else {}
             if utc is not None and self.instant is not None:
                 out[self.instant] = _clock(utc) + "Z"
             if minutes is not None and self.offset is not None:
@@ -2293,6 +2341,15 @@ def _basis(index: int, raw: Any, fmt: str, rows: _Rows | None) -> tuple[_Basis, 
                     f"{at}.{key}", "a floating basis places a row by its wall clock alone: it takes no zone, offset, clock or fold",
                     expected=None,
                 )
+    if "unix" in raw:
+        # A list or mapping cannot be looked up in the unit set, so check the type first and refuse it at the key.
+        if not isinstance(raw["unix"], str) or raw["unix"] not in _UNIX_UNITS:
+            _mapping_invalid(f"{at}.unix", "unix names the unit of the number", allowed=sorted(_UNIX_UNITS))
+        if bases != ["instant"] or places or increments or floating or "every" in raw:
+            _mapping_invalid(
+                f"{at}.unix", "a unix time is an instant already: it takes an instant base and no zone, offset, "
+                "increment or floating", expected=None,
+            )
     if ("every" in raw) != ("index" in raw):
         _mapping_invalid(f"{at}.every", "index and every go together", allowed=["index", "every"])
     if increments and bases == ["date"] and not places and not floating:
@@ -2341,6 +2398,8 @@ def _basis(index: int, raw: Any, fmt: str, rows: _Rows | None) -> tuple[_Basis, 
             canonical[key] = raw[key]
     if floating:
         canonical["floating"] = True
+    if "unix" in raw:
+        canonical["unix"] = raw["unix"]
     label = "+".join(
         # nosemgrep: ep-word-set -- The time-basis grammar fixes these keys; the label orders them as written.
         key for key in ("date", "instant", *places, "floating", *increments) if key in raw
@@ -2348,7 +2407,7 @@ def _basis(index: int, raw: Any, fmt: str, rows: _Rows | None) -> tuple[_Basis, 
     basis = _Basis(
         index, paths.get("date"), paths.get("instant"), where, paths.get("offset"), paths.get("offset_minutes"),
         paths.get("seconds"), paths.get("milliseconds"), paths.get("duration"), paths.get("index"), every, unit,
-        raw.get("clock"), raw.get("fold"), floating, label,
+        raw.get("clock"), raw.get("fold"), floating, label, _UNIX_UNITS.get(raw.get("unix")),
     )
     return basis, canonical
 
@@ -2409,13 +2468,18 @@ def compile_mapping(raw: Any, manifest: collections.CollectionManifest, fmt: str
                 "unknown time key",
                 allowed=sorted({"from", *import_time.TIME_TARGETS}),
             )
-        if "local_date" not in time_raw:
+        alternatives = time_raw.get("from")
+        unix_only = isinstance(alternatives, list) and bool(alternatives) and all(
+            isinstance(basis, Mapping) and "unix" in basis for basis in alternatives)
+        # A unix time has no source-local day to keep: it is an instant and nothing else.
+        if "local_date" not in time_raw and not unix_only:
             _mapping_invalid(
                 "mapping.time.local_date",
                 "a time mapping names the field for the source-local day",
                 expected="declared date field",
             )
-        local_date = _target(time_raw["local_date"], "mapping.time.local_date", declared, used)
+        if "local_date" in time_raw:
+            local_date = _target(time_raw["local_date"], "mapping.time.local_date", declared, used)
         if time_raw.get("instant") is not None:
             instant = _target(time_raw["instant"], "mapping.time.instant", declared, used)
         if time_raw.get("offset") is not None:
@@ -2428,7 +2492,6 @@ def compile_mapping(raw: Any, manifest: collections.CollectionManifest, fmt: str
                     "local_datetime receives the wall clock as text, so it is a declared string field",
                     expected="declared string field",
                 )
-        alternatives = time_raw.get("from")
         if not isinstance(alternatives, list) or not 1 <= len(alternatives) <= 4:
             _mapping_invalid(
                 "mapping.time.from", "from lists 1 to 4 time bases in order", expected="array"
