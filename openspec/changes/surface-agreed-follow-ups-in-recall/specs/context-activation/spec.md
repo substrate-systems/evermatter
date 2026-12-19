@@ -299,7 +299,7 @@ part list SHALL name each part that recall names.
 - **WHEN** a hook-driven session starts and a plan declares no `vault_owner` and holds an agreed, open item with no
   date
 - **THEN** the header carries the gap counts, and the context holds no separate gap line
-- **AND** in short room the header may give the gaps as one total
+- **AND** in short room the header may give the gaps as a count of items and a count of collections, with no reason
 
 #### Scenario: A hook session with a short ceiling
 - **WHEN** the hook's ceiling leaves room for fewer lines than the agenda holds

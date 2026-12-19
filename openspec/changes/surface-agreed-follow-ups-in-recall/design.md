@@ -286,8 +286,8 @@ equals the count minus the rows served. `move` shows only while a row shows.
 A hook client's text is cut in three places:
 
 - **The hook's own ceiling.** The hook keeps the same two rooms. Its heading leaves the follow-ups to the part's own
-  header, so that their words cost no dated line. The header gives the gaps as one total, such as "not checked: 7 in
-  all", when that shows one more line, such as `declare`.
+  header, so that their words cost no dated line. The header drops the gaps' reasons, as in "not checked: 4
+  items and 2 collections", when that shows one more line, such as `declare`.
 - **The client's cap at session start.** It cuts the rendered context again, from the end of each part. The dated
   lines come before the follow-ups for that reason: the follow-ups go first, and `move` goes with the first row.
 - **A ceiling with no room beyond the dated room.** No header can show, so the heading counts the follow-ups and

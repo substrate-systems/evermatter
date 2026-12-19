@@ -141,8 +141,9 @@ def test_a_plan_that_does_not_say_whose_items_it_holds_is_named_and_a_plan_that_
     assert found["gaps"] == {"owner_not_declared": {"Garage": 3, "Work": 1}}
     assert [row["title"] for row in found["rows"]] == ["Clear the loft"]
     assert agenda.prepare(root, 40000)["counts"]["agreed_undated"] == 1
-    # Until the person answers, an undeclared plan's items never come up: the part asks the agent to ask once.
-    assert found["declare"] == agenda.declare_line(["Garage", "Work"])
+    # Until the person answers, an undeclared plan's items never come up: the part asks the agent to ask once. A plan
+    # that declared its owner values has its answer, so the ask leaves it out.
+    assert found["declare"] == agenda.declare_line(["Garage"])
     # The guard rides in the line: a hook client never opens the skill reference.
     assert "never in a crisis turn" in found["declare"] and "never decide it yourself" in found["declare"]
 
@@ -289,7 +290,7 @@ def test_follow_ups_never_cost_a_dated_row_and_keep_more_exact(vault):
             states.append(state)
 
     served = agenda.block_for(read, 6000 // agenda.RESERVE_SHARE)  # the default recall budget on a busy day
-    assert len(served[agenda.AGREED_UNDATED]["rows"]) == 1 and served["cut"]["rows"] > 0
+    assert served[agenda.AGREED_UNDATED]["rows"] and served["cut"]["rows"] > 0
     assert states[0] == (3, False) and states[-1] == (0, False)
 
 

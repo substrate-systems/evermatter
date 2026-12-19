@@ -3189,6 +3189,7 @@ def _gap_count(found: object) -> int:
     return found if type(found) is int else 0
 
 
+_GAP_COLLECTION = "Records collection"
 _AGENDA_MOVE_LABEL = "agenda follow-up rule"
 _AGENDA_MOVE_PREFIX = f"- {_AGENDA_MOVE_LABEL}:"
 
@@ -3202,7 +3203,7 @@ def _follow_up_gaps(part: dict) -> list[tuple[int, str, str, str]]:
          "of no declared owner"),
         (_gap_count(gaps.get("unknown_commitment")), "item", "with an unknown commitment value",
          "of unknown commitment"),
-        (_gap_count(records.get("collections") if isinstance(records, dict) else records), "Records collection",
+        (_gap_count(records.get("collections") if isinstance(records, dict) else records), _GAP_COLLECTION,
          "keeping follow-ups in rows", "of follow-ups"),
     ) if gap[0]]
 
@@ -3246,14 +3247,18 @@ def _agenda_heading(block: dict, *, compact: bool = False, follow_ups: bool = Tr
 
 def _agenda_follow_up_header(block: dict, part: dict, *, compact: bool = False) -> str:
     """The follow-ups' count with the gaps folded in: a hook client skips `recall_context`, so it sees a gap here.
-    In short room the gaps show as one total."""
+    In short room the gaps show as a count of items and of collections, with no reason."""
     counts = block["counts"] if isinstance(block.get("counts"), dict) else {}
     count = counts.get(_AGENDA_AGREED) if type(counts.get(_AGENDA_AGREED)) is int else 0
     gaps = _follow_up_gaps(part)
     if not count and not gaps:
         return ""
-    unchecked = (f"{sum(gap[0] for gap in gaps)} in all" if compact
-                 else ", ".join(f"{_plural(found, noun)} {text}" for found, noun, text, _ in gaps))
+    if compact:
+        rows = sum(found for found, noun, _, _ in gaps if noun != _GAP_COLLECTION)
+        held = sum(found for found, noun, _, _ in gaps if noun == _GAP_COLLECTION)
+        unchecked = " and ".join(_plural(found, noun) for found, noun in ((rows, "item"), (held, "collection")) if found)
+    else:
+        unchecked = ", ".join(f"{_plural(found, noun)} {text}" for found, noun, text, _ in gaps)
     return _packet_line("agenda", f"follow-ups for you: {count}" + (
         f"; not checked: {unchecked}" if gaps else ""), "")
 
@@ -3357,7 +3362,7 @@ def _format_agenda_block(block: object, max_chars: int, follow_up_chars: int = 0
         for compact in (False, True):
             lines[header] = _agenda_follow_up_header(block, block[_AGENDA_AGREED], compact=compact)
             tries.append(fit(marker(_agenda_not_shown(0, on_dates))))
-        # The gaps show as one total only when that shows one more line, such as the owner ask.
+        # The gaps lose their reasons only when that shows one more line, such as the owner ask.
         kept = max(tries, key=len)
         if _AGENDA_PART not in [kind for _, kind in kept]:
             kept, lines[0] = [], whole
