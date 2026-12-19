@@ -253,6 +253,21 @@ def test_a_summary_cut_inside_the_title_of_a_bridges_source_is_not_listed(skills
     assert ("evenings" in _names(_activate(skills_vault, caller=_external())["skills"])) is listed
 
 
+@pytest.mark.parametrize(("when", "listed"), [("Read the rota first.", True), ("Read Shift plan. Nights first.", False)])
+def test_a_bridges_skill_whose_when_to_use_names_its_withheld_source_is_not_listed(skills_vault, when, listed):
+    """The listing serves `when_to_use` as `when`, and egress decided only the name and the summary."""
+    _write_bridge_fixture(
+        skills_vault, approval=True, review="2099-12-01", bridge_path=f"{KB}/Skills/evenings/SKILL.md",
+        source_title="Shift plan. Nights", bridge_sources=(
+            f"  - '[[{KB}/Notes/Research/Health/private-source]]'\nname: evenings\ndescription: Plan evening capacity.\n"
+            f"when_to_use: {when}\n"
+        ),
+    )
+    _refresh(skills_vault)
+
+    assert ("evenings" in _names(_activate(skills_vault, caller=_external())["skills"])) is listed
+
+
 def test_a_store_enrolled_vault_serves_a_skill_page_that_has_an_identity(skills_vault):
     """A release-gated vault withholds a unit that names its page only by path, so an identified skill must stay served."""
     _write(

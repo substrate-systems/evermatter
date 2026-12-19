@@ -267,9 +267,9 @@ def compile_listing(
             catalogue.close()
 
     def candidate_of(item: dict[str, Any], entry: Any) -> _Candidate:
-        return _Candidate(
-            item, entry.path, entry.topics, entry.source_signature, uncut=" ".join(entry.description.split()),
-        )
+        # Egress reads the whole authored text that any served field is cut from, `when` included.
+        authored = f"{entry.description} {entry.skill_when}" if item.get("when") else entry.description
+        return _Candidate(item, entry.path, entry.topics, entry.source_signature, uncut=" ".join(authored.split()))
 
     # Native omission is the caller's own listing, so it follows the visibility test and counts nowhere.
     candidates = [
