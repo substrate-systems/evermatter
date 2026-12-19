@@ -75,6 +75,7 @@ from . import capabilities as capabilities_module
 from . import capture_attempts as capture_attempts_module
 from . import capture_carrier as capture_carrier_module
 from . import capture_inventory as capture_inventory_module
+from . import capture_scopes as capture_scopes_module
 from . import client_config as client_config_module
 from . import cloud_cell as cloud_cell_module
 from . import compile_proposal as compile_proposal_module
@@ -2651,7 +2652,15 @@ def op_bootstrap(
         result = (core_payload or compact_payload) | {
             "session_profile_unavailable": session_unavailable
         }
+        if skill_contract is not None:
+            from . import client_skill_copies
+
+            if installed := client_skill_copies.behind(vault_root, skill_contract):
+                result["installed_skill"] = installed
     elif session_requested:
+        from . import client_skill_copies
+
+        client_skill_copies.matched(vault_root, skill_contract)
         result = (
             bootstrap_core_module.project_session(compact_payload, core_payload)
             if core_payload is not None
@@ -2946,10 +2955,13 @@ def op_find(
     Args:
         query: Free-text search string. In "hybrid"/"vector" mode it's
             embedded with bge-base for semantic recall. In "keyword" mode
-            it's tokenized on whitespace and every token must appear in
-            title or body (any order) — `contract employment` matches a
-            page about "employment contract". Empty string always falls
-            back to "most-recent filtered" behaviour regardless of mode.
+            pages that hold every word and every quoted phrase in title or
+            body (any order) come back; when none does, unquoted words rank
+            by BM25. A query with a quoted phrase, a wikilink or a single
+            word stays exact. A quoted phrase that a page breaks over two
+            lines does not match; on a miss, try without the quotes.
+            Empty string always falls back to
+            "most-recent filtered" behaviour regardless of mode.
         types: Filter to these page types (source, research-note, insight, failure, pattern, experiment, production-log, entity).
         projects: Filter to pages whose `project` or `projects:` includes any of these keys.
         tags: Filter to pages whose `tags:` includes any of these (case-insensitive).
@@ -2999,11 +3011,14 @@ def op_find(
             "vault" before concluding absence.
         mode: Ranker. "hybrid" (default) fuses BM25 + local vector
             embeddings via reciprocal rank fusion — best recall on
-            natural-language queries. "keyword" preserves the original
-            case-insensitive substring matching, sorted by `updated:`.
+            natural-language queries. "keyword" returns the pages that
+            hold the query literally (case-insensitive substrings), sorted
+            by `updated:`, and puts the current successor of a superseded
+            match directly before it. When no page holds an unquoted query,
+            the pages come in BM25 order instead.
             "vector" is vector-only (testing aid). BM25 corpus is
             Snowball-stemmed so "regulation" reaches pages with
-            "regulator"; keyword mode stays strict-substring. If the
+            "regulator"; a literal keyword match is strict-substring. If the
             embedding sidecar hasn't been built yet, hybrid degrades
             to BM25-only; run `audit_fix(rebuild_embeddings=true)` to
             populate it.
@@ -3084,10 +3099,10 @@ def op_find(
             shape including `excerpt` and `signals`. "compact" returns the
             SAME ranked hits as token-cheap routing stubs — path, title,
             type, scope, updated, a short `excerpt` when the hit has one,
-            plus lifecycle/media/outside_kb markers when present —
-            omitting `signals`. Use compact for cheap proactive recall,
-            then `get` a chosen page (or rerun with detail="full") when you
-            need the why.
+            plus lifecycle/media/outside_kb markers and `match` when
+            present — omitting `signals`. Use compact for cheap proactive
+            recall, then `get` a chosen page (or rerun with detail="full")
+            when you need the why.
         include_timings: When true (off by default), the return becomes an
             envelope {"hits": [...], "timings": {...}} (with pack=true the
             envelope also carries "pack"). `timings` reports total_ms,
@@ -3112,16 +3127,21 @@ def op_find(
     Returns:
         With pack off (default): a list of {path, type, scope, title, updated,
         excerpt[, outside_kb]
-        [, status][, superseded_by][, signals]}. `outside_kb: true` is
+        [, status][, superseded_by][, match][, signals]}. `outside_kb: true` is
         present only on hits the "kb" auto-widen pulled from beyond
         the managed root (the `path` also shows the sibling folder).
         `status` + `superseded_by` appear only when a hit is NOT plain
         `active` — i.e. a superseded tombstone (or draft) — so you can tell
         it from a live conclusion and follow `superseded_by` to the replacement.
+        `match` appears only on a keyword hit that does not hold the query
+        literally: `{"kind": "partial"}` is a page that BM25 ranked on some
+        of the words, and `{"kind": "successor", "of": <path>}` is the
+        current version of the superseded page that matched.
         In hybrid mode `excerpt` shows the best-matching chunk; in
-        keyword mode it's a snippet anchored to the literal query
-        match. `signals` (hybrid/vector only) carries per-ranker
-        position: {bm25_rank?, vector_rank?, vector_score?, graph_hop?,
+        keyword mode it's a snippet around the first words of the query
+        that the page holds. `signals` carries the position that each
+        ranker gave, also on a keyword hit that BM25 ranked:
+        {bm25_rank?, vector_rank?, vector_score?, graph_hop?,
         graph_in_degree?, rerank_score?}. `graph_in_degree` is the
         number of top-N seeds whose body wikilinks to this hit —
         independent of graph_hop, which only fires for graph-only
@@ -3781,6 +3801,7 @@ def _search_result_from_hit(hit: dict) -> SearchResult:
         updated=hit.get("updated"),
         status=hit.get("status"),
         superseded_by=hit.get("superseded_by"),
+        match=hit.get("match"),
         outside_kb=hit.get("outside_kb"),
         media_type=hit.get("media_type"),
         media_file=hit.get("media_file"),
@@ -5315,7 +5336,7 @@ def op_edit(
         relation_review_hash: Exact `relation_review_hash` returned by the
             validate-only semantic preflight.
         relation_review_reason: Audit reason for reviewed-none.
-        retire_units: Exact unit references this body edit may remove.
+        retire_units: Exact unit references this body edit or revert may remove.
         revision: Revert mode: a revision's `version` from a history read. Restores the page,
             body and frontmatter, as it stood before that change.
 
@@ -5371,7 +5392,7 @@ def op_edit(
     if retire_units and (row_key is not None or field is not None):
         raise ValueError("INVALID_EDIT: retire_units applies to body edits")
     retired = tuple(retire_units or ())
-    if revision is not None and (retired or new_body is not None or tags is not None or old_string is not None or heading is not None):
+    if revision is not None and (new_body is not None or tags is not None or old_string is not None or heading is not None):
         raise ValueError("INVALID_EDIT: a revert restores a whole revision; send it without other edits")
     try:
         if revision is not None:
@@ -5386,6 +5407,7 @@ def op_edit(
                 relation_disposition=relation_disposition,
                 relation_review_hash=relation_review_hash,
                 relation_review_reason=relation_review_reason,
+                retire_units=retired,
             )
         elif edits is not None:
             result = multi_edit_module.multi_edit(
@@ -8059,14 +8081,18 @@ def op_activate_context(
                         agenda_reserve = agenda_module.reserve(agenda_block)
                         carrier_room = requested_chars - read_next_action.MAX_CHARS - later_turns - agenda_reserve
                         capture_policy = capture_carrier_module.current(continuity, room=carrier_room)
+                        policy_reserve = capture_policy.reserve if capture_policy else 0
+                        # Beside the policy, under its own digest: the domains the owner has quieted.
+                        capture_scopes = capture_carrier_module.scopes_current(
+                            vault_root, continuity, purpose=purpose, room=carrier_room - policy_reserve,
+                        )
+                        scopes_reserve = capture_scopes.reserve if capture_scopes else 0
                         # Only the hook's own session fetch is owed this; any other caller gets None.
                         hook_cadence = hook_cadence_carrier_module.current(
                             continuity,
-                            room=carrier_room - (capture_policy.reserve if capture_policy else 0),
+                            room=carrier_room - policy_reserve - scopes_reserve,
                         )
-                        carried_reserve = (capture_policy.reserve if capture_policy else 0) + (
-                            hook_cadence.reserve if hook_cadence else 0
-                        )
+                        carried_reserve = policy_reserve + scopes_reserve + (hook_cadence.reserve if hook_cadence else 0)
                         # A ledger the turn touches holds back its own room the same way, so the packet's other
                         # lanes cannot leave a named person's sums no room. Decided under the declared purpose,
                         # as the block itself is.
@@ -8107,6 +8133,7 @@ def op_activate_context(
                             agenda_module.attach(packet, agenda_block)
                         # Outside the packet cache, like `continuity`: the live disposition is read per request.
                         capture_carrier_module.for_packet(packet, capture_policy)
+                        capture_carrier_module.for_packet(packet, capture_scopes, capture_carrier_module.SCOPES_KEY)
                         capture_carrier_module.for_packet(packet, hook_cadence, hook_cadence_carrier_module.PACKET_KEY)
                         # A named page's ledger rides its lead, so a starved task context cannot drop it, and it is
                         # charged into its reserve before any carrier without one, so a full packet cannot either.
@@ -8173,6 +8200,7 @@ def op_activate_context(
                     _carry_thread_through_abstention(packet, continuity)
                     # Last among the paths that set the token: the token names the policy its holder holds.
                     capture_carrier_module.stamp(packet, capture_policy)
+                    capture_carrier_module.stamp(packet, capture_scopes, capture_carrier_module.SCOPES_KEY)
                     _withhold_vault_generation(vault_root, packet)
                     if intent_resolution is not None:
                         packet["trigger"] = trigger
@@ -8987,6 +9015,13 @@ def _op_activate_context_body(
                 discovery_gap=reach.gap(),
             )
 
+        def standing_rules_in_force(caller, slice_block):
+            from . import standing_rules
+
+            return standing_rules.compile_block(
+                vault_root, caller, slice_block=slice_block, turn=turn, focus=task_conversation.focus, snapshot=snapshot,
+            )
+
         try:
             # This leaf guards the map it compiled, so a direct library call is an invocation of its own.
             with principal_module.invocation_scope():
@@ -9008,6 +9043,7 @@ def _op_activate_context_body(
                         repository=repository, workspace=workspace,
                         task_context=task_context,
                         positions=recorded_positions,
+                        standing_rules=standing_rules_in_force,
                         reached=lambda: reach.paths,
                         packet_limit=working_set_module.clamp_budget(max_chars),
                         spent_after=reserved_chars,
@@ -10138,7 +10174,7 @@ def op_edit_memory(
         identity_decision: `{outcome: "distinct", candidate_fingerprint}` for an
             shared aliases/learned_aliases patch; fingerprint from refusal.
             Not needed for names only withheld pages answer to.
-        retire_units: Exact unit references this body edit may remove.
+        retire_units: Exact unit references this body edit or revert may remove.
     """
     # Flat keyword arguments (`**legacy`) remain accepted from direct
     # Python/runtime callers for one compatibility release; they are
@@ -16658,9 +16694,14 @@ def _workflow_contract_schema_operation(
                 # only under the unreadable-record floor, and that is exactly
                 # the case where reporting the served level's gate here would
                 # grant proactive writes the request had already refused.
-                result["effective_capture"] = prominence_module.effective_capture(
-                    result["decision"]["capture"],
-                    prominence_module.effective_capture_level(),
+                # A domain the owner quieted withholds proactive capture whatever the level would permit.
+                result["effective_capture"] = capture_scopes_module.cap_effective_capture(
+                    vault_root,
+                    result["context"],
+                    prominence_module.effective_capture(
+                        result["decision"]["capture"],
+                        prominence_module.effective_capture_level(),
+                    ),
                 )
             return result
         if operation == "preview":

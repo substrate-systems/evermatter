@@ -14,7 +14,7 @@ Agents then answer without the answer-bearing context and do not know how to ask
 
 - **The guard keeps checked items.** On the call deadline, the egress guard keeps the task-context items it already rechecked. Selected methods are checked first, then leads in rank order. A deadline never causes a method reset, on any path. A version change or failed admission still withholds the whole block.
 - **Positions run right after task context**, before profiles and skills.
-- **A new `task_refresh` next-action state** for a recall whose request budget cut task context, positions or profiles. It names those blocks and the resolved subjects, and gives the call: the existing `trigger=task_refresh` mode with the same turn and a focus naming the subjects. The mode itself is unchanged. A cut reply to a refresh points at `search_memory`.
+- **A new `task_refresh` next-action state** for a recall whose request budget cut task context, positions or profiles. It names those blocks and the resolved subjects, and gives the call: the existing `trigger=task_refresh` mode with the same turn and a focus naming the subjects. The mode itself is unchanged. A cut reply to a refresh points at `search_memory`, and so does a cut recall that found no lead and kept nothing earlier.
 - **Measurement.** Child timing spans inside the retrieval carry and the task-context sub-lanes, and a kept-of-found count at the guard. They measure where cut calls spend their time, before any stop is changed.
 - **The method-unit warm retries** once the lexical catalogue is ready after a cutover.
 

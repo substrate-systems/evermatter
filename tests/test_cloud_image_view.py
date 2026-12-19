@@ -22,7 +22,7 @@ import pytest
 
 from evermatter import commands, image_view, server
 
-pytestmark = [pytest.mark.frame_codecs, pytest.mark.skipif(
+pytestmark = [pytest.mark.frame_codecs, pytest.mark.usefixtures("lineage_read_time"), pytest.mark.skipif(
     __import__("os").name != "posix", reason="the decode child's limits are POSIX")]
 pytest.importorskip("PIL")
 

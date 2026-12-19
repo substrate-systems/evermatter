@@ -169,15 +169,15 @@ def _with_detail(wire: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _bag(
-    wire: dict[str, Any], name: str, ctx: Context, command: str, handled: frozenset[str], tool: str
+    wire: dict[str, Any], name: str, ctx: Context, command: str, leaf: Mapping[str, Any], tool: str
 ) -> dict[str, Any]:
-    """The leaf fields held in the wire bag `name`, each checked against the leaf's signature."""
+    """The leaf fields held in the wire bag `name`, each checked against the command's signature; `leaf` holds the rest."""
     bag = wire.pop(name, None) or {}
-    allowed = ctx.params(command) - handled
+    allowed = ctx.params(command) - frozenset(leaf)
     unknown = sorted(set(bag) - allowed)
     if unknown:
         # The Agent Skills format's own keys mean the caller meant a skill, so the refusal names how to save one.
-        route = vault_skills.create_route("public") if vault_skills.skill_attempt(unknown) else ""
+        route = vault_skills.create_route("public") if vault_skills.skill_attempt(unknown, leaf.get("note_type")) else ""
         raise Refusal(
             "INVALID_ARGUMENT",
             f"{tool} `{name}` has no field {', '.join(unknown)}.{' ' + route if route else ''}",
@@ -196,7 +196,7 @@ def _leaf_call(
     `leaf` lists every field the translation owns, each None when this call leaves it out. The bag
     may repeat none of them, so the set of owned fields has this one source.
     """
-    return {**_bag(wire, name, ctx, command, frozenset(leaf), tool), **_given(leaf)}
+    return {**_bag(wire, name, ctx, command, leaf, tool), **_given(leaf)}
 
 
 def _unlinked(wire: Mapping[str, Any]) -> dict[str, Any]:
@@ -569,7 +569,7 @@ _EDIT_ACTION_FIELDS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {  # no
     "supersede_observation": (frozenset({"unit", "span", "text", "category", "kind", "as_of", "tags", "context", "links"}), ("text",)),
     "assess_observation": (frozenset({"unit", "span", "verdict", "check_by", "links", "kind"}), ()),
     "link_observation": (frozenset({"unit", "span", "links", "kind"}), ("links",)),
-    "revert": (frozenset({"revision"}), ("revision",)),
+    "revert": (frozenset({"revision", "retire_units"}), ("revision",)),
 }
 _EDIT_SHARED = frozenset({"note", "why", "action", "unlinked_reason", "review", "preview", "detail"})
 
@@ -593,7 +593,7 @@ class EditNote(Wire):
     overwrite: bool | None = None
     observation: str | None = Field(default=None, description="The observation id from read_page part units.")
     expected_revision: int | None = Field(default=None, description="For a unit edit: the store revision it expects.")
-    retire_units: list[str] | None = Field(default=None, description="For a body edit: unit references it may remove.")
+    retire_units: list[str] | None = Field(default=None, description="Body edit or revert: unit refs it may remove.")
     revision: str | None = Field(default=None, description="For revert: a version from read_page part history.")
     unit: str | None = Field(default=None, description="The claim's unit id or anchor.")
     span: str | None = Field(default=None, description="The claim's stored text, when its id is unknown.")
@@ -1447,7 +1447,10 @@ class MemorySettings(Wire):
     context: Literal[prominence.CONTEXTS] | None = Field(
         default=None,
         description="Limit an involvement change to conversation or coding.")
-    why: str | None = Field(default=None, description="Why the person wants it; kept with a notice change.")
+    why: str | None = Field(default=None, description="Why the person wants it; kept with a notice or domain change.")
+    domain: str | None = Field(
+        default=None,
+        description="A domain, to reset its saving value.")
     detail: Detail | None = _DETAIL
 
 
@@ -1460,6 +1463,7 @@ def _memory_settings(wire: dict[str, Any], ctx: Context) -> Translated:
             "reset": wire.get("reset"),
             "context": wire.get("context"),
             "why": wire.get("why"),
+            "domain": wire.get("domain"),
             "response_detail": wire.get("detail"),
         }.items()
         if value is not None

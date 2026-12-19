@@ -2917,9 +2917,12 @@ def _canonical_check_by(value: str) -> str:
 def _canonical_date(value: str, key: str) -> str:
     candidate = semantic_units.calendar_date(value)
     if candidate is None:
+        message = f"{key} must be one exact ISO calendar date spelled YYYY-MM-DD"
+        if key == "as_of":
+            message += ". If you only know the month or year, omit as_of and put it in the text"
         raise ObserveMemoryError(
             f"INVALID_SEMANTIC_{key.upper()}",
-            f"{key} must be one exact ISO calendar date spelled YYYY-MM-DD",
+            message,
         )
     return candidate
 

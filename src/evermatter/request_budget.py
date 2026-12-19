@@ -107,6 +107,22 @@ def task_context_reserve() -> float:
     return min(TASK_PROJECTION_RESERVE_SECONDS, budget.seconds * TASK_PROJECTION_RESERVE_SHARE)
 
 
+#: The share of a request's own budget, and its ceiling in seconds, that the standing-rules block may spend inside the
+#: turn slice's hold. The block runs before task discovery, so its cap comes out of time discovery would otherwise
+#: have; the 6 s activation door gives it 0.6 s.
+STANDING_RULES_SHARE = 0.1
+STANDING_RULES_MAX_SECONDS = 1.0
+
+
+def standing_rules_seconds() -> float:
+    """Seconds the standing-rules block may spend: a share of the request's own budget, not of a hold's shorter
+    child, so a hold that is already short does not shrink the cap twice; the ceiling when no budget is bound."""
+    budget = current()
+    if budget is None:
+        return STANDING_RULES_MAX_SECONDS
+    return min(STANDING_RULES_MAX_SECONDS, budget.request.seconds * STANDING_RULES_SHARE)
+
+
 def task_projection_reserve(leads: int) -> float:
     """Seconds the task method search leaves for projecting `leads` found leads; none when there are none."""
     return task_context_reserve() if leads > 0 else 0.0
