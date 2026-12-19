@@ -37,3 +37,7 @@ The check stays one short paragraph. Naming two sources raises the byte ceiling 
 - The text still appears on screen as "Stop hook says: …" each time the check fires. No documented field hides it while the agent still reads it.
 - The agent may still comment that there is nothing to save. The text asks it not to, and cannot force it. Task 4.3 measures this, and the result is reported as found.
 - The check still runs after unattended turns.
+
+## Spec shape
+
+Two long requirements are split into shorter ones, because the strict gate takes no new over-length text. The split keeps their rules, with one correction: the spec capped the MCP preamble at 90 bytes and told the agent to skip in silence, while the shipped text and its test use 190 bytes and tell the user that nothing is saved.
