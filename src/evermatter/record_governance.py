@@ -458,6 +458,13 @@ def _inspection_scalar(value: Any) -> bool:
     return value is None or type(value) in (str, int, float, bool)
 
 
+def _inspection_key(value: Any) -> bool:
+    """Whether an unresolved composite value's ``key`` is absent or a bounded mapping of scalars."""
+    return value is None or (
+        isinstance(value, Mapping) and len(value) <= 16
+        and all(type(name) is str and _inspection_scalar(part) for name, part in value.items()))
+
+
 def inspection_references(value: Any) -> list[dict[str, Any]] | None:
     """Bounded declared-reference report entries: scalars and one level of bounded containers."""
     if not isinstance(value, list) or len(value) > 64:
@@ -482,11 +489,12 @@ def inspection_references(value: Any) -> list[dict[str, Any]] | None:
                     if _inspection_scalar(v2):
                         nested[k2] = v2
                     elif isinstance(v2, list) and len(v2) <= 64 and all(
-                        isinstance(v3, Mapping) and set(v3) - {"value", "rows", "reference"} == set()
-                        and all(_inspection_scalar(x) for x in v3.values())
+                        isinstance(v3, Mapping) and set(v3) - {"value", "rows", "reference", "key"} == set()
+                        and all(_inspection_scalar(x) for name, x in v3.items() if name != "key")
+                        and _inspection_key(v3.get("key"))
                         for v3 in v2
                     ):
-                        nested[k2] = [dict(v3) for v3 in v2]
+                        nested[k2] = [{name: dict(x) if name == "key" else x for name, x in v3.items()} for v3 in v2]
                     else:
                         return None
                 normalized[key] = nested
@@ -2348,9 +2356,10 @@ def _with_readable_columns(
 
     `readable` is the manifest after the caller's field plan, so a withheld field never
     appears in the list. The refusal's own details stay out: it carries only the reason.
-    A child expansion changes which columns a query may name, so it gets no list.
+    A child expansion changes which columns a query may name, so it gets no list. A path through a link names a
+    readable column already, so its refusal gets none either.
     """
-    if query.get("expand_children") or query.get("expand_child") is not None:
+    if query.get("expand_children") or query.get("expand_child") is not None or "link" in error.details:
         return collections.CollectionError(error.code, error.reason)
     names = collections.listed_within(record_formats.query_columns(readable))
     return collections.CollectionError(error.code, f"{error.reason}; readable columns: {names}")
