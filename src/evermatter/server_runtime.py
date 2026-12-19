@@ -669,7 +669,7 @@ class LocalRuntimeActivation:
                     stop(drain=projector.DRAIN_ON_STOP_SECONDS)
                 else:
                     result = stop()
-                    if label in {"media", "file watcher", "source removal"} and result is not True:
+                    if worker in (self.media_worker, watcher, self.source_removal) and result is not True:
                         producers_stopped = False
             except Exception as error:  # noqa: BLE001 - shutdown still has to join activation
                 producers_stopped = False
