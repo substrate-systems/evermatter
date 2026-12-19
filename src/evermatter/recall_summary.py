@@ -136,7 +136,7 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     "task_context": frozenset({"candidates", "methods"}),
     "turn_slice": frozenset({"description", "items"}),
     "map": frozenset({"description", "items"}),
-    "skills": frozenset({"advice", "names_advice", "names", "items", "turn_items"}),
+    "skills": frozenset({"advice", "names_advice", "names", "items", "turn_items", "note"}),
     "domain_profiles": frozenset({"about", "profiles", "items"}),
     "domain_registers": frozenset({"registers", "omitted"}),
 }

@@ -132,8 +132,15 @@ def test_the_hook_key_is_a_pure_function_of_client_and_session() -> None:
     assert capture.EPISODE_KEY_RE.fullmatch(key)
 
 
+def test_a_recap_of_only_a_stated_fact_is_saved_and_reads_back() -> None:
+    # Fails if a fact the person stated is refused as an empty recap, or cannot be read back once saved.
+    recap = _prepare(worked_on=[], decided=[], open=[], said=["I have a maidenhair fern."])
+
+    assert capture.parse(recap.body).said == ("I have a maidenhair fern.",)
+
+
 def test_an_empty_record_is_refused() -> None:
-    assert _code(worked_on=[], decided=[], open=[]) == "EPISODE_EMPTY"
+    assert _code(worked_on=[], decided=[], open=[], said=[]) == "EPISODE_EMPTY"
 
 
 @pytest.mark.parametrize(

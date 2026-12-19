@@ -6,5 +6,4 @@
 
 ## 2. Delivery
 
-- [x] 2.1 Name the mark and its count in the media skill. Proof: `scripts/refresh-skill-contract.py --check`.
-- [x] 2.2 Add the user note and archive this change in the pull request that ships it. Proof: the strict gate passes before and after.
+- [x] 2.1 Add the user note and archive this change in the pull request that ships it. Proof: the strict gate passes before and after.

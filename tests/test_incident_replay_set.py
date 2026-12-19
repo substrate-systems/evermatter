@@ -591,6 +591,63 @@ def test_upload_trace_uses_the_exact_command_and_its_own_result(shell, expected)
     assert (summary["served_line_verbatim"], summary["measured_file"]) == expected
 
 
+class _PastTheAdmissionGate(Exception):
+    """Raised where a run would start spending: the case it loaded was admitted."""
+
+
+def test_a_cases_dir_outside_the_repository_reads_its_own_cases_and_admission_record(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A private replay set runs from its own directory, so neither it nor its admission line lands in the repository."""
+    base = _cases_dir(tmp_path)
+    arm = tmp_path / "arm"
+    (arm / "src" / "evermatter").mkdir(parents=True)
+    (arm / "plugins" / "claude-code").mkdir(parents=True)
+    argv = ["--arm", f"main={arm}", "--cases-dir", str(base), "--case", "layered", "--run-root", str(tmp_path / "run")]
+    # The case is found only in the directory, and the repository's record does not admit it.
+    with pytest.raises(SystemExit, match=r"\['layered'\] are not in the admission record"):
+        incidents.main(argv)
+    (digest,) = (case["digest"] for case in incidents.load_cases(["layered"], base))
+    line = _line(
+        "regression", case="layered", digest=digest, arms={"main": {"passed": 3}}, run_id="r", results_sha256="s"
+    )
+    (base / "admissions.jsonl").write_text(json.dumps(line) + "\n")
+
+    def past_the_gate(environ) -> None:
+        raise _PastTheAdmissionGate
+
+    monkeypatch.setattr(incidents.billing, "require_billing_env", past_the_gate)
+    with pytest.raises(_PastTheAdmissionGate):
+        incidents.main(argv)
+    assert not (tmp_path / "run").exists()
+    with pytest.raises(SystemExit, match="not a directory"):
+        incidents.main([*argv[:2], "--cases-dir", str(tmp_path / "absent"), *argv[4:]])
+
+
+def test_the_answer_checks_read_the_draft_and_fail_an_empty_answer() -> None:
+    """A register case's markers and word bound, and no pass on an answer that drafted nothing."""
+    rule = {"answer_contains": ["hey Tobin"], "answer_lacks": ["Kind regards,"], "answer_max_words": 12}
+    casual = "Here you go:\n\nhey Tobin, yes i'm in for friday"
+    assert incidents.answer_checks(rule, casual) == dict.fromkeys(rule, True)
+    letter = (
+        "Dear Tobin,\n\nThank you so much for the invitation. I would be delighted to attend on Friday."
+        "\n\nKind regards,\nSam"
+    )
+    assert incidents.answer_checks(rule, letter) == dict.fromkeys(rule, False)
+    assert incidents.answer_checks(rule, "") == dict.fromkeys(rule, False)
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [{"answer_max_words": 0}, {"answer_max_words": True}, {"answer_max_words": "40"}, {"answer_lacks": []}],
+)
+def test_an_answer_check_that_could_not_read_an_answer_is_refused(tmp_path: Path, rule: dict) -> None:
+    base = _cases_dir(tmp_path)
+    document = json.loads((base / "file.json").read_text())
+    document["cases"][0]["pass"] = rule
+    (base / "file.json").write_text(json.dumps(document))
+    with pytest.raises(SystemExit, match="answer_"):
+        incidents.load_cases(None, base)
 def test_a_ticket_from_another_memory_connector_is_followed_to_its_shell_send() -> None:
     """Defect this prevents: in a `connectors` case the agent takes its upload ticket from the second connector,
     and the trace drops that call, so a verbatim send is graded as never served."""
@@ -611,7 +668,10 @@ def test_the_committed_record_admits_every_case() -> None:
     digests = admission.admitted_digests(
         admission.load_admissions(case_ids={case["id"] for case in cases})
     )
-    unadmitted = [case["id"] for case in cases if case["digest"] not in digests]
+    # A journey is acceptance evidence that no admission line gates (``journey.py``).
+    unadmitted = [
+        case["id"] for case in cases if case["digest"] not in digests and "sessions" not in case
+    ]
     assert not unadmitted, f"cases with no admission line: {unadmitted}"
 
 
