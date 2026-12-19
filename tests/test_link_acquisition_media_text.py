@@ -29,6 +29,7 @@ from test_link_acquisition import (  # noqa: F401 - origin is a fixture
 
 from evermatter import (
     duplicates,
+    graph_sync,
     link_acquisition,
     link_comments,
     link_resolver_child,
@@ -79,15 +80,25 @@ class Saves:
         self.env, self.monkeypatch, self.tmp_path = upload_env, monkeypatch, tmp_path
         self.vault: Path = upload_env[0]
 
+    def call(self, tool: str, arguments: dict) -> dict:
+        """One tool call on a fresh in-process server, once the vault's graph rebuild has settled.
+
+        Each call binds a new service lifetime, and a lifetime is refused while a rebuild that the
+        comments job's writes started still runs under the previous one. A serving process binds
+        one lifetime, so only this per-call harness needs the wait.
+        """
+        while graph_sync.await_active_rebuild(self.vault, timeout=60) is not None:
+            pass
+        return _call(self.env, self.monkeypatch, self.tmp_path, tool, arguments)
+
     def save(self, url: str = ADDRESS, title: str = TITLE, **more: str) -> dict:
-        return _save(self.env, self.monkeypatch, self.tmp_path, {"title": title, "url": url, **more})
+        return self.call("save_source", {"title": title, "url": url, **more})
 
     def read(self, ref: str) -> dict:
-        return _read(self.env, self.monkeypatch, self.tmp_path, ref)
+        return self.call("read_page", {"page": ref})
 
     def by_url(self, url: str = ADDRESS) -> dict:
-        return _call(self.env, self.monkeypatch, self.tmp_path, "inspect_memory", {
-            "operation": "sources.by_url", "arguments": {"url": url}})
+        return self.call("inspect_memory", {"operation": "sources.by_url", "arguments": {"url": url}})
 
     def parts(self, url: str = ADDRESS) -> dict:
         return self.by_url(url)["parts"]
@@ -580,7 +591,7 @@ def test_a_read_of_a_saved_video_says_how_to_read_its_comments(saves, video):
     [source] = saves.sources()
     comments = saves.read(source.relative_to(saves.vault).as_posix())["parts"]["comments"]
     assert comments["state"] == "present"
-    rows = _call(saves.env, saves.monkeypatch, saves.tmp_path, comments["route"]["tool"], comments["route"]["args"])
+    rows = saves.call(comments["route"]["tool"], comments["route"]["args"])
     assert "comment 2" in json.dumps(rows)
 
 
@@ -852,7 +863,7 @@ def test_a_share_link_finds_the_video_that_another_link_saved(saves, video):
     assert found["parts"]["captions"]["state"] == found["parts"]["comments"]["state"] == "present"
     # An agent has no other lead from the discussion page to its rows, so the call must work exactly as it is given.
     route = found["parts"]["comments"]["route"]
-    rows = _call(saves.env, saves.monkeypatch, saves.tmp_path, route["tool"], route["args"])["rows"]
+    rows = saves.call(route["tool"], route["args"])["rows"]
     assert any("comment 0" in row["text"] for row in rows)
 
 
