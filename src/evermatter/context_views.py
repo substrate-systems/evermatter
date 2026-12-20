@@ -1761,8 +1761,9 @@ def _activation_packet(
         if task_context is not None:
             from . import context_task
 
-            task_block = task_context(prepared.caller, catalogue, reserve, prepare_slice if turn_leads is not None else None)
-            packet["task_context"] = context_task.pin(root, prepared.caller, task_block, limit=packet["budget"]["limit_chars"])
+            excerpts = context_task.LeadExcerpts()
+            task_block = task_context(prepared.caller, catalogue, reserve, prepare_slice if turn_leads is not None else None, excerpts)
+            packet["task_context"] = task_block
             if isinstance(task_block, dict):
                 completion_holds.enter_context(request_budget.leaving(
                     context_task.guard_reserve(root, prepared.caller, task_block)
@@ -1873,6 +1874,13 @@ def _activation_packet(
                 except Exception:  # noqa: BLE001 - optional skills must leave the map, stance and turn context available
                     log.warning("skills unavailable", exc_info=True)
                     packet["skills"] = skills_context._empty("unavailable")  # noqa: SLF001
+        if task_context is not None:
+            # Even recurrence pointers get their room before excerpts. Pin exactly what the guard must recheck.
+            remaining = max_chars - packet["budget"]["used_chars"]
+            added = excerpts.attach(task_block, remaining)
+            if added:
+                count_attached(packet, added)
+            packet["task_context"] = context_task.pin(root, prepared.caller, task_block, limit=packet["budget"]["limit_chars"])
         packet["abstained"] = False
         packet.pop("abstention", None)
         return packet

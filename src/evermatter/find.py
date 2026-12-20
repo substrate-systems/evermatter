@@ -600,7 +600,7 @@ def _keyword_cache_delta_is_safe(
             return False, ()
         if page is None:
             continue
-        if page.emitted_parent or _make_excerpt(page, query_norm) is not None:
+        if page.emitted_parent or find_results.literal_tokens_present(page, query_norm):
             return False, ()
     if freshness.external_pending(vault_root):
         return False, ()
@@ -1341,7 +1341,7 @@ def _pending_keyword_paths(
             continue
         if not recall_policy.is_recall_candidate(vault_root, vault_root / rel):
             continue
-        if query_norm and _make_excerpt(row.page, query_norm) is None:
+        if query_norm and not find_results.literal_tokens_present(row.page, query_norm):
             continue
         admitted.append(rel)
     return admitted
@@ -2245,10 +2245,6 @@ def find(
             effective_result_level=effective_result_level,
             normalized_filters=filter_plan.to_dict(),
         )
-    # Keep the date bounds after the legacy arguments are cleared below: the
-    # typed plan does the filtering, but reporting *which* bound could not be
-    # decided still needs the original values.
-    bound_after, bound_before = updated_after, updated_before
     if filter_plan.root is not None:
         # Every shortcut is now represented in the shared typed plan.  Clear
         # the legacy arguments so no lane applies a second, divergent filter.
@@ -3234,10 +3230,8 @@ def find(
         # A hit kept on a bound that could not actually be ordered is reported as
         # such rather than presented as a clean match. Runs after every filtering
         # lane so it sees exactly the hits the caller will receive.
-        if bound_after is not None or bound_before is not None:
-            bound_shortcuts = structured_filters.FilterShortcuts(
-                updated_after=bound_after, updated_before=bound_before
-            )
+        bound_shortcuts = requested_plan.bounds
+        if bound_shortcuts.updated_after is not None or bound_shortcuts.updated_before is not None:
             for hit in hits:
                 vague = structured_filters.indeterminate_bounds(
                     {"updated": hit.updated}, shortcuts=bound_shortcuts
@@ -7625,7 +7619,7 @@ def _beyond_literal(
             scope == "vault" or managed_split(path) is not None
         )
         # The literal groups may end at the limit, so a successor outside them can still hold the query.
-        asked_for = not exact or path in matched or _make_excerpt(page, reader.query_norm) is not None
+        asked_for = not exact or path in matched or find_results.literal_tokens_present(page, reader.query_norm)
         return (
             in_scope and asked_for and path.rsplit("/", 1)[-1].lower() not in _NAVIGATION_BASENAMES
             and reader.keeps(page)
@@ -7785,7 +7779,7 @@ def _find_managed_keyword(
                     and (scope == "vault" or managed_split(path) is not None)
                     and path.rsplit("/", 1)[-1].lower() not in _NAVIGATION_BASENAMES
                     and (allowed_paths is None or path in allowed_paths)
-                    and _make_excerpt(page, query_norm) is not None
+                    and find_results.literal_tokens_present(page, query_norm)
                 ),
             })
     result = lexstore.search_keyword_groups_result(
@@ -7933,7 +7927,7 @@ def _find_keyword(
 
     hits: list[tuple[str, Hit]] = []
     by_path: dict[str, Hit] = {}
-    matched_in: dict[str, str] = {}  # the page whose text matched, for a hit that its child gave
+    matched_in: dict[str, ParsedPage] = {}  # a child can lend its text to the emitted parent
     for path in walk:
         if path.name.lower() in _NAVIGATION_BASENAMES:
             continue
@@ -7951,8 +7945,7 @@ def _find_keyword(
             continue
         if eligible_paths is not None and page.rel_path not in eligible_paths:
             continue
-        excerpt = _make_excerpt(page, query_norm)
-        if query_norm and excerpt is None:
+        if not find_results.literal_tokens_present(page, query_norm):
             continue
         # A scene-frame child groups under its parent video: the parent becomes
         # the hit (carrying the matched frame + timestamp); an orphan frame
@@ -7998,39 +7991,46 @@ def _find_keyword(
         ):
             continue
         hit = _keyword_hit(
-            vault_root, page, query_norm, excerpt or "",
+            vault_root, page, query_norm, "",
             type_basis=type_basis,
             scene_frame=scene_frame, scene_frame_ts=scene_frame_ts,
             part_match=part_match or _part_match(vault_root, page, page, query_norm),
         )
         if child is not None:
             hit.lend(child)
-            matched_in[page.rel_path] = child.rel_path
+        matched_in[page.rel_path] = child or page
         by_path[page.rel_path] = hit
         hits.append((page.updated or "0000-00-00", hit))
 
     hits.sort(key=lambda t: (t[0], t[1].path), reverse=True)
     if not query_norm:
-        return [h for _, h in hits[:limit]]
-    groups, ranked = _beyond_literal(
-        reader,
-        [
-            lexstore.KeywordGroup(
-                hit.path, matched_in.get(hit.path, hit.path), None, {}, tuple(hit.superseded_by)
-            )
-            for _, hit in hits
-        ],
-        recall, scope=scope, limit=limit, eligible_paths=eligible_paths, admitted_paths=admitted_paths,
-        freshness_key=freshness_key, repair=lexical_repair, failed_out=failed_out, timings=timings,
-    )
-    # A ranked page or an added successor is here for itself: the literal hit in `by_path` can come from a child
-    # that is withheld.
-    answer = (
-        (None if group.path in ranked or group.path in recall.linked else by_path.get(group.path))
-        or reader.hit(group, ranked, recall.linked)
-        for group in groups
-    )
-    return [hit for hit in answer if hit is not None]
+        returned = [hit for _, hit in hits[:limit]]
+    else:
+        groups, ranked = _beyond_literal(
+            reader,
+            [
+                lexstore.KeywordGroup(
+                    hit.path, matched_in[hit.path].rel_path, None, {}, tuple(hit.superseded_by)
+                )
+                for _, hit in hits
+            ],
+            recall, scope=scope, limit=limit, eligible_paths=eligible_paths, admitted_paths=admitted_paths,
+            freshness_key=freshness_key, repair=lexical_repair, failed_out=failed_out, timings=timings,
+        )
+        returned = []
+        for group in groups:
+            # Ranked pages and successors answer for themselves, never with a possibly withheld child's text.
+            selected = None if group.path in ranked or group.path in recall.linked else by_path.get(group.path)
+            if selected is None:
+                selected = reader.hit(group, ranked, recall.linked)
+            if selected is not None:
+                returned.append(selected)
+
+    # Build windows only for returned literal hits. A timed transcript already supplied the matching line.
+    for hit in returned:
+        if not hit.excerpt and by_path.get(hit.path) is hit:
+            hit.excerpt = _make_excerpt(matched_in[hit.path], query_norm) or ""
+    return returned
 
 
 def _find_semantic(
@@ -8353,7 +8353,7 @@ def _find_semantic(
     rerank_candidate_limit = bounded_rerank.candidate_limit(limit, rerank_max_candidates)
     hits: list[Hit] = []
     seen: set[str] = set()
-    selected: list[tuple[str, ParsedPage, str | None]] = []
+    selected: list[tuple[str, ParsedPage, Callable[[], str | None]]] = []
 
     def incomplete() -> None:
         view = lexstore._admitted_catalog_view(vault_root)
@@ -8456,7 +8456,7 @@ def _find_semantic(
         # report a walk, so it contributes nothing to the walk sentinel, and
         # `WALKER_STAGES` in the gate now says so instead of counting it.
         _mark_source(timings, "filter_hits", find_types.SOURCE_INDEX)
-        def selected_page(rel_path: str) -> tuple[str, ParsedPage, str | None] | None:
+        def selected_page(rel_path: str) -> tuple[str, ParsedPage, Callable[[], str | None]] | None:
             needs_corroboration = _needs_corroboration(rel_path)
             page = _page_of(rel_path)
             if page is None:
@@ -8478,8 +8478,10 @@ def _find_semantic(
                 exclude_file_types=exclude_file_types,
             ):
                 return None
-            keyword_excerpt = _make_excerpt(page, query_norm)
-            if needs_corroboration and keyword_excerpt is None:
+            literal = find_results.literal_tokens_present(page, query_norm)
+            stem_corroborated = False
+            connected_fallback = False
+            if needs_corroboration and not literal:
                 # No literal match, not a graph hop, not vector-ranked, not in
                 # the keyword scan. Try stem match before dropping — recovers
                 # morphology ("regulation" matching a "regulator" page). The
@@ -8489,23 +8491,32 @@ def _find_semantic(
                 # phrasing without function-word overlap alone retaining junk.
                 if not _supported_stems(page):
                     return None
-                keyword_excerpt = _stem_anchored_excerpt(page, query_norm)
+                stem_corroborated = True
             elif (
                 rel_path in graph_set or rel_path in clip_set or rel_path in frame_attribution
-            ) and keyword_excerpt is None:
+            ) and not literal:
                 # Graph-hop neighbour, CLIP visual match, or frame-collapsed parent:
                 # no all-tokens-present requirement (the reason for surfacing is
                 # connectivity / visual similarity / a child frame's text, not this
                 # page's lexical overlap). Prefer the matched frame's OCR text as the
                 # "why", else the sidecar's leading body.
-                child_path = bundle.frame_sources.get(rel_path)
-                if child_path is not None:
-                    fpage = _page_of(child_path)
-                    if fpage is not None:
-                        keyword_excerpt = _make_excerpt(fpage, query_norm)
-                if keyword_excerpt is None:
-                    body = page.body_stripped
-                    keyword_excerpt = _collapse(body[:EXCERPT_MAX_LEN]) if body else ""
+                connected_fallback = True
+
+            def keyword_excerpt() -> str | None:
+                excerpt = _make_excerpt(page, query_norm)
+                if stem_corroborated and excerpt is None:
+                    return _stem_anchored_excerpt(page, query_norm)
+                if connected_fallback and excerpt is None:
+                    child_path = bundle.frame_sources.get(rel_path)
+                    if child_path is not None:
+                        fpage = _page_of(child_path)
+                        if fpage is not None:
+                            excerpt = _make_excerpt(fpage, query_norm)
+                    if excerpt is None:
+                        body = page.body_stripped
+                        excerpt = _collapse(body[:EXCERPT_MAX_LEN]) if body else ""
+                return excerpt
+
             return rel_path, page, keyword_excerpt
 
         for rel_path in paths:
@@ -8608,7 +8619,7 @@ def _find_semantic(
                 if pair in texts:
                     chunk_text_by_path[rel_path] = texts[pair]
 
-        for rel_path, page, keyword_excerpt in selected:
+        for rel_path, page, build_keyword_excerpt in selected:
             sources = {page.rel_path: page.snapshot_hash}
             ref = chunk_refs.get(rel_path)
             if ref is not None:
@@ -8629,7 +8640,7 @@ def _find_semantic(
                     continue
                 sources[frame_page.rel_path] = frame_page.snapshot_hash
             chunk = chunk_text_by_path.get(rel_path)
-            excerpt = _semantic_excerpt(page, query_norm, chunk, keyword_excerpt)
+            excerpt = _semantic_excerpt(page, query_norm, chunk, build_keyword_excerpt)
             is_graph_only = (
                 rel_path in graph_set
                 and rel_path not in vector_rank_by_path
@@ -9775,7 +9786,7 @@ def _keyword_match_paths(
         page = _resolve_page(vault_root, rel_path, pending)
         if page is None:
             continue
-        if _make_excerpt(page, query_norm) is None:
+        if not find_results.literal_tokens_present(page, query_norm):
             continue
         matches.append((page.updated or "0000-00-00", page.rel_path))
     matches.sort(reverse=True)  # most-recent first

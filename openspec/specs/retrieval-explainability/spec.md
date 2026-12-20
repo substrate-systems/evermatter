@@ -14,7 +14,8 @@ Explain retrieval plans and ranking evidence with bounded diagnostics while pres
 
 #### Scenario: Compact explanation does not leak content
 - **WHEN** compact recall uses `explain=true`
-- **THEN** diagnostic ranking metadata is added but full excerpts and note bodies remain absent
+- **THEN** diagnostic ranking metadata is added but note bodies remain absent
+- **AND** every compact page-hit `excerpt` is the same bounded excerpt that the request carries without `explain`; requesting an explanation adds none
 
 ### Requirement: Retrieval Profile Describes The Effective Plan
 The top-level profile SHALL report an explanation schema version, resolved intent, effective result level, requested and effective retrieval modes, normalized shortcuts/filter AST, lane availability and degradation reasons, lane weights, fusion algorithm and constants only when fusion ran, rerank decision, and final ordering/tie-break policy. Each measurement lane SHALL identify its backend or model where relevant, metric name, better-direction/range, and rounding. Unavailable, disabled, warming, failed, non-applicable, and available-but-nonmatching lanes SHALL be represented only in this profile; none SHALL be represented by a fabricated per-hit entry or zero score.

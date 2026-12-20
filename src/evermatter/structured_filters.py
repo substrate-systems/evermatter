@@ -282,6 +282,9 @@ class FilterPlan:
         default=None, compare=False, repr=False
     )
 
+    #: The caller's bounds survive alias and index rewrites for subday ambiguity reports.
+    bounds: FilterShortcuts = dataclasses.field(default_factory=FilterShortcuts, compare=False, repr=False)
+
     def to_dict(self) -> dict[str, Any]:
         return _node_to_dict(self.root) if self.root is not None else {}
 
@@ -326,6 +329,12 @@ FOREIGN_ENTRY = _ForeignEntry()
 #: Closed filter field names that the filter schema declares, not vocabulary.
 ENTRY_AXES: Final = frozenset({"unit.category", "unit.kind"})
 
+#: Date-bound keys a filter object may carry for the search shortcut of the same
+#: name. They compile into `page.updated` predicates rather than naming fields in
+#: the namespaced filter grammar.
+# nosemgrep: ep-word-set -- closed wire keys this module maps onto its own shortcuts, not customer vocabulary
+_FILTER_DATE_SHORTCUTS = frozenset({"updated_after", "updated_before", "recency_days"})
+
 
 def requires_one_of(plan: FilterPlan, field: str, allowed: AbstractSet[str]) -> bool:
     """Whether the plan admits only pages whose `field` is one of `allowed`.
@@ -363,6 +372,10 @@ def compile_filter(
 ) -> FilterPlan:
     """Validate and normalize a generic expression plus legacy shortcuts.
 
+    Top-level `updated_after`, `updated_before` and `recency_days` keys are
+    search conveniences rather than fields: they compile with the explicit
+    shortcut parameters, and a different value in both places is a conflict.
+
     `unit_instance` is the instance the resolvers read; unit values compile
     to its entries. `resolve_dimension` turns a dimension label into its key and refuses a name
     the registry does not hold; without one, a dimension operand is only normalized.
@@ -377,8 +390,22 @@ def compile_filter(
             "Pass a namespaced field expression or logical object.",
         )
     _bounded_json(generic, path="$", code="FILTER_TOO_LARGE")
-
     active_shortcuts = shortcuts or FilterShortcuts()
+    carried = {key: value for key, value in generic.items() if key in _FILTER_DATE_SHORTCUTS}
+    if carried:
+        for name, value in carried.items():
+            existing = getattr(active_shortcuts, name)
+            if value is None:
+                raise _invalid_value(f"$.{name}", f"{name} cannot be null", "a date bound or a day count")
+            if existing is not None and (type(existing) is not type(value) or existing != value):
+                raise _error(
+                    "INVALID_FILTER_VALUE", f"$.{name}",
+                    f"{name} is set in filters and as a search parameter with different values",
+                    "one value for the same date bound",
+                    f"Keep only one {name} value or make both values identical.",
+                )
+        active_shortcuts = dataclasses.replace(active_shortcuts, **carried)
+        generic = {key: value for key, value in generic.items() if key not in carried}
     _bounded_json(
         {
             key: value
@@ -405,7 +432,7 @@ def compile_filter(
 
     state = _ParseState()
     root = _parse_expression(generic, path="$", depth=0, state=state)
-    shortcut_nodes = _compile_shortcuts(active_shortcuts, state=state)
+    shortcut_nodes = _compile_shortcuts(active_shortcuts, state=state, in_filters=carried.keys())
     children = ([root] if root is not None else []) + shortcut_nodes
     structural = _normalize_node(_all_of(children))
     if state.collection_value_count > MAX_TOTAL_VALUES:
@@ -442,6 +469,7 @@ def compile_filter(
         leaf_count=state.leaf_count,
         collection_value_count=state.collection_value_count,
         unit_instance=unit_instance,
+        bounds=active_shortcuts,
     )
 
 
@@ -2277,7 +2305,13 @@ def _check_list_length(values: list[Any], *, path: str, state: _ParseState) -> N
     state.collection_value_count += len(values)
 
 
-def _compile_shortcuts(shortcuts: FilterShortcuts, *, state: _ParseState) -> list[FilterNode]:
+def _compile_shortcuts(
+    shortcuts: FilterShortcuts, *, state: _ParseState, in_filters: AbstractSet[str]
+) -> list[FilterNode]:
+    def location(name: str) -> str:
+        return f"$.{name}" if name in in_filters else f"$.shortcuts.{name}"
+
+
     nodes: list[FilterNode] = []
     axes = (
         ("types", "page.type", shortcuts.types, False),
@@ -2294,7 +2328,7 @@ def _compile_shortcuts(shortcuts: FilterShortcuts, *, state: _ParseState) -> lis
     for shortcut_name, field_name, raw_values, negate in axes:
         if not raw_values:
             continue
-        path = f"$.shortcuts.{shortcut_name}"
+        path = location(shortcut_name)
         values = list(raw_values)
         _check_list_length(values, path=path, state=state)
         _register_leaf(state, path=path)
@@ -2314,7 +2348,7 @@ def _compile_shortcuts(shortcuts: FilterShortcuts, *, state: _ParseState) -> lis
     if shortcuts.recency_days is not None:
         if type(shortcuts.recency_days) is not int or shortcuts.recency_days < 0:
             raise _invalid_value(
-                "$.shortcuts.recency_days",
+                location("recency_days"),
                 "recency_days must be a non-negative integer",
                 "non-negative integer",
             )
@@ -2324,7 +2358,7 @@ def _compile_shortcuts(shortcuts: FilterShortcuts, *, state: _ParseState) -> lis
             )
         except OverflowError as error:
             raise _invalid_value(
-                "$.shortcuts.recency_days",
+                location("recency_days"),
                 "recency_days exceeds the supported calendar range",
                 "non-negative integer with a lower bound on or after 0001-01-01",
             ) from error
@@ -2332,7 +2366,7 @@ def _compile_shortcuts(shortcuts: FilterShortcuts, *, state: _ParseState) -> lis
             ("$gte", recency_lower_bound.isoformat(), "recency_days")
         )
     for operator, value, shortcut_name in date_ops:
-        path = f"$.shortcuts.{shortcut_name}"
+        path = location(shortcut_name)
         state.collection_value_count += 1
         _register_leaf(state, path=path)
         field = _parse_field("page.updated", "$.shortcuts.dates")
