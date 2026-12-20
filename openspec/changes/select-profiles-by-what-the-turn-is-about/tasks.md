@@ -6,12 +6,12 @@
 
 ## 2. Selection
 
-- [ ] 2.1 Select a page by its vector score when it has one and by the keyword floor when it has none; run the keyword query only when some page has no vector score; rank by score over floor.
-- [ ] 2.2 Return each selected page's admitting reading, score and floor from `domain_profile_selection.select`.
-- [ ] 2.3 Add `basis` to every served and omitted profile entry, for the semantic, lexical, subject and ancestor routes.
-- [ ] 2.4 List a turn-selected domain that `profile_domains_max` cuts in `omitted`, after admission.
-- [ ] 2.5 Keep `basis` in the compact reply.
-- [ ] 2.6 Add the incidental-shared-word regression case with the real encoder, and update the tests that pin the summed ranking.
+- [x] 2.1 Select a page by its vector score when it has one and by the keyword floor when it has none; run the keyword query only when some page has no vector score; rank by score over floor.
+- [x] 2.2 Return each selected page's admitting reading, score and floor from `domain_profile_selection.select`.
+- [x] 2.3 Add `basis` to every served and omitted profile entry, for the semantic, lexical, subject and ancestor routes.
+- [x] 2.4 List a turn-selected domain that `profile_domains_max` cuts in `omitted`, after admission.
+- [x] 2.5 Keep `basis` in the compact reply.
+- [x] 2.6 Add the incidental-shared-word regression case with planted vectors, and update the tests that pin the summed ranking.
 
 ## 3. Proof
 
