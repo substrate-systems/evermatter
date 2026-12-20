@@ -1,13 +1,5 @@
 ## MODIFIED Requirements
 
-### Requirement: A row declares its role's shape
-
-A source row SHALL name its cursor field and unit, cursor parameter, page size, overlap, request interval, page cap, collection template and import mapping. A destination row SHALL name its request fields, item limit and the answer fields that hold the link and its expiry. Code SHALL branch on the closed attributes `role`, `credential`, cursor unit and deployment state, and never on a provider's key.
-
-#### Scenario: A source row without a cursor
-- **WHEN** a source row omits its cursor field
-- **THEN** loading the pack fails and names the missing attribute
-
 ### Requirement: A refresh keeps the provider's answer
 
 When at least one fetched item is new (its key is not stored) or changed (the importer's own mapping of it differs from the stored row), a refresh SHALL keep only those items, each once and oldest first, as one JSON document `{"items": [...]}` in one Evidence file named from the account, the newest item's time and a digest of the document. It SHALL then start one import of that file through the saved import, with invalid rows skipped and counted.
@@ -100,15 +92,24 @@ The outcomes of `refresh_source` SHALL be `refreshed` (with the import's count),
 - **WHEN** the owner sends `schedule: off` for a connection with a schedule
 - **THEN** the reply is `schedule_off` and no later scheduled run starts
 
+
+## REMOVED Requirements
+
 ### Requirement: A refresh respects the collection's row ceiling
 
-A refresh SHALL refuse with `COLLECTION_ITEM_LIMIT` and its next step when the collection's room under the store's row ceiling is smaller than the items the refresh would add. Only an items-mode collection has a row ceiling.
+**Reason**: A connected collection lives in the vault's SQLite store, whose collections use summary mode and have no row ceiling, so no refresh reaches one.
 
-#### Scenario: The collection is full
-- **WHEN** an items-mode collection holds 100,000 rows and a refresh finds new listens
-- **THEN** the refresh refuses with `COLLECTION_ITEM_LIMIT` and adds nothing
+**Migration**: None. "A connected collection has no row limit" states what coverage reports instead.
 
 ## ADDED Requirements
+
+### Requirement: A connected collection has no row limit
+
+A connected collection SHALL live in the vault's SQLite store, whose collections use summary mode and have no row ceiling. A refresh and an export import SHALL NOT refuse for room, and coverage SHALL report the rows used with `row_limit: null`.
+
+#### Scenario: A large history keeps growing
+- **WHEN** a connected collection holds more than 100,000 rows and a refresh finds new listens
+- **THEN** the refresh saves them, and coverage reports the rows used and `row_limit: null`
 
 ### Requirement: A source row may name its sync attributes
 
@@ -128,7 +129,7 @@ An item that the importer skips as invalid SHALL be kept only by the first refre
 
 ### Requirement: A person turns a schedule on and off
 
-`records.refresh_source` SHALL accept `schedule: {every: <duration>}` and `schedule: off` beside its connection. Turning a schedule on SHALL run one refresh first and save the schedule only when that refresh's owner check passes. The cadence SHALL default to the service's configured default and SHALL NOT be shorter than 15 minutes. `schedule: off` SHALL remove the schedule and answer `schedule_off`.
+`records.refresh_source` SHALL accept `schedule: {every: <duration>}` and `schedule: off` beside its connection. Turning a schedule on SHALL run one refresh first and save the schedule only after that refresh answers; a refused first refresh SHALL save no schedule. The cadence SHALL default to the service's configured default and SHALL NOT be shorter than 15 minutes. `schedule: off` SHALL remove the schedule and answer `schedule_off`.
 
 #### Scenario: Turning on an hourly schedule
 - **WHEN** the owner sends `refresh_source` for a connected source with `schedule: {every: "1h"}`
@@ -166,6 +167,15 @@ A scheduled run SHALL send the same `records.refresh_source` call that a person 
 - **WHEN** a person sends a refresh while a scheduled run of the same connection is fetching
 - **THEN** the person's call answers `retry_later`, and no item is kept twice
 
+### Requirement: Only the personal service runs schedules
+
+Only the personal service's HTTP process SHALL run schedules. A reply that turns a schedule on in a process that runs none, such as a stdio server, SHALL say so. Coverage SHALL mark a schedule `overdue`, with the time it fell due, when no process ran a due refresh.
+
+#### Scenario: A schedule turned on through a stdio server
+- **WHEN** the owner turns a schedule on through a server process that runs no schedule worker
+- **THEN** the reply names the next run and says that the personal service runs the schedule
+- **AND** once that run is overdue and no process ran it, coverage shows `overdue: true` and the time it fell due
+
 ### Requirement: A schedule recovers and waits within bounds
 
 An overdue schedule SHALL run once after a restart. Scheduled runs SHALL yield the writer to waiting requests. A due run SHALL wait for a quiet moment with no request in flight, for at most ten minutes, and then run. The next run SHALL start one cadence after the last, and no sooner than a wait the provider asked for. Consecutive failed runs SHALL double the wait, up to six cadences. A busy store SHALL NOT count as a failure.
@@ -188,7 +198,7 @@ Each refresh, scheduled or asked for, SHALL update the connection's run state in
 
 ### Requirement: Replies state coverage honestly
 
-Every refresh reply, and the first page of a `query_records` read on a connected collection, SHALL return a `coverage` block built with the reply. It SHALL state the last success and its age, `stale` when that age passes two cadences, the newest and oldest stored items, the provider's oldest item, the stored, skipped and provider counts with the time the provider count was read, the schedule's state, and the row limit with the rows used. A value with no source SHALL be `unknown`, never zero.
+Every refresh reply that is not a refusal, and the first page of a `query_records` read on a connected collection, SHALL return a `coverage` block. It SHALL state the last success and its age, `stale` when that age passes two cadences, the newest and oldest stored items, the provider's oldest item, the stored, skipped and provider counts with the time of the provider count, the schedule's state, and the row limit with the rows used. A value with no source SHALL be `unknown`, never zero.
 
 #### Scenario: A failed count stays unknown
 - **WHEN** the provider's count request fails
@@ -197,6 +207,14 @@ Every refresh reply, and the first page of a `query_records` read on a connected
 #### Scenario: A read of many pages computes coverage once
 - **WHEN** an agent reads a connected collection a page at a time
 - **THEN** the first page carries coverage, and each page read with a cursor computes none and says that the first page has it
+
+### Requirement: A read says when its history is stale or incomplete
+
+On a `query_records` read, `coverage.note` SHALL say in one sentence when the collection is stale or has a gap, and how to fill it.
+
+#### Scenario: A read of a gapped history
+- **WHEN** an agent reads a connected collection whose provider counts more listens than it stores
+- **THEN** `coverage.note` names the missing count and the export import that fills it
 
 ### Requirement: Coverage reports a gap and names its fix
 
@@ -216,7 +234,7 @@ Coverage SHALL report `older_history_missing` when the oldest stored item is lat
 
 ### Requirement: An export file backfills the history
 
-The shipped pack SHALL include an import preset that reads a ListenBrainz export ZIP's monthly listen files into the connected collection, in the import's member order, with the refresh's field mapping and natural key. Duplicate marking SHALL run when that import completes. The service SHALL store no provider token.
+The shipped pack SHALL include an import preset that reads a ListenBrainz export ZIP's monthly listen files (`listens/<year>/<month>.jsonl`, with `listened_at` in seconds, which may be fractional) into the connected collection, with the refresh's field mapping and natural key. Member order SHALL NOT matter. The refreshes after that import completes SHALL mark its duplicates. The service SHALL store no provider token.
 
 #### Scenario: An export overlapping refreshed rows adds no duplicate
 - **WHEN** the person imports an export that contains listens already stored by refreshes
@@ -224,19 +242,19 @@ The shipped pack SHALL include an import preset that reads a ListenBrainz export
 
 ### Requirement: Cross-path duplicates are marked, not removed
 
-After each keep, and after an export import completes, the service SHALL mark plays that two submission clients reported for one listen. Two rows SHALL be matched one to one, nearest in time first, when they name the same recording, come from different submission clients and fall within the provider row's duplicate window.
+Each refresh SHALL mark plays that two submission clients reported for one listen among the rows it keeps. The first refreshes after an export import completes SHALL mark across the imported range, within a time budget per refresh, and save the range still to mark for the next refresh. Two rows SHALL be matched one to one, nearest in time first, when they name the same recording, come from different submission clients and fall within the provider row's duplicate window.
 
 #### Scenario: Two scrobblers report one play
 - **WHEN** a direct scrobbler and an importer both report one play of a recording 40 seconds apart
 - **THEN** one row is counted and the other has `play_counted: false` and names the first in `duplicate_of`
 
 #### Scenario: A repeat between two reports stays a play
-- **WHEN** client A reports a recording at 0 s, client B at 60 s, and client A again at 240 s
+- **WHEN** client A reports a recording at 0 s, client B at 60 s, and client A again at 150 s, with a 120-second window
 - **THEN** the first two are one play and the third stays a play
 
 ### Requirement: Duplicate marking keeps every row
 
-In each matched pair, the row with the smaller natural key SHALL stay counted, and the other SHALL get `play_counted: false` and `duplicate_of`. A row without a submission client SHALL never be marked. A row without `play_counted` SHALL count as a play. The service SHALL delete no row.
+In each matched pair, the row with the smaller natural key SHALL stay counted, and the other SHALL get `play_counted: false` and `duplicate_of`. A row without a submission client SHALL never be marked. A row without `play_counted` SHALL count as a play, so a count of plays SHALL count the rows whose `play_counted` is not `false`; the service never writes `true`. The service SHALL delete no row.
 
 #### Scenario: Stored rows need no rewrite
 - **WHEN** a collection holds rows from before this change, with no `play_counted` field
@@ -256,21 +274,9 @@ A connected listening collection SHALL declare indexes on `recording_mbid`, `art
 
 #### Scenario: Top albums of the last 30 days
 - **WHEN** an agent asks for the most-played albums of the last 30 days
-- **THEN** the query reads the day rollup grouped by artist and release, counts only `play_counted` rows, and two albums that share a title under different artists stay apart
+- **THEN** the query reads the day rollup grouped by artist and release, counts only rows whose `play_counted` is not `false`, and two albums that share a title under different artists stay apart
 
 #### Scenario: The common questions at 100,000 plays
 - **WHEN** the scale check asks the common questions at 100,000 plays under a uniform release
 - **THEN** the last play of an artist, album or recording, and the top N in a window, each answer within one second
 - **AND** neglected albums and eras, which read every group of a week rollup across many pages, are measured and reported without a pass bar
-
-### Requirement: A collection at its row limit says so
-
-A refresh, an export import and coverage SHALL take the row limit from the collection's view mode: an items-mode collection holds at most 100,000 rows, and a summary-mode collection has no row limit. Coverage SHALL show the rows used and the limit, or that there is none. A refresh or import past a limit SHALL refuse with `COLLECTION_ITEM_LIMIT`, and the reply SHALL say that newer listens are not being saved.
-
-#### Scenario: A summary-mode collection has no limit
-- **WHEN** a summary-mode connected collection holds more than 100,000 rows and a refresh finds new listens
-- **THEN** the refresh saves them, and coverage shows no row limit
-
-#### Scenario: A full collection refuses and says why
-- **WHEN** a scheduled refresh finds the collection at its row limit
-- **THEN** the run saves nothing, and coverage and the reply say that the limit stops new listens

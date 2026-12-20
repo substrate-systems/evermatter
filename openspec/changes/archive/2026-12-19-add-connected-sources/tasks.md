@@ -24,3 +24,8 @@
 - [x] 4.1 Test the registry, the time basis, paging, connection, outcomes and delivery against a local origin with invented data.
 - [x] 4.2 Run a real-model probe of both actions against the real tool schemas and refusals, with pattern-breaking inputs.
 - [x] 4.3 After release, refresh the owner's plays collection and deliver one list through a hosted chat app on a personal server. Record the counts in a private run record.
+
+## 5. Cloud (later change)
+
+- [ ] 5.1 Add an ownership proof for a source account that verifies once and keeps nothing.
+- [ ] 5.2 Choose and build the Cloud egress route for both roles, then turn the rows on for `hosted`.

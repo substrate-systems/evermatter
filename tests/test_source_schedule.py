@@ -401,10 +401,12 @@ def test_an_export_fills_older_history_adds_no_stored_listen_and_its_second_repo
     broken = listen(T0 - 600, "broken")
     broken["recording_msid"] = ["not", "an", "id"]
 
+    # The provider's export names month files without padding and writes listened_at as a float; a float second
+    # still matches the stored listen's natural key.
     status = export_import(service.root, created["collection"], {
-        "listens/2025/11.jsonl": [bare],
-        "listens/2025/12.jsonl": [listen(T0 - 3600, "older"), broken, listen(T0 + 50, "late"),
-                                  reported(T0 + 80, "relay", "importer B", "rec-late")]}, folder)
+        "listens/2025/9.jsonl": [bare],
+        "listens/2025/12.jsonl": [listen(T0 - 3600, "older"), broken, listen(T0 + 50, "late") | {
+            "listened_at": float(T0 + 50)}, reported(T0 + 80, "relay", "importer B", "rec-late")]}, folder)
 
     assert status["state"] == "complete", status
     # The stored listen is updated with the mapping the provider filled since, never added again.

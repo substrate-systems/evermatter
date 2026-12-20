@@ -8,7 +8,7 @@ The running service starts background workers in `server_runtime.LocalRuntimeAct
 
 The count URL is a template of its own on the row's host; the existing rule that a request matches its template's host and path prefix applies to each.
 
-ListenBrainz asks clients not to page backwards through a whole history; its export ZIP is the documented route. Each listens answer carries the account's `oldest_listen_ts` and `latest_listen_ts`. `GET /1/user/<name>/listen-count` returns the account's total. Task 4.1 checks these facts and the export layout against the provider's documentation and a real export before the preset is built.
+ListenBrainz asks clients not to page backwards through a whole history; its export ZIP is the documented route. Each listens answer carries the account's `oldest_listen_ts` and `latest_listen_ts`. `GET /1/user/<name>/listen-count` returns the account's total. These facts come from the provider's API documentation. The export layout comes from the provider's export code: one file per month, `listens/<year>/<month>.jsonl` with the month unpadded, and `listened_at` written as a float of seconds. The tests and the scale check use invented exports with that layout.
 
 The sync is a fixed sequence of steps with no model choosing any of them. Anthropic's "Building effective agents" guidance says that a well-defined task with predictable steps is a workflow, not an agent. This change is a workflow.
 
@@ -39,6 +39,7 @@ The schedule lives in host-local state, not in the manifest, so an older release
 - The next run starts one cadence after the last, or later when the provider asked for a longer wait. Consecutive failures double the wait, up to six cadences. A busy store is not a failure.
 - The default cadence is one hour, set by `EVERMATTER_SOURCE_SCHEDULE_DEFAULT_SECONDS`, as `original_fixity` sets its pass. The person chooses the cadence; the least is 15 minutes. A quiet run sends two requests and the largest eleven, so the floor keeps a schedule under about 44 requests an hour, far inside the provider's asked rate of one request a second. `EVERMATTER_DISABLE_SOURCE_SCHEDULE` stops the worker and keeps the saved schedules.
 - The worker runs a schedule only where the provider row is `on` for the deployment: personal servers today.
+- Only the personal service's HTTP process starts the worker, as it starts the import filer. A stdio server runs none, so a reply that turns a schedule on there says that the personal service runs it, and coverage marks a due run that no process took as `overdue`, with the time it fell due.
 
 ### D3: A refresh keeps only what is new or changed
 
@@ -60,28 +61,28 @@ The `coverage` block is computed when a reply is built:
 - `missing_at_least`: the provider's count less the stored rows and the cumulative skipped items, shown only when above zero;
 - `older_history_missing`: the oldest stored item is later than the provider's oldest;
 - `schedule`: the cadence and next run, or `paused` with its reason;
-- `row_limit` and `rows_used`.
+- `row_limit`, which is null for a connected collection (D9), and `rows_used`.
 
 Coverage reads the newest and the oldest stored item as one row each: on the cursor index, and on an index with the cursor field oldest first, which the refresh also adds. Without it, every reply would walk the whole collection to find the oldest item. A `query_records` read computes coverage on its first page only. A page read with a cursor says that the first page has it, so a read of many pages pays for coverage once.
 
-`missing_at_least` is a lower bound. Stored rows that the provider no longer holds, or rows a person added, can only shrink it, so a positive number is a proven gap. Coverage never says the history is complete. A field with no source is `unknown`. A reply that reports a gap names the export import; the service never pages backwards.
+`missing_at_least` is a lower bound. Stored rows that the provider no longer holds, or rows a person added, can only shrink it, so a positive number is a gap. The one exception is the provider's count cache: for a few minutes after a deletion on the provider's side, the count can be higher than what the provider holds. Coverage never says the history is complete. A field with no source is `unknown`. A reply that reports a gap names the export import; the service never pages backwards.
 
 ### D5: Older history arrives through the provider's export
 
-The person downloads their ListenBrainz export ZIP and uploads it to the vault. The shipped pack adds an import preset that reads the ZIP's monthly listen files into the connected collection with the refresh's mapping and natural key. The archive-members import flow does the reading, in path order, so the oldest months come first. A history larger than the row limit therefore keeps its oldest years, and the import and every later refresh refuse with `COLLECTION_ITEM_LIMIT` and say that newer listens are not saved (D9). Changing the member order would need an importer option; that waits for the summary shape. The natural key absorbs any overlap with refreshed rows. The service stores no token.
+The person downloads their ListenBrainz export ZIP and uploads it to the vault. The shipped pack adds an import preset that reads the ZIP's monthly listen files into the connected collection with the refresh's mapping and natural key. The archive-members import flow does the reading. Path order is not time order, because the export does not pad month numbers, and order does not matter: the collection has no row limit (D9). The natural key absorbs any overlap with refreshed rows. The service stores no token.
 
-This change ships no preset for another provider's export. A Last.fm-only user keeps the current route: ListenBrainz's own Last.fm importer. A direct Last.fm connection waits for the provider's answer to a partnership request.
+This change ships no preset for another provider's export. A Last.fm-only user keeps the current route: ListenBrainz's own Last.fm importer. A direct Last.fm connection is deferred.
 
 ### D6: Duplicates are marked one to one, never removed
 
-Two submission paths can report one listen, such as a player that scrobbles to ListenBrainz directly while ListenBrainz also imports the same play from Last.fm. After each keep, and when an export import completes, a marking step sweeps the affected time range once, in time order.
+Two submission paths can report one listen, such as a player that scrobbles to ListenBrainz directly while ListenBrainz also imports the same play from Last.fm. Each refresh marks among the rows it keeps. After an export import completes, the next refreshes sweep the imported range in time order, within a time budget per refresh, and each saves the range still to sweep for the next one. Rollup totals count a pair twice until the sweep reaches it.
 
 - Two rows match when they name the same recording and come from different `submission_client` values, within the provider row's `duplicate_window_seconds`. Recording identity is `recording_mbid` when both rows have one, else the NFKC-normalised, casefolded `artist` and `track`.
 - Matching is one to one, nearest in time first, so a real repeat between two reports stays a play.
 - In each matched pair, the row with the smaller natural key stays counted. The other gets `play_counted: false` and `duplicate_of`.
 - A row without a `submission_client` is never marked. A row without `play_counted` counts as a play, so stored rows need no rewrite.
 
-The step writes the two fields through the ordinary keyed writes. It deletes nothing and matches no word list. The window is pack data; changing it takes a release.
+The step writes the two fields through the ordinary keyed writes: one keyed read and one keyed update per marked row, so its cost grows with the number of duplicate pairs, not with the history. The scale check measures a sweep over 100,000 plays with invented two-app duplicates. It deletes nothing and matches no word list. The window is pack data; changing it takes a release.
 
 ### D7: Plays carry identifiers; the library joins at query time
 
@@ -102,15 +103,14 @@ Last played and top N in a window must each answer within one second at 100,000 
 
 A new collection gets the indexes and rollups through its follow-up revise. An existing connected collection gets them through one additive revise on its next refresh.
 
-### D9: The row limit is stated
+### D9: A connected collection has no row limit
 
-The store limits only items-mode collections, to 100,000 rows; a collection stored in the vault's SQLite store is summary-mode and has no row limit. The refresh, the export import and coverage read the limit from the collection's view mode, so none of them states a limit the store does not apply. At about 15,000 listens a year, the items-mode limit is several years of history. Coverage shows the rows used. A refresh or import past the limit refuses with `COLLECTION_ITEM_LIMIT`, and the reply says that newer listens are not being saved. A summary shape for larger histories stays deferred.
+The store limits only items-mode collections, to 100,000 rows. A connected collection lives in the vault's SQLite store, whose collections use summary mode, so it has no row limit. Coverage shows `rows_used` and `row_limit: null`. A summary shape for items-mode histories stays deferred.
 
 ## Risks
 
-- **Growth.** Each hour with new listens adds one small Evidence file and one import job. The scale check counts files, jobs and bytes over 100 hourly cycles.
+- **Growth.** Each hour with new listens adds one small Evidence file and one import job. The scale check counts files, jobs and bytes over hourly cycles.
 - **Duplicate window.** A real repeat from a second path inside the window is marked as a duplicate.
-- **Export shape.** The preset follows the documented export layout, checked against a real export before it is built.
-- **Month files out of order.** Path order is oldest first only when the export pads month numbers. Order matters only when an items-mode collection reaches its limit during an import; the natural key and the sweep make the result the same otherwise.
+- **Export shape.** The preset follows the layout that the provider's export code writes; a later change to that layout needs a preset change.
 - **Provider's oldest listen skipped.** When the provider's oldest listen is one the importer skipped, `older_history_missing` stays true and points at an export that cannot fix it. Coverage shows the skipped count beside it.
-- **Agent reading.** Coverage is only useful if agents read it. A real-model probe checks that an agent names the date and the gap before it says "lately" or "never".
+- **Agent reading.** Coverage is only useful if agents read it. A real-model probe checks that an agent names the date and the gap before it says "lately" or "never", and that it does not say "never" from a history with older listens missing.
