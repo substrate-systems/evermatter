@@ -1317,7 +1317,7 @@
         },
         "workspace": {
           "type": "string",
-          "description": "Project; a registered project key serves that project's profiles."
+          "description": "Project key or working folder's absolute path; serves its profiles."
         },
         "conversation": {
           "additionalProperties": false,

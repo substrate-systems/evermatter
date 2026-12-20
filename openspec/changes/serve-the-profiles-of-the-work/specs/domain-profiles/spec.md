@@ -22,6 +22,10 @@ An empty turn SHALL touch its subject domains only.
 - **WHEN** a recall sends `workspace` equal to a folder key that `atlas` lists under `workspaces:`
 - **THEN** the `atlas` profile is served
 
+#### Scenario: A bound folder's absolute path touches its project
+- **WHEN** an agent without hooks sends `workspace` as the absolute path of a folder that `atlas` binds under `workspaces:`
+- **THEN** the `atlas` profile is served, as it is for the folder's key
+
 #### Scenario: A named workspace touches its project
 - **WHEN** a recall without a repository key sends `workspace` "Atlas" and `atlas` is a registered project key with a profiled domain
 - **THEN** the `atlas` profile is served

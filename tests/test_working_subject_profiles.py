@@ -450,6 +450,21 @@ def test_the_service_binds_a_folder_by_its_path_and_a_session_there_is_served(pr
     assert elsewhere["domain_profiles"]["state"] == "empty"
 
 
+def test_an_agent_without_hooks_that_sends_its_folder_path_is_served_the_bound_project(profiles_vault, tmp_path) -> None:
+    # A hookless agent cannot compute a key; it sends the folder it works in (seen in a real Claude Code run).
+    _registry(profiles_vault, NO_REPOSITORY)
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    _bind(profiles_vault, "bind-project", project="atlas", target=str(folder))
+    _refresh(profiles_vault)
+
+    served = _activate(profiles_vault, UNRELATED_TURN, workspace=str(folder))
+    elsewhere = _activate(profiles_vault, UNRELATED_TURN, workspace=str(tmp_path))
+
+    assert list(_served(served)) == ["cooking"]
+    assert elsewhere["domain_profiles"]["state"] == "empty"
+
+
 def test_the_service_refuses_a_target_that_is_neither_a_remote_nor_an_absolute_folder(profiles_vault) -> None:
     _registry(profiles_vault, NO_REPOSITORY)
     before = (profiles_vault / REGISTRY).read_bytes()

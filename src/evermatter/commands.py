@@ -7951,7 +7951,7 @@ def op_activate_context(
         anchor: Ref of a subject already settled here, to keep recall on it.
         client: Your app's name, lowercase.
         session: Conversation id, if any.
-        workspace: Project; a registered project key serves that project's profiles.
+        workspace: Project key or working folder's absolute path; serves its profiles.
         conversation: Excerpts that bear on this message, and refs already read; never the whole history.
         trigger: task_refresh for a new subject but no new message, or next_action asks: same turn, subject in conversation.focus.
         initiator: Who started this call. It grants nothing.
@@ -8004,6 +8004,15 @@ def op_activate_context(
     # enters the packet, the token or the log, and the repositories reach nothing else.
     from . import read_next_action
     from .vault_store import read as store_read_module
+
+    # An agent without hooks knows its folder, not its key. An absolute path becomes the key a folder binding holds,
+    # and a folder on this machine also names its repository, so the profiles of the work reach that agent too.
+    # A path this machine cannot see is hashed as given (`probe=False`), as `project_binding` binds one.
+    if workspace and os.path.isabs(workspace):
+        local = os.path.isdir(workspace)
+        if local and not repository:
+            repository = repository_identity_module.repository_key_for(workspace)
+        workspace = repository_identity_module.workspace_key(workspace, probe=local)
 
     requested_chars = working_set_module.clamp_budget(max_chars)
     started = time.perf_counter()
