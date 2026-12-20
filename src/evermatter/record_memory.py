@@ -1466,6 +1466,8 @@ def value_refusal(
     from .collection_store import preview, timeline
 
     action = arguments.get("action")
+    if action == "create":
+        return _manifest_create_exclusion(vault_root, arguments, budget)
     values = arguments.get("item") if action == "append" else arguments.get("changes") if action == "update" else None
     collection = arguments.get("collection")
     if not isinstance(values, Mapping) or not values or type(collection) is not str:
@@ -1531,6 +1533,40 @@ def value_refusal(
     details = _json_safe_details(refusal.details)
     kind = collection_refs.DeclaredValueError if by_declaration else OpError
     return kind(refusal.code, refusal.reason, remediation, details=details)
+
+
+def _manifest_create_exclusion(
+    vault_root: Path, arguments: Mapping[str, Any], budget: request_budget.RequestBudget,
+) -> OpError | None:
+    """The excluded-field refusal of a manifest the Records create route can read."""
+    from .collection_store import ownership, preview
+    from .vault import EXCLUDED_FIELD_CODE
+
+    path = arguments.get("manifest_path")
+    text = arguments.get("manifest_text")
+    if not isinstance(path, str) or not isinstance(text, str) or arguments.get("automatic"):
+        return None
+
+    def check() -> OpError | None:
+        try:
+            records._validate_why(arguments.get("why"))
+            if preview.bound_writer(vault_root) is None and not ownership.file_only(vault_root):
+                return None
+            # A hidden or occupied destination must not be reported as a manifest-value failure.
+            records._require_creatable_target(vault_root, vault_root / path)
+            text_with_id, _ = structured_collections.assign_missing_id(text)
+            manifest = structured_collections.parse_manifest_bytes(vault_root, path, text_with_id.encode())
+            if manifest.semantic_profile != "records":
+                return None
+            records.require_create_storage(vault_root, manifest)
+            records._refuse_excluded_manifest_fields(manifest)
+        except CollectionError as refusal:
+            if refusal.code == EXCLUDED_FIELD_CODE:
+                return OpError(refusal.code, refusal.reason, collection_remediation(refusal),
+                               details=_json_safe_details(refusal.details))
+        return None
+
+    return collection_refs._read_on_declaration(vault_root, budget, check, profile="records")
 
 
 def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:

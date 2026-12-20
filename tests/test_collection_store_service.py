@@ -5852,13 +5852,28 @@ def test_busy_public_adds_refuse_undeclared_values_without_queueing(service, mon
                     "collection": INCIDENT_LOG, "why": "record an incident",
                     "item": {"title": "An incident", "status": "resolved"},
                 }, raise_on_error=False)
+                manifest = await client.call_tool("manage_memory", {
+                    "operation": "records.create",
+                    "arguments": {
+                        "manifest_path": DAILY_PATH, "why": "create a daily ledger",
+                        "manifest_text": DAILY_TEXT.replace("  fields:\n", "  fields:\n    confidence: {type: number}\n", 1),
+                    },
+                }, raise_on_error=False)
+                mixed = await client.call_tool("add_record", {
+                    "collection": INCIDENT_LOG, "why": "record an incident",
+                    "item": {"title": "Another incident", "status": "resolved",
+                             "actual": "Observed result", "expected": "Expected result"},
+                }, raise_on_error=False)
                 plan = await client.call_tool("add_plan_item", {
                     "collection": RELEASE_PLAN, "why": "plan the release",
                     "item": {"title": "A new release", "kind": "outcome", "status": "resolved",
                              "commitment": "committed", "horizon": "week"},
                 }, raise_on_error=False)
                 assert _queue_listing(service.root) == []
-                for reply, code in ((record, "SCHEMA_ENUM"), (plan, "INVALID_PLAN")):
+                for reply, code in (
+                    (record, "SCHEMA_ENUM"), (mixed, "SCHEMA_UNKNOWN_FIELD"),
+                    (plan, "INVALID_PLAN"), (manifest, "EXCLUDED_FIELD"),
+                ):
                     error = reply.structured_content["error"]
                     assert error["code"] == code
                     assert f"Your input is kept as {write_intake.REF_PREFIX}" in error["message"]

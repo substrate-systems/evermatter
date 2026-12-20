@@ -1457,6 +1457,15 @@ def register_operations(command: str, parameters: Iterable[Any] | None = None) -
     return result
 
 
+def missing_boundary_fields(action: object, required: Iterable[str], arguments: Mapping[str, Any]) -> set[str]:
+    """The missing fields a shape check can report without reading the caller's vault."""
+    missing = {key for key in required if arguments.get(key) is None}
+    if action == "create-entity" and "entity_type" in missing:
+        # The authorized create check lists the active registry and the other fields it needs.
+        return set()
+    return missing
+
+
 def operation_required_fields(command: str, action: str) -> frozenset[str]:
     """The fields that one operation of a grouped command declares required: the one place its callers read them."""
     operations = register_operations(command)

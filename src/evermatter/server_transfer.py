@@ -1100,7 +1100,9 @@ def _restore_read_only(error: media_store.MediaStoreError) -> JSONResponse:
 async def _issued_restore_notice(root: Path, capability: str, who, error: artifact_recovery.RecoveryDeferred,
                                  *, excerpt: bool = False, derivative: bool = False) -> JSONResponse:
     # The login and the signed link can both expire while the original is being staged.
-    if await auth_sessions.origin_session_active(who) and (notice := await run_in_threadpool(error.notice)):
+    if (await auth_sessions.origin_session_active(who)
+            and (notice := await run_in_threadpool(error.notice))
+            and await auth_sessions.origin_session_active(who)):
         try:
             if excerpt:
                 artifact_recovery.excerpt_claim(root, capability)
@@ -1229,7 +1231,7 @@ def _original_busy() -> JSONResponse:
                         status_code=503, headers={**_RECOVERY_HEADERS, "retry-after": "5"})
 
 
-def _derivative_headers(descriptor: dict, part, decoder: str, rotation: int, digest: str) -> dict[str, str]:
+def _derivative_headers(descriptor: dict, part, decoder: str, rotation: int, digest: str, length: int) -> dict[str, str]:
     """What a derivative response is of: its original, box, turn, scale and codecs, and the digest of its bytes."""
     left, top, width, height = part.box
     stem = Path(descriptor["file_name"]).stem
@@ -1248,7 +1250,7 @@ def _derivative_headers(descriptor: dict, part, decoder: str, rotation: int, dig
     headers = {
         **_RECOVERY_HEADERS,
         "content-disposition": "inline; filename*=utf-8''" + quote(name, safe=""),
-        "content-length": str(len(part.data)),
+        "content-length": str(length),
         "repr-digest": repr_digest(digest),
     }
     for key, value in identity.items():
@@ -1270,9 +1272,14 @@ async def _send_derivative(vault_root: Path, capability: str, found: tuple, scop
     deadline = delivery_deadline - request_budget.DELIVERY_RESERVE_SECONDS
     started = False
 
+    def allows_pixels(copy: reserved_paths.GenericFileCopy) -> bool:
+        return artifact_recovery.permits_pixels(vault_root, who, copy)
+
     def possible() -> bool:
+        path = descriptor["path"]
         with principal_module.request_scope(who):
-            return egress.release_allows_download(vault_root, descriptor["path"], principal=who)
+            return (egress.preview_may_materialize(vault_root, path, who)
+                    and egress.release_allows_download(vault_root, path, principal=who))
 
     try:
         if time.monotonic() >= deadline:
@@ -1282,38 +1289,48 @@ async def _send_derivative(vault_root: Path, capability: str, found: tuple, scop
             raise artifact_recovery.RecoveryUnavailable
         async with artifact_recovery.staged(
             vault_root, descriptor["path"], who, expected=descriptor, preflight=possible,
-            restore=media_store.RESTORE_BACKGROUND, delivery_deadline=deadline,
+            restore=media_store.RESTORE_BACKGROUND, delivery_deadline=deadline, additional_release=allows_pixels,
         ) as (held, _, proofs):
-            part, decoder, digest = await run_in_threadpool(
-                image_view.render_derivative, vault_root, held, descriptor, request, deadline,
-            )
-            # Authority is live: the grant can expire, the session end or the release change while the box decodes.
-            if artifact_recovery.pixel_claim(vault_root, capability) is None:
-                raise artifact_recovery.RecoveryUnavailable
-            if not await auth_sessions.origin_session_active(who):
-                raise artifact_recovery.RecoveryUnavailable
-            revision = await run_in_threadpool(artifact_recovery.require_current, vault_root, held, who, byte_proofs=proofs)
-            if not await auth_sessions.origin_session_active(who):
-                raise artifact_recovery.RecoveryUnavailable
-            artifact_recovery.require_revision(vault_root, who, held, revision, byte_proofs=proofs)
-            if artifact_recovery.pixel_claim(vault_root, capability) is None:
-                raise artifact_recovery.RecoveryUnavailable
-            if time.monotonic() >= deadline:
-                raise artifact_recovery.RecoveryBusy
-            image_lineage.rendered(vault_root, descriptor["path"], descriptor["sha256"], derivative, part, decoder,
-                                   digest=digest)
-            rotation = derivative.get("rotation") or 0
+            with image_view.derivative_spool(vault_root) as spool:
+                part, decoder, digest, length = await run_in_threadpool(
+                    image_view.render_derivative, vault_root, held, descriptor, request, deadline, spool,
+                )
+                # Authority is live: the grant can expire, the session end or the release change while the box decodes.
+                if artifact_recovery.pixel_claim(vault_root, capability) is None:
+                    raise artifact_recovery.RecoveryUnavailable
+                if not await auth_sessions.origin_session_active(who):
+                    raise artifact_recovery.RecoveryUnavailable
+                revision = await run_in_threadpool(
+                    artifact_recovery.require_current, vault_root, held, who, byte_proofs=proofs,
+                    additional_release=allows_pixels,
+                )
+                if not await auth_sessions.origin_session_active(who):
+                    raise artifact_recovery.RecoveryUnavailable
+                artifact_recovery.require_revision(
+                    vault_root, who, held, revision, byte_proofs=proofs, additional_release=allows_pixels,
+                )
+                if artifact_recovery.pixel_claim(vault_root, capability) is None:
+                    raise artifact_recovery.RecoveryUnavailable
+                if time.monotonic() >= deadline:
+                    raise artifact_recovery.RecoveryBusy
+                image_lineage.rendered(vault_root, descriptor["path"], descriptor["sha256"], derivative, part, decoder,
+                                       digest=digest)
+                rotation = derivative.get("rotation") or 0
 
-            async def chunks():
-                # The transport checks backpressure before each send, including the empty end of the stream.
-                size = _HeldFileResponse.chunk_size
-                for start in range(0, len(part.data), size):
-                    yield part.data[start:start + size]
+                async def chunks():
+                    # The transport checks backpressure before each send, including the empty end of the stream.
+                    size = _HeldFileResponse.chunk_size
+                    remaining = length
+                    while remaining:
+                        chunk = await run_in_threadpool(spool.read, min(remaining, size))
+                        if not chunk:
+                            raise OSError("the derivative spool ended early")
+                        remaining -= len(chunk)
+                        yield chunk
 
-            response = StreamingResponse(chunks(), media_type="image/png",
-                                         headers=_derivative_headers(descriptor, part, decoder, rotation, digest))
-            started = True
-            with anyio.fail_after(max(0.0, delivery_deadline - time.monotonic())):
+                response = StreamingResponse(chunks(), media_type="image/png",
+                                             headers=_derivative_headers(descriptor, part, decoder, rotation, digest, length))
+                started = True
                 await response(scope, receive, send)
             return
     except (artifact_recovery.RecoveryBusy, media_restore.MediaRestoring):

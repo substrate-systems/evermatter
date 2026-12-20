@@ -497,7 +497,8 @@ def value_refusal(
     manifest and the Planning values. An update or a triage is refused only once its values are refused
     without the item it names and again with that item as the store holds it, read by its key at the caller's
     version (`row_binding.edited_row_values`): the commit finds that item before it judges a value, and a
-    store's commit checks its version first too. File-backed saves queue for their own checks at replay.
+    store's commit checks its version first too. A file-backed add checks Planning values and its
+    parent rule. File-backed saves queue for the manifest's own field rules and edit guards.
     A value's refusal is given only where the store route is open and it is the commit's first refusal. An add of a
     committed active item that names no parent and no area gets its kind's parent rule too
     (`planning.new_item_parent_refusal`).
@@ -533,7 +534,13 @@ def value_refusal(
         nonlocal by_declaration
         writer = preview.selected_writer(root, manifest)
         if writer is None:
-            return None
+            if (action != "add" or item_id is not None or manifest.storage.strategy == structured_collections.SQLITE_STORAGE
+                    or planning.window_fields_to_add(manifest.schema, values)):
+                return None
+            return planning.file_add_value_refusal(
+                root, manifest, values, why=arguments.get("why"), body=arguments.get("body"),
+                plan_id=arguments.get("plan_id"),
+            )
         planning.require_planning_profile(manifest, action)
         if added := planning.window_fields_to_add(manifest.schema, values):
             # The write declares the window fields before its row, so its values are judged under that manifest;

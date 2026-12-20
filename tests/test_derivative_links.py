@@ -230,13 +230,7 @@ def test_a_box_link_deadline_releases_capacity(served, monkeypatch, expired):
 
 
 @pytest.mark.parametrize("disconnect", [False, True], ids=["complete", "disconnect"])
-def test_a_box_link_holds_capacity_under_transport_backpressure(served, vault, disconnect):
-    from uvicorn import Config
-    from uvicorn.protocols.http.h11_impl import H11Protocol
-    from uvicorn.server import ServerState
-
-    from evermatter import server_transfer
-
+def test_a_box_link_holds_capacity_under_transport_backpressure(served, disconnect):
     mcp, client = served
     _, _, entry = _tile_view(mcp, client)
     grant = parse_qs(urlsplit(entry["box_link"]).query)["grant"][0]
@@ -244,52 +238,41 @@ def test_a_box_link_holds_capacity_under_transport_backpressure(served, vault, d
     slots = artifact_recovery._SLOTS
 
     async def deliver():
-        paused, finished = asyncio.Event(), asyncio.Event()
+        paused, ready, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
         wire = bytearray()
+        scope = {
+            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "scheme": "http", "http_version": "1.1", "method": "GET",
+            "path": "/download", "query_string": f"grant={grant}".encode(), "headers": [],
+        }
 
-        async def app(scope, receive, send):
-            try:
-                await server_transfer._OriginalDownloadResponse(vault, grant)(scope, receive, send)
-            finally:
-                finished.set()
+        async def receive():
+            await closed.wait()
+            return {"type": "http.disconnect"}
 
-        protocol = H11Protocol(Config(app, interface="asgi3", access_log=False), ServerState(), {})
+        async def send(message):
+            if message["type"] == "http.response.start":
+                assert message["status"] == 200
+                return
+            if wire:
+                # The transport accepts one chunk, then stops accepting more until the client reads.
+                paused.set()
+                await ready.wait()
+            wire.extend(message.get("body", b""))
 
-        class Transport(asyncio.Transport):
-            closed = False
-
-            def write(self, data):
-                wire.extend(data)
-                if data.startswith(PNG_SIGNATURE):
-                    # The first PNG bytes are already queued when the server learns the client is slow.
-                    protocol.pause_writing()
-                    paused.set()
-
-            def is_closing(self):
-                return self.closed
-
-            def close(self):
-                self.closed = True
-
-            def resume_reading(self):
-                pass
-
-        transport = Transport()
-        protocol.connection_made(transport)
-        protocol.data_received(b"GET /download HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
-        await asyncio.wait_for(paused.wait(), timeout=8)
-        available = slots.acquire(blocking=False)
-        if available:
-            slots.release()
-        assert not available
-        first = wire.split(b"\r\n\r\n", 1)[1]
-        assert 0 < len(first) < len(expected) and expected.startswith(first)
-        if disconnect:
-            protocol.connection_lost(None)
-        else:
-            protocol.resume_writing()
-        await asyncio.wait_for(finished.wait(), timeout=8)
-        assert wire.split(b"\r\n\r\n", 1)[1] == (first if disconnect else expected)
+        app = mcp.http_app()
+        async with asyncio.TaskGroup() as group:
+            response = group.create_task(app(scope, receive, send))
+            await asyncio.wait_for(paused.wait(), timeout=8)
+            available = slots.acquire(blocking=False)
+            if available:
+                slots.release()
+            assert not available
+            first = bytes(wire)
+            assert 0 < len(first) < len(expected) and expected.startswith(first)
+            (closed if disconnect else ready).set()
+            await asyncio.wait_for(response, timeout=8)
+        assert wire == (first if disconnect else expected)
 
     assert slots.acquire(blocking=False)
     try:
@@ -298,6 +281,47 @@ def test_a_box_link_holds_capacity_under_transport_backpressure(served, vault, d
         slots.release()
     finally:
         slots.release()
+
+
+def test_an_omitted_tile_does_not_evict_a_previous_box_link(served, monkeypatch):
+    from evermatter import commands
+
+    mcp, client = served
+    _, path, original_entry = _region_view(mcp, client)
+    monkeypatch.setattr(download_links, "_MAX_LINKS", 2)
+    fit = commands._fit_reply_text
+
+    def fit_small_reply(result, entries, _call_bytes):
+        assert len(entries) == 2 and all(entry.get("box_link") for entry in entries)
+        # Constrain the final reply after decoding both tiles, as repeated readings can.
+        return fit(result, entries, 0)
+
+    monkeypatch.setattr(commands, "_fit_reply_text", fit_small_reply)
+    result = _call(mcp, {"kind": "image", "path": path, "tile": [[1, 1], [1, 2]], "tile_side": 128})
+    [visible] = result.structured_content["images"]
+    assert result.structured_content["tiles_not_shown"]
+    assert _fetch(client, visible["box_link"]).status_code == 200
+    assert _fetch(client, original_entry["box_link"]).status_code == 200
+
+
+def test_a_revoked_pixel_release_stops_inline_and_previously_issued_box_views(served, monkeypatch):
+    from evermatter.governance import raw_protection
+
+    mcp, client = served
+    _, path, entry = _region_view(mcp, client)
+    permits = raw_protection.permits
+
+    def deny_pixels(root, selected, who, **options):
+        if selected == path and options.get("derived"):
+            return False
+        return permits(root, selected, who, **options)
+
+    monkeypatch.setattr(raw_protection, "permits", deny_pixels)
+    response = _fetch(client, entry["box_link"])
+    assert response.status_code == 404 and PNG_SIGNATURE not in response.content
+    refused = _call(mcp, {"kind": "image", "path": path, "region": [0.1, 0.2, 0.5, 0.4]})
+    assert refused.structured_content["error"]["code"] == "ORIGINAL_UNAVAILABLE"
+    assert all(content.type != "image" for content in refused.content)
 
 
 @pytest.mark.parametrize("revoked", [True, False], ids=["revoked", "disk-full"])
@@ -343,7 +367,10 @@ def test_a_box_link_refuses_when_restore_is_unavailable(served, vault, monkeypat
         assert eviction is not None and eviction.free_target == 10600
 
 
-def test_a_box_link_answers_a_read_only_vault_s_deferred_restore_as_the_whole_file_link_does(served, vault, monkeypatch):
+@pytest.mark.parametrize("expire", [False, True], ids=["live-link", "expires-during-notice"])
+def test_a_box_link_answers_a_read_only_vault_s_deferred_restore_as_the_whole_file_link_does(
+    served, vault, monkeypatch, expire,
+):
     """A read-only vault defers the restore of an evicted original: every download link of it must say so with
     409, not claim the original is gone."""
     from contextlib import contextmanager
@@ -359,14 +386,23 @@ def test_a_box_link_answers_a_read_only_vault_s_deferred_restore_as_the_whole_fi
 
     @contextmanager
     def deferred(*_args, **_kwargs):
-        raise artifact_recovery.RecoveryDeferred(lambda: notice)
+        def read_notice():
+            if expire:
+                clock.setattr(upload_tokens.time, "time", lambda: expires_at)
+            return notice
+
+        raise artifact_recovery.RecoveryDeferred(read_notice)
         yield
 
     monkeypatch.setattr(artifact_recovery, "stage", deferred)
     for link in (whole, entry["box_link"]):
-        response = _fetch(client, link)
-        assert (response.status_code, response.json()["code"]) == (409, media_store.RESTORE_READ_ONLY_CODE)
+        expires_at, _ = _claim(_full_grant(link))
+        with monkeypatch.context() as clock:
+            response = _fetch(client, link)
+        expected = (404, "ORIGINAL_UNAVAILABLE") if expire else (409, media_store.RESTORE_READ_ONLY_CODE)
+        assert (response.status_code, response.json()["code"]) == expected
         assert "retry-after" not in response.headers
+        assert "content-disposition" not in response.headers
 
 
 def _tampered_box(grant: str) -> str:

@@ -21,6 +21,7 @@ import typing
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from difflib import get_close_matches
+from pathlib import Path
 from typing import Any
 
 from . import operation_entries, wire_refusal
@@ -366,7 +367,7 @@ class PublicSurface:
             fields = {key: value for key, value in leaf.items() if key not in {operations.selector, "response_detail"}}
             command.argument_rules.validate(entry.action, fields)
             unexpected = sorted(key for key, value in fields.items() if value is not None and key not in entry.fields)
-            missing = sorted(key for key in entry.required if fields.get(key) is None)
+            missing = sorted(operation_entries.missing_boundary_fields(entry.action, entry.required, fields))
             if unexpected or missing:
                 raise self._unfit(name, unexpected, missing)
         wrong = _type_errors(command, leaf, skip=skip, strict=strict)
@@ -722,7 +723,51 @@ _CONTRACTS = {"records.import": _import_contract, "media.image": _image_features
               "records.refresh_source": _refresh_contract, "records.deliver_list": _delivery_contract}
 
 
-def help_for(topic: str | None, commands: Sequence[Any]) -> dict[str, Any]:
+def _plan_argument_help(topic: str, arguments: dict[str, Any], vault_root: Path | None) -> None:
+    """Describe the caller's registry choices without changing the validators or shared listing."""
+    from .planning_values import PlanningValues
+    from .structured_collections import PLAN_REF_PREFIX
+
+    registry = PlanningValues(vault_root)
+    try:
+        fields = {name: registry.values(name) for name in registry.fields()}
+    except (OSError, UnicodeError):
+        registry = PlanningValues(None)
+        fields = {name: registry.values(name) for name in registry.fields()}
+    field_schemas = {
+        name: {"description": f"Declared {name} values: {', '.join(values)}."}
+        for name, values in fields.items()
+    }
+    parent_rules = []
+    for kind in fields["kind"]:
+        parents = registry.find("kind", kind).attributes["parents"]
+        allowed = ", ".join(dict.fromkeys(parents)) if parents else "no parent"
+        parent_rules.append(f"{kind}: {allowed}")
+    field_schemas["parent"] = {
+        "description": (
+            f"Use a {PLAN_REF_PREFIX}<collection-id>/<item-key> reference in the same collection. "
+            "An active committed item requires a parent if its kind takes one. Otherwise, a kind that takes a parent "
+            "can omit it. Active items need active parents. Parent and child must agree when both name an area. "
+            "Areas take neither a parent nor an area. Parent links cannot form a cycle. "
+            "Parent kinds by child kind: " + "; ".join(parent_rules) + "."
+        ),
+    }
+    key = "item" if topic == "add_plan_item" else "changes"
+    source = (
+        "Shipped values only. Vault values are unavailable."
+        if registry.dependency[0] != "effective" else "Values from the active Planning registry."
+    )
+    arguments[key].update(
+        description=f"{source} Set dates with window_start and window_end.",
+        properties=field_schemas,
+    )
+    if "status" in arguments:
+        arguments["status"]["description"] = (
+            field_schemas["status"]["description"] + " Valid moves depend on the item's current state."
+        )
+
+
+def help_for(topic: str | None, commands: Sequence[Any], *, vault_root: Path | None = None) -> dict[str, Any]:
     """The arguments and one example of a tool, a door or one door operation, from the tables that route it."""
     from .cli_ops import OpError
 
@@ -735,7 +780,10 @@ def help_for(topic: str | None, commands: Sequence[Any]) -> dict[str, Any]:
         }}
     if topic in surface.tools and topic in listed:
         tool = surface.tools[topic]
-        return {"tool": topic, "arguments": tool_schema(tool)["properties"],
+        arguments = tool_schema(tool)["properties"]
+        if topic in ("add_plan_item", "edit_plan_item"):
+            _plan_argument_help(topic, arguments, vault_root)
+        return {"tool": topic, "arguments": arguments,
                 **({"example": dict(tool.example)} if tool.example else {}),
                 **({"guide": _GUIDES[topic]} if topic in _GUIDES else {})}
     passthrough = next((command for command in commands

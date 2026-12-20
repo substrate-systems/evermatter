@@ -22,7 +22,7 @@ from typing import Annotated, Any, Literal, get_args
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 from pydantic_core import PydanticCustomError
 
-from . import prominence, serving_vault, vault_skills
+from . import prominence, sensitivity_classes, serving_vault, vault_skills
 from .context_refs import parse_ref
 from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS
 from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX, UPLOAD_EXCLUDED_FIELDS
@@ -987,7 +987,10 @@ class SaveEpisode(Wire):
     said: list[str] | None = Field(default=None, description="Facts the person stated, one per line.")
     about: list[str] | None = Field(default=None, max_length=MAX_ABOUT_ENTRIES, description=f"{REF_PREFIX}<id> page refs only; not project: anchors or map refs.")
     client: str | None = None
-    sensitivity: list[str] | None = _SENSITIVITY
+    sensitivity: list[str] | None = Field(
+        default=None,
+        description=f"Classes: {', '.join(sensitivity_classes.active_keys(None))}, plus vault classes.",
+    )
     detail: Detail | None = _DETAIL
 
 
@@ -1306,7 +1309,7 @@ class QueryPlanItems(Wire):
 
 class AddPlanItem(Wire):
     collection: str
-    item: dict[str, Any] = Field(description="Fields by column name.")
+    item: dict[str, Any] = Field(description="Values and parents: read_instructions(topic='add_plan_item').")
     why: str
     body: str | None = None
     detail: Detail | None = _DETAIL
@@ -1324,8 +1327,10 @@ class EditPlanItem(Wire):
         _not_a_record_key("add_plan_item or edit_plan_item", "query_plan_items"),
     ] = Field(description="The item id that query_plan_items returned.")
     why: str
-    changes: dict[str, Any] | None = Field(default=None, description="Columns to change, by name.")
-    status: str | None = Field(default=None, description="Move to this status; a refused move names the allowed ones.")
+    changes: dict[str, Any] | None = Field(
+        default=None, description="Values and parents: read_instructions(topic='edit_plan_item').",
+    )
+    status: str | None = Field(default=None, description="New status. See the same help.")
     body: str | None = None
     detail: Detail | None = _DETAIL
 
@@ -1667,20 +1672,21 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
            Route("plan_memory", when={"action": "inspect"}, reverse=_spell_collection_list)], idempotent=True,
           claims=(("plan_memory", "query"),)),
     _tool("add_plan_item", "Add plan item",
-          "Add an item to a plan the person owns. A day or period sets window_start and window_end.",
+          "Add to a plan. Dates use window_start/window_end.",
           AddPlanItem, "write", _add_plan_item,
           [Route("plan_memory", when={"action": "add"}, inverse={"response_detail": "detail"})],
           claims=(("plan_memory", "add"),),
           captures=True,
           new_content=True),
     _tool("edit_plan_item", "Edit plan item",
-          "Change one plan item, or move it to a new status with `status`. A day or period goes in window_start and window_end.",
+          "Edit a plan item. Dates use window_start/window_end.",
           EditPlanItem, "write", _edit_plan_item,
           [Route("plan_memory", when={"action": "update"}, inverse={"item_id": "plan_item", "response_detail": "detail"},
                  derived=frozenset({"plan_id", "expected_item_version", "expected_container_hash"})),
            Route("plan_memory", when={"action": "triage"}, reverse=_spell_status_move)],
           destructive=True,
-          example={"collection": "Launch plan", "plan_item": "p3x7t2k.7mna", "why": "Draft finished", "status": "done"},
+          example={"collection": "Launch plan", "plan_item": "p3x7t2k.7mna",
+                   "why": "Name the report", "changes": {"title": "Draft the launch report"}},
           claims=(("plan_memory", "update"), ("plan_memory", "triage")),
           captures=True),
     _tool("list_review_items", "List review items",

@@ -96,14 +96,14 @@
     }
   },
   "add_plan_item": {
-    "description": "Add an item to a plan the person owns. A day or period sets window_start and window_end. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
+    "description": "Add to a plan. Dates use window_start/window_end. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
     "inputSchema": {
       "properties": {
         "collection": {
           "type": "string"
         },
         "item": {
-          "description": "Fields by column name.",
+          "description": "Values and parents: read_instructions(topic='add_plan_item').",
           "type": "object"
         },
         "why": {
@@ -627,7 +627,7 @@
     }
   },
   "edit_plan_item": {
-    "description": "Change one plan item, or move it to a new status with `status`. A day or period goes in window_start and window_end.",
+    "description": "Edit a plan item. Dates use window_start/window_end.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -642,11 +642,11 @@
         },
         "changes": {
           "type": "object",
-          "description": "Columns to change, by name."
+          "description": "Values and parents: read_instructions(topic='edit_plan_item')."
         },
         "status": {
           "type": "string",
-          "description": "Move to this status; a refused move names the allowed ones."
+          "description": "New status. See the same help."
         },
         "body": {
           "type": "string"
@@ -1460,7 +1460,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Sensitivity classes you judge this holds, such as identity or health."
+          "description": "Classes: identity, health, financial, plus vault classes."
         },
         "detail": {
           "enum": [

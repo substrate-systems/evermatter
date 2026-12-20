@@ -601,6 +601,7 @@ def test_the_offered_route_without_a_type_asks_for_the_fields_it_lacks(
 
     error = refused["error"]
     assert "requires entity_type" in error["message"]
+    assert "The active entity types are " in error["message"] and "concept" in error["message"]
     assert "--help" not in error["message"], "an MCP caller has no command line to run"
 
 
