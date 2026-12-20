@@ -38,8 +38,8 @@
 
 ## 6. Restore estimate
 
-- [ ] 6.1 Keep the recent restores' throughput in a state file and load it on start. Test across a restart. Failure it catches: the first read after a restart says `unknown` although restores finished earlier.
-- [ ] 6.2 While a restore waits for its slot, estimate from the bytes that every holder of the hydration budget holds and the recent throughput, labelled as such, with `waited_seconds`.
+- [x] 6.1 Keep the recent restores' throughput in a state file and load it on start. Test across a restart. Failure it catches: the first read after a restart says `unknown` although restores finished earlier.
+- [x] 6.2 While a restore waits for its slot, estimate from the bytes that every holder of the hydration budget holds and the recent throughput, labelled as such, with `waited_seconds`.
 
 ## 7. Speech-stage defects
 
