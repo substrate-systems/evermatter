@@ -2,7 +2,7 @@
 
 ### Requirement: The Restoring Answer Carries An Estimate
 
-`MEDIA_RESTORING` SHALL carry an estimate from the bytes not yet restored and a throughput: this restore's own once it has moved bytes for a second, else that of recent restores, kept in a state file across restarts. The answer SHALL say which one it used. The estimate SHALL read `unknown`, never 0, when neither exists or while the restore waits for its slot. A repeated read SHALL get `MEDIA_RESTORING`, never `STORE_BUSY`, and start no second restore.
+`MEDIA_RESTORING` SHALL estimate from the bytes not yet restored and a throughput: this restore's own after a second of transfer, else that of recent restores, kept across restarts. While it waits for a slot, bytes that running restores hold SHALL count as ahead, and the answer SHALL add `waited_seconds`. It SHALL name its basis. Without a throughput the estimate SHALL read `unknown`, never 0. A repeated read SHALL get `MEDIA_RESTORING`, never `STORE_BUSY`, and start no second restore.
 
 #### Scenario: A second read during the restore
 
@@ -11,7 +11,7 @@
 
 #### Scenario: The first restore after a restart
 
-- **WHEN** a restore has finished before the service restarted, and the first restore since the start has moved bytes for less than a second
+- **WHEN** a restore finished before the service restarted, and the first restore since the start has moved bytes for less than a second
 - **THEN** the estimate comes from the recent restores kept in the state file, and the answer says so
 
 #### Scenario: The first restore in this process
@@ -21,8 +21,9 @@
 
 #### Scenario: A restore that waits for its slot
 
-- **WHEN** the restore waits for the hydration slot
-- **THEN** the estimate reads `unknown`, and the answer carries `waited_seconds` and `queue_position`, each `unknown` when not known
+- **WHEN** the restore waits for the hydration slot and recent restores have a throughput
+- **THEN** the estimate covers the bytes that running restores hold plus this restore's bytes, and its basis reads `bytes ahead and recent restores`
+- **AND** the answer carries `waited_seconds` and says that another waiting restore may take the slot first
 
 #### Scenario: A restore that has run for a while
 

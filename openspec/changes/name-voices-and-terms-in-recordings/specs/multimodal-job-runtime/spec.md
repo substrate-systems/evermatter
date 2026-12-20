@@ -1,8 +1,13 @@
+## RENAMED Requirements
+
+- FROM: `### Requirement: Multimodal advanced enrichments remain opt-in`
+- TO: `### Requirement: The install profile decides whether the diarization sidecar is built`
+
 ## MODIFIED Requirements
 
-### Requirement: Multimodal advanced enrichments remain opt-in
+### Requirement: The install profile decides whether the diarization sidecar is built
 
-Speaker diarization SHALL run by default only on a host where its sidecar is installed, and the operator SHALL be able to turn it off. A standard profile without the sidecar SHALL process OCR, ASR, CLIP, PDF, and Office without diarization.
+The installer and the upgrade SHALL build the diarization sidecar for each release whose install profile includes the diarization extra, whatever `EVERMATTER_DIARIZE` says, and SHALL build none for any other profile. A profile without the sidecar SHALL process OCR, ASR, CLIP, PDF, and Office without diarization. When diarization runs on a host with the sidecar SHALL follow `speaker-diarization`.
 
 #### Scenario: Standard profile without advanced enrichments
 
@@ -10,7 +15,13 @@ Speaker diarization SHALL run by default only on a host where its sidecar is ins
 - **THEN** baseline OCR, ASR, and CLIP processing is available
 - **AND** the worker loads no diarization model
 
-#### Scenario: Installation with the sidecar
+#### Scenario: An upgrade changes the sidecar lock
 
-- **WHEN** an installation with the diarization sidecar processes a recording and the operator has not turned diarization off
-- **THEN** the worker diarizes the recording
+- **WHEN** an upgrade of an install whose profile includes diarization brings a new sidecar lock, and `EVERMATTER_DIARIZE` is unset
+- **THEN** the upgrade builds the sidecar for the new lock
+
+#### Scenario: The operator has turned diarization off
+
+- **WHEN** an install whose profile includes diarization has `EVERMATTER_DIARIZE=off`
+- **THEN** the installer and the upgrade still build the sidecar
+- **AND** no recording is diarized unless its request sets `diarize: true`

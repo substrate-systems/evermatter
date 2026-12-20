@@ -1,19 +1,72 @@
+## RENAMED Requirements
+
+- FROM: `### Requirement: Default-Off and Anonymous Fallback`
+- TO: `### Requirement: Diarization Default And Anonymous Fallback`
+
 ## MODIFIED Requirements
 
-### Requirement: Default-Off and Anonymous Fallback
+### Requirement: Named-Speaker Attribution via Voice Profiles
 
-Diarization SHALL run on every recording on a host where the diarization sidecar is installed, unless `EVERMATTER_DIARIZE` holds a falsy value or the request sets `diarize: false`. The falsy values are `""`, `0`, `false`, `no`, and `off`, in any case, after trimming whitespace. A host without the sidecar SHALL produce the plain transcript. With zero enrolled profiles, diarization SHALL emit anonymous labels.
+When diarization runs and a profile is enrolled, the system SHALL embed a recording's clusters and turns in one model load and match each against all profile centroids by cosine, a profile scoring its best one. A cluster SHALL take a name only when it clears the speaker policy's floor, margin and standout rules; each turn of a cluster left anonymous SHALL then be matched by the turn rules. Rendering SHALL follow `EVERMATTER_SEMANTIC_SEGMENTS`; `speakers` SHALL keep the merged-turn shape.
 
-#### Scenario: Sidecar installed and variable unset
+#### Scenario: Enrolled speaker is named in the transcript
 
-- **WHEN** `EVERMATTER_DIARIZE` is unset and the diarization sidecar is installed
+- **WHEN** a media file is diarized for a vault with an enrolled profile "Fixture Speaker" and a cluster's
+  ECAPA centroid matches one of the profile's centroids above threshold and margin
+- **THEN** that cluster's turns are rendered as `[Fixture Speaker]: …` in the transcript text (prefixed
+  `[m:ss]` per segment when `EVERMATTER_SEMANTIC_SEGMENTS` is set)
+- **AND** the structured `speakers` field carries `speaker: "Fixture Speaker"` for those turns
+
+#### Scenario: Unknown voice stays anonymous
+
+- **WHEN** a cluster's centroid and each of its turns fail every profile's rules
+- **THEN** the cluster is labeled with a stable anonymous label (`Speaker A`, `Speaker B`, … by
+  first-onset order)
+- **AND** no profile name is applied to it
+
+#### Scenario: Over-split single speaker is merged before attribution
+
+- **WHEN** pyannote splits one speaker into two clusters whose centroids are within the merge
+  threshold
+- **THEN** the two clusters are merged via average-linkage before attribution
+- **AND** a single profile can label the merged group
+
+#### Scenario: Timed rendering keeps merged-turn structure
+
+- **WHEN** a diarized transcript is rendered with `EVERMATTER_SEMANTIC_SEGMENTS` set
+- **THEN** the text is per-segment timed lines while the structured `speakers` list remains
+  the merged-turn shape, so the `speakers:` frontmatter and speaker filters are unaffected
+
+#### Scenario: A far-field turn is named
+
+- **WHEN** a cluster's mean misses the floor, and one of its turns clears the turn threshold and the margin for "Fixture Speaker"
+- **THEN** that turn renders as `[Fixture Speaker]: …`
+- **AND** the cluster's other turns keep its anonymous label
+
+#### Scenario: One load per recording
+
+- **WHEN** a recording has several clusters and anonymous turns to embed
+- **THEN** the audio is decoded once and the voice-embedding model is loaded once for that recording
+
+### Requirement: Diarization Default And Anonymous Fallback
+
+With `EVERMATTER_DIARIZE` unset or empty, diarization SHALL run where its sidecar is installed and the compute mode is performance, and stay off in every other mode. `0`, `false`, `no` and `off`, in any case after trimming, SHALL turn it off in any mode; any other value SHALL turn it on. A request's `diarize` SHALL win over both. A host without the sidecar SHALL produce the plain transcript. With no profile enrolled and voice prints off, diarization SHALL emit anonymous labels.
+
+#### Scenario: Performance mode with the variable unset
+
+- **WHEN** `EVERMATTER_DIARIZE` is unset, the compute mode is performance and the sidecar is installed
 - **THEN** the recording is diarized and its clusters are matched against enrolled profiles
+
+#### Scenario: Another mode with the variable unset
+
+- **WHEN** `EVERMATTER_DIARIZE` is unset and the compute mode is not performance
+- **THEN** extraction emits the plain transcript with no diarization and no profile lookup
 
 #### Scenario: No profiles enrolled
 
-- **WHEN** diarization runs and no voice profiles are enrolled
+- **WHEN** diarization runs, no voice profile is enrolled and voice prints are off
 - **THEN** it emits anonymous `[Speaker A]: …` turns
-- **AND** no voice-embedding model is loaded for profile matching
+- **AND** no voice-embedding model is loaded
 
 #### Scenario: Diarization disabled
 
@@ -22,17 +75,22 @@ Diarization SHALL run on every recording on a host where the diarization sidecar
 
 #### Scenario: Falsy value counts as unset
 
-- **WHEN** `EVERMATTER_DIARIZE` is set to `0`, `false`, `no`, `off`, or `""` (any case)
+- **WHEN** `EVERMATTER_DIARIZE` is set to an empty or whitespace-only value
+- **THEN** extraction behaves exactly as if the variable were unset
+
+#### Scenario: An off value in performance mode
+
+- **WHEN** `EVERMATTER_DIARIZE` is `0`, `false`, `no` or `off` (any case) and the compute mode is performance
 - **THEN** extraction emits the plain transcript with no diarization and no profile lookup
 
 #### Scenario: No sidecar
 
-- **WHEN** the diarization sidecar is not installed
-- **THEN** extraction emits the plain transcript, and the sidecar facts say that speaker attribution is unavailable
+- **WHEN** the diarization sidecar is not installed and the request does not set `diarize`
+- **THEN** extraction emits the plain transcript
 
 ### Requirement: Local Voice-Profile Store
 
-Voice profiles SHALL be persisted in a single local JSON store beside the embedding sidecar, NOT under the vault's note trees, NOT a queryable markdown sidecar, and never indexed by `find`. Each profile SHALL record its name, a 192-dim ECAPA centroid, a per-profile threshold, a sample count, an `is_self` flag, and an optional `entity`: the ref of a page whose type has the `person` trait.
+Voice profiles SHALL be persisted in a single local JSON store beside the embedding sidecar, NOT under the vault's note trees, NOT a queryable markdown sidecar, and never indexed by `find`. Each profile SHALL record its name, one or more 192-dim ECAPA centroids each with its sample count, an optional threshold override, an `is_self` flag and an optional `entity`. A write that follows a failed read of the store SHALL be refused.
 
 #### Scenario: Profile persisted outside vault content
 
@@ -42,9 +100,20 @@ Voice profiles SHALL be persisted in a single local JSON store beside the embedd
 
 #### Scenario: Multi-sample enrollment averages the centroid
 
-- **WHEN** the same name is enrolled from an additional audio sample
-- **THEN** the stored centroid is the running average over all samples
-- **AND** the `samples` count reflects the number of samples enrolled
+- **WHEN** the same name is enrolled from an additional sample that clears `print_join` and `print_margin` against one of its centroids
+- **THEN** that centroid becomes the running average over its samples
+- **AND** that centroid's `samples` count reflects the number of samples it holds
+
+#### Scenario: A sample from another microphone
+
+- **WHEN** an additional sample of a profile clears none of its centroids
+- **THEN** the sample is stored as a new centroid of the profile
+- **AND** matching scores the profile by its best centroid
+
+#### Scenario: A failed read refuses a write
+
+- **WHEN** the store cannot be read and an enrolment tries to write a profile
+- **THEN** the write is refused with a reason, and the store file is unchanged
 
 ### Requirement: Speaker-Scoped Search
 
@@ -68,75 +137,206 @@ The system SHALL support filtering `find` results by speaker: a `speakers` filte
 
 ## ADDED Requirements
 
-### Requirement: A Speaker-Scoped Search Returns The Speaker's Lines
+### Requirement: Speaker Thresholds Are One Policy Record
 
-For each page that a speaker-scoped `find` returns, the result SHALL carry the requested speaker's lines, each with its start and end time. With a query, these SHALL be the speaker's lines that match it. Without a query, they SHALL be the speaker's first lines up to the reply's line limit, with the count of the rest.
+Every speaker threshold SHALL be read from the speaker policy in `media_models.json`, which carries a source line for its values: the matching floor, margin, confident delta, relative gap, merge threshold, turn rules, split rule, print rules, recurrence count and retention. An `EVERMATTER_VOICE_*` override SHALL win over the record, and a profile's stored threshold SHALL win for that profile. No speaker threshold SHALL be a constant in code.
 
-#### Scenario: A speaker and a query
+#### Scenario: A threshold from the policy record
 
-- **WHEN** `find` is called with `speakers=["Alice"]` and a query
-- **THEN** each returned page carries Alice's lines that match the query, with their times
+- **WHEN** no override is set and the speaker policy changes its floor
+- **THEN** matching uses the new floor for every profile without a stored threshold
 
-#### Scenario: A speaker and no query
+#### Scenario: An environment override
 
-- **WHEN** `find` is called with `speakers=["Alice"]` and no query
-- **THEN** each returned page carries Alice's first lines up to the line limit and the count of her other lines
+- **WHEN** `EVERMATTER_VOICE_MARGIN` is set
+- **THEN** matching uses its value instead of the record's margin
 
-### Requirement: A Profile Link Follows Its Person Page
+### Requirement: A Line That Spans A Speaker Change Is Split At The Turn
 
-The store SHALL check that a linked page's type has the `person` trait. When the linked page is renamed, the profile SHALL follow the ref. When the page is removed, the profile SHALL drop the link and keep its name and centroid.
+When a transcript line overlaps another speaker's turns for at least the speaker policy's `min_split_seconds`, the stage SHALL split the line at the turn boundary: by word timing where the engine returns it, else by decoding each part again as a clip in the line's language. Each part SHALL take its turn's label. A part without text SHALL leave the line whole under the speaker with the larger overlap. The sidecar SHALL count the lines split and the lines left whole.
 
-#### Scenario: A link to a page without the trait
+#### Scenario: An interjection inside a long line
 
-- **WHEN** the owner links a profile to a page whose type lacks the `person` trait
-- **THEN** the link is refused with a reason that names the trait
+- **WHEN** a long line of one speaker holds a turn of another speaker longer than `min_split_seconds`
+- **THEN** the transcript holds the interjection as its own line under the other speaker's label, at its time
 
-#### Scenario: The linked page is removed
+#### Scenario: A short overlap
 
-- **WHEN** the page that a profile links to is removed
-- **THEN** the profile drops the link and keeps its name and centroid
+- **WHEN** a line overlaps another speaker's turn for less than `min_split_seconds`
+- **THEN** the line stays whole under the speaker with the larger overlap
+
+#### Scenario: A part gives no text
+
+- **WHEN** a part of a split line decodes to no text
+- **THEN** the line stays whole under the speaker with the larger overlap, and the sidecar counts it as left whole
+
+### Requirement: Voice Prints Are The Owner's Opt-In
+
+Voice prints of unknown voices SHALL stay off until the owner runs `evermatter voice-prints on` at a terminal, reads the disclosure and types the confirmation. The command SHALL refuse without a terminal, and no flag or agent-reachable call SHALL turn prints on. `evermatter voice-prints off` SHALL stop new prints and delete every stored print, reporting the counts. A Cloud cell SHALL store no print.
+
+#### Scenario: Prints are off by default
+
+- **WHEN** a recording with an unmatched voice is diarized and the owner has not opted in
+- **THEN** no voice print is stored, and no recurring-voice item can arise
+
+#### Scenario: An agent's shell call
+
+- **WHEN** `evermatter voice-prints on` runs without a terminal
+- **THEN** it prints the disclosure and the instruction to run it at a terminal, and prints stay off
+
+#### Scenario: The owner turns prints off
+
+- **WHEN** the owner runs `evermatter voice-prints off`
+- **THEN** no new print is stored, every stored print is deleted, and the reply gives the counts
 
 ### Requirement: Unmatched Voices Are Kept As Local Voice Prints
 
-After profile matching, each cluster that no profile claims and that holds at least the speaker policy's `min_print_seconds` of speech SHALL be stored as a voice print with its centroid, Source ref, label, speech seconds and up to three sample line spans. The print store SHALL be a state file beside the profile store, never under the note trees and never indexed. A new print SHALL join an earlier unknown voice under the profile matching rules. A Cloud cell SHALL store no print.
+While prints are on, each cluster that no profile claims, with no named turn and at least `min_print_seconds` of speech, SHALL be stored as a print with its centroid, Source ref, turn spans and up to three sample line spans. A print SHALL join the voice whose centroid is most similar when it clears `print_join` and beats the runner-up by `print_margin`, and never a voice that holds a print of the same recording. Otherwise it SHALL start a voice.
 
 #### Scenario: A voice heard in one recording
 
 - **WHEN** an unknown voice is heard in one recording only
-- **THEN** its print is stored and no finding is raised
+- **THEN** its print is stored and no item is raised
 
 #### Scenario: A short cluster
 
 - **WHEN** an unmatched cluster holds less speech than `min_print_seconds`
 - **THEN** no print is stored for it
 
-#### Scenario: The last recording of a voice is removed
+#### Scenario: A cluster with a named turn
 
-- **WHEN** the Source of the only recording that holds an unknown voice is removed
-- **THEN** the voice's prints are deleted with it
+- **WHEN** a cluster stays anonymous but one of its turns takes a profile's name
+- **THEN** no print is stored for that cluster
+
+#### Scenario: Two clusters of one recording
+
+- **WHEN** two unmatched clusters of one recording are both near the same voice
+- **THEN** at most one of them joins that voice
+
+### Requirement: The Voice-Print Store Is Private And Short-Lived
+
+The print store SHALL be a SQLite database in the account's private state directory with `secure_delete` on, declared rebuildable so that backups leave it out, and never in pages or the search index. Its removal registry entry SHALL be `clear`, keyed by Source ref. Removing a Source SHALL delete its prints. A voice heard in one recording only SHALL expire after `single_recording_days`. Diarizing a recording again SHALL replace its prints and keep each voice by turn overlap.
+
+#### Scenario: The recording of a voice is removed
+
+- **WHEN** the Source of a recording that holds prints is removed
+- **THEN** that recording's prints are deleted, and a voice left without prints is deleted
+
+#### Scenario: A one-recording voice expires
+
+- **WHEN** a voice has held prints of one recording only for longer than `single_recording_days`
+- **THEN** the voice and its prints are deleted
+
+#### Scenario: A backup runs
+
+- **WHEN** the personal backup stages the account's state
+- **THEN** it stages no file of the print store
+
+#### Scenario: A recording is diarized again
+
+- **WHEN** a recording with prints is diarized again
+- **THEN** its old prints are replaced, and a new print whose turns cover more than half of an old print's speech keeps that print's voice
 
 ### Requirement: A Recurring Unknown Voice Is Offered For Naming
 
-When an unknown voice is heard in at least the speaker policy's `recurring_after` recordings, the audit SHALL raise one `recurring_unknown_voice` finding that names the recordings and quotes sample lines with their times. Only the owner's answer SHALL decide it: a name, "not now", or "forget this voice". No agent SHALL answer it on the owner's behalf.
+When a voice holds prints of at least the speaker policy's `recurring_after` recordings, the audit SHALL raise one `recurring_unknown_voice` item with the voice id and sample lines with their times. A caller SHALL see a recording in the item only when it can see that recording's page; one it cannot see reads as absent, and the item is not raised for a caller who sees too few. The item SHALL point to the owner's "Keep a voice" action.
 
 #### Scenario: A voice that recurs
 
 - **WHEN** the same unknown voice is heard in a second recording and `recurring_after` is 2
-- **THEN** one `recurring_unknown_voice` finding names both recordings with sample lines and times
+- **THEN** one `recurring_unknown_voice` item names both recordings with sample lines and times
+- **AND** it names "Keep a voice" as the way to name the voice
+
+#### Scenario: A recording the caller cannot see
+
+- **WHEN** a caller cannot see one of the two recordings that hold a voice and `recurring_after` is 2
+- **THEN** the caller's review queue holds no item for that voice
+
+### Requirement: Keeping A Voice Takes A Recurring Voice
+
+The owner's "Keep a voice" action SHALL also take a voice id, through `enroll-speaker` and the terminal Home, and SHALL show the voice's sample lines before the owner confirms. A new name SHALL enrol a profile from the voice's prints; an existing profile's name SHALL add the voice's centroid to that profile. Each recording that holds the voice SHALL show the name, with page history, and the prints SHALL leave the store. No MCP tool SHALL take this action.
 
 #### Scenario: The owner names the voice
 
-- **WHEN** the owner answers the finding with a name
+- **WHEN** the owner keeps a recurring voice under a new name
 - **THEN** a profile with that name is enrolled from the voice's prints
 - **AND** each recording that holds the voice shows the name in its turns and its `speakers:` list, with page history
 - **AND** the prints leave the print store
 
+#### Scenario: The voice is an existing profile
+
+- **WHEN** the owner keeps a recurring voice under the name of an existing profile
+- **THEN** the voice's centroid joins that profile, as a new centroid unless it clears one of the profile's centroids
+- **AND** later recordings in the same conditions match that profile
+
+#### Scenario: An agent cannot name the voice
+
+- **WHEN** an agent tries to name a recurring voice through MCP
+- **THEN** no MCP tool takes a name for it, and the answer names the owner's "Keep a voice" action
+
+### Requirement: An Agent Relays Only Not Now, Ignore Or Forget
+
+The owner operation `voice_prints.answer` SHALL take a voice id and one of `not_now`, `ignore` or `forget`, and SHALL refuse a name. `not_now` SHALL record the review queue's dismissal with reason `deferred`, and the item SHALL return when the voice reaches one more recording. `ignore` SHALL mark the voice ignored, keep its prints under the store's rules, and raise no item for it again. `forget` SHALL delete the voice's prints.
+
 #### Scenario: The owner says not now
 
-- **WHEN** the owner answers "not now"
-- **THEN** the finding stays dismissed until the voice is heard in one more recording
+- **WHEN** the answer is `not_now`
+- **THEN** the item leaves the review queue until the voice is heard in one more recording
+
+#### Scenario: The owner ignores the voice
+
+- **WHEN** the answer is `ignore` and the voice is later heard in more recordings
+- **THEN** the later prints join the ignored voice, and no item is raised for it
 
 #### Scenario: The owner forgets the voice
 
-- **WHEN** the owner answers "forget this voice"
-- **THEN** the voice's prints are deleted and no later finding names that voice
+- **WHEN** the answer is `forget`
+- **THEN** the voice's prints are deleted, and a later recording of the same person starts a new voice
+
+#### Scenario: An answer with a name
+
+- **WHEN** the call carries a name for the voice
+- **THEN** it is refused with a reason that names the owner's "Keep a voice" action
+
+### Requirement: A Speaker-Scoped Search Returns The Speaker's Lines
+
+When a speaker-scoped `find` has a query, each hit's matched passage SHALL be filtered to the requested speaker's lines, each with its start and its end. A line's end SHALL be the next line's start, and SHALL read `unknown` for the last line and for merged turns, which carry no times. A hit whose passage holds none of the speaker's lines SHALL say so. Without a query, the results SHALL be unchanged.
+
+#### Scenario: A speaker and a query
+
+- **WHEN** `find` is called with `speakers=["Alice"]` and a query
+- **THEN** each hit's passage holds only Alice's lines, each with its start and its end
+
+#### Scenario: The passage holds no line of the speaker
+
+- **WHEN** the query matches another speaker's line on a page where Alice speaks
+- **THEN** the hit says that its passage holds no line of Alice
+
+#### Scenario: Merged turns carry no times
+
+- **WHEN** the matched passage comes from a transcript of merged turns
+- **THEN** each of Alice's lines reads its start and its end as `unknown`
+
+#### Scenario: A speaker and no query
+
+- **WHEN** `find` is called with `speakers=["Alice"]` and no query
+- **THEN** the results are those of the speaker filter alone, with no lines added
+
+### Requirement: A Profile Link Follows Its Person Page
+
+The store SHALL check that a linked page's type has the `person` trait. When the linked page is renamed, the profile SHALL keep the link through the page's ref. When the page is removed, the profile SHALL drop the link and keep its name and centroids.
+
+#### Scenario: A link to a page without the trait
+
+- **WHEN** the owner links a profile to a page whose type lacks the `person` trait
+- **THEN** the link is refused with a reason that names the trait
+
+#### Scenario: The linked page is renamed
+
+- **WHEN** the page that a profile links to is renamed
+- **THEN** the profile still links to it, and a speaker filter matches the new title
+
+#### Scenario: The linked page is removed
+
+- **WHEN** the page that a profile links to is removed
+- **THEN** the profile drops the link and keeps its name and centroids
