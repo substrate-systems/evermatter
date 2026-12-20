@@ -260,6 +260,8 @@ _OPENAPI_ERROR_ENVELOPE_SCHEMA = {
         "error": {"$ref": "#/components/schemas/Error"},
         "validation_state": {"const": "rejected"},
         "mutated": {"const": False},
+        # The owner's reporting choice: how the agent tells the person about this refusal.
+        "reporting_detail": {"type": "string"},
     },
     "required": ["success", "error"],
     "additionalProperties": False,
