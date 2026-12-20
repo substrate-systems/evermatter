@@ -223,7 +223,7 @@ def _identity_owners(root: Path, serve_stale: bool) -> Iterable[str]:
     return tuple(owner for _path, owner in owners)
 
 
-def _default_resolver(root: Path):
+def _default_resolver(root: Path, *, wait_for_build: bool = True):
     """The resolver a title or id is looked up in, when the caller supplies none.
 
     In store mode the resident corpus is the resolver every commit already advanced, so it answers
@@ -235,20 +235,25 @@ def _default_resolver(root: Path):
     background build, and when that has not ended it raises `PageTitlesWarming`: a build reads every page
     under the resolver lock, so a build inside a request can outlast its budget and hold up every request
     queued on that lock. Without a budget (the CLI, operations) the shared resolver answers, building when it must.
+    A later hint after a stopped lookup only borrows a current resolver, if time remains.
     """
     budget = request_budget.current()
+    if not wait_for_build:
+        request_budget.checkpoint()
+        if budget is not None and budget.remaining() <= 0:
+            return None
     # A fixed phase label; its one field names the route taken, a count.
     with call_spans.span("page_names.resolver", {}) as route:
         stored = find_corpus.store_serves(root)
         if stored:
             resident = (
                 find.writer_resolver_snapshot(root, allow_disk=False)
-                if budget is None else semantic_contract.current_store_writer_resolver(root)
+                if budget is None and wait_for_build else semantic_contract.current_store_writer_resolver(root)
             )
             if resident is not None:
                 route["resident"] = 1
                 return resident
-        if budget is None:
+        if budget is None and wait_for_build:
             route["shared"] = 1
             return find.shared_resolver(root)
         # A file-mode writer snapshot walks every path to prove corpus membership even with disk builds off.
@@ -257,6 +262,8 @@ def _default_resolver(root: Path):
         if borrowed is not None:
             route["borrowed"] = 1
             return borrowed
+        if not wait_for_build:
+            return None
         wait = min(
             _TITLES_BUILD_WAIT_SECONDS, budget.remaining(),
             budget.request.remaining() - request_budget.DELIVERY_RESERVE_SECONDS,
@@ -625,48 +632,33 @@ def resolve_ref(root: Path, value: str, *, field: str = "ref") -> str:
     return memory_refs.memory_ref(owner) if owner else value
 
 
-def _hint(root: Path, value: str, *, titles_stopped: bool) -> str:
-    """One hint as `resolve_hints` answers it.
-
-    A title lookup that answers warming or deadline propagates.
-
-    With `titles_stopped` the title step finds no resolver, so a ref, a path or an id still resolves
-    and a title stays as given, without the wait that the build costs.
-    """
-    raw = str(value or "").strip()
-    if memory_refs.names_reference(raw):
-        return value
-    try:
-        return resolve_page(
-            Path(root), raw, resolver_for=(lambda: None) if titles_stopped else None
-        )
-    except (AmbiguousTitle, ValueError):
-        return value
-
-
 def resolve_hints(root: Path, values: Iterable[str]) -> tuple[str, ...]:
     """For each value, the path of the one page it names as a title or short id, else the value.
 
     For values that only hint (the pages a conversation held): a hint that half-missed is still a
     hint, so nothing refuses and nothing is said about why it matched no page. A request with too
     little time left to look a title up leaves the hint unresolved the same way. Within one call,
-    once a title lookup answers warming or deadline, no later hint waits on the title build again:
-    a title stays unresolved, so a dozen hints cost the request one wait, not a dozen.
+    once a title lookup answers warming or deadline, later hints only use a resolver that is ready.
     """
-    titles_stopped = False
+    def borrow_resolver():
+        return _default_resolver(root, wait_for_build=False)
+
+    root = Path(root)
+    resolver_for = None
     resolved: list[str] = []
     for value in values:
+        raw = str(value or "").strip()
+        if memory_refs.names_reference(raw):
+            resolved.append(value)
+            continue
         try:
-            resolved.append(_hint(root, value, titles_stopped=titles_stopped))
-        except (PageTitlesWarming, PageLookupDeadline):
-            titles_stopped = True
+            resolved.append(resolve_page(root, raw, resolver_for=resolver_for))
+        except (PageTitlesWarming, PageLookupDeadline, request_budget.ReadBudgetExhausted):
+            resolver_for = borrow_resolver
+            resolved.append(value)
+        except (AmbiguousTitle, ValueError):
             resolved.append(value)
     return tuple(resolved)
-
-
-def resolve_hint(root: Path, value: str) -> str:
-    """The path of the one page `value` names, else `value` unchanged (see `resolve_hints`)."""
-    return resolve_hints(root, (value,))[0]
 
 
 def stale_edit(

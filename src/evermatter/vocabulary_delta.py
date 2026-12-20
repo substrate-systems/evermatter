@@ -38,6 +38,7 @@ log = logging.getLogger(__name__)
 
 #: The ledger scope that keeps this carrier's value apart from the due-state digests.
 SCOPE = "vocabulary_delta"
+STAGE = f"activation.{SCOPE}"
 MAX_ENTRIES = 5
 MAX_CHARS = 700
 _LABEL_CHARS = 48
@@ -320,7 +321,7 @@ def for_packet(
         # Held back, not only a start threshold: this read runs after the compile releases its holds, so
         # nothing else keeps time for delivery.
         with request_budget.optional_read(
-            "activation.vocabulary_delta", reserve=request_budget.ACTIVATION_STAGE_RESERVE_SECONDS,
+            STAGE, reserve=request_budget.ACTIVATION_STAGE_RESERVE_SECONDS,
         ) as run:
             if run:
                 candidate = pending(vault_root, session=session, limit=room)

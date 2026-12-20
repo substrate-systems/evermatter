@@ -14,7 +14,7 @@ from test_vault_store_migration import (
 )
 from test_vault_store_served import store_thread
 
-from evermatter import commands, find, page_names, request_budget, semantic_contract
+from evermatter import commands, find, freshness, page_ids, page_names, request_budget, semantic_contract
 from evermatter import vault as vault_module
 
 #: The thread that `find` runs its one background build of the shared title resolver on.
@@ -163,6 +163,27 @@ def test_a_recall_with_twelve_unresolved_hints_waits_once_for_the_title_build(
 
     assert "error" not in packet
     assert len(waits) == 1, "a hint waited on the title build after the first answered warming"
+
+
+def test_a_later_legacy_page_id_uses_the_resolver_published_after_the_first_hint(
+    vault, builds, held, monkeypatch  # noqa: F811
+):
+    monkeypatch.setattr(page_names, "_TITLES_BUILD_WAIT_SECONDS", 0.2)
+    freshness.seed(vault, "vault", [
+        (str(path), freshness.stat_signature(path)) for path in vault_module.walk_vault_md(vault)
+    ])
+    legacy_id = page_ids.page_id(None, ALPHA, "0" * 64)
+    held.clear()
+
+    def hints():
+        yield "Alpha"
+        held.set()
+        assert find.await_recall_resolver_warm()
+        yield legacy_id
+
+    with under_budget():
+        assert page_names.resolve_hints(vault, hints()) == ("Alpha", ALPHA)
+    assert builds == [BACKGROUND_BUILD]
 
 
 def test_a_cold_store_title_read_joins_the_existing_corpus_warm(stored, builds, held, monkeypatch):
