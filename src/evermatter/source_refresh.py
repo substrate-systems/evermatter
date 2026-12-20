@@ -1656,20 +1656,22 @@ def _unmarked(row: connected_sources.Provider, block: Mapping[str, Any]) -> str:
 
 
 def _lead(row: connected_sources.Provider, block: Mapping[str, Any]) -> str:
-    """One clause that names every reason a count from the collection is off, or "" when coverage shows none.
+    """One sentence that says which way a count from the collection may be off and why, or "" when coverage shows none.
 
-    It leads the note: an agent told to skip caveats keeps a first clause and drops the detail after it.
+    It leads the note, and the note leads the reply: an agent told to skip caveats keeps little, mostly what it met
+    first. It names the direction because "a floor" is wrong once some plays may count twice.
     """
-    reasons = []
+    low, high = [], []
     if block.get("stale") is True:
-        reasons.append(f"it was last refreshed at {block['last_success']}")
+        low.append(f"it was last refreshed at {block['last_success']}")
     if type(missing := block.get("missing_at_least")) is int:
-        reasons.append(f"at least {missing} {row.label} items are not stored")
+        low.append(f"at least {missing} {row.label} items are not stored")
     elif block.get("older_history_missing") is True:
-        reasons.append(f"older {row.label} history is not stored")
+        low.append(f"older {row.label} history is not stored")
     if isinstance(block.get("unmarked_duplicates_from"), str):
-        reasons.append("some plays may count twice")
-    return f"Counts from this collection are approximate: {'; '.join(reasons)}." if reasons else ""
+        high.append("some plays may count twice")
+    parts = ([f"too low ({'; '.join(low)})"] if low else []) + ([f"too high ({'; '.join(high)})"] if high else [])
+    return f"Counts from this collection may be {' and '.join(parts)}." if parts else ""
 
 
 def _covered(vault_root: Path, row: connected_sources.Provider, reply: dict[str, Any]) -> dict[str, Any]:
@@ -1771,8 +1773,8 @@ def contract() -> dict[str, Any]:
                     "the schedule; coverage.schedule.overdue is true when no process ran a due refresh",
         "coverage": "every reply that is not a refusal, and the first page of a query_records read on the "
                     "collection, carries coverage; a page read with a cursor says that the first page has it. On a "
-                    "read, coverage.note opens with one sentence that names every reason a count is approximate (stale, "
-                    "a gap, plays that may count twice), then says how each resolves: tell the person, even when "
+                    "read, coverage.note opens with one sentence that says whether a count may be too low (stale, a gap) "
+                    "or too high (plays that may count twice), then says how each resolves: tell the person, even when "
                     "asked for a bare number. Coverage holds the last success and whether it is stale, the newest "
                     "and oldest stored items, the stored and provider counts, skipped counting the items no file "
                     "could hold (since skipped_since, shown when any were), missing_at_least when the provider "
@@ -1782,9 +1784,10 @@ def contract() -> dict[str, Any]:
         "more_available": "true when the call stopped before the newest items: refresh again",
         "export": "a provider with export_mapping fills older history from its export file: preserve the zip with "
                   "preserve_artifacts archive=members, then start records.import on the connected collection with "
-                  "that source_ref and mapping set to export_mapping. Items already stored are not added again. The "
-                  "next refresh adds its skipped rows to coverage and marks the plays it brought that two apps both "
-                  "reported",
+                  "that source_ref and mapping set to export_mapping. Items already stored are not added again. When "
+                  "the import completes, refresh once before counting plays: that refresh adds its skipped rows to "
+                  "coverage and starts marking the plays that two apps both reported, and coverage shows "
+                  "unmarked_duplicates_from until every one is marked",
         "duplicates": "for a provider with duplicate_fields, an item that two apps both reported is kept as two "
                       "rows: the second gets its counted field false and its of field set to the item_key of the "
                       "row that counts. Count items where the counted field is not false; a row without it counts",

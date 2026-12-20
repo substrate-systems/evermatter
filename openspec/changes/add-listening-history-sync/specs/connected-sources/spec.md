@@ -210,15 +210,19 @@ Every refresh reply that is not a refusal, and the first page of a `query_record
 
 ### Requirement: A read says when its history is stale or incomplete
 
-On a `query_records` read, `coverage.note` SHALL open with one sentence that names every reason a count from the collection is approximate: it is stale, it has a gap, or some plays may count twice. The note SHALL then say how each resolves. While a duplicate sweep still has plays to mark, coverage SHALL show `unmarked_duplicates_from`, and the note SHALL say that some plays from then on still count twice in totals.
+On a `query_records` read, `coverage.note` SHALL open with one sentence that says whether a count from the collection may be too low, because it is stale or has a gap, or too high, because some plays may count twice. The note SHALL then say how each resolves.
 
 #### Scenario: A read of a gapped history
 - **WHEN** an agent reads a connected collection whose provider counts more listens than it stores
 - **THEN** `coverage.note` names the missing count and the export import that fills it
 
+### Requirement: A read says when some plays may count twice
+
+From the first refresh after an export import completes, and while the duplicate sweep still has plays to mark, coverage SHALL show `unmarked_duplicates_from`. The note SHALL then say that counts may be too high. The refresh contract SHALL tell the agent to refresh once after an export import before it counts plays.
+
 #### Scenario: A read while the duplicate sweep waits
 - **WHEN** an agent reads a connected collection whose duplicate sweep has not reached every stored play
-- **THEN** coverage shows `unmarked_duplicates_from`, and `coverage.note` says that some plays from then on still count twice
+- **THEN** coverage shows `unmarked_duplicates_from`, and `coverage.note` says that some plays from then on may count twice
 
 ### Requirement: Coverage reports a gap and names its fix
 
