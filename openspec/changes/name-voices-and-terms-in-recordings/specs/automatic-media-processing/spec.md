@@ -2,12 +2,13 @@
 
 ### Requirement: Transcript Reads Carry The Vault's Speech Terms
 
-A vault SHALL hold its speech terms in the `speech-terms` registry, which ships empty and reads the vault overlay; no term list SHALL be held in code. Speech decoding SHALL NOT receive the terms. A `read_page` or `search_memory` result that returns a recording's transcript text SHALL carry, for an unrestricted caller, one labelled `speech_terms` field with the leading whole terms in registry order within a character cap. No other result SHALL carry the field.
+A vault SHALL hold its speech terms in the `speech-terms` registry, never in code, and speech decoding SHALL NOT receive them. A `read_page` result or `search_memory` reply that returns a recording's transcript text SHALL carry once, for an unrestricted caller, a labelled `speech_terms` field: the leading whole terms within a character cap, or `unchecked` with no terms if the overlay cannot be read or is invalid. No result without a recording's transcript text SHALL carry the field.
 
 #### Scenario: A transcript is read in a vault with terms
 
 - **WHEN** a vault lists speech terms and its owner reads a recording's page, or searches and a hit returns a recording's transcript text
 - **THEN** the result carries `speech_terms` with a label and the terms in registry order
+- **AND** a search reply carries the field once, not on each hit
 - **AND** the stored transcript keeps the text that the engine decoded
 
 #### Scenario: A result without transcript text
@@ -17,8 +18,14 @@ A vault SHALL hold its speech terms in the `speech-terms` registry, which ships 
 
 #### Scenario: A vault without terms
 
-- **WHEN** the vault lists no speech terms
+- **WHEN** the vault lists no speech terms, and its overlay is absent or valid
 - **THEN** no result carries `speech_terms`
+
+#### Scenario: An overlay that cannot be read or is invalid
+
+- **WHEN** the speech-terms overlay is malformed YAML, too large to read, or holds an entry that fails validation
+- **AND** an unrestricted caller reads or finds a recording's transcript
+- **THEN** the result carries `speech_terms` with `unchecked` and no terms, never the shipped pack's empty list
 
 #### Scenario: Too many terms
 

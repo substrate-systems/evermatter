@@ -27,7 +27,7 @@
 ## 4. Speech terms
 
 - [x] 4.1 Add the `speech-terms` registry with an empty core pack, the vault overlay, and its `schema_memory` subject.
-- [x] 4.2 Carry the speech terms in one labelled `speech_terms` field on a `read_page` or `search_memory` result that returns a recording's transcript text: the leading whole terms within a character cap and the count left out. Add none for an empty registry or a restricted caller. Decoding receives no terms.
+- [x] 4.2 Carry the speech terms in one labelled `speech_terms` field on a `read_page` or `search_memory` result that returns a recording's transcript text: the leading whole terms within a character cap and the count left out. Carry the field once per search reply. Add none for an empty registry or a restricted caller. Give `unchecked` with no terms for an overlay that cannot be read or is invalid. Decoding receives no terms.
 - [ ] 4.3 On a real model, give an agent a transcript that mishears a listed name and one that says a real word that sounds like a listed term, each with and without the field. Failure it catches: the field never changes the name the agent writes, or it turns a real word into a listed term.
 
 ## 5. Person links and speaker lines
