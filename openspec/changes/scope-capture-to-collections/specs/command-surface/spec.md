@@ -39,7 +39,7 @@ No `memory_settings` reply SHALL name a collection's title or manifest path. A r
 - **THEN** the reply says that `work`'s off still applies
 
 ### Requirement: Settings resolve a collection themselves
-`change` SHALL resolve a collection by memory reference, `evermatter_id` or exact title, from the collections and the store, never from the context catalogue. An id or memory reference SHALL resolve also for a collection in a store this process does not serve. `change` SHALL refuse a name that matches no collection, and a title that matches several, naming the candidates by memory reference. When the store cannot answer, `change` SHALL write nothing and name the retry.
+`change` SHALL resolve a collection by memory reference, `evermatter_id` or exact title, from the collections and the store, never from the context catalogue. It SHALL refuse a name that matches no collection, and a title that matches several, naming the candidates by memory reference. It SHALL refuse a collection in a store this process does not serve, naming the service that serves it. When the store read fails, it SHALL write nothing and name the retry.
 
 #### Scenario: Two collections share a title
 - **WHEN** the owner sets a value for a title that two collections carry
@@ -48,6 +48,10 @@ No `memory_settings` reply SHALL name a collection's title or manifest path. A r
 #### Scenario: A change while the catalogue builds
 - **WHEN** the context catalogue is still building and the owner sets advisory for a collection by its title
 - **THEN** the tool finds the collection, and the overlay holds advisory for its id
+
+#### Scenario: A collection in a store this process does not serve
+- **WHEN** the owner sets a value for a collection by its memory reference, and the collection lives in a store that this process does not serve
+- **THEN** nothing changes, and the reply says to send the call to the service that serves the vault
 
 #### Scenario: A store read that fails
 - **WHEN** the owner sets a value for a collection by its title, and the store read fails
@@ -69,11 +73,15 @@ No `memory_settings` reply SHALL name a collection's title or manifest path. A r
 - **THEN** the value is removed, and the reply says what now applies
 
 ### Requirement: Settings check a whole call before they write
-`memory_settings` SHALL check every part of a call before it writes any part. For a collection value, the check SHALL cover the registry's cap, a duplicate kind and match, the overlay hash, and a registry instance that the vault requires but has not assigned. A call that any part would refuse SHALL write nothing.
+`memory_settings` SHALL check every part of a call before it writes any part. For a collection value, the check SHALL cover the registry's cap, a duplicate kind and match, the overlay hash, and a registry instance that the vault requires but has not assigned. A call that any check refuses SHALL write nothing. A concurrent change can still refuse a later write, such as involvement after a newer preference revision. The reply SHALL then say which settings were written and which were not.
 
 #### Scenario: A mixed call that the cap refuses
 - **WHEN** the overlay holds as many entries as its cap, and one call changes the involvement level and sets a value for a collection with no entry
 - **THEN** the reply names the cap, and neither the involvement level nor the overlay changes
+
+#### Scenario: A concurrent preference change after the collection value is written
+- **WHEN** one call sets a collection's value and the involvement level, and another session changes the involvement level after the checks
+- **THEN** the collection value is written, the involvement change is refused as a conflict, and the reply says which setting was written and which was not
 
 ### Requirement: The stale-change check covers only what the caller may learn
 For an unrestricted caller, the stale-change check SHALL cover each overlay entry as read: its kind, its match, and its value or the fact that it could not be read. It SHALL cover no state that the context catalogue derives. For a restricted caller, it SHALL cover no part of the overlay.
@@ -87,11 +95,19 @@ For an unrestricted caller, the stale-change check SHALL cover each overlay entr
 - **THEN** the restricted caller's next change is not refused as stale
 
 ### Requirement: Settings repair an unreadable collection settings file
-When the `capture-scopes` overlay's YAML fails to parse or its `entries` section is not a mapping, `memory_settings` `{"repair": "capture-scopes"}` SHALL write the newest kept version that reads, or an empty overlay when none reads. It SHALL keep its reason and history, and SHALL be refused while the overlay reads. Until then, a `reset` of a collection value SHALL be refused and SHALL name the repair.
+When the `capture-scopes` overlay cannot be read, `memory_settings` `{"repair": "capture-scopes"}` SHALL write the newest kept version that reads, else an empty overlay. Its reply SHALL name each lost change by time, reason and after-hash, and ask the owner to set it again. After a clear, it SHALL name the newest change and say that every value is gone. The repair SHALL be refused while the overlay reads. Until then, `change` and `reset` SHALL refuse a collection value, naming the repair.
 
 #### Scenario: A broken file is repaired
 - **WHEN** the overlay holds invalid YAML, an earlier kept version reads, and the owner calls the repair
-- **THEN** the overlay holds that kept version, and the reply says which values now apply
+- **THEN** the overlay holds that kept version, and the reply names the newest kept version's change by time, reason and after-hash, says to set it again, and says which values now apply
+
+#### Scenario: A repair that finds no readable version
+- **WHEN** the overlay holds invalid YAML, no kept version reads, and the owner calls the repair
+- **THEN** the overlay is empty, and the reply names the newest kept version's change, says that every collection value is gone, and asks the owner to set them again
+
+#### Scenario: A change while the file cannot be read
+- **WHEN** the overlay holds invalid YAML and the owner sets a value for a collection
+- **THEN** nothing changes, and the reply names the repair
 
 #### Scenario: A readable file is not repaired
 - **WHEN** the overlay reads and the owner calls the repair
