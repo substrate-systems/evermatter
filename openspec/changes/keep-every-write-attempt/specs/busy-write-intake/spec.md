@@ -91,7 +91,7 @@ Each covered operation SHALL declare on its operation entry that it keeps its in
 
 ### Requirement: A refused save's reply names its kept reference
 
-The reply to a refused covered save SHALL lead with "Not saved: <reason>." and say that the input is kept: Evermatter holds a copy so the save can be recovered, and does not retry it on its own. The text SHALL NOT carry the reference, which an agent repeats to the person. The reply SHALL carry `kept` with that reference and the complete `review.redeem_save` call, which for an edit that named its row by a key alone leaves the `record` or `plan_item` override to fill with the row's current `id`. It SHALL NOT say that the save was saved or queued. Codes, request ids and the row's state SHALL go in the diagnostics part.
+The reply to a refused covered save SHALL lead with "Not saved: <reason>." and say that a copy is kept for recovery and not retried on its own; its text SHALL NOT carry the reference. It SHALL carry `kept` with that reference and the complete `review.redeem_save` call, leaving a key-named edit's `record` or `plan_item` override for the row's current `id`. It SHALL NOT say the save was saved or queued. Codes, request ids and the row's state SHALL go in the diagnostics part.
 
 #### Scenario: A note refusal on an idle vault names the kept input
 
