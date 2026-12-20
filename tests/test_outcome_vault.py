@@ -646,6 +646,12 @@ def test_prepare_moves_the_adopted_copy_into_store_mode_before_keeping_the_golde
 
     def fake_side(root, command, *args, arm_env):
         commands.append(command)
+        if command == "seed":
+            # A change at the original paths must not affect the bytes the seed command reads.
+            _write(tmp_path / "records.sqlite", "replacement")
+            _write(tmp_path / "seed" / "vectors", "replacement")
+            assert Path(args[1]).read_text() == "rows"
+            assert (Path(args[2]) / "vectors").read_text() == "vectors"
         (root / "exomem-state").mkdir(exist_ok=True)
         return {}
 
@@ -688,12 +694,14 @@ def test_prepare_moves_the_adopted_copy_into_store_mode_before_keeping_the_golde
         events.append(("serve-converge", coordinator_up["up"]))
         return {"changed_views": 0}
 
+    _write(tmp_path / "records.sqlite", "rows")
+    _write(tmp_path / "seed" / "vectors", "vectors")
     made = state.prepare(
         tmp_path / "arm",
         {
             "vault": str(frozen),
-            "records": "unused",
-            "embedding_seed": "unused",
+            "records": str(tmp_path / "records.sqlite"),
+            "embedding_seed": str(tmp_path / "seed"),
             "snapshot_sha256": reach.snapshot_digest(frozen),
         },
         {},

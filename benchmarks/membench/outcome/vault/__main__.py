@@ -226,8 +226,8 @@ def add(top: argparse.ArgumentParser) -> None:
     p_run.add_argument(
         "--arms",
         type=lambda s: s.split(","),
-        help="arm codes from arms.json, comma-separated. Without it every arm runs, and a run of two "
-        "or more arms is refused until the family is released, so name one arm, such as S",
+        help="comma-separated arm codes from arms.json. The default runs arms without a build "
+        "and requires family release for multiple arms. Run W separately. For one baseline use S.",
     )
     p_run.add_argument(
         "--case",

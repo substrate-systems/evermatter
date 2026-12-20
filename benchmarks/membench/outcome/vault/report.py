@@ -46,6 +46,7 @@ def case_row(session: dict, case: dict, verdict: dict | None) -> dict:
     row = {
         "case": case["id"],
         "arm": session["arm"],
+        "model_reported": (session.get("observed") or {}).get("model_reported"),
         "facts": len(case["answer_facts"]),
         "stated": None,
         "contradicted": None,
@@ -131,7 +132,11 @@ def servings(run_dir: Path) -> dict[str, list[dict]]:
     for path in sorted(run_dir.glob("arms/*/serving.jsonl")):
         out[path.parent.name] = [
             {
-                "restore_seconds": (call.get("restore") or {}).get("seconds"),
+                **(
+                    {"restore_seconds": seconds}
+                    if (seconds := (call.get("restore") or {}).get("seconds")) is not None
+                    else {}
+                ),
                 "start_seconds": call.get("start_seconds"),
                 "warm_seconds": call.get("warm_seconds"),
                 "search_warm_seconds": call.get("search_warm_seconds"),
@@ -214,6 +219,7 @@ def build_rows(builds: dict[str, tuple[Path, dict]]) -> list[dict]:
                 "page_type": record["page_type"],
                 "sessions": len(record["sessions"]),
                 "cost_usd": record["total_cost_usd"],
+                "billing": record["billing"],
             }
         )
     return rows
@@ -255,7 +261,9 @@ def build(
     arm_codes = [arm["code"] for arm in outcome["arms"]]
     ablations = {arm["code"] for arm in outcome["arms"] if arm.get("ablation")}
     comparative = len(arm_codes) > 1
-    playable = set(outcome["selection"]["selected"]) | (served if comparative else set())
+    playable = set(outcome["selection"]["selected"])
+    if comparative or outcome.get("comparison_draw") or outcome.get("decision_run"):
+        playable.update(served)
     per_arm = {}
     for arm in arm_codes:
         mine = [row for row in rows if row["arm"] == arm]
@@ -433,7 +441,9 @@ def markdown(report: dict) -> str:
             f"{row['subjects']} subjects chosen, {row['pages']} pages written, "
             f"{row['removals']} removed over cap, "
             f"{row['existing_changed']} existing notes changed, page type {row['page_type']!r}; "
-            f"{row['sessions']} build sessions cost ${row['cost_usd']} once, outside this run's total."
+            f"{row['sessions']} build sessions, ${row['cost_usd']:.4f} "
+            f"({'notional on subscription' if row['billing'] == 'subscription' else row['billing']}) "
+            "once, outside this run's total."
         )
     lines += [
         "",

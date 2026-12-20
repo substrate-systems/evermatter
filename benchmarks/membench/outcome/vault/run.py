@@ -747,7 +747,10 @@ def run_arm(
         made["work_bytes"] = state.disk_bytes(arm_dir / "work")
         made["golden_bytes"] = state.disk_bytes(arm_dir / "golden")
         _write(prepared, made)
-    baseline = state.as_snapshot(json.loads(prepared.read_text())["baseline"])
+    preparation = json.loads(prepared.read_text())
+    if input_identity is not None and preparation.get("source") != input_identity:
+        raise state.RestoreError("the prepared inputs differ from the run's frozen identity")
+    baseline = state.as_snapshot(preparation["baseline"])
     work = arm_dir / "work"
     started = time.monotonic()
     call = {"restore": state.restore(work, arm_dir / "golden", baseline)}

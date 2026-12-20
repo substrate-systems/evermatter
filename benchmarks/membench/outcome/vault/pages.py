@@ -13,12 +13,14 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from epistemic.journeys.f27_replay import SESSION_VARIABLES
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from recall_parity.reach import ReachError, snapshot_digest
 
@@ -45,8 +47,9 @@ BUILDER_ENV = (
     "LANG",
     "LC_ALL",
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
-    OAUTH_TOKEN_VARIABLE,
+    "CLAUDE_CONFIG_DIR",
 )
+LAUNCHER_STATE_ENV = ("XDG_CONFIG_HOME", "XDG_STATE_HOME")
 
 
 class BuildError(RuntimeError):
@@ -85,9 +88,27 @@ def build_digest(record: dict) -> str:
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
 
-def builder_session_env() -> dict[str, str]:
-    env = run.claude_env()[0]
-    return {key: env[key] for key in BUILDER_ENV if key in env}
+def builder_session_env(*, subscription: bool) -> dict[str, str]:
+    floor, stripped = run.claude_env()
+    actor = {key: floor[key] for key in BUILDER_ENV if key in floor}
+    if subscription:
+        if OAUTH_TOKEN_VARIABLE in floor:
+            actor[OAUTH_TOKEN_VARIABLE] = floor[OAUTH_TOKEN_VARIABLE]
+        return actor
+
+    # Session handles and state roots are launcher policy inputs. The launcher owns its model child's scrub.
+    context = {**floor, **billing.claude_session_env({key: os.environ[key] for key in stripped})}
+    launcher = {
+        key: value
+        for key, value in context.items()
+        if {"OUTCOME", "CASE"}.isdisjoint(key.upper().split("_"))
+        and (
+            key in LAUNCHER_STATE_ENV
+            or key in SESSION_VARIABLES
+            or key.endswith(("_SESSION_ID", "_THREAD_ID"))
+        )
+    }
+    return {**actor, **launcher}
 
 
 async def builder_tools(config: dict) -> dict[str, list[str]]:
@@ -320,29 +341,29 @@ def _pass_record(
     prompt: str,
     settings: BuildSettings,
     budget: run.Budget,
+    sessions: list[dict],
     model: str,
     effort: str,
 ) -> dict:
     """One builder session through the same CLI construction as a measured case session."""
     choosing = kind == "choose"
-    if not budget.admits(settings.budget_usd_per_pass):
+    subscription = run.subscription_declared()
+    reserved = settings.budget_usd_per_pass
+    if not budget.admits(reserved):
         raise BuildError(f"the build's total budget refuses subject pages pass {number}")
     session_dir = build_dir / "sessions" / f"pass-{number}"
     session_dir.mkdir(parents=True)
     cwd = build_dir / f"cwd-{number}"
     cwd.mkdir()
     mcp_config = build_dir / "mcp-builder.json"
-    mcp_config.unlink(missing_ok=True)
-    mcp_config.touch(mode=0o600)
-    mcp_config.write_text(json.dumps({"mcpServers": {SERVER: config}}), encoding="utf-8")
     additive = tools["additive"]
     allowed = [f"mcp__{SERVER}__{name}" for name in tools["read"] + ([] if choosing else additive)]
     disallowed = tools["disallowed"] + (additive if choosing else [])
     argv = [
         *run.session_prefix(
-            subscription=run.subscription_declared(),
+            subscription=subscription,
             model=model,
-            budget_usd=settings.budget_usd_per_pass,
+            budget_usd=reserved,
             reason=f"subject pages pass {number}",
             cwd=cwd,
         ),
@@ -362,44 +383,93 @@ def _pass_record(
     transcript = session_dir / "transcript.jsonl"
     log = QuestionLog(question_id=f"subject-pages-pass-{number}", index=0)
     started = time.monotonic()
+    failure = None
+    status = None
+    reply = None
     try:
+        mcp_config.unlink(missing_ok=True)
+        mcp_config.touch(mode=0o600)
+        mcp_config.write_text(json.dumps({"mcpServers": {SERVER: config}}), encoding="utf-8")
         session = run.ClaudeSession(
-            argv, builder_session_env(), cwd, transcript, model=model, exomem=True
+            argv,
+            builder_session_env(subscription=subscription),
+            cwd,
+            transcript,
+            model=model,
+            exomem=True,
         )
         try:
             reply = session.send(prompt, log, run.SESSION_TIMEOUT_SECONDS)
         finally:
             log.seconds = round(time.monotonic() - started, 1)
-            session.close()
+            status = session.close()
+    except (Exception, SystemExit) as error:  # noqa: BLE001 - any aborted session leaves spend unverified
+        failure = f"session failed ({type(error).__name__})"
     finally:
         mcp_config.unlink(missing_ok=True)
     log.turns = 1
-    traced = trace.extract(transcript, result_chars=None)
-    (session_dir / "trace.json").write_text(json.dumps(traced, indent=2, ensure_ascii=False))
-    paths = saved_pages(traced["steps"])
+    traced = {}
+    try:
+        traced = trace.extract(transcript, result_chars=None)
+    except (OSError, ValueError, AttributeError, TypeError) as error:
+        failure = failure or f"session trace could not be read ({type(error).__name__})"
+
+    cost = None
+    if failure is None:
+        results = traced["results"]
+        if status != 0:
+            failure = f"session exited with status {status}"
+        elif log.results != 1 or len(results) != 1:
+            failure = "session needs exactly one terminal result to verify spend"
+        elif log.init is None or log.harness_faults:
+            failure = "session did not verify its launch and billing context"
+        else:
+            amount = results[0]["total_cost_usd"]
+            if type(amount) not in (int, float) or not 0 <= amount <= sys.float_info.max:
+                failure = "terminal result did not report a finite nonnegative cost"
+            else:
+                cost = amount
+
+    # The terminal result supports a local debit. The launcher exposes no structured ledger-write status.
+    debit = reserved if cost is None else cost
+    budget.spent_usd += debit
+    paths = []
+    possible = {*allowed, "StructuredOutput"} if choosing else set(allowed)
+    if failure is None:
+        if log.faults:
+            failure = "session reported a terminal error"
+        elif log.permission_denials or any(name not in possible for name in log.tool_uses):
+            failure = "session used a tool outside its surface"
+        else:
+            try:
+                paths = saved_pages(traced["steps"])
+            except (BuildError, ValueError, AttributeError, TypeError) as error:
+                failure = f"session has an invalid create receipt ({type(error).__name__})"
+
     record = {
         "pass": number,
         "kind": kind,
         "subjects": subjects,
-        "status": "answered" if reply else "unanswered",
+        "status": "failed" if failure else ("answered" if reply else "unanswered"),
         "choice": traced.get("structured_output") if choosing else None,
         "created": paths,
-        "cost_usd": round(log.notional_cost_usd, 4),
-        "budget_usd": settings.budget_usd_per_pass,
+        "cost_usd": cost,
+        "spend_verified": cost is not None,
+        "ledger_verified": None,
+        "budget_debit_usd": debit,
+        "budget_usd": reserved,
+        "exit_status": status,
+        "failure": failure,
         "tokens": log.usage,
         "seconds": log.seconds,
         "transcript": str(transcript.relative_to(build_dir)),
-        "log": asdict(log),
+        "log": {**asdict(log), "notional_cost_usd": cost},
     }
+    sessions.append(record)
     _write(session_dir / "session.json", record)
-    budget.add(record)
-    if not log.results or log.harness_faults or log.faults:
-        raise BuildError(
-            f"subject pages pass {number} did not complete successfully; see {session_dir}"
-        )
-    possible = {*allowed, "StructuredOutput"} if choosing else set(allowed)
-    if log.permission_denials or any(name not in possible for name in log.tool_uses):
-        raise BuildError(f"subject pages pass {number} used a tool outside its surface")
+    _write(session_dir / "trace.json", traced)
+    if failure:
+        raise BuildError(f"subject pages pass {number}: {failure}; see {session_dir}")
     return record
 
 
@@ -479,7 +549,7 @@ def build_pages(
     }
     try:
         prepare_record = state.prepare(build_dir, inputs, arm_env, settle=run.converge_served_copy)
-        if suite.frozen_identity(inputs) != source:
+        if prepare_record["source"] != source:
             raise BuildError("a frozen input changed while preparing the pages")
         work = build_dir / "work"
         vault = work / "vault"
@@ -487,6 +557,7 @@ def build_pages(
         existing = _active_notes(_serving_files(prepared_vault))
         server_config = Path(state.child_env(work)["EVERMATTER_CONFIG_PATH"])
         original_config = build_dir / "golden" / server_config.relative_to(work)
+        prepared_turn = state.turn_rows(work)
 
         with state.store_unit(work, run.REPO_ROOT, arm_env) as unit:
             measured = run.measurement_env(unit, arm_env)
@@ -509,10 +580,10 @@ def build_pages(
                         prompt=prompt,
                         settings=settings,
                         budget=budget,
+                        sessions=sessions,
                         model=model,
                         effort=effort,
                     )
-                    sessions.append(session)
                     return session
 
                 choose = play_pass("choose", choose_prompt(signals, settings.subjects), [])
@@ -575,12 +646,17 @@ def build_pages(
             or (original_config.exists() and not _same_file(original_config, server_config))
         ):
             raise BuildError("the builder changed the prepared server configuration")
+        # Builder reads can change later rankings even when the notes themselves never change.
+        reset, differing = state.reset_turn_state(work, prepared_turn)
+        if differing:
+            raise BuildError(f"builder activity remains in the prepared state: {differing}")
+        record["turn_state_reset"] = reset
         golden = _finish_golden(build_dir)
         record.update(
             sessions=sessions,
             pages=checked["pages"],
             broken_links=checked["broken_links"],
-            total_cost_usd=round(budget.spent_usd, 4),
+            total_cost_usd=budget.spent_usd,
             golden_sha256=golden_digest(golden),
         )
         digest = build_digest(record)
@@ -590,7 +666,7 @@ def build_pages(
         build_dir.rename(target)
         return target
     except (Exception, SystemExit) as error:
-        record.update(sessions=sessions, refusal=str(error))
+        record.update(sessions=sessions, budget_committed_usd=budget.spent_usd, refusal=str(error))
         _write(build_dir / "build-refused.json", record)
         if isinstance(error, BuildError):
             raise

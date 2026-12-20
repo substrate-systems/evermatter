@@ -22,6 +22,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Mapping
 from contextlib import closing
@@ -42,6 +43,7 @@ from evermatter import vault as product_vault
 from ..incidents.store import store_unit
 from ..isolation import REPO_ROOT, child_env, server_alive
 from ..workspace import RUN_DISK_GIB
+from . import suite
 
 SIDE_MODULE = "membench.outcome.vault.state_side"
 BENCHMARKS = Path(__file__).resolve().parents[3]
@@ -431,21 +433,23 @@ def prepare(
     work.mkdir(parents=True)
     started = time.monotonic()
     shutil.copytree(frozen_vault, work / "vault", copy_function=shutil.copy2, symlinks=True)
-    from recall_parity import reach
-
-    digest = reach.snapshot_digest(work / "vault")
-    if digest != inputs["snapshot_sha256"]:
-        raise RestoreError(
-            f"the vault copy's digest is {digest}, not the frozen snapshot's {inputs['snapshot_sha256']}"
+    # Hash the actual copies. The source paths can change between preflight and seeding.
+    with tempfile.TemporaryDirectory(dir=work) as staged:
+        records = Path(staged) / "records.sqlite"
+        seed = Path(staged) / "seed"
+        shutil.copy2(inputs["records"], records, follow_symlinks=False)
+        shutil.copytree(inputs["embedding_seed"], seed, symlinks=True)
+        source = suite.frozen_identity(
+            {
+                "vault": str(work / "vault"),
+                "snapshot_sha256": inputs["snapshot_sha256"],
+                "records": str(records),
+                "embedding_seed": str(seed),
+            }
         )
-    seeded_record = side(
-        work,
-        "seed",
-        str(work / "vault"),
-        inputs["records"],
-        inputs["embedding_seed"],
-        arm_env=arm_env,
-    )
+        seeded_record = side(
+            work, "seed", str(work / "vault"), str(records), str(seed), arm_env=arm_env
+        )
     warm = side(work, "warm", str(work / "vault"), arm_env=arm_env)
     with store_unit(work, REPO_ROOT, arm_env) as unit:
         adopted = unit.adopt_local(work / "vault", arm_env)
@@ -470,7 +474,8 @@ def prepare(
         ],
     )
     return {
-        "snapshot_sha256": digest,
+        "snapshot_sha256": source["snapshot_sha256"],
+        "source": source,
         "seed": seeded_record,
         "warm": warm,
         "adopt_local": adopted,

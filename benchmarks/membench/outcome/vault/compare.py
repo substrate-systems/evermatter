@@ -32,7 +32,7 @@ RUN_MATCH = (
     "comparison_draw",
     "worthwhile_effect",
 )
-REPORT_MATCH = ("judge", "bootstrap_seed")
+REPORT_MATCH = ("judge", "bootstrap_seed", "model_reported")
 
 
 def _finished(run_id: str, code: str) -> tuple[dict, dict, dict[str, dict]]:
@@ -47,6 +47,14 @@ def _finished(run_id: str, code: str) -> tuple[dict, dict, dict[str, dict]]:
     arms = outcome.get("arms") or []
     if len(arms) != 1 or arms[0].get("code") != code:
         raise SystemExit(f"run {run_id} must be a single-arm {code} run")
+    # A rolling alias can resolve differently between sessions of a single draw.
+    reported = [row.get("model_reported") for row in report.get("cases") or []]
+    if not reported or any(
+        not isinstance(model, str) or not model.strip() or model != reported[0]
+        for model in reported
+    ):
+        raise SystemExit(f"run {run_id} has unknown or inconsistent observed actors")
+    report["model_reported"] = reported[0]
     if any(field not in outcome for field in RUN_MATCH) or any(
         field not in report for field in REPORT_MATCH
     ):

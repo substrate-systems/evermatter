@@ -354,17 +354,22 @@ class ClaudeSession:
                     return ""
                 return event.get("result") or ""
 
-    def close(self) -> None:
+    def close(self) -> int:
         if self._proc.stdin and not self._proc.stdin.closed:
-            self._proc.stdin.close()
+            try:
+                self._proc.stdin.close()
+            except BrokenPipeError:
+                # The launcher can fail after relaying a result. Its exit status still belongs to this turn.
+                pass
         try:
-            self._proc.wait(timeout=30)
+            status = self._proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
             os.killpg(self._proc.pid, 9)
-            self._proc.wait()
+            status = self._proc.wait()
         # A launcher prints its run summary as it exits; the pump must write it before the file closes.
         self._pump_thread.join(timeout=10)
         self._transcript.close()
+        return status
 
 
 def single_turn(

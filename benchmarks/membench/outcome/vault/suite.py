@@ -239,7 +239,8 @@ def arms(codes: list[str] | None, suite: Suite) -> list[dict]:
     unknown = sorted(set(codes or []) - set(known))
     if unknown:
         raise SuiteError(f"no arm {', '.join(unknown)}; the arms table holds {', '.join(known)}")
-    chosen = [row for row in table if not codes or row["code"] in codes]
+    # Frozen builds run in their own draws. Default to the original unbuilt arms.
+    chosen = [row for row in table if (row["code"] in codes if codes else not row.get("build"))]
     for row in chosen:
         if row["inputs"] not in suite.inputs:
             raise SuiteError(

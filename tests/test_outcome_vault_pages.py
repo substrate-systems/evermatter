@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import shutil
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -80,10 +81,18 @@ def _build_harness(monkeypatch, *, over_cap=1, mutate=None, create=True):
         for tree in ("work", "golden"):
             shutil.copytree(inputs["vault"], root / tree / "vault")
             _write(root / tree / "exomem-state" / "store", "prepared rows")
-        return {"snapshot_sha256": inputs["snapshot_sha256"]}
+        return {
+            "snapshot_sha256": inputs["snapshot_sha256"],
+            "source": suite.frozen_identity(inputs),
+        }
 
     @contextlib.contextmanager
-    def store_unit(*_args):
+    def store_unit(work, *_args):
+        heat = work / "exomem-state" / state.working_set_heat.SIDECAR_NAME
+        with contextlib.closing(sqlite3.connect(heat, isolation_level=None)) as connection:
+            connection.execute("CREATE TABLE recent(page TEXT)")
+            connection.execute("INSERT INTO recent VALUES ('builder read')")
+        _write(work / "exomem-state" / state.review_state.STATE_FILENAME, "builder stamp")
         yield unit
 
     @contextlib.contextmanager
@@ -118,13 +127,14 @@ def _build_harness(monkeypatch, *, over_cap=1, mutate=None, create=True):
         def send(self, prompt, log, _timeout):
             self.prompt = prompt
             log.results = 1
-            log.notional_cost_usd = 0.1
+            log.init = {"apiKeySource": "none"}
             if len(sessions) == 1:
                 _transcript(
                     self.transcript,
                     [
                         {
                             "type": "result",
+                            "total_cost_usd": 0.1,
                             "structured_output": {"page_type": "insight", "subjects": SUBJECTS},
                         },
                     ],
@@ -150,11 +160,11 @@ def _build_harness(monkeypatch, *, over_cap=1, mutate=None, create=True):
                         id_=str(n),
                     )
                 )
-            _transcript(self.transcript, events + [{"type": "result"}])
+            _transcript(self.transcript, events + [{"type": "result", "total_cost_usd": 0.1}])
             return "Saved subjects"
 
         def close(self):
-            pass
+            return 0
 
     monkeypatch.setattr(state, "prepare", prepare)
     monkeypatch.setattr(state, "store_unit", store_unit)
@@ -198,6 +208,8 @@ def test_build_publishes_once_from_governed_receipts_without_changing_originals(
     directory, receipt = pages.checked_build("subject-pages", built.name)
     assert built == directory
     assert receipt["source"] == suite.frozen_identity(inputs)
+    turn = state.turn_rows(built / "golden")
+    assert list(turn.values()) == [{"recent": []}]
     assert removed == ["Pages/sample-0.md"]
     assert {row["path"] for row in receipt["pages"]} == {f"Pages/sample-{n}.md" for n in (1, 2, 3)}
     assert (built / "golden" / "vault" / "Notes" / "alpha.md").read_bytes() == (
@@ -257,6 +269,25 @@ def test_build_publishes_once_from_governed_receipts_without_changing_originals(
             run.Budget(5, 0),
             budget_usd=1,
         )
+
+
+@pytest.mark.parametrize("filename", ["records.sqlite", "seed/vectors"])
+def test_source_draw_refuses_replaced_input_before_any_session(tmp_path, monkeypatch, filename):
+    inputs = _inputs(tmp_path)
+    identity = suite.frozen_identity(inputs)
+    _write(tmp_path / filename, "replaced after preflight")
+    _build_harness(monkeypatch)
+    for _ in range(2):  # Fresh preparation and a retry using its receipt must both refuse.
+        with pytest.raises(state.RestoreError, match="frozen identity"):
+            run.run_arm(
+                tmp_path / "run",
+                suite.primary_arm(),
+                [{"id": "sample"}],
+                SimpleNamespace(inputs={"snapshot": inputs}),
+                run.Budget(5, 0),
+                input_identity=identity,
+                budget_usd=1,
+            )
 
 
 @pytest.mark.parametrize(
@@ -417,6 +448,7 @@ def test_comparison_preflights_both_arms_without_opening_a_decision_set(tmp_path
         for case in cases
     ]
     loaded = suite.Suite(Path("invented.json"), {"snapshot": inputs}, cases, impact=captures)
+    assert all("build" not in arm for arm in suite.arms(None, loaded))
     monkeypatch.setattr(run, "RUN_ROOT", tmp_path)
     monkeypatch.setattr(run, "require_family_release", lambda: None)
     monkeypatch.setattr(run, "decision_gate", lambda: pytest.fail("read the decision receipt"))
@@ -536,6 +568,7 @@ def _draw(
             {
                 "case": f"c{n}",
                 "arm": arm,
+                "model_reported": "model-version-a",
                 "score": s,
                 "contradicted": n if arm == "W" else 0,
                 "group": suite.SERVED_GROUP if n == len(scores) - 1 else report.HEADLINE,
@@ -602,6 +635,16 @@ def test_comparison_requires_release_and_rejects_mismatched_or_incomplete_draws(
 
     report_path = root / "runs" / "vault" / "w1" / "report.json"
     data = json.loads(report_path.read_text())
+    for model in (None, "model-version-b"):
+        data["cases"][0]["model_reported"] = model
+        _json(report_path, data)
+        with pytest.raises(SystemExit, match="observed actors"):
+            compare.compare(["s1"], ["w1"])
+    for row in data["cases"]:
+        row["model_reported"] = "model-version-b"
+    _json(report_path, data)
+    with pytest.raises(SystemExit, match="model_reported"):
+        compare.compare(["s1"], ["w1"])
     data["cases"].append(data["cases"][0])
     _json(report_path, data)
     with pytest.raises(SystemExit, match="duplicate"):
@@ -669,3 +712,174 @@ def test_coverage_counts_a_successful_page_read_and_exact_decisive_link(tmp_path
     assert result["cases"][0]["pages_link_decisive"] is True
     assert result["cases"][0]["opened_subject_page"] is True
     assert "1/1 opened a subject page" in report.markdown(result)
+    assert result["builds"][0]["billing"] == receipt["billing"]
+    assert "notional on subscription" in report.markdown(result)
+
+
+def test_comparison_report_names_served_cases_a_budget_stop_left_unplayed(tmp_path):
+    run_dir = _draw(tmp_path, "planned", "S", [0.2, 0.3], change={"comparison_draw": "build"})
+    assert report.build(run_dir, {})["arms"]["S"]["never_played"] == ["c0", "c1"]
+
+
+def test_builder_cost_boundary_preserves_only_launcher_policy_and_login(tmp_path, monkeypatch):
+    from membench.outcome import billing
+
+    login = str(tmp_path / "login")
+    ledger = str(tmp_path / "ledger")
+    variables = {
+        "CLAUDE_CONFIG_DIR": login,
+        "XDG_STATE_HOME": ledger,
+        "SAMPLE_CLIENT_SESSION_ID": "sample-client-session",
+        "CLAUDE_CODE_SESSION_ID": "sample-parent-session",
+        "CODEX_THREAD_ID": "sample-thread",
+        "EVERMATTER_OUTCOME_CASE_SESSION_ID": "sample-fixture",
+        "OTHER_OUTCOME_SESSION_ID": "sample-other-outcome",
+        "OTHER_CASE_SESSION_ID": "sample-other-case",
+        "EXOMEM_OUTCOME_CONFIG": "sample-config",
+        "ANTHROPIC_API_KEY": "sample-provider-key",
+        "CLAUDE_CODE_OAUTH_TOKEN": "sample-subscription-token",
+        "CLAUDE_CODE_MESSAGING_TOKEN": "sample-messaging-token",
+        "ARBITRARY_VARIABLE": "sample-unrelated",
+    }
+    for key, value in variables.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv(billing.ENV_VAR, "credits")
+    monkeypatch.setenv(billing.CREDIT_AUTH_ENV_VAR, "launcher")
+
+    launcher = pages.builder_session_env(subscription=False)
+    for name in (
+        "CLAUDE_CONFIG_DIR",
+        "XDG_STATE_HOME",
+        "SAMPLE_CLIENT_SESSION_ID",
+        "CLAUDE_CODE_SESSION_ID",
+        "CODEX_THREAD_ID",
+    ):
+        assert launcher[name] == variables[name]
+    assert set(launcher.values()).isdisjoint(
+        {
+            "sample-fixture",
+            "sample-other-outcome",
+            "sample-other-case",
+            "sample-config",
+            "sample-provider-key",
+            "sample-subscription-token",
+            "sample-messaging-token",
+            "sample-unrelated",
+        }
+    )
+
+    monkeypatch.setenv(billing.ENV_VAR, "subscription")
+    direct = pages.builder_session_env(subscription=True)
+    assert direct["CLAUDE_CONFIG_DIR"] == login
+    assert direct["CLAUDE_CODE_OAUTH_TOKEN"] == "sample-subscription-token"
+    assert "XDG_STATE_HOME" not in direct and "SAMPLE_CLIENT_SESSION_ID" not in direct
+    assert "CLAUDE_CODE_SESSION_ID" not in direct and "CODEX_THREAD_ID" not in direct
+
+
+@pytest.mark.parametrize(
+    ("cost_fields", "status", "reason"),
+    [
+        (None, 0, "exactly one terminal result"),
+        ({}, 0, "finite nonnegative cost"),
+        ({"total_cost_usd": None}, 0, "finite nonnegative cost"),
+        ({"total_cost_usd": True}, 0, "finite nonnegative cost"),
+        ({"total_cost_usd": -0.01}, 0, "finite nonnegative cost"),
+        ({"total_cost_usd": float("nan")}, 0, "finite nonnegative cost"),
+        ({"total_cost_usd": float("inf")}, 0, "finite nonnegative cost"),
+        ({"total_cost_usd": "0"}, 0, "finite nonnegative cost"),
+        ({"total_cost_usd": 0.01}, 7, "exited with status 7"),
+    ],
+)
+def test_builder_refuses_unaccounted_spend_and_keeps_failed_pass(
+    tmp_path,
+    monkeypatch,
+    cost_fields,
+    status,
+    reason,
+):
+    monkeypatch.setattr(workspace, "RUN_ROOT", tmp_path / "out")
+    sessions, _ = _build_harness(monkeypatch)
+
+    class UnverifiedSession(run.ClaudeSession):
+        def send(self, prompt, log, timeout):
+            result = super().send(prompt, log, timeout)
+            terminal = json.loads(self.transcript.read_text())
+            terminal.pop("total_cost_usd")
+            if cost_fields is None:
+                log.results = 0
+                _transcript(self.transcript, [])
+            else:
+                _transcript(self.transcript, [{**terminal, **cost_fields}])
+            return result
+
+        def close(self):
+            return status
+
+    monkeypatch.setattr(run, "ClaudeSession", UnverifiedSession)
+    with pytest.raises(pages.BuildError, match=reason):
+        pages.build_pages(
+            _inputs(tmp_path),
+            ARM_ENV,
+            pages.BuildSettings(4, 4, 0.5),
+            model="builder",
+            effort="high",
+            total_budget_usd=0.5,
+        )
+
+    assert len(sessions) == 1
+    (staged,) = (tmp_path / "out" / "pages").iterdir()
+    refusal = json.loads((staged / "build-refused.json").read_text())
+    assert refusal["budget_committed_usd"] == 0.5
+    (failed,) = refusal["sessions"]
+    assert failed["status"] == "failed"
+    assert failed["cost_usd"] is None
+    assert failed["spend_verified"] is False
+    assert failed["ledger_verified"] is None
+    assert failed["budget_debit_usd"] == 0.5
+    assert json.loads((staged / "sessions" / "pass-1" / "session.json").read_text()) == failed
+
+
+@pytest.mark.parametrize(("cost", "total"), [(0, 0.5), (0.13454, 0.63451)])
+def test_builder_debits_verified_cost_at_full_precision(tmp_path, monkeypatch, cost, total):
+    monkeypatch.setattr(workspace, "RUN_ROOT", tmp_path / "out")
+    sessions, _ = _build_harness(monkeypatch)
+
+    class ReportedCostSession(run.ClaudeSession):
+        def send(self, prompt, log, timeout):
+            result = super().send(prompt, log, timeout)
+            if len(sessions) == 1:
+                terminal = json.loads(self.transcript.read_text())
+                _transcript(self.transcript, [{**terminal, "total_cost_usd": cost}])
+            return result
+
+    monkeypatch.setattr(run, "ClaudeSession", ReportedCostSession)
+    args = (_inputs(tmp_path), ARM_ENV, pages.BuildSettings(4, 4, 0.5))
+    if cost:
+        with pytest.raises(pages.BuildError, match="total budget refuses subject pages pass 2"):
+            pages.build_pages(*args, model="builder", effort="high", total_budget_usd=total)
+        assert len(sessions) == 1
+        (staged,) = (tmp_path / "out" / "pages").iterdir()
+        receipt = json.loads((staged / "build-refused.json").read_text())
+        assert receipt["budget_committed_usd"] == cost
+    else:
+        built = pages.build_pages(*args, model="builder", effort="high", total_budget_usd=total)
+        assert len(sessions) == 2
+        receipt = json.loads((built / "build.json").read_text())
+        assert receipt["total_cost_usd"] == 0.1
+    assert receipt["sessions"][0]["spend_verified"] is True
+    assert receipt["sessions"][0]["ledger_verified"] is None
+    assert receipt["sessions"][0]["cost_usd"] == cost
+
+
+def test_builder_keeps_status_of_an_exited_child(tmp_path):
+    import sys
+
+    child = run.ClaudeSession(
+        [sys.executable, "-c", "raise SystemExit(7)"],
+        {},
+        tmp_path,
+        tmp_path / "session.jsonl",
+        model="builder",
+        exomem=True,
+    )
+    assert child.close() == 7
