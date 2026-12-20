@@ -1034,6 +1034,45 @@ def test_native_ranking_keeps_an_old_reader_on_its_own_generation(store_served, 
     assert second.rank(tokens, 20, 0.1) != before
 
 
+def test_native_contacts_keep_the_live_filter_and_the_carry_limit(store_served, monkeypatch):
+    from evermatter import bm25, lexstore, lifecycle_statuses
+    from evermatter.governance import egress
+
+    pytest.importorskip("evermatter_native")
+    root = store_served
+    store = lexstore.get_store(root)
+    monkeypatch.setenv(crm.ENV, crm.NATIVE)
+    store_commit(root, puts=tuple(
+        write.PagePut(path, page(f"Harbour {number}", "The ferry follows the tide."))
+        for number, path in enumerate((GAMMA, DELTA))
+    ))
+    model = settled(root)
+    assert crm.uses_native(model)
+    with request_scope(owner_principal()), read.request_snapshot(root):
+        basis = lifecycle_statuses.Basis(root)
+        visible = egress.release_walk_filter(root)
+
+        def lookup():
+            titles = store.title_contact_paths_result(
+                bm25.token_units("harbour", query=True), "kb", None, {GAMMA, DELTA},
+                visible=lambda p: p != GAMMA, status_basis=basis,
+            )
+            carry = store.carry_term_statistics(
+                bm25.tokenize("ferry harbour tide", query=True), visible=visible, status_basis=basis,
+                path_limit=lambda _n: 1, freshness=None, recall_checkpoint=None,
+            )
+            assert titles.readiness.complete and carry.readiness.complete
+            assert titles.value == [DELTA]
+            assert 2 in carry.value[0].values()
+            return titles.value, carry.value
+
+        actual = lookup()
+        assert isinstance(actual[1][-1], crm.AdmittedSet)
+        assert not crm.status(root)["fallbacks"].get(crm.ENGINE_ERROR)
+        monkeypatch.setenv(crm.ENV, crm.OFF)
+        assert actual == lookup()
+
+
 def test_parity_keeps_the_original_answer_when_only_the_alternative_ranks_a_match(store_served, monkeypatch):
     from evermatter import bm25, lexstore
     from evermatter.governance import egress

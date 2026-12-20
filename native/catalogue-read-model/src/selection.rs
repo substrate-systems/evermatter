@@ -237,29 +237,33 @@ impl Selected {
                 let Some(term) = self.snapshot.terms.get(token.as_str()) else {
                     return Vec::new();
                 };
-                self.paths_in_rowid_order(self.ids.matches(&term.body), |page| {
+                Self::paths_in_rowid_order(&self.snapshot, self.ids.matches(&term.body), |page| {
                     eligible(page, navigation, raw)
                 })
             })
             .collect()
     }
 
-    pub(crate) fn title_paths(&self, term_units: Vec<UnitRow>) -> Vec<String> {
+    pub(crate) fn title_paths(
+        snapshot: &Snapshot,
+        ids: Vec<u32>,
+        vault_scope: bool,
+        term_units: Vec<UnitRow>,
+    ) -> Vec<String> {
         let rows: Vec<_> = term_units
             .iter()
             .filter_map(|(stem, unit, needed)| {
-                self.snapshot
+                snapshot
                     .terms
                     .get(stem.as_str())
                     .map(|term| (term, *unit, *needed))
             })
             .collect();
-        let mut seen = HashSet::new();
-        let candidates = self.ids.match_any(
-            rows.iter()
-                .filter_map(|(term, _, _)| seen.insert(term.id).then_some(&term.title)),
-        );
-        self.paths_in_rowid_order(candidates, |page| {
+        // A title neighbourhood already names the candidates. It needs no body counts or statistics.
+        let candidates = ids
+            .into_iter()
+            .filter(|id| snapshot.scopes[vault_scope as usize].contains(*id));
+        Self::paths_in_rowid_order(snapshot, candidates, |page| {
             if !eligible(page, true, true) {
                 return false;
             }
@@ -277,12 +281,12 @@ impl Selected {
     }
 
     fn paths_in_rowid_order(
-        &self,
+        snapshot: &Snapshot,
         ids: impl Iterator<Item = u32>,
         keeps: impl Fn(&Page) -> bool,
     ) -> Vec<String> {
         let mut pages: Vec<_> = ids
-            .filter_map(|id| self.snapshot.pages.get(&id))
+            .filter_map(|id| snapshot.pages.get(&id))
             .filter(|page| keeps(page))
             .collect();
         pages.sort_unstable_by(|a, b| a.rowid.cmp(&b.rowid).then_with(|| a.path.cmp(&b.path)));

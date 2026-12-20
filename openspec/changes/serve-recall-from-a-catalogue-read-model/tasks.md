@@ -24,7 +24,7 @@
   - Proof: on a second activation at one generation, counters of Python verdict calls and entries built read zero for unchanged pages, and a save before the next activation keeps the dense lane's leads equal to today's.
 - [ ] 1.11 Route `_request_admitted_paths` and the admitted rung's statistics to the key, for search, ask_memory and carry.
   - Proof: a second request at one generation shows no statistics build on each path.
-- [ ] 1.12 Build the incremental statistics, the frequency histogram and the `math.fsum` floor.
+- [x] 1.12 Build the incremental statistics, the frequency histogram and the `math.fsum` floor.
   - Proof: a commit of one page touches only its terms, and every score stays within D5's tolerance of today's.
 - [x] 1.13 Add `EVERMATTER_READ_MODEL` with `off`, `python`, `native` and `parity`, the fallbacks by reason and the status fields.
   - Proof: a test for each fallback reason serves today's answer and counts the reason in status.
@@ -39,13 +39,13 @@
 
 - [ ] 2.1 Create the crate `native/catalogue-read-model` as a PyO3 `abi3-py311` module in the companion distribution.
   - Proof: `uv sync --frozen` without the extra runs with no Rust toolchain, and the main wheel stays pure.
-- [ ] 2.2 Add a build check that fails when the companion links a SQLite library.
+- [x] 2.2 Add a build check that fails when the companion links a SQLite library.
   - Proof: the check fails on a test build that links rusqlite, and passes on the crate.
 - [ ] 2.3 Build the tables, roaring bitmaps, statistics, postings and adjacency behind the Python read model's interface, with the immutable swap.
   - Proof: the Python read model's tests pass against the core.
 - [ ] 2.4 Build the Okapi figures per generation and key, and the admitted rung, carry, title, unit and link calls.
   - Proof: a randomized test equals the Python read model's candidates exactly and its scores within D5's tolerance, before and after a write.
-- [ ] 2.5 Release the GIL for each whole call.
+- [x] 2.5 Release the GIL for each whole call.
   - Proof: a test runs a call beside a busy Python thread and observes that thread progress during the call.
 - [ ] 2.6 Count bytes per structure, add both caps, set their defaults from the memory model, and drop the replaced Python caches.
   - Proof: a test fills two vaults past the process cap, sees the older one evicted with its reason, and reads today's answer.

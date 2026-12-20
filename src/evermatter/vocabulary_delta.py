@@ -26,13 +26,17 @@ import json
 import logging
 import os
 import threading
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import due_state, request_budget
 from .vocabulary.bootstrap import one_line
+
+if TYPE_CHECKING:
+    from . import registry_history
 
 log = logging.getLogger(__name__)
 
@@ -199,18 +203,15 @@ def _additions(
     *,
     after: str,
     plane: tuple[Any, frozenset[str]],
+    since: dt.date | None = None,
 ) -> list[tuple[str, str, Any]]:
-    """`(stamp, registry, entry)` of the admitted additions newer than `after`, newest first.
-
-    Read per call and never kept between calls: whether a caller may read a registry's history
-    follows its audience, declared purpose, authorization session and the policy, so rows read for
-    one caller are not another's.
-    """
+    """`(stamp, registry, entry)` of the admitted additions newer than `after`, newest first."""
     from .registry_history import HistoryAdmissionRefused
     from .vocabulary import bootstrap, contract
 
     policy, tombstones = plane
-    since = dt.datetime.now(dt.UTC).date() - dt.timedelta(days=bootstrap.NEW_WINDOW_DAYS)
+    if since is None:
+        since = dt.datetime.now(dt.UTC).date() - dt.timedelta(days=bootstrap.NEW_WINDOW_DAYS)
     found: dict[tuple[str, str], tuple[str, Any]] = {}
     for spec, snapshot in admitted:
         request_budget.checkpoint()
@@ -230,6 +231,184 @@ def _additions(
     # A stable reverse sort keeps the registry and key order of saves with one stamp.
     ordered.sort(key=lambda row: row[0], reverse=True)
     return ordered
+
+
+@dataclass(frozen=True)
+class _KeptAdditions:
+    key: tuple[Any, ...]
+    histories: tuple[tuple[str, registry_history.FileVersions], ...]
+    rows: tuple[tuple[str, str, Any], ...]
+
+
+@dataclass
+class _HistoryCache:
+    kept: _KeptAdditions | None = None
+    hits: int = 0
+    misses: int = 0
+    fallbacks: Counter[str] = field(default_factory=Counter)
+    drops: Counter[str] = field(default_factory=Counter)
+
+
+_HISTORY_CACHE: OrderedDict[str, _HistoryCache] = OrderedDict()
+_HISTORY_LOCK = threading.Lock()
+
+
+def _cache(root: Path) -> _HistoryCache:
+    """The caller holds `_HISTORY_LOCK`. Bound entries and counters together."""
+    key = os.path.abspath(root)
+    slot = _HISTORY_CACHE.get(key)
+    if slot is None:
+        slot = _HISTORY_CACHE[key] = _HistoryCache()
+        if len(_HISTORY_CACHE) > _KEPT_PASSES_MAX:
+            _HISTORY_CACHE.popitem(last=False)
+    else:
+        _HISTORY_CACHE.move_to_end(key)
+    return slot
+
+
+def status(vault_root: Path | None = None) -> dict[str, Any]:
+    """Counts for the requested vault or all of the process's retained cache slots."""
+    with _HISTORY_LOCK:
+        if vault_root is None:
+            slots = tuple(_HISTORY_CACHE.values())
+        else:
+            kept = _HISTORY_CACHE.get(os.path.abspath(vault_root))
+            slots = () if kept is None else (kept,)
+        falls: Counter[str] = Counter()
+        drops: Counter[str] = Counter()
+        for slot in slots:
+            falls.update(slot.fallbacks)
+            drops.update(slot.drops)
+        return {
+            "hits": sum(slot.hits for slot in slots),
+            "misses": sum(slot.misses for slot in slots),
+            "fallbacks": dict(falls),
+            "drops": dict(drops),
+        }
+
+
+def _additions_key(
+    root: Path, owner_pass: tuple[Any, ...] | None, plane: tuple[Any, frozenset[str]],
+    since: dt.date, digest: str,
+) -> tuple[Any, ...] | None:
+    from . import catalogue_read_model, find_corpus, vault
+    from .governance import egress
+    from .governance.principal import effective_principal
+
+    policy, tombstones = plane
+    # The unassigned owner pass proved registry admission. Only an unrestricted, empty-policy
+    # read of ordinary file history can reuse its release without reopening every snapshot.
+    if (owner_pass is None or policy.blocked or policy.conflicted or not vault.STAT_GENERATION_TRUSTED
+            or not egress.policy_empty_without_writer(root, policy) or not find_corpus.store_serves(root)):
+        return None
+    who = effective_principal()
+    if who.authorization_session_id is not None or who.verified_authorization_session is not None:
+        return None
+    floor = catalogue_read_model.component(egress.content_admission(root, who))
+    if floor is None:
+        return None
+    return (who.audience_id, who.purpose, who.surface, who.issuer_family, floor,
+            policy.fingerprint, tombstones, owner_pass, since, digest)
+
+
+def _history_inputs(root: Path, admitted: list[tuple[Any, Any]]) -> tuple[tuple[str, registry_history.FileVersions], ...] | None:
+    from . import document_containers, registry_history, reserved_paths
+    from .collection_store import ownership
+    from .governance import raw_protection
+    from .vault_store import read
+
+    if document_containers._OVERLAY.get():
+        return None
+    histories = registry_history.kept_file_versions(root, sorted({spec.stem for spec, _ in admitted}))
+    if histories is None:
+        return None
+    companions = []
+    for stem, versions in histories:
+        if not versions:
+            continue
+        directory = registry_history.history_dir(root, stem).relative_to(root).as_posix()
+        # A collection or container can make an unchanged file read a live dependency.
+        if (ownership.relevant(directory, ancestors=True) or document_containers.in_payload_tree(directory)
+                or raw_protection.marked(directory) or reserved_paths.open_spelling(directory) != directory
+                or any(reserved_paths.open_spelling(name) != name for name, _ in versions)):
+            return None
+        companions.append(document_containers.claim_page_path(directory))
+        companions.extend(document_containers.claim_page_path(f"{directory}/{name}") for name, _ in versions)
+    if companions:
+        owned = read.owned_as_pages(root, companions)
+        canonically_held = [path for path in companions if owned[path]]
+        if canonically_held:
+            with read.snapshot(root) as view:
+                if view.page_metas(canonically_held):
+                    return None
+        for path in companions:
+            if owned[path]:
+                continue
+            try:
+                reserved_paths.inspect_generic_path(root, path)
+            except reserved_paths.ReservedPathLeafError as error:
+                if error.code == "MISSING":
+                    continue
+            return None
+    return histories
+
+
+def _rows_for_request(
+    root: Path, admitted: list[tuple[Any, Any]], digest: str, *, after: str,
+    owner_pass: tuple[Any, ...] | None, plane: tuple[Any, frozenset[str]],
+) -> list[tuple[str, str, Any]]:
+    import sqlite3
+
+    from . import catalogue_read_model, held_fs, registry_history, vault
+    from .collection_store.connection import CollectionStoreError
+    from .vocabulary.bootstrap import NEW_WINDOW_DAYS
+
+    mode = catalogue_read_model.mode()
+    if mode == catalogue_read_model.OFF:
+        return _additions(root, admitted, after=after, plane=plane)
+    since = dt.datetime.now(dt.UTC).date() - dt.timedelta(days=NEW_WINDOW_DAYS)
+    try:
+        key = _additions_key(root, owner_pass, plane, since, digest)
+        histories = _history_inputs(root, admitted) if key is not None else None
+    except (OSError, sqlite3.Error, held_fs.HeldFsError, CollectionStoreError, vault.PathGuardError):
+        key, histories = None, None
+    if key is None or histories is None:
+        with _HISTORY_LOCK:
+            _cache(root).fallbacks["unkeyed" if key is None else "unproved_history"] += 1
+        return _additions(root, admitted, after=after, plane=plane, since=since)
+    with _HISTORY_LOCK:
+        slot = _cache(root)
+        kept = slot.kept
+        if kept is not None and (kept.key != key or kept.histories != histories):
+            slot.drops["key_changed" if kept.key != key else "history_changed"] += 1
+            kept = slot.kept = None
+        if kept is None:
+            slot.misses += 1
+        else:
+            slot.hits += 1
+    if kept is None:
+        with registry_history.observing_version_reads() as observed:
+            rows = _additions(root, admitted, after="", plane=plane, since=since)
+        kept = _KeptAdditions(key, histories, tuple(rows))
+        counts = Counter(spec.stem for spec, _ in admitted)
+        complete = all(
+            observed.get((root, stem), []) == [versions] * counts[stem] if versions
+            else not any(observed.get((root, stem), ()))
+            for stem, versions in histories
+        )
+        with _HISTORY_LOCK:
+            slot = _cache(root)
+            if complete:
+                slot.kept = kept
+            else:
+                slot.fallbacks["unproved_read"] += 1
+    served = [row for row in kept.rows if row[0] > after]
+    if mode == catalogue_read_model.PARITY:
+        today = _additions(root, admitted, after=after, plane=plane, since=since)
+        if served != today:
+            catalogue_read_model.record_difference(root, SCOPE, [(len(served), len(today))])
+        return today
+    return served
 
 
 def _wire(name: str, entry: Any) -> dict[str, Any]:
@@ -280,7 +459,7 @@ def pending(vault_root: Path, *, session: str | None = None, limit: int = MAX_CH
     held_digest, _, through = (previous or "").partition("@")
     if held_digest == digest:
         return None
-    rows = _additions(root, admitted, after=through, plane=plane or _plane(root))
+    rows = _rows_for_request(root, admitted, digest, after=through, owner_pass=key, plane=plane or _plane(root))
     claim = f"{digest}@{rows[0][0] if rows else through}"
     block = _fit(rows, min(limit, MAX_CHARS)) if rows else None
     if block is not None:

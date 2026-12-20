@@ -506,3 +506,74 @@ def test_a_stored_commit_to_an_overlay_moves_the_kept_owner_pass(
     loads.clear()
     activate()
     assert "relations" in loads, "a stored overlay commit must move the key"
+
+
+def test_read_model_shares_history_across_sessions_and_rebuilds_after_a_registry_save(
+    store_vault: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    """A warm result serves a new session across a page save without adopting the first session's cursor."""
+    from test_vault_store_served import call as store_call
+    from test_vault_store_served import commit as store_commit
+    from test_vault_store_served import store_thread
+
+    from evermatter import catalogue_read_model, registry_history
+    from evermatter.vault_store import projector, write
+    from evermatter.vocabulary import registry_specs
+
+    root = store_vault
+    assert migrate_apply(root) == 0
+    stem = registry_specs()["relations"].stem
+    reads = []
+    read_versions = registry_history.versions
+
+    def counted_versions(vault_root, *, stem):
+        reads.append(stem)
+        return read_versions(vault_root, stem=stem)
+
+    monkeypatch.setattr(registry_history, "versions", counted_versions)
+
+    def promote(key):
+        _as(monkeypatch, "author")
+        inspected = store_call(root, "schema_memory", subject="relations", operation="inspect")
+        saved = store_call(
+            root, "schema_memory", subject="relations", operation="save", expected_hash=inspected["content_hash"],
+            proposal={"upsert": {key: {"parent": "relates_to", "description": f"Synthetic relation {key}."}}},
+            why="Register a synthetic relation.",
+        )
+        assert saved.get("vocabulary_receipt"), saved
+        # This fixture starts the writer without the service's continuous projector.
+        projector.store_thread_runner(root)(lambda owner: projector.drain(root, owner))
+
+    def notice(session):
+        _as(monkeypatch, session)
+        packet = {"budget": {"limit_chars": 4000, "used_chars": 0}}
+        with library_scope():
+            vocabulary_delta.for_packet(root, packet)
+        return packet.get("vocabulary_delta")
+
+    with store_thread(root):
+        monkeypatch.setenv(catalogue_read_model.ENV, catalogue_read_model.OFF)
+        promote("vault.hosts")
+        assert _keys(notice("session-a")) == ["vault.hosts"]
+        promote("vault.runs")
+        expected = notice("session-peer")
+        assert _keys(expected) == ["vault.runs", "vault.hosts"]
+
+        monkeypatch.setenv(catalogue_read_model.ENV, catalogue_read_model.PYTHON)
+        reads.clear()
+        assert _keys(notice("session-a")) == ["vault.runs"]
+        assert reads.count(stem) == 1
+
+        store_commit(root, puts=(write.PagePut(
+            "Knowledge Base/Notes/Weather.md", b"# Weather\n\nA lighthouse entry about coastal fog.\n",
+        ),))
+        assert notice("session-b") == expected
+        assert notice("session-b") is None
+        assert reads.count(stem) == 1
+        assert vocabulary_delta.status(root)["hits"] == 1
+
+        promote("vault.audits")
+        reads.clear()
+        assert _keys(notice("session-b")) == ["vault.audits"]
+        assert reads.count(stem) == 1
+        assert vocabulary_delta.status(root)["drops"] == {"key_changed": 1}

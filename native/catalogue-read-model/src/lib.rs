@@ -70,6 +70,16 @@ impl Catalogue {
         .map_err(Into::into)
     }
 
+    fn title_paths(
+        &self,
+        py: Python<'_>,
+        ids: Vec<u32>,
+        vault_scope: bool,
+        term_units: Vec<UnitRow>,
+    ) -> Vec<String> {
+        py.detach(|| Selected::title_paths(&self.0, ids, vault_scope, term_units))
+    }
+
     fn admit(&self, py: Python<'_>, ids: Vec<u32>, vault_scope: bool) -> PyResult<Selection> {
         py.detach(|| {
             Selected::admit(self.0.clone(), ids, vault_scope)
@@ -167,10 +177,6 @@ impl Selection {
         exclude_raw: bool,
     ) -> Vec<Vec<String>> {
         py.detach(|| self.0.term_paths(tokens, exclude_navigation, exclude_raw))
-    }
-
-    fn title_paths(&self, py: Python<'_>, term_units: Vec<UnitRow>) -> Vec<String> {
-        py.detach(|| self.0.title_paths(term_units))
     }
 
     /// Logical payload bytes of the admitted set, excluding the catalogue it shares.

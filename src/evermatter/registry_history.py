@@ -40,7 +40,9 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -387,10 +389,11 @@ def _is_snapshot_name(name: str, suffix: str = ".yaml") -> bool:
 
 
 def _snapshot_names(
-    filesystem: held_fs.HeldFilesystem, directory: held_fs.HeldDirectory, suffix: str = ".yaml"
+    filesystem: held_fs.HeldFilesystem, directory: held_fs.HeldDirectory, suffix: str = ".yaml",
+    *, require_listing: bool = False,
 ) -> list[str]:
     children = filesystem.children(directory)
-    if not children.ok:
+    if not children.ok and not require_listing:
         return []
     return sorted(
         (
@@ -434,6 +437,67 @@ def kept_names(vault_root: Path, relative_dir: str, *, suffix: str) -> list[str]
             return None
         with directory:
             return _snapshot_names(filesystem, directory, suffix)
+
+
+FileVersions = tuple[tuple[str, held_fs.FileVersion], ...]
+_VERSION_READS: ContextVar[dict[tuple[Path, str], list[FileVersions]] | None] = ContextVar("registry_version_reads", default=None)
+
+
+@contextmanager
+def observing_version_reads() -> Iterator[dict[tuple[Path, str], list[FileVersions]]]:
+    """Record the exact file versions a complete `versions` call consumed in this scope."""
+    found = {}
+    token = _VERSION_READS.set(found)
+    try:
+        yield found
+    finally:
+        _VERSION_READS.reset(token)
+
+
+def _file_version(file: held_fs.HeldFile) -> held_fs.FileVersion | None:
+    try:
+        return file.version()
+    except (OSError, held_fs.HeldFsError):
+        return None
+
+
+def kept_file_versions(vault_root: Path, stems: Iterable[str]) -> tuple[tuple[str, FileVersions], ...] | None:
+    """List retained files and their guarded versions without reading any payload."""
+    from . import request_budget
+
+    root = Path(vault_root)
+    acquired = held_fs.acquire(root)
+    if not acquired.ok:
+        return None
+    histories = []
+    try:
+        with acquired.require() as filesystem:
+            for stem in stems:
+                request_budget.checkpoint()
+                relative = history_dir(root, stem).relative_to(root).as_posix()
+                opened = filesystem.parent(relative)
+                if not opened.ok:
+                    if opened.error.code != "MISSING":
+                        return None
+                    histories.append((stem, ()))
+                    continue
+                with opened.require() as directory:
+                    before = filesystem.directory_version(directory).require()
+                    versions = []
+                    for name in _snapshot_names(filesystem, directory, require_listing=True)[:HISTORY_KEEP]:
+                        with filesystem.file(directory, name, access="identity").require() as file:
+                            version = file.version()
+                            if version.identity.link_count != 1:
+                                return None
+                            versions.append((name, version))
+                    if before != filesystem.directory_version(directory).require():
+                        return None
+                    if not filesystem.validate_directory(directory).ok:
+                        return None
+                    histories.append((stem, tuple(versions)))
+    except (OSError, held_fs.HeldFsError):
+        return None
+    return tuple(histories)
 
 
 def read_kept(
@@ -548,6 +612,8 @@ def versions(vault_root: Path, *, stem: str) -> list[dict[str, Any]]:
     `version` restores it, `why` and the hashes say which save replaced it."""
     root = Path(vault_root)
     out: list[dict[str, Any]] = []
+    observed = _VERSION_READS.get()
+    versions_read = []
     acquired = held_fs.acquire(root)
     if not acquired.ok:
         return out
@@ -556,13 +622,15 @@ def versions(vault_root: Path, *, stem: str) -> list[dict[str, Any]]:
         if directory is None:
             return out
         with directory:
-            for name in _snapshot_names(filesystem, directory)[:HISTORY_KEEP]:
+            names = _snapshot_names(filesystem, directory)[:HISTORY_KEEP]
+            for name in names:
                 opened = filesystem.file(directory, name)
                 if not opened.ok:
                     continue
                 with opened.require() as file:
                     if file.identity.link_count != 1:
                         continue
+                    before = _file_version(file) if observed is not None else None
                     read = filesystem.read(file)
                     if not read.ok:
                         continue
@@ -575,6 +643,8 @@ def versions(vault_root: Path, *, stem: str) -> list[dict[str, Any]]:
                         header, _ = _split(raw.decode("utf-8"))
                     except UnicodeDecodeError:
                         continue
+                    if before is not None and before == _file_version(file):
+                        versions_read.append((name, before))
                 version = name[:-5]
                 out.append(
                     {
@@ -590,6 +660,8 @@ def versions(vault_root: Path, *, stem: str) -> list[dict[str, Any]]:
                         "path": (history_dir(root, stem) / name).relative_to(root).as_posix(),
                     }
                 )
+    if observed is not None and len(versions_read) == len(names):
+        observed.setdefault((root, stem), []).append(tuple(versions_read))
     return out
 
 

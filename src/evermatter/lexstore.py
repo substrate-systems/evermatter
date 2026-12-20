@@ -5503,6 +5503,16 @@ def term_document_paths(
 #: `fts JOIN pages` from the `in_kb`/`in_vault` index and probes the index once
 #: per page, so the work grows with the corpus. CROSS JOIN fixes the loop order
 #: and never changes the rows.
+def _native_snapshot(conn: sqlite3.Connection, model: Any) -> bool:
+    from .catalogue_read_model import uses_native
+
+    return (
+        model is not None and uses_native(model) and conn.in_transaction
+        and model.generation.lexical == _journal_position(conn)
+        and model.corpus.current_exclusions()
+    )
+
+
 def _fts_pages(conn: sqlite3.Connection) -> str:
     return f"fts CROSS JOIN {lexical_source(conn, 'pages')} p ON p.rowid = fts.rowid"
 
@@ -13314,6 +13324,33 @@ class LexicalStore:
                     frontmatter.get("status"), path=path, frontmatter=frontmatter,
                 ).carryable)
 
+            from . import catalogue_read_model as crm
+
+            comparison = None
+            if crm.mode() in (crm.NATIVE, crm.PARITY) and self._reads_store():
+                model = crm.pin(self.vault_root)
+                if _native_snapshot(conn, model):
+                    ids = [model.ids[p] for p in allowed_paths if p in model.ids]
+                    try:
+                        candidates = model.corpus.index.title_paths(ids, scope == "vault", list(map(tuple, terms)))
+                    except (ValueError, OverflowError, TypeError):
+                        crm.note_engine_error(self.vault_root)
+                    else:
+                        # Only the match moved. Check current release and lifecycle before counting either contact.
+                        result = []
+                        source = lexical_source(conn, "pages")
+                        for path in candidates:
+                            row = conn.execute(
+                                f"SELECT json_extract(ranking_json, '$.frontmatter_yaml') FROM {source} WHERE path=?",
+                                (path,),
+                            ).fetchone()
+                            if row is not None and admitted(path, row[0]):
+                                result.append(path)
+                                if len(result) == 2:
+                                    break
+                        if crm.mode() != crm.PARITY:
+                            return result
+                        comparison = result
             conn.create_function("exomem_title_admitted", 2, admitted)
             excluded, excluded_params = _excluded_rows_clause(navigation=True, raw_material=True)
             col = "in_vault" if scope == "vault" else "in_kb"
@@ -13330,7 +13367,12 @@ class LexicalStore:
                     "HAVING COUNT(*) >= MAX(json_extract(term.value, '$[2]'))) LIMIT 2",
                     (match, json.dumps(sorted(allowed_paths)), *excluded_params, json.dumps(terms)),
                 )) as rows:
-                    return [str(row[0]) for row in rows]
+                    today = [str(row[0]) for row in rows]
+                    if comparison is not None and comparison != today:
+                        crm.record_difference(self.vault_root, "title_contacts", [
+                            (tuple(map(model.page_id, comparison)), tuple(map(model.page_id, today)))
+                        ])
+                    return today
             finally:
                 conn.create_function("exomem_title_admitted", 2, None)
 
@@ -13391,42 +13433,61 @@ class LexicalStore:
                 # error handling, so a query over shipped labels never reads the policy.
                 return release_filter()(page)
 
-            frequencies: dict[str, int] = {}
-            paths: dict[str, tuple[str, ...]] = {}
-            scanned = 0
-            for token in stemmed_tokens:
-                count = 0
-                bounded: list[str] = []
-                # Unordered, so the scan can stop: the count is exact up to
-                # `limit` and reads `limit + 1` past it, and the paths are
-                # sorted here, where they are at most `limit + 1`.
-                rows = conn.execute(
-                    f"SELECT p.path, p.status FROM {_fts_pages(conn)} "
-                    "WHERE fts MATCH ? AND p.in_kb = 1" + excluded,
-                    (f'"{token}"', *params),
-                )
+            from . import catalogue_read_model as crm
+
+            candidate = admitted.candidate if isinstance(admitted, crm.ParityPaths) else admitted
+            matches = None
+            if isinstance(candidate, crm.AdmittedSet) and _native_snapshot(conn, candidate.model):
                 try:
-                    for path, status in rows:
-                        path = str(path)
-                        if path not in admitted:
-                            continue
-                        scanned += 1
-                        allowed = carryable.get(status)
-                        if allowed is None:
-                            allowed = by_path.get(path)
-                        if allowed is None:
-                            allowed = by_path[path] = _page_carryable(
-                                status_basis, status, path, carryable, released
-                            )
-                        if allowed:
-                            count += 1
-                            bounded.append(path)
-                            if count > limit:
-                                break
-                finally:
-                    rows.close()
-                frequencies[token] = count
-                paths[token] = tuple(sorted(bounded)[:limit])
+                    native = candidate.statistics("kb").selection
+                    matches = native.term_paths(stemmed_tokens, exclude_navigation=True, exclude_raw=True)
+                except (ValueError, OverflowError, TypeError):
+                    crm.note_engine_error(self.vault_root)
+
+            scanned = 0
+
+            def counts(selection, postings):
+                nonlocal scanned
+                frequencies: dict[str, int] = {}
+                paths: dict[str, tuple[str, ...]] = {}
+                for index, token in enumerate(stemmed_tokens):
+                    bounded: list[str] = []
+                    if postings is not None:
+                        model = selection.model
+                        rows = ((path, model.pages.get(model.ids[path]).status) for path in postings[index])
+                    else:
+                        rows = conn.execute(
+                            f"SELECT p.path, p.status FROM {_fts_pages(conn)} "
+                            "WHERE fts MATCH ? AND p.in_kb = 1" + excluded,
+                            (f'"{token}"', *params),
+                        )
+                    with contextlib.closing(rows):
+                        for path, status in rows:
+                            path = str(path)
+                            if path not in selection:
+                                continue
+                            scanned += 1
+                            allowed = carryable.get(status)
+                            if allowed is None:
+                                allowed = by_path.get(path)
+                            if allowed is None:
+                                allowed = by_path[path] = _page_carryable(
+                                    status_basis, status, path, carryable, released
+                                )
+                            if allowed:
+                                bounded.append(path)
+                                if len(bounded) > limit:
+                                    break
+                    frequencies[token] = len(bounded)
+                    paths[token] = tuple(sorted(bounded)[:limit])
+                return frequencies, paths
+
+            if matches is not None and candidate is not admitted:
+                frequencies, paths = counts(admitted, None)
+                if counts(candidate, matches) != (frequencies, paths):
+                    crm.record_difference(self.vault_root, "carry", [(len(candidate), len(admitted))])
+            else:
+                frequencies, paths = counts(admitted, matches)
             call_spans.measure(call_spans.ADMITTED_PAGES, pages)
             call_spans.measure(call_spans.STEM_ROWS, scanned)
             return frequencies, pages, paths, admitted
@@ -14314,11 +14375,7 @@ class LexicalStore:
         if admitted_paths is not None:
             with call_spans.span(call_spans.LexicalStage.STATISTICS):
                 if isinstance(admitted_paths, AdmittedSet) and uses_native(admitted_paths.model):
-                    model = admitted_paths.model
-                    if (
-                        conn.in_transaction and model.generation.lexical == _journal_position(conn)
-                        and model.corpus.current_exclusions()
-                    ):
+                    if _native_snapshot(conn, admitted_paths.model):
                         native = admitted_paths.statistics(scope)
                     else:
                         admitted_paths = frozenset(admitted_paths)

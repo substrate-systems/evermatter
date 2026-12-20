@@ -189,6 +189,7 @@ class PageRow:
     store_held: bool = False
     #: The sequence of the generation that last changed this row.
     changed: int = 0
+    status: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1305,6 +1306,8 @@ def status(vault_root: Path | None = None) -> dict[str, Any]:
 
 
 def _vault_status(vault: _Vault) -> dict[str, Any]:
+    from . import vocabulary_delta
+
     model = vault.model
     with vault.lock:
         counters = {
@@ -1319,6 +1322,7 @@ def _vault_status(vault: _Vault) -> dict[str, Any]:
             "parity_differences": vault.difference_count,
             "verdicts_decided": vault.decided,
             "restricted_projections": vault.restricted_projections,
+            "vocabulary_additions": vocabulary_delta.status(vault.root),
         }
     if model is None:
         return {"generation": None, **counters}
@@ -1460,7 +1464,7 @@ def _delta(view: Any, model: Model, now: Generation, rows: Any) -> tuple[frozens
 
 def _patched(
     root: Path, model: Model, now: Generation, changed: frozenset[str], moved: frozenset[str],
-    lexical: Mapping[str, tuple[bool, bool, bool]], held: set[str], entries: HashTrieMap,
+    lexical: Mapping[str, tuple[bool, bool, bool, str | None]], held: set[str], entries: HashTrieMap,
     revisions: Mapping[str, tuple], view: Any,
 ) -> Model:
     """The next generation: `model` with the rows of `changed` read again, sharing every untouched chunk."""
@@ -1600,15 +1604,15 @@ def _publish(vault: _Vault, model: Model) -> None:
 
 
 def _row(
-    path: str, lexical: tuple[bool, bool, bool] | None, held: bool, has_entries: bool, sequence: int,
+    path: str, lexical: tuple[bool, bool, bool, str | None] | None, held: bool, has_entries: bool, sequence: int,
 ) -> PageRow | None:
     """A live page's row, or None when no catalogue and no store page names the path any more."""
     from .working_set_runtime import _is_raw_material
 
     if lexical is None and not held and not has_entries:
         return None
-    in_kb, in_vault, navigation = lexical if lexical is not None else (False, False, False)
-    return PageRow(path, True, in_kb, in_vault, navigation, _is_raw_material(path), held, sequence)
+    in_kb, in_vault, navigation, status = lexical if lexical is not None else (False, False, False, None)
+    return PageRow(path, True, in_kb, in_vault, navigation, _is_raw_material(path), held, sequence, status)
 
 
 def _grouped(rows: Iterable[Any]) -> dict[str, tuple[Any, ...]]:
@@ -1621,25 +1625,25 @@ def _grouped(rows: Iterable[Any]) -> dict[str, tuple[Any, ...]]:
     return {path: tuple(found) for path, found in grouped.items()}
 
 
-def _lexical_rows(conn: Any, paths: Iterable[str] | None) -> dict[str, tuple[bool, bool, bool]]:
-    """`(in_kb, in_vault, navigation)` of the lexical catalogue's page rows: every row, or those of `paths`."""
+def _lexical_rows(conn: Any, paths: Iterable[str] | None) -> dict[str, tuple[bool, bool, bool, str | None]]:
+    """`(in_kb, in_vault, navigation, status)` of the lexical catalogue's page rows: every row, or those of `paths`."""
     import json
 
     from . import foreground_priority, lexstore
 
     source = lexstore.lexical_source(conn, "pages")
     if paths is None:
-        found = conn.execute(f"SELECT path, in_kb, in_vault, is_nav FROM {source}")
+        found = conn.execute(f"SELECT path, in_kb, in_vault, is_nav, status FROM {source}")
     else:
         found = conn.execute(
-            f"SELECT path, in_kb, in_vault, is_nav FROM {source} WHERE path IN (SELECT value FROM json_each(?))",
+            f"SELECT path, in_kb, in_vault, is_nav, status FROM {source} WHERE path IN (SELECT value FROM json_each(?))",
             (json.dumps(sorted(paths)),),
         )
-    rows: dict[str, tuple[bool, bool, bool]] = {}
-    for position, (path, in_kb, in_vault, navigation) in enumerate(found):
+    rows: dict[str, tuple[bool, bool, bool, str | None]] = {}
+    for position, (path, in_kb, in_vault, navigation, status) in enumerate(found):
         if position and not position % BULK_YIELD_EVERY:
             foreground_priority.yield_in_bulk()
-        rows[path] = (bool(in_kb), bool(in_vault), bool(navigation))
+        rows[path] = (bool(in_kb), bool(in_vault), bool(navigation), status)
     return rows
 
 
