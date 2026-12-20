@@ -5089,6 +5089,21 @@ def _merge_mixed_hits(
     return merged
 
 
+def _matched_unit(unit: SemanticUnitHit | semantic_units.SemanticUnit) -> dict[str, Any]:
+    """The same page match from a verified hit or a freshly read parent."""
+    if isinstance(unit, SemanticUnitHit):
+        categories = unit.categories
+        anchor, span, excerpt = unit.source_anchor, unit.source_span, unit.excerpt
+    else:
+        categories = _several(unit.resolved_categories)
+        anchor, span, excerpt = unit.anchor, _unit_span(unit), _unit_excerpt(unit.content)
+    return {
+        "unit_ref": unit.unit_ref, "form": unit.form, "category": unit.category,
+        "category_key": unit.category_key, **({"categories": categories} if categories else {}),
+        "kind": unit.kind, "anchor": anchor, "span": span, "excerpt": excerpt,
+    }
+
+
 def _annotate_matched_units(
     vault_root: Path,
     hits: list[Hit],
@@ -5111,11 +5126,7 @@ def _annotate_matched_units(
                 catalog_view=catalog_view,
             )
             matched = [unit for unit in verified if unit.snapshot_hash == hit.snapshot_hash]
-            hit.matched_units = [{
-                "unit_ref": unit.unit_ref, "form": unit.form, "category": unit.category,
-                "category_key": unit.category_key, "kind": unit.kind, "anchor": unit.source_anchor,
-                "span": unit.source_span, "excerpt": unit.excerpt,
-            } for unit in matched[:_MATCHED_UNITS_CAP]]
+            hit.matched_units = [_matched_unit(unit) for unit in matched[:_MATCHED_UNITS_CAP]]
             hit.matched_units_truncated = max(0, len(matched) - _MATCHED_UNITS_CAP)
         return
     if catalog_view is not None and parent_reads is None:
@@ -5181,19 +5192,7 @@ def _annotate_matched_units(
                 unit=structured_filters.unit_view(unit, instance=state.instance_id),
             )
         ]
-        hit.matched_units = [
-            {
-                "unit_ref": unit.unit_ref,
-                "form": unit.form,
-                "category": unit.category,
-                "category_key": unit.category_key,
-                "kind": unit.kind,
-                "anchor": unit.anchor,
-                "span": _unit_span(unit),
-                "excerpt": _unit_excerpt(unit.content),
-            }
-            for unit in matched[:_MATCHED_UNITS_CAP]
-        ]
+        hit.matched_units = [_matched_unit(unit) for unit in matched[:_MATCHED_UNITS_CAP]]
         hit.matched_units_truncated = max(0, len(matched) - _MATCHED_UNITS_CAP)
 
 

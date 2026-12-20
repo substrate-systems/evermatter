@@ -13,6 +13,7 @@ owner only (`egress.owner_only_aggregate`), decided before anything is read.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -255,16 +256,35 @@ def categories(vault_root: Path, snapshot: Snapshot) -> Usage:
             "SELECT unit_category AS label, path FROM {graph_node_rows} WHERE unit_category IS NOT NULL "
             "UNION ALL SELECT category_key, path FROM {graph_unit_categories}"
         )
-        rows = _graph_rows(vault_root, f"SELECT label, COUNT(*) FROM ({labels}) GROUP BY 1", semantic=True)
+        # Aliases can converge after a registry edit. Keep a unit's labels together until resolution.
+        rows = _graph_rows(
+            vault_root,
+            """WITH extras AS (
+                   SELECT path, node_key, json_group_array(category_key) AS other_labels
+                   FROM {graph_unit_categories} GROUP BY path, node_key
+               )
+               SELECT unit_category, other_labels, COUNT(*)
+               FROM {graph_node_rows} LEFT JOIN extras USING (path, node_key)
+               WHERE unit_category IS NOT NULL GROUP BY 1, 2""",
+            semantic=True,
+        )
         if isinstance(rows, str):
             return _unavailable(rows, "graph semantic units")
 
         def canonical(label: str) -> str | None:
             return snapshot.typed.resolve_category(label).resolved
 
+        counts: dict[str, int] = {}
+        for primary, others, count in rows:
+            keys = {canonical(primary)}
+            if others:
+                keys.update(canonical(label) for label in json.loads(others))
+            for key in keys:
+                if key is not None and key in snapshot.entries:
+                    counts[key] = counts.get(key, 0) + count
         return Usage(
             True,
-            _canonical_counts(rows, snapshot, canonical),
+            MappingProxyType(counts),
             source="graph semantic units",
             holders=_holders(vault_root, labels, canonical, semantic=True),
         )

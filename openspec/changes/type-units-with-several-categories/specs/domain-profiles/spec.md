@@ -7,6 +7,11 @@ A served profile line that is a semantic unit SHALL carry `categories`, and ever
 - **WHEN** a selected profile holds `- [goal] Keep monthly spending under budget`
 - **THEN** the served line carries `categories` `["goal"]`, the rendered block shows `[goal]` before the text, and `category_definitions` carries the meaning of `goal`
 
+#### Scenario: Profiles use the same key with different meanings
+- **WHEN** two served profiles use one category key with different admitted definitions
+- **THEN** each definition names the line references it covers
+- **AND** an edit to a served definition changes the profile generation
+
 #### Scenario: Definitions never push out a profile line
 - **WHEN** the profile block has room for its lines but not for every definition
 - **THEN** every line that fitted before is still served, `omitted` is unchanged, and `definitions_omitted` counts the missing definitions

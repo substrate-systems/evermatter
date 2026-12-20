@@ -17,6 +17,7 @@ from evermatter import (
     commands,
     context_refs,
     context_views,
+    epistemic_graph,
     find,
     held_operation,
     memory_refs,
@@ -547,6 +548,19 @@ def test_reclassifying_a_claim_preserves_authored_and_stored_links(served, write
     assert result["unit"]["categories"] == ["rule", "constraint"]
     assert b"evidenced_by: [[Knowledge Base/Notes/Alpha]]" in stored_body(served, page)
     assert rows(served, "SELECT relation_type FROM store_relationships WHERE retired_revision IS NULL") == [("supports",)]
+
+
+def test_relation_suggestions_find_a_question_filed_second_in_the_store(served, writer):  # noqa: F811
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record a shared question.",
+        puts=(
+            write.PagePut(ALPHA, b"# Alpha\n\n- [requirement, question] When does the ferry sail? ^trip\n"),
+            write.PagePut(BETA, b"# Beta\n\n- [question] When does the ferry sail? ^time\n"),
+        ),
+    ))
+    with library_scope(), store_read.request_snapshot(served):
+        result = epistemic_graph.suggest_relations(served, path=ALPHA)
+    assert any(item["method"] == "shared_open_question" and item["to"] == BETA for item in result["candidates"]), result
 
 
 def test_a_rule_that_replaced_a_unit_of_another_category_keeps_its_pair(served, writer):  # noqa: F811

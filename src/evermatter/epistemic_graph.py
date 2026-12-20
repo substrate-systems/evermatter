@@ -3340,7 +3340,9 @@ def write_page_graph_rows(
         )
         before_write(rel, records, True)
 
-    EpistemicGraphIndex._drop_own_rows(conn, rel, unit_links=unit_links, unit_categories=unit_categories)
+    EpistemicGraphIndex._drop_own_rows(
+        conn, rel, unit_links=unit_links, unit_categories=unit_categories
+    )
     for key, value in registry_stamps:
         conn.execute("INSERT OR REPLACE INTO graph_meta(key, value) VALUES (?, ?)", (key, value))
     if before_write is None:
@@ -3379,7 +3381,9 @@ def drop_page_graph_rows(
     Edges that other pages authored toward ``rel`` stay: they derive from those pages' bytes, and
     `dependent_paths` names the pages to re-derive when ``rel`` goes.
     """
-    EpistemicGraphIndex._drop_own_rows(conn, rel, unit_links=unit_links, unit_categories=unit_categories)
+    EpistemicGraphIndex._drop_own_rows(
+        conn, rel, unit_links=unit_links, unit_categories=unit_categories
+    )
     _bump_generation(conn)
 
 
@@ -3712,8 +3716,7 @@ class EpistemicGraphIndex:
                 PRIMARY KEY(source_path, occurrence)
             )
         """)
-        # Each unit node's categories 2 and later, in `graph_nodes.unit_category`'s domain; `graph_nodes`
-        # keeps the primary. A table, not a JSON column, so a category filter can use an index.
+        # graph_nodes keeps the primary. The table lets filters index every other category.
         conn.execute(f"""
             CREATE TABLE IF NOT EXISTS {UNIT_CATEGORIES} (
                 path TEXT NOT NULL, node_key TEXT NOT NULL, position INTEGER NOT NULL,
@@ -7636,7 +7639,11 @@ class EpistemicGraphIndex:
 
     @staticmethod
     def _drop_own_rows(
-        conn: sqlite3.Connection, rel: str, *, unit_links: bool = True, unit_categories: bool = True,
+        conn: sqlite3.Connection,
+        rel: str,
+        *,
+        unit_links: bool = True,
+        unit_categories: bool = True,
     ) -> None:
         """Remove what the pass derived from `rel`'s own bytes, and nothing more.
 
@@ -14463,31 +14470,31 @@ def _plan_matches(
 
 
 def unit_node_categories(metadata: Mapping[str, Any]) -> tuple[str, ...]:
-    """Every resolved category of a served unit node, primary first; a node without the list has its primary."""
-    return tuple(str(category or "") for category in (metadata.get("categories") or (metadata.get("category"),)))
+    """Every resolved category of a served unit node, primary first."""
+    categories = metadata.get("categories") or (metadata.get("category"),)
+    return tuple(str(category or "") for category in categories)
 
 
 def extra_category_arm(conn: sqlite3.Connection, *, by_page: bool = False) -> str | None:
     """SQL that proposes unit rows by categories 2 and later, with `{labels}` for the bound labels.
 
-    A page walk binds the outer unit as `u`. Global searches use `graph_nodes`.
-
-    The second index arm of a category proposal (D5): an uncorrelated `node_key IN` subquery, so SQLite plans
-    `primary OR extra` as a multi-index OR; a correlated `EXISTS` would scan every node. None while the graph has
-    no such table yet, when no node can hold an extra category.
+    A page walk binds the outer unit as `u`. Global searches read one table or governed view.
+    Keep `node_key` unqualified because the view can have a different name. The uncorrelated
+    `IN` lets SQLite use both indexes for `primary OR extra`. A correlated `EXISTS` would
+    scan every node. Graphs without this table cannot have extra categories.
     """
     if conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (UNIT_CATEGORIES,)
     ).fetchone() is None:
         return None
     if by_page:
-        # Curation already bounds the pages. Building a vault-wide list for each chunk wastes that bound.
+        # Curation bounds the pages. Each chunk needs only its own matches.
         return (
             f"EXISTS (SELECT 1 FROM {trusted_source(conn, UNIT_CATEGORIES)} c "
             "WHERE c.path = u.path AND c.node_key = u.node_key AND c.category_key IN ({labels}))"
         )
     return (
-        f"graph_nodes.node_key IN (SELECT c.node_key FROM {trusted_source(conn, UNIT_CATEGORIES)} c "
+        f"node_key IN (SELECT c.node_key FROM {trusted_source(conn, UNIT_CATEGORIES)} c "
         "WHERE c.category_key IN ({labels}))"
     )
 
@@ -16104,7 +16111,11 @@ def _candidate_metadata(unit: semantic_units.SemanticUnit | unit_rows.UnitRow) -
         "category_raw": unit.category_raw,
         "category_key": unit.category_key,
         # Additive: a node without the list carries its primary alone.
-        **({"categories": [list(pair) for pair in unit.categories]} if len(unit.categories) > 1 else {}),
+        **(
+            {"categories": [list(pair) for pair in unit.categories]}
+            if len(unit.categories) > 1
+            else {}
+        ),
         "tags": list(unit.tags),
         "context": unit.context,
         **({"level": unit.level, "authored": dict(unit.metadata)} if unit.form == "rich" else {}),
@@ -17129,8 +17140,7 @@ def _insert_edge(conn: sqlite3.Connection, edge: GraphEdge) -> None:
 def authored_category_labels(row: tuple[Any, ...]) -> tuple[str, ...]:
     """Every category label a stored unit row (selected as `node_select`) authored, primary first.
 
-    Served metadata resolves categories 2 and later; their authored spellings live only in the stored
-    `categories` pairs.
+    Only the stored `categories` pairs retain the author's spellings of extra categories.
     """
     metadata = _json(row[9])
     pairs = metadata.get("categories") or ((metadata.get("category_raw"), None),)
@@ -20308,8 +20318,7 @@ def _core_relation(registry: relation_registry.RelationRegistry, key: str) -> st
 def _question_label_clause(conn: sqlite3.Connection, view: GraphView) -> tuple[str, list[str]]:
     """Conservative SQL discovery of question units over every admitted instance.
 
-    A unit is a question when its kind or any of its categories carries the `question` trait, so a vault
-    category that carries it is found too.
+    The kind or any category, including a vault category, can give a unit the question trait.
     """
     kind_labels: set[str] = set()
     category_labels: set[str] = set()
@@ -20366,7 +20375,9 @@ def _question_units(
         node = view.serve(_node_row_to_dict(row[:10]))
         metadata = (node or {}).get("metadata") or {}
         if node is not None and view.language_for(str(node["path"])).unit_has(
-            semantic_language_registry.UnitTypes(str(metadata.get("kind") or ""), unit_node_categories(metadata)),
+            semantic_language_registry.UnitTypes(
+                str(metadata.get("kind") or ""), unit_node_categories(metadata)
+            ),
             "question",
         ):
             found.append(

@@ -102,7 +102,8 @@ Each served profile line that is a semantic unit carries `categories`. The block
 Profile lines are budgeted first. Definitions fill what is left of `budgets.profiles_max_chars`, and a definition that does not fit is counted in `definitions_omitted`, an integer, never in `omitted`. The compact reply keeps `definitions_omitted`, and the hook renders it as one line telling the agent to read the rest with `schema.inspect`. These readers change:
 - `session_units.serve` adds `categories` to each `{ref, text}` line.
 - `domain_profiles.item_line` writes `[goal]` before the text, so the budget counts what the hook writes.
-- The retrieve-nudge hook's `_format_domain_profiles_block` renders the category prefix and one definitions line. The source is in `plugins/claude-code`, and the cloud copies are generated from it.
+- The retrieve-nudge hook renders the category prefix and one definitions line. `scripts/refresh-skill-contract.py` embeds the service formatters in `src/evermatter/_hooks`. Packaging copies that hook to the plugins.
+- Each line uses its page's admitted category registry. When one key has several meanings among served lines, each definition names the line references it covers. A changed meaning refreshes the profile even when the words on its page stay the same.
 - `recall_summary` keeps `category_definitions` in the compact block, and `categories` on each item.
 
 ### D8. Writes

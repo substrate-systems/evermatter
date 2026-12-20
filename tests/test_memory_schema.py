@@ -1186,6 +1186,29 @@ def _seed_category_pages(vault: Path) -> list[Path]:
     return pages
 
 
+def test_two_spellings_of_one_category_count_the_same_unit_once(tmp_path: Path) -> None:
+    from evermatter.vocabulary import registry, usage
+
+    vault = tmp_path / "vault"
+    [note] = _seed_pages(vault, count=1)
+    note.write_text(
+        "---\ntype: insight\n---\n# Harbour\n\n"
+        "- [requirement, requirements, constraint] Close the gate. ^gate\n"
+        "- [fact, requirements] Record the opening time. ^opening\n",
+        encoding="utf-8",
+    )
+    initialize_vault_state_offline(vault, source="category usage fixture")
+    with library_scope():
+        epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+        snapshot = registry.load(semantic_language_registry.CATEGORY_SPEC, vault)
+        counts = usage.categories(vault, snapshot)
+        profile = commands.op_schema_memory(vault, operation="infer", subject="categories")
+    assert counts.count("requirement") == 2
+    assert counts.count("constraint") == 1
+    assert profile["unit_count"] == 2
+    assert profile["observation_count"] == 5
+
+
 def test_category_inference_profiles_authored_keys_forms_scopes_and_examples(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

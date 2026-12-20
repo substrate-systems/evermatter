@@ -4774,7 +4774,6 @@ def _carry_admission(
     restricted = {}
     registries = {}
     relation_registries = {}
-    language = semantic_language_registry.load_registry(vault_root)
     for path, page in pages.items():
         if page is None:
             restricted[path] = ()
@@ -4794,6 +4793,7 @@ def _carry_admission(
                             for left, right in occurrences):
             continue
         restricted[path] = tuple(local)
+        language = semantic_language_registry.load_for_page(vault_root, path, page.frontmatter)
         registries[path] = semantic_language_registry.for_attached_projects(
             language, tuple(find._all_projects(page.frontmatter)))
         relation_registries[path] = relation_registry.load_for_page(
@@ -4814,10 +4814,13 @@ def _carry_admission(
             for relation in hit.relations
             if names_subject.has_label(str(relation.get("kind") or ""), "names_subject")}
         names: list[str] = []
-        # Any of the unit's categories may be the one the turn names in its subject's scope.
-        for label in (hit.category_raw, *getattr(hit, "extra_category_keys", ())):
+        # The catalogue has authored keys. A hydrated material hit has resolved keys instead.
+        extras = getattr(hit, "extra_category_keys", None)
+        if extras is None:
+            extras = _hit_categories(hit)[1:]
+        for label in (hit.category_raw, *extras):
             category = registries[path].resolve_category(label, page_type=hit.parent_type)
-            if category.status in {"core", "extension", "alias", "unregistered"}:
+            if category.resolved and not category.findings and category.status != "deprecated":
                 names.extend((category.resolved, *(getattr(category.definition, "aliases", ()) or ())))
         if not names:
             return False

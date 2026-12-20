@@ -67,11 +67,22 @@ Changing only a unit's categories SHALL keep its provenance, evidence, `asserted
 ## MODIFIED Requirements
 
 ### Requirement: Compact Observation Grammar
-The system SHALL parse compact Markdown observations of the form `- [category] content #tags (context) ^anchor` outside fenced code blocks and preserve raw category/source span. After trimming, a valid category SHALL begin with a Unicode letter, contain only Unicode letters/digits, spaces, `_`, or `-`, and contain at most 64 Unicode code points. Its authored canonical value SHALL apply Unicode NFKC and casefold, then collapse runs of spaces, `_`, and `-` to one `_`. Registry alias resolution SHALL remain separate from authored canonicalization. The parser SHALL accept observations anywhere for compatibility, while Exomem writers SHALL author new compact observations under a canonical `## Observations` section.
+Outside fences, the parser SHALL accept `- [category] content #tags (context) ^anchor` anywhere and keep each raw label and the source span. Writers SHALL use `## Observations`. The bracket SHALL hold one to eight comma-separated categories in author order, primary first. The parser SHALL reject a repeated canonical key, empty element or ninth element and name the offending element. Writers SHALL separate labels with `, `.
 
-The bracket MAY hold several categories separated by commas, as in `- [requirement, constraint] content`. Each element SHALL follow the category grammar and canonicalization above on its own. The author's order SHALL be kept, and the first element SHALL be the unit's primary category. A bracket SHALL hold at most 8 categories. A repeated canonical key, an empty element, or a ninth element SHALL produce an error that names the element. Canonical rendering SHALL separate elements with `, `.
+#### Scenario: Each label follows the same grammar
+- **WHEN** the parser reads one or several labels
+- **THEN** it trims each label and accepts 1–64 Unicode code points beginning with a letter
+- **AND** it permits only Unicode letters and digits, spaces, `_` and `-`
+- **AND** it applies Unicode NFKC and casefold, then collapses runs of spaces, `_` and `-` to one `_` before resolving registry aliases
 
-Suffixes SHALL be parsed from the end in this order: optional terminal Obsidian `^anchor`; one optional balanced, unescaped parenthesized context preceded by whitespace; then a contiguous run of trailing `#slug` tokens. A tag slug SHALL be 1–64 Unicode letters/digits or `_`, `-`, `/`, begin with a letter/digit, and contain neither empty path segments nor trailing `/`. A compact anchor SHALL be 1–64 ASCII letters/digits/hyphens and begin/end alphanumeric. Escaped parentheses, embedded hashes, and non-trailing tag-like text SHALL remain content.
+#### Scenario: Suffixes are optional and have a fixed order
+- **WHEN** the parser reads a compact observation from the end
+- **THEN** it removes a terminal Obsidian `^anchor` of 1–64 ASCII letters, digits or hyphens with alphanumeric ends
+- **AND** it then removes one balanced, unescaped parenthesized context preceded by whitespace
+- **AND** it then removes a contiguous run of trailing `#slug` tags
+- **AND** a slug starts with a letter or digit and holds 1–64 Unicode letters, digits or `_`, `-`, `/`
+- **AND** no path segment is empty and no slug ends with `/`
+- **AND** escaped parentheses, embedded hashes and tag-like text elsewhere remain content
 
 #### Scenario: Compact observation is parsed
 - **WHEN** a Markdown page contains `- [config] Session lifetime is 30 days #auth (security review)` outside a fence
@@ -142,7 +153,7 @@ The system SHALL normalize compact observations and recognized rich semantic blo
 - **THEN** its kind is `decision`, its categories are `constraint` then `requirement`, and its primary category is `constraint`
 
 ### Requirement: Semantic Unit Identity And Anchors
-The system SHALL identify every semantic unit through its parent memory identity plus either an authored anchor or a fingerprint-bound derived reference. Rich `id` metadata and compact Obsidian block anchors SHALL produce durable anchored unit references only when the parent has a stable `exomem_id`. Anonymous signatures SHALL use authoring form plus normalized authored/raw primary category and explicitly authored kind/content/tags/context/relation metadata, not mutable registry alias targets. A unit with two or more categories SHALL add their canonical keys, in order, to its signature; a unit that parses with one valid category SHALL keep the signature it had before units could carry several. A change to any category of an anonymous unit SHALL change its reference. Anonymous duplicate occurrence SHALL be source order among identical authored signatures. References on legacy path-identified parents SHALL change on move, and semantic edits SHALL change anonymous references.
+A unit reference SHALL combine its parent identity with an anchor or an anonymous fingerprint. Only a stable `exomem_id` makes a rich `id` or compact Obsidian anchor durable. Anonymous signatures SHALL use authoring form, normalized authored primary category and explicit kind, content, tags, context and relation metadata. For multiple categories they SHALL also include all canonical keys in order. Identical signatures SHALL use source order to distinguish occurrences.
 
 #### Scenario: Anchored compact unit survives a move
 - **WHEN** a compact observation with `^session-ttl` belongs to a page with an `exomem_id` and that page moves
@@ -180,7 +191,11 @@ The system SHALL identify every semantic unit through its parent memory identity
 - **AND** an anchored unit making the same change keeps its durable reference
 
 ### Requirement: Open Category Governance
-The system SHALL expose `category_raw`, authored canonical `category_key`, and registry-resolved `category` for a unit's primary category, which defaults to the key when no alias applies, and SHALL resolve each further category in the same way. Profiling SHALL count a unit once under each of its categories. It SHALL keep unregistered categories valid by default. `schema_memory(subject="categories")` SHALL provide read-only frequency, scope, example, collision, and alias-candidate profiling. Registry aliases, deprecation/replacement, scopes, and category restrictions SHALL take effect only after an explicit reviewed save and SHALL NOT change `category_key` or unit identity.
+The primary SHALL expose `category_raw`, authored `category_key` and resolved `category`. Each category SHALL resolve to its key unless aliased. Profiling SHALL count a unit once per category. `schema_memory(subject="categories")` SHALL report frequency, scope, examples, collisions and alias candidates without writing. Only a reviewed save SHALL activate aliases, deprecation, replacements, scopes or restrictions. These SHALL preserve authored keys and identity.
+
+#### Scenario: A unit bears distinct keys that now share a meaning
+- **WHEN** two labels on one unit resolve to one category
+- **THEN** usage counts one unit for that category and the authored profile retains both labels
 
 #### Scenario: Category inference is proposal-only
 - **WHEN** category inference observes several spellings or frequent categories

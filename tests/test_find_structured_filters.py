@@ -462,6 +462,14 @@ def test_a_unit_with_several_categories_matches_a_category_filter_by_any_of_them
     # The second category finds the unit through the catalogue's own index, and the hit carries the whole list.
     assert matched({"$eq": "constraint"}) == {gate: ["requirement", "constraint"], lamp: ["constraint"]}
     assert set(matched({"$exists": True}, categories=["constraint"])) == {gate, lamp}
+
+    [page] = find_module.find(
+        filter_vault, query="harbour", scope="kb-only", result_level="page",
+        filters={"unit.category": {"$eq": "constraint"}, "page.frontmatter:/metadata/priority": {"$eq": 90}},
+    )
+    matches = {unit["anchor"]: unit for unit in page.as_dict()["matched_units"]}
+    assert matches["gate"]["categories"] == ["requirement", "constraint"]
+    assert "categories" not in matches["lamp"]
     # `$ne` keeps only a unit none of whose categories is the operand.
     assert set(matched({"$ne": "constraint"})) == {bell}
     # `$contains` stays a substring test, on any category.

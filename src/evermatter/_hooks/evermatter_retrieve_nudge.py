@@ -3636,14 +3636,7 @@ def _format_domain_profiles_block(block: object) -> str:
             continue
         label = str(entry.get("label") or entry.get("domain") or "")
         for item in entry.get("lines") or ():
-            text = str(item.get("text") or "")
-            categories = item.get("categories")
-            if isinstance(categories, list) and categories:
-                # The service's `domain_profiles.item_line` writes the same prefix, so its budget counts it.
-                text = f"[{', '.join(str(key) for key in categories)}] {text}"
-            if item.get("review_due"):
-                text += f" (review due {item['review_due']})"
-            lines.append(_packet_line(f"profile {label}", text, str(item.get("ref") or "")))
+            lines.append(item_line(label, item))
     lines.extend(_profile_definition_lines(block))
     omitted = block.get("omitted")
     for entry in omitted if isinstance(omitted, list) else ():
@@ -3656,14 +3649,12 @@ def _format_domain_profiles_block(block: object) -> str:
 
 
 def _profile_definition_lines(block: dict) -> list[str]:
-    """The meaning of each category the profile lines use on one line, then how many the service left out and where to
-    read them. The definitions line is `domain_profiles.DEFINITIONS_FRAME` and `definition_text` in the service."""
-    pieces = []
-    for item in block.get("category_definitions") or ():
-        if isinstance(item, dict) and item.get("category") and item.get("definition"):
-            skill = f" (skill {item['skill']})" if item.get("skill") else ""
-            pieces.append(" ".join(f"{item['category']}: {item['definition']}{skill}".split()))
-    lines = [f"- profile definitions: {'; '.join(pieces)}"] if pieces else []
+    """Show the meanings that fit and the route to read any others."""
+    pieces = [
+        definition_text(item) for item in block.get("category_definitions") or ()
+        if isinstance(item, dict) and item.get("category") and item.get("definition")
+    ]
+    lines = [DEFINITIONS_FRAME + DEFINITIONS_SEPARATOR.join(pieces)] if pieces else []
     dropped = block.get("definitions_omitted")
     if type(dropped) is int and dropped > 0:
         args = json.dumps({"subject": "categories"})
@@ -3690,6 +3681,27 @@ def register_line(label: str, keys: Iterable[object], omitted: object) -> str:
     body = "; ".join(f"{name}: {', '.join(found)}" for name, found in groups.items()) or "empty"
     more = f" (+{omitted} more)" if type(omitted) is int and omitted > 0 else ""
     return " ".join(f"- register {label}: {body}{more}".split())
+
+
+DEFINITIONS_FRAME = '- profile definitions: '
+DEFINITIONS_SEPARATOR = '; '
+
+
+def item_line(label: str, item: Mapping[str, Any]) -> str:
+    """One profile line shared by the budget and the standalone hook."""
+    marker = f" (review due {item['review_due']})" if item.get("review_due") else ""
+    keys = item.get("categories")
+    categories = f"[{', '.join(map(str, keys))}] " if isinstance(keys, list) and keys else ""
+    fields = (label, f"{categories}{item.get('text') or ''}{marker}", str(item.get("ref") or ""))
+    kind, body, handle = (" ".join(field.split()) for field in fields)
+    return f"- profile {kind}: {body} [{handle}]" if handle else f"- profile {kind}: {body}"
+
+
+def definition_text(item: Mapping[str, Any]) -> str:
+    """Qualify a definition by its lines when one label has several meanings."""
+    skill = f" (skill {item['skill']})" if item.get("skill") else ""
+    refs = " ".join(f"[{ref}]" for ref in item.get("refs") or ())
+    return " ".join(f"{item['category']}: {item['definition']}{skill} {refs}".split())
 # END GENERATED DOMAIN REGISTER DISPLAY
 
 

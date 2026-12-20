@@ -286,9 +286,11 @@ def infer_contract(
         )
         page_blocks = {unit.kind for unit in document.rich_units}
         page_kinds = {unit.kind for unit in document.units}
-        page_categories = {category for unit in document.units for category in unit.resolved_categories}
+        page_categories = set()
         for unit in document.units:
-            for category, category_key in zip(unit.resolved_categories, unit.category_keys, strict=True):
+            authored = zip(unit.resolved_categories, unit.category_keys, strict=True)
+            for category, category_key in authored:
+                page_categories.add(category)
                 category_authored_keys.setdefault(category, set()).add(category_key)
         page_relations = _page_relations(
             vault_root, page, document, registry=relation_definitions
@@ -1170,7 +1172,7 @@ def infer_category_registry(
         "subject": "categories",
         "sample_size": len(pages),
         "page_count": len(pages),
-        "unit_count": len(observations),
+        "unit_count": sum(item["category_position"] == 0 for item in observations),
         "observation_count": len(observations),
         "categories": categories,
         "normalization_candidates": normalization_candidates,
@@ -1328,7 +1330,9 @@ def _display_unit(
         verdict=item.get("verdict"),
         categories=tuple(
             category for category in item["unit_categories"]
-            if category and not structured_filters.foreign_entry("unit.category", category, item, PUBLIC_INSTANCE)
+            if category and not structured_filters.foreign_entry(
+                "unit.category", category, item, PUBLIC_INSTANCE
+            )
         ),
         historical=dimension_display.page_is_history(
             status_basis, frontmatter.get("status"), path=item["path"], frontmatter=frontmatter
@@ -1402,7 +1406,7 @@ def _scan_category_observations(
             excerpt, truncated = _bounded_excerpt(
                 withheld_prose(unit.content, owner_path=page.rel_path)
             )
-            # One observation per category; `category_position` 0 is the primary, the one a per-unit count reads.
+            # A unit contributes one observation per category. Only the primary counts the unit.
             for position, (category_raw, category_key) in enumerate(unit.categories):
                 resolution = _resolve_observed_category(
                     registry,

@@ -1094,7 +1094,7 @@ def parse_categories(raw: str) -> tuple[tuple[str, str], ...]:
     """
     elements = [element.strip() for element in str(raw or "").split(",")]
     pairs = tuple((element, canonicalize_category(element)) for element in elements if element)
-    if not pairs:
+    if not pairs and len(elements) == 1:
         raise ValueError("a category list names no category")
     if len(pairs) != len(elements):
         position = next(index for index, element in enumerate(elements, start=1) if not element)

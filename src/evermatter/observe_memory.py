@@ -647,23 +647,40 @@ def observe_memory(
             base_unit if base_unit is not None and selected_kind == base_unit.kind
             and normalized_category != _authored_categories(base_unit) else None
         )
-        if "[[" in normalized_content and (category_edit is None or normalized_content != category_edit.content):
+        if "[[" in normalized_content and (
+            category_edit is None or normalized_content != category_edit.content
+        ):
             resolver = find.writer_resolver_snapshot(vault_root)
-            # A public read shows titles even for legacy links whose stored spelling differs from today's default.
-            if category_edit is not None and normalized_content == vault.render_title_links(
-                category_edit.content, vault_root, resolver=resolver, visible=vault.writer_link_visibility(vault_root)
-            ).text:
+            # Public reads show titles even when a legacy link uses an older spelling.
+            if (
+                category_edit is not None
+                and normalized_content
+                == vault.render_title_links(
+                    category_edit.content,
+                    vault_root,
+                    resolver=resolver,
+                    visible=vault.writer_link_visibility(vault_root),
+                ).text
+            ):
                 normalized_content = category_edit.content
             else:
                 normalized_content, link_warnings = vault.normalize_body_wikilinks(
                     normalized_content, vault_root, resolver=resolver,
                 )
-        reclassified = category_edit if category_edit is not None and normalized_content == category_edit.content else None
+        reclassified = (
+            category_edit
+            if category_edit is not None and normalized_content == category_edit.content
+            else None
+        )
         normalized_tags = (
-            tuple(reclassified.tags) if reclassified is not None and tags is None else _canonical_tags(tags or [])
+            tuple(reclassified.tags)
+            if reclassified is not None and tags is None
+            else _canonical_tags(tags or [])
         )
         normalized_context = (
-            reclassified.context if reclassified is not None and context is None else _canonical_context(context)
+            reclassified.context
+            if reclassified is not None and context is None
+            else _canonical_context(context)
         )
         normalized_verdict = _resolve_verdict(
             verdict, base_unit, language,
@@ -744,7 +761,9 @@ def observe_memory(
             # compact and each target lands in its page field in the same atomic write.
             normalized_relations = ()
         if reclassified is not None and relations is None:
-            normalized_relations = tuple((edge.kind, edge.target) for edge in reclassified.relations)
+            normalized_relations = tuple(
+                (edge.kind, edge.target) for edge in reclassified.relations
+            )
         elif base_unit is not None and relations is None and base_unit.relations:
             # `relations` replaces on update, so a call that omits it removes every relation the
             # unit had. A list the caller sent, even an empty one, is its stated intent.
@@ -1507,7 +1526,8 @@ def _kept_categories(unit: semantic_units.SemanticUnit | None) -> str:
     kept = _authored_categories(unit) if unit is not None else None
     if not kept:
         raise ObserveMemoryError(
-            "INVALID_OBSERVE_INPUT", "this unit has no category to keep; pass `category` with the update",
+            "INVALID_OBSERVE_INPUT",
+            "this unit has no category to keep; pass `category` with the update",
         )
     return kept
 
@@ -1991,12 +2011,17 @@ def _unchanged_unit(unit: semantic_units.SemanticUnit, expected: Mapping[str, An
     """Compare parsed fields so a relationship-only edit preserves even noncanonical layout."""
     relations = tuple((relation.kind, relation.target) for relation in unit.relations)
     return (
-        unit.anchor == expected["anchor"] and unit.kind == expected["kind"]
-        and _authored_categories(unit) == expected["category"] and unit.content == expected["content"]
-        and unit.tags == expected["tags"] and unit.context == expected["context"]
+        unit.anchor == expected["anchor"]
+        and unit.kind == expected["kind"]
+        and _authored_categories(unit) == expected["category"]
+        and unit.content == expected["content"]
+        and unit.tags == expected["tags"]
+        and unit.context == expected["context"]
         and relations == expected["relations"]
-        and unit.verdict == expected["verdict"] and unit.check_by == expected["check_by"]
-        and unit.as_of == expected["as_of"] and unit.until == expected["until"]
+        and unit.verdict == expected["verdict"]
+        and unit.check_by == expected["check_by"]
+        and unit.as_of == expected["as_of"]
+        and unit.until == expected["until"]
         and _preserved_metadata(unit) == expected["preserved"]
     )
 
@@ -2020,10 +2045,7 @@ def _legacy_edit_resolution(rel_path: str) -> dict[str, Any]:
 
 
 def _canonical_category(value: object) -> str:
-    """A `category` argument, one label or a list of labels primary first, as the canonical text a unit carries.
-
-    The parser's own list rules decide, so a list that validates is a list that commits and parses back.
-    """
+    """Use the parser's list rules so each accepted category list survives a round trip."""
     from .semantic_units import canonicalize_category, parse_categories, render_categories
 
     try:
@@ -2670,7 +2692,9 @@ def one_line_refusal(
     return None
 
 
-def _page_kinds_remediation(vault_root: Path, rel_path: str, category: str) -> str | None:
+def _page_kinds_remediation(
+    vault_root: Path, rel_path: str, category: str | list[str],
+) -> str | None:
     """The rich-kind step that `observe_memory` names for this page, or None if it is unreadable."""
     try:
         editable = edit.load_editable(vault_root, rel_path)

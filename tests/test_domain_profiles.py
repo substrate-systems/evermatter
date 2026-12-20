@@ -27,9 +27,12 @@ from test_activation_related_pages import (
     _random_unit,
     _toward_turn,
 )
+from test_connector_boundary import SCOPE
+from test_connector_boundary import configured_boundary as configured_boundary
 from test_context_catalogue import _built, _page, _write
 from test_episode_nudge import _as_mcp_caller
 from test_governance_egress import _external, _gov_dir, _reset_caches
+from test_private_vocabulary_instances import private_instances as private_instances
 from test_working_set_withheld_twins import _withhold
 
 from evermatter import (
@@ -435,6 +438,54 @@ def test_a_goal_line_is_served_as_a_goal_with_the_meaning_of_goal(profiles_vault
     assert [line.get("categories") for entry in compact["profiles"] for line in entry["lines"]] == [
         line.get("categories") for entry in block["profiles"] for line in entry["lines"]
     ]
+
+
+def test_profiles_serve_each_pages_meaning_when_the_same_key_names_different_rules(vault, private_instances):
+    from evermatter.vocabulary import instances, registry_spec
+
+    _seed_profiles(vault)
+    private_path = _profile(vault, "games", ["games"], "- [pace] Short rounds. ^rounds\n", "project: private-project\n")
+    public_path = _profile(vault, "media", ["media"], "- [pace, frequency] Choose a short series. ^series\n")
+    with principal.request_scope(private_instances("full")), principal.invocation_scope():
+        def define(scope, text):
+            path = instances.select(vault, registry_spec("categories"), scope).overlay(vault)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            categories = {
+                "pace": {"description": text},
+                "frequency": {"description": "Maintenance interval", "scope": {"page_types": ["insight"]}},
+            }
+            path.write_text(yaml.safe_dump({"schema_version": 1, "categories": categories}))
+
+        define(None, "Episodes per week")
+        define(SCOPE, "Minutes per turn")
+        instances.select(vault, source_taxonomy.KIND_SPEC, None).overlay(vault).write_text(TAXONOMY)
+        _refresh(vault)
+        caller = context_views.CallerView.current(vault)
+        reading = domain_profiles.Reading(
+            source_taxonomy.load_taxonomy(vault),
+            (
+                domain_profiles.ProfilePage(private_path, private_path, "games"),
+                domain_profiles.ProfilePage(public_path, public_path, "media"),
+            ),
+            ("games",), domain_profile_selection.LEXICAL,
+        )
+        block = domain_profiles.compile_block(vault, caller, reading=reading)
+        assert len(block["profiles"]) == 2, block
+        lines = {p["domain"]: p["lines"][0] for p in block["profiles"]}
+        assert {d["definition"]: d["refs"] for d in block["category_definitions"]} == {
+            "Minutes per turn": [lines["games"]["ref"]], "Episodes per week": [lines["media"]["ref"]],
+        }
+        rendered = hook._format_domain_profiles_block(block)
+        assert f"pace: Minutes per turn [{lines['games']['ref']}]" in rendered
+        known = {p["domain"]: p["generation"] for p in block["profiles"]}
+        define(SCOPE, "Seconds per turn")
+        refreshed = domain_profiles.compile_block(vault, caller, reading=reading, known_generations=known)
+        assert [d["definition"] for d in refreshed["category_definitions"]] == ["Seconds per turn"]
+
+    with principal.request_scope(private_instances("limited")), principal.invocation_scope():
+        public = domain_profiles.compile_block(vault, context_views.CallerView.current(vault), reading=reading)
+        assert [p["domain"] for p in public["profiles"]] == ["media"]
+        assert public["category_definitions"] == [{"category": "pace", "definition": "Episodes per week"}]
 
 
 def test_a_definition_that_does_not_fit_is_counted_and_never_pushes_out_a_line(profiles_vault) -> None:
