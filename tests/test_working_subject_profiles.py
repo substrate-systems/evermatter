@@ -37,6 +37,7 @@ from evermatter import (
     commands,
     project_binding,
     project_keys,
+    recall_summary,
     repository_identity,
     unit_corrections,
     vocabulary_topics,
@@ -465,6 +466,19 @@ def test_an_agent_without_hooks_that_sends_its_folder_path_is_served_the_bound_p
     assert elsewhere["domain_profiles"]["state"] == "empty"
 
 
+@pytest.mark.parametrize(("bound", "sent"), [
+    ("/srv/elsewhere/atlas", "/srv/elsewhere/atlas/"),
+    ("C:\\example\\atlas", "C:\\example\\atlas"),
+])
+def test_a_folder_path_the_service_cannot_see_recalls_as_it_was_bound(profiles_vault, bound, sent) -> None:
+    # Bindings and recalls share one path normalisation, so a client's path matches without the service seeing it.
+    _registry(profiles_vault, NO_REPOSITORY)
+    _bind(profiles_vault, "bind-project", project="atlas", target=bound)
+    _refresh(profiles_vault)
+
+    assert list(_served(_activate(profiles_vault, UNRELATED_TURN, workspace=sent))) == ["cooking"]
+
+
 def test_the_service_refuses_a_target_that_is_neither_a_remote_nor_an_absolute_folder(profiles_vault) -> None:
     _registry(profiles_vault, NO_REPOSITORY)
     before = (profiles_vault / REGISTRY).read_bytes()
@@ -601,7 +615,7 @@ def test_a_known_subjects_goals_survive_a_selection_that_could_not_run_and_the_r
 ) -> None:
     from test_domain_profiles import _keyword_lexstore, _keyword_reading_down
 
-    from evermatter import domain_profile_selection, recall_summary
+    from evermatter import domain_profile_selection
 
     _registry(profiles_vault, ATLAS)
     monkeypatch.setattr(domain_profile_selection, "lexstore", _keyword_lexstore(_keyword_reading_down))
@@ -690,6 +704,8 @@ def test_the_subject_cap_lists_the_project_it_cut_and_a_single_repository_lists_
             "subjects": [{"label": "Atlas", "how": "repository" if packet is touched else "workspace"}],
         }]
     assert touched["domain_profiles"]["state"] == "ready"
+    # The compact reply every MCP client gets by default names the cut profile too.
+    assert recall_summary.project(touched)["domain_profiles"]["omitted"] == touched["domain_profiles"]["omitted"]
 
 
 def test_a_subject_the_cap_cut_leaves_no_trace_for_a_caller_who_cannot_see_its_profile(profiles_vault, tmp_path) -> None:
@@ -770,9 +786,9 @@ def test_the_cli_and_rest_doors_pass_the_list_and_refuse_a_fifth_repository_by_n
 def test_a_spent_budget_serves_the_named_repositorys_goals_and_says_what_went_unread(
     profiles_vault, tmp_path, monkeypatch, turn, repository, subject_cap, served, state,
 ) -> None:
-    """Defect: a merge check that names its repository on a slow host got `unavailable` and no goal line, because a
-    spent budget skipped the whole stage. The first fix then read an unread turn as `empty`, which claims it touched
-    no profile. A block is `unavailable` only when the turn's own profiles went unread and nothing else is served."""
+    """Defect: a caller that names its repository got `unavailable` and no goal line once the request budget was
+    spent, because a spent budget skipped the whole stage. Reading an unread turn as `empty` instead would claim it
+    touched no profile. A block is `unavailable` only when the turn's own profiles went unread and nothing else is served."""
     from evermatter import request_budget, working_set
 
     _two_projects(profiles_vault, tmp_path)

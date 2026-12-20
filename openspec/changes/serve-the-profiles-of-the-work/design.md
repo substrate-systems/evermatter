@@ -31,7 +31,7 @@ Stated limits, where the hook does not see the repository and only the agent's o
 - `git -C` and absolute paths, which only command text shows.
 - A `cd` that Claude Code undoes. It keeps a directory change only when the command succeeds and ends inside the project or an additional working directory.
 - A `cd` inside a lane, which Claude Code never carries over. A lane starts where the session is, so the session's own records already name that directory; reading lane transcripts as well was dropped because it finds nothing more.
-- Codex, whose `turn_context` `cwd` rarely changes within a session (measured in task 4.2).
+- Codex, whose `turn_context` `cwd` rarely changes within a session (to be measured on Codex in task 4.2; not yet run).
 
 ### D4. Mid-turn delivery on Claude Code in MCP mode
 

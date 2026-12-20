@@ -8005,14 +8005,12 @@ def op_activate_context(
     from . import read_next_action
     from .vault_store import read as store_read_module
 
-    # An agent without hooks knows its folder, not its key. An absolute path becomes the key a folder binding holds,
-    # and a folder on this machine also names its repository, so the profiles of the work reach that agent too.
-    # A path this machine cannot see is hashed as given (`probe=False`), as `project_binding` binds one.
-    if workspace and os.path.isabs(workspace):
-        local = os.path.isdir(workspace)
-        if local and not repository:
-            repository = repository_identity_module.repository_key_for(workspace)
-        workspace = repository_identity_module.workspace_key(workspace, probe=local)
+    # An agent without hooks knows its folder, not its key: an absolute path becomes the key its folder binding holds.
+    from . import project_binding
+
+    if workspace and (folder := project_binding.recall_folder(workspace)):
+        workspace, found_repository = folder
+        repository = repository or found_repository
 
     requested_chars = working_set_module.clamp_budget(max_chars)
     started = time.perf_counter()

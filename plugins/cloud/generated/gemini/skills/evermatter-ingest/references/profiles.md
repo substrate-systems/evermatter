@@ -40,10 +40,9 @@ A goal is a profile line. Put what the subject must do under `requirement` and a
 `constraint`. Curation reads those categories already, so goal lines are kept fresh like any other line. A
 goal line needs the owner's confirmation like any other.
 
-When the owner states or defends a lasting goal missing from a served profile, offer exact words for the line.
-Wait for their reply before saving automatically, even under silent capture. Never save a declined line.
-Follow an explicit request to save without asking again.
-If they move on without answering, save their stated goal as their capture setting allows.
+When the owner states or defends a lasting goal missing from a served profile, the served profiles block says
+how to offer the line and when to save it; follow that text, which is kept in one place.
+Follow an explicit request to save without asking again. Never save a declined line.
 For curation to find the goal, use a compiled note with the subject's domain in `topics`.
 Tags alone do not add a note to a domain. Choose a category from "Categories that count as preferences" below.
 Entity, project, plan, record, source and recap pages do not qualify.
