@@ -2488,6 +2488,10 @@ class EmbeddingIndex:
             return [], np.zeros((0, self.dim), dtype=np.float32)
         return served.metadata, served.matrix
 
+    def _loader_owner(self) -> tuple[str, str]:
+        """The owner key of this index's matrix load pass, which `_all_vector_snapshot` joins."""
+        return ("embedding-matrix", str(self.path))
+
     def _all_vector_snapshot(self) -> _EmbCache | None:
         """Keep the scored cache's proof attached to its copy-on-write arrays."""
         if not self.path.exists():
@@ -2513,7 +2517,7 @@ class EmbeddingIndex:
             if loading is not None and may_wait:
                 # Wait off the lock for the load already running, never a second one.
                 # The load yields to requests, and this one must not count as one.
-                with foreground_priority.awaiting_bulk():
+                with foreground_priority.awaiting_bulk(owner=self._loader_owner()):
                     loading.join()
             with self._lock:
                 served = self._serve_or_catch_up_locked(policy_identity)
@@ -2888,7 +2892,7 @@ class EmbeddingIndex:
                 return
             before = self._cache
             # Off `self._lock`: the read yields to a request in flight, which waits on no lock this holds.
-            with foreground_priority.bulk():
+            with foreground_priority.bulk(owner=self._loader_owner()):
                 waited_before = foreground_priority.pass_waited()
                 loaded = self._load_all_rows(admit_passage=True) if passage else self._load_all_rows()
                 waited = foreground_priority.pass_waited() - waited_before

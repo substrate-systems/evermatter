@@ -5240,8 +5240,8 @@ def test_accepted_store_work_can_finish_its_bulk_dependency(service, monkeypatch
     awaiting_bulk = foreground_priority.awaiting_bulk
 
     @contextmanager
-    def observe_queue_wait():
-        with awaiting_bulk():
+    def observe_queue_wait(**keywords):
+        with awaiting_bulk(**keywords):
             yield
         if threading.current_thread() is caller:
             queue_wait_finished.set()
@@ -6674,6 +6674,45 @@ def test_queue_time_consumes_the_fixed_read_completion_budget(service, monkeypat
         occupied.result(timeout=5)
     assert titles(service.root, CID) == ["Canonical"]
 
+
+
+@pytest.mark.parametrize("name", ["import", "derived"])
+def test_a_starved_background_tick_takes_its_turn_under_a_steady_request_stream(service, monkeypatch, name):
+    """Defect: a tick runs only when the queue is empty, and a stream that never empties it left the import
+    and derived-rows ticks waiting for as long as the stream lasted. Each takes one bounded turn once it has
+    waited out the starvation bound, as the views tick does."""
+    server = runtime._SERVERS[service.root]
+    bound = 0.4
+    monkeypatch.setattr(runtime, "MAINTENANCE_DEFER_SECONDS", bound)
+    _until(lambda: not service.manager._store_handoff)
+    turns = []
+
+    def tick():
+        turns.append(time.monotonic())
+        return 3600.0  # one turn is all this test asks of it
+
+    monkeypatch.setattr(server, f"_{name}_tick", tick)
+    stop = threading.Event()
+
+    def stream():
+        # Several callers resubmit at once, so the thread finds another request queued after each one.
+        while not stop.is_set():
+            server.call(lambda: None, read_only=True)
+
+    streams = [threading.Thread(target=stream) for _ in range(3)]
+    server._ticks[name] = started = time.monotonic()
+    for thread in streams:
+        thread.start()
+    try:
+        deadline = started + 10 * bound
+        while not turns and time.monotonic() < deadline:
+            time.sleep(0.02)
+    finally:
+        stop.set()
+        for thread in streams:
+            thread.join(10)
+    assert turns, f"the {name} tick did not run in {10 * bound:.1f} s of a steady request stream"
+    assert turns[0] - started < 6 * bound
 
 
 @pytest.mark.parametrize("starved", [True, False], ids=["starved-tick-beside-the-holder", "tick-beside-any-reader"])

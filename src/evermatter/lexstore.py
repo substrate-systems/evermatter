@@ -9775,7 +9775,8 @@ class LexicalStore:
                 continue
             members.setdefault(p, [False, False])[1] = True
         signatures: dict[Path, freshness_module.FileSignature] = {}
-        for p in list(members):
+        # One stat per member of the whole vault: a stretch of its own after the two walks.
+        for p in foreground_priority.yielding_in_bulk(list(members)):
             check()
             try:
                 signatures[p] = freshness_module.stat_signature(p)
