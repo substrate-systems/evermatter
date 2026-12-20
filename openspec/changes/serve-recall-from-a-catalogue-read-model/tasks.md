@@ -41,7 +41,7 @@
   - Proof: `uv sync --frozen` without the extra runs with no Rust toolchain, and the main wheel stays pure.
 - [x] 2.2 Add a build check that fails when the companion links a SQLite library.
   - Proof: the check fails on a test build that links rusqlite, and passes on the crate.
-- [ ] 2.3 Build the tables, roaring bitmaps, statistics, postings and adjacency behind the Python read model's interface, with the immutable swap.
+- [x] 2.3 Build the tables, roaring bitmaps, statistics, postings and adjacency behind the Python read model's interface, with the immutable swap.
   - Proof: the Python read model's tests pass against the core.
 - [x] 2.4 Build the Okapi figures per generation and key, and the admitted rung, carry, title, unit and link calls.
   - Proof: a randomized test equals the Python read model's candidates exactly and its scores within D5's tolerance, before and after a write.
@@ -49,7 +49,7 @@
   - Proof: a test runs a call beside a busy Python thread and observes that thread progress during the call.
 - [x] 2.6 Count bytes per structure, add both caps, set their defaults from the memory model, and drop the replaced Python caches.
   - Proof: a test fills two vaults past the process cap, sees the older one evicted with its reason, and reads today's answer.
-- [ ] 2.7 Build companion wheels per platform without failing the release on a missing one, and report a missing wheel in status.
+- [x] 2.7 Build companion wheels per platform without failing the release on a missing one, and report a missing wheel in status.
   - Proof: a release rehearsal without one platform's wheel publishes, and that platform reports the Python read model.
 - [ ] 2.8 Run D10's bar with `off` against `native`, and with `python` against `native`, and record the verdicts here.
   - Proof: the owner's private evidence holds the run files, and this task names each condition with pass or fail.
