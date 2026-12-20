@@ -225,12 +225,15 @@ def _evidence(view, selected, path, names, resolver, reasons):
     citations = defaultdict(dict)
     # A full probe can include repeated or filtered evidence. Count the rows before deduplication.
     limits = defaultdict(set)
+    # Each unit has at most one row per resolved path and origin. Limit spelling matches separately.
     rows = conn.execute(
         f"SELECT s.src_key, s.origin, s.subject_path, s.spelling, s.line FROM json_each(?) w "
         f"CROSS JOIN {text} s ON s.source_path=w.value->>0 AND s.src_key=w.value->>1 "
         f"AND s.ordinal IN (SELECT ordinal FROM {text} t WHERE t.source_path=w.value->>0 "
-        "AND t.src_key=w.value->>1 AND (t.subject_path=? OR t.subject_key IN "
-        "(SELECT value FROM json_each(?))) ORDER BY ordinal LIMIT ?)",
+        "AND t.src_key=w.value->>1 AND t.subject_path=? "
+        f"UNION ALL SELECT ordinal FROM (SELECT ordinal FROM {text} t WHERE t.source_path=w.value->>0 "
+        "AND t.src_key=w.value->>1 AND t.subject_key IN (SELECT value FROM json_each(?)) "
+        "ORDER BY ordinal LIMIT ?))",
         (keys, path, json.dumps(sorted(names)), _PAGE + 1),
     ).fetchall()
     for key, count in Counter(row[0] for row in rows).items():
@@ -306,6 +309,8 @@ def _evidence(view, selected, path, names, resolver, reasons):
     for pair, entry in selected.items():
         parent, key = pair
         if not origins[key]:
+            if limits[key]:
+                reasons.add("origins truncated")
             continue
         source_key = key if key in source_counts else graph.file_node_key(parent)
         if source_counts[source_key] > _PAGE:

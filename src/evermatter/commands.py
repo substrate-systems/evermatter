@@ -166,6 +166,7 @@ from . import public_tools as public_tools_module
 from . import query_data as query_data_module
 from . import readiness as readiness_module
 from . import readings_schema as readings_schema_module
+from . import recall_request as recall_request_module
 from . import recall_timing as recall_timing_module
 from . import reconcile as reconcile_module
 from . import record_memory as record_memory_module
@@ -3338,62 +3339,64 @@ def op_find(
         )
         hits = release.hits
     else:
-        with find_module._span(timings, "release_gate"):
-            admit_path = find_module.caller_admission(vault_root)
-            # Content admission precedes candidate selection; ordinary policy still
-            # uses its existing annotation pool and final authorization below.
-            _release_policy, _release_active = egress_module.gate_state(vault_root)
-            retrieval_limit = egress_module.pool_limit(limit) if _release_active else limit
-        catalog_proof: dict[str, Any] = {}
-        # `purpose` is a per-call leaf parameter, not a surface property: layer it onto the bound
-        # principal so the edge view a relation filter or `unit.dimension` reads decides under the
-        # purpose the release gate below decides under, or a purpose-conditioned rule withholds a
-        # page from the hits and not from the filter that names it. Undeclared, nothing is rebound.
-        with principal_module.declared_purpose_scope(purpose), find_module.reading_within_budget():
-            hits = find_module.find(
-                vault_root,
-                query=query,
-                types=types,
-                projects=projects,
-                tags=tags,
-                speakers=speakers,
-                file_types=file_types,
-                exclude_file_types=exclude_file_types,
-                categories=categories,
-                kinds=kinds,
-                source_kinds=source_kinds,
-                domains=domains,
-                relations=relations,
-                relation_of=relation_of,
-                relation_direction=relation_direction,
-                filters=filters,
-                people=people,
-                result_level=result_level,
-                limit=retrieval_limit,
-                scope=scope,
-                mode=mode,
-                graph=graph,
-                rerank=rerank,
-                rerank_max_candidates=rerank_max_candidates,
-                # rerank=None uses the mode/device-gated auto policy. Explicit
-                # true/false from the caller always wins over auto.
-                auto_rerank=auto_rerank,
-                prefer_compiled=prefer_compiled,
-                prefer_source_passages=prefer_source_passages,
-                prefer_active=prefer_active,
-                prefer_used=prefer_used,
-                widen_outside_kb=widen_outside_kb,
-                temporal=temporal,
-                timings=timings,
-                degraded_out=degraded,
-                failed_out=failed,
-                retrieval_trace=retrieval_trace,
-                catalog_proof_out=catalog_proof,
-                admit_path=admit_path,
-                dimension_check_out=dimension_check,
-                dimension_groups_out=dimension_groups,
-                partial_coverage_out=partial_coverage,
-            )
+        # Candidate selection can reuse policy. The release gate below reads it again.
+        with recall_request_module.request():
+            with find_module._span(timings, "release_gate"):
+                admit_path = find_module.caller_admission(vault_root)
+                # Content admission precedes candidate selection; ordinary policy still
+                # uses its existing annotation pool and final authorization below.
+                _release_policy, _release_active = egress_module.gate_state(vault_root)
+                retrieval_limit = egress_module.pool_limit(limit) if _release_active else limit
+            catalog_proof: dict[str, Any] = {}
+            # `purpose` is a per-call leaf parameter, not a surface property: layer it onto the bound
+            # principal so the edge view a relation filter or `unit.dimension` reads decides under the
+            # purpose the release gate below decides under, or a purpose-conditioned rule withholds a
+            # page from the hits and not from the filter that names it. Undeclared, nothing is rebound.
+            with principal_module.declared_purpose_scope(purpose), find_module.reading_within_budget():
+                hits = find_module.find(
+                    vault_root,
+                    query=query,
+                    types=types,
+                    projects=projects,
+                    tags=tags,
+                    speakers=speakers,
+                    file_types=file_types,
+                    exclude_file_types=exclude_file_types,
+                    categories=categories,
+                    kinds=kinds,
+                    source_kinds=source_kinds,
+                    domains=domains,
+                    relations=relations,
+                    relation_of=relation_of,
+                    relation_direction=relation_direction,
+                    filters=filters,
+                    people=people,
+                    result_level=result_level,
+                    limit=retrieval_limit,
+                    scope=scope,
+                    mode=mode,
+                    graph=graph,
+                    rerank=rerank,
+                    rerank_max_candidates=rerank_max_candidates,
+                    # rerank=None uses the mode/device-gated auto policy. Explicit
+                    # true/false from the caller always wins over auto.
+                    auto_rerank=auto_rerank,
+                    prefer_compiled=prefer_compiled,
+                    prefer_source_passages=prefer_source_passages,
+                    prefer_active=prefer_active,
+                    prefer_used=prefer_used,
+                    widen_outside_kb=widen_outside_kb,
+                    temporal=temporal,
+                    timings=timings,
+                    degraded_out=degraded,
+                    failed_out=failed,
+                    retrieval_trace=retrieval_trace,
+                    catalog_proof_out=catalog_proof,
+                    admit_path=admit_path,
+                    dimension_check_out=dimension_check,
+                    dimension_groups_out=dimension_groups,
+                    partial_coverage_out=partial_coverage,
+                )
         # Values of small datasets are a separate lane that `find` does not run. It answers an
         # unfiltered text query, and `annotate_hits` below releases its hits only at full level.
         if (
@@ -7629,7 +7632,7 @@ def op_ask_memory(
 
         return passage_evidence.search_memory(vault_root, locals())
     with recall_timing_module.measure_recall(include_timings) as trace:
-        # Reuse request-local placement and policy work; terminal egress opens fresh scopes.
+        # Reuse request-local placement work; terminal egress opens fresh scopes.
         with state_paths_module.resolution_scope():
             result = op_find(
                 vault_root,
@@ -8418,60 +8421,64 @@ def _compile_guarded_activation(
     # packet reference under the current audience and purpose.
     lexical_seconds = 0.0
     try:
-        _policy, release_active = egress_module.gate_state(vault_root)
-        # Measured unconditionally, not read back off `timings`: the shipped
-        # hook calls this door WITHOUT `include_timings`, so there is no
-        # collector on the very path the carry's budget gate exists to
-        # protect. The carry runs the same query shape against the same
-        # catalogue, so what this pass cost is the best estimate of what the
-        # second one will, and the gate asks the budget for room in
-        # proportion to it.
-        lexical_started = time.monotonic()
-        # How many of the turn's units the bounded stage kept and dropped;
-        # counts only, so the diagnostic never carries the turn's words.
-        lexical_selection: dict[str, int] = {}
-        with find_types.timing_span(timings, "working_set.lexical"):
-            # `None` for the owner, whose lexical state stays vault-wide.
-            if caller is None:
-                reader_view = egress_module.visible_page_filter(vault_root, purpose=purpose)
-            else:
-                reader_view = None if caller.visible is None else egress_module.page_filter_over(vault_root, caller.visible)
-            # The one checkpoint every lexical read of this request uses: the lexical
-            # lane, the dependence check and the role lanes (through the snapshot).
-            lexical_checkpoint = (
-                working_set_runtime_module.pin_lexical_checkpoint(vault_root, evidence.snapshot, reader_view)
-                if evidence.snapshot
-                else None
-            )
-            # Built after the pin, so the pages the pin proved withheld are rejected too.
-            slice_reader = lexical_admission = status_basis = None
-            if caller is not None and caller.visible is not None:
-                slice_reader = egress_module.reader_view(vault_root, purpose=purpose, keep=caller.visible)
-                status_basis = lifecycle_statuses_module.Basis(vault_root)
-                lexical_admission = working_set_runtime_module.request_admission(vault_root, slice_reader, status_basis)
-            if anchor and trigger == "user_turn":
-                hits, lexical_state = [], "agent_choice"
-            else:
-                hits, lexical_state = working_set_runtime_module.lexical_evidence(
-                    vault_root,
-                    turn,
-                    evidence.anchor_rows,
-                    limit=(
-                        egress_module.pool_limit(ACTIVATE_RETRIEVAL_LIMIT)
-                        if release_active or reader_view is not None
-                        else ACTIVATE_RETRIEVAL_LIMIT
-                    ),
-                    freshness=evidence.lexical_freshness,
-                    recall_checkpoint=lexical_checkpoint,
-                    selection=lexical_selection,
-                    query_context=lexical_admission,
+        with recall_request_module.request():
+            _policy, release_active = egress_module.gate_state(vault_root)
+            # Measured unconditionally, not read back off `timings`: the shipped
+            # hook calls this door WITHOUT `include_timings`, so there is no
+            # collector on the very path the carry's budget gate exists to
+            # protect. The carry runs the same query shape against the same
+            # catalogue, so what this pass cost is the best estimate of what the
+            # second one will, and the gate asks the budget for room in
+            # proportion to it.
+            lexical_started = time.monotonic()
+            # How many of the turn's units the bounded stage kept and dropped;
+            # counts only, so the diagnostic never carries the turn's words.
+            lexical_selection: dict[str, int] = {}
+            with find_types.timing_span(timings, "working_set.lexical"):
+                # `None` for the owner, whose lexical state stays vault-wide.
+                if caller is None:
+                    reader_view = egress_module.visible_page_filter(vault_root, purpose=purpose)
+                else:
+                    reader_view = None if caller.visible is None else egress_module.page_filter_over(vault_root, caller.visible)
+                # The one checkpoint every lexical read of this request uses: the lexical
+                # lane, the dependence check and the role lanes (through the snapshot).
+                lexical_checkpoint = (
+                    working_set_runtime_module.pin_lexical_checkpoint(vault_root, evidence.snapshot, reader_view)
+                    if evidence.snapshot
+                    else None
                 )
-        lexical_seconds = max(0.0, time.monotonic() - lexical_started)
-        if timings is not None and lexical_selection:
-            timings.profile["working_set.lexical"] = dict(lexical_selection)
+                # Built after the pin, so the pages the pin proved withheld are rejected too.
+                slice_reader = lexical_admission = status_basis = None
+                if caller is not None and caller.visible is not None:
+                    slice_reader = egress_module.reader_view(vault_root, purpose=purpose, keep=caller.visible)
+                    status_basis = lifecycle_statuses_module.Basis(vault_root)
+                    lexical_admission = working_set_runtime_module.request_admission(vault_root, slice_reader, status_basis)
+                if anchor and trigger == "user_turn":
+                    hits, lexical_state = [], "agent_choice"
+                else:
+                    hits, lexical_state = working_set_runtime_module.lexical_evidence(
+                        vault_root,
+                        turn,
+                        evidence.anchor_rows,
+                        limit=(
+                            egress_module.pool_limit(ACTIVATE_RETRIEVAL_LIMIT)
+                            if release_active or reader_view is not None
+                            else ACTIVATE_RETRIEVAL_LIMIT
+                        ),
+                        freshness=evidence.lexical_freshness,
+                        recall_checkpoint=lexical_checkpoint,
+                        selection=lexical_selection,
+                        query_context=lexical_admission,
+                    )
+            lexical_seconds = max(0.0, time.monotonic() - lexical_started)
+            if timings is not None and lexical_selection:
+                timings.profile["working_set.lexical"] = dict(lexical_selection)
         if working_set_module.budget_exhausted("working_set.release"):
             return stopped(working_set_runtime_module.UNAVAILABLE, budget_caused=True)
-        with find_types.timing_span(timings, "working_set.release"):
+        with (
+            governance_policy_module.outside_request_policy_snapshot(),
+            find_types.timing_span(timings, "working_set.release"),
+        ):
             release = egress_module.annotate_hits(
                 vault_root, hits, limit=ACTIVATE_RETRIEVAL_LIMIT, purpose=purpose
             )
@@ -8526,30 +8533,31 @@ def _compile_guarded_activation(
     # The caller's own thread, when it has one, is read here: after the early
     # exits above, so an abstention before this point carries no token.
     thread = read_thread() if read_thread is not None else None
-    packet = working_set_runtime_module.serve(
-        vault_root,
-        turn=turn,
-        max_chars=budget,
-        purpose=purpose,
-        timings=timings,
-        freshness_key=evidence.freshness_key,
-        continuity=continuity,
-        anchor=anchor,
-        retrieval_paths=frozenset(hit.path for hit in release.hits),
-        lexical_state=lexical_state,
-        evidence_token=evidence.evidence_token,
-        evidence_stamp=evidence.evidence_stamp,
-        freshness_snapshot=evidence.snapshot,
-        lexical_seconds=lexical_seconds,
-        attribution=thread.attribution if thread is not None else None,
-        conversation=conversation,
-        trigger=trigger,
-        intent_resolution=intent_resolution,
-        lexical_admission=lexical_admission,
-        reader=slice_reader,
-        status_basis=status_basis,
-        leads_only=caller is not None,
-    )
+    with recall_request_module.request():
+        packet = working_set_runtime_module.serve(
+            vault_root,
+            turn=turn,
+            max_chars=budget,
+            purpose=purpose,
+            timings=timings,
+            freshness_key=evidence.freshness_key,
+            continuity=continuity,
+            anchor=anchor,
+            retrieval_paths=frozenset(hit.path for hit in release.hits),
+            lexical_state=lexical_state,
+            evidence_token=evidence.evidence_token,
+            evidence_stamp=evidence.evidence_stamp,
+            freshness_snapshot=evidence.snapshot,
+            lexical_seconds=lexical_seconds,
+            attribution=thread.attribution if thread is not None else None,
+            conversation=conversation,
+            trigger=trigger,
+            intent_resolution=intent_resolution,
+            lexical_admission=lexical_admission,
+            reader=slice_reader,
+            status_basis=status_basis,
+            leads_only=caller is not None,
+        )
     # An override that resolved nothing named no anchor of this index. Refused
     # here, before the guard, with the same words a withheld ref gets below —
     # and deliberately NOT for the server's own abstentions (`index_warming`,
@@ -8575,7 +8583,11 @@ def _compile_guarded_activation(
     # Unconditional: every served packet crosses the guard. A guard that only ran
     # when the retrieval lane happened to succeed is not a guard.
     try:
-        with find_types.timing_span(timings, "working_set.guard"):
+        # A slice can run inside map compilation. Its guard still checks live policy.
+        with (
+            governance_policy_module.outside_request_policy_snapshot(),
+            find_types.timing_span(timings, "working_set.guard"),
+        ):
             guard_arguments: dict[str, Any] = {"purpose": purpose}
             if intent_resolution is not None:
                 guard_arguments["intent_resolution"] = intent_resolution
@@ -9025,7 +9037,10 @@ def _op_activate_context_body(
             # This leaf guards the map it compiled, so a direct library call is an invocation of its own.
             with principal_module.invocation_scope():
                 # The map's exact catalogue reads share one snapshot; the guard below reads live state after it closes.
-                with working_set_runtime_module.request_catalogue_view(vault_root, snapshot):
+                with (
+                    recall_request_module.request(),
+                    working_set_runtime_module.request_catalogue_view(vault_root, snapshot),
+                ):
                     packet = context_views_module.activation_packet(
                         vault_root, budget, purpose=purpose, timings=timings,
                         generation={

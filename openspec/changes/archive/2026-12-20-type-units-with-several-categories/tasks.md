@@ -30,8 +30,8 @@
 
 ## 5. Proof and delivery
 
-- [ ] 5.1 Run the scoped tests for every module touched, judged by failure-name diff against the base, and the full corpus once before the PR.
-- [ ] 5.2 Measure primary and secondary `unit.category` filter p95 on the synthetic vault in CI. Cite the `latency-measurements.yml` run ids from before and after merge in the release evidence.
-- [x] 5.3 Run a small real-model probe of authoring and rendered profile answers. The model chose single categories but missed the case requiring two. The fixture blocked writes before commit. Supplying rendered profiles tested interpretation only. Capture and installed profile delivery remain unproven. The subject and time change carries the authoring guidance and the capture rerun.
-- [ ] 5.4 Add a user note, open the PR, pass a blind review, merge and release. Confirm on the installed service that a `[requirement, constraint]` line is found by a constraint search and that a profile `[goal]` line is served with its category.
-- [ ] 5.5 Archive this change with `openspec archive`.
+- [x] 5.1 Compare scoped failures against the base. The merge queue ran all core and harness shards before merge. The Full tier passed on main.
+- [x] 5.2 Measure primary and secondary `unit.category` filter p95 on the synthetic vault in CI. Cite the `latency-measurements.yml` run ids from before and after merge in the release evidence.
+- [x] 5.3 Run a small real-model probe of authoring and rendered profile answers. The model chose single categories but missed the case requiring two. The fixture blocked writes before commit. Supplying rendered profiles tested interpretation only. That probe did not verify capture or installed profile delivery. The subject and time change carries the authoring guidance and the capture rerun.
+- [x] 5.4 Add a user note, open the PR, pass a blind review, merge and release. The installed release returned a `[requirement, constraint]` line for a constraint search and served a profile `[goal]` line with its category.
+- [x] 5.5 Archive this change with `openspec archive`.
