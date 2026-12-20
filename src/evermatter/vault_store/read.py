@@ -2161,7 +2161,8 @@ def sidecar_cut(vault_root: Path, floor: str, *, purpose: str | None = None) -> 
 
 
 def cut_admitted(
-    vault_root: Path, cut: PageCut, paths: Iterable[str], check: Callable[[str], bool],
+    vault_root: Path, cut: PageCut, paths: Iterable[str], check: Callable[[str], bool], *,
+    unit_parents: bool = False,
 ) -> set[str]:
     """The paths of `paths` that `cut` admits, and those that the store holds no page at and `check` admits.
 
@@ -2174,7 +2175,19 @@ def cut_admitted(
     if rest:
         with snapshot(vault_root) as view:
             owned = view.held_pages(rest)
-        admitted.update(path for path in rest - owned if check(path))
+            unowned = rest - owned
+            if unit_parents and unowned:
+                import json
+
+                from ..lexstore import lexical_source
+
+                # File admission may parse the whole page. Only indexed unit parents can supply this lane.
+                table = lexical_source(view.connection, "semantic_units")
+                unowned = {row[0] for row in view.connection.execute(
+                    f"SELECT DISTINCT parent_path FROM {table} WHERE parent_path IN "
+                    "(SELECT value FROM json_each(?))", (json.dumps(sorted(unowned)),),
+                )}
+        admitted.update(path for path in unowned if check(path))
     return admitted
 
 

@@ -2070,13 +2070,19 @@ class _SelectedUnits:
         # pays no release decision.
         decided: dict[str, Any] = {}
 
-        def check(path: str) -> bool:
+        def release_filter():
             if "check" not in decided:
                 decided["check"] = egress.page_release_filter(vault_root)
-            return decided["check"] is None or bool(decided["check"](path))
+            return decided["check"]
+
+        def check(path: str) -> bool:
+            keep = release_filter()
+            return keep is None or bool(keep(path))
 
         def allowed_many(paths: list[str]) -> dict[str, bool]:
             wanted = [path for path in paths if admitted is None or path in admitted]
+            if not wanted:
+                return dict.fromkeys(paths, False)
             if released is not None:
                 kept = released.intersection(wanted)
             else:
@@ -2084,10 +2090,12 @@ class _SelectedUnits:
                     decided["cut"] = _released_cut(vault_root)
                 # The caller's cut decides each page that the store owns; any other page keeps its check (D9).
                 cut = decided["cut"]
-                kept = (
-                    {path for path in wanted if check(path)} if cut is None
-                    else store_read.cut_admitted(vault_root, cut, wanted, check)
-                )
+                if cut is None:
+                    # The release filter can decide stored parents together, including after a ranked read.
+                    keep = release_filter()
+                    kept = set(wanted) if keep is None else egress.admitted(keep, wanted)
+                else:
+                    kept = store_read.cut_admitted(vault_root, cut, wanted, check)
             return {path: path in kept for path in paths}
 
         self.conn = conn

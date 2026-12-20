@@ -4288,7 +4288,7 @@ def _released_parents(
     cut = store_read.page_cut(vault_root, "released_pages")
     if cut is None:
         return snapshot._published_admitted_paths(scope, keep, parents)
-    return store_read.cut_admitted(vault_root, cut, parents, keep)
+    return store_read.cut_admitted(vault_root, cut, parents, keep, unit_parents=True)
 
 
 def _find_semantic_units(
