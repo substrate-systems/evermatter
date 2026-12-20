@@ -383,12 +383,11 @@ class PublicSurface:
         from .cli_ops import OpError
 
         tool = self.tools[name]
-        spelled = {leaf: wire for route in tool.routes for leaf, wire in route.inverse.items()}
         derived = {leaf for route in tool.routes for leaf in route.derived}
         bags = [route.bag for route in tool.routes if route.bag]
 
         def own(leaf: str) -> str | None:
-            wire = spelled.get(leaf, leaf)
+            wire = tool.wire_field(leaf)
             if wire in tool.model.model_fields:
                 return wire
             # A field the caller sent in the tool's rare-settings bag keeps the bag's path.

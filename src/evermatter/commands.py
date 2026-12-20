@@ -5768,10 +5768,13 @@ def _replacement_review_hash(
 
 
 def _leaf_error_message(error: Any) -> str:
-    """`CODE: reason`, plus the request fields the caller must add when the error names any."""
+    """`CODE: reason`, plus the request fields the caller must add when the error names any.
+
+    A typed tool's caller reads those fields as the tool spells them (`capabilities.active_field`).
+    """
     message = f"{error.code}: {error.reason}"
     if missing := getattr(error, "missing", None):
-        message += f" (missing: {list(missing)})"
+        message += f" (missing: {[capabilities_module.active_field(name) for name in missing]})"
     return message
 
 

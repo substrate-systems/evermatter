@@ -106,6 +106,10 @@ class WireTool:
         top = [route for route in fits if len(route.add) == most]
         return top[0] if len(top) == 1 else None
 
+    def wire_field(self, leaf: str) -> str:
+        """The name this tool gives a grouped command's field; the command's own name where no route renames it."""
+        return next((route.inverse[leaf] for route in self.routes if leaf in route.inverse), leaf)
+
     def leaf_spelling(self, route: Route, call: Mapping[str, Any]) -> dict[str, Any]:
         """The leaf names of a call's fields under `route`, unvalidated, for reading a refused call's custody."""
         leaf_names = {wire: leaf for leaf, wire in route.inverse.items()}
