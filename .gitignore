@@ -1,5 +1,7 @@
 .uvbin/
 /native/*/target/
+/native/catalogue-read-model/THIRD-PARTY.txt
+/.native-wheels/
 .venv/
 .venv-*/
 .substrate-test-contract/

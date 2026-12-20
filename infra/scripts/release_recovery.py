@@ -132,6 +132,9 @@ def project(tag: str) -> dict:
     return tomllib.loads(run("git", "show", f"{tag}:pyproject.toml"))["project"]
 
 
+NATIVE = "evermatter-native"
+
+
 def package_names(package: dict) -> tuple[str, ...]:
     # The Evermatter rename (D3) publishes the same release twice: once under
     # the new distribution name and once under `exomem` so existing installs
@@ -140,14 +143,22 @@ def package_names(package: dict) -> tuple[str, ...]:
     names = [package["name"]]
     if package["name"] == "evermatter":
         names.append("exomem")
+    if "native" in package.get("optional-dependencies", {}):
+        names.append(NATIVE)
     return tuple(names)
 
 
 def distribution_kind(filename: str, package: str, version: str) -> str | None:
     try:
         if filename.endswith(".whl"):
-            name, parsed, _, _ = parse_wheel_filename(filename)
+            name, parsed, _, tags = parse_wheel_filename(filename)
             kind = "wheel"
+            if package == NATIVE and any(
+                tag.interpreter != "cp311" or tag.abi != "abi3" or tag.platform == "any" for tag in tags
+            ):
+                return None
+        elif package == NATIVE:
+            return None
         else:
             name, parsed = parse_sdist_filename(filename)
             kind = "sdist"
@@ -157,13 +168,12 @@ def distribution_kind(filename: str, package: str, version: str) -> str | None:
 
 
 def distributions_complete(names, packages: str | tuple[str, ...], version: str) -> bool:
-    # These are the two distribution formats required by the release contract,
-    # for every published distribution name.
+    # Only the pure packages require both formats. Keep every native wheel the producer did build.
     if isinstance(packages, str):
         packages = (packages,)
     return all(
         {distribution_kind(name, package, version) for name in names} >= {"wheel", "sdist"}
-        for package in packages
+        for package in packages if package != NATIVE
     )
 
 
@@ -245,7 +255,32 @@ def release_profiles(source: Path) -> dict[str, str]:
     raise ValueError("service_upgrade.py declares no install profiles")
 
 
-def write_release_locks(source: Path) -> list[str]:
+def native_lock(version: str, files: Iterable[Path]) -> str:
+    """Bind the install to every available binary of this version, including during recovery."""
+    hashes = sorted(sha256(path) for path in files if distribution_kind(path.name, NATIVE, version))
+    if not hashes:
+        return ""
+    return f"{NATIVE}=={version}" + "".join(f" --hash=sha256:{digest}" for digest in hashes) + "\n"
+
+
+def producer_complete(files: Iterable[Path], packages: tuple[str, ...], version: str) -> bool:
+    """A missing platform is fine. A retry must recover every wheel the original release pinned."""
+    files = list(files)
+    if not distributions_complete([p.name for p in files], packages, version):
+        return False
+    if NATIVE in packages:
+        expected = native_lock(version, files)
+        member = RELEASE_LOCK_DIR.removeprefix("src/") + "/pylock.native.txt"
+        for path in files:
+            if any(name != NATIVE and distribution_kind(path.name, name, version) == "wheel" for name in packages):
+                with zipfile.ZipFile(path) as archive:
+                    actual = archive.read(member).decode() if member in archive.namelist() else ""
+                if expected != actual:
+                    return False
+    return True
+
+
+def write_release_locks(source: Path, wheels: Iterable[Path] = ()) -> list[str]:
     """Export `source`'s uv.lock as one pylock file per install profile, before its wheel is built.
 
     A managed release installs exactly these pins, so the served service runs the
@@ -273,6 +308,10 @@ def write_release_locks(source: Path) -> list[str]:
                 command += ["--extra", extra]
             run(*command)
             names.append(name)
+    if NATIVE in package_names(project["project"]) and (lock := native_lock(project["project"]["version"], wheels)):
+        name = "pylock.native.txt"
+        (target / name).write_text(lock, encoding="utf-8")
+        names.append(name)
     return names
 
 
@@ -295,7 +334,7 @@ def _build_distributions(tag: str, directory: Path, primary: str, missing: dict[
         source = Path(temporary) / "source"
         source.mkdir()
         shutil.unpack_archive(archive, source)
-        names = write_release_locks(source)
+        names = write_release_locks(source, directory.glob("*.whl"))
         pyproject = source / "pyproject.toml"
         original = pyproject.read_text()
         for name, kinds in missing.items():
@@ -495,7 +534,7 @@ def qualify_python(
             )
         }
         if (
-            not distributions_complete(names, packages, package["version"])
+            not producer_complete(files, packages, package["version"])
             or official_names != names
         ):
             raise ValueError("official GitHub distributions differ from the complete producer set")
@@ -635,9 +674,7 @@ def producer_artifacts(
                                     for name in packages
                                 )
                             ]
-                            if not distributions_complete(
-                                [p.name for p in files], packages, package["version"]
-                            ):
+                            if not producer_complete(files, packages, package["version"]):
                                 continue
                             if any(
                                 (destination / p.name).exists()
@@ -652,7 +689,9 @@ def producer_artifacts(
                         merge_evidence(source, destination)
 
 
-def prepare_distributions(tag: str, directory: Path, *, dry_run: bool) -> None:
+def prepare_distributions(
+    tag: str, directory: Path, *, dry_run: bool, native_wheels: Path | None = None,
+) -> None:
     package = project(tag)
     packages = package_names(package)
     version = package["version"]
@@ -675,9 +714,7 @@ def prepare_distributions(tag: str, directory: Path, *, dry_run: bool) -> None:
                 urllib.request.urlretrieve(row["url"], target)
             if sha256(target) != row["digests"]["sha256"]:
                 raise ValueError(f"immutable distribution differs: {target.name}")
-        if not distributions_complete(
-            [p.name for p in directory.iterdir()], packages, version
-        ):
+        if not producer_complete(directory.iterdir(), packages, version):
             producer_artifacts(
                 tag,
                 run("git", "rev-parse", f"{tag}^{{commit}}"),
@@ -685,26 +722,32 @@ def prepare_distributions(tag: str, directory: Path, *, dry_run: bool) -> None:
                 directory,
                 package=package,
             )
-        if any(directory.iterdir()) and not distributions_complete(
-            [p.name for p in directory.iterdir()], packages, version
-        ):
+        if any(directory.iterdir()) and not producer_complete(directory.iterdir(), packages, version):
             raise ValueError(
                 "original publication distributions are incomplete; recover the producer artifact"
             )
     # uv owns the actual wheel/sdist filenames; never infer Python build tags.
     missing = {}
     for name in packages:
+        if name == NATIVE:
+            continue
         kinds = {distribution_kind(p.name, name, version) for p in directory.iterdir()}
         if needed := [kind for kind in ("wheel", "sdist") if kind not in kinds]:
             missing[name] = needed
     if missing:
+        # A retry keeps the original producer's wheels. Rebuilding could silently change their hashes.
+        if NATIVE in packages and native_wheels is not None:
+            for wheel in native_wheels.glob("*.whl"):
+                if not distribution_kind(wheel.name, NATIVE, version):
+                    raise ValueError(f"unexpected companion wheel: {wheel.name}")
+                shutil.copyfile(wheel, directory / wheel.name)
         _build_distributions(tag, directory, package["name"], missing)
     files = [
         p
         for p in directory.iterdir()
         if any(distribution_kind(p.name, name, version) for name in packages)
     ]
-    if not distributions_complete([p.name for p in files], packages, version):
+    if not producer_complete(files, packages, version):
         raise ValueError("build did not produce all release distributions")
     if not dry_run:
         missing_distributions(files, release_pypi_files(packages, version))
@@ -755,9 +798,7 @@ def asset_status(tag: str) -> dict:
                 distribution_kind(p.name, name, package["version"]) for name in packages
             )
         ]
-        complete = distributions_complete(
-            [p.name for p in distributions], packages, package["version"]
-        )
+        complete = producer_complete(distributions, packages, package["version"])
         cloud_complete = all(
             (directory / name).is_file() and sha256(directory / name) == digest
             for name, (_, digest) in expected_cloud.items()
@@ -1233,6 +1274,7 @@ def main() -> None:
     )
     parser.add_argument("--tag", required=True)
     parser.add_argument("--directory", type=Path, default=Path("dist"))
+    parser.add_argument("--native-wheels", type=Path, help="Checked companion wheels for a fresh build")
     parser.add_argument("--file", type=Path, help="The one built file that upload-file publishes")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--image", help="Image role from the publication plan to join")
@@ -1277,7 +1319,7 @@ def main() -> None:
             )
         )
     elif args.command == "distributions":
-        prepare_distributions(args.tag, args.directory, dry_run=args.dry_run)
+        prepare_distributions(args.tag, args.directory, dry_run=args.dry_run, native_wheels=args.native_wheels)
     elif args.command == "cloud":
         stage_cloud(args.tag, args.directory)
     elif args.command == "upload":

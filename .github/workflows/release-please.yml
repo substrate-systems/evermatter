@@ -329,8 +329,96 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
-  build-artifacts:
+  native-notices:
     needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+    outputs:
+      maturin: ${{ steps.notices.outputs.maturin }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.source_commit }}
+          persist-credentials: false
+      - name: Generate the licence notices once for the locked graph
+        id: notices
+        if: hashFiles('native/catalogue-read-model/Cargo.toml') != ''
+        run: |
+          bash native/notices.sh
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import tomllib
+          from pathlib import Path
+          project = tomllib.loads(Path("native/catalogue-read-model/pyproject.toml").read_text())
+          [requirement] = project["build-system"]["requires"]
+          print("maturin=v" + requirement.removeprefix("maturin=="))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.notices.outcome == 'success'
+        with:
+          name: native-notices
+          path: native/catalogue-read-model/THIRD-PARTY.txt
+          if-no-files-found: error
+          overwrite: true
+
+  native-wheels:
+    needs: [plan, native-notices]
+    if: ${{ !cancelled() && needs.native-notices.outputs.maturin != '' }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-latest, target: x86_64-unknown-linux-gnu, compatibility: "2014"}
+          - {runner: ubuntu-latest, target: aarch64-unknown-linux-gnu, compatibility: "2014"}
+          - {runner: ubuntu-latest, target: x86_64-unknown-linux-musl, compatibility: musllinux_1_2}
+          - {runner: ubuntu-latest, target: aarch64-unknown-linux-musl, compatibility: musllinux_1_2}
+          - {runner: windows-latest, target: x86_64-pc-windows-msvc}
+          - {runner: macos-latest, target: aarch64-apple-darwin}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.source_commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: native-notices
+          path: native/catalogue-read-model
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: ${{ needs.native-notices.outputs.maturin }}
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.compatibility }}
+          args: --release --locked --manifest-path native/catalogue-read-model/Cargo.toml --out wheels
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Check the target graph and the compiled extension
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: uv run --no-project --script native/check_wheel.py --target "$TARGET" wheels/*.whl
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: companion-${{ matrix.target }}
+          path: wheels/*.whl
+          if-no-files-found: error
+          overwrite: true
+      - name: Report an unavailable platform
+        if: failure()
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: echo "No checked catalogue wheel for $TARGET. Its installs use Python." >> "$GITHUB_STEP_SUMMARY"
+
+  build-artifacts:
+    needs: [plan, native-wheels]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     permissions:
@@ -390,6 +478,13 @@ jobs:
           tests/test_server_transport.py
           -q
 
+      - name: Collect every checked platform wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: companion-*
+          merge-multiple: true
+          path: .native-wheels
+
       - name: Recover or build package artifacts
         env:
           GH_TOKEN: ${{ github.token }}
@@ -398,7 +493,7 @@ jobs:
         run: |
           arguments=()
           [[ "$DRY_RUN" == true ]] && arguments+=(--dry-run)
-          python3 .release-tools/infra/scripts/release_recovery.py distributions --tag "$TAG" "${arguments[@]}"
+          python3 .release-tools/infra/scripts/release_recovery.py distributions --tag "$TAG" --native-wheels .native-wheels "${arguments[@]}"
 
       - name: Keep the wheel and sdist for the PyPI upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -735,6 +830,12 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Fetch the producer's distributions for the image build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.plan.outputs.dry_run == 'true' && format('python-distributions-dry-run-{0}', github.run_id) || 'python-distributions' }}
+          path: .native-wheels
 
       # A dry run pushes nothing, so it has no image for the licence check to read.
       - name: Install the pinned trivy
@@ -1074,6 +1175,12 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Fetch the producer's distributions for the image build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.plan.outputs.dry_run == 'true' && format('python-distributions-dry-run-{0}', github.run_id) || 'python-distributions' }}
+          path: .native-wheels
 
       # A dry run pushes nothing, so it has no image for the licence check to read.
       - name: Install the pinned trivy

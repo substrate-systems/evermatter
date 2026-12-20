@@ -12,6 +12,9 @@
 !uv.lock
 !README.md
 !LICENSE
+!.native-wheels/
+.native-wheels/*
+!.native-wheels/evermatter_native-*.whl
 # The Cloud image's media build gate (stage `cloud`) bind-mounts these two.
 !tests/
 tests/*

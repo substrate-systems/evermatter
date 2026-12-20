@@ -46,6 +46,15 @@ COPY src/ src/
 
 RUN uv sync --frozen --no-dev --no-editable
 
+# Only tagged builds supply these checked binaries. A local build or an unsupported CPU keeps the pure install.
+RUN --mount=type=bind,source=.,target=/inputs \
+    if [ -d /inputs/.native-wheels ]; then \
+        version=$(.venv/bin/python -c 'from importlib.metadata import version; print(version("evermatter"))') && \
+        uv pip install --python .venv/bin/python --no-deps --no-index --only-binary=:all: \
+          --find-links /inputs/.native-wheels "evermatter-native==$version" \
+        || echo "No matching catalogue wheel installed. Using Python." >&2; \
+    fi
+
 ########################################################################
 # builder-ml — adds the `embeddings` extra (hybrid search) with CPU-only
 # torch. See design.md D2 for the full rationale; summary:

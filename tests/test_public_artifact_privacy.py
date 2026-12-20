@@ -440,7 +440,7 @@ def test_new_unclassified_root_format_fails_closed(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "filename",
-    ["registry.public.pem", "registry.json.complete", "provider.go", "provider.rs", "go.mod", "go.sum", "upstream-commit"],
+    ["registry.public.pem", "registry.json.complete", "provider.go", "provider.rs", "notice.hbs", "go.mod", "go.sum", "upstream-commit"],
 )
 @pytest.mark.parametrize("content_kind", ["clean", "private", "invalid_utf8"])
 def test_public_text_artifacts_are_scanned_as_text(

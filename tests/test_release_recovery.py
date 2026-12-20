@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
@@ -193,6 +194,27 @@ def test_evermatter_releases_publish_the_compat_distribution_under_exomem():
     assert recovery.distributions_complete(complete, ("evermatter", "exomem"), "1.2.3")
     # Missing the compat wheel or sdist is incomplete even with a full evermatter set.
     assert not recovery.distributions_complete(complete[:2], ("evermatter", "exomem"), "1.2.3")
+
+
+def test_a_release_can_lack_a_platform_but_a_retry_must_recover_every_pinned_binary(tmp_path):
+    packages = recovery.package_names({
+        "name": "evermatter", "optional-dependencies": {"native": ["evermatter-native==1.2.3"]},
+    })
+    binary = tmp_path / "evermatter_native-1.2.3-cp311-abi3-win_amd64.whl"
+    binary.write_bytes(b"first build")
+    lock = recovery.native_lock("1.2.3", [binary])
+    assert lock.startswith("evermatter-native==1.2.3 --hash=sha256:")
+    pure = []
+    for name in ("evermatter", "exomem"):
+        wheel = tmp_path / f"{name}-1.2.3-py3-none-any.whl"
+        with ZipFile(wheel, "w") as archive:
+            archive.writestr("evermatter/_release_lock/pylock.native.txt", lock)
+        pure.extend([wheel, tmp_path / f"{name}-1.2.3.tar.gz"])
+    assert recovery.producer_complete([*pure, binary], packages, "1.2.3")
+    assert not recovery.producer_complete(pure, packages, "1.2.3")
+    binary.write_bytes(b"second build")
+    assert not recovery.producer_complete([*pure, binary], packages, "1.2.3")
+    assert recovery.distribution_kind("evermatter_native-1.2.3.tar.gz", recovery.NATIVE, "1.2.3") is None
 
 
 def test_pypi_retry_keeps_matching_bytes_and_rejects_conflicting_immutable_file(tmp_path):

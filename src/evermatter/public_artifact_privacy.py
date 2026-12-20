@@ -160,6 +160,7 @@ _TEXT_SUFFIXES = frozenset(
         ".go",
         ".hcl",
         ".html",
+        ".hbs",
         ".htm",
         ".ini",
         ".js",

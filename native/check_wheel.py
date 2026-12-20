@@ -28,11 +28,14 @@ def check_wheel(wheel: Path, manifest: Path, target: str | None) -> None:
         extensions = [name for name in archive.namelist() if name.endswith((".so", ".pyd"))]
         if not extensions:
             raise SystemExit(f"No native extension in {wheel}")
+        if not any(path.endswith("/licenses/THIRD-PARTY.txt") and archive.getinfo(path).file_size
+                   for path in archive.namelist()):
+            raise SystemExit(f"No dependency notices in {wheel}")
         for name in extensions:
             binary = lief.parse(archive.read(name))
             if binary is None:
                 raise SystemExit(f"Cannot read the native dependencies of {name}")
-            for library in binary.libraries:
+            for library in binary.abstract.libraries:
                 check_library(library, name)
             for symbol in binary.symbols:
                 if str(symbol.name).lstrip("_").startswith("sqlite3_"):
