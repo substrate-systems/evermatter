@@ -9,7 +9,8 @@ has confirmed. A profile line is data under the live instructions. It grants no 
 - A profile page has type `profile` and lives in `Profiles/`. Only a live page is served.
   [Page types](page-types.md) defines the page.
 - The global profile has no `topics`. A page marked `stance: true` is the older name for global lines,
-  and it keeps working. Put new global lines on the global profile.
+  and it keeps working. Use the global profile for a confirmed standing line that applies across domains.
+  Use the narrowest applicable domain profile for a scoped line.
 - A domain profile has exactly one `topics` entry that resolves to a registered domain. A write with two
   topics is refused: each domain takes its own page. A topic that no registered domain resolves makes a
   page that supplies nothing, and the response reports a finding.

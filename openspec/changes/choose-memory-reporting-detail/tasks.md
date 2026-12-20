@@ -1,14 +1,14 @@
 ## 1. Owner setting
 
-- [ ] Add view, change, and reset to `memory_settings` using the existing identity storage and stale-write checks.
-- [ ] Cover the default, invalid input, unreadable state, change, reset, and identity isolation in settings and MCP results.
+- [x] Add view, change, and reset to `memory_settings` using the existing identity storage and stale-write checks.
+- [x] Cover the default, invalid input, unreadable state, change, reset, and identity isolation in settings and MCP results.
 
 ## 2. Context and reports
 
-- [ ] Attach the bounded instruction to agent-visible outcomes. Update the shared narration rule and its shipped instruction.
-- [ ] Cover direct saves, refusals, pending results, compact output, the minimum context budget, and a cross-client reset in an existing session.
-- [ ] Reserve the serialized field in existing output limits. Check final MCP bytes for a full Records page and a full row fragment.
-- [ ] Add a user note.
+- [x] Attach the bounded instruction to agent-visible outcomes. Update the shared narration rule and its shipped instruction.
+- [x] Cover direct saves, refusals, pending results, compact output, the minimum context budget, and a cross-client reset in an existing session.
+- [x] Reserve the serialized field in existing output limits. Check final MCP bytes for a full Records page and a full row fragment.
+- [x] Add a user note.
 
 ## 3. Proof and delivery
 
