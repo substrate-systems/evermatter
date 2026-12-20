@@ -10,7 +10,7 @@
   - Proof: a test writes one page and sees the next generation built from that page and its dependants alone.
 - [x] 1.5 Build the bulk load on one pinned snapshot per catalogue, and report its duration in status.
   - Proof: a request during the load serves from today's path with today's answer.
-- [ ] 1.6 Build the key components of D3's table, including the marker-owned filter's admission. First count, in the private evidence, the live requests whose leg carries an authorization session.
+- [x] 1.6 Build the key components of D3's table, including the marker-owned filter's admission. First count, in the private evidence, the live requests whose leg carries an authorization session.
   - Proof: tests activate, search, ask and carry as the owner and as a cut reader, and count zero unkeyed fallbacks.
 - [x] 1.6b Gate task 1.7 on the held-membership probe. On a served collection store, decide the owner's collection-owned pages inside `tracks_release` and count their release records by contributor kind. Build task 1.7 as drafted while held rows make only a minority of owned pages live and no title, view or file records appear. If held rows make most owned pages live, revalidate them with `holds_current` on each wake instead.
   - Proof: the private evidence repeats the probe on the build's base, with owned pages per contributor kind and the share that class 4 makes live.
