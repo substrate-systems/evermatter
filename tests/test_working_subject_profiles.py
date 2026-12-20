@@ -35,9 +35,9 @@ from evermatter import __main__ as cli
 from evermatter import (
     audit,
     commands,
-    domain_profiles,
     project_binding,
     project_keys,
+    recall_summary,
     repository_identity,
     unit_corrections,
     vocabulary_topics,
@@ -100,7 +100,7 @@ def test_a_bound_repositorys_unrelated_turn_gets_the_projects_profile_with_its_f
     block = packet["domain_profiles"]
     assert block["state"] == "ready"
     assert _served(packet) == {"cooking": [RULE["cooking"]]}
-    assert block["about"] == domain_profiles.ABOUT
+    assert "standing goals" in block["about"]
     # Neither the key nor the remote comes back.
     assert _key(clone) not in json.dumps(packet) and "acme/atlas" not in json.dumps(packet).lower()
 
@@ -117,7 +117,7 @@ def test_the_hook_renders_the_services_framing_and_a_bare_label_when_an_older_se
     shown = hook._format_domain_profiles_block(block).splitlines()  # noqa: SLF001 - the hook's one renderer of the block
     bare = hook._format_domain_profiles_block(older).splitlines()  # noqa: SLF001
 
-    assert shown[0] == f"- profiles: {domain_profiles.ABOUT}"
+    assert shown[0] == f"- profiles: {block['about']}"
     assert bare[0] == "- profiles:" and bare[1:] == shown[1:] and len(shown) > 1
 
 
@@ -451,6 +451,34 @@ def test_the_service_binds_a_folder_by_its_path_and_a_session_there_is_served(pr
     assert elsewhere["domain_profiles"]["state"] == "empty"
 
 
+def test_an_agent_without_hooks_that_sends_its_folder_path_is_served_the_bound_project(profiles_vault, tmp_path) -> None:
+    # A hookless agent cannot compute a key; it sends the folder it works in (seen in a real Claude Code run).
+    _registry(profiles_vault, NO_REPOSITORY)
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    _bind(profiles_vault, "bind-project", project="atlas", target=str(folder))
+    _refresh(profiles_vault)
+
+    served = _activate(profiles_vault, UNRELATED_TURN, workspace=str(folder))
+    elsewhere = _activate(profiles_vault, UNRELATED_TURN, workspace=str(tmp_path))
+
+    assert list(_served(served)) == ["cooking"]
+    assert elsewhere["domain_profiles"]["state"] == "empty"
+
+
+@pytest.mark.parametrize(("bound", "sent"), [
+    ("/srv/elsewhere/atlas", "/srv/elsewhere/atlas/"),
+    ("C:\\example\\atlas", "C:\\example\\atlas"),
+])
+def test_a_folder_path_the_service_cannot_see_recalls_as_it_was_bound(profiles_vault, bound, sent) -> None:
+    # Bindings and recalls share one path normalisation, so a client's path matches without the service seeing it.
+    _registry(profiles_vault, NO_REPOSITORY)
+    _bind(profiles_vault, "bind-project", project="atlas", target=bound)
+    _refresh(profiles_vault)
+
+    assert list(_served(_activate(profiles_vault, UNRELATED_TURN, workspace=sent))) == ["cooking"]
+
+
 def test_the_service_refuses_a_target_that_is_neither_a_remote_nor_an_absolute_folder(profiles_vault) -> None:
     _registry(profiles_vault, NO_REPOSITORY)
     before = (profiles_vault / REGISTRY).read_bytes()
@@ -587,7 +615,7 @@ def test_a_known_subjects_goals_survive_a_selection_that_could_not_run_and_the_r
 ) -> None:
     from test_domain_profiles import _keyword_lexstore, _keyword_reading_down
 
-    from evermatter import domain_profile_selection, recall_summary
+    from evermatter import domain_profile_selection
 
     _registry(profiles_vault, ATLAS)
     monkeypatch.setattr(domain_profile_selection, "lexstore", _keyword_lexstore(_keyword_reading_down))
@@ -624,3 +652,164 @@ def test_a_vault_without_profile_pages_answers_a_turn_with_no_goals_not_a_failur
     assert packet["domain_profiles"]["state"] == "empty"
     assert not any("topic profiles" in limit for limit in packet.get("limits") or ())
 
+
+
+# Every repository the task touches serves its project
+# --------------------------------------------------------------------------- #
+
+HARBOR = "  harbor:\n    path: Projects/Harbor\n    domain: media\n    repositories:\n      - github.com/acme/harbor\n"
+HARBOR_SSH = "git@github.com:Acme/Harbor.git"
+
+
+def _two_projects(vault, tmp_path) -> tuple[str, str]:
+    """Registers Atlas (cooking) and Harbor (media); returns the keys of a clone of each."""
+    _registry(vault, ATLAS + HARBOR)
+    return _key(_clone(tmp_path / "atlas", ATLAS_SSH)), _key(_clone(tmp_path / "harbor", HARBOR_SSH))
+
+
+def test_every_repository_the_task_touches_serves_its_project_in_the_order_named(profiles_vault, tmp_path) -> None:
+    """Defect: a session that moved from one project's repository into another's was served only the first's goals."""
+    atlas, harbor = _two_projects(profiles_vault, tmp_path)
+
+    harbor_first = _activate(profiles_vault, UNRELATED_TURN, repositories=[HARBOR_SSH, atlas])
+    atlas_first = _activate(profiles_vault, UNRELATED_TURN, repositories=[atlas, harbor])
+    beside_one = _activate(profiles_vault, UNRELATED_TURN, repository=atlas, repositories=[harbor])
+
+    assert list(_served(harbor_first)) == ["media", "cooking"]
+    assert list(_served(atlas_first)) == ["cooking", "media"]
+    # `repository` is the working folder's own: it follows the repositories the task touched.
+    assert list(_served(beside_one)) == ["media", "cooking"]
+    assert _subjects_by_domain(harbor_first) == {
+        "media": [{"label": "Harbor", "how": "repository"}],
+        "cooking": [{"label": "Atlas", "how": "repository"}],
+    }
+    # Neither a key nor a remote comes back.
+    shown = json.dumps(harbor_first).lower()
+    assert atlas not in shown and harbor not in shown and "acme/" not in shown
+
+
+def test_the_subject_cap_lists_the_project_it_cut_and_a_single_repository_lists_it_too(profiles_vault, tmp_path) -> None:
+    """Defect: the cap dropped a working subject's goals silently, so the agent never learned they existed."""
+    atlas, harbor = _two_projects(profiles_vault, tmp_path)
+    _set_budgets(profiles_vault, profile_subject_domains_max=1)
+
+    touched = _activate(profiles_vault, UNRELATED_TURN, repositories=[harbor, atlas])
+    folder_and_workspace = _activate(profiles_vault, UNRELATED_TURN, repository=harbor, workspace="atlas")
+
+    for packet in (touched, folder_and_workspace):
+        block = packet["domain_profiles"]
+        assert list(_served(packet)) == ["media"]
+        assert block["omitted"] == [{
+            "domain": "cooking", "label": "Cooking", "ref": f"{PROFILES}/cooking.md",
+            "subjects": [{"label": "Atlas", "how": "repository" if packet is touched else "workspace"}],
+        }]
+    assert touched["domain_profiles"]["state"] == "ready"
+    # The compact reply every MCP client gets by default names the cut profile too.
+    assert recall_summary.project(touched)["domain_profiles"]["omitted"] == touched["domain_profiles"]["omitted"]
+
+
+def test_a_subject_the_cap_cut_leaves_no_trace_for_a_caller_who_cannot_see_its_profile(profiles_vault, tmp_path) -> None:
+    atlas, harbor = _two_projects(profiles_vault, tmp_path)
+    _set_budgets(profiles_vault, profile_subject_domains_max=1)
+    _withhold(profiles_vault, f"{PROFILES}/cooking.md", ceiling=0)
+    _refresh(profiles_vault)
+
+    with_cut = _activate(profiles_vault, UNRELATED_TURN, repositories=[harbor, atlas], who=_external())
+    without = _activate(profiles_vault, UNRELATED_TURN, repositories=[harbor], who=_external())
+
+    assert with_cut["domain_profiles"] == without["domain_profiles"]
+    assert "cooking" not in json.dumps(with_cut["domain_profiles"])
+
+
+@pytest.mark.parametrize(
+    "repositories",
+    [["github.com/acme/r1", "github.com/acme/r2", "github.com/acme/r3", "github.com/acme/r4", "github.com/acme/r5"], ["x" * 513]],
+    ids=["five repositories", "one over-long entry"],
+)
+def test_repositories_beyond_the_limits_are_refused_by_name_before_any_read(
+    profiles_vault, monkeypatch, repositories,
+) -> None:
+    """Defect: an unbounded list made one request cost a registry read per entry, and a refusal that named no limit
+    left the caller guessing what to change."""
+
+    def read_registry(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("the registry was read before the list was refused")
+
+    monkeypatch.setattr(vocabulary_topics, "working_subjects", read_registry)
+
+    with pytest.raises(ValueError, match=r"^INVALID_REPOSITORIES: .*at most 4 strings of at most 512 characters"):
+        _activate(profiles_vault, UNRELATED_TURN, repositories=repositories)
+
+
+def test_the_cli_and_rest_doors_pass_the_list_and_refuse_a_fifth_repository_by_name(
+    profiles_vault, tmp_path, monkeypatch, capsys,
+) -> None:
+    """Defect: a door that dropped the list, or coerced a repeated flag or a JSON array into something else, served
+    the task's first repository alone without saying so."""
+    from starlette.testclient import TestClient
+
+    from evermatter import server
+
+    _two_projects(profiles_vault, tmp_path)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(profiles_vault))
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
+    monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
+    five = [f"github.com/acme/r{number}" for number in range(5)]
+
+    code = cli._dispatch_main(["activate", UNRELATED_TURN, "--repositories", HARBOR_SSH, "--repositories", ATLAS_SSH, "--json"])
+    served = json.loads(capsys.readouterr().out)["data"]
+    refused_code = cli._dispatch_main(["activate", UNRELATED_TURN, *(a for remote in five for a in ("--repositories", remote)), "--json"])
+    refused = json.loads(capsys.readouterr().out)
+
+    client = TestClient(server.build_server(require_auth=False).http_app())
+    headers = {"Authorization": "Bearer sekret"}
+    rest = client.post("/api/activate_context", json={"turn": UNRELATED_TURN, "repositories": [ATLAS_SSH, HARBOR_SSH]}, headers=headers)
+    rest_refused = client.post("/api/activate_context", json={"turn": UNRELATED_TURN, "repositories": five}, headers=headers)
+
+    assert code == 0 and list(_served(served)) == ["media", "cooking"]
+    assert list(_served(rest.json()["data"])) == ["cooking", "media"]
+    assert refused_code != 0 and refused["error"]["code"] == "INVALID_REPOSITORIES" and "at most 4" in refused["error"]["message"]
+    assert rest_refused.status_code == 400 and rest_refused.json()["error"]["code"] == "INVALID_REPOSITORIES"
+
+
+@pytest.mark.parametrize(
+    ("turn", "repository", "subject_cap", "served", "state"),
+    [
+        ("", ATLAS_SSH, 2, ["cooking"], "ready"),
+        (GAMES_TURN, ATLAS_SSH, 2, ["cooking"], "ready"),
+        ("", ATLAS_SSH, 0, [], "empty"),
+        (GAMES_TURN, ATLAS_SSH, 0, [], "unavailable"),
+        ("", "git@github.com:Acme/Unlisted.git", 2, [], "empty"),
+        (GAMES_TURN, "git@github.com:Acme/Unlisted.git", 2, [], "unavailable"),
+    ],
+)
+def test_a_spent_budget_serves_the_named_repositorys_goals_and_says_what_went_unread(
+    profiles_vault, tmp_path, monkeypatch, turn, repository, subject_cap, served, state,
+) -> None:
+    """Defect: a caller that names its repository got `unavailable` and no goal line once the request budget was
+    spent, because a spent budget skipped the whole stage. Reading an unread turn as `empty` instead would claim it
+    touched no profile. A block is `unavailable` only when the turn's own profiles went unread and nothing else is served."""
+    from evermatter import request_budget, working_set
+
+    _two_projects(profiles_vault, tmp_path)
+    _set_budgets(profiles_vault, profile_subject_domains_max=subject_cap)
+    real = working_set.budget_exhausted
+    # The real check with a reserve no budget holds, so the request records the skip as it does on a slow host.
+    monkeypatch.setattr(
+        working_set, "budget_exhausted",
+        lambda stage, **kwargs: real(stage, **({"reserve": 1e9} if stage == "working_set.profiles" else kwargs)),
+    )
+
+    budget = request_budget.RequestBudget(seconds=600)
+    token = request_budget.set_current(budget)
+    try:
+        packet = _activate(profiles_vault, turn, repository=repository)
+    finally:
+        request_budget.reset_current(token)
+
+    assert list(_served(packet)) == served
+    assert packet["domain_profiles"]["state"] == state
+    assert packet["domain_profiles"]["selection"] == "none"
+    # Only a turn whose profiles went unread tells the agent that topic profiles were cut.
+    skipped = (budget.as_ledger_block() or {}).get("skipped") or ()
+    assert ("working_set.profiles" in skipped) is bool(turn)

@@ -20,7 +20,6 @@ TOP_LEVEL_DIAGNOSTICS = frozenset(
         "diagnostics",
         "generation",
         "initiator",
-        "intent_resolution",
         "lag",
         "missing",
         "pointers",

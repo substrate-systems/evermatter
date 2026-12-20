@@ -106,6 +106,8 @@ TOP_LEVEL_KEEP = frozenset(
         "positions",
         # The rules in force on the turn's leads, in every state: "no rule" and "could not check" differ.
         "standing_rules",
+        # A resolved task can still leave the person's request ambiguous.
+        "intent_resolution",
         # The owner's dated agenda, which follows `positions`: its counts, rows and what it could not check.
         "agenda",
         "stance",
@@ -152,7 +154,10 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     "map": frozenset({"description", "items"}),
     "skills": frozenset({"advice", "names_advice", "names", "items", "turn_items", "note"}),
     # A served line's `categories` stay on it, inside the kept `lines`; their meanings and the count left out stay too.
-    "domain_profiles": frozenset({"about", "profiles", "items", "category_definitions", "definitions_omitted"}),
+    # `omitted` names each profile a cap or the budget cut, so a cut is never silent in the compact reply.
+    "domain_profiles": frozenset({
+        "about", "profiles", "items", "category_definitions", "definitions_omitted", "omitted",
+    }),
     "domain_registers": frozenset({"registers", "omitted"}),
 }
 
