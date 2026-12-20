@@ -1175,7 +1175,7 @@ def _run_source_preview(
     except (JobStop, request_budget.ReadBudgetExhausted):
         state, error_code = _stopped(live) if live.stop.is_set() else (INTERRUPTED, _SOURCE_PREVIEW_DEADLINE)
         try:
-            with request_budget.checking(request_budget.ReadCheckpoint(budget)):
+            with request_budget.checking_budget(budget):
                 _save_terminal(live, state, error_code, {}, bounded=True, prune_preview=False)
         except request_budget.ReadBudgetExhausted:
             # A busy store can still prevent the short update. The next claim or sweep

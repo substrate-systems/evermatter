@@ -186,9 +186,15 @@ def open_reads(vault_root: Path) -> Iterator[runtime.SharedSnapshot | None]:
     """
     root = Path(vault_root)
     settings = settings_for(root)
+    with _reads_within(root, _window(settings) if settings is not None else 0.0) as reads:
+        yield reads
+
+
+@contextmanager
+def _reads_within(root: Path, seconds: float) -> Iterator[runtime.SharedSnapshot | None]:
+    """`open_reads` for a window of `seconds` that the caller has measured."""
     store = connection.store_path(root)
-    seconds = _window(settings) if settings is not None else 0.0
-    if settings is None or seconds <= 0 or not store.exists():
+    if seconds <= 0 or not store.exists():
         yield None
         return
     limits = runtime.QueryLimits(profile="records")
@@ -255,25 +261,33 @@ def linked_collections(vault_root: Path, leads: Sequence[Mapping[str, Any]], *,
         seconds = _window(settings) if settings is not None else 0.0
         if seconds <= 0:
             return []
-        with declared_purpose_scope(purpose), open_reads(root) as reads:
+        with declared_purpose_scope(purpose):
             with request_budget.bound_to(seconds), request_budget.optional_read("activation.records_links") as allowed:
                 if allowed:
-                    return _linked(root, leads, reads)
+                    return _linked(root, leads)
             return []
     except Exception:  # noqa: BLE001 - an optional route never breaks an activation
         log.debug("records digest: linked collections unavailable", exc_info=True)
         return []
 
 
-def _linked(root: Path, leads: Sequence[Mapping[str, Any]], reads) -> list[tuple[str, str]]:
+def _linked(root: Path, leads: Sequence[Mapping[str, Any]]) -> list[tuple[str, str]]:
     from . import context_views, find_corpus, find_results, obsidian_links, provenance
     from .page_citations import RECALL_HITS
     from .working_set_index import (
-        MAX_LINKS_PER_ANCHOR, WorkingSetIndex, normalize, published_collection_manifests, records_manifests,
+        MAX_LINKS_PER_ANCHOR,
+        WorkingSetIndex,
+        normalize,
+        published_collection_manifests,
+        read_token,
+        records_manifests,
     )
 
+    # The recall that served these leads opened the index this request; preparing it again costs more than the read.
+    token = read_token(root)
+    if token is None:
+        return []
     index = WorkingSetIndex(root)
-    token = index.token()
     published = published_collection_manifests(root, token[1], token=token)
     if published == ():
         return []
@@ -286,7 +300,8 @@ def _linked(root: Path, leads: Sequence[Mapping[str, Any]], reads) -> list[tuple
         request_budget.checkpoint()
         ref = lead.get("ref")
         path = lead.get("path") or paths.get(ref)
-        if not isinstance(ref, str) or not isinstance(path, str) or not caller.sees(path):
+        # An anchor with no page has an empty path; reading it would read the vault folder and log a failure.
+        if not isinstance(ref, str) or not isinstance(path, str) or not path or not caller.sees(path):
             continue
         page = find_corpus.CACHE.get(root / path, root)
         if page is None:
@@ -295,6 +310,10 @@ def _linked(root: Path, leads: Sequence[Mapping[str, Any]], reads) -> list[tuple
                                 if (text := target.split("#", 1)[0]).strip())
         mentions.extend((text, ref) for text in list(targets)[:MAX_LINKS_PER_ANCHOR])
     if not mentions:
+        return []
+    # Most leads link to no Records collection by any name; when none can, skip the name lookup and the store.
+    mentioned = _link_keys(text for text, _ in mentions)
+    if published is not None and not any(_names(manifest, mentioned) for manifest in published):
         return []
 
     names = {text: normalize(obsidian_links.without_suffix(text)) for text, _ in mentions}
@@ -319,21 +338,20 @@ def _linked(root: Path, leads: Sequence[Mapping[str, Any]], reads) -> list[tuple
     # A new process can read an existing index before it has the generation's manifests in memory.
     if published is None:
         published = records_manifests(root, token[1], token=token)
-    keys = {normalize(text) for text in unresolved}
-    path_keys = {obsidian_links.vault_name_key(obsidian_links.without_suffix(text)) for text in unresolved}
+    link_keys = _link_keys(unresolved)
     candidates = []
     for manifest in published:
-        if not manifest.path or manifest.semantic_profile != "records":
-            continue
         request_budget.checkpoint()
-        folder = Path(manifest.path).parent.name
-        parts = obsidian_links.vault_name_key(obsidian_links.without_suffix(manifest.path)).split("/")
-        if (normalize(manifest.title) in keys or normalize(folder) in keys
-                or any("/".join(parts[start:]) in path_keys for start in range(len(parts)))):
+        if _names(manifest, link_keys):
             candidates.append(manifest)
             if len(candidates) > MAX_LINKS_PER_ANCHOR:
                 return []  # A partial candidate batch cannot prove that a link is unique.
-    manifests = _released_link_manifests(root, candidates, reads)
+    if not candidates:
+        return []
+    # What is left of the step's own bound; `open_reads` here would take the guard's reserve off a second time.
+    budget = request_budget.current()
+    with _reads_within(root, budget.remaining() if budget is not None else 0.0) as reads:
+        manifests = _released_link_manifests(root, candidates, reads)
     resolver = obsidian_links.IndexResolver(obsidian_links.build_index(manifests))
     by_name: dict[str, set[str]] = {}
     for path, manifest in manifests.items():
@@ -348,6 +366,29 @@ def _linked(root: Path, leads: Sequence[Mapping[str, Any]], reads) -> list[tuple
         if path is not None:
             resolved[text] = path
     return list(dict.fromkeys((resolved[text], ref) for text, ref in mentions if text in resolved))
+
+
+def _link_keys(texts: Iterable[str]) -> tuple[set[str], set[str]]:
+    """The name keys and vault path keys that link texts can match a collection by."""
+    from . import obsidian_links
+    from .working_set_index import normalize
+
+    texts = list(texts)
+    return ({normalize(text) for text in texts},
+            {obsidian_links.vault_name_key(obsidian_links.without_suffix(text)) for text in texts})
+
+
+def _names(manifest: Any, link_keys: tuple[set[str], set[str]]) -> bool:
+    """Whether a link key names this Records manifest: its title, its folder or a trailing part of its path."""
+    from . import obsidian_links
+    from .working_set_index import normalize
+
+    if not manifest.path or manifest.semantic_profile != "records":
+        return False
+    keys, path_keys = link_keys
+    parts = obsidian_links.vault_name_key(obsidian_links.without_suffix(manifest.path)).split("/")
+    return (normalize(manifest.title) in keys or normalize(Path(manifest.path).parent.name) in keys
+            or any("/".join(parts[start:]) in path_keys for start in range(len(parts))))
 
 
 def _released_link_manifests(root: Path, manifests: Sequence[Any], reads) -> dict[str, Any]:
@@ -379,7 +420,7 @@ def _released_link_manifests(root: Path, manifests: Sequence[Any], reads) -> dic
 
 def _released_store_manifests(session, manifests, stored) -> dict[str, Any]:
     from .collection_store import governance
-    from .governance.egress import LEVEL_FULL
+    from .governance import egress
 
     matching = {m.collection_id: m for m in manifests if stored.get(m.path) == m.collection_id}
     if not matching:
@@ -395,8 +436,7 @@ def _released_store_manifests(session, manifests, stored) -> dict[str, Any]:
             connection.track_release_collection(session.connection, subject.collection_id)
             if (basis.identity == basis.subject.path == current.path
                     and basis.manifest_hash == current.manifest_version.hash):
-                decision = operation.decision(subject, mutation=False)
-                if decision.level >= LEVEL_FULL and not decision.release_strip:
+                if egress.releases_body(operation.decision(subject, mutation=False)):
                     released[current.path] = current
     return released
 
@@ -701,6 +741,7 @@ def _rows_entry(item: _Item, now: dt.datetime, count: int, fields: int, wide: in
 
 # What an entry says when its rows carry no `changed`, keyed by `records_rows` age state.
 _AGES = {records_rows.AGES_WITHHELD: record_currency.WHOLE_ROWS_ONLY,
+         records_rows.AGES_LINK_HELD: record_currency.LINK_HELD,
          records_rows.AGES_UNKNOWN: record_currency.UNKNOWN}
 
 

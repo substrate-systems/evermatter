@@ -811,6 +811,19 @@ def test_a_cut_read_sends_the_agent_to_a_call_that_returns_the_rows_it_left_out(
     assert shown <= set().union(*reply["rows"]) and not any("person" in row for row in reply["rows"])
 
 
+def test_the_hook_sends_the_records_move_with_its_call_or_not_at_all(store, monkeypatch, corpus_cache_on):
+    """The failure this catches: "Run record_memory with these args" reaching the agent with no args to run."""
+    build = world(store, monkeypatch, indexes=BY_DAY)
+    _override(build.root, {"schema_version": 1, "budgets": {"records_rows": 3}})
+    packet, cuts = served(build.root, packet_of(lead()))
+    packet |= {"next_action": read_next_action.move(packet, records=cuts), "abstained": False, "state": "ready",
+               "intent": "x"}
+    say, hook = packet["next_action"]["say"], _hook()
+    assert f"{say} record_memory {{" in hook._format_working_set_block(packet, 6000)
+    # Room for the sentence but not for its call: neither goes.
+    assert say not in hook._format_working_set_block(packet, len(say) + 20)
+
+
 @pytest.mark.parametrize("layout", ["sqlite", "markdown-items"], ids=["typed rows", "json rows"])
 def test_last_change_cursor_resumes_and_stales_on_an_unselected_edit(store, monkeypatch, corpus_cache_on, layout):
     """The failure this catches: a boundary encoded as a projection key, or a skipped row after an unseen edit."""
@@ -940,12 +953,13 @@ def preview(build, who):
 def test_a_reader_from_whom_a_link_is_held_back_gets_rows_without_an_edit_id(
         store, monkeypatch, corpus_cache_on, tmp_path, audience):
     """The failure this catches: an id on a row the reader cannot see whole, which names a version that moves on an
-    edit the reader cannot see."""
+    edit the reader cannot see, and an entry that tells a reader of every field that ages need whole rows."""
     build = world(store, monkeypatch, indexes=BY_DAY)
     who = people_hidden(build, tmp_path, monkeypatch, audience)
     entry = preview(build, who)
     assert entry["state"] == "ready" and len(entry["rows"]) == 5
     assert not any({"id", "changed"} & set(row) for row in entry["rows"])
+    assert entry["ages"] == records_rows.AGES_LINK_HELD and record_currency.LINK_HELD in entry["summary"]
     # The unrestricted owner still gets an id with each row.
     assert all(row["id"] for row in tab(served(build.root, packet_of(lead()))[0])["rows"])
 

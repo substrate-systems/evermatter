@@ -8136,6 +8136,9 @@ def op_activate_context(
                                 vault_root, _packet_leads(packet), purpose=purpose,
                             )
                         # A strong Records reach holds the move's full room until the block shows whether rows were cut.
+                        # Upkeep chooses its item from what is left (`upkeep._choose`), so on a nearly full packet the
+                        # hold can leave it none; upkeep records only an attached item, so that item waits for the
+                        # next session start, while the move that says rows were cut keeps its room.
                         next_action_held = read_next_action.attach(
                             packet, trigger=trigger, turn=turn,
                             hold=records_digest.reaches_strongly(packet, records_linked),
@@ -18624,7 +18627,7 @@ def _added_relation_refusal(
     if marker is None:
         return None
     try:
-        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+        with request_budget_module.checking_budget(budget):
             preview(vault_root, arguments)
     except request_budget_module.ReadBudgetExhausted:
         return None
@@ -18793,7 +18796,7 @@ def _generic_line_refusal(
     if marker is None:
         return None
     try:
-        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+        with request_budget_module.checking_budget(budget):
             refusal = check(vault_root, arguments, lines)
     except request_budget_module.ReadBudgetExhausted:
         return None
@@ -18933,7 +18936,7 @@ def _unreviewed_profile_observation_refusal(
     name = None if names_file else _bare_name(raw)
     refusal = None
     try:
-        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+        with request_budget_module.checking_budget(budget):
             resolver = None if names_file else find_module.writer_resolver_snapshot(vault_root, allow_disk=False)
             if resolver is None and not names_file:
                 return None
@@ -18989,7 +18992,7 @@ def _taken_evidence_name_refusal(vault_root: Path, arguments: Mapping[str, Any],
     arguments = _arguments_with_defaults(op_preserve_evidence, arguments)
     scope, category, filename = arguments["scope"], arguments["category"], arguments["filename"]
     try:
-        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+        with request_budget_module.checking_budget(budget):
             text = _evidence_text(
                 vault_root, scope=scope, category=category, filename=filename, content=arguments["content"],
                 description=arguments["description"], raw_protection=arguments["raw_protection"],
@@ -19104,7 +19107,7 @@ def _unknown_target_page_refusal(
     near: list[tuple[str, str]] = []
     scanned_all = True
     try:
-        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+        with request_budget_module.checking_budget(budget):
             resolver = find_module.writer_resolver_snapshot(vault_root, allow_disk=False)
             if resolver is None:
                 return None

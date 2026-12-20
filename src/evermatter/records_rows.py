@@ -70,9 +70,10 @@ BUSY = "The store's readers were busy."
 TIMED_OUT = "The read ran out of time."
 ROW_TOO_LARGE = "The first row exceeded the query size limit. Request fewer columns."
 
-# Why rows carry no age. A field-limited reader gets none, since a write to a withheld field moves it; a file
-# collection keeps no commit time, and a file's modification time is not the row's.
-AGES_WITHHELD, AGES_UNKNOWN = "withheld", "unknown"
+# Why rows carry no age. A field-limited reader gets none, since a write to a withheld field moves it, and so does a
+# reader from whom egress may hold back a link, since a write to that link moves it too; a file collection keeps no
+# commit time, and a file's modification time is not the row's.
+AGES_WITHHELD, AGES_LINK_HELD, AGES_UNKNOWN = "withheld", "link_held", "unknown"
 
 # The field types the item schema fixes, not vocabulary: a collection's own declaration says which field holds a date.
 # nosemgrep: ep-word-set -- the date field types the item schema fixes
@@ -116,7 +117,8 @@ class Read:
     fields_left: int = 0
     #: Whether the query engine served the rows, so a version-1 query reads the same page; a file read has no such call.
     engine: bool = False
-    #: Why the rows carry no `changed`: `AGES_WITHHELD` or `AGES_UNKNOWN`; None when each row carries its own.
+    #: Why the rows carry no `changed`: `AGES_WITHHELD`, `AGES_LINK_HELD` or `AGES_UNKNOWN`; None when each row carries
+    #: its own.
     ages: str | None = None
     #: The shown fields typed `date`, which the date-passed note reads.
     dates: frozenset[str] = frozenset()
@@ -161,7 +163,8 @@ def read_store(session, collection_id: str, *, rows: int, scan_rows: int) -> Rea
     order = _order_field(manifest, ready, readable=plan.whole_fields)
     as_of = _now().isoformat()
     last_change = order is None
-    whole = _shows_ages(session, lookup)
+    held = _ages_held(session, lookup)
+    whole = held is None
     if last_change and (lookup.source is not derived_rows.STORE or not whole):
         return Read(HEADER, title, NO_ORDER)
     selected = set(key_parts) | set(shown)
@@ -187,20 +190,24 @@ def read_store(session, collection_id: str, *, rows: int, scan_rows: int) -> Rea
         served, ages = tuple(shown_rows), AGES_UNKNOWN
     else:
         served = _aged(session, lookup, shown_rows, page.row_ids, whole=whole)
-        ages = None if whole else AGES_WITHHELD
+        ages = held
     read = Read(READY, title, order=LAST_CHANGE if last_change else order, rows=served, fields_left=fields_left,
                 engine=True, ages=ages, dates=record_currency.date_fields(fields), select=select,
                 last_change=last_change)
     return _totalled(session, lookup, read, has_more=page.has_more, known=known)
 
 
-def _shows_ages(session, lookup) -> bool:
-    """Whether the block's rows carry their ages: the caller reads every field whole, and no link can be held back.
+def _ages_held(session, lookup) -> str | None:
+    """Why the block's rows carry no age for this caller, or None when they carry it: the caller reads every field
+    whole, and no link can be held back from it.
 
     The block never shows a link, so a row cannot show that its links reached the caller (`row_ages.held_links`).
     """
-    return (session.reads_every_field(lookup.collection_id)
-            and row_ages.held_links(session.vault_root, lookup.manifest.schema.fields) is None)
+    if not session.reads_every_field(lookup.collection_id):
+        return AGES_WITHHELD
+    if row_ages.held_links(session.vault_root, lookup.manifest.schema.fields) is not None:
+        return AGES_LINK_HELD
+    return None
 
 
 def _edits_whole(vault_root: Path) -> bool:
@@ -368,7 +375,7 @@ def read_file(vault_root: Path, path: str, *, rows: int, scan_rows: int, seconds
 
     title = ""
     try:
-        with request_budget.bound_to(seconds) as budget, request_budget.checking(request_budget.ReadCheckpoint(budget)):
+        with request_budget.bound_to(seconds) as budget, request_budget.checking_budget(budget):
             # The pass ends before the query: the query verifies its own release in a scope of its own.
             with record_governance.authorization_pass(vault_root):
                 manifest = record_governance.released_collection(vault_root, path)

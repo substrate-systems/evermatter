@@ -32,6 +32,9 @@ DATE_PASSED = "date_passed"
 UNKNOWN = "Row ages are unknown for this collection."
 #: What a reply says when its caller's field plan withholds a field, so its rows carry no age.
 WHOLE_ROWS_ONLY = "Row ages are shown to readers of whole rows."
+#: What the recall `records` block says when egress may hold back a link from its reader: the block shows no link, so
+#: it cannot mark the rows whose age such a link would move, and gives none.
+LINK_HELD = "Row ages are not shown, because a link in these rows may be held back from this reader."
 #: A row's `changed` when egress may hold back one of its links from the caller: a write to that link moves the age.
 WITHHELD = "withheld"
 

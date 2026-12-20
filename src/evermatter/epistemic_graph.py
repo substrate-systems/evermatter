@@ -13419,38 +13419,38 @@ def family_proposal(
     relation, bound = _family_relation_predicate(
         registry, families, semantic_index.Interpretations(vault_root)
     )
-    link = registry.family_of(registry.link_key) in families
     edges = trusted_source(conn, "graph_edges")
-    plain = (
-        f" UNION SELECT {{}} FROM {trusted_source(conn, 'graph_dependencies')} WHERE body_link = "
-        "1" if link else ""
+    nodes = trusted_source(conn, "graph_nodes")
+    # One statement-level read. Per-unit EXISTS probes repeat this work for every candidate unit.
+    read = (
+        f"SELECT e.source_path, n.path, e.dst_page_key, e.raw_target FROM {edges} e "
+        f"LEFT JOIN {nodes} n ON n.node_key = e.src_key WHERE {relation}"
     )
-    pages = {str(path) for (path,) in conn.execute(
-        f"SELECT n.path FROM {edges} e JOIN {trusted_source(conn, 'graph_nodes')} n ON n.node_key "
-        "= e.src_key "
-        f"WHERE {relation} UNION SELECT substr(e.dst_page_key, 6) FROM {edges} e "
-        f"WHERE substr(e.dst_page_key, 1, 5) = 'file:' AND {relation}"
-        + plain.format("source_path"),
-        [*bound, *bound],
-    ) if path is not None}
+    if registry.family_of(registry.link_key) in families:
+        # An ordinary body link joins the family, as it did when the proposal held every endpoint.
+        read += (
+            " UNION ALL SELECT source_path, NULL, NULL, raw_target FROM "
+            f"{trusted_source(conn, 'graph_dependencies')} WHERE body_link = 1"
+        )
+    paths: set[str] = set()
     stages: dict[str, set[str]] = {}
-    for (raw,) in conn.execute(
-        f"SELECT e.raw_target FROM {edges} e WHERE e.raw_target IS NOT NULL AND {relation}"
-        + plain.format("raw_target"),
-        bound,
-    ):
-        for axis, key in vault_module.wikilink_lookup_stages(_split_target_fragment(str(raw))[0]):
-            stages.setdefault(axis, set()).add(key)
-    for axis, keys in sorted(stages.items()):
-        # Lookup axes are the normalizer's closed protocol, never authored SQL identifiers.
-        pages.update(str(path) for (path,) in conn.execute(
-            f"SELECT path FROM {lexstore.lexical_source(conn, 'wikilink_keys')} "
-            f"WHERE {axis}_key IN (SELECT value FROM json_each(?))",
-            (json.dumps(sorted(keys), ensure_ascii=False),),
-        ))
-    return "u.parent_path IN (SELECT value FROM json_each(?))", [
-        json.dumps(sorted(pages), ensure_ascii=False)
-    ]
+    for author, source, target, raw in conn.execute(read, bound):
+        paths.update(path for path in (author, source) if path)
+        if target and target.startswith("file:"):
+            paths.add(target[5:])
+        if raw:
+            for axis, key in vault_module.wikilink_lookup_stages(_split_target_fragment(raw)[0]):
+                stages.setdefault(axis, set()).add(key)
+    keys = lexstore.lexical_source(conn, "wikilink_keys")
+    queries = ["SELECT value FROM json_each(?)"]
+    params = [json.dumps(sorted(paths), ensure_ascii=False)]
+    for axis, values in sorted(stages.items()):
+        # The normalizer owns the lookup axes. Keep duplicate titles in SQL, outside the batch.
+        queries.append(
+            f"SELECT path FROM {keys} WHERE {axis}_key IN (SELECT value FROM json_each(?))"
+        )
+        params.append(json.dumps(sorted(values), ensure_ascii=False))
+    return "u.parent_path IN (" + " UNION ALL ".join(queries) + ")", params
 
 
 def stored_family_edges(

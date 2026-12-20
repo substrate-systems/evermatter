@@ -91,6 +91,17 @@ The dimension_filter series repeats the unit queries with a top-level `unit.dime
 Its even cases use `$eq` and its odd cases use `$in`. Each filter includes `kind`, which every unit
 kind belongs to, so every case returns units on both arms. Its dimensions have no relation
 families, so membership never waits for the graph and the SQL calibration can project it to pages.
+The optional paired series exercise a selective `provenance` filter on a managed store.
+Use `--paired --series dimension_authored` for relationships in the page text.
+Use `--paired --series dimension_stored` for relationships that exist only in the store.
+Each runs keyword and hybrid queries on the same pair of stores.
+Append `_keyword` or `_hybrid` to measure one mode.
+The two arms use separate vaults and writer leases.
+Each lease must keep renewing while the other arm runs.
+The fixture adds a pair of linked units per sixteen pages and puts the query in both units.
+The worker matches every generated unit to its vector by page, occurrence and content hash.
+The vault's navigation and log entries still count towards the workload.
+
 Each series has 40 distinct queries in the contract's three word bands.
 The keyword series includes the short-token query `is`.
 Every keyword query has a co-occurrence witness in an emitted paragraph.

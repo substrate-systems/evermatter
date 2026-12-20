@@ -128,6 +128,11 @@ A row that the `records` block serves SHALL carry `changed` under the row-age ru
 - **WHEN** the block serves rows of a derived collection, whose rows keep no write time in the store
 - **THEN** the entry states once that their ages are unknown, and no row carries `changed`
 
+#### Scenario: A held-back link is named as the reason
+
+- **WHEN** a reader who reads every field, but from whom egress may hold back a link, reads a collection with a link field
+- **THEN** no row carries `changed`, and the entry says that a link that may be held back is the reason
+
 #### Scenario: A date passed since the row last changed
 
 - **WHEN** a served row's `date` field holds a value that passed yesterday, and the row last changed last month

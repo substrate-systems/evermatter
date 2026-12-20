@@ -3824,20 +3824,19 @@ _SAY_MAX_CHARS = 240  # read_next_action.MAX_CHARS: the server bounds every move
 
 
 def _next_action_text(packet: dict, room: int) -> str:
-    """The move's sentence, followed by its call when the move carries complete arguments and both fit ``room``.
+    """The move's sentence, followed by its call when the move carries arguments; "" when that does not fit ``room``.
 
-    A `records_query` move tells the agent to run a call "with these args"; the sentence alone would name no args.
+    A move with arguments tells the agent to run a call "with these args", so its sentence never goes without them.
     """
     move = packet.get("next_action") or {}
     say = str(move.get("say") or "")
     if not say or len(say) > min(_SAY_MAX_CHARS, room):
         return ""
     tool, args = move.get("tool"), move.get("args")
-    if tool and isinstance(args, dict) and args:
-        call = f"{say} {tool} {json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(',', ':'))}"
-        if len(call) <= room:
-            return call
-    return say
+    if not (tool and isinstance(args, dict) and args):
+        return say
+    call = f"{say} {tool} {json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(',', ':'))}"
+    return call if len(call) <= room else ""
 
 
 #: The most a vault may set for `budgets.standing_rules_max_chars` (`activation_conventions.BUDGET_BOUNDS`, pinned by a

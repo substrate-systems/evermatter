@@ -13,16 +13,15 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from . import derived_rows, tokens
+from . import derived_rows, legacy_originals, tokens
 
 #: The `changed_basis` of a row whose `changed` is the legacy import's checkpoint, an upper bound.
 AT_OR_BEFORE = "at_or_before"
 
-# The legacy checkpoint is the import's own transaction: `legacy_originals.checkpoint` reads it by the same test.
 _SELECT = (
     "SELECT i.row_id,i.item_key,i.row_version,i.payload_hash,t.committed_at,"
-    "t.operation='legacy_import' AND t.legacy_event_json IS NULL "
-    "FROM items i JOIN txns t ON t.txn_id=i.updated_txn WHERE i.collection_id=? AND ")
+    + legacy_originals.is_checkpoint("t")
+    + " FROM items i JOIN txns t ON t.txn_id=i.updated_txn WHERE i.collection_id=? AND ")
 
 
 @dataclass(frozen=True, slots=True)
