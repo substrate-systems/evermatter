@@ -182,7 +182,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `add_observation.category` and `edit_note.category` take one category or a list of them, primary first, and an
 # edit that omits it keeps the unit's categories (type-units-with-several-categories D8). Round the total and the
 # add_observation ceiling up to the next 10 bytes.
-TOTAL_BUDGET = 41_550
+# `add_record` and `edit_record` say to keep each measured number in its own number field named with its unit
+# (capture-structured-work-automatically), 103 B each on 2026-12-20: a number left in prose cannot be compared
+# or summed later. Round the two ceilings and the total up to the next 10 bytes.
+TOTAL_BUDGET = 41_760
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -190,7 +193,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "add_plan_item": 680,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
-    "add_record": 1710,
+    "add_record": 1820,
     "cancel_uploads": 600,
     "create_note": 2480,
     "decide_review_item": 1200,
@@ -199,7 +202,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-unit-level-supersession).
     "edit_note": 3760,
     "edit_plan_item": 780,
-    "edit_record": 1040,
+    "edit_record": 1140,
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).

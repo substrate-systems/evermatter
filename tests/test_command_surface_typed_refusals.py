@@ -518,3 +518,9 @@ def test_a_refusal_of_a_typed_note_tool_names_its_fields_as_the_tool_spells_them
     assert unmatched["code"] == "STRING_NOT_FOUND"
     assert "old_string" not in unmatched["message"]
     assert "(missing: ['old_text'])" in unmatched["message"]
+
+    no_op = call("edit_note", {
+        "note": "Retry policy", "why": "A typo.", "action": "replace_text", "old_text": "twice", "new_text": "twice",
+    })["error"]
+    assert "`new_text` equals `old_text`" in no_op["message"]
+    assert "old_string" not in no_op["message"] and "new_string" not in no_op["message"]

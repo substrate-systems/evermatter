@@ -13,5 +13,5 @@
 ## 3. Proof and delivery
 
 - [ ] Replay matched success and uncertain-save cases on a Claude Code subscription, with hooks and with MCP alone. Use one draw per case during iteration and no metered spend. Verify the same outcome and next step at both levels, with the supplied public diagnostic present in technical mode and its technical label absent in plain mode.
-- [ ] Run scoped tests on the laptop, get an independent review, merge, and confirm the ordinary release.
+- [ ] Run scoped tests, get an independent review, merge, and confirm the ordinary release.
 - [ ] Read the installed preference without changing it, verify the released change and reset in a disposable vault, and archive this change.

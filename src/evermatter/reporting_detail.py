@@ -17,7 +17,8 @@ _DIRECTORY = "reporting-detail"
 _UNAVAILABLE = "The reporting detail setting could not be read."
 _MAX_BYTES = 1024
 CHOICES = {  # nosemgrep: ep-word-dict -- fixed reporting modes in the memory-reporting contract.
-    DEFAULT: "Explain what happened in plain language, leaving out references, codes and internal steps. Give technical details when the person asks.",
+    # Kept at the earlier length: a Records page reserves this sentence on every reply (record query budget).
+    DEFAULT: "Explain what happened in plain language, leaving out evermatter:// links, codes, status words and inner steps. Give details when asked.",
     "technical": "Explain what happened and include relevant technical details supported by the result.",
 }
 

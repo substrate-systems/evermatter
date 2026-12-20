@@ -430,7 +430,11 @@ def test_committed_batch_failure_rest_replay_is_exact_409_and_invokes_once(
     first = client.post("/api/manage_memory_file", json=request, headers=headers)
     replay = client.post("/api/manage_memory_file", json=request, headers=headers)
 
-    expected = {"success": False, "error": original.as_public_dict()}
+    from evermatter import reporting_detail
+
+    # A refusal carries the owner's reporting choice; the replay repeats the first reply exactly.
+    expected = {"success": False, "error": original.as_public_dict(),
+                reporting_detail.SETTING: reporting_detail.CHOICES["plain"]}
     assert first.status_code == 409
     assert replay.status_code == 409
     assert first.json() == expected

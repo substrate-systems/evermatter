@@ -605,6 +605,21 @@ def test_the_narration_rule_reaches_the_bootstrap_and_the_skill(vault: Path) -> 
     assert "Working on Evermatter does not make an unrelated conversation diagnostic." in skill
 
 
+def test_the_measured_number_rule_reads_the_same_in_the_tools_and_the_capture_skill() -> None:
+    """An agent that sees only a tool and one that follows the skill get the same rule, so neither stores a number
+    where the other would not."""
+    from evermatter import public_tools
+
+    skill_text = (
+        Path(__file__).parents[1] / "src/evermatter/_scaffold/_Schema/workflow-skills/evermatter-capture/SKILL.md"
+    ).read_text(encoding="utf-8")
+    tools = {name: tool.description for name, tool in public_tools.TOOLS.items()}
+
+    assert public_tools.MEASURED_NUMBER_RULE in " ".join(skill_text.split())
+    assert public_tools.MEASURED_NUMBER_RULE in tools["add_record"]
+    assert public_tools.MEASURED_NUMBER_RULE in tools["edit_record"]
+
+
 
 def test_a_supersede_summary_leads_with_the_new_page(vault: Path) -> None:
     peer = _seed_peer(vault)
