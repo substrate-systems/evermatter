@@ -90,6 +90,31 @@ def test_a_waiting_index_build_records_the_newest_key_a_trigger_brought(vault: P
     assert working_set_index.WorkingSetIndex(vault).freshness_stamp() == "third-save"
 
 
+def test_a_request_that_ends_late_keeps_the_newer_key_another_request_brought(vault: Path, builds) -> None:
+    """Requests hold their index triggers until they end, so the order they end in is not the order they read in."""
+    builds(1.0, vault)
+    working_set_runtime._schedule_build(vault, freshness_stamp="before-the-requests")
+    working_set_runtime.join_builds(vault)
+    older_read, newer_ended = threading.Event(), threading.Event()
+
+    def older_request() -> None:
+        with working_set_runtime.defer_index_refreshes():
+            working_set_runtime._schedule_build(vault, freshness_stamp="older-key")
+            older_read.set()
+            newer_ended.wait(10)
+
+    slow = threading.Thread(target=older_request)
+    slow.start()
+    assert older_read.wait(10)
+    with working_set_runtime.defer_index_refreshes():
+        working_set_runtime._schedule_build(vault, freshness_stamp="newer-key")
+    newer_ended.set()
+    slow.join(10)
+    working_set_runtime.join_builds(vault)
+
+    assert working_set_index.WorkingSetIndex(vault).freshness_stamp() == "newer-key"
+
+
 @pytest.mark.parametrize(("window", "cold"), [(0, False), (60, True)])
 def test_a_trigger_while_its_jobs_build_runs_leaves_one_rerun(tmp_path: Path, builds, window: float, cold: bool) -> None:
     """The running build may have read past the save that triggered it, so the save gets one more build.

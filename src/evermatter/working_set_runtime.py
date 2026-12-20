@@ -95,7 +95,8 @@ _COALESCE_WARNING_EMITTED = False
 #: per gap, and shorter than the usual quiet gap between bursts, so a lone save waits for nothing.
 WARM_COALESCE_SECONDS = 30.0
 WARM_COALESCE_ENV = "EVERMATTER_WARM_COALESCE_SECONDS"
-#: The setting's ceiling, ten default gaps: a gap is lag that every save pays, so a mistyped hour must not hold the maps behind.
+#: The setting's ceiling, ten default gaps: a gap is lag that every save pays, so a mistyped hour must not hold the maps
+#: behind. When it fires wrongly, an operator who wanted a longer gap gets 300 s and one warning; only CPU pays.
 WARM_COALESCE_MAX_SECONDS = 300.0
 
 
@@ -177,7 +178,7 @@ def activation_released_corpus_tasks() -> bool:
 
 #: The activation index builds a request holds back (`defer_index_refreshes`): each vault's first freshness key,
 #: and whether any of its triggers was cold.
-_DEFERRED_BUILDS: ContextVar[dict[Path, tuple[str, bool]] | None] = ContextVar(
+_DEFERRED_BUILDS: ContextVar[dict[Path, tuple[str, bool, float]] | None] = ContextVar(
     "activation_deferred_index_builds", default=None
 )
 
@@ -243,7 +244,7 @@ def defer_index_refreshes() -> Iterator[None]:
     if _DEFERRED_BUILDS.get() is not None:
         yield
         return
-    pending: dict[Path, tuple[str, bool]] = {}
+    pending: dict[Path, tuple[str, bool, float]] = {}
     repairs: set[Path] = set()
     token = _DEFERRED_BUILDS.set(pending)
     repair_token = _DEFERRED_LEXICAL_REPAIRS.set(repairs)
@@ -252,9 +253,9 @@ def defer_index_refreshes() -> Iterator[None]:
     finally:
         _DEFERRED_BUILDS.reset(token)
         _DEFERRED_LEXICAL_REPAIRS.reset(repair_token)
-        for root, (stamp, cold) in pending.items():
+        for root, (stamp, cold, at) in pending.items():
             try:
-                _schedule_build(root, freshness_stamp=stamp, cold=cold)
+                _schedule_build(root, freshness_stamp=stamp, cold=cold, triggered_at=at)
             except Exception:  # noqa: BLE001 - optional dispatch cannot replace the earned result
                 log.warning("deferred activation refresh could not start", exc_info=True)
         if repairs:
@@ -352,6 +353,8 @@ class _Pending:
     job: Callable[[], None] | None
     #: The newest non-empty freshness key a trigger brought; the index pass records it.
     stamp: str
+    #: When the trigger that brought `stamp` came, by `time.monotonic()`: a deferred trigger keeps its own time.
+    stamp_at: float
     #: When the entry was made, by `time.monotonic()`.
     since: float
     #: When the first cold trigger came, or None while no trigger was cold.
@@ -3012,6 +3015,7 @@ def _schedule_build(
     job: Callable[[], None] | None = None,
     label: str = "activation index",
     cold: bool = False,
+    triggered_at: float | None = None,
 ) -> None:
     """Run a cold or stale build away from the request thread, in the vault's one background slot.
 
@@ -3046,7 +3050,8 @@ def _schedule_build(
     shutdown binding and one thread name, and the fold reads cancellation through
     `foreground_priority.check_cancelled`.
     Inside `defer_index_refreshes`, an activation index trigger is held until
-    the request ends. A custom job writes its own sidecar, not the evidence that
+    the request ends, and keeps the time it came (`triggered_at`): a request
+    that ends late must not replace a newer key that another request brought. A custom job writes its own sidecar, not the evidence that
     the request holds back, so it is dispatched at once. `label` names the job
     in the log and in `background_build_state`.
     """
@@ -3054,8 +3059,12 @@ def _schedule_build(
     deferred = _DEFERRED_BUILDS.get()
     if deferred is not None and job is None:
         # Before the slot: a build that would start now could rewrite the evidence this request still reads.
-        first, was_cold = deferred.get(root, (freshness_stamp, False))
-        deferred[root] = (first, was_cold or cold)
+        # A request keeps the first key it read, as main's single-flight owner did, and that key's time.
+        held, was_cold, held_at = deferred.get(root, ("", False, 0.0))
+        if held or not freshness_stamp:
+            deferred[root] = (held, was_cold or cold, held_at)
+        else:
+            deferred[root] = (freshness_stamp, was_cold or cold, time.monotonic())
         return
     gap = warm_coalesce_seconds()  # outside the lock: its warning takes it
     with _CACHE_LOCK:
@@ -3065,9 +3074,12 @@ def _schedule_build(
         now = time.monotonic()
         jobs = _PENDING.setdefault(root, {})
         prior = jobs.get(label)
+        at = now if triggered_at is None else triggered_at
+        newer = bool(freshness_stamp) and (prior is None or at >= prior.stamp_at)
         jobs[label] = entry = _Pending(
             job=job,
-            stamp=freshness_stamp or (prior.stamp if prior is not None else ""),
+            stamp=freshness_stamp if newer else (prior.stamp if prior is not None else ""),
+            stamp_at=at if newer else (prior.stamp_at if prior is not None else 0.0),
             since=prior.since if prior is not None else now,
             cold_since=prior.cold_since if prior is not None and prior.cold_since is not None else (now if cold else None),
         )
@@ -3594,7 +3606,8 @@ def request_lookup_refresh(vault_root: Path, lookup: NameLookup) -> None:
     the vault itself.
     """
     if lookup.needs_build and _managed():
-        _schedule_build(vault_root, freshness_stamp=lookup.stamp)
+        # Cold: every caller is refused until this build lands, so the gap would only lengthen the refusal.
+        _schedule_build(vault_root, freshness_stamp=lookup.stamp, cold=True)
 
 
 def unevaluated_continuity(continuity: str | None) -> str:
