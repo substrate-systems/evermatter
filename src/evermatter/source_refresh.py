@@ -1758,7 +1758,8 @@ def contract() -> dict[str, Any]:
             REFRESHED: "the new items are saved; the message says how many",
             IMPORTING: "still saving; refresh again in a minute, or poll records.import status with "
                        "import.continuation",
-            UP_TO_DATE: "nothing new in what was fetched; nothing was written",
+            UP_TO_DATE: "nothing new in what was fetched; no item was saved, though duplicate marks may be, as "
+                        "saved_to_vault says",
             RETRY_LATER: "the provider asked to wait, Evermatter was busy, or another refresh of the connection was "
                          "running; refresh again after retry_after_seconds",
             IMPORT_FAILED: "saving stopped part-way; what was saved stays, and refreshing again retries the rest",
