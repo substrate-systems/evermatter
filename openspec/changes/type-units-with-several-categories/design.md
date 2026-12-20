@@ -34,7 +34,9 @@ An inventory of `src/evermatter` at this change's base found 76 places that read
 - An empty element (`[a, , b]`) is an error.
 - A bracket whose text breaks the grammar after splitting stays ordinary Markdown, as today, so workflow rows such as `[take: ]` remain untouched.
 - The canonical rendering writes `", "` between elements.
-- The CLI and REST accept text or an array of strings and retain support for encoded arrays and quoted strings. The adapter rejects other types before a writer can turn a number or an object into an unintended label. A caller with a numeric label must send it as text. A false refusal costs that caller one retry.
+- The CLI and REST accept text or an array of strings. Both retain support for encoded arrays and quoted strings.
+- The adapter preserves text such as `true`. Each category must still start with a Unicode letter and pass the category grammar.
+- The adapter rejects other input types before the writer can turn a number or object into an unintended label. A false refusal costs the caller one retry.
 
 **What starts to parse differently:**
 - A compact line whose bracket holds comma-separated valid labels, such as `- [Alice, Bob] met`, becomes a unit. A one-label line such as `- [Alice] met` already is one, so this keeps the grammar consistent.
