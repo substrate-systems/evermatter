@@ -13,6 +13,8 @@
 - [x] 2.5 Keep `basis` in the compact reply.
 - [x] 2.6 Add the incidental-shared-word regression case with planted vectors, and update the tests that pin the summed ranking.
 
+- [ ] 2.7 Add `profile_lexical_support_floor` (0.45, 0..1) to the activation conventions and let a keyword match select a scored page only at or above it, with the cosine in `basis`.
+
 ## 3. Proof
 
 - [ ] 3.1 Run the D1 arm on the frozen fixture, judge it against 1.2 as the design's bar says, and record the run in the eval-runs collection.
