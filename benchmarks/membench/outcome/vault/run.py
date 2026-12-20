@@ -344,7 +344,7 @@ def session_prefix(
         model,
         "--no-session-persistence",
         "--max-budget-usd",
-        f"{budget_usd:g}",
+        str(budget_usd),
     ]
 
 
@@ -656,6 +656,19 @@ class Budget:
         self.spent_usd += committed_usd(session)
 
 
+@contextlib.contextmanager
+def exclusive(path: Path, conflict: BaseException) -> Iterator[None]:
+    """Keep one writer for the file's lifetime, even across simultaneous CLI invocations."""
+    import fcntl
+
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise conflict from error
+        yield
+
+
 def run_arm(
     run_dir: Path,
     arm: dict,
@@ -697,7 +710,7 @@ def run_arm(
                 build,
                 source=source,
                 arm_env=arm["env"],
-                revision=record.checkout_state()["product_revision"],
+                revision=record.checkout_state(require_checkout=True)["product_revision"],
             )
         else:
             directory, build = frozen_build
@@ -934,16 +947,17 @@ def run(
             raise SystemExit(f"not playable: {', '.join(refused)}")
         chosen = [case for case in chosen if case["id"] in case_ids]
     chosen = chosen[:limit] if limit else chosen
-    checkout = record.checkout_state()
+    uses_build = comparison_draw is not None or any(arm.get("build") for arm in arms)
+    checkout = record.checkout_state(require_checkout=uses_build)
+    if uses_build and checkout["product_dirty"]:
+        raise SystemExit(
+            "run both comparison arms and build their pages on the same clean checkout"
+        )
     identities = suite.input_digests(the_suite, {arm["inputs"] for arm in arms})
     frozen_build = None
     if comparison_draw is not None:
         from . import pages
 
-        if checkout["product_dirty"]:
-            raise SystemExit(
-                "run both comparison arms and build their pages on the same clean checkout"
-            )
         arm = arms[0]
         frozen_build = pages.checked_build(pages.BUILD_SUBJECT_PAGES, comparison_draw)
         pages.require_compatible(
@@ -992,50 +1006,52 @@ def run(
             "excluded": excluded,
         },
     }
-    path = run_dir / "outcome.json"
-    if path.exists():
-        record.require_same_run(
-            path, json.loads(path.read_text()), now, record.IDENTITY_KEYS + RUN_KEYS
+    # Different draws can use one build. The run's ledger and pending cases need their own lock.
+    with exclusive(run_dir / "run.lock", SystemExit(f"another invocation owns run {run_id}")):
+        path = run_dir / "outcome.json"
+        if path.exists():
+            record.require_same_run(
+                path, json.loads(path.read_text()), now, record.IDENTITY_KEYS + RUN_KEYS
+            )
+        else:
+            _write(path, now)
+        budget = Budget(
+            total_budget_usd,
+            committed_total(session_files.read(run_dir), budget_usd),
         )
-    else:
-        _write(path, now)
-    budget = Budget(
-        total_budget_usd,
-        committed_total(session_files.read(run_dir), budget_usd),
-    )
-    started = time.monotonic()
-    sessions = 0
-    for arm in arms:
-        records = run_arm(
-            run_dir,
-            arm,
-            chosen,
-            the_suite,
-            budget,
-            input_identity=identities[arm["inputs"]],
-            frozen_build=frozen_build if arm.get("build") else None,
-            keep_work=keep_work,
-            model=model,
-            effort=effort,
-            budget_usd=budget_usd,
-            timeout=timeout,
+        started = time.monotonic()
+        sessions = 0
+        for arm in arms:
+            records = run_arm(
+                run_dir,
+                arm,
+                chosen,
+                the_suite,
+                budget,
+                input_identity=identities[arm["inputs"]],
+                frozen_build=frozen_build if arm.get("build") else None,
+                keep_work=keep_work,
+                model=model,
+                effort=effort,
+                budget_usd=budget_usd,
+                timeout=timeout,
+            )
+            sessions += len(records)  # sessions on disk, earlier calls' included
+            played = {r["case"] for r in records}
+            if (
+                not keep_work
+                and played == {c["id"] for c in chosen}
+                and all(r["status"] != "unknown" for r in records)
+            ):
+                # Every case of this call has a usable session; the next call prepares a fresh copy if it needs one.
+                arm_dir = run_dir / "arms" / arm["code"]
+                for name in ("work", "golden"):
+                    shutil.rmtree(arm_dir / name, ignore_errors=True)
+                if (arm_dir / "prepare.json").exists():
+                    (arm_dir / "prepare.json").rename(arm_dir / "prepare.done.json")
+        print(
+            f"{sessions} sessions recorded for {len(chosen)} cases on {len(arms)} arms, this call took {round(time.monotonic() - started)} s; "
+            f"${round(budget.spent_usd, 4)} of the run's ${total_budget_usd:g} committed",
+            flush=True,
         )
-        sessions += len(records)  # sessions on disk, earlier calls' included
-        played = {r["case"] for r in records}
-        if (
-            not keep_work
-            and played == {c["id"] for c in chosen}
-            and all(r["status"] != "unknown" for r in records)
-        ):
-            # Every case of this call has a usable session; the next call prepares a fresh copy if it needs one.
-            arm_dir = run_dir / "arms" / arm["code"]
-            for name in ("work", "golden"):
-                shutil.rmtree(arm_dir / name, ignore_errors=True)
-            if (arm_dir / "prepare.json").exists():
-                (arm_dir / "prepare.json").rename(arm_dir / "prepare.done.json")
-    print(
-        f"{sessions} sessions recorded for {len(chosen)} cases on {len(arms)} arms, this call took {round(time.monotonic() - started)} s; "
-        f"${round(budget.spent_usd, 4)} of the run's ${total_budget_usd:g} committed",
-        flush=True,
-    )
-    return run_dir
+        return run_dir

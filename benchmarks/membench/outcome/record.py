@@ -40,17 +40,25 @@ def require_same_run(path: Path, stored: dict, now: dict, keys: Iterable[str]) -
             )
 
 
-def checkout_state(repo: Path = REPO_ROOT) -> dict:
+def checkout_state(repo: Path = REPO_ROOT, *, require_checkout: bool = False) -> dict:
     """The product checkout under test: its commit, the tags on that commit, and whether it has changes."""
 
     def git(*args: str) -> str:
         done = subprocess.run(  # noqa: S603 - fixed argv
             ["git", "-C", str(repo), *args], capture_output=True, text=True
         )
+        if require_checkout and done.returncode:
+            raise SystemExit(f"cannot verify the product checkout with git {args[0]} in {repo}")
         return done.stdout.strip()
 
+    # A source archive inside another repository can otherwise inherit its enclosing revision.
+    if require_checkout and Path(git("rev-parse", "--show-toplevel")).resolve() != repo.resolve():
+        raise SystemExit(f"the product directory is not the Git checkout root: {repo}")
+    revision = git("rev-parse", "--verify", "HEAD")
+    if require_checkout and not revision:
+        raise SystemExit(f"cannot verify the product revision in {repo}")
     return {
-        "product_revision": git("rev-parse", "HEAD"),
+        "product_revision": revision,
         "product_tags": git("tag", "--points-at", "HEAD").split(),
         "product_dirty": bool(git("status", "--porcelain")),
     }

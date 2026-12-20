@@ -8,10 +8,8 @@ names that digest in its top-level ``builds`` object, and arm W verifies it befo
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import hashlib
 import json
-import os
 import shutil
 import sys
 import tempfile
@@ -64,7 +62,10 @@ class BuildSettings:
 
 def _write(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    # A failed settlement must leave the pre-launch reservation readable.
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    temporary.replace(path)
 
 
 def _read(path: Path) -> dict:
@@ -364,6 +365,23 @@ def _pass_record(
     transcript = session_dir / "transcript.jsonl"
     log = QuestionLog(question_id=f"subject-pages-pass-{number}", index=0)
     started = time.monotonic()
+    before = budget.spent_usd
+    receipt = session_dir / "session.json"
+    pending = {
+        "pass": number,
+        "kind": kind,
+        "subjects": subjects,
+        "status": "reserved",
+        "cost_usd": None,
+        "spend_verified": False,
+        "budget_debit_usd": reserved,
+        "budget_usd": reserved,
+        "transcript": str(transcript.relative_to(build_dir)),
+    }
+    _write(receipt, pending)
+    sessions.append(pending)
+    budget.spent_usd = before + reserved
+    interrupted = None
     failure = None
     status = None
     reply = None
@@ -384,7 +402,10 @@ def _pass_record(
         finally:
             log.seconds = round(time.monotonic() - started, 1)
             status = session.close()
-    except (Exception, SystemExit) as error:  # noqa: BLE001 - any aborted session leaves spend unverified
+    except KeyboardInterrupt as error:
+        interrupted = error
+        failure = "session interrupted"
+    except (Exception, SystemExit) as error:  # noqa: BLE001 - settle the pass before refusing publication
         failure = f"session failed ({type(error).__name__})"
     finally:
         mcp_config.unlink(missing_ok=True)
@@ -395,33 +416,31 @@ def _pass_record(
     except (OSError, ValueError, AttributeError, TypeError) as error:
         failure = failure or f"session trace could not be read ({type(error).__name__})"
 
+    # A transport fault or nonzero exit can follow a verifiable terminal estimate.
     cost = None
-    if failure is None:
-        results = traced["results"]
-        if status != 0:
-            failure = f"session exited with status {status}"
-        elif log.results != 1 or len(results) != 1:
-            failure = "session needs exactly one terminal result to verify spend"
-        elif (
-            not log.init
-            or billing.of_key_source(log.init.get("apiKeySource")) != "subscription"
-            or log.harness_faults
-        ):
-            failure = "session did not verify its launch and billing context"
+    results = traced.get("results", [])
+    if len(results) != 1:
+        failure = failure or "session needs exactly one terminal result to verify spend"
+    elif not log.init or billing.of_key_source(log.init.get("apiKeySource")) != "subscription":
+        failure = failure or "session did not verify its launch and billing context"
+    else:
+        amount = results[0]["total_cost_usd"]
+        if type(amount) not in (int, float) or not 0 <= amount <= sys.float_info.max:
+            failure = failure or "terminal result did not report a finite nonnegative cost"
         else:
-            amount = results[0]["total_cost_usd"]
-            if type(amount) not in (int, float) or not 0 <= amount <= sys.float_info.max:
-                failure = "terminal result did not report a finite nonnegative cost"
-            else:
-                cost = amount
+            cost = amount
 
     # The CLI checks its limit between turns, so even the final result can exceed the reservation.
     debit = reserved if cost is None else cost
-    budget.spent_usd += debit
+    budget.spent_usd = before + debit
     paths = []
     possible = {*allowed, "StructuredOutput"} if choosing else set(allowed)
     if failure is None:
-        if debit > reserved or not budget.admits(0):
+        if status != 0:
+            failure = f"session exited with status {status}"
+        elif log.results != 1 or log.harness_faults:
+            failure = "session did not verify its launch and terminal result"
+        elif debit > reserved or not budget.admits(0):
             failure = "reported cost exceeded the pass or build budget"
         elif log.faults:
             failure = "session reported a terminal error"
@@ -434,26 +453,24 @@ def _pass_record(
                 failure = f"session has an invalid create receipt ({type(error).__name__})"
 
     record = {
-        "pass": number,
-        "kind": kind,
-        "subjects": subjects,
+        **pending,
         "status": "failed" if failure else ("answered" if reply else "unanswered"),
         "choice": traced.get("structured_output") if choosing else None,
         "created": paths,
         "cost_usd": cost,
         "spend_verified": cost is not None,
         "budget_debit_usd": debit,
-        "budget_usd": reserved,
         "exit_status": status,
         "failure": failure,
         "tokens": log.usage,
         "seconds": log.seconds,
-        "transcript": str(transcript.relative_to(build_dir)),
         "log": {**asdict(log), "notional_cost_usd": cost},
     }
-    sessions.append(record)
-    _write(session_dir / "session.json", record)
+    _write(receipt, record)
+    sessions[-1] = record
     _write(session_dir / "trace.json", traced)
+    if interrupted is not None:
+        raise interrupted
     if failure:
         raise BuildError(f"subject pages pass {number}: {failure}; see {session_dir}")
     return record
@@ -511,6 +528,9 @@ def build_pages(
     run.check_usd("--budget-usd-per-pass", settings.budget_usd_per_pass)
     if not run.subscription_declared():
         raise BuildError(f"set {billing.ENV_VAR}=subscription to build subject pages")
+    checkout = outcome_record.checkout_state(require_checkout=True)
+    if checkout["product_dirty"]:
+        raise BuildError("build subject pages from a clean product checkout")
     root = run.refuse_unsafe_out_dir(pages_root())
     source = suite.frozen_identity(inputs)
     peak_gib = state.preparation_disk_gib(inputs)
@@ -520,7 +540,7 @@ def build_pages(
     budget = run.Budget(total_usd=total_budget_usd, spent_usd=0)
     sessions: list[dict] = []
     record: dict = {
-        **outcome_record.checkout_state(),
+        **checkout,
         "settings": asdict(settings),
         "snapshot_sha256": source["snapshot_sha256"],
         "source": source,
@@ -651,10 +671,10 @@ def build_pages(
         target = root / digest
         build_dir.rename(target)
         return target
-    except (Exception, SystemExit) as error:
+    except (Exception, SystemExit, KeyboardInterrupt) as error:
         record.update(sessions=sessions, budget_committed_usd=budget.spent_usd, refusal=str(error))
         _write(build_dir / "build-refused.json", record)
-        if isinstance(error, BuildError):
+        if isinstance(error, (BuildError, KeyboardInterrupt)):
             raise
         raise BuildError(str(error)) from error
 
@@ -713,8 +733,10 @@ def require_compatible(
 ) -> None:
     if record.get("source") != source or record.get("arm_env") != arm_env:
         raise BuildError("rebuild subject pages from this arm's frozen inputs and environment")
-    if record.get("product_revision") != revision or (
-        clean and record.get("product_dirty") is not False
+    if (
+        not revision
+        or record.get("product_revision") != revision
+        or (clean and record.get("product_dirty") is not False)
     ):
         raise BuildError("rebuild subject pages on the matching product revision and checkout")
     _work_path(directory, record)
@@ -725,12 +747,9 @@ def working_copy(directory: Path, record: dict, *, keep: bool = False):
     """Serve the copy at its original state identity, with one active draw per build."""
     work = _work_path(directory, record)
     slot = work.parent
-    lock_path = directory / "serve.lock"
-    with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "rb") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise BuildError("another draw is serving this subject-pages build") from error
+    with run.exclusive(
+        directory / "serve.lock", BuildError("another draw is serving this subject-pages build")
+    ):
         if state.server_alive(work):
             raise BuildError("an earlier draw's server still holds this subject-pages build")
         # Product state includes the resolved vault path. Keep that identity and restore the same bytes

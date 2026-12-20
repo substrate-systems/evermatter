@@ -178,7 +178,7 @@ def _build_harness(monkeypatch, *, over_cap=1, mutate=None, create=True):
     monkeypatch.setattr(
         run.record,
         "checkout_state",
-        lambda: {"product_revision": "a" * 40, "product_dirty": False, "product_tags": []},
+        lambda **_: {"product_revision": "a" * 40, "product_dirty": False, "product_tags": []},
     )
     # This harness never starts an actor and pytest may itself live below a checkout.
     monkeypatch.setattr(run, "refuse_unsafe_out_dir", lambda path: path)
@@ -460,6 +460,16 @@ def test_comparison_preflights_both_arms_without_opening_a_decision_set(tmp_path
     plays = []
 
     def play(_run, arm, chosen, *_args, **_kwargs):
+        if arm["code"] == "W":
+            with pytest.raises(SystemExit, match="another invocation owns run"):
+                run.run(
+                    _run.name,
+                    codes=["W"],
+                    case_ids=None,
+                    limit=None,
+                    total_budget_usd=1.0,
+                    comparison_draw=built.name,
+                )
         plays.append((arm["code"], [case["id"] for case in chosen]))
         return []
 
@@ -806,7 +816,7 @@ def test_overrun_keeps_the_actual_cost_without_publishing(
         ({"total_cost_usd": float("nan")}, 0, "finite nonnegative cost"),
         ({"total_cost_usd": float("inf")}, 0, "finite nonnegative cost"),
         ({"total_cost_usd": "0"}, 0, "finite nonnegative cost"),
-        ({"total_cost_usd": 0.01}, 7, "exited with status 7"),
+        ({"total_cost_usd": 0.60}, 7, "exited with status 7"),
     ],
 )
 def test_builder_refuses_unaccounted_spend_and_keeps_failed_pass(
@@ -848,13 +858,53 @@ def test_builder_refuses_unaccounted_spend_and_keeps_failed_pass(
     assert len(sessions) == 1
     (staged,) = (tmp_path / "out" / "pages").iterdir()
     refusal = json.loads((staged / "build-refused.json").read_text())
-    assert refusal["budget_committed_usd"] == 0.5
+    expected_cost = 0.60 if status == 7 else None
+    debit = 0.5 if expected_cost is None else expected_cost
+    assert refusal["budget_committed_usd"] == debit
     (failed,) = refusal["sessions"]
     assert failed["status"] == "failed"
-    assert failed["cost_usd"] is None
-    assert failed["spend_verified"] is False
-    assert failed["budget_debit_usd"] == 0.5
+    assert failed["cost_usd"] == expected_cost
+    assert failed["spend_verified"] is (expected_cost is not None)
+    assert failed["budget_debit_usd"] == debit
     assert json.loads((staged / "sessions" / "pass-1" / "session.json").read_text()) == failed
+
+
+def test_interrupted_builder_keeps_the_exact_prelaunch_reservation(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspace, "RUN_ROOT", tmp_path / "out")
+    sessions, _ = _build_harness(monkeypatch)
+    cap = 1.23456789
+    observed = {}
+
+    class Interrupted(run.ClaudeSession):
+        def __init__(self, argv, env, cwd, transcript, **kwargs):
+            observed.update(json.loads((transcript.parent / "session.json").read_text()))
+            super().__init__(argv, env, cwd, transcript, **kwargs)
+
+        def send(self, *_args):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(run, "ClaudeSession", Interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        pages.build_pages(
+            _inputs(tmp_path),
+            ARM_ENV,
+            pages.BuildSettings(4, 4, cap),
+            model="builder",
+            effort="high",
+            total_budget_usd=cap,
+        )
+    (session,) = sessions
+    assert float(session.argv[session.argv.index("--max-budget-usd") + 1]) == cap
+    assert observed["budget_debit_usd"] == cap
+    assert observed["cost_usd"] is None
+    refusal = json.loads((session.cwd.parent / "build-refused.json").read_text())
+    assert refusal["budget_committed_usd"] == cap
+    assert refusal["sessions"][0]["cost_usd"] is None
+
+
+def test_source_archive_cannot_inherit_a_clean_product_revision(tmp_path):
+    with pytest.raises(SystemExit, match="product"):
+        run.record.checkout_state(tmp_path, require_checkout=True)
 
 
 @pytest.mark.parametrize(("cost", "total"), [(0, 0.5), (0.13454, 0.63451)])
