@@ -36,7 +36,7 @@ from typing import Any, NamedTuple
 
 from rpds import HashTrieMap, HashTrieSet
 
-from . import catalogue_native, catalogue_statistics, change_journal
+from . import catalogue_listing, catalogue_native, catalogue_statistics, change_journal
 from .governance.principal import owner_local_thread
 
 log = logging.getLogger(__name__)
@@ -229,6 +229,7 @@ class Model:
     corpus: catalogue_statistics.Corpus | catalogue_native.Corpus | None = field(default=None, repr=False)
     # A second publication can advance the derived rows alone while the index still needs the save.
     activation_change: tuple[int, frozenset[str]] | None = None
+    listing: catalogue_listing.Cache = field(default_factory=catalogue_listing.Cache, compare=False, repr=False)
 
     def base_sizes(self) -> dict[str, int]:
         sizes = {
@@ -241,6 +242,7 @@ class Model:
 
     def bytes_by_structure(self) -> dict[str, int]:
         sizes = Counter(self.base_sizes())
+        sizes["skills"] = self.listing.size()
         with self.verdicts_lock:
             for table in self.verdicts.values():
                 sizes.update(table.bytes_by_structure())
@@ -1432,6 +1434,7 @@ def _vault_status(vault: _Vault) -> dict[str, Any]:
         "tombstones": model.tombstones,
         "bytes": sum(sizes.values()),
         "bytes_by_structure": sizes,
+        "skills_listing": model.listing.status(),
         "keys": len(model.verdicts),
         **counters,
     }
@@ -1614,6 +1617,7 @@ def _patched(
         now, sequence, model.epoch, ids, model.pages.updated(rows), entries, tombstones, changed, moved, size,
         _carried(model, ids, changed | affected, moved, corpus), id_epoch=model.id_epoch, corpus=corpus,
         declarations=declarations, ownership_paths=ownership_paths,
+        listing=model.listing.carried(changed | affected, moved),
         activation_change=(model.generation.audit_point, audited)
         if now.audit_point != model.generation.audit_point else model.activation_change,
     )
@@ -1723,6 +1727,11 @@ def _charge(vault: _Vault, model: Model) -> None:
         vault.model = None
         vault.charged = 0
         return
+    listing_size = model.listing.size()
+    if cap is not None and size + listing_size > cap:
+        model.listing.forget()
+    else:
+        size += listing_size
     with model.verdicts_lock:
         charges = {key: sum(table.bytes_by_structure().values()) for key, table in model.verdicts.items()}
         size += sum(charges.values())

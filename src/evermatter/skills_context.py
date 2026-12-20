@@ -278,7 +278,11 @@ def compile_listing(
     With `behind`, the caller cannot confirm that the stored rows show every committed skill write: the block lists
     what they hold in state `behind`, with a `note` saying so, and is never `unchanged`, so a caller holds none of it.
     """
-    conventions = activation_conventions.load_conventions(root).conventions
+    from . import catalogue_listing, catalogue_read_model
+    from .collection_store import connection
+
+    registry = activation_conventions.load_conventions(root)
+    conventions = registry.conventions
     max_chars = conventions.budget("skills_max_chars")
     summary_chars = conventions.budget("skill_summary_max_chars")
     turn_chars = conventions.budget("skills_turn_max_chars")
@@ -295,6 +299,18 @@ def compile_listing(
     finally:
         if own_catalogue:
             catalogue.close()
+
+    pinned = None
+    cached = None
+    if isinstance(catalogue, context_catalogue.ContextCatalogue):
+        pinned = catalogue_listing.key_for(root, caller, registry, native, pending, (*skills, *collections))
+    if pinned is not None:
+        model, key = pinned
+        cached = model.listing.lookup(root, model, key)
+        if cached is not None and catalogue_read_model.mode() != catalogue_read_model.PARITY:
+            # finish() mutates this request's block and units, including on an unchanged generation.
+            listing = copy.deepcopy(cached.listing)._replace(caller=caller)
+            return _for_session(listing, known_generation, behind)
 
     def candidate_of(item: dict[str, Any], entry: Any) -> _Candidate:
         # Egress reads the whole authored text that any served field is cut from, `when` included.
@@ -314,12 +330,20 @@ def compile_listing(
         )
         for entry in sorted(collections, key=lambda entry: (entry.title, entry.path))
     ]
-    # The listing reads no turn data, so an owner's kept verdicts hold from one request to the next while every input
-    # of them does (`egress.HeldVerdicts`). A restricted caller decides each unit live. Terminal egress (`guard_block`)
-    # never opts in: the guard decides the served units afresh, and a Records manifest or a unit that links another
-    # page is never held, because its verdict reads more than its own page.
-    held = None if caller.restricted else egress.HeldUnits(_HELD, [c.signature for c in candidates])
-    verdicts = egress.classify_units(root, [candidate.unit() for candidate in candidates], purpose=caller.purpose, held=held)
+    units = [candidate.unit() for candidate in candidates]
+    proof = None
+    if pinned is None or cached is not None:
+        held = None if caller.restricted else egress.HeldUnits(_HELD, [c.signature for c in candidates])
+        verdicts = egress.classify_units(root, units, purpose=caller.purpose, held=held)
+    else:
+        contexts = []
+        with connection.recording_releases(transaction=model.generation.txn) as records:
+            verdicts = egress.classify_units(root, units, purpose=caller.purpose, observe=contexts.append)
+        # Withheld units must get their own disclosure receipt on every request.
+        if contexts and all(verdict == egress.UNIT_KEPT for verdict in verdicts):
+            proof = catalogue_listing.dependencies(
+                root, model, units, contexts[0], records, {entry.path for entry in collections},
+            )
     admitted = [candidate for candidate, verdict in zip(candidates, verdicts, strict=True) if verdict == egress.UNIT_KEPT]
     block = _empty()
     served: list[dict[str, Any]] = []
@@ -347,21 +371,33 @@ def compile_listing(
     # What this generation offers, held before an unchanged block empties its items: the served-context record keeps
     # it once per generation, and an unchanged response is the first to see a generation that a release left unrecorded.
     offered = [c.item["ref"] for c in (*listed, *named) if c.item["kind"] == vault_skills.KIND_SKILL]
-    if behind:
-        block["state"] = BEHIND
-        block["note"] = _behind_note()
-    if block["state"] == "ready" and known_generation == block["generation"]:
-        # The caller holds exactly these items: repeat none of them, and keep the count they were chosen with.
-        block.update(state="unchanged", items=[])
-        block.pop("names", None)
-        served = []
-    elif block["items"] or named:
+    if block["items"] or named:
         block["advice"] = _advice()
         if named:
             block["names_advice"] = _names_advice()
         # Terminal egress decides the whole unit each name comes from, so a name never outlives its page's release.
         served.extend(candidate.unit() for candidate in named)
-    return Listing(root, caller, block, served, offered, unlisted, turn_chars)
+    listing = Listing(root, caller, block, served, offered, unlisted, turn_chars)
+    if cached is not None:
+        if cached.listing != listing._replace(caller=None):
+            catalogue_read_model.record_difference(root, "skills", [(len(cached.listing.served), len(served))])
+    elif proof is not None:
+        catalogue_listing.remember(model, key, listing, proof)
+    return _for_session(listing, known_generation, behind)
+
+
+def _for_session(listing: Listing, known_generation: str | None, behind: bool) -> Listing:
+    block = listing.block
+    if behind:
+        block["state"] = BEHIND
+        block["note"] = _behind_note()
+    elif block["state"] == "ready" and known_generation == block["generation"]:
+        # Keep offered refs even when the caller already has this generation.
+        block.update(state="unchanged", items=[])
+        for field in ("names", "advice", "names_advice"):
+            block.pop(field, None)
+        return listing._replace(served=[])
+    return listing
 
 
 def overflows(listing: Listing) -> bool:

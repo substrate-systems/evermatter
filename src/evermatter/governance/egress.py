@@ -5249,6 +5249,7 @@ def classify_units(
     purpose: str | None = None,
     held: HeldUnits | None = None,
     whole_pages: bool = False,
+    observe: Callable[[_PacketRelease | None], None] | None = None,
 ) -> list[str]:
     """What the working-set guard would do with each would-be packet unit,
     decided in one pass by the rule `guard_working_set` applies to `units`.
@@ -5272,6 +5273,8 @@ def classify_units(
         return [UNIT_WITHHELD_SILENTLY] * len(units)
     if held is None or whole_pages:  # a held verdict was decided without `whole_pages`
         verdicts, ctx = _decide_units(root, units, policy, release_gate_active, who, purpose)
+        if observe is not None:
+            observe(ctx)
         if not whole_pages or ctx is None:
             return verdicts
         return [

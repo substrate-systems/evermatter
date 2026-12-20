@@ -687,6 +687,92 @@ def test_a_commit_to_one_collection_decides_again_only_that_collections_pages(st
     assert again & kept <= {WORK_MANIFEST} | after.changed
 
 
+@pytest.mark.parametrize("file_manifest", [False, True])
+def test_the_skills_listing_reuses_only_current_verdicts_across_turns_and_saves(store_served, monkeypatch, file_manifest):
+    from evermatter import skills_context, working_set_index
+    from evermatter.governance import egress
+
+    root = store_served
+    path = "Knowledge Base/Skills/harbour/SKILL.md"
+    skill = b"---\nname: harbour\ndescription: Check ferry times.\n---\n# Harbour\n\nRead the schedule.\n"
+    store_commit(root, puts=(write.PagePut(path, skill),))
+    if not file_manifest:
+        # The migration fixture built these anchors before its service could read the store.
+        _built(root).close()
+    else:
+        context_catalogue.fold_paths(root, [path])
+    settled(root)
+    if not file_manifest:
+        # The migration fixture also has a file-backed collection, outside both store journals.
+        monkeypatch.setattr(skills_context, "_records_manifest_paths", lambda root: [WORK_MANIFEST])
+    decided = []
+    classify = egress._decide_units
+
+    def observe(root, units, *args, **kwargs):
+        decided.extend(units)
+        return classify(root, units, *args, **kwargs)
+
+    monkeypatch.setattr(egress, "_decide_units", observe)
+
+    def serve(**kwargs):
+        with request_scope(owner_principal()), read.request_snapshot(root):
+            caller = context_views.CallerView.current(root)
+            return skills_context.compile_block(root, caller, **kwargs)
+
+    first = serve()
+    assert any(item["name"] == "harbour" for item in first["items"]), first
+    assert decided
+    decided.clear()
+    store_commit(root, puts=(write.PagePut(GAMMA, page("Gamma")),))
+    settled(root)
+    assert serve(known_generation=first["generation"])["state"] == "unchanged"
+    assert serve(known_generation=first["generation"], behind=True)["items"] == first["items"]
+    assert serve() == first
+    assert all(unit["provenance"]["path"] != path for unit in decided)
+    if file_manifest:
+        assert decided
+    else:
+        assert not decided and crm.status(root)["skills_listing"]["hits"] == 3
+        assert any(item["name"] == "Work" for item in first["items"]), first
+        work = store_rows(root, "SELECT collection_id FROM collections WHERE manifest_path = ?", WORK_MANIFEST)[0][0]
+        store_call(root, "record_memory", action="append", collection=work,
+                   item={"title": "New crossing", "count": 1}, why="seed")
+        settled(root)
+        assert serve() == first
+        assert decided and crm.status(root)["skills_listing"]["collection_changed"] >= 1
+    decided.clear()
+    assert not any(item["name"] == "harbour" for item in serve(native={"harbour"})["items"])
+    updated = skill.replace(b"ferry", b"crossing")
+    store_commit(root, puts=(write.PagePut(path, updated),))
+    context_catalogue.fold_paths(root, [path])
+    settled(root)
+    if not file_manifest:
+        # Today's fold strips wikilinks. Supply a linked catalogue row to exercise the listing's release proof.
+        entries = context_catalogue.ContextCatalogue.entries_by_id
+
+        def linked_rows(catalogue, paths):
+            return [
+                replace(row, description="Check [[Gamma]] crossing times.") if row.path == path else row
+                for row in entries(catalogue, paths)
+            ]
+
+        monkeypatch.setattr(context_catalogue.ContextCatalogue, "entries_by_id", linked_rows)
+    with closing(working_set_index.WorkingSetIndex(root)) as index:
+        index.rebuild()
+    assert serve(known_generation=first["generation"])["generation"] != first["generation"]
+    assert decided
+    if not file_manifest:
+        decided.clear()
+        linked = serve()
+        assert "[[Gamma]]" in linked["items"][0]["summary"]
+        assert not decided
+        store_commit(root, puts=(write.PagePut(GAMMA, page("Gamma", "The winter schedule.")),))
+        settled(root)
+        assert serve() == linked
+        assert decided
+        assert crm.status(root)["skills_listing"]["page_changed"] >= 1
+
+
 def test_a_warm_task_handle_only_revisits_live_paths(store_served, monkeypatch):
     root = store_served
     catalogue = entries_of(root, settled(root), (PLAN_ENTRY,))
