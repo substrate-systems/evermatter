@@ -304,6 +304,8 @@ def background_build_state(vault_root: Path) -> dict[str, object]:
 _CACHE_LOCK = threading.Lock()
 _PACKET_CACHE: OrderedDict[tuple, tuple[dict[str, Any], tuple[str, str]]] = OrderedDict()
 _BUILDS: dict[Path, threading.Thread] = {}
+# A save can publish the page and its derived search rows separately. Keep only the latest waiting stamp.
+_PUBLICATIONS: dict[Path, str] = {}
 #: When the build in a vault's slot started, which job it runs, and how the last ones failed.
 _BUILD_RECORD = build_record.BuildRecord()
 _BUILD_SHUTDOWNS: dict[Path, threading.Event] = {}
@@ -1145,6 +1147,7 @@ def reset_caches_for_tests(*, packets_only: bool = False) -> None:
         if packets_only:
             return
         _BUILDS.clear()
+        _PUBLICATIONS.clear()
         _BUILD_SHUTDOWNS.clear()
         _REEMBED_SCHEDULED.clear()
         _INLINE_LOCKS.clear()
@@ -2906,6 +2909,15 @@ def join_builds(vault_root: Path) -> None:
         thread.join()
 
 
+def refresh_after_publication(root: Path) -> None:
+    """Share the managed build slot and use the same store stamp as the next activation."""
+    if _managed() and not working_set_index.disabled():
+        from .vault_store import read
+
+        stamp = name_lookup_stamp(read.recall_checkpoint(root, "kb"))
+        _schedule_build(root, freshness_stamp=stamp, publication=True)
+
+
 def _warm_index(root: Path, freshness_stamp: str, stop: threading.Event | None) -> None:
     """The default background pass: bring the activation index up to the vault."""
     from . import runtime_resources
@@ -2924,6 +2936,7 @@ def _schedule_build(
     freshness_stamp: str = "",
     job: Callable[[], None] | None = None,
     label: str = "activation index",
+    publication: bool = False,
 ) -> None:
     """Single-flight a cold or stale build away from the request thread.
 
@@ -2950,39 +2963,62 @@ def _schedule_build(
     pending = _DEFERRED_BUILDS.get()
     with _CACHE_LOCK:
         stop = _BUILD_SHUTDOWNS.get(root)
-        if (stop is not None and stop.is_set()) or root in _BUILDS:
+        if stop is not None and stop.is_set():
+            return
+        if root in _BUILDS:
+            if publication:
+                _PUBLICATIONS[root] = freshness_stamp
             return
         if pending is not None and job is None:
             # Preserve the first dispatch's stamp, as the existing single-flight owner does.
             pending.setdefault(root, freshness_stamp)
             return
 
-    def _warm() -> None:
+    def _pass(stamp: str, build: Callable[[], None] | None, name: str) -> None:
         try:
             # A bulk pass: its walks yield to a request in flight, never under a lock one waits on.
             with foreground_priority.bulk(stop=stop):
-                if job is None:
-                    _warm_index(root, freshness_stamp, stop)
+                if build is None:
+                    _warm_index(root, stamp, stop)
                 else:
-                    job()
-            _BUILD_RECORD.succeeded(root, job=label)
+                    build()
+            _BUILD_RECORD.succeeded(root, job=name)
         except foreground_priority.BulkCancelled:
             _BUILD_RECORD.ended(root)
         except Exception as error:  # noqa: BLE001 - the optional stage stays soft-failing
-            _BUILD_RECORD.failed(root, error, job=label)
-            log.warning("%s background build failed", label, exc_info=True)
+            _BUILD_RECORD.failed(root, error, job=name)
+            log.warning("%s background build failed", name, exc_info=True)
         except BaseException:
             _BUILD_RECORD.ended(root)
             raise
-        finally:
+
+    def _warm() -> None:
+        stamp, build, name = freshness_stamp, job, label
+        try:
+            while True:
+                _pass(stamp, build, name)
+                with _CACHE_LOCK:
+                    latest = _PUBLICATIONS.pop(root, None)
+                    if latest is None or (stop is not None and stop.is_set()) or (build is None and latest == stamp):
+                        _BUILDS.pop(root, None)
+                        return
+                    stamp, build, name = latest, None, "activation index"
+                    _BUILD_RECORD.started(root, job=name)
+        except BaseException:
             with _CACHE_LOCK:
                 _BUILDS.pop(root, None)
+                _PUBLICATIONS.pop(root, None)
+            raise
 
     thread = threading.Thread(target=_warm, name="exomem-working-set-warm", daemon=True)
     with _CACHE_LOCK:
         # Register and start under the same lock so shutdown cannot join an unstarted thread.
         stop = _BUILD_SHUTDOWNS.get(root)
-        if (stop is not None and stop.is_set()) or root in _BUILDS:
+        if stop is not None and stop.is_set():
+            return
+        if root in _BUILDS:
+            if publication:
+                _PUBLICATIONS[root] = freshness_stamp
             return
         _BUILDS[root] = thread
         # Recorded when the slot is taken, so a reader never sees a scheduled build as not started.

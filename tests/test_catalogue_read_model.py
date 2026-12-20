@@ -232,6 +232,45 @@ def test_one_saved_page_builds_the_next_generation_from_that_page_alone(model_va
     assert {path for path, row in live_rows_with_stamp(after).items() if row.changed == after.sequence} == {GAMMA}
 
 
+def test_a_managed_save_advances_the_activation_index_from_the_followers_paths(
+    model_vault, writer, monkeypatch,  # noqa: F811
+):
+    from evermatter import find_corpus, working_set_index, working_set_runtime
+
+    root = model_vault
+    index = working_set_index.WorkingSetIndex(root)
+    index.rebuild()
+    before = settled(root)
+    observed = []
+    whole = []
+    delta = crm.activation_delta
+    listing = find_corpus.corpus_paths
+    catalogue = working_set_index.WorkingSetIndex._stored_catalogue
+
+    def consume(*args):
+        found = delta(*args)
+        observed.append(found)
+        return found
+
+    monkeypatch.setattr(crm, "activation_delta", consume)
+    monkeypatch.setattr(working_set_runtime, "_managed", lambda: True)
+    monkeypatch.setattr(find_corpus, "corpus_paths", lambda *a, **kw: whole.append("listing") or listing(*a, **kw))
+    monkeypatch.setattr(
+        working_set_index.WorkingSetIndex, "_stored_catalogue",
+        lambda self, conn: whole.append("catalogue") or catalogue(self, conn),
+    )
+    state = crm._vault(root)
+    state.idle.clear()
+    put(writer, GAMMA, page("Gamma"))
+    assert state.idle.wait(30)
+    working_set_runtime.join_builds(root)
+
+    assert state.model.generation.audit_point > before.generation.audit_point
+    assert (state.model.generation.audit_point, frozenset({GAMMA})) in observed
+    assert whole == []
+    assert index.freshness_stamp() == working_set_runtime.name_lookup_stamp(read.recall_checkpoint(root, "kb"))
+
+
 def live_rows_with_stamp(model):
     return {path: model.page(path) for path in model.ids if model.page_id(path) is not None}
 

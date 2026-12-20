@@ -1541,6 +1541,7 @@ def _patched_listing(
 ) -> tuple[_StoreListing, int] | None:
     """`held` brought to the store as it is now, reading only the pages that commits named since its
     point, with the store revision it was read at; None when the change log cannot vouch for that."""
+    from . import catalogue_read_model
     from .collection_store import connection
     from .context_catalogue import (
         _store_basis,  # noqa: PLC2701 - the store basis the context catalogue folds by
@@ -1551,7 +1552,9 @@ def _patched_listing(
         with read.snapshot(vault_root) as view:
             if _store_basis(vault_root, view) != held.basis:
                 return None
-            named = view.pages_changed_since(held.point)
+            named = catalogue_read_model.activation_delta(vault_root, held.basis.lineage, held.point, view)
+            if named is None:
+                named = view.pages_changed_since(held.point)
             if named is None:
                 return None
             reached, changed = named

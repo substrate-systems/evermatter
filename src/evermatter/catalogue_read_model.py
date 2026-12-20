@@ -222,6 +222,8 @@ class Model:
     declarations: HashTrieMap = field(default_factory=HashTrieMap, repr=False)
     ownership_paths: HashTrieMap = field(default_factory=HashTrieMap, repr=False)
     corpus: catalogue_statistics.Corpus | catalogue_native.Corpus | None = field(default=None, repr=False)
+    # A second publication can advance the derived rows alone while the index still needs the save.
+    activation_change: tuple[int, frozenset[str]] | None = None
 
     def page_id(self, path: str) -> int | None:
         """The page's ID while it is live in this generation, else None."""
@@ -1240,6 +1242,22 @@ def compare_paths(vault_root: Path, lane: str, model: Model, served: Set[str], t
     record_difference(vault_root, lane, sorted(pairs, key=repr))
 
 
+def activation_delta(
+    vault_root: Path, lineage: tuple[str, str], point: int, view: Any,
+) -> tuple[int, frozenset[str]] | None:
+    """Reuse the follower's path set only when it bridges both ends of this listing update."""
+    if mode() == OFF:
+        return None
+    vault = _vault(vault_root, create=False)
+    model = vault.model if vault is not None else None
+    if model is None or model.activation_change is None or model.generation.identity != lineage:
+        return None
+    previous, paths = model.activation_change
+    if previous != point or model.generation.audit_point != view.audit_point():
+        return None
+    return model.generation.audit_point, paths
+
+
 def wake(vault_root: Path) -> None:
     """Tell the vault's follower that something committed. Nothing happens with the switch `off`."""
     if mode() != OFF:
@@ -1430,7 +1448,7 @@ def _advance(vault: _Vault) -> None:
         if delta is None:
             _bulk_load(vault, view, values)
             return
-        changed, moved = delta
+        changed, moved, audited = delta
         lexical_rows = _lexical_rows(view.connection, changed)
         held = _store_held(view.connection, changed)
         entries = model.entries
@@ -1440,13 +1458,22 @@ def _advance(vault: _Vault) -> None:
             for path, found in _grouped(rows.rows).items():
                 entries = entries.insert(path, found)
         revisions = {row[0]: row for row in ownership.declaration_revisions(view.connection, moved)} if moved else {}
-        following = _patched(vault.root, model, now, changed, moved, lexical_rows, held, entries, revisions, view)
+        following = _patched(vault.root, model, now, changed, moved, lexical_rows, held, entries, revisions, view, audited)
         _publish(vault, following)
         if vault.model is not None and vault.model.compaction_due():
             _compact(vault, vault.model, view)
+    if vault.model is not None and mode() != OFF and (
+        model.generation.audit_point != now.audit_point or model.generation.lexical != now.lexical
+    ):
+        # Schedule after closing the follower's snapshot. A newer commit makes the consumer use its own log.
+        from . import working_set_runtime
+
+        working_set_runtime.refresh_after_publication(vault.root)
 
 
-def _delta(view: Any, model: Model, now: Generation, rows: Any) -> tuple[frozenset[str], frozenset[str]] | None:
+def _delta(
+    view: Any, model: Model, now: Generation, rows: Any,
+) -> tuple[frozenset[str], frozenset[str], frozenset[str]] | None:
     """The paths and collections that moved between `model` and `now`, or None when a source cannot vouch."""
     from . import lexstore
     from .collection_store import connection
@@ -1459,13 +1486,13 @@ def _delta(view: Any, model: Model, now: Generation, rows: Any) -> tuple[frozens
         return None
     if committed[0] != now.txn:
         return None
-    return frozenset(path for path in (*lexical, *audited[1], *rows.changed) if path), committed[1]
+    return frozenset(path for path in (*lexical, *audited[1], *rows.changed) if path), committed[1], audited[1]
 
 
 def _patched(
     root: Path, model: Model, now: Generation, changed: frozenset[str], moved: frozenset[str],
     lexical: Mapping[str, tuple[bool, bool, bool, str | None]], held: set[str], entries: HashTrieMap,
-    revisions: Mapping[str, tuple], view: Any,
+    revisions: Mapping[str, tuple], view: Any, audited: frozenset[str],
 ) -> Model:
     """The next generation: `model` with the rows of `changed` read again, sharing every untouched chunk."""
     sequence = model.sequence + 1
@@ -1504,6 +1531,8 @@ def _patched(
         now, sequence, model.epoch, ids, model.pages.updated(rows), entries, tombstones, changed, moved, size,
         _carried(model, ids, changed | affected, moved, corpus), id_epoch=model.id_epoch, corpus=corpus,
         declarations=declarations, ownership_paths=ownership_paths,
+        activation_change=(model.generation.audit_point, audited)
+        if now.audit_point != model.generation.audit_point else model.activation_change,
     )
 
 

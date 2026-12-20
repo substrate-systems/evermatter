@@ -56,11 +56,11 @@
 
 ## 3. The caches and the second consumer (D6, D7)
 
-- [ ] 3.1 Cache `vocabulary_delta._additions` before the session filter, keyed and validated as D6 states.
+- [x] 3.1 Cache `vocabulary_delta._additions` before the session filter, keyed and validated as D6 states.
   - Proof: two sessions share one history read across an unrelated save, each gets the rows that today's path gives it, and a registry save rebuilds.
 - [ ] 3.2 Cache `skills_context.compile_listing` before `known_generation`, keyed on its recorded inputs and the listing position as D6 states.
   - Proof: a second turn after an unrelated save decides no unit, and a change to each recorded input rebuilds the listing.
-- [ ] 3.3 Move the activation index's incremental update onto the follower's changed paths.
+- [x] 3.3 Move the activation index's incremental update onto the follower's changed paths.
   - Proof: a save updates the activation index from the follower with no whole stored-catalogue read.
 - [ ] 3.4 Run D10's bar with the caches on, and record the verdict here.
   - Proof: the owner's private evidence holds the run files, and this task names each condition with pass or fail.
