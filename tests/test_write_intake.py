@@ -3695,6 +3695,7 @@ def test_a_bulk_write_with_malformed_rows_behind_the_queue_is_refused_at_once_an
     assert [item["ref"] for item in _queue_listing(vault)] == [first["queued_write"]["ref"]]
     paused.set()
     _wait_for_state(vault, first["queued_write"]["ref"], "applied")
+    _wait_for_drainer_recount(vault)
     # Sent directly, with nothing queued, the same rows keep the writer's report of every row.
     direct = _send(record, vault, bare, scope="principal:session-c")
     assert direct["committed"] is False
