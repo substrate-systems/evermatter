@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.253.2](https://github.com/substrate-systems/evermatter/compare/v0.253.1...v0.253.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **layout:** retire the old Notes index in the vault root move and keep restricted names private ([#4319](https://github.com/substrate-systems/evermatter/issues/4319)) ([0a94748](https://github.com/substrate-systems/evermatter/commit/0a94748d29d45f9df0faf1aebe0e8551d2c76cc6))
+* **media:** load the voice embedder so recordings name enrolled voices again ([#4324](https://github.com/substrate-systems/evermatter/issues/4324)) ([2cbaff8](https://github.com/substrate-systems/evermatter/commit/2cbaff8e9606d6b726570465d96cc91e466bf033))
+* **packs:** tell a caller whose install answer was lost to make the same call again ([#4318](https://github.com/substrate-systems/evermatter/issues/4318)) ([7b0824d](https://github.com/substrate-systems/evermatter/commit/7b0824d7480adb87023768094cebb5c8db597d97))
+* **read-views:** admit vocabulary registries without the read view ([#4317](https://github.com/substrate-systems/evermatter/issues/4317)) ([7fc0fda](https://github.com/substrate-systems/evermatter/commit/7fc0fda10419eae8d3af7e4ab6e7d6d6bf694f6c))
+* **request-budget:** follow-up batch of review items from the budget programme ([#4315](https://github.com/substrate-systems/evermatter/issues/4315)) ([8eb8b92](https://github.com/substrate-systems/evermatter/commit/8eb8b92d673aa060a6dc6c889312619019cb6e1b))
+
+
+### Performance
+
+* background jobs give way to a recall in flight ([#4316](https://github.com/substrate-systems/evermatter/issues/4316)) ([893770d](https://github.com/substrate-systems/evermatter/commit/893770d98adbffef1c7b2f3817dd780967f22d8e))
+* **search:** keep store-only relationship filters fast in unit search ([#4312](https://github.com/substrate-systems/evermatter/issues/4312)) ([c6da906](https://github.com/substrate-systems/evermatter/commit/c6da906df717dbcb7957489f37606cc66eb7d1d6))
+
 ## [0.253.1](https://github.com/substrate-systems/evermatter/compare/v0.253.0...v0.253.1) (2026-12-20)
 
 
