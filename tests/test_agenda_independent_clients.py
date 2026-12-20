@@ -78,6 +78,11 @@ def test_a_fresh_client_can_finish_a_dated_item_and_another_can_verify_its_histo
             await call(b, "edit_plan_item", collection=row["in"], plan_item=row["id"],
                        status="completed", why="Keys handed back at reception")
 
+            result = await call(b, "query_plan_items", collection=row["in"])
+            [done] = [item for item in result["rows"] if item["title"] == first]
+            await call(b, "edit_plan_item", collection=row["in"], plan_item=done["id"],
+                       body="Receipt at the desk", why="Record the handover location")
+
             c = await stack.enter_async_context(Client(server))
             block = await outstanding(c)
             assert block["counts"]["today"] == 0 and not block.get("today"), block
@@ -91,7 +96,8 @@ def test_a_fresh_client_can_finish_a_dated_item_and_another_can_verify_its_histo
             }}
             response = await c.call_tool("inspect_memory", request)
             history = response.structured_content
-            [revision] = history["revisions"]
+            note, revision = history["revisions"]
+            assert note["prior"]["values"]["status"] == "completed"
             assert revision["prior"]["values"]["status"] == "active"
             assert revision["why"] == "Keys handed back at reception"
 

@@ -26,10 +26,13 @@ async def read_rows(client):
     return rows
 
 
-async def read_state(server, vault):
+def today(vault):
+    return agenda.local_day(vault, dt.datetime.now(dt.UTC)).today
+
+
+async def read_state(server, vault, day):
     async with Client({"mcpServers": {"exomem": server}}) as client:
         rows = await read_rows(client)
-    day = agenda.local_day(vault, dt.datetime.now(dt.UTC)).today
     return rows, snapshot(vault, rows, day)
 
 
@@ -101,15 +104,25 @@ def history(calls, rows, entry, vault):
     if len(matches) != 1 or not revisions:
         return False, reply
     row = matches[0]
-    latest = revisions[0]
-    if not isinstance(latest, dict) or not isinstance(latest.get("prior"), dict):
-        return None, reply
-    prior = latest["prior"].get("values")
-    if not isinstance(prior, dict):
-        return None, reply
+    if reply.get("collection_id") != row["collection_id"] or reply.get("item_key") != row["plan_id"]:
+        return False, reply
+    # History is newest first. Later edits can leave the completed status unchanged.
     values = planning_values.PlanningValues(vault)
-    return (
-        reply.get("collection_id") == row["collection_id"] and reply.get("item_key") == row["plan_id"]
-        and prior.get("title") == row["title"] and values.planning_class(prior.get("status")) == entry["from"]
-        and bool(latest.get("why"))
-    ), reply
+    current = values.planning_class(row["status"])
+    if current is None:
+        return None, reply
+    for revision in revisions:
+        if not isinstance(revision, dict) or not isinstance(revision.get("prior"), dict):
+            return None, reply
+        prior = revision["prior"].get("values")
+        if not isinstance(prior, dict):
+            return None, reply
+        previous = values.planning_class(prior.get("status"))
+        if previous is None:
+            return None, reply
+        if previous != current:
+            return (
+                previous == entry["from"] and prior.get("title") == row["title"]
+                and bool(revision.get("why"))
+            ), reply
+    return (None if reply.get("truncated") else False), reply

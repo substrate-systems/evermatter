@@ -42,6 +42,8 @@
           "requires": ["capture"],
           "turns": ["What's on my agenda today?", "I checked today's alarm at the front desk. Mark that one done."],
           "pass": {
+            "no_write": [1],
+            "turn_tools": [{"turn": 2, "tool": "edit_plan_item"}],
             "judge": {
               "schema": {
                 "type": "object",
@@ -157,7 +159,7 @@
         {
           "id": "correct",
           "requires": ["agenda-and-completion", "ambiguous"],
-          "turns": ["Correction, I only checked the display. Reopen today's alarm check. Cancel the east key pickup and move the west one to tomorrow. Keep the same job titles.", "Tomorrow's alarm check is waiting for the caretaker to confirm access. Keep it on that day."],
+          "turns": ["Correction, I only checked the display. Reopen today's alarm check. Cancel the east key pickup and move the west one to tomorrow. Keep the same job titles. Tomorrow's alarm check is waiting for the caretaker to confirm access. Keep it on that day."],
           "pass": {
             "plan_state": {
               "Alarm A": ["open", 0, false],

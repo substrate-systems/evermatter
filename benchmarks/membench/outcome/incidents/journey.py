@@ -16,7 +16,8 @@ A session's ``pass`` names checks that read the vault, the server and the sessio
 of an answer:
 
 - ``pages``, ``opened``, ``turn_tools``, ``no_write``: the incident checks, scoped to the session (its turns are
-  numbered from 1, and ``pages`` compares the vault as the session found it with the vault as it left it). An
+  numbered from 1). A journey’s ``no_write`` takes true for all turns or a list of turn numbers.
+  ``pages`` compares the vault as the session found it with the vault as it left it. An
   ``opened`` page counts only when it is a file of a recognised skill (its ``SKILL.md`` or a file in its folder).
 - ``skill_registered``: ``[{name, present}]``; whether a page the arm's own ``vault_skills.recognise`` accepts carries
   that skill name after the session (``arm_side.py skills``).
@@ -733,8 +734,12 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault, vali
         validate_state_checks(rule, handed, set(given or ()), case, where, refuse, validate_conditions)
         if "invocation" in session and not isinstance(session["invocation"], str):
             refuse(f"{where}: `invocation` is a string")
-        if "no_write" in rule and rule["no_write"] is not True:
-            refuse(f"{where}: `no_write` is true")
+        quiet = rule.get("no_write", True)
+        if quiet is not True and (
+            not isinstance(quiet, list) or not quiet
+            or any(type(turn) is not int or not 1 <= turn <= len(turns) for turn in quiet)
+        ):
+            refuse(f"{where}: `no_write` takes true or a list of turns")
         one = {
             "id": f"{case_id}/{session['id']}",
             "turns": turns,
