@@ -18995,7 +18995,8 @@ def _unreviewed_profile_observation_refusal(
             )
     except semantic_writes_module.SemanticWriteError as error:
         refusal = observe_memory_module.ObserveMemoryError(error.code, error.reason).leaf_error()
-    except Exception:  # noqa: BLE001 - a page that cannot be named or read, or a read past the budget, is the commit's to judge
+    # `ReadBudgetExhausted` is a `BaseException` on purpose, so `Exception` alone lets it escape the intake and lose the save.
+    except (Exception, request_budget_module.ReadBudgetExhausted):  # noqa: BLE001 - a page that cannot be named or read, or a read past the budget, is the commit's to judge
         return None
     if refusal is None or budget.remaining() <= 0 or _frontmatter_save_in_flight(save_answer):
         return None
@@ -19053,7 +19054,8 @@ def _taken_evidence_name_refusal(vault_root: Path, arguments: Mapping[str, Any],
                 vault_root, scope=scope, category=category, sha256=text.digest, protected=text.raw_protection,
             ) is not False:
                 return None
-    except Exception:  # noqa: BLE001 - any other refusal, or a read past the budget, is the commit's to give
+    # `ReadBudgetExhausted` is a `BaseException` on purpose, so `Exception` alone lets it escape the intake and lose the save.
+    except (Exception, request_budget_module.ReadBudgetExhausted):  # noqa: BLE001 - any other refusal, or a read past the budget, is the commit's to give
         return None
     if budget.remaining() <= 0 or save_answer.others_in_flight():
         return None
@@ -19170,7 +19172,8 @@ def _unknown_target_page_refusal(
                     vault_root, resolver, raw,
                     budget_s=min(page_names_module.RESEMBLANCE_BUDGET_S, budget.remaining() / 2),
                 )
-    except Exception:  # noqa: BLE001 - any other refusal, or a read past the budget, is the commit's to give
+    # `ReadBudgetExhausted` is a `BaseException` on purpose, so `Exception` alone lets it escape the intake and lose the save.
+    except (Exception, request_budget_module.ReadBudgetExhausted):  # noqa: BLE001 - any other refusal, or a read past the budget, is the commit's to give
         return None
     if missing is None:
         return None

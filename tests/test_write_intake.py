@@ -2818,6 +2818,77 @@ def test_a_slow_preview_of_a_busy_edit_queues_the_save_within_the_declared_budge
     _wait_for_state(vault, first, "applied")
 
 
+def _read_that_outlasts_the_budget(*_arguments, **_keywords):
+    """A read that never ends on its own, so the declared check's budget is what stops it (`ReadBudgetExhausted`)."""
+    while True:
+        request_budget.checkpoint()
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize(("command", "call", "slow_read"), [
+    ("observe_memory", {"path": "No Such Page Title", "operation": "add", "category": "operating_constraint",
+                        "content": "Keep each step small"}, (find_module, "writer_resolver_snapshot", False)),
+    ("observe_memory", {"path": "Another Page Title", "operation": "add", "category": "operating_constraint",
+                        "content": "Keep each step small"}, (find_module, "writer_resolver_snapshot", True)),
+], ids=["unknown-page", "profile-page"])
+def test_a_save_whose_declared_check_runs_out_of_budget_is_queued_not_lost(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, call: dict, slow_read: tuple,
+) -> None:
+    """Defect: a read past the declared check's budget raised `ReadBudgetExhausted`, a `BaseException`, out of the
+    helpers that caught only `Exception`, so the save was neither queued nor refused and the request died."""
+    _writer, holder = managers
+    owner, name, profile_check_alone = slow_read
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with monkeypatch.context() as slow:
+            # Slow only while the call waits: the replay's commit resolves the page too and must not hang.
+            slow.setattr(owner, name, _read_that_outlasts_the_budget)
+            slow.setattr(commands, "_DECLARED_REFUSAL_SECONDS", 0.3)
+            if profile_check_alone:
+                # The profile check is the second to read the resolver: leave it the first read in this case.
+                slow.setattr(commands, "_unknown_observed_page_refusal", lambda *_args: None)
+            receipt = _send(_command(command), vault, call, scope="principal:session-b")
+        assert receipt["state"] == "queued"
+        assert [item["ref"] for item in _queue_listing(vault)] == [first, receipt["queued_write"]["ref"]]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_an_evidence_save_whose_name_check_runs_out_of_budget_is_queued_not_lost(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The evidence name check reads only while no save is open, so it meets the held boundary with no queue."""
+    _writer, holder = managers
+    with _Hold(holder, vault), monkeypatch.context() as slow:
+        # Slow only while the call waits: the replay's commit reads the same text and must finish.
+        slow.setattr(commands, "_evidence_text", _read_that_outlasts_the_budget)
+        slow.setattr(commands, "_DECLARED_REFUSAL_SECONDS", 0.3)
+        receipt = _send(_command("preserve_evidence"), vault, _EVIDENCE_NOTE, scope="principal:session-b")
+    assert receipt["state"] == "queued"
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+
+
+def test_a_declared_check_that_leaves_with_a_spent_budget_queues_the_save(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The intake reads the declared check once, and an escape of `ReadBudgetExhausted` from it must not lose the save."""
+    _writer, holder = managers
+
+    def spent(*_arguments):
+        raise request_budget.ReadBudgetExhausted()
+
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    monkeypatch.setattr(commands, "declared_refusal_before_queueing", spent)
+    try:
+        receipt = _send(_command("observe_memory"), vault, {**_ADD_TO_THE_FLAG_PAGE, "content": "Keep each step tiny"},
+                        scope="principal:session-b")
+        assert receipt["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
 _FLAG_PAGE = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
 _ADD_TO_THE_FLAG_PAGE = {
     "path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint", "content": "Keep each step small",
