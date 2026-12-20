@@ -102,6 +102,8 @@ TOP_LEVEL_KEEP = frozenset(
         "positions",
         # The rules in force on the turn's leads, in every state: "no rule" and "could not check" differ.
         "standing_rules",
+        # A resolved task can still leave the person's request ambiguous.
+        "intent_resolution",
         # The owner's dated agenda, which follows `positions`: its counts, rows and what it could not check.
         "agenda",
         "stance",

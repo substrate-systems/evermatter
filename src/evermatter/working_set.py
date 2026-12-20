@@ -372,6 +372,18 @@ PACKET_BLOCKS = (
 )
 
 
+@dataclass(slots=True)
+class IntentResolution:
+    """Only the status crosses the wire. The guard checks its evidence inside this request."""
+
+    status: str = activation_result.UNAVAILABLE
+    witnesses: list[dict[str, str]] = field(default_factory=list, repr=False)
+
+    def invalidate(self) -> None:
+        self.status = activation_result.UNAVAILABLE
+        self.witnesses.clear()
+
+
 @dataclass(frozen=True, slots=True)
 class LaneItem:
     """One lane's candidate, before the budget decides unit or pointer."""
@@ -5435,7 +5447,7 @@ def _compile_packet(
     marks: Mapping[str, working_set_heat.SessionMark] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
     trigger: str = "user_turn",
-    _intent_resolution: dict[str, Any] | None = None,
+    _intent_resolution: IntentResolution | None = None,
     lexical_admission: Any = None,
     reader: Any = None,
     leads_only: bool = False,
@@ -5735,7 +5747,7 @@ def _compile_packet(
                 entity_registry=entity_type_registry,
             )
         if _intent_resolution is not None:
-            _intent_resolution["status"] = human_resolution.status
+            _intent_resolution.status = human_resolution.status
             # Retain admitted inputs before resolution caps, including naming rivals.
             # A withdrawn input invalidates qualification without assembling twice.
             witness_ids = human_dependencies | {candidate.anchor_id for candidate in candidates}
@@ -5751,7 +5763,7 @@ def _compile_packet(
                 {"path": path} for path in sorted(witness_paths)
                 if visible is None or visible(path)
             )
-            _intent_resolution["_witness"] = {"anchors": witness}
+            _intent_resolution.witnesses = witness
         if segments is None or segments.focus is None:
             return abstained_packet(
                 reason=activation_result.UNRESOLVED,

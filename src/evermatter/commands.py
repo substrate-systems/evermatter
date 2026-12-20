@@ -8017,7 +8017,7 @@ def op_activate_context(
         raise ValueError("unsupported activation trigger")
     # Refused on every door before any read, so a fifth repository never costs a recall.
     touched = repository_identity_module.touched_repositories(repositories)
-    intent_resolution = {"status": "unavailable"} if trigger == "task_refresh" else None
+    intent_resolution = working_set_module.IntentResolution() if trigger == "task_refresh" else None
     # Finalization and logging share the leaf's budget, including error paths.
     bound_token = None
     activation_scope = ExitStack()
@@ -8216,7 +8216,7 @@ def op_activate_context(
                     _withhold_vault_generation(vault_root, packet)
                     if intent_resolution is not None:
                         packet["trigger"] = trigger
-                        packet["intent_resolution"] = {"status": intent_resolution["status"]}
+                        packet["intent_resolution"] = {"status": intent_resolution.status}
                     declared_initiator = working_set_heat_module.client_label(initiator)
                     if declared_initiator:
                         packet["initiator"] = declared_initiator
@@ -8394,7 +8394,7 @@ def _compile_guarded_activation(
     anchor: str | None = None,
     trigger: str = "user_turn",
     conversation: working_set_conversation_module.Conversation | None = None,
-    intent_resolution: dict[str, Any] | None = None,
+    intent_resolution: working_set_module.IntentResolution | None = None,
     read_thread: Callable[[], _ThreadRead] | None = None,
     caller: context_views_module.CallerView | None = None,
 ) -> _CompiledActivation:
@@ -8429,6 +8429,8 @@ def _compile_guarded_activation(
     # small result limit; none belongs on this bounded request path. The release
     # object is still mandatory: the final guard independently decides every
     # packet reference under the current audience and purpose.
+    # A refresh considers the human subject even when only the agent's task reaches the packet.
+    checking = egress_module.checking_candidates if intent_resolution is not None else nullcontext
     lexical_seconds = 0.0
     try:
         _policy, release_active = egress_module.gate_state(vault_root)
@@ -8443,7 +8445,7 @@ def _compile_guarded_activation(
         # How many of the turn's units the bounded stage kept and dropped;
         # counts only, so the diagnostic never carries the turn's words.
         lexical_selection: dict[str, int] = {}
-        with find_types.timing_span(timings, "working_set.lexical"):
+        with find_types.timing_span(timings, "working_set.lexical"), checking():
             # `None` for the owner, whose lexical state stays vault-wide.
             if caller is None:
                 reader_view = egress_module.visible_page_filter(vault_root, purpose=purpose)
@@ -8484,7 +8486,7 @@ def _compile_guarded_activation(
             timings.profile["working_set.lexical"] = dict(lexical_selection)
         if working_set_module.budget_exhausted("working_set.release"):
             return stopped(working_set_runtime_module.UNAVAILABLE, budget_caused=True)
-        with find_types.timing_span(timings, "working_set.release"):
+        with find_types.timing_span(timings, "working_set.release"), checking():
             release = egress_module.annotate_hits(
                 vault_root, hits, limit=ACTIVATE_RETRIEVAL_LIMIT, purpose=purpose
             )
@@ -8539,30 +8541,31 @@ def _compile_guarded_activation(
     # The caller's own thread, when it has one, is read here: after the early
     # exits above, so an abstention before this point carries no token.
     thread = read_thread() if read_thread is not None else None
-    packet = working_set_runtime_module.serve(
-        vault_root,
-        turn=turn,
-        max_chars=budget,
-        purpose=purpose,
-        timings=timings,
-        freshness_key=evidence.freshness_key,
-        continuity=continuity,
-        anchor=anchor,
-        retrieval_paths=frozenset(hit.path for hit in release.hits),
-        lexical_state=lexical_state,
-        evidence_token=evidence.evidence_token,
-        evidence_stamp=evidence.evidence_stamp,
-        freshness_snapshot=evidence.snapshot,
-        lexical_seconds=lexical_seconds,
-        attribution=thread.attribution if thread is not None else None,
-        conversation=conversation,
-        trigger=trigger,
-        intent_resolution=intent_resolution,
-        lexical_admission=lexical_admission,
-        reader=slice_reader,
-        status_basis=status_basis,
-        leads_only=caller is not None,
-    )
+    with checking():
+        packet = working_set_runtime_module.serve(
+            vault_root,
+            turn=turn,
+            max_chars=budget,
+            purpose=purpose,
+            timings=timings,
+            freshness_key=evidence.freshness_key,
+            continuity=continuity,
+            anchor=anchor,
+            retrieval_paths=frozenset(hit.path for hit in release.hits),
+            lexical_state=lexical_state,
+            evidence_token=evidence.evidence_token,
+            evidence_stamp=evidence.evidence_stamp,
+            freshness_snapshot=evidence.snapshot,
+            lexical_seconds=lexical_seconds,
+            attribution=thread.attribution if thread is not None else None,
+            conversation=conversation,
+            trigger=trigger,
+            intent_resolution=intent_resolution,
+            lexical_admission=lexical_admission,
+            reader=slice_reader,
+            status_basis=status_basis,
+            leads_only=caller is not None,
+        )
     # An override that resolved nothing named no anchor of this index. Refused
     # here, before the guard, with the same words a withheld ref gets below —
     # and deliberately NOT for the server's own abstentions (`index_warming`,
@@ -8579,7 +8582,7 @@ def _compile_guarded_activation(
     # carrying nothing.
     if not packet.get("abstained") and working_set_module.budget_exhausted("working_set.guard"):
         if intent_resolution is not None:
-            intent_resolution["status"] = "unavailable"
+            intent_resolution.invalidate()
         return stopped(
             working_set_runtime_module.UNAVAILABLE,
             generation=packet.get("generation") or None,
@@ -8597,7 +8600,7 @@ def _compile_guarded_activation(
             )
     except Exception:  # noqa: BLE001 - a guard that cannot decide must not disclose
         if intent_resolution is not None:
-            intent_resolution["status"] = "unavailable"
+            intent_resolution.invalidate()
         log.warning("activation egress guard failed; abstaining", exc_info=True)
         return stopped(activation_result_module.UNAVAILABLE, generation=packet.get("generation") or None)
     # The release plane's own decision, reused rather than re-derived: the
@@ -8624,7 +8627,7 @@ def _compile_guarded_activation(
         raise ValueError(ACTIVATE_ANCHOR_REFUSAL)
     if guarded is None:
         if intent_resolution is not None:
-            intent_resolution["status"] = "unavailable"
+            intent_resolution.invalidate()
         return stopped(
             activation_result_module.WITHHELD,
             generation=packet.get("generation") or None,
@@ -8650,7 +8653,7 @@ def _op_activate_context_body(
     conversation: working_set_conversation_module.Conversation | None = None,
     observation_timings: find_types.FindTimings | None = None,
     trigger: str = "user_turn",
-    intent_resolution: dict[str, Any] | None = None,
+    intent_resolution: working_set_module.IntentResolution | None = None,
     reserved_chars: int = 0,
     native_skills: frozenset[str] = frozenset(),
 ) -> dict:
@@ -9070,12 +9073,12 @@ def _op_activate_context_body(
                     )
             if guarded is None:
                 if intent_resolution is not None:
-                    intent_resolution["status"] = "unavailable"
+                    intent_resolution.invalidate()
                 return _abstain(activation_result_module.WITHHELD, carry_thread=False)
             packet = guarded
         except Exception:  # noqa: BLE001 - an unreadable map never grants disclosure
             if intent_resolution is not None:
-                intent_resolution["status"] = "unavailable"
+                intent_resolution.invalidate()
             log.warning("activation map unavailable; abstaining", exc_info=True)
             return _abstain(activation_result_module.UNAVAILABLE)
         if "domain_profiles" in packet:

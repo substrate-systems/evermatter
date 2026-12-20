@@ -46,7 +46,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager, nullco
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal, NamedTuple, overload
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, overload
 from urllib.parse import unquote
 
 from .. import (
@@ -113,6 +113,9 @@ from .principal import (
     invocation_served,
     request_scope,
 )
+
+if TYPE_CHECKING:
+    from ..working_set import IntentResolution
 
 log = logging.getLogger(__name__)
 _PROFILE_FIT_SOURCE = object()
@@ -322,6 +325,7 @@ def released_item_count(collector: DisclosureCollector, result: Any) -> int | No
 _DISCLOSURE_COLLECTOR: ContextVar[DisclosureCollector | None] = ContextVar(
     "exomem_disclosure_collector", default=None
 )
+_CHECKING_CANDIDATES: ContextVar[DisclosureCollector | None] = ContextVar("checking_candidates", default=None)
 _DISCLOSURE_BOUNDARY_OWNERS: ContextVar[tuple[bool, ...]] = ContextVar(
     "exomem_disclosure_boundary_owners", default=()
 )
@@ -387,6 +391,16 @@ def disclosure_boundary(
 
 def _collector() -> DisclosureCollector | None:
     return _DISCLOSURE_COLLECTOR.get()
+
+
+@contextmanager
+def checking_candidates() -> Iterator[None]:
+    """Keep refusals now and let the packet guard record releases in this boundary."""
+    token = _CHECKING_CANDIDATES.set(_collector())
+    try:
+        yield
+    finally:
+        _CHECKING_CANDIDATES.reset(token)
 
 
 @contextmanager
@@ -610,6 +624,8 @@ def _receipt_row_skipped(
 
     The per-path full-release rule first, because it reads no ownership; then the whole-vault skip, unchanged.
     """
+    if outcome == "released" and _CHECKING_CANDIDATES.get() is collector:
+        return True
     if _unrestricted_full_release(
         vault_root, rel_path, decision=decision, policy=policy, outcome=outcome, principal=principal,
         collector=collector,
@@ -5339,7 +5355,7 @@ def guard_working_set(
     *,
     principal: RequestPrincipal | None = None,
     purpose: str | None = None,
-    intent_resolution: dict[str, Any] | None = None,
+    intent_resolution: IntentResolution | None = None,
 ) -> dict[str, Any] | None:
     """Apply release decisions to a working-memory packet (design D7).
 
@@ -5388,6 +5404,8 @@ def guard_working_set(
         if map_block is None:
             # No map that this request compiled for this packet: no block field reaches the wire.
             guarded = context_views.unavailable_map_packet(guarded)
+            if intent_resolution is not None:
+                intent_resolution.invalidate()
         else:
             guarded["map"] = map_block
             map_block["items"] = _guard_view_items(
@@ -5463,14 +5481,14 @@ def guard_working_set(
         purpose=purpose,
         record="all",
     )
-    if intent_resolution is not None:
-        # Kept for a later guard of the same request: `maps` guards its slice, then the whole map.
-        witness = intent_resolution.get("_witness", {})
-        # Reuse this guard's authority. Private losses must not change task markers.
+    if intent_resolution is not None and intent_resolution.witnesses:
+        # The slice checks lexical refusals. The final map guard must still catch later withdrawals.
+        witness = {"anchors": intent_resolution.witnesses}
+        # Checking a page for the status does not serve the page.
         intent_ctx = _packet_release(
             vault_root, witness, release, policy=policy,
             release_gate_active=release_gate_active, who=who, purpose=purpose,
-            record="all",
+            record="withheld",
         )
         _paths, _names, interpretations, invalid = _working_set_paths(witness)
         if invalid or any(
@@ -5479,9 +5497,9 @@ def guard_working_set(
         ) or (intent_ctx is not None and any(
             _guarded_anchor(item, intent_ctx.frozen, intent_ctx.decisions,
                             intent_ctx.invalid_refs) is None
-            for item in witness.get("anchors", ())
+            for item in intent_resolution.witnesses
         )):
-            intent_resolution["status"] = "unavailable"
+            intent_resolution.invalidate()
     if ctx is None:
         return guarded
     decisions, withheld = ctx.decisions, ctx.withheld
