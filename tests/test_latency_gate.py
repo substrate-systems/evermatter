@@ -895,7 +895,7 @@ def measure_conversation_gate(vault: Path) -> dict:
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
 @pytest.mark.timeout(600)
 def test_a_maximum_size_conversation_stays_within_the_stage_and_warm_p95_budgets(
-    tmp_path: Path, model_free
+    tmp_path: Path, model_free, request: pytest.FixtureRequest,
 ) -> None:
     from synth_vault import gen_entity_overlay
 
@@ -905,6 +905,8 @@ def test_a_maximum_size_conversation_stays_within_the_stage_and_warm_p95_budgets
     lexstore.ensure_fresh(vault)
 
     measured = measure_conversation_gate(vault)
+    # Retain both arms in hosted JUnit reports even when the absolute ceilings pass.
+    request.node.user_properties.extend(measured.items())
 
     assert measured["stage_recorded_without_conversation"] is False
     assert measured["conversation_stage_p95_ms"] <= CEIL_CONVERSATION_STAGE_P95_MS, measured
