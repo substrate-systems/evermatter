@@ -1409,9 +1409,14 @@ def test_hidden_row_allocation_cannot_change_limited_collection_observations(tmp
     """Hidden rows before or after admitted rows cannot change snapshots, queries, or inspection."""
     import datetime as dt
 
+    import time_machine
+
     from evermatter.collection_store import connection
     from evermatter.collection_store.writer import CollectionWriter
 
+    # A row's `changed` is its last write's commit time. Each twin writes the admitted row at one pinned
+    # instant and a trailing hidden row a day later, so an age taken from a hidden write breaks the equality.
+    allowed_at = dt.datetime.now(dt.UTC).replace(microsecond=0) + dt.timedelta(days=1)
     observations = []
     for hidden_position in (None, "before", "after"):
         root = tmp_path / str(hidden_position)
@@ -1423,9 +1428,11 @@ def test_hidden_row_allocation_cannot_change_limited_collection_observations(tmp
                 create(writer)
                 if hidden_position == "before":
                     writer.append_record(CID, item={"title": "Hidden sibling"}, item_key=OTHER, why="capture")
-                writer.append_record(CID, item={"title": "Allowed"}, item_key=KEY, why="capture")
+                with time_machine.travel(allowed_at, tick=False):
+                    writer.append_record(CID, item={"title": "Allowed"}, item_key=KEY, why="capture")
                 if hidden_position == "after":
-                    writer.append_record(CID, item={"title": "Hidden sibling"}, item_key=OTHER, why="capture")
+                    with time_machine.travel(allowed_at + dt.timedelta(days=1), tick=False):
+                        writer.append_record(CID, item={"title": "Hidden sibling"}, item_key=OTHER, why="capture")
             write_scope(root, paths=f"Records/**/{OTHER}.md")
             scope_id = next(iter(policy.load(root).scopes))
             config = tmp_path / "host-boundary.json"
@@ -1449,7 +1456,8 @@ def test_hidden_row_allocation_cannot_change_limited_collection_observations(tmp
         monkeypatch.delenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG")
     assert observations[0] == observations[1] == observations[2]
     query, inspection = observations[0]
-    assert [row["title"] for row in query["rows"]] == ["Allowed"]
+    assert [(row["title"], row["changed"]) for row in query["rows"]] == [
+        ("Allowed", allowed_at.strftime("%Y-%m-%dT%H:%M:%SZ"))]
     assert inspection["coverage"]["committed"] == 1
 
 

@@ -11,6 +11,7 @@ from ..collection_store import (
     index_migrations,
     native_identity,
     native_operands,
+    row_ages,
     typed_storage,
 )
 from ..collection_store.native_projections import NativeProjectionPlan
@@ -59,6 +60,8 @@ class RowPage:
     has_more: bool
     last_order_key: tuple | None
     total: int | None = None
+    #: The stored row id of each row, in order; internal, never on the wire.
+    row_ids: tuple[int, ...] = ()
 
 
 def logical_item_key(admitted, value):
@@ -225,9 +228,10 @@ def _validate(query, manifest, basis, *, item_key_withheld=False):
     order = query.order_by.keys
     if order and order[-1].implicit:
         order = order[:-1]
+    order_by = ir.LAST_CHANGE_ORDER if query.order_by.last_change else [
+        {"field": k.field.path, "direction": k.direction, "nulls": k.nulls} for k in order]
     request = {"version": query.version, "select": [f.path for f in query.select.fields],
-               "order_by": [{"field": k.field.path, "direction": k.direction, "nulls": k.nulls}
-                            for k in order], "page": {"limit": query.page.limit}}
+               "order_by": order_by, "page": {"limit": query.page.limit}}
     if query.where is not None:
         request["where"] = predicate(query.where)
     if query.as_of is not None:
@@ -258,6 +262,14 @@ def check_shape(query, manifest, basis, *, item_key_withheld=False) -> None:
     _validate(query, manifest, basis, item_key_withheld=item_key_withheld)
 
 
+def check_last_change(session, manifest, uniform, source) -> None:
+    if (source is not derived_rows.STORE or not uniform or manifest.semantic_profile != "records"
+            or not session.reads_every_field(manifest.collection_id)
+            or row_ages.held_links(session.vault_root, manifest.schema.fields) is not None):
+        raise QueryError("QUERY_UNSUPPORTED", "last_change requires a store Records collection released whole",
+                         repair="Remove order_by or order by a readable indexed field.")
+
+
 def admit_query(session: ReadSession, query: ir.Query, *, as_of: str) -> AdmittedQuery:
     session.check()
     if getattr(query, "mode", None) != "execute":
@@ -269,6 +281,9 @@ def admit_query(session: ReadSession, query: ir.Query, *, as_of: str) -> Admitte
     with session._manifest(query.source.ref) as (manifest, basis, subjects, uniform):
         fields, schema = _validate(query, manifest, basis, item_key_withheld=session._field_plans[manifest.collection_id].item_key_withheld)
         source = session.row_source(manifest.collection_id)
+        last_change = query.order_by.last_change
+        if last_change:
+            check_last_change(session, manifest, uniform, source)
         if source is not derived_rows.STORE and not uniform:
             raise QueryError("QUERY_UNAVAILABLE", "a derived collection's rows are released whole or not at all")
         projection = index_migrations.ready_plan(conn, manifest.collection_id)
@@ -286,7 +301,7 @@ def admit_query(session: ReadSession, query: ir.Query, *, as_of: str) -> Admitte
         compiled = typed_sql.compile_rows(query, projection, as_of=as_of)
         ordinal = len(session._queries) + 1
         ids = f"query_ids_{ordinal}"
-        materialize = not uniform or compiled.usable_index is None
+        materialize = not last_change and (not uniform or compiled.usable_index is None)
         copy = bound = None
         if uniform and materialize and isinstance(projection, NativeProjectionPlan) and not compiled.residual:
             # SQL fills a uniform copy from the READY relation's operand columns. Only a predicate proven
@@ -318,7 +333,7 @@ def admit_query(session: ReadSession, query: ir.Query, *, as_of: str) -> Admitte
                                       (*seek.params, session.limits.max_row_visits + 1 - count)).fetchone()[0]
                 if count > session.limits.max_row_visits:
                     break
-        elif not compiled.page_bound:
+        elif last_change or not compiled.page_bound:
             count = conn.execute(
                 f"SELECT count(*) FROM (SELECT 1 FROM {source.items} WHERE collection_id=? LIMIT ?)",
                 (manifest.collection_id, session.limits.max_row_visits + 1),
@@ -329,6 +344,9 @@ def admit_query(session: ReadSession, query: ir.Query, *, as_of: str) -> Admitte
             # rows it can read: the whole collection, or a proven index interval counted by its
             # own seek. There is no external sort spill.
             cost += count * (2 + (len(projection.indexes) + 2) * max(1, count.bit_length()))
+        if last_change:
+            # Charge the copy, both temporary indexes and the bounded page before writing TEMP.
+            cost += count * (2 + 2 * max(1, count.bit_length())) + query.page.limit + 1
         if cost + session._estimated_visits > session.limits.max_row_visits:
             raise QueryError("QUERY_COST_LIMIT")
         session._estimated_visits += cost
@@ -336,7 +354,16 @@ def admit_query(session: ReadSession, query: ir.Query, *, as_of: str) -> Admitte
         stored = f"{source.schema}.{projection.table_name}"
         table = stored
         index = compiled.usable_index
-        if materialize:
+        if last_change:
+            name = f"query_changes_{ordinal}"
+            table, index = f"temp.{name}", f"{name}_order"
+            conn.execute(f"CREATE TEMP TABLE {name}(row_id INTEGER PRIMARY KEY,item_key TEXT UNIQUE NOT NULL,"
+                         "updated_txn INTEGER NOT NULL) STRICT")
+            order = compiled.order_sql.replace("p.", "")
+            conn.execute(f"CREATE INDEX temp.{index} ON {name}({order})")
+            conn.execute(f"INSERT INTO {table} SELECT row_id,item_key,updated_txn FROM {source.items} "
+                         "WHERE collection_id=?", (manifest.collection_id,))
+        elif materialize:
             # A private template ordinal is separate from the frozen READY
             # mapping generation. Each handle owns its own TEMP relation. The ordinal is added to the READY
             # generation, never used as one: a TEMP table named like the READY relation would shadow it for every
@@ -382,8 +409,12 @@ def admit_query(session: ReadSession, query: ir.Query, *, as_of: str) -> Admitte
         return result
 
 
-def execute_rows(admitted: AdmittedQuery, *, max_response_bytes: int | None = None) -> RowPage:
-    """Execute only a sealed request-bound handle; order metadata stays internal."""
+def execute_rows(admitted: AdmittedQuery, *, max_response_bytes: int | None = None,
+                 row_reserve_bytes: int = 0) -> RowPage:
+    """Execute only a sealed request-bound handle; order metadata stays internal.
+
+    ``row_reserve_bytes`` is held back per row for what the caller adds to each row after the page is read.
+    """
     if not isinstance(admitted, AdmittedQuery):
         raise QueryError("QUERY_UNSUPPORTED")
     admitted.check()
@@ -430,7 +461,7 @@ def execute_rows(admitted: AdmittedQuery, *, max_response_bytes: int | None = No
     if isinstance(admitted.projection, NativeProjectionPlan):
         conn.create_function("exomem_typed_identity_text", 3, identity_text)
     terms = ",".join(column for column, _ in compiled.order_terms)
-    rows, size, last = [], 2, None
+    rows, ids, size, last = [], [], 2, None
     seeks = ((Seek(compiled.where_sql, compiled.params, compiled.order_sql),)
              if compiled.seeks is None else compiled.seeks)
     relation = indexed_relation(admitted)
@@ -444,7 +475,7 @@ def execute_rows(admitted: AdmittedQuery, *, max_response_bytes: int | None = No
             for batch in batches:
                 for row_id, *order in batch:
                     if len(rows) == admitted.query.page.limit:
-                        return RowPage(rows, True, last)
+                        return RowPage(rows, True, last, row_ids=tuple(ids))
                     identity = conn.execute(
                         f"SELECT CASE WHEN {admitted.membership_sql} THEN i.item_key END "
                         f"FROM {admitted.items} i WHERE i.row_id=? AND i.collection_id=?",
@@ -455,17 +486,20 @@ def execute_rows(admitted: AdmittedQuery, *, max_response_bytes: int | None = No
                     try:
                         raw = values(row_id, logical_item_key(admitted, identity[0]))
                     except QueryError as error:
-                        if error.code == "QUERY_RESULT_TOO_LARGE" and rows:
-                            return RowPage(rows, True, last)
+                        if error.code == "QUERY_RESULT_TOO_LARGE":
+                            if rows:
+                                return RowPage(rows, True, last, row_ids=tuple(ids))
+                            raise QueryError(error.code, repair="Select fewer columns so one row fits.") from error
                         raise
                     row = json.loads(raw)
-                    row_size = wire_bytes(row) + 2 * bool(rows)
+                    row_size = wire_bytes(row) + 2 * bool(rows) + row_reserve_bytes
                     if size + row_size > budget:
                         if not rows:
-                            raise QueryError("QUERY_RESULT_TOO_LARGE")
-                        return RowPage(rows, True, last)
+                            raise QueryError("QUERY_RESULT_TOO_LARGE", repair="Select fewer columns so one row fits.")
+                        return RowPage(rows, True, last, row_ids=tuple(ids))
                     size += row_size
                     rows.append(row)
+                    ids.append(row_id)
                     last = tuple(order)
     admitted.check()
-    return RowPage(rows, False, last)
+    return RowPage(rows, False, last, row_ids=tuple(ids))

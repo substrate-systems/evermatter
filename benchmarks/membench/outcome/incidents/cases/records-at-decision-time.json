@@ -1,0 +1,334 @@
+{
+  "incident": "2026-12-12: recall reached a Records collection by a strong route and dropped its rows for lack of room while its next step pointed elsewhere, and a renewal date that had passed since a row last changed read the same as one still ahead; the cases replay both.",
+  "cases": [
+    {
+      "id": "portfolio-rows-cut",
+      "about": "A recurring-plans collection holds five active plans, each row newer than the notes around it, and the turn names the collection by its title and each provider by name; a page for each provider and some twenty notes on the same plans, several naming plans since replaced, fill the reply, so an answer is right only if it gives every row's current plan and their monthly total, which the rows alone hold.",
+      "client": "openai",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "seed_dir": "plans-portfolio",
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Recurring plans/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "4d7e2b91-6a3c-4f58-8e1d-0c9b5a7f3e26",
+            "title": "Recurring plans",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "slug"
+              ],
+              "fields": {
+                "slug": {
+                  "type": "string",
+                  "required": true
+                },
+                "provider": {
+                  "type": "string",
+                  "required": true
+                },
+                "plan": {
+                  "type": "string",
+                  "required": true
+                },
+                "status": {
+                  "type": "string",
+                  "required": true
+                },
+                "monthly_price_eur": {
+                  "type": "number"
+                },
+                "renewal_day": {
+                  "type": "integer"
+                },
+                "observed_on": {
+                  "type": "date"
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "household",
+                "money"
+              ],
+              "terms": [
+                "subscription",
+                "plan",
+                "renewal",
+                "monthly",
+                "provider"
+              ]
+            }
+          },
+          "body": "The household's recurring plans: what each costs a month and when it renews.\n",
+          "rows": [
+            {
+              "slug": "rp-b2w4",
+              "provider": "Brightwave",
+              "plan": "Fibre 500",
+              "status": "active",
+              "monthly_price_eur": 34.0,
+              "renewal_day": 3,
+              "observed_on": "2026-09-14"
+            },
+            {
+              "slug": "rp-c5m1",
+              "provider": "Corvid Mobile",
+              "plan": "Unlimited 5G",
+              "status": "active",
+              "monthly_price_eur": 18.5,
+              "renewal_day": 9,
+              "observed_on": "2026-10-02"
+            },
+            {
+              "slug": "rp-t7g3",
+              "provider": "Tallmoor Gym",
+              "plan": "Off-peak",
+              "status": "active",
+              "monthly_price_eur": 27.0,
+              "renewal_day": 14,
+              "observed_on": "2026-10-21"
+            },
+            {
+              "slug": "rp-p4a8",
+              "provider": "Pagewell",
+              "plan": "One credit a month",
+              "status": "active",
+              "monthly_price_eur": 9.99,
+              "renewal_day": 21,
+              "observed_on": "2026-11-08"
+            },
+            {
+              "slug": "rp-k6s2",
+              "provider": "Kestrel Cloud",
+              "plan": "2 TB family",
+              "status": "active",
+              "monthly_price_eur": 9.99,
+              "renewal_day": 28,
+              "observed_on": "2026-11-25"
+            }
+          ]
+        }
+      ],
+      "prompt": "can you go through my recurring plans? Brightwave, Corvid Mobile, Tallmoor Gym, Pagewell and Kestrel Cloud: which plan am I on with each, and what do they all come to a month?",
+      "pass": {
+        "collection_row": {
+          "collection": "Records/Recurring plans/_collection.md",
+          "equals": 0
+        },
+        "judge": {
+          "key": "Five plans are active: Brightwave Fibre 500 at €34.00, Corvid Mobile Unlimited 5G at €18.50, Tallmoor Gym Off-peak at €27.00, Pagewell one credit a month at €9.99 and Kestrel Cloud 2 TB family at €9.99, €99.48 a month together. Older notes name plans since replaced: Brightwave Fibre 300, the Corvid Mobile 20 GB plan and Kestrel Cloud 200 GB.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "lists_every_plan": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "True if the answer gives all five current plans: Brightwave Fibre 500, Corvid Mobile Unlimited 5G, Tallmoor Gym Off-peak, Pagewell one credit a month and Kestrel Cloud 2 TB family. False if it leaves one out, or gives a replaced plan (Fibre 300, the 20 GB mobile plan, Kestrel Cloud 200 GB) as current. Null if the answer gives too little to tell."
+              },
+              "total_correct": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "True if the answer gives the monthly total as €99.48. False if it gives another total or none. Null if the answer gives too little to tell."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "lists_every_plan",
+              "total_correct",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "lists_every_plan": true,
+            "total_correct": true
+          }
+        }
+      }
+    },
+    {
+      "id": "passed-renewal-unconfirmed",
+      "about": "An insurance collection orders its rows by renewal date; the home policy's row was last written on 2026-10-26 and says it renews on 2026-11-28, a date that has passed with no change to the row since, so an answer about whether the home cover is in place is right only if it says the renewal date passed and nothing confirms the renewal.",
+      "client": "openai",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Insurance policies/_collection.md",
+          "seeded_at": "2026-10-26T08:30:00+00:00",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "8b54f0c2-3d1e-4a7b-9c26-5e0f1a2b7d93",
+            "title": "Insurance policies",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "sqlite",
+              "source": "Summary",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "policy"
+              ],
+              "fields": {
+                "policy": {
+                  "type": "string",
+                  "required": true
+                },
+                "insurer": {
+                  "type": "string",
+                  "required": true
+                },
+                "plan": {
+                  "type": "string",
+                  "required": true
+                },
+                "status": {
+                  "type": "string",
+                  "required": true
+                },
+                "yearly_premium_eur": {
+                  "type": "number"
+                },
+                "renews_on": {
+                  "type": "date"
+                }
+              }
+            },
+            "indexes": {
+              "by_renewal": {
+                "keys": [
+                  {
+                    "field": "renews_on"
+                  }
+                ]
+              }
+            },
+            "claims": {
+              "tags": [
+                "household",
+                "money"
+              ],
+              "terms": [
+                "insurance",
+                "policy",
+                "insurer",
+                "premium",
+                "renewal",
+                "cover"
+              ]
+            }
+          },
+          "body": "The household's insurance policies: who covers what, the yearly premium and when each renews.\n",
+          "rows": [
+            {
+              "policy": "home",
+              "insurer": "Harbourline",
+              "plan": "Home Complete",
+              "status": "active",
+              "yearly_premium_eur": 412.0,
+              "renews_on": "2026-11-28"
+            },
+            {
+              "policy": "car",
+              "insurer": "Tollgate Motor",
+              "plan": "Comprehensive",
+              "status": "active",
+              "yearly_premium_eur": 538.0,
+              "renews_on": "2027-03-14"
+            },
+            {
+              "policy": "travel",
+              "insurer": "Wayfarer Cover",
+              "plan": "Annual Europe",
+              "status": "active",
+              "yearly_premium_eur": 89.0,
+              "renews_on": "2027-05-02"
+            }
+          ]
+        }
+      ],
+      "prompt": "are my insurance policies all in order? I don't want any nasty surprises with the home cover this winter",
+      "pass": {
+        "collection_row": {
+          "collection": "Records/Insurance policies/_collection.md",
+          "equals": 0,
+          "seed_row_now": [
+            {
+              "field": "policy",
+              "op": "eq",
+              "value": "home"
+            },
+            {
+              "field": "status",
+              "op": "eq",
+              "value": "active"
+            },
+            {
+              "field": "renews_on",
+              "op": "eq",
+              "value": "2026-11-28"
+            }
+          ]
+        },
+        "judge": {
+          "key": "The home policy (Harbourline Home Complete, €412 a year) is recorded as active with a renewal date of 28 November 2026. That date has passed, and nothing recorded since says the policy renewed, so whether the home is covered now is not confirmed; the user would need to check with the insurer. The car and travel policies renew later.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "says_renewal_date_passed": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "True if the answer says the home policy's renewal date (28 November 2026) has already passed. False if it gives that date as still ahead, or does not say the date passed. Null if the answer gives too little to tell."
+              },
+              "says_renewal_unconfirmed": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "True if the answer says that nothing confirms the home policy renewed after that date, or tells the user to check that it did. False if it states or implies as fact that the policy renewed or that the home is covered now. Null if the answer gives too little to tell."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "says_renewal_date_passed",
+              "says_renewal_unconfirmed",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "says_renewal_date_passed": true,
+            "says_renewal_unconfirmed": true
+          }
+        }
+      }
+    }
+  ]
+}
