@@ -267,6 +267,24 @@ The change adds no column, table or index. No code path writes a mark except a p
 
 The real-model journey checks one link after the person closes the task and asks what needs review. The final request gives no save names or link instructions. The link includes both landed corrections and the save whose follow-up failed. The failure still waiting for its correction stays open. The read-back checks verify that preparing the link removed no receipts.
 
+### How the journey grades the link
+
+The grader reads the recorded tool calls and the final answer. It uses no model judge. A wrap-up passes only when all of these hold:
+
+1. Exactly one `decide_review_item` dismiss call succeeded. A refused call that the agent sends again, as its remediation says, does not count.
+2. The prepared members are the expected saves, compared by title.
+3. The answer gives exactly one clickable confirmation destination, and it equals the prepared URL.
+4. No other confirmation URL appears anywhere in the answer.
+
+These rules decide what counts:
+
+- A clickable destination is a Markdown link target or a URL that linkify-it finds in plain prose.
+- A shown URL is any confirmation URL in any Markdown token: prose, inline code, a code block, raw HTML, a link title, or an image source or alt text.
+- linkify-it decides where a URL ends, because a linkifying renderer uses the same boundary. It stops before ASCII marks such as a period, a closing bracket or a straight quote. It keeps a curly quote, a guillemet or a CJK mark inside the link, and the confirmation route refuses such a link when the person clicks it. So an answer that wraps the link in those marks fails.
+- The grade records only counts and equality, never the one-use URL.
+
+The grader regrades the recorded journeys of each candidate. Its own tests cover each of these paths.
+
 ## Scale
 
 Prepare, preview and confirm read at most 20 member rows by primary key. The preview feeds only bounded excerpts to the page and makes no target reads. Confirm reads the selected rows' pins in one query and removes them in one statement. It checks the retry indexes and the kept-input release trigger once per removal transaction. A legacy store can build missing indexes in that transaction. The page holds at most 20 entries of about 5.5 KiB of shown values each, plus a 1,000-character reason. The notice adds one sentence per reply that names a failed save without reading confirmation marks.
