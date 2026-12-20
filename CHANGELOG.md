@@ -5,6 +5,133 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.252.2](https://github.com/substrate-systems/evermatter/compare/v0.252.1...v0.252.2) (2026-12-20)
+
+
+### What's new
+
+- **Request lookup help is clearer**
+
+  The help for looking up a request now points you to its request ID\.
+
+
+### Bug Fixes
+
+* **cli:** name the request ID in trace help ([#4298](https://github.com/substrate-systems/evermatter/issues/4298)) ([6f2ca6c](https://github.com/substrate-systems/evermatter/commit/6f2ca6ce5c760af59376a53170d56264dd41c7f1))
+
+Acceptance unavailable: it is turned off.
+
+
+## [0.252.1](https://github.com/substrate-systems/evermatter/compare/v0.252.0...v0.252.1) (2026-12-20)
+
+
+### What's new
+
+- **A quieter reminder to save**
+
+  In Claude Code\, the reminder to save what matters no longer looks like an error\, and it says where its rules come from\.
+
+- **Transcripts keep words they used to lose**
+
+  When the speech model stops early on a computer with an NVIDIA GPU\, the transcript now keeps the words that it used to lose\, or marks the time where words are missing\.
+
+
+### Bug Fixes
+
+* **hooks:** show the capture check as feedback and name where its rules come from ([#4287](https://github.com/substrate-systems/evermatter/issues/4287)) ([9f70dcf](https://github.com/substrate-systems/evermatter/commit/9f70dcf5f900916c2ea1cdf0e66ccf464c969a69))
+* **media:** read on where the speech model stops early on the GPU ([#4274](https://github.com/substrate-systems/evermatter/issues/4274)) ([6d1a948](https://github.com/substrate-systems/evermatter/commit/6d1a9482faadf2447363902ee55356b35952b852))
+
+Acceptance unavailable: it is turned off.
+
+
+## [0.252.0](https://github.com/substrate-systems/evermatter/compare/v0.251.0...v0.252.0) (2026-12-19)
+
+
+### What's new
+
+- **Your decisions and rules are remembered**
+
+  When a question touches something you already decided\, your assistant now sees that decision\, with its date and what it replaced\, and applies it instead of asking you again\.
+
+- **Plain questions find their page**
+
+  Asking a question in your own words\, or putting a phrase in quotation marks\, now finds the right page\, and an outdated page now leads to the one that replaced it\.
+
+- **Searching everything for a name works**
+
+  Searching through all of your notes and files for a name now finishes and shows what it found\, instead of running out of time\.
+
+- **A cut\-short search says so**
+
+  When your assistant runs out of time looking through your memory\, it now says that it could not finish looking\, instead of that nothing was found\.
+
+- **Merge two notes that say the same**
+
+  Ask your assistant to merge two notes that say the same thing\. It keeps one\, moves anything extra into it\, and archives the other with a link to the one you kept\.
+
+- **Hear when an app\'s skill needs an update**
+
+  If the Evermatter skill in an app and Evermatter itself stay on different versions for over a week\, your assistant now tells you once and shows you how to update\.
+
+- **Undo works on lines other pages link to**
+
+  Your assistant can now undo a change even when that removes a line another page links to\, and it tells you which pages lose their link\.
+
+- **Ask first for some subjects**
+
+  You can now tell your assistant to ask before saving anything about one subject\, such as health\, and still save the rest\. Set it once every device sharing your vault has updated\.
+
+- **Notice commitments without dates**
+
+  Your assistant checks your plans when you mention a commitment\, even if you have not set a date\.
+
+- **Saving no longer slows down recall**
+
+  Saving a page no longer makes Evermatter reread your whole vault in the background\, so looking things up stays quick while you work\.
+
+- **Filtering on a new field answers again**
+
+  Filtering or sorting records by a field you added later now works\, and a filter that goes through a link tells your assistant how to ask instead of saying the memory is busy\.
+
+- **Link records by several fields**
+
+  A field in your records can now point at a row that is identified by more than one field\, such as a library and a shelf mark\, and your assistant reads through it like any other link\.
+
+- **Setup works through a linked folder**
+
+  If you point Evermatter at your vault through a linked folder\, setup\, pack choices and reading older recordings now work instead of stopping with an error\.
+
+- **Exact copies of part of a picture**
+
+  On a personal server\, your assistant can give you an exact download of part of a picture and save it separately with a link to the original\.
+
+- **Codex starts with your goals**
+
+  A new Codex session can now begin with your goals and preferences already in view\. Its first answer may take a few seconds longer\.
+
+
+### Features
+
+* **capture:** let the owner lower saving without asking for one subject ([#4227](https://github.com/substrate-systems/evermatter/issues/4227)) ([4734af8](https://github.com/substrate-systems/evermatter/commit/4734af838fecad010a0546fd425455ccf7d4729c))
+* **install:** give Codex the session-start fetch ([#4260](https://github.com/substrate-systems/evermatter/issues/4260)) ([d9de3eb](https://github.com/substrate-systems/evermatter/commit/d9de3ebf24d1bb5a04fe1b47baf3cb8e8e185336))
+* **media:** download and save an exact crop of a picture ([#4210](https://github.com/substrate-systems/evermatter/issues/4210)) ([bd0e31c](https://github.com/substrate-systems/evermatter/commit/bd0e31c53d9279ed91015ec6bf575d1794d4eb02))
+* **recall:** serve the rules in force on the turn's leads ([#4194](https://github.com/substrate-systems/evermatter/issues/4194)) ([90529fe](https://github.com/substrate-systems/evermatter/commit/90529fe809992b631e058a65815fdf6d5d6499ae))
+* **records:** refer to a row by a composite natural key and answer questions through a link ([#4262](https://github.com/substrate-systems/evermatter/issues/4262)) ([915cb9f](https://github.com/substrate-systems/evermatter/commit/915cb9fef08c184e0b066ab249e1267fe47e7465))
+
+
+### Bug Fixes
+
+* **incidents:** play five capability journeys, and let an undo drop a linked line ([#4258](https://github.com/substrate-systems/evermatter/issues/4258)) ([01e4e04](https://github.com/substrate-systems/evermatter/commit/01e4e04f6ebd1eb282803db62edc9a3dcafae1dd))
+* **search:** answer plain questions and lead old pages to their successor ([#4271](https://github.com/substrate-systems/evermatter/issues/4271)) ([88e2b91](https://github.com/substrate-systems/evermatter/commit/88e2b91f49f6adafbaeca3541b051f87a3b193f9))
+
+
+### Performance
+
+* **activation-index:** apply saves incrementally instead of rereading the catalogue ([#4284](https://github.com/substrate-systems/evermatter/issues/4284)) ([7113c72](https://github.com/substrate-systems/evermatter/commit/7113c728f353b678ee28026ca4b688454ded8b5c))
+
+Acceptance unavailable: it is turned off.
+
+
 ## [0.251.0](https://github.com/substrate-systems/evermatter/compare/v0.250.0...v0.251.0) (2026-12-19)
 
 

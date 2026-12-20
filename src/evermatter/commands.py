@@ -2956,10 +2956,13 @@ def op_find(
     Args:
         query: Free-text search string. In "hybrid"/"vector" mode it's
             embedded with bge-base for semantic recall. In "keyword" mode
-            it's tokenized on whitespace and every token must appear in
-            title or body (any order) — `contract employment` matches a
-            page about "employment contract". Empty string always falls
-            back to "most-recent filtered" behaviour regardless of mode.
+            pages that hold every word and every quoted phrase in title or
+            body (any order) come back; when none does, unquoted words rank
+            by BM25. A query with a quoted phrase, a wikilink or a single
+            word stays exact. A quoted phrase that a page breaks over two
+            lines does not match; on a miss, try without the quotes.
+            Empty string always falls back to
+            "most-recent filtered" behaviour regardless of mode.
         types: Filter to these page types (source, research-note, insight, failure, pattern, experiment, production-log, entity).
         projects: Filter to pages whose `project` or `projects:` includes any of these keys.
         tags: Filter to pages whose `tags:` includes any of these (case-insensitive).
@@ -3009,11 +3012,14 @@ def op_find(
             "vault" before concluding absence.
         mode: Ranker. "hybrid" (default) fuses BM25 + local vector
             embeddings via reciprocal rank fusion — best recall on
-            natural-language queries. "keyword" preserves the original
-            case-insensitive substring matching, sorted by `updated:`.
+            natural-language queries. "keyword" returns the pages that
+            hold the query literally (case-insensitive substrings), sorted
+            by `updated:`, and puts the current successor of a superseded
+            match directly before it. When no page holds an unquoted query,
+            the pages come in BM25 order instead.
             "vector" is vector-only (testing aid). BM25 corpus is
             Snowball-stemmed so "regulation" reaches pages with
-            "regulator"; keyword mode stays strict-substring. If the
+            "regulator"; a literal keyword match is strict-substring. If the
             embedding sidecar hasn't been built yet, hybrid degrades
             to BM25-only; run `audit_fix(rebuild_embeddings=true)` to
             populate it.
@@ -3094,10 +3100,10 @@ def op_find(
             shape including `excerpt` and `signals`. "compact" returns the
             SAME ranked hits as token-cheap routing stubs — path, title,
             type, scope, updated, a short `excerpt` when the hit has one,
-            plus lifecycle/media/outside_kb markers when present —
-            omitting `signals`. Use compact for cheap proactive recall,
-            then `get` a chosen page (or rerun with detail="full") when you
-            need the why.
+            plus lifecycle/media/outside_kb markers and `match` when
+            present — omitting `signals`. Use compact for cheap proactive
+            recall, then `get` a chosen page (or rerun with detail="full")
+            when you need the why.
         include_timings: When true (off by default), the return becomes an
             envelope {"hits": [...], "timings": {...}} (with pack=true the
             envelope also carries "pack"). `timings` reports total_ms,
@@ -3122,16 +3128,21 @@ def op_find(
     Returns:
         With pack off (default): a list of {path, type, scope, title, updated,
         excerpt[, outside_kb]
-        [, status][, superseded_by][, signals]}. `outside_kb: true` is
+        [, status][, superseded_by][, match][, signals]}. `outside_kb: true` is
         present only on hits the "kb" auto-widen pulled from beyond
         the managed root (the `path` also shows the sibling folder).
         `status` + `superseded_by` appear only when a hit is NOT plain
         `active` — i.e. a superseded tombstone (or draft) — so you can tell
         it from a live conclusion and follow `superseded_by` to the replacement.
+        `match` appears only on a keyword hit that does not hold the query
+        literally: `{"kind": "partial"}` is a page that BM25 ranked on some
+        of the words, and `{"kind": "successor", "of": <path>}` is the
+        current version of the superseded page that matched.
         In hybrid mode `excerpt` shows the best-matching chunk; in
-        keyword mode it's a snippet anchored to the literal query
-        match. `signals` (hybrid/vector only) carries per-ranker
-        position: {bm25_rank?, vector_rank?, vector_score?, graph_hop?,
+        keyword mode it's a snippet around the first words of the query
+        that the page holds. `signals` carries the position that each
+        ranker gave, also on a keyword hit that BM25 ranked:
+        {bm25_rank?, vector_rank?, vector_score?, graph_hop?,
         graph_in_degree?, rerank_score?}. `graph_in_degree` is the
         number of top-N seeds whose body wikilinks to this hit —
         independent of graph_hop, which only fires for graph-only
@@ -3791,6 +3802,7 @@ def _search_result_from_hit(hit: dict) -> SearchResult:
         updated=hit.get("updated"),
         status=hit.get("status"),
         superseded_by=hit.get("superseded_by"),
+        match=hit.get("match"),
         outside_kb=hit.get("outside_kb"),
         media_type=hit.get("media_type"),
         media_file=hit.get("media_file"),
@@ -8024,10 +8036,7 @@ def op_activate_context(
                         with principal_module.declared_purpose_scope(purpose):
                             bounded = replace(
                                 bounded,
-                                refs=tuple(
-                                    page_names_module.resolve_hint(vault_root, ref)
-                                    for ref in bounded.refs
-                                ),
+                                refs=page_names_module.resolve_hints(vault_root, bounded.refs),
                             )
                     # The dispatcher runs this as a foreground request, ahead of in-process
                     # bulk passes (`writer_lease._foreground_priority_request`).
@@ -8176,7 +8185,7 @@ def op_activate_context(
                         # Vocabulary added since this conversation was last told, once per admitted
                         # digest change and counted inside the packet's own `limit_chars`.
                         if carry_notices:
-                            with activation_span("activation.vocabulary_delta"):
+                            with activation_span(vocabulary_delta_module.STAGE):
                                 vocabulary_delta_module.for_packet(
                                     vault_root, packet, session=session, after_release=deliveries,
                                 )
@@ -8210,8 +8219,8 @@ def op_activate_context(
 
                         if store_preview.pages_unavailable(vault_root):
                             packet["generation"]["collection_store"] = activation_result_module.UNAVAILABLE
-                    # Served packets include optional omissions; abstentions retain their own cause.
-                    if packet.get("abstained") is False:
+                    # Preserve the abstention's cause while recording any later omissions on budget-caused packets.
+                    if packet.get("abstained") is False or "request_budget" in packet:
                         active_budget = request_budget_module.current()
                         block = active_budget.as_response_block() if active_budget is not None else None
                         if block is not None:
@@ -9008,6 +9017,13 @@ def _op_activate_context_body(
                 discovery_gap=reach.gap(),
             )
 
+        def standing_rules_in_force(caller, slice_block):
+            from . import standing_rules
+
+            return standing_rules.compile_block(
+                vault_root, caller, slice_block=slice_block, turn=turn, focus=task_conversation.focus, snapshot=snapshot,
+            )
+
         try:
             # This leaf guards the map it compiled, so a direct library call is an invocation of its own.
             with principal_module.invocation_scope():
@@ -9029,6 +9045,7 @@ def _op_activate_context_body(
                         repository=repository, workspace=workspace,
                         task_context=task_context,
                         positions=recorded_positions,
+                        standing_rules=standing_rules_in_force,
                         reached=lambda: reach.paths,
                         packet_limit=working_set_module.clamp_budget(max_chars),
                         spent_after=reserved_chars,
@@ -10218,7 +10235,7 @@ def op_observe_memory(
     vault_root: Path,
     path: str,
     operation: str = "add",
-    category: str | None = None,
+    category: str | list[str] | None = None,
     content: str | None = None,
     kind: str | None = None,
     tags: list[str] | None = None,

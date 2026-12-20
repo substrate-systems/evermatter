@@ -583,6 +583,10 @@ def inspect(
             row["count"] = usage.counts.get(entry.key, 0)
         row.update(marks.get(entry.key, {}))
         entries.append(row)
+    # A registry whose rows name something the caller may not see decides what each row serves of it.
+    served = getattr(spec.adapter, "served_rows", None)
+    if served is not None:
+        entries = served(vault_root, entries)
     following = offset + len(page)
     out: dict[str, Any] = {
         "subject": spec.name,

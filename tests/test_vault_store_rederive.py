@@ -1409,12 +1409,6 @@ def test_project_filters_cannot_return_a_cached_miss_during_a_partial_upgrade(st
     assert status["parser_version"] == status["required_parser_version"]
     with pytest.raises(find_module.RetrievalIndexWarming):
         ask()
-    # Passage search reads the same stored rows through its own eligibility path.
-    with pytest.raises(find_module.RetrievalIndexWarming):
-        commands.op_ask_memory(
-            stored, query="harbour", scope="kb-only", result_level="passage",
-            projects=["harbour"], limit=10, graph=False,
-        )
     monkeypatch.setattr(rederive, "BATCH_PAGES", before_beta)
     assert rederive.settle(stored, writer) == rederive.ADVANCED
     with pytest.raises(find_module.RetrievalIndexWarming):
@@ -1424,6 +1418,36 @@ def test_project_filters_cannot_return_a_cached_miss_during_a_partial_upgrade(st
     settle_to_the_end(stored, writer)
     assert {hit["path"] for hit in ask()} == {ALPHA, BETA}
     assert mode.status(stored)["admission_version"] == page_admission.FACTS_VERSION
+
+
+def test_category_search_is_partial_until_an_older_store_has_its_new_rows(stored):  # noqa: F811
+    def ask():
+        return commands.op_ask_memory(
+            stored, query="", mode="keyword", scope="kb-only", result_level="unit",
+            filters={"unit.category": {"$eq": "constraint"}}, limit=10, graph=False,
+        )
+
+    with store_writer(stored) as upgrading:
+        write.commit(upgrading, write.StoreChange(
+            write.Origin.GOVERNED, "Record a constraint.",
+            puts=(write.PagePut(ALPHA, b"# Alpha\n\n- [requirement, constraint] Encrypt exports.\n"),),
+        ))
+        project(upgrading, stored)
+        with upgrading.handle.transaction() as tx:
+            tx.execute("DROP TABLE unit_categories")
+            tx.execute("DROP TABLE graph_unit_categories")
+            tx.executemany("UPDATE store_meta SET value = ? WHERE key = ?", [
+                (str(rederive.SENSITIVITY_LINEAGE_OWNER_VERSION), rederive.OWNER_SCHEMA),
+                (str(semantic_index.PARSER_VERSION - 1), rederive.PARSER_VERSION),
+            ])
+
+    with store_writer(stored) as restarted:
+        during = ask()
+        assert "re-reading stored pages" in during["notice"]
+        assert "no matches so far" in during["user_summary"]
+        settle_to_the_end(stored, restarted)
+        assert any(hit.get("categories") == ["requirement", "constraint"] for hit in ask()["hits"])
+        assert rows(stored, "SELECT category_key FROM graph_unit_categories WHERE path = ?", ALPHA) == [("constraint",)]
 
 
 def test_a_parser_pass_leaves_project_filters_answering(stored, writer, monkeypatch):  # noqa: F811

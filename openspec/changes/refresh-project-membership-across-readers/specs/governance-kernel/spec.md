@@ -20,8 +20,9 @@ Access decisions SHALL compare names without regard to case, and a collection ma
 ### Requirement: A page has one home project when its declaration names one
 
 A reader that needs one project for scoping SHALL use the page's home project.
-A non-blank `project` key SHALL be the home project, whatever `projects` also lists.
-Without it, a `projects` list that names exactly one project SHALL give it; otherwise the page SHALL have no home project.
+A `project` key that names one project SHALL give the home project, whatever `projects` also lists.
+A `project` key that names several projects SHALL give no home project, and a `projects` list SHALL NOT replace it.
+Without a non-blank `project` key, a `projects` list that names exactly one project SHALL give it; otherwise the page SHALL have no home project.
 Membership SHALL stay the union of both keys.
 
 #### Scenario: A projects list does not take the home project away

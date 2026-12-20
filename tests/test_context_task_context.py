@@ -799,6 +799,64 @@ def test_a_deadline_during_projection_serves_the_leads_already_projected(
     assert not packet.get("abstained") and packet["map"]
 
 
+@pytest.mark.parametrize("earlier_leads", [0, 1])
+def test_a_candidate_store_wait_keeps_time_for_the_completion_guard(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, earlier_leads: int,
+) -> None:
+    """A slow store wait must spend neither the guard's time nor an earlier lead."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    turn = "Inspect the optical alignment before the workshop"
+    for number in range(2):
+        _page(vault, f"alignment-visit-{number}", body=f"{turn}.\n")
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+
+    clock = _clock_at(monkeypatch)
+    monkeypatch.setattr(context_task, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    project = context_task.project_source
+    projected: list[str] = []
+
+    class HeldStoreLock:
+        def acquire(self, *, timeout: float) -> bool:
+            clock[0] += timeout
+            return False
+
+        def __enter__(self) -> None:
+            clock[0] += 9.0
+
+        def __exit__(self, *_exc: object) -> None:
+            pass
+
+    def project_with_store_wait(root, source_ref, caller, **kwargs):
+        if kwargs.get("expected_hash") is not None:
+            return project(root, source_ref, caller, **kwargs)
+        if len(projected) == earlier_leads:
+            with request_budget.store_read_lock(HeldStoreLock()):
+                return project(root, source_ref, caller, **kwargs)
+        source = project(root, source_ref, caller, **kwargs)
+        projected.append(source_ref)
+        clock[0] += 0.25
+        return source
+
+    monkeypatch.setattr(context_task, "project_source", project_with_store_wait)
+    packet, budget = _activate_within(vault, 7, turn=turn, max_chars=8000)
+    task = packet["task_context"]
+
+    assert len(projected) == earlier_leads
+    assert [item["source_ref"] for item in task["candidates"]] == projected
+    assert task["state"] == "partial"
+    assert {item["reason"] for item in task["missing"]} == {"budget"}
+    assert budget.truncated == [context_task.PROJECTION_STAGE]
+    hold = (
+        request_budget.ACTIVATION_STAGE_RESERVE_SECONDS
+        + (earlier_leads + 1) * request_budget.GUARD_LIGHT_RECHECK_SECONDS
+    )
+    assert budget.remaining() == pytest.approx(hold)
+    assert recall_summary._LIMIT_OUT_OF_TIME in packet["limits"]
+    assert not packet.get("abstained") and packet["map"]
+
+
 def test_a_slow_link_lookup_never_costs_the_leads_their_projection(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1642,20 +1700,21 @@ def test_the_projection_loop_charges_the_measured_cost_of_method_backed_leads(
     clock = _clock_at(monkeypatch)
 
     def discovered_after_discovery_spent_time(*args, **kwargs):
-        clock[0] += 6.7
+        clock[0] += 7.5
         return copy.deepcopy(leads), [], {}
 
     monkeypatch.setattr(working_set, "task_candidates", discovered_after_discovery_spent_time)
     monkeypatch.setattr(context_task, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False)
     project = context_task.project_source
 
-    def one_second_projection(root, source_ref, caller, **kwargs):
+    def measured_projection(root, source_ref, caller, **kwargs):
         source = project(root, source_ref, caller, **kwargs)
         if kwargs.get("expected_hash") is None:
-            clock[0] += 1.0
+            # The next light projection fits its measured cost, even with less than a stage left after its hold.
+            clock[0] += 0.6
         return source
 
-    monkeypatch.setattr(context_task, "project_source", one_second_projection)
+    monkeypatch.setattr(context_task, "project_source", measured_projection)
     packet, _ = _activate_within(vault, 10, turn="Inspect the optical alignment", max_chars=8000)
     task = packet["task_context"]
 

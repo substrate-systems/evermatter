@@ -471,7 +471,7 @@ def test_the_shipped_traits_sit_on_the_kinds_the_replaced_kind_sets_named() -> N
         "dated_event": {"timeline_event"},
     }
     assert registry.traits_of("result") == {"assertion", "outcome"}
-    assert registry.traits_of("decision") == frozenset()
+    assert registry.traits_of("decision") == {"standing"}
     assert registry.traits_of("not_a_kind") == frozenset()
 
 
@@ -1028,3 +1028,18 @@ def test_saved_kind_and_label_sections_load_through_the_registry_contract(tmp_pa
     assert verdicts.entries["parked"].origin == "vault"
     assert verdicts.entries["refuted"].origin == "pack"
     assert language_registry.load_registry(tmp_path).findings == ()
+
+
+def test_a_unit_has_a_trait_that_any_of_its_categories_carries() -> None:
+    registry = language_registry.core_registry()
+    single, listed, kind = parse_semantic_units(
+        "- [fact] Takes the ferry\n- [fact, preference] Prefers the morning ferry\n"
+        "## Claim\n\nThe ferry runs hourly.\n",
+        language_registry=registry,
+    ).units
+
+    assert "preference" in registry.categories_with("position")
+    assert [registry.unit_has(unit, "position") for unit in (single, listed)] == [False, True]
+    assert registry.unit_has(kind, "assertion")
+    with pytest.raises(ValueError, match="not a kind trait"):
+        registry.unit_has(listed, "assertive")

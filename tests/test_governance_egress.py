@@ -26,7 +26,7 @@ import pytest
 from evermatter import commands, curation, referent_resolution, referent_runtime
 from evermatter import find as find_module
 from evermatter import query_data as query_data_module
-from evermatter.find_types import GraphProvenance, Hit
+from evermatter.find_types import GraphProvenance, Hit, SemanticUnitHit
 from evermatter.governance import (
     authorization_session_authority,
     authorization_session_lifecycle,
@@ -1433,6 +1433,8 @@ def test_personal_and_delegated_overlap_meets_across_every_product_family(
         path = str(kwargs["path"])
         fingerprint = str(kwargs["fingerprint"])
         scope_ids = tuple(kwargs["scope_ids"])
+        if not scope_ids:  # the search also judges the other pages that it ranked, and they are in neither scope
+            return (), "session-grants-overlap"
         assert scope_ids == tuple(sorted((SCOPE_ID, delegated_scope)))
         session_grant_paths.append(path)
         return (
@@ -6761,3 +6763,24 @@ def test_held_part_inherits_from_same_physical_parent_as_ordinary_membership(vau
         vault, child.rel_path, dependency, compiled, parents=parents,
     )
     assert own | live == ordinary
+
+
+def test_a_unit_s_every_category_is_released_with_its_primary_and_withheld_with_it() -> None:
+    hit = SemanticUnitHit(
+        unit_ref="notes/gate.md#gate", form="compact", category_raw="requirement", category_key="requirement",
+        category="requirement", kind="observation", content="The gate stays shut at night",
+        excerpt="The gate stays shut at night", tags=[], context=None, source_anchor="gate", source_span={},
+        source_hash="0" * 64, parent_path="notes/gate.md", parent_ref=None, parent_title="Gate",
+        parent_type="insight", parent_status="active", parent_updated="2026-07-27",
+        categories=["requirement", "constraint"],
+    )
+
+    for level in (egress.LEVEL_EXCERPT, egress.LEVEL_FULL):
+        released = egress.project(hit, level)
+        assert released is not None
+        assert (released["category"], released["categories"]) == ("requirement", ["requirement", "constraint"])
+    for level in range(egress.LEVEL_NOTICE, egress.RELEASE_FLOOR):
+        withheld = egress.project(hit, level, rule_ids=("rule-1",), scope_label="private")
+        assert withheld is not None
+        assert "category" not in withheld and "categories" not in withheld
+        assert "constraint" not in json.dumps(withheld)

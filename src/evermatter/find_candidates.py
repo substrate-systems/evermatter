@@ -431,6 +431,56 @@ def _lexical_visibility(
     )
 
 
+def bm25_lane(
+    vault_root: Path,
+    query: str,
+    *,
+    k: int,
+    scope: str,
+    freshness: tuple | None,
+    allowed_paths: set[str] | None,
+    admitted_paths: set[str] | None,
+    repair: bool,
+    timings: FindTimings | None = None,
+    stage: str = "bm25",
+) -> list[tuple[str, float]]:
+    """Rank pages by BM25: the maintained catalogue, or the in-process corpus where none is kept.
+
+    Raises `lexstore.CatalogUnavailable` when the catalogue has no complete answer, so an index that is
+    not ready never reads as no match. `stage` is the timing span that the caller opened around the read.
+    """
+    from . import bm25, lexstore
+
+    if not repair and lexstore.maintained_content_index_enabled():
+        result = lexstore.search_bm25_result(
+            vault_root,
+            query,
+            k=k,
+            scope=scope,
+            freshness=freshness,
+            allowed_paths=allowed_paths,
+            admitted_paths=admitted_paths,
+        )
+        if not result.readiness.complete:
+            _mark_source(timings, stage, find_types.SOURCE_DECLINED)
+            raise lexstore.CatalogUnavailable(result.readiness)
+        _mark_source(timings, stage, find_types.SOURCE_INDEX)
+        return list(result.value or [])
+    # The in-process corpus path: it builds from the scope when
+    # cold, so it is `computed`, never `index`.
+    _mark_source(timings, stage, find_types.SOURCE_COMPUTED)
+    return bm25.search(
+        vault_root,
+        query,
+        k=k,
+        scope=scope,
+        freshness=freshness,
+        allowed_paths=allowed_paths,
+        admitted_paths=admitted_paths,
+        repair=repair,
+    )
+
+
 def collect_candidates(
     vault_root: Path,
     *,
@@ -492,7 +542,6 @@ def collect_candidates(
     order a reader sees, stay those of the full pass over the filtered pool.
     """
     from . import (
-        bm25,
         embeddings,
         epistemic_graph,
         fusion,
@@ -904,35 +953,17 @@ def collect_candidates(
     else:
         try:
             with _span(timings, "bm25"):
-                if not lexical_repair and lexstore.maintained_content_index_enabled():
-                    catalog_result = lexstore.search_bm25_result(
-                        vault_root,
-                        query,
-                        k=candidate_k,
-                        scope=scope,
-                        freshness=snapshot.for_scope(scope),
-                        allowed_paths=eligible_paths,
-                        admitted_paths=admitted_paths,
-                    )
-                    if not catalog_result.readiness.complete:
-                        _mark_source(timings, "bm25", find_types.SOURCE_DECLINED)
-                        raise lexstore.CatalogUnavailable(catalog_result.readiness)
-                    _mark_source(timings, "bm25", find_types.SOURCE_INDEX)
-                    bm25_hits = list(catalog_result.value or [])
-                else:
-                    # The in-process corpus path: it builds from the scope when
-                    # cold, so it is `computed`, never `index`.
-                    _mark_source(timings, "bm25", find_types.SOURCE_COMPUTED)
-                    bm25_hits = bm25.search(
-                        vault_root,
-                        query,
-                        k=candidate_k,
-                        scope=scope,
-                        freshness=snapshot.for_scope(scope),
-                        allowed_paths=eligible_paths,
-                        admitted_paths=admitted_paths,
-                        repair=lexical_repair,
-                    )
+                bm25_hits = bm25_lane(
+                    vault_root,
+                    query,
+                    k=candidate_k,
+                    scope=scope,
+                    freshness=snapshot.for_scope(scope),
+                    allowed_paths=eligible_paths,
+                    admitted_paths=admitted_paths,
+                    repair=lexical_repair,
+                    timings=timings,
+                )
                 bm25_ranking = [p for p, _ in bm25_hits]
                 bm25_score_by_path = {p: float(score) for p, score in bm25_hits}
                 if capture_trace:

@@ -1520,6 +1520,7 @@ def activation_packet(
     native_skills: Collection[str] = (), known_skills: str | None = None, known_stance: str | None = None,
     known_profiles: Mapping[str, str] | None = None, turn: str = "", snapshot: Any = None,
     positions: Callable[[CallerView], dict[str, Any]] | None = None,
+    standing_rules: Callable[[CallerView, Mapping[str, Any]], dict[str, Any]] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
     repository: str | None = None, workspace: str | None = None,
 ) -> dict[str, Any]:
@@ -1557,6 +1558,10 @@ def activation_packet(
     `positions` compiles the recorded-positions block once the task context is served, from the caller view. It
     reads no page that supplies the stance or a domain profile. The block has its own bound and takes nothing from
     `max_chars`.
+
+    `standing_rules` compiles the rules-in-force block from the caller view and the turn slice, right after the
+    slice, inside the hold that keeps task discovery's reserve, so a deadline that cuts discovery still serves it.
+    It has its own bound and takes nothing from `max_chars`. With the slice turned off it is `unavailable`.
     """
     with working_set_runtime.turn_vector_scope():
         if purpose is not None:
@@ -1566,14 +1571,14 @@ def activation_packet(
                     packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
                     native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
                     known_profiles=known_profiles, turn=turn, snapshot=snapshot, positions=positions,
-                    reached=reached, repository=repository, workspace=workspace,
+                    standing_rules=standing_rules, reached=reached, repository=repository, workspace=workspace,
                 )
         return _activation_packet(
             vault_root, max_chars, purpose, generation, timings, turn_leads, known_generation,
             packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
             native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
             known_profiles=known_profiles, turn=turn, snapshot=snapshot, positions=positions,
-            reached=reached, repository=repository, workspace=workspace,
+            standing_rules=standing_rules, reached=reached, repository=repository, workspace=workspace,
         )
 
 
@@ -1601,6 +1606,7 @@ def _activation_packet(
     native_skills: Collection[str] = (), known_skills: str | None = None, known_stance: str | None = None,
     known_profiles: Mapping[str, str] | None = None, turn: str = "", snapshot: Any = None,
     positions: Callable[[CallerView], dict[str, Any]] | None = None,
+    standing_rules: Callable[[CallerView, Mapping[str, Any]], dict[str, Any]] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
     repository: str | None = None, workspace: str | None = None,
 ) -> dict[str, Any]:
@@ -1731,14 +1737,25 @@ def _activation_packet(
             return cached_leads
 
         slice_block = None
+        standing_block = None
+        from . import standing_rules as standing_rules_block
 
         def prepare_slice():
-            nonlocal slice_block
+            nonlocal slice_block, standing_block
             # Preserve the complete guarded slice; tasks use only its actual remainder.
             slice_block = _turn_slice(
                 prepared, leads_once, world=compiled.world, limit=packet["budget"]["limit_chars"],
                 reserve=reserve, timings=timings,
             )
+            if standing_rules is not None:
+                # Here, inside the hold that keeps discovery's reserve, so a deadline that cuts discovery still serves
+                # the rules on the slice's leads. This runs outside the task context's own fault handling.
+                with find_types.timing_span(timings, "working_set.standing_rules"):
+                    try:
+                        standing_block = standing_rules(prepared.caller, slice_block)
+                    except Exception:  # noqa: BLE001 - optional rules must leave the slice and the recall available
+                        log.warning("standing rules unavailable", exc_info=True)
+                        standing_block = standing_rules_block.unavailable(root, prepared.caller, "failed", turn=turn)
             return frozenset(item["ref"] for item in slice_block["items"]), slice_packet_chars(slice_block)
 
         if task_context is not None:
@@ -1767,7 +1784,7 @@ def _activation_packet(
             with (
                 find_types.timing_span(timings, stage),
                 # The activation's stage gate decides the start; the read only bounds its store waits. A held-back
-                # reserve here would stack on the task context's completion hold.
+                # reserve here would stack on the task context's completion hold, when that hold keeps any time.
                 request_budget.optional_read(stage) as run,
             ):
                 if run and not working_set.budget_exhausted(stage):
@@ -1777,6 +1794,11 @@ def _activation_packet(
                         packet["positions"] = current_positions
                     except Exception:  # noqa: BLE001 - optional positions cannot break recall
                         log.warning("positions unavailable", exc_info=True)
+        if standing_rules is not None:
+            # After `positions`. A slice that never ran was turned off by its operator: unknown, not "no rule".
+            packet["standing_rules"] = standing_block if standing_block is not None else standing_rules_block.unavailable(
+                root, prepared.caller, "slice_off", turn=turn,
+            )
         reading = None
         if domain_profiles.enabled():
             # Compiled after the slice and the task context, which encode the turn when they run; the selection
@@ -1788,7 +1810,7 @@ def _activation_packet(
             with (
                 find_types.timing_span(timings, stage),
                 # The activation's stage gate decides the start; the read only bounds its store waits. A held-back
-                # reserve here would stack on the task context's completion hold.
+                # reserve here would stack on the task context's completion hold, when that hold keeps any time.
                 request_budget.optional_read(stage) as run,
             ):
                 if run and not working_set.budget_exhausted(stage):
