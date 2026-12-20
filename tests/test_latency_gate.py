@@ -1724,50 +1724,72 @@ def _subject_plans(root, hub):
         return {"statements": len(statements), "plans": sorted(set(plans))}
 
 
-@pytest.mark.timeout(1200)
-@pytest.mark.parametrize("count", (N_NOTES, 20_000))
-def test_subject_dispatch_stays_bounded_at_a_shared_entity(
-    store_vault, count, model_free, monkeypatch, request, ledger_dir,  # noqa: F811
-):
-    """Measure the ordinary dispatch boundary on first, continuation and high fan-out reads."""
+def _stdio_reader(root, state):
+    import os
+
+    from benchmarks.collection_ingest.mcp_session import McpSession, isolated_env
+
+    options = {k: v for k, v in os.environ.items() if k.startswith("EVERMATTER_WRITER_LEASE_")}
+    options.update(EVERMATTER_STATE_ROOT=os.environ["EVERMATTER_STATE_ROOT"], EVERMATTER_DISABLE_FILE_WATCHER="1")
+    env = isolated_env(state=state, vault=root, server_root=_SCRIPTS.parent, extra=options)
+    return McpSession(python=Path(sys.executable), state=state, env=env)
+
+
+async def _read_sample(client, args, label, bar, report):
+    """Warm the route, then count every call at the server boundary, excluding client time."""
     import math
 
     from test_call_ledger import _rows
-    from test_consolidated_tools import _build, _tool
+
+    status, data, receipt = await client.call("read_page", args, journey="read", step=label)
+    assert status == "ok", receipt
+    warm = data.get("about", data)
+    assert warm.get("status") == "available", warm.get("reasons")
+    ledger = Path(client.env["EVERMATTER_CALL_LEDGER_DIR"])
+    start = len(_rows(ledger))
+    for _ in range(bar.min_samples):
+        status, data, code, message = await client.invoke("read_page", args)
+        assert status == "ok" and data.get("about", data).get("status") == "available", (code, message, data)
+    rows = _rows(ledger)[start:]
+    samples = sorted(row["total_ms"] for row in rows)
+    assert len(samples) == bar.min_samples
+    report[label] = {
+        "samples": len(samples), "errors": sum(row["outcome"] != "ok" for row in rows),
+        "p90_ms": samples[math.ceil(len(samples) * bar.percentile / 100) - 1],
+    }
+    return warm
+
+
+async def _subject_reads(root, state, bar, hub, author):
+    report = {}
+    async with _stdio_reader(root, state) as client:
+        first = await _read_sample(client, {"page": hub, "part": "about"}, "first", bar, report)
+        second = await _read_sample(client, {
+            "page": hub, "part": "about", "options": {"relationship_after": first["next_after"]},
+        }, "continuation", bar, report)
+        inbound = await _read_sample(client, {"page": author, "part": "about"}, "author", bar, report)
+        assert all(len(batch["units"]) == 50 for batch in (first, second, inbound))
+        assert not ({row["unit_ref"] for row in first["units"]} & {row["unit_ref"] for row in second["units"]})
+    return report
+
+
+@pytest.mark.timeout(1200)
+@pytest.mark.parametrize("count", (N_NOTES, 20_000))
+def test_subject_dispatch_stays_bounded_at_a_shared_entity(
+    store_vault, count, model_free, request, ledger_dir,  # noqa: F811
+):
+    """Measure the ordinary dispatch boundary on first, continuation and high fan-out reads."""
+    import asyncio
+
     from test_vault_store_migration import migrate_apply
 
     from evermatter.request_latency_contract import load_contract
 
     assert migrate_apply(store_vault) == 0
     (hub, author), counts = _seed_subject_hub(store_vault, count)
-    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(store_vault))
-    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
-    mcp = _build(monkeypatch)
     bar = load_contract().bar("watch-ordinary")
-
-    def page(args):
-        result = _tool(mcp, "read_page", {"part": "about", **args})
-        about = result.get("about", {})
-        assert about.get("status") == "available", (result.get("error"), about.get("reasons"))
-        assert len(about["units"]) == 50
-        return about
-
-    first = page({"page": hub})
-    second = {"page": hub, "options": {"relationship_after": first["next_after"]}}
-    assert not ({row["unit_ref"] for row in first["units"]}
-                & {row["unit_ref"] for row in page(second)["units"]})
-    page({"page": author})
-    report = {"counts": counts, **_subject_plans(store_vault, hub)}
-    for label, args in (("first", {"page": hub}), ("continuation", second), ("author", {"page": author})):
-        before = len(_rows(ledger_dir))
-        for _ in range(bar.min_samples):
-            page(args)
-        rows = _rows(ledger_dir)[before:]
-        errors = sum(row["outcome"] != "ok" for row in rows)
-        samples = sorted(row["total_ms"] for row in rows)
-        assert len(samples) == bar.min_samples
-        report[label] = {"samples": len(samples), "errors": errors,
-                         "p90_ms": samples[math.ceil(len(samples) * bar.percentile / 100) - 1]}
+    samples = asyncio.run(_subject_reads(store_vault, ledger_dir.parent / "stdio", bar, hub, author))
+    report = {"counts": counts, **_subject_plans(store_vault, hub), **samples}
     request.node.user_properties.append(("subject_read", json.dumps(report)))
-    for label in ("first", "continuation", "author"):
-        assert not report[label]["errors"] and report[label]["p90_ms"] <= bar.threshold_ms, report
+    for sample in samples.values():
+        assert not sample["errors"] and sample["p90_ms"] <= bar.threshold_ms, report
