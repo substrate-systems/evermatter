@@ -217,14 +217,15 @@ def test_every_marketplace_rename_ends_at_a_listed_plugin() -> None:
         assert name in listed, f"rename chain from {old_name!r} ends at unlisted {name!r}"
 
 
-def test_install_hook_knows_every_plugin_name_the_marketplace_fixes() -> None:
+def test_install_hook_knows_every_plugin_the_marketplace_lists() -> None:
     """`install-hook` leaves the hooks to an enabled plugin it names, so a plugin it misses runs them twice.
 
-    The marketplace file fixes the names (its plugins and its `renames`); the installer keeps its
-    own copy because the wheel ships no marketplace file, and this test keeps the two together.
+    The marketplace file lists the plugins; the installer keeps its own copy because the wheel
+    ships no marketplace file, and this test keeps the two together. The old names in `renames`
+    stay out of the copy: a stale key under one may load nothing.
     """
     marketplace = json.loads(MARKETPLACE.read_text(encoding="utf-8"))
-    names = {plugin["name"] for plugin in marketplace["plugins"]} | set(marketplace.get("renames", {}))
+    names = {plugin["name"] for plugin in marketplace["plugins"]}
 
     assert set(install_hook._HOOK_PLUGIN_NAMES) == names
 

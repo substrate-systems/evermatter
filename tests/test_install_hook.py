@@ -3040,8 +3040,8 @@ def test_install_hook_leaves_the_hooks_to_an_enabled_plugin(tmp_path: Path) -> N
 def test_a_profile_without_the_plugin_is_wired_as_before(tmp_path: Path) -> None:
     """Treating any plugin entry as ours strips the hooks from a profile with nothing to carry them.
 
-    Another plugin, a disabled one and one from another marketplace do not run Evermatter's
-    hooks, so the profile still needs its settings entries.
+    Another plugin, a disabled one, one from another marketplace and a key under an old plugin
+    name may load nothing of Evermatter's, so the profile still needs its settings entries.
     """
     hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
     sp.write_text(
@@ -3052,6 +3052,8 @@ def test_a_profile_without_the_plugin_is_wired_as_before(tmp_path: Path) -> None
                     "evermatter@evermatter": False,
                     "evermatter@elsewhere": True,
                     "evermatter": True,
+                    "exomem@evermatter": True,
+                    "evermatter-hooks@evermatter": True,
                 }
             )
         ),
@@ -3105,3 +3107,33 @@ def test_upgrade_refresh_unwires_only_the_profile_that_enables_the_plugin(tmp_pa
     # The unwired profile no longer wires the retrieve hook, so the next upgrade leaves it alone.
     again = hook_module.refresh_wired_profiles(sys.executable, home=home)
     assert [entry["settings_path"] for entry in again["profiles"]] == [str(settings[".claude-work"])]
+
+
+def test_check_reports_a_plugin_profile_healthy_after_the_installer_pruned_it(tmp_path: Path) -> None:
+    """After the installer leaves the hooks to the plugin, `--check` must not call the profile broken.
+
+    The check wants settings entries and deployed scripts, which the plugin profile no longer
+    has, so it would fail every hook and send the user back to the installer that just pruned
+    them. Entries still left in the settings are the one thing it should still fail, since they
+    run each hook twice.
+    """
+    hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
+    _wire_then_set(sp, hd, _plugin_profile_settings({"evermatter@evermatter": True}))
+
+    doubled = hook_module.check_hooks(clients=("claude",), hook_dir=hd, settings_path=sp)
+
+    assert doubled["success"] is False
+    failed = [c for c in doubled["clients"][0]["checks"] if c["status"] == "fail"]
+    assert [c["id"] for c in failed] == ["config.plugin.duplicates"]
+    assert "run `evermatter install-hook`" in failed[0]["message"]
+
+    fresh = tmp_path / "no-scripts"
+    hook_module.install_hook(hook_dir=fresh, settings_path=sp)
+    pruned = hook_module.check_hooks(clients=("claude",), hook_dir=fresh, settings_path=sp)
+
+    assert pruned["success"] is True
+    checks = {c["id"]: c for c in pruned["clients"][0]["checks"]}
+    assert checks["config.plugin"]["status"] == "pass"
+    assert "evermatter@evermatter" in checks["config.plugin"]["message"]
+    assert not [c for c in checks.values() if c["status"] in {"fail", "unevaluated"}]
+    assert "evermatter@evermatter" in hook_module.render_check_human(pruned)

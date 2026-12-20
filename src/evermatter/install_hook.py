@@ -1238,7 +1238,9 @@ def check_hooks(
 
     Checks deployed hook copies against bundled source, verifies client configs point
     at current `exomem_*` hooks instead of legacy `kb_*` hooks, and reports where
-    logs/cooldown state land. Returns a JSON-serializable report.
+    logs/cooldown state land. A Claude profile whose settings enable the Evermatter plugin
+    is healthy when the plugin carries the hooks, and fails only for settings entries that
+    would run them twice. Returns a JSON-serializable report.
     """
     _private_group_for_user.cache_clear()
     activation_mode = _activation_mode(activation_mode)
@@ -1340,6 +1342,45 @@ def check_hooks(
             ),
             {"path": str(sp), "exists": sp.exists(), "parse_error": parse_error},
         )
+
+        plugin = _enabled_hook_plugin(data) if client == "claude" else None
+        if plugin is not None:
+            # The plugin runs its own hooks, so the settings entries and deployed scripts these
+            # checks look for are not wanted here; an entry left in the settings runs twice.
+            doubled = _pruned_config(data)[1]
+            add(
+                "config.plugin",
+                "pass",
+                f"the Evermatter plugin ({plugin}) carries the capture, retrieve and continuation hooks",
+                {"plugin": plugin},
+            )
+            if doubled:
+                add(
+                    "config.plugin.duplicates",
+                    "fail",
+                    f"{sp} also wires {doubled} Evermatter hook {'entry' if doubled == 1 else 'entries'}, "
+                    "so each runs twice beside the plugin's; run `evermatter install-hook` to remove them",
+                    {"entries": doubled},
+                )
+            unhealthy = any(c["status"] in {"fail", "unevaluated"} for c in checks)
+            reports.append(
+                {
+                    "client": client,
+                    "status": "failed" if unhealthy else "healthy",
+                    "success": not unhealthy,
+                    "hook_dir": str(hd),
+                    "settings_path": str(sp),
+                    "hook_home": str(home),
+                    "activation_mode": activation_mode or "legacy",
+                    "runtime_activation": "unverified",
+                    "plugin": plugin,
+                    "scripts": {},
+                    "logs": {},
+                    "cache": {},
+                    "checks": checks,
+                }
+            )
+            continue
 
         if data is None:
             unevaluated("config.legacy")
@@ -2919,10 +2960,12 @@ def _prune_one_config(path: Path) -> dict:
     return report
 
 
-# The plugin names this repository's own marketplace (`.claude-plugin/marketplace.json`) fixes: its two
-# plugins, which both carry these hooks, and the earlier names its `renames` map onto them. A closed
-# set, never matched against a user's text; `tests/test_plugin_sync.py` fails when the file drifts from it.
-_HOOK_PLUGIN_NAMES = ("evermatter", "evermatter-self-hosted", "exomem", "evermatter-hooks")
+# The plugin names this repository's own marketplace (`.claude-plugin/marketplace.json`) lists: its two
+# plugins, which both carry these hooks. A closed set, never matched against a user's text;
+# `tests/test_plugin_sync.py` fails when the file drifts from it. The earlier names its `renames` map
+# (`exomem`, `evermatter-hooks`) are left out on purpose: a stale key under an old name may load no
+# plugin, and a profile with no hooks at all is worse than one whose hooks run twice.
+_HOOK_PLUGIN_NAMES = ("evermatter", "evermatter-self-hosted")
 
 
 def _enabled_hook_plugin(data: dict | None) -> str | None:
