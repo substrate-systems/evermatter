@@ -75,14 +75,14 @@ This change ships no preset for another provider's export. A Last.fm-only user k
 
 ### D6: Duplicates are marked one to one, never removed
 
-Two submission paths can report one listen, such as a player that scrobbles to ListenBrainz directly while ListenBrainz also imports the same play from Last.fm. Each refresh marks among the rows it keeps. After an export import completes, the next refreshes sweep the imported range in time order, within a time budget per refresh, and each saves the range still to sweep for the next one. Rollup totals count a pair twice until the sweep reaches it.
+Two submission paths can report one listen, such as a player that scrobbles to ListenBrainz directly while ListenBrainz also imports the same play from Last.fm. Each refresh marks pairs in the time range of the rows it keeps, stored rows included. After an export import completes, the next refreshes sweep the whole stored range in time order, within a time budget per refresh, and each saves the range still to sweep for the next one. Rollup totals count a pair twice until the sweep reaches it.
 
 - Two rows match when they name the same recording and come from different `submission_client` values, within the provider row's `duplicate_window_seconds`. Recording identity is `recording_mbid` when both rows have one, else the NFKC-normalised, casefolded `artist` and `track`.
 - Matching is one to one, nearest in time first, so a real repeat between two reports stays a play.
 - In each matched pair, the row with the smaller natural key stays counted. The other gets `play_counted: false` and `duplicate_of`.
 - A row without a `submission_client` is never marked. A row without `play_counted` counts as a play, so stored rows need no rewrite.
 
-The step writes the two fields through the ordinary keyed writes: one keyed read and one keyed update per marked row, so its cost grows with the number of duplicate pairs, not with the history. The scale check measures a sweep over 100,000 plays with invented two-app duplicates. It deletes nothing and matches no word list. The window is pack data; changing it takes a release.
+The step writes the two fields through the ordinary keyed writes: one keyed read and one keyed update per marked row, so its writes grow with the number of duplicate pairs. Its range reads walk the stored history once per export import. The scale check measures a sweep over 100,000 plays with invented two-app duplicates. It deletes nothing and matches no word list. The window is pack data; changing it takes a release.
 
 ### D7: Plays carry identifiers; the library joins at query time
 

@@ -242,7 +242,7 @@ The shipped pack SHALL include an import preset that reads a ListenBrainz export
 
 ### Requirement: Cross-path duplicates are marked, not removed
 
-Each refresh SHALL mark plays that two submission clients reported for one listen among the rows it keeps. The first refreshes after an export import completes SHALL mark across the imported range, within a time budget per refresh, and save the range still to mark for the next refresh. Two rows SHALL be matched one to one, nearest in time first, when they name the same recording, come from different submission clients and fall within the provider row's duplicate window.
+Each refresh SHALL mark plays that two submission clients reported for one listen within its kept rows' time range. The first refreshes after an export import completes SHALL mark across the whole stored range, within a time budget per refresh, and save the range still to mark for the next refresh. Two rows SHALL be matched one to one, nearest in time first, when they name the same recording, come from different submission clients and fall within the provider row's duplicate window.
 
 #### Scenario: Two scrobblers report one play
 - **WHEN** a direct scrobbler and an importer both report one play of a recording 40 seconds apart
