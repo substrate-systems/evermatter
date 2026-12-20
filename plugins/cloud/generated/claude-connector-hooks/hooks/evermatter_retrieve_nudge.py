@@ -3579,8 +3579,14 @@ def _record_row_text(row: dict) -> str:
     values = ", ".join(
         f"{name}={json.dumps(value, ensure_ascii=False)}"
         for name, value in (row["values"].items() if isinstance(row.get("values"), dict) else ()))
-    changed = f" (changed {row['changed']})" if row.get("changed") else ""
-    return f"{label}: {values}{changed}" if values else f"{label}{changed}"
+    changed = ""
+    if row.get("changed"):
+        # `at_or_before`: the time is the legacy import's, which only bounds the row's last change.
+        bound = "at or before " if row.get("changed_basis") == "at_or_before" else ""
+        changed = f"changed {bound}{row['changed']}"
+    facts = ", ".join(part for part in (f"id {row['id']}" if row.get("id") else "", changed) if part)
+    facts = f" ({facts})" if facts else ""
+    return f"{label}: {values}{facts}" if values else f"{label}{facts}"
 
 
 def _records_lines(block: object) -> tuple[list[str], int]:
@@ -4127,6 +4133,25 @@ def _format_positions_block(block: object) -> str:
     return "\n".join([f"- positions: {about}" if about else "- positions:", *lines, *tail, *([note] if note else [])])
 
 
+_SAY_MAX_CHARS = 240  # read_next_action.MAX_CHARS: the server bounds every move's sentence by it
+
+
+def _next_action_text(packet: dict, room: int) -> str:
+    """The move's sentence, followed by its call when the move carries arguments; "" when that does not fit ``room``.
+
+    A move with arguments tells the agent to run a call "with these args", so its sentence never goes without them.
+    """
+    move = packet.get("next_action") or {}
+    say = str(move.get("say") or "")
+    if not say or len(say) > min(_SAY_MAX_CHARS, room):
+        return ""
+    tool, args = move.get("tool"), move.get("args")
+    if not (tool and isinstance(args, dict) and args):
+        return say
+    call = f"{say} {tool} {json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(',', ':'))}"
+    return call if len(call) <= room else ""
+
+
 #: The most a vault may set for `budgets.standing_rules_max_chars` (`activation_conventions.BUDGET_BOUNDS`, pinned by a
 #: test): the service bounds the block's lines and refs to the vault's value, so this caps only a malformed block.
 _STANDING_RULES_MAX_CHARS = 8000
@@ -4217,10 +4242,12 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     reset = _METHOD_RESET_LINE if methods.get("reset") else ""
     if len(reset) > max_chars:
         return "", False, False, False
-    action = str((packet.get("next_action") or {}).get("say") or "")
-    if not action and (packet.get("turn_slice") or {}).get("state") == "empty":
+    action_room = max_chars - len(reset) - (1 if reset else 0)
+    action = _next_action_text(packet, action_room)
+    if not action and not (packet.get("next_action") or {}).get("say") and (
+            (packet.get("turn_slice") or {}).get("state") == "empty"):
         action = _COMPAT_NEXT_ACTION.get("slice_empty", "")
-    action = action if len(action) <= min(240, max_chars - len(reset) - (1 if reset else 0)) else ""
+        action = action if len(action) <= min(_SAY_MAX_CHARS, action_room) else ""
     room = max_chars - len(action) - (1 if action else 0) - len(reset) - (1 if reset else 0)
     # The agenda is retrieved memory like the map, so its lines come out of the same ceiling, before the map's.
     agenda_text = _agenda_in_room(packet, max_chars, room - 1)
@@ -4481,8 +4508,8 @@ def _format_without_map(packet: dict, max_chars: int) -> str:
         if reason == "unresolved":
             return _format_unresolved_block(packet, max_chars)
         return _bounded_block([*_recent_lines(packet), *_upkeep_lines(packet)], max_chars)
-    action = str((packet.get("next_action") or {}).get("say") or "")
-    if action and len(action) <= 240:
+    action = _next_action_text(packet, max_chars)
+    if action:
         block = _bounded_resolved_block(packet, max_chars - len(action) - 1)
         return "\n".join(part for part in (block, action) if part)
     return _bounded_resolved_block(packet, max_chars)

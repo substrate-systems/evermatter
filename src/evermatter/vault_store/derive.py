@@ -356,16 +356,17 @@ def rederive_pages(
 
 def resume_dependencies(
     tx: Connection, root: Path, before: tuple, cursor: dependency_pass.DependencyPass, *, limit: int,
-    reserve_graph: ReserveGraph | None = None,
+    reserve_graph: ReserveGraph | None = None, give_way: Callable[[], None] | None = None,
 ) -> bool:
     return _Derivation(
         tx, root, written=[], removed=[], refreshed=[], existing=frozenset(),
-        before=before, dependency_limit=limit, reserve_graph=reserve_graph,
+        before=before, dependency_limit=limit, reserve_graph=reserve_graph, give_way=give_way,
     ).resume_dependencies(cursor)
 
 
 def resume_name_mentions(
     tx: Connection, root: Path, before: tuple, keys: list[str], reached: dict[str, tuple[int, str]],
+    give_way: Callable[[], None] | None = None,
 ) -> None:
     """Re-derive one bounded step of the pages that the Entity name walks of ``keys`` move.
 
@@ -373,7 +374,7 @@ def resume_name_mentions(
     step that fails knows how far it went (``name_mention_pass.record_failure``).
     """
     _Derivation(
-        tx, root, written=[], removed=[], refreshed=[], existing=frozenset(), before=before,
+        tx, root, written=[], removed=[], refreshed=[], existing=frozenset(), before=before, give_way=give_way,
     ).resume_name_mentions(keys, reached)
 
 
@@ -469,6 +470,7 @@ class _Derivation:
         # The row reads the page's effective classes as this transaction has just derived them.
         with sensitivity_lineage.reading(self.tx):
             for rel, raw, page in rows:
+                self.give_way()
                 scope_sets.replace_row(self.tx, self.root, rel, raw, page, self._scope_basis)
 
     def _write_lineage(self) -> None:
@@ -481,7 +483,7 @@ class _Derivation:
             found = self.source(rel)
             return None if found is None else found[0]
 
-        sensitivity_lineage.derive_pages(self.tx, self.root, paths, source)
+        sensitivity_lineage.derive_pages(self.tx, self.root, paths, source, give_way=self.give_way)
 
     def relayout(self) -> object:
         """The relayout record as this transaction sees it, read once per commit."""
@@ -1004,6 +1006,7 @@ class _Derivation:
         remaining = self.dependency_limit
         metered_dependents: set[str] = set()
         for target in sorted(chunked | stored_only, key=lambda path: (self.dependency_revisions[path], path)):
+            self.give_way()  # the discovery reads linkers per target page
             keys = (
                 epistemic_graph._dependency_changed_keys(self._paths_and_priors({target}), *resolvers)
                 if target not in stored_only else set()

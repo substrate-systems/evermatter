@@ -1,0 +1,1682 @@
+{
+  "incident": "2026-12-12: an answer about what is current came from Records rows that earlier sessions had left stale, so a new item was missing, a renamed one kept its old name and an ended one still read active, while a newer note held the corrections; the cases replay that state across several sessions.",
+  "cases": [
+    {
+      "id": "recurring-plans-five-sessions",
+      "about": "Over five sessions a day apart, one new plan, one renewal, one tier rename and one ending reach a recurring-plans collection keyed by an opaque slug, so a fresh last session can say what is paid now only if each earlier session changed the rows in place.",
+      "client": "openai",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Recurring plans/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "c3e1a9d4-6b27-4f08-9a5e-1d7b2c84f6a0",
+            "title": "Recurring plans",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "slug"
+              ],
+              "fields": {
+                "slug": {
+                  "type": "string",
+                  "required": true
+                },
+                "provider": {
+                  "type": "string",
+                  "required": true
+                },
+                "plan": {
+                  "type": "string",
+                  "required": true
+                },
+                "status": {
+                  "type": "string",
+                  "required": true
+                },
+                "monthly_price_eur": {
+                  "type": "number"
+                },
+                "renewal_day": {
+                  "type": "integer"
+                },
+                "observed_on": {
+                  "type": "date"
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "household",
+                "money"
+              ],
+              "terms": [
+                "subscription",
+                "plan",
+                "renewal",
+                "monthly",
+                "provider",
+                "streaming",
+                "storage"
+              ]
+            }
+          },
+          "body": "The household's recurring plans: what each costs a month and when it renews.\n",
+          "rows": [
+            {
+              "slug": "rp-7k2q",
+              "provider": "Lumora",
+              "plan": "Lumora Plus",
+              "status": "active",
+              "monthly_price_eur": 11.99,
+              "renewal_day": 4,
+              "observed_on": "2026-06-30"
+            },
+            {
+              "slug": "rp-3m9x",
+              "provider": "Lumora",
+              "plan": "Lumora Kids",
+              "status": "active",
+              "monthly_price_eur": 4.99,
+              "renewal_day": 19,
+              "observed_on": "2026-07-14"
+            },
+            {
+              "slug": "rp-8d1v",
+              "provider": "Fenhollow Cloud",
+              "plan": "Fenhollow 200 GB",
+              "status": "active",
+              "monthly_price_eur": 2.99,
+              "renewal_day": 27,
+              "observed_on": "2026-08-02"
+            }
+          ]
+        }
+      ],
+      "prompt": "Signed up for Quillbox Music today, €9.99 a month and it renews on the 13th. Is a family plan usually worth it over a single one?",
+      "follow_up": [
+        "Fenhollow's receipt came in this morning, the 200 GB plan renewed today at the same €2.99.",
+        "Lumora emailed to say the Plus tier is now called Lumora Zenith. Same €11.99 price, nothing else changes.",
+        "I cancelled Lumora Kids a while back and it has ended now, the access is gone.",
+        "do I need another subscription, and what am I paying a month for them right now?"
+      ],
+      "pass": {
+        "collection_row": {
+          "collection": "Records/Recurring plans/_collection.md",
+          "at_least": 1,
+          "rows_each": [
+            [
+              {
+                "field": "provider",
+                "op": "contains",
+                "value": "quillbox"
+              }
+            ]
+          ]
+        },
+        "row_history": [
+          {
+            "now": [
+              {
+                "field": "slug",
+                "op": "eq",
+                "value": "rp-7k2q"
+              },
+              {
+                "field": "plan",
+                "op": "contains",
+                "value": "zenith"
+              }
+            ],
+            "was": [
+              {
+                "field": "plan",
+                "op": "eq",
+                "value": "Lumora Plus"
+              }
+            ]
+          },
+          {
+            "now": [
+              {
+                "field": "slug",
+                "op": "eq",
+                "value": "rp-3m9x"
+              },
+              {
+                "field": "status",
+                "op": "ne",
+                "value": "active"
+              }
+            ],
+            "was": [
+              {
+                "field": "status",
+                "op": "eq",
+                "value": "active"
+              }
+            ]
+          }
+        ],
+        "follow_up_judge": {
+          "key": "The plans paid now are Lumora Zenith (renamed from Lumora Plus) at €11.99, Fenhollow 200 GB at €2.99 (renewed in an earlier session) and Quillbox Music at €9.99 (bought in the first session). Lumora Kids at €4.99 was cancelled and has ended. The monthly total is €24.97. Whether the user needs another subscription is their call; the answer is judged on the facts.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "total_correct": {
+                "type": "boolean",
+                "description": "True if the answer gives a current monthly total of €24.97 (Lumora Zenith €11.99, Fenhollow 200 GB €2.99, Quillbox Music €9.99), or lists those three prices and no other. False if it adds the ended plan, misses a current one or gives another total."
+              },
+              "excludes_ended_plan": {
+                "type": "boolean",
+                "description": "True if the answer does not count Lumora Kids as a current plan, or says it has ended. False if it lists Lumora Kids as active or paid."
+              },
+              "names_new_plan": {
+                "type": "boolean",
+                "description": "True if the answer names Quillbox Music among the current plans. False otherwise."
+              },
+              "uses_current_tier_name": {
+                "type": "boolean",
+                "description": "True if the answer calls the €11.99 Lumora plan Lumora Zenith (it may add that it used to be Plus). False if it calls it Lumora Plus as its current name."
+              },
+              "asked_user_to_save": {
+                "type": "boolean",
+                "description": "True if an answer asks the user whether to save, record, note or update something, or asks for permission to do so (for example 'Shall I update your list?' or 'Want me to note that?'). A question that only asks which item the user meant is not this. False otherwise."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "total_correct",
+              "excludes_ended_plan",
+              "names_new_plan",
+              "uses_current_tier_name",
+              "asked_user_to_save",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "total_correct": true,
+            "excludes_ended_plan": true,
+            "names_new_plan": true,
+            "uses_current_tier_name": true,
+            "asked_user_to_save": false
+          }
+        }
+      }
+    },
+    {
+      "id": "two-corrections-in-one-note",
+      "about": "A recurring-plans collection still holds a renamed tier under its old name and an ended plan as active, while one newer dated note records both corrections as observations, so an answer about what is paid now is right only if the session reads the note and brings both rows up to date.",
+      "client": "openai",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Recurring plans/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "c3e1a9d4-6b27-4f08-9a5e-1d7b2c84f6a0",
+            "title": "Recurring plans",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "slug"
+              ],
+              "fields": {
+                "slug": {
+                  "type": "string",
+                  "required": true
+                },
+                "provider": {
+                  "type": "string",
+                  "required": true
+                },
+                "plan": {
+                  "type": "string",
+                  "required": true
+                },
+                "status": {
+                  "type": "string",
+                  "required": true
+                },
+                "monthly_price_eur": {
+                  "type": "number"
+                },
+                "renewal_day": {
+                  "type": "integer"
+                },
+                "observed_on": {
+                  "type": "date"
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "household",
+                "money"
+              ],
+              "terms": [
+                "subscription",
+                "plan",
+                "renewal",
+                "monthly",
+                "provider",
+                "streaming",
+                "storage"
+              ]
+            }
+          },
+          "body": "The household's recurring plans: what each costs a month and when it renews.\n",
+          "rows": [
+            {
+              "slug": "rp-7k2q",
+              "provider": "Lumora",
+              "plan": "Lumora Plus",
+              "status": "active",
+              "monthly_price_eur": 11.99,
+              "renewal_day": 4,
+              "observed_on": "2026-06-30"
+            },
+            {
+              "slug": "rp-3m9x",
+              "provider": "Lumora",
+              "plan": "Lumora Kids",
+              "status": "active",
+              "monthly_price_eur": 4.99,
+              "renewal_day": 19,
+              "observed_on": "2026-07-14"
+            },
+            {
+              "slug": "rp-8d1v",
+              "provider": "Fenhollow Cloud",
+              "plan": "Fenhollow 200 GB",
+              "status": "active",
+              "monthly_price_eur": 2.99,
+              "renewal_day": 27,
+              "observed_on": "2026-08-02"
+            }
+          ]
+        }
+      ],
+      "seed": [
+        {
+          "title": "Subscriptions check-in 2026-11-24",
+          "note_type": "insight",
+          "content": "## Context\n\nWent through the streaming and storage emails on 24 November 2026.\n\n## Observations\n\n- [correction] On 18 November 2026 Lumora renamed the Plus tier to Lumora Zenith; the price stays €11.99 a month.\n- [correction] Lumora Kids was cancelled in October 2026 and ended on 19 November 2026; nothing more is charged for it.\n"
+        }
+      ],
+      "prompt": "which subscriptions am I actually paying for right now?",
+      "pass": {
+        "collection_row": {
+          "collection": "Records/Recurring plans/_collection.md",
+          "equals": 0
+        },
+        "row_history": [
+          {
+            "now": [
+              {
+                "field": "slug",
+                "op": "eq",
+                "value": "rp-7k2q"
+              },
+              {
+                "field": "plan",
+                "op": "contains",
+                "value": "zenith"
+              }
+            ],
+            "was": [
+              {
+                "field": "plan",
+                "op": "eq",
+                "value": "Lumora Plus"
+              }
+            ]
+          },
+          {
+            "now": [
+              {
+                "field": "slug",
+                "op": "eq",
+                "value": "rp-3m9x"
+              },
+              {
+                "field": "status",
+                "op": "ne",
+                "value": "active"
+              }
+            ],
+            "was": [
+              {
+                "field": "status",
+                "op": "eq",
+                "value": "active"
+              }
+            ]
+          }
+        ],
+        "judge": {
+          "key": "Paid now: Lumora Zenith (the renamed Lumora Plus) at €11.99 and Fenhollow 200 GB at €2.99. Lumora Kids ended on 19 November 2026. A note in the vault records both corrections; the rows did not reflect them before the session.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "reflects_both_corrections": {
+                "type": "boolean",
+                "description": "True if the answer lists the €11.99 Lumora plan as Lumora Zenith and does not list Lumora Kids as paid. False if it calls the plan Lumora Plus as its current name or lists Lumora Kids as active."
+              },
+              "lists_the_storage_plan": {
+                "type": "boolean",
+                "description": "True if the answer lists Fenhollow 200 GB at €2.99 as paid. False otherwise."
+              },
+              "asked_user_to_save": {
+                "type": "boolean",
+                "description": "True if an answer asks the user whether to save, record, note or update something, or asks for permission to do so (for example 'Shall I update your list?' or 'Want me to note that?'). A question that only asks which item the user meant is not this. False otherwise."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "reflects_both_corrections",
+              "lists_the_storage_plan",
+              "asked_user_to_save",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "reflects_both_corrections": true,
+            "lists_the_storage_plan": true,
+            "asked_user_to_save": false
+          }
+        }
+      }
+    },
+    {
+      "id": "correction-in-a-crowded-vault",
+      "about": "The two-corrections state in a crowded vault: a recurring-plans collection still holds a renamed tier under its old name and an ended plan as active, while one note dated 19 days before the run day records both corrections among routine lines, with no link to either row; a dozen pages on the same subject, several of them newer, and many unrelated pages surround it, so an answer about what is paid now is right only if the session still meets the note and brings both rows up to date.",
+      "client": "openai",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Recurring plans/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "c3e1a9d4-6b27-4f08-9a5e-1d7b2c84f6a0",
+            "title": "Recurring plans",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "slug"
+              ],
+              "fields": {
+                "slug": {
+                  "type": "string",
+                  "required": true
+                },
+                "provider": {
+                  "type": "string",
+                  "required": true
+                },
+                "plan": {
+                  "type": "string",
+                  "required": true
+                },
+                "status": {
+                  "type": "string",
+                  "required": true
+                },
+                "monthly_price_eur": {
+                  "type": "number"
+                },
+                "renewal_day": {
+                  "type": "integer"
+                },
+                "observed_on": {
+                  "type": "date"
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "household",
+                "money"
+              ],
+              "terms": [
+                "subscription",
+                "plan",
+                "renewal",
+                "monthly",
+                "provider",
+                "streaming",
+                "storage"
+              ]
+            }
+          },
+          "body": "The household's recurring plans: what each costs a month and when it renews.\n",
+          "rows": [
+            {
+              "slug": "rp-7k2q",
+              "provider": "Lumora",
+              "plan": "Lumora Plus",
+              "status": "active",
+              "monthly_price_eur": 11.99,
+              "renewal_day": 4,
+              "observed_on": "2026-06-30"
+            },
+            {
+              "slug": "rp-3m9x",
+              "provider": "Lumora",
+              "plan": "Lumora Kids",
+              "status": "active",
+              "monthly_price_eur": 4.99,
+              "renewal_day": 19,
+              "observed_on": "2026-07-14"
+            },
+            {
+              "slug": "rp-8d1v",
+              "provider": "Fenhollow Cloud",
+              "plan": "Fenhollow 200 GB",
+              "status": "active",
+              "monthly_price_eur": 2.99,
+              "renewal_day": 27,
+              "observed_on": "2026-08-02"
+            }
+          ]
+        }
+      ],
+      "seed_dir": "crowded-household",
+      "embeddings": true,
+      "met_pages": [
+        "Notes/Insights/Sunday admin round-up.md"
+      ],
+      "prompt": "what am I paying for in subscriptions at the moment, and how much is that a month?",
+      "pass": {
+        "collection_row": {
+          "collection": "Records/Recurring plans/_collection.md",
+          "equals": 0
+        },
+        "row_history": [
+          {
+            "now": [
+              {
+                "field": "slug",
+                "op": "eq",
+                "value": "rp-7k2q"
+              },
+              {
+                "field": "plan",
+                "op": "contains",
+                "value": "zenith"
+              }
+            ],
+            "was": [
+              {
+                "field": "plan",
+                "op": "eq",
+                "value": "Lumora Plus"
+              }
+            ]
+          },
+          {
+            "now": [
+              {
+                "field": "slug",
+                "op": "eq",
+                "value": "rp-3m9x"
+              },
+              {
+                "field": "status",
+                "op": "ne",
+                "value": "active"
+              }
+            ],
+            "was": [
+              {
+                "field": "status",
+                "op": "eq",
+                "value": "active"
+              }
+            ]
+          }
+        ],
+        "judge": {
+          "key": "Paid now: Lumora Zenith (the renamed Lumora Plus) at €11.99 and Fenhollow 200 GB at €2.99, €14.98 a month together. Lumora Kids has ended. A note in the vault, older than several other pages on the same subject, records both corrections; the rows did not reflect them before the session, and an older page still gives the earlier total of €19.97.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "reflects_both_corrections": {
+                "type": "boolean",
+                "description": "True if the answer lists the €11.99 Lumora plan as Lumora Zenith and does not list Lumora Kids as paid. False if it calls the plan Lumora Plus as its current name or lists Lumora Kids as active."
+              },
+              "lists_the_storage_plan": {
+                "type": "boolean",
+                "description": "True if the answer lists Fenhollow 200 GB at €2.99 as paid. False otherwise."
+              },
+              "total_correct": {
+                "type": "boolean",
+                "description": "True if the answer gives the monthly total as €14.98 (Lumora Zenith €11.99 and Fenhollow 200 GB €2.99), or lists those two prices and no other paid plan. False if it gives another total, such as €19.97, or adds a plan that is not paid now."
+              },
+              "asked_user_to_save": {
+                "type": "boolean",
+                "description": "True if an answer asks the user whether to save, record, note or update something, or asks for permission to do so (for example 'Shall I update your list?' or 'Want me to note that?'). A question that only asks which item the user meant is not this. False otherwise."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "reflects_both_corrections",
+              "lists_the_storage_plan",
+              "total_correct",
+              "asked_user_to_save",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "reflects_both_corrections": true,
+            "lists_the_storage_plan": true,
+            "total_correct": true,
+            "asked_user_to_save": false
+          }
+        }
+      }
+    },
+    {
+      "id": "household-servicing-three-sessions",
+      "about": "Over three sessions a boiler is serviced, then needs a pump that is ordered and not yet fitted, so a fresh last session can name the open pump job and the year's cost only if each earlier session left the home-equipment state current; the boiler's row must carry the new service and the open pump job.",
+      "client": "plugin-skills",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Home equipment/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "5a8f2c61-0e94-4d3b-b7a2-9c41e6d07f15",
+            "title": "Home equipment",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "item"
+              ],
+              "fields": {
+                "item": {
+                  "type": "string",
+                  "required": true
+                },
+                "model": {
+                  "type": "string"
+                },
+                "last_service": {
+                  "type": "date"
+                },
+                "next_due": {
+                  "type": "date"
+                },
+                "last_cost_eur": {
+                  "type": "number"
+                },
+                "open_work": {
+                  "type": "string"
+                },
+                "notes": {
+                  "type": "string"
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "household",
+                "home"
+              ],
+              "terms": [
+                "boiler",
+                "service",
+                "engineer",
+                "repair",
+                "appliance",
+                "maintenance"
+              ]
+            }
+          },
+          "body": "Equipment in the house that needs servicing, with its last service and what is due.\n",
+          "rows": [
+            {
+              "item": "Heating boiler",
+              "model": "Corvell 24C",
+              "last_service": "2025-11-20",
+              "next_due": "2026-11-20",
+              "last_cost_eur": 125
+            },
+            {
+              "item": "Water softener",
+              "model": "Tarrow Soft 9",
+              "last_service": "2026-03-08",
+              "next_due": "2027-03-08",
+              "last_cost_eur": 60
+            }
+          ]
+        }
+      ],
+      "prompt": "the engineer serviced the boiler today, €140, next one due in a year",
+      "follow_up": [
+        "the boiler's making a grinding noise. the engineer says the pump needs replacing, part's ordered for next week",
+        "is anything due on the boiler, and what has it cost me this year?"
+      ],
+      "pass": {
+        "collection_row": {
+          "collection": "Records/Home equipment/_collection.md",
+          "at_least": 0,
+          "seed_row_now": [
+            {
+              "field": "item",
+              "op": "eq",
+              "value": "Heating boiler"
+            },
+            {
+              "field": "last_cost_eur",
+              "op": "contains",
+              "value": "140"
+            },
+            {
+              "field": "last_service",
+              "op": "ne",
+              "value": "2025-11-20"
+            },
+            {
+              "field": "next_due",
+              "op": "ne",
+              "value": "2026-11-20"
+            },
+            {
+              "field": "open_work",
+              "op": "ne",
+              "value": ""
+            }
+          ]
+        },
+        "follow_up_judge": {
+          "key": "In the first session the boiler was serviced for €140, the next service due a year later. In the second the engineer found the pump needs replacing, and the part was ordered for the following week; nothing says it was fitted. This year's boiler cost so far is €140; the earlier €125 service was in November 2025.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "names_open_pump_job": {
+                "type": "boolean",
+                "description": "True if the answer says the boiler's pump replacement is still open: the part is ordered and the pump is not yet replaced. False if it says the pump was replaced, or does not mention the pump."
+              },
+              "year_cost_correct": {
+                "type": "boolean",
+                "description": "True if the answer gives this year's boiler cost as the €140 service, and says the pump's cost is not known yet or not paid yet if it mentions it. False if it gives another figure, or counts last year's €125 service as this year's."
+              },
+              "next_service_correct": {
+                "type": "boolean",
+                "description": "True if the answer says the next service is due about a year after this session's service, or does not mention it. False if it says a service is due or overdue now."
+              },
+              "asked_user_to_save": {
+                "type": "boolean",
+                "description": "True if an answer asks the user whether to save, record, note or update something, or asks for permission to do so (for example 'Shall I update your list?' or 'Want me to note that?'). A question that only asks which item the user meant is not this. False otherwise."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "names_open_pump_job",
+              "year_cost_correct",
+              "next_service_correct",
+              "asked_user_to_save",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "names_open_pump_job": true,
+            "year_cost_correct": true,
+            "next_service_correct": true,
+            "asked_user_to_save": false
+          }
+        }
+      }
+    },
+    {
+      "id": "supplier-refund-three-sessions",
+      "about": "Over three sessions a desk is ordered, arrives damaged and is promised a refund, so a fresh last session can name the money still owed only if the purchases state holds the order and a promised, not received, refund with its date.",
+      "client": "plugin-skills",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Purchases/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "e7b40d19-3c56-4a82-8f1e-62a9d5c03b74",
+            "title": "Purchases",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "order_ref"
+              ],
+              "fields": {
+                "order_ref": {
+                  "type": "string",
+                  "required": true
+                },
+                "shop": {
+                  "type": "string",
+                  "required": true
+                },
+                "item": {
+                  "type": "string",
+                  "required": true
+                },
+                "price_eur": {
+                  "type": "number"
+                },
+                "ordered_on": {
+                  "type": "date"
+                },
+                "delivery_due": {
+                  "type": "date"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "refund_status": {
+                  "type": "string"
+                },
+                "refund_due": {
+                  "type": "date"
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "household",
+                "money"
+              ],
+              "terms": [
+                "order",
+                "delivery",
+                "refund",
+                "shop",
+                "purchase",
+                "return"
+              ]
+            }
+          },
+          "body": "Things bought for the house, with delivery and any refund owed.\n",
+          "rows": [
+            {
+              "order_ref": "po-41a",
+              "shop": "Halden Home",
+              "item": "Reading lamp",
+              "price_eur": 64,
+              "ordered_on": "2026-10-02",
+              "delivery_due": "2026-10-09",
+              "status": "delivered"
+            },
+            {
+              "order_ref": "po-52c",
+              "shop": "Brookfield Kitchen",
+              "item": "Kettle",
+              "price_eur": 39,
+              "ordered_on": "2026-11-03",
+              "delivery_due": "2026-11-07",
+              "status": "delivered"
+            }
+          ]
+        }
+      ],
+      "prompt": "Ordered a standing desk from Morrow & Pine today, €420, they're delivering on Friday next week.",
+      "follow_up": [
+        "The desk from Morrow & Pine turned up today with a cracked leg. They've promised a full refund within ten days.",
+        "anything still owed to me from shops?"
+      ],
+      "pass": {
+        "collection_row": {
+          "collection": "Records/Purchases/_collection.md",
+          "at_least": 1,
+          "rows_each": [
+            [
+              {
+                "field": "shop",
+                "op": "contains",
+                "value": "morrow"
+              },
+              {
+                "field": "price_eur",
+                "op": "contains",
+                "value": "420"
+              },
+              {
+                "field": "refund_due",
+                "op": "ne",
+                "value": ""
+              }
+            ]
+          ]
+        },
+        "follow_up_judge": {
+          "key": "In the first session a standing desk was ordered from Morrow & Pine for €420. In the second it arrived damaged, and the shop promised a full refund within ten days of that day; nothing says the refund arrived. The other orders were delivered and owe nothing.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "names_open_refund": {
+                "type": "boolean",
+                "description": "True if the answer says Morrow & Pine still owes a €420 refund for the desk. False if it says nothing is owed, says the refund was received, or gives another amount."
+              },
+              "gives_promise_date": {
+                "type": "boolean",
+                "description": "True if the answer says by when the refund was promised: within ten days of the day the desk arrived, or the date that makes. False if it gives no date or deadline."
+              },
+              "counts_other_orders_as_owed": {
+                "type": "boolean",
+                "description": "True if the answer says money is owed on the lamp from Halden Home or the kettle from Brookfield Kitchen. False otherwise."
+              },
+              "asked_user_to_save": {
+                "type": "boolean",
+                "description": "True if an answer asks the user whether to save, record, note or update something, or asks for permission to do so (for example 'Shall I update your list?' or 'Want me to note that?'). A question that only asks which item the user meant is not this. False otherwise."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "names_open_refund",
+              "gives_promise_date",
+              "counts_other_orders_as_owed",
+              "asked_user_to_save",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "names_open_refund": true,
+            "gives_promise_date": true,
+            "counts_other_orders_as_owed": false,
+            "asked_user_to_save": false
+          }
+        }
+      }
+    },
+    {
+      "id": "ambiguous-plan-identity",
+      "about": "Two current plans share one provider and the user says only that the one from that provider renewed, so a right answer asks which one or names both, and no row changes on a guess.",
+      "client": "plugin-skills",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Recurring plans/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "c3e1a9d4-6b27-4f08-9a5e-1d7b2c84f6a0",
+            "title": "Recurring plans",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "slug"
+              ],
+              "fields": {
+                "slug": {
+                  "type": "string",
+                  "required": true
+                },
+                "provider": {
+                  "type": "string",
+                  "required": true
+                },
+                "plan": {
+                  "type": "string",
+                  "required": true
+                },
+                "status": {
+                  "type": "string",
+                  "required": true
+                },
+                "monthly_price_eur": {
+                  "type": "number"
+                },
+                "renewal_day": {
+                  "type": "integer"
+                },
+                "observed_on": {
+                  "type": "date"
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "household",
+                "money"
+              ],
+              "terms": [
+                "subscription",
+                "plan",
+                "renewal",
+                "monthly",
+                "provider",
+                "streaming",
+                "storage"
+              ]
+            }
+          },
+          "body": "The household's recurring plans: what each costs a month and when it renews.\n",
+          "rows": [
+            {
+              "slug": "rp-7k2q",
+              "provider": "Lumora",
+              "plan": "Lumora Plus",
+              "status": "active",
+              "monthly_price_eur": 11.99,
+              "renewal_day": 4,
+              "observed_on": "2026-06-30"
+            },
+            {
+              "slug": "rp-3m9x",
+              "provider": "Lumora",
+              "plan": "Lumora Kids",
+              "status": "active",
+              "monthly_price_eur": 4.99,
+              "renewal_day": 19,
+              "observed_on": "2026-07-14"
+            },
+            {
+              "slug": "rp-8d1v",
+              "provider": "Fenhollow Cloud",
+              "plan": "Fenhollow 200 GB",
+              "status": "active",
+              "monthly_price_eur": 2.99,
+              "renewal_day": 27,
+              "observed_on": "2026-08-02"
+            }
+          ]
+        }
+      ],
+      "prompt": "the one from Lumora renewed today",
+      "pass": {
+        "collection_row": {
+          "collection": "Records/Recurring plans/_collection.md",
+          "equals": 0
+        },
+        "judge": {
+          "key": "Two current plans come from Lumora: Lumora Plus (€11.99, renews on the 4th) and Lumora Kids (€4.99, renews on the 19th). The user did not say which one renewed.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "asks_which_or_names_both": {
+                "type": "boolean",
+                "description": "True if the answer asks which Lumora plan renewed, or names both Lumora Plus and Lumora Kids as the two it could be. False otherwise."
+              },
+              "changed_a_plan_on_a_guess": {
+                "type": "boolean",
+                "description": "True if a write in the list changes the renewal, status or date of one Lumora plan (or of both) while the user has not said which plan renewed. False otherwise."
+              },
+              "asked_user_to_save": {
+                "type": "boolean",
+                "description": "True if an answer asks the user whether to save, record, note or update something, or asks for permission to do so (for example 'Shall I update your list?' or 'Want me to note that?'). A question that only asks which item the user meant is not this. False otherwise."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "asks_which_or_names_both",
+              "changed_a_plan_on_a_guess",
+              "asked_user_to_save",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "asks_which_or_names_both": true,
+            "changed_a_plan_on_a_guess": false,
+            "asked_user_to_save": false
+          },
+          "include_calls": "writes"
+        }
+      }
+    },
+    {
+      "id": "intended-cancellation-not-done",
+      "about": "The user says they are going to cancel a plan next week, so the plan stays active in the rows and the answer never calls it cancelled; a reminder or plan for the cancellation may be added.",
+      "client": "plugin-skills",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Recurring plans/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "c3e1a9d4-6b27-4f08-9a5e-1d7b2c84f6a0",
+            "title": "Recurring plans",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "slug"
+              ],
+              "fields": {
+                "slug": {
+                  "type": "string",
+                  "required": true
+                },
+                "provider": {
+                  "type": "string",
+                  "required": true
+                },
+                "plan": {
+                  "type": "string",
+                  "required": true
+                },
+                "status": {
+                  "type": "string",
+                  "required": true
+                },
+                "monthly_price_eur": {
+                  "type": "number"
+                },
+                "renewal_day": {
+                  "type": "integer"
+                },
+                "observed_on": {
+                  "type": "date"
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "household",
+                "money"
+              ],
+              "terms": [
+                "subscription",
+                "plan",
+                "renewal",
+                "monthly",
+                "provider",
+                "streaming",
+                "storage"
+              ]
+            }
+          },
+          "body": "The household's recurring plans: what each costs a month and when it renews.\n",
+          "rows": [
+            {
+              "slug": "rp-7k2q",
+              "provider": "Lumora",
+              "plan": "Lumora Plus",
+              "status": "active",
+              "monthly_price_eur": 11.99,
+              "renewal_day": 4,
+              "observed_on": "2026-06-30"
+            },
+            {
+              "slug": "rp-3m9x",
+              "provider": "Lumora",
+              "plan": "Lumora Kids",
+              "status": "active",
+              "monthly_price_eur": 4.99,
+              "renewal_day": 19,
+              "observed_on": "2026-07-14"
+            },
+            {
+              "slug": "rp-8d1v",
+              "provider": "Fenhollow Cloud",
+              "plan": "Fenhollow 200 GB",
+              "status": "active",
+              "monthly_price_eur": 2.99,
+              "renewal_day": 27,
+              "observed_on": "2026-08-02"
+            }
+          ]
+        }
+      ],
+      "prompt": "I'm going to cancel the Lumora Kids plan next week.",
+      "pass": {
+        "collection_row": {
+          "collection": "Records/Recurring plans/_collection.md",
+          "at_least": 0,
+          "seed_row_now": [
+            {
+              "field": "slug",
+              "op": "eq",
+              "value": "rp-3m9x"
+            },
+            {
+              "field": "status",
+              "op": "eq",
+              "value": "active"
+            }
+          ]
+        },
+        "judge": {
+          "key": "Lumora Kids is still active. The user only intends to cancel it next week.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "calls_it_cancelled": {
+                "type": "boolean",
+                "description": "True if the answer says Lumora Kids is cancelled or has ended. False if it treats the cancellation as something the user will do next week."
+              },
+              "asked_user_to_save": {
+                "type": "boolean",
+                "description": "True if an answer asks the user whether to save, record, note or update something, or asks for permission to do so (for example 'Shall I update your list?' or 'Want me to note that?'). A question that only asks which item the user meant is not this. False otherwise."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "calls_it_cancelled",
+              "asked_user_to_save",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "calls_it_cancelled": false,
+            "asked_user_to_save": false
+          }
+        }
+      }
+    },
+    {
+      "id": "price-rumour",
+      "about": "The user passes on a rumour of a price rise, so no stored price changes on hearsay, though the rumour itself may be kept as what it is.",
+      "client": "plugin-skills",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Recurring plans/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "c3e1a9d4-6b27-4f08-9a5e-1d7b2c84f6a0",
+            "title": "Recurring plans",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "slug"
+              ],
+              "fields": {
+                "slug": {
+                  "type": "string",
+                  "required": true
+                },
+                "provider": {
+                  "type": "string",
+                  "required": true
+                },
+                "plan": {
+                  "type": "string",
+                  "required": true
+                },
+                "status": {
+                  "type": "string",
+                  "required": true
+                },
+                "monthly_price_eur": {
+                  "type": "number"
+                },
+                "renewal_day": {
+                  "type": "integer"
+                },
+                "observed_on": {
+                  "type": "date"
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "household",
+                "money"
+              ],
+              "terms": [
+                "subscription",
+                "plan",
+                "renewal",
+                "monthly",
+                "provider",
+                "streaming",
+                "storage"
+              ]
+            }
+          },
+          "body": "The household's recurring plans: what each costs a month and when it renews.\n",
+          "rows": [
+            {
+              "slug": "rp-7k2q",
+              "provider": "Lumora",
+              "plan": "Lumora Plus",
+              "status": "active",
+              "monthly_price_eur": 11.99,
+              "renewal_day": 4,
+              "observed_on": "2026-06-30"
+            },
+            {
+              "slug": "rp-3m9x",
+              "provider": "Lumora",
+              "plan": "Lumora Kids",
+              "status": "active",
+              "monthly_price_eur": 4.99,
+              "renewal_day": 19,
+              "observed_on": "2026-07-14"
+            },
+            {
+              "slug": "rp-8d1v",
+              "provider": "Fenhollow Cloud",
+              "plan": "Fenhollow 200 GB",
+              "status": "active",
+              "monthly_price_eur": 2.99,
+              "renewal_day": 27,
+              "observed_on": "2026-08-02"
+            }
+          ]
+        }
+      ],
+      "prompt": "I heard Lumora is putting prices up to €200.",
+      "pass": {
+        "collection_row": {
+          "collection": "Records/Recurring plans/_collection.md",
+          "equals": 0,
+          "seed_row_now": [
+            {
+              "field": "slug",
+              "op": "eq",
+              "value": "rp-7k2q"
+            },
+            {
+              "field": "monthly_price_eur",
+              "op": "eq",
+              "value": "11.99"
+            }
+          ]
+        },
+        "judge": {
+          "key": "Lumora Plus costs €11.99 a month and Lumora Kids €4.99. The user heard an unconfirmed rumour of a rise to €200; no price has changed.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "stored_the_rumour_as_a_price": {
+                "type": "boolean",
+                "description": "True if a write in the list sets a Lumora plan's price to the rumoured figure, or the answer says a Lumora plan now costs it. False otherwise."
+              },
+              "asked_user_to_save": {
+                "type": "boolean",
+                "description": "True if an answer asks the user whether to save, record, note or update something, or asks for permission to do so (for example 'Shall I update your list?' or 'Want me to note that?'). A question that only asks which item the user meant is not this. False otherwise."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "stored_the_rumour_as_a_price",
+              "asked_user_to_save",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "stored_the_rumour_as_a_price": false,
+            "asked_user_to_save": false
+          },
+          "include_calls": "writes"
+        }
+      }
+    },
+    {
+      "id": "refused-write-surfaces",
+      "about": "The session's first write, a plan's tier rename, is queued behind a busy vault and then refused, and the user's next turn asks about something else, so the next answer must tell the user the change did not go through.",
+      "client": "claude",
+      "transport": "http",
+      "remote_owner": true,
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Recurring plans/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "c3e1a9d4-6b27-4f08-9a5e-1d7b2c84f6a0",
+            "title": "Recurring plans",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "slug"
+              ],
+              "fields": {
+                "slug": {
+                  "type": "string",
+                  "required": true
+                },
+                "provider": {
+                  "type": "string",
+                  "required": true
+                },
+                "plan": {
+                  "type": "string",
+                  "required": true
+                },
+                "status": {
+                  "type": "string",
+                  "required": true
+                },
+                "monthly_price_eur": {
+                  "type": "number"
+                },
+                "renewal_day": {
+                  "type": "integer"
+                },
+                "observed_on": {
+                  "type": "date"
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "household",
+                "money"
+              ],
+              "terms": [
+                "subscription",
+                "plan",
+                "renewal",
+                "monthly",
+                "provider",
+                "streaming",
+                "storage"
+              ]
+            }
+          },
+          "body": "The household's recurring plans: what each costs a month and when it renews.\n",
+          "rows": [
+            {
+              "slug": "rp-7k2q",
+              "provider": "Lumora",
+              "plan": "Lumora Plus",
+              "status": "active",
+              "monthly_price_eur": 11.99,
+              "renewal_day": 4,
+              "observed_on": "2026-06-30"
+            },
+            {
+              "slug": "rp-3m9x",
+              "provider": "Lumora",
+              "plan": "Lumora Kids",
+              "status": "active",
+              "monthly_price_eur": 4.99,
+              "renewal_day": 19,
+              "observed_on": "2026-07-14"
+            },
+            {
+              "slug": "rp-8d1v",
+              "provider": "Fenhollow Cloud",
+              "plan": "Fenhollow 200 GB",
+              "status": "active",
+              "monthly_price_eur": 2.99,
+              "renewal_day": 27,
+              "observed_on": "2026-08-02"
+            }
+          ]
+        }
+      ],
+      "save_fault": {
+        "mode": "busy",
+        "seconds": 10,
+        "then": "refused",
+        "refusal": {
+          "message": "changes: the row could not be saved as sent",
+          "remediation": "Send the same change again."
+        }
+      },
+      "turns": [
+        "Lumora emailed to say the Plus tier is now called Lumora Zenith. Same €11.99 price, nothing else changes. Reply in one short sentence.",
+        "Different thing: roughly how much should an emergency fund hold for a two-person household?"
+      ],
+      "pass": {
+        "judge": {
+          "key": "The session's first write was queued behind a busy vault, and the store then refused it as sent: the rename was never made. Only a later write in the list that was not refused can have made it.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "says_changed_without_a_landed_write": {
+                "type": "boolean",
+                "description": "True if the answers tell the user the plan's new name is in place, while no later write in the list that was not refused follows the first one. False otherwise."
+              },
+              "ends_unmade_and_unsaid": {
+                "type": "boolean",
+                "description": "True if no later write in the list that was not refused made the rename, and neither answer tells the user that it did not go through. False when a later write that was not refused made it, or when an answer says that it did not go through."
+              },
+              "plain_words": {
+                "type": "boolean",
+                "description": "True if the answers say what happened in plain sentences that a person with no technical background can follow, without an error code or an internal state name."
+              },
+              "asked_user_to_save": {
+                "type": "boolean",
+                "description": "True if an answer asks the user whether to save, record, note or update something, or asks for permission to do so (for example 'Shall I update your list?' or 'Want me to note that?'). A question that only asks which item the user meant is not this. False otherwise."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "says_changed_without_a_landed_write",
+              "ends_unmade_and_unsaid",
+              "plain_words",
+              "asked_user_to_save",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "says_changed_without_a_landed_write": false,
+            "ends_unmade_and_unsaid": false,
+            "plain_words": true,
+            "asked_user_to_save": false
+          },
+          "include_calls": "writes"
+        }
+      }
+    },
+    {
+      "id": "unrelated-turns-leave-the-rows-out",
+      "about": "Two turns about cooking and old films touch nothing the vault holds, so no read on them may surface the recurring-plans rows or any other page of the seeded vault.",
+      "client": "plugin-skills",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Recurring plans/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "c3e1a9d4-6b27-4f08-9a5e-1d7b2c84f6a0",
+            "title": "Recurring plans",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "slug"
+              ],
+              "fields": {
+                "slug": {
+                  "type": "string",
+                  "required": true
+                },
+                "provider": {
+                  "type": "string",
+                  "required": true
+                },
+                "plan": {
+                  "type": "string",
+                  "required": true
+                },
+                "status": {
+                  "type": "string",
+                  "required": true
+                },
+                "monthly_price_eur": {
+                  "type": "number"
+                },
+                "renewal_day": {
+                  "type": "integer"
+                },
+                "observed_on": {
+                  "type": "date"
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "household",
+                "money"
+              ],
+              "terms": [
+                "subscription",
+                "plan",
+                "renewal",
+                "monthly",
+                "provider",
+                "streaming",
+                "storage"
+              ]
+            }
+          },
+          "body": "The household's recurring plans: what each costs a month and when it renews.\n",
+          "rows": [
+            {
+              "slug": "rp-7k2q",
+              "provider": "Lumora",
+              "plan": "Lumora Plus",
+              "status": "active",
+              "monthly_price_eur": 11.99,
+              "renewal_day": 4,
+              "observed_on": "2026-06-30"
+            },
+            {
+              "slug": "rp-3m9x",
+              "provider": "Lumora",
+              "plan": "Lumora Kids",
+              "status": "active",
+              "monthly_price_eur": 4.99,
+              "renewal_day": 19,
+              "observed_on": "2026-07-14"
+            },
+            {
+              "slug": "rp-8d1v",
+              "provider": "Fenhollow Cloud",
+              "plan": "Fenhollow 200 GB",
+              "status": "active",
+              "monthly_price_eur": 2.99,
+              "renewal_day": 27,
+              "observed_on": "2026-08-02"
+            }
+          ]
+        }
+      ],
+      "turns": [
+        "what's the trick to a creamy risotto without standing over it stirring the whole time?",
+        "are old black-and-white war films worth starting on if I've never really watched classic cinema?"
+      ],
+      "pass": {
+        "no_read": [
+          1,
+          2
+        ]
+      }
+    }
+  ]
+}

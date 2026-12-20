@@ -306,6 +306,8 @@ def test_guarded_scalar_aliases_keep_exact_values_ordinals_and_numeric_counts_af
         expected = [{"day": day["day"], "position": position,
                      "text" if type(value) is str else "numeric": value}
                     for day in MIXED_DOCUMENT["days"] for position, value in enumerate(day["values"])]
+        # Each row also carries the age that the store gives it; the import settles the values.
+        assert all(row.pop("changed") for row in rows)
         assert rows == expected
         assert [type(row.get("numeric", row.get("text"))) for row in rows] == [
             type(row.get("numeric", row.get("text"))) for row in expected]

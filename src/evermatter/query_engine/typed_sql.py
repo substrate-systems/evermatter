@@ -10,7 +10,7 @@ from ..collection_store import title_fold
 from ..collection_store.query_indexes import ProjectionPlan
 from ..query_compat import match
 from . import ir
-from .ordered_seeks import Seek
+from .ordered_seeks import Seek, compile_seeks
 from .runtime import QueryError
 from .scalars import LINK_TAG, STRING_TAG, ScalarValueError, parse_instant, scalar_key
 
@@ -121,6 +121,16 @@ def compile_rows(query: ir.Query, projection: ProjectionPlan, *, as_of: str,
     """
     from ..collection_store.native_projections import NativeProjectionPlan
 
+    if query.order_by.last_change:
+        instant = _validate_shape(query, projection, as_of, after)
+        if after is not None and (len(after) != 2 or type(after[0]) is not int or type(after[1]) is not str):
+            raise QueryError("QUERY_VALUE_INVALID", "continuation does not match last_change order")
+        terms = (("p.updated_txn", "DESC"), ("p.item_key", "ASC"))
+        blocks = tuple(((column,), direction) for column, direction in terms)
+        paths = tuple(field.path for field in query.select.fields)
+        seeks = tuple(compile_seeks(blocks, after, {}, {}))
+        return CompiledRows("1", (), ",".join(f"{column} {direction}" for column, direction in terms),
+                            terms, paths, (*paths, ir.ITEM_KEY_FIELD), False, None, True, instant.isoformat(), seeks)
     if isinstance(projection, NativeProjectionPlan):
         from .native_sql import compile_rows as compile_native
 
