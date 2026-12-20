@@ -144,7 +144,7 @@ Reasons:
 
 The local command refuses every `commit_reached` row without `--effect-checked`. So on the command path (decision 9), a prepare prints the confirmed-cleanup saves in a second command with `--effect-checked`, and every other save in a first command without it. Each printed command runs as printed.
 
-A single dismissal of any of these rows stays as it is today. Its command for a confirmed-cleanup row lacks `--effect-checked`; that is existing debt, reported, not fixed here.
+A single dismissal keeps the existing eligibility rules. Its confirmation wording names a saved change's follow-up warning. The local command for that row still lacks `--effect-checked`.
 
 ### 7. The page lists every save, shortened
 
@@ -174,12 +174,12 @@ The form post runs one intake write transaction. It resolves the link through th
 1. If no row has the id, report it as already removed.
 2. If its mark is missing or does not hold this link's digest, report it as no longer covered by this link. A newer prepare, or the link drop that clears a mark, leads here.
 3. If the row is not `kept` or `failed` as `_row` reads it, report it as no longer open. A redeemed row, and a queued failure that a same-call resend superseded, lead here.
-4. If its version differs from the version in its mark, report it as changed after this link was made.
-5. Otherwise, delete the row with `delete_row` and collect its pinned files.
+4. If its version differs from its mark or its outcome no longer qualifies for a shared dismissal, report it as changed after this link was made.
+5. Otherwise, add its id to the removal list.
 
-The page uses the same five outcomes for each entry. The same transaction then clears this link's mark from every member that it did not remove. So the link works once. After the commit, the confirm releases the kept inputs and the pinned files of the removed rows, as `confirm` does today.
+The page uses the same five outcomes for each entry. The transaction reads the removal list's pins in one query and deletes the named rows in one statement. It then clears this link's mark from each remaining member that still carries it, so the link works once. After the commit, confirmation releases the removed rows' kept inputs and pins.
 
-The result page leads with the outcome, such as "Removed 4 saves. 1 was left alone because it changed after this link was made." It then names each save that was not removed with its outcome, and says to ask the assistant for a new link if the person still wants it removed.
+The result page leads with the counts, such as "Removed 4 saves. Left 1 save unchanged." It gives the reason for each unchanged save and names the next step when the person still wants to remove it.
 
 Reasons:
 

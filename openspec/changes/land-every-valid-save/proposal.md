@@ -15,7 +15,7 @@ The notice also needs one rule for the caller's own failed saves, so that each r
 
 ## What Changes
 
-- Accept a recap in full when its subject, body and Decided count fit their limits. Remove per-line character limits and the other list count limits. Fold each line break and tab into one space. Keep the refusal of every other control character and of each bidirectional override, and name the field, the item and the character in it. The wire model, the tool text, the writer and the recap parser read the bounds from one definition.
+- Accept a recap in full when its subject, body and Decided count fit their limits. Remove the character limits on recap text lines and the count limits on the Worked on, Open and Said lists. Keep the `about` list's count and per-entry length limits. Fold each line break and tab into one space. Keep the refusal of every other control character and of each bidirectional override, and name the field, the item and the character in it. The wire model, the tool text, the writer and the recap parser read the bounds from one definition.
 - Return the observation's canonical-argument refusal from its argument check, whatever `kind` or `verdict` the call states, so the existing check before queueing gives it at the call. The check never refuses an argument that the commit accepts.
 - Give the edit preview and the commit one helper for `STRING_NOT_FOUND` and `AMBIGUOUS_MATCH`. An edit already matches its text before it waits for the boundary, so that refusal reaches the call while no save is open in the intake; behind an open save the edit queues and its replay refuses it, as today.
 - Refuse a Records value that leaves a required field empty with the field's name, type and allowed values, and its description while the reason stays within the message cap. Invent no default. The busy check gives that refusal for a collection that the store serves, where the snapshot checks run; elsewhere the replay gives it, as today.
@@ -62,7 +62,7 @@ The replays of the earlier cases (task 5.4) that showed them are not recorded in
 This change replaces these earlier rules within a bound.
 
 - `keep-every-write-attempt`, "Every owner reply carries a save notice", and its task 8.27: a read carries "1 save failed; see review." with no title or reference only for a login with a connector restriction. An unrestricted login's read names the save, as `name-every-failed-save` says. This change states that rule in its delta and proves it in its own task 4.1. It does not edit the files of `keep-every-write-attempt`.
-- `keep-every-write-attempt`, "A save its arguments condemn is refused, not queued": an oversized recap is now one whose body passes the body bound.
+- `keep-every-write-attempt`, "A save its arguments condemn is refused, not queued": the recap check applies the current writer bounds.
 
 This change does not close task 8.24 of `keep-every-write-attempt`.
 
@@ -74,7 +74,7 @@ The disclosure basis does not widen. Another client registration's failed saves 
 
 ### Modified Capabilities
 
-- `agent-bootstrap-contract`: a recap saves in full within its subject cap and body bound.
+- `agent-bootstrap-contract` keeps the recap text in full within the subject, body and Decided limits. The `about` list keeps its own limits.
 - `busy-write-intake`: the observation's argument refusal, a taken Evidence filename, an edit of a Source page and a generic relation line are refused at the call, and an edit gives its match refusal at its own call while nothing is open; the notice names the registration's own failed saves on every reply and keeps other registrations' failures as a diagnostics count, as today.
 - `mutation-terminal-contract`: a save reply says whether its page files have caught up.
 - `records`: a missing required value is refused with what the field takes.
