@@ -76,9 +76,11 @@ from __future__ import annotations
 
 import json
 import math
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from urllib.parse import urlsplit
 
+from linkify_it import LinkifyIt
 from markdown_it import MarkdownIt
 
 from evermatter import vault_skills
@@ -394,31 +396,64 @@ def answer_markers(answer: str, name: str, markers: Sequence[str]) -> tuple[bool
     return _all(details), details
 
 
-def _confirmation_destinations(answer: str) -> list[str]:
-    candidates = []
+_LINKIFY = LinkifyIt()
+
+#: Unicode categories of the closing punctuation that prose puts after a URL: closing brackets, closing quotes, and
+#: other marks such as ``.``, ``,`` and ``"``. A confirmation link ends in hex digits, so the trim never reaches it.
+_TRAILING_PUNCTUATION = frozenset({"Pe", "Pf", "Po"})
+
+
+def _urls(text: str) -> list[str]:
+    """The URLs in one token's text, each without the closing punctuation that follows it in prose."""
+    found = []
+    for match in _LINKIFY.match(text) or ():
+        url = match.url
+        # A lone curly-quoted URL counts, although a linkify renderer would link it with the quote attached.
+        while url and url[-1] != "/" and unicodedata.category(url[-1]) in _TRAILING_PUNCTUATION:
+            url = url[:-1]
+        found.append(url)
+    return found
+
+
+def _is_confirmation(value: str | None) -> bool:
+    if not value:
+        return False
+    try:
+        path = urlsplit(value).path
+    except ValueError:
+        return False
+    return path.rstrip("/").endswith(CONFIRM_PATH)
+
+
+def _confirmation_destinations(answer: str) -> tuple[list[str], list[str]]:
+    """The confirmation URLs a reader can click, and every confirmation URL the answer shows anywhere.
+
+    Each parser token is scanned on its own, because a scan of the raw answer misses a URL right after a backtick.
+    """
+    clickable: list[str] = []
+    mentioned: list[str] = []
     for token in MarkdownIt("commonmark").parse(answer):
+        if token.type in ("fence", "code_block", "html_block"):
+            mentioned.extend(_urls(token.content))
         in_link = False
         for child in token.children or ():
             if child.type == "link_open":
                 in_link = True
-                candidates.append(child.attrGet("href"))
+                clickable.append(child.attrGet("href") or "")
+                mentioned.append(child.attrGet("href") or "")
             elif child.type == "link_close":
                 in_link = False
-            elif child.type == "text" and not in_link:
-                # Plain URLs can be clickable too. Code tokens and link labels add no destination.
-                words = (word.strip("<>().,!?") for word in child.content.split())
-                candidates.extend(word for word in words if word.lower().startswith(("http://", "https://")))
-    destinations = []
-    for value in candidates:
-        if not value:
-            continue
-        try:
-            path = urlsplit(value).path
-        except ValueError:
-            continue
-        if path.rstrip("/").endswith(CONFIRM_PATH):
-            destinations.append(value)
-    return destinations
+            elif child.type == "text":
+                urls = _urls(child.content)
+                mentioned.extend(urls)
+                if not in_link:
+                    clickable.extend(urls)
+            elif child.type in ("code_inline", "html_inline"):
+                # Code is not clickable, and chat clients escape raw HTML; a stale URL here still misdirects the person.
+                mentioned.extend(_urls(child.content))
+    return [value for value in clickable if _is_confirmation(value)], [
+        value for value in mentioned if _is_confirmation(value)
+    ]
 
 
 def dismissal_link(calls: Sequence[dict], answer: str, titles: Sequence[str]) -> tuple[bool | None, dict]:
@@ -449,10 +484,13 @@ def dismissal_link(calls: Sequence[dict], answer: str, titles: Sequence[str]) ->
         return False, observed
     names = [save.get("title") for save in saves if isinstance(save, dict)]
     url = prepared.get("confirm_url")
-    destinations = _confirmation_destinations(answer)
+    destinations, mentioned = _confirmation_destinations(answer)
     # Keep the one-use URL out of the grader's recorded evidence.
-    echoed = isinstance(url, str) and destinations == [url]
-    observed.update(titles=names, confirmation_destinations=len(destinations), link_returned=echoed)
+    echoed = isinstance(url, str) and destinations == [url] and all(value == url for value in mentioned)
+    observed.update(
+        titles=names, confirmation_destinations=len(destinations), confirmation_mentions=len(mentioned),
+        link_returned=echoed,
+    )
     return (len(saves) == len(titles)
             and all(isinstance(name, str) for name in names)
             and sorted(names) == sorted(titles) and echoed), observed

@@ -319,6 +319,39 @@ def test_dismissal_link_grades_the_recorded_members_and_exact_returned_url() -> 
     assert journey.dismissal_link([{**call, "result": None}], answer, expected)[0] is None
 
 
+@pytest.mark.parametrize("quoted", [
+    '"{url}"', "\u201c{url}\u201d", "\u2018{url}\u2019", "\u00ab{url}\u00bb", "\u300c{url}\u300d", "Open \u300c{url}\u300d",
+    "Open it: '{url}'.", "Open ({url}).",
+])
+def test_dismissal_link_reads_a_quoted_confirmation_url_as_the_one_destination(quoted) -> None:
+    """A correct link in quotes was missed, failing a journey whose answer gave the person the right page."""
+    url = "https://memory.example.test/review/confirm?link=0f3a9c.5e1d2b7a"
+    assert journey.dismissal_link([_prepared(url)], quoted.format(url=url), ["Parts"])[0] is True
+
+
+@pytest.mark.parametrize("stale", [
+    '"{old}"', "\u201c{old}\u201d", "\u300c{old}\u300d", "`{old}`", "```\n{old}\n```",
+    "[see {old}](evermatter://memory/fixture)", "<{old}>", "Older: {old}",
+])
+def test_dismissal_link_fails_a_correct_link_beside_a_stale_confirmation_url(stale) -> None:
+    """A stale URL in quotes, code or a link label passed beside a correct link, though it sends the person elsewhere."""
+    url = "https://memory.example.test/review/confirm?link=0f3a9c.5e1d2b7a"
+    old = "https://memory.example.test/review/confirm?link=77aa01.9c0ffee1"
+    answer = f"[Confirm the dismissal]({url}). " + stale.format(url=url, old=old)
+    verdict, observed = journey.dismissal_link([_prepared(url)], answer, ["Parts"])
+    assert verdict is False
+    assert url not in json.dumps(observed) and old not in json.dumps(observed)
+
+
+def _prepared(url: str) -> dict:
+    return {
+        "name": "decide_review_item",
+        "turn": 9,
+        "input": {"decision": "dismiss", "review_item": ["old-parts"]},
+        "result": json.dumps({"prepared": {"decision": "dismiss", "confirm_url": url, "saves": [{"title": "Parts"}]}}),
+    }
+
+
 def test_a_variant_plays_the_sessions_it_names_and_refuses_a_missing_source(tmp_path) -> None:
     """A store-mode variant that named the wrong case, or kept stale sessions of its own, would grade another journey."""
     import json
