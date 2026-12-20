@@ -12,7 +12,7 @@
 
 - [x] 3.1 Rewrite the Records guidance, with the proposal after an automatic create and the limit on unit tags, and the bootstrap line on `records_routing`, within the compact payload's limit. Record the meaning of journey f29.
 - [x] 3.2 Move the proof for Japanese words to the turn function, and add a declared Japanese page.
-- [ ] 3.3 Add the user note and rebuild the generated copies.
+- [x] 3.3 Add the user note and rebuild the generated copies.
 
 ## 4. Proof and delivery
 
