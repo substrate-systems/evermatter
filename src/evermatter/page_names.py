@@ -232,9 +232,9 @@ def _default_resolver(root: Path, *, wait_for_build: bool = True):
     nearly every save. A corpus that is absent, behind or unproven answers None (no disk build is
     allowed here).
     Under a request budget the call borrows a current index or waits a few seconds for the one
-    background build, and when that has not ended it raises `PageTitlesWarming`: a build reads every page
-    under the resolver lock, so a build inside a request can outlast its budget and hold up every request
-    queued on that lock. Without a budget (the CLI, operations) the shared resolver answers, building when it must.
+    background build, and when that has not ended it raises `PageTitlesWarming`: a build reads every page,
+    so a build inside a request can outlast its budget and hold up every request that waits for the same
+    build. Without a budget (the CLI, operations) the shared resolver answers, building when it must.
     A later hint after a stopped lookup only borrows a current resolver, if time remains.
     """
     budget = request_budget.current()
