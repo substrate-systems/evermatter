@@ -2165,6 +2165,11 @@ def find(
             )
         return key
 
+    if speakers:
+        from . import speaker_links
+
+        # A person page that a voice profile links to names that profile's speaker by its title or alias.
+        speakers = speaker_links.with_linked_names(vault_root, speakers)
     filter_plan = structured_filters.compile_filter(
         filters,
         shortcuts=structured_filters.FilterShortcuts(
