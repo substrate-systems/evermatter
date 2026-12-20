@@ -5,7 +5,9 @@ from __future__ import annotations
 import threading
 
 import pytest
+from domain_pack_support import files_of, write_folder
 from test_collection_store_service import call, service  # noqa: F401
+from test_domain_packs_install import confirmed_install, install, preview
 
 from evermatter import curation, request_budget
 from evermatter.cli_ops import OpError
@@ -19,10 +21,11 @@ WINDOW_SECONDS = 1.0
     ("arguments", "continues"),
     [
         ({"action": "install", "source": {"zip": "pack.zip"}, "plan_id": "a" * 32}, True),
+        ({"action": "install", "source": {"zip": "pack.zip"}, "plan_id": "a" * 32, "resolutions": {"books": {"map": "Books"}}}, False),
         ({"action": "upgrade", "source": {"zip": "pack.zip"}, "plan_id": "a" * 32}, False),
         ({"action": "disable", "pack": "reading-list"}, False),
     ],
-    ids=["a-confirmed-install", "a-confirmed-upgrade", "a-disable"],
+    ids=["a-confirmed-install", "an-install-with-resolutions", "a-confirmed-upgrade", "a-disable"],
 )
 def test_a_pack_call_that_outruns_its_caller_says_whether_the_same_call_goes_on(
     service, monkeypatch: pytest.MonkeyPatch, arguments: dict, continues: bool  # noqa: F811
@@ -62,3 +65,15 @@ def test_a_pack_call_that_outruns_its_caller_says_whether_the_same_call_goes_on(
     assert (details.get("fate") == curation.CONTINUES_WHEN_REPEATED_FATE) is continues
     assert (pending.value.remediation == curation.CONTINUES_WHEN_REPEATED_REMEDIATION) is continues
     assert finished.wait(10), "the store thread did not finish the accepted call"
+
+
+def test_a_finished_install_made_again_answers_that_nothing_changed(service, tmp_path) -> None:  # noqa: F811
+    """Failure caught: the advice to make the same call again would send the caller into a refusal. The call that the
+    advice names, a confirmed install without resolutions repeated after it finished, must answer, not refuse."""
+    source = write_folder(tmp_path, files_of("v1"))
+    plan_id = preview(service, source)["plan_id"]
+    confirmed_install(service, source, plan_id=plan_id)
+
+    repeat = install(service, source, None, plan_id)
+
+    assert "nothing changed" in repeat["outcome"]

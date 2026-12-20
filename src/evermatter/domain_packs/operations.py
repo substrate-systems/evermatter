@@ -36,10 +36,10 @@ _CONTINUING_ACTIONS = ("install",)  # nosemgrep: ep-word-set -- the closed actio
 def continues_when_repeated(command_name: str, arguments: Mapping[str, Any]) -> bool:
     """Whether the same pack call made again goes on from what the first one finished.
 
-    Only a confirmed install does: it has a plan id, and each part it landed is read back from the vault, not
-    from a stored answer. A caller whose answer was not confirmed is told to make the same call again.
+    Only a confirmed install without resolutions does: it has a plan id, and each part it landed is read back from the
+    vault, not from a stored answer. A repeat that carries resolutions is refused once the install has finished. A caller whose answer was not confirmed is told to make the same call again.
     """
-    return command_name == OPERATION and arguments.get("action") in _CONTINUING_ACTIONS and bool(arguments.get("plan_id"))
+    return command_name == OPERATION and arguments.get("action") in _CONTINUING_ACTIONS and bool(arguments.get("plan_id")) and not arguments.get("resolutions")
 
 
 #: The surface name that the CLI binds; every other caller, and a call no surface bound, is remote.
