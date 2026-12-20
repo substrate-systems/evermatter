@@ -6,6 +6,7 @@
 
 ## 2. Selection
 
+- [ ] 2.0 Skip chunk rows that carry no prose in the semantic reading, with a keep mask built per matrix snapshot from `chunks.chunk_text` through `find_results._chunk_carries_prose`.
 - [ ] 2.1 Select a page by its vector score when it has one and by the keyword floor when it has none; run the keyword query only when some page has no vector score; rank by score over floor.
 - [ ] 2.2 Return each selected page's admitting reading, score and floor from `domain_profile_selection.select`.
 - [ ] 2.3 Add `basis` to every served and omitted profile entry, for the semantic, lexical, subject and ancestor routes.

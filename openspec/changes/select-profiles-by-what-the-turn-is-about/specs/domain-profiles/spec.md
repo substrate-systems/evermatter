@@ -8,7 +8,7 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 #### Scenario: Selection uses admitted profile pages
 - **WHEN** a maps request reaches profile selection
 - **THEN** The product SHALL decide which domains a turn selects by retrieval restricted to the caller's admitted profile pages. A page that is not a profile never touches a domain. The working subject's domains are touched in addition, under the requirement "Recall touches the working subject's domains".
-- **AND** A semantic reading SHALL score each profile page's stored chunks against the turn's vector and take the page's best chunk score. The vector is the one the activation pass already encoded: the turn slice's, or the task-context dense lane's when the slice encodes nothing, as on a small catalogue. The response SHALL NOT encode the turn again.
+- **AND** A semantic reading SHALL score each profile page's stored chunks that carry prose against the turn's vector and take the page's best such chunk score. A chunk that holds only the page title and heading lines SHALL NOT count. The reading SHALL decide this from data built once per matrix snapshot, without reading chunk text per request. The vector is the one the activation pass already encoded: the turn slice's, or the task-context dense lane's when the slice encodes nothing, as on a small catalogue. The response SHALL NOT encode the turn again.
 - **AND** The semantic reading SHALL cost in proportion to the number of profile pages, not the size of the vault.
 - **AND** A lexical reading SHALL run one bounded keyword query over the same pages. It SHALL read the catalogue at the lexical checkpoint the activation request already holds, and SHALL NOT take a new freshness snapshot or walk the vault. A catalogue that is not ready at that checkpoint leaves the reading unrun.
 - **AND** A page that the semantic reading scored SHALL be selected only when its semantic score reaches `budgets.profile_semantic_floor`; its keyword score SHALL neither select nor rank it. A page that the semantic reading did not score SHALL be selected when its keyword score reaches `budgets.profile_lexical_floor`. The keyword query SHALL run only when at least one candidate page has no semantic score.
@@ -139,3 +139,8 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 
 - **WHEN** the turn vector is available, a profile page was edited after the last embedding pass so the semantic reading has no score for it, and its keyword score reaches `profile_lexical_floor`
 - **THEN** the profile is served with `basis.route` `lexical`
+
+#### Scenario: A title-and-heading chunk does not select a profile
+
+- **WHEN** the turn vector is available, and a profile page's only chunk at or above `profile_semantic_floor` holds the page title and a section heading and none of the page's lines
+- **THEN** the profile is not served

@@ -1,11 +1,14 @@
 ## Why
 
-A turn can receive a profile whose subject it never mentions. Profile selection admits a page when its vector score reaches `profile_semantic_floor` or its keyword score reaches `profile_lexical_floor`. The keyword floor is a raw BM25 value, and BM25 grows with the size of the vault, because a rarer word earns a higher inverse document frequency. On a large vault, one incidental shared word clears the floor by itself.
+A turn can receive profiles whose subject it never mentions, through two routes. Profile selection admits a page when its vector score reaches `profile_semantic_floor` or its keyword score reaches `profile_lexical_floor`. The keyword floor is a raw BM25 value, and BM25 grows with the size of the vault, because a rarer word earns a higher inverse document frequency. On a large vault, one incidental shared word clears the floor by itself.
+
+The vector reading scores a page by its best chunk, and the chunker makes a chunk of the page title and a bare section heading. That chunk is close to almost any personal turn and sits near the floor, so small changes in the turn decide whether an unrelated profile is served.
 
 Example: a turn about a sore back says it started "after a long drive". A travel profile line mentions "long drives". The vector reading scores the travel profile far below its floor, but on a large vault the keyword reading admits it, and the summed-score ranking puts it above a profile that the vector reading did select. The block also gives no reason for a profile, so neither the agent nor the person can tell why it appeared.
 
 ## What Changes
 
+- The vector reading scores a profile page only by chunks that carry its lines. A chunk that holds only the page title and a section heading no longer counts, so a structural chunk close to any turn cannot select a profile.
 - A profile page that the vector reading scored is selected only by its vector score. A page with no vector score, such as one edited since the last embedding pass or any page on a vault with no encoder, keeps today's keyword rule. The keyword query runs only when such a page exists.
 - Selected pages rank by their selecting score against its floor, not by the sum of both scores.
 - Each served or omitted profile entry carries `basis`: which reading or route put it there (`semantic`, `lexical`, `subject` or `ancestor`) and, for a reading, its score and the floor it cleared. `basis` stays out of the profile's generation.

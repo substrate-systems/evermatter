@@ -6,6 +6,8 @@ The floors were calibrated in round R1 of `add-domain-profiles-and-curation`, on
 
 A reproduction with the shipped encoder (bge-m3 int8) and floors shows the effect. A synthetic vault held three profile pages and 3,000 filler notes. The games and media pages each shared one incidental word with a turn about poor sleep and a stomach ache; the health page shared none. The games and media pages scored BM25 8.9 and 8.7 against the 8.5 floor and cosine 0.42 and 0.37 against the 0.50 floor. They were served on the keyword score alone. The health page scored cosine 0.498 and was not selected. With 28 pages instead of 3,000, the same shared words scored BM25 4.4, and no profile reached the keyword floor.
 
+A second cause works through the vector reading itself. The chunker (`embeddings.chunk_text`) splits a body on blank lines and prefixes each piece with the page title, so a section heading such as `## Observations` becomes a chunk of its own: the title and the heading, with no line of the profile. Such a chunk is close to almost any personal turn. In a scratch run on real profile pages, the heading chunk was each page's best chunk and sat just under the 0.50 floor, while the page's best line sat well below it. A small difference in the turn vector then decides whether an unrelated profile is served. This matches a reported case in which two profiles whose lines share nothing with the turn were served together.
+
 Two further effects follow from the code but did not show in that run. The summed ranking adds a 0..1 cosine to an unbounded BM25, so a page that the keyword reading admits outranks every page that the vector reading admits. With the cap of two, that can push a profile the turn is about out of the block. Such a cut leaves no trace today, because only subject cuts are listed in `omitted`.
 
 ## Goals / Non-Goals
@@ -15,6 +17,14 @@ Goals: a turn-selected profile is served only when the turn is about its subject
 Non-goals: changing the floors, the cap or the subject-domain route; a learned or model-judged selector; making the keyword score scale-free for the lexical-only mode.
 
 ## Decisions
+
+### D0. A profile is scored by the chunks that hold its lines
+
+The vector reading skips chunk rows that carry no prose: a row whose chunk, once its title and heading lines are removed, holds fewer than `MIN_CHUNK_EXCERPT_CHARS` characters. `find_results._chunk_carries_prose` already makes this decision for excerpts, and selection reuses it. A row carries only its page and chunk index at scoring time. So the keep mask is built once per matrix snapshot from the stored `chunks.chunk_text` and cached under the matrix token. A request reads no chunk text and encodes nothing.
+
+Rejected:
+- Scoring profiles by their observation-unit vectors (`semantic_unit_vectors`). It scores exactly the lines, but on a different score distribution, so it needs new floors and a wider calibration.
+- Dropping heading-only pieces in the chunker for all retrieval. That is the sounder fix for recall as a whole, but it changes every page's rows, needs a full re-embed and shifts chunk indexes that other code holds. It is reported as debt for the recall owner.
 
 ### D1. A page's vector score decides when it has one
 
