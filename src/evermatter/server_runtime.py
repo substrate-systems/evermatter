@@ -442,6 +442,7 @@ class LocalRuntimeActivation:
             ("vault backup", self._start_vault_backup),
             ("import filer", self._start_import_filer),
             ("link acquirer", self._start_link_acquirer),
+            ("source schedule", self._start_source_schedule),
             # Last: upkeep is the least important background work and must
             # never contend with admission, the watcher or graph convergence.
             ("dreamer", self._start_dreamer),
@@ -597,11 +598,15 @@ class LocalRuntimeActivation:
             lexstore,
             link_acquisition,
             maintenance_jobs,
+            source_schedule,
             working_set_runtime,
             write_intake,
         )
 
-        # First, so no queued save starts a replay while the workers below stop; a replay in
+        # Before the save queue stops, so no scheduled refresh starts a save that the queue no longer takes; a run in
+        # flight stops at its next yield and its slot runs once after the restart.
+        source_schedule.stop(self.vault_root)
+        # Then, so no queued save starts a replay while the workers below stop; a replay in
         # flight is claimed by this process and re-claimed after the restart.
         if self.write_intake is not None:
             write_intake.stop(self.vault_root, worker=self.write_intake)
@@ -863,6 +868,14 @@ class LocalRuntimeActivation:
         from . import link_acquisition
 
         link_acquisition.start(vault_root)
+
+    def _start_source_schedule(self, vault_root: Path) -> None:
+        """Run the connected sources' scheduled refreshes, in the serving HTTP runtime only (as the import filer)."""
+        if not self.serves_upload_sessions:
+            return
+        from . import source_schedule
+
+        source_schedule.start(vault_root)
 
     def _recover_maintenance_jobs(self, vault_root: Path) -> None:
         """Record the jobs that a previous process left running as interrupted."""

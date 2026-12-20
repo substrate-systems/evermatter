@@ -786,7 +786,7 @@ RECORDS = CommandOperations(
         # A refresh fetches from a connected source, then preserves and imports through its own keyed writes, so it
         # holds no writer boundary and never queues (`commands.invocation_dispatches_write`).
         _entry(
-            "refresh_source", CHANGE_RECORDS, ("connection",), ("connection",),
+            "refresh_source", CHANGE_RECORDS, ("connection", "schedule"), ("connection",),
             effect="write", destructive=True, outcome_verb="saved", queues_when_busy=False, open_world=True,
         ),
         # A delivery hands a list to a destination and writes nothing in the vault.

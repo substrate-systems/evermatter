@@ -627,10 +627,10 @@ MAX_CONNECTION_NAME_BYTES = 256
 
 def connection_name_valid(value: Any) -> bool:
     """A connection's provider or account: a non-empty one-line string with no outer space, within the byte bound."""
-    # Control characters (Cc) and lone surrogates (Cs) are closed Unicode categories: neither is part of a name, and a
-    # surrogate cannot be encoded to measure it.
+    # Control characters (Cc), lone surrogates (Cs) and the line and paragraph separators (Zl, Zp) are closed Unicode
+    # categories: none is part of a one-line name, and a surrogate cannot be encoded to measure it.
     return (type(value) is str and value.strip() == value and bool(value)
-            and not any(unicodedata.category(char) in {"Cc", "Cs"} for char in value)
+            and not any(unicodedata.category(char) in {"Cc", "Cs", "Zl", "Zp"} for char in value)
             and len(value.encode()) <= MAX_CONNECTION_NAME_BYTES)
 
 
@@ -2922,6 +2922,29 @@ def _status(writer, job: _Job, mode: str, **extra: Any) -> dict[str, Any]:
     }
 
 
+def saved_import_jobs(vault_root: Path, collection_id: str, saved: str, *, since: str | None,
+                      limit: int = 64) -> list[dict[str, Any]]:
+    """The jobs that started the collection's saved import `saved`, created at or after `since`, oldest first.
+
+    Each names its continuation, creation time, whether it stopped for good (no continuation adds rows), its
+    source and its rejected rows. A connected source's refresh reads its export imports here
+    (`source_refresh`), whichever login started them; it is the vault owner's own call. The read is on a reader
+    snapshot.
+    """
+    with connection.reader_snapshot(connection.store_path(vault_root)) as conn:
+        # Every state is named so that the (state, created_at) index bounds the read to the jobs since `since`.
+        found = conn.execute(
+            "SELECT job_id,created_at,state,reason,binding_json,progress_json FROM import_jobs "
+            "WHERE state IN ('running','partial','failed','complete') AND created_at>=? AND collection_id=? "
+            "AND json_extract(binding_json,'$.mapping.saved')=? ORDER BY created_at,job_id LIMIT ?",
+            (since or "", collection_id, saved, limit),
+        ).fetchall()
+    return [{"continuation": _JOB_PREFIX + job_id, "created_at": created_at,
+             "stopped": state != "running" and not (state == "partial" and reason in _RESUMABLE),
+             "source_ref": json.loads(binding)["source"]["ref"], "rejected": json.loads(progress).get("rejected")}
+            for job_id, created_at, state, reason, binding, progress in found]
+
+
 def _status_call(job: _Job) -> dict[str, Any]:
     """The call that reads a running job's progress, spelled for the serving surface."""
     from .. import capabilities
@@ -3209,6 +3232,36 @@ def _identify(
         return collections.derived_item_key(manifest, stored), stored, None
     except collections.CollectionError as error:
         return None, None, (error.code, error.reason, error.details)
+
+
+class ItemMapping:
+    """One source item mapped as an import of `raw` would map it, for a caller that compares before it imports.
+
+    The plan and the identity are the import's own (`compile_mapping`, `_identify`), so the comparison cannot drift
+    from what the import writes. Compiling refuses as `compile_mapping` does.
+    """
+
+    def __init__(self, raw: Any, manifest, fmt: str, *, root: Path | None) -> None:
+        self._plan = compile_mapping(raw, manifest, fmt)
+        self._manifest, self._root = manifest, root
+        self._unnamed = self._plan.unnamed(manifest)
+        #: The fields an import of this mapping writes; it keeps a stored row's other fields.
+        self.targets = self._plan.targets
+
+    def map(self, value: Any, source_ref: str) -> tuple[str | None, dict[str, Any] | None]:
+        """The item's key and the values the import writes for its targets; (None, None) when it skips the item or
+        cannot name its row by the natural key, so a caller keeps such an item once (`source_runs`)."""
+        try:
+            values, error = self._plan.apply(value)
+            if error is not None:
+                return None, None
+            key, stored, refusal = _identify(self._manifest, values, source_ref, root=self._root,
+                                             unnamed=self._unnamed)
+        except UnicodeError:
+            return None, None  # a lone surrogate, which JSON can spell and no stored text can hold
+        if refusal is not None or key is None or stored is None:
+            return None, None
+        return key, {name: stored[name] for name in self.targets if name in stored}
 
 
 def _collapse(

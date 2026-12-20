@@ -125,8 +125,11 @@ def position(cursor):
                      "omit it to read the first page")
 
 
-def count_items(conn, collection_id: str, limit: int) -> int:
-    """The collection's stored rows, counted up to `limit`. The writer's ceiling check and `item_count` both read it."""
+def count_items(conn, collection_id: str, limit: int | None) -> int:
+    """The collection's stored rows, counted up to `limit`, or all of them for None. The writer's ceiling check and
+    `item_count` both read it."""
+    if limit is None:
+        return conn.execute("SELECT COUNT(*) FROM items WHERE collection_id=?", (collection_id,)).fetchone()[0]
     return conn.execute("SELECT COUNT(*) FROM (SELECT 1 FROM items WHERE collection_id=? LIMIT ?)",
                         (collection_id, limit)).fetchone()[0]
 
@@ -135,3 +138,17 @@ def item_count(root, collection_id: str, limit: int) -> int:
     """The collection's stored rows on a reader snapshot, so a caller learns its room without a query over every row."""
     with connection.reader_snapshot(connection.store_path(root)) as conn:
         return count_items(conn, collection_id, limit)
+
+
+def rows_and_limit(root, collection_id: str) -> tuple[int, int | None]:
+    """The collection's stored rows and its row limit, None for none, on one reader snapshot.
+
+    The limit follows the view mode that the store records, by the writer's own rule (`writer.row_limit`), so a
+    collection without one has every row counted.
+    """
+    from .writer import row_limit  # the writer imports this module
+
+    with connection.reader_snapshot(connection.store_path(root)) as conn:
+        found = conn.execute("SELECT view_mode FROM collections WHERE collection_id=?", (collection_id,)).fetchone()
+        limit = row_limit(found[0]) if found is not None else None
+        return count_items(conn, collection_id, limit), limit
