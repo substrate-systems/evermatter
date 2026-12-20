@@ -56,6 +56,7 @@ from . import (
     note_types,
     relation_registry,
     request_budget,
+    semantic_language_registry,
 )
 from .collection_store.ownership import reader
 from .graph_released import Released, governed_reads
@@ -980,6 +981,7 @@ class _Row(NamedTuple):
     fragment: str | None  # how a `#fragment` target resolved; None for no fragment
     target_fragment: str | None  # the fragment as authored
     behaviours: frozenset[str]  # what the relation does, read in its authoring page's registry
+    dst_categories: tuple[str, ...] = ()  # the target unit's resolved categories, primary first
 
     @property
     def touches_other(self) -> bool:
@@ -1075,6 +1077,7 @@ class _Reader:
         # Served unit endpoints as (page, kind, anchor); None when no unit here.
         self._units: dict[str, tuple[str, str, str | None] | None] = {}
         self._question_pages: dict[str, bool] = {}
+        self._unit_categories: dict[str, tuple[str, ...]] = {}
 
     def _path_ok(self, path: str) -> bool:
         cached = self._verdicts.get(path)
@@ -1106,6 +1109,10 @@ class _Reader:
             self._units[key] = (
                 (node["path"], node["kind"], node["anchor"]) if node is not None else None
             )
+            if node is not None:
+                from .epistemic_graph import unit_node_categories
+
+                self._unit_categories[key] = unit_node_categories(node.get("metadata") or {})
         unit = self._units[key]
         if unit is not None and self.admitted(unit[0]):
             return unit
@@ -1116,13 +1123,16 @@ class _Reader:
         if path not in self._question_pages:
             parent = self.view.parent(path) if self.admitted(path) else None
             self._question_pages[path] = parent is not None and any(
-                parent.language.has(unit.kind, "question") for unit in parent.structure.units
+                parent.language.unit_has(unit, "question") for unit in parent.structure.units
             )
         return self._question_pages[path]
 
-    def question_unit(self, path: str, kind: str | None) -> bool:
-        """True when `kind`, as the page's own registry resolved it, has the `question` trait."""
-        return kind is not None and self.view.language_for(path).has(kind, "question")
+    def question_unit(self, path: str, kind: str | None, categories: tuple[str, ...] = ()) -> bool:
+        """True when `kind` or any of `categories`, as the page's own registry resolved them, has the `question`
+        trait."""
+        return kind is not None and self.view.language_for(path).unit_has(
+            semantic_language_registry.UnitTypes(kind, categories), "question",
+        )
 
     def rows(self) -> Iterator[_Row]:
         """Every non-structural edge authored on an admitted page, streamed."""
@@ -1161,6 +1171,7 @@ class _Reader:
                 metadata.get("fragment_resolution"),
                 metadata.get("target_fragment"),
                 self.view.behaviours(edge),
+                self._unit_categories.get(edge["dst_key"], ()) if in_view else (),
             )
 
     def pair_checks(
@@ -1638,7 +1649,7 @@ def _check_row(
         if row.dst_kind == "file":
             answered = reader.question_page(dst_page)
         else:
-            answered = reader.question_unit(dst_page, row.dst_kind)
+            answered = reader.question_unit(dst_page, row.dst_kind, row.dst_categories)
         record("answers_without_question", not answered)
     if definition is not None and definition.family in _EPISTEMIC_FAMILIES:
         # A unit superseding a unit on its own page corrects a claim; it is not epistemic debt.

@@ -149,7 +149,8 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     "turn_slice": frozenset({"description", "items"}),
     "map": frozenset({"description", "items"}),
     "skills": frozenset({"advice", "names_advice", "names", "items", "turn_items", "note"}),
-    "domain_profiles": frozenset({"about", "profiles", "items"}),
+    # A served line's `categories` stay on it, inside the kept `lines`; their meanings and the count left out stay too.
+    "domain_profiles": frozenset({"about", "profiles", "items", "category_definitions", "definitions_omitted"}),
     "domain_registers": frozenset({"registers", "omitted"}),
 }
 

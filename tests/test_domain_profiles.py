@@ -27,9 +27,12 @@ from test_activation_related_pages import (
     _random_unit,
     _toward_turn,
 )
+from test_connector_boundary import SCOPE
+from test_connector_boundary import configured_boundary as configured_boundary
 from test_context_catalogue import _built, _page, _write
 from test_episode_nudge import _as_mcp_caller
 from test_governance_egress import _external, _gov_dir, _reset_caches
+from test_private_vocabulary_instances import private_instances as private_instances
 from test_working_set_withheld_twins import _withhold
 
 from evermatter import (
@@ -50,7 +53,9 @@ from evermatter import (
     readiness,
     recall_policy,
     recall_space,
+    recall_summary,
     request_budget,
+    semantic_language_registry,
     served_context,
     source_taxonomy,
     stance,
@@ -405,6 +410,106 @@ def test_over_budget_keeps_the_strongest_and_lists_the_rest_to_read_on_demand(pr
     assert tight["domain_profiles"]["omitted"] == [
         {"domain": served[2], "label": served[2].title(), "ref": f"{PROFILES}/{served[2]}.md"},
     ]
+
+
+GOAL = "Finish one tactical campaign each season"
+
+
+def _with_a_goal(root: Path) -> None:
+    _profile(root, "games", ["games"], _rule("games") + f"- [goal] {GOAL} ^campaign\n")
+    _refresh(root)
+
+
+def test_a_goal_line_is_served_as_a_goal_with_the_meaning_of_goal(profiles_vault) -> None:
+    _with_a_goal(profiles_vault)
+
+    block = _activate(profiles_vault, GAMES_TURN)["domain_profiles"]
+
+    goal = next(line for entry in block["profiles"] for line in entry["lines"] if line["text"].startswith(GOAL))
+    assert goal["categories"] == ["goal"]
+    # `rule` is a category no registry defines, so only `goal` has a meaning to serve.
+    teach = semantic_language_registry.core_registry().core_categories["goal"].teach
+    assert block["category_definitions"] == [{"category": "goal", "definition": teach}]
+    assert block["definitions_omitted"] == 0
+    rendered = hook._format_domain_profiles_block(block)
+    assert f"[goal] {GOAL}" in rendered and f"- profile definitions: goal: {teach}" in rendered
+    compact = recall_summary.project({"domain_profiles": block})["domain_profiles"]
+    assert compact["category_definitions"] == block["category_definitions"]
+    assert [line.get("categories") for entry in compact["profiles"] for line in entry["lines"]] == [
+        line.get("categories") for entry in block["profiles"] for line in entry["lines"]
+    ]
+
+
+def test_profiles_serve_each_pages_meaning_when_the_same_key_names_different_rules(vault, private_instances):
+    from evermatter.vocabulary import instances, registry_spec
+
+    _seed_profiles(vault)
+    private_path = _profile(vault, "games", ["games"], "- [pace] Short rounds. ^rounds\n", "project: private-project\n")
+    public_path = _profile(vault, "media", ["media"], "- [pace, frequency] Choose a short series. ^series\n")
+    with principal.request_scope(private_instances("full")), principal.invocation_scope():
+        def define(scope, text):
+            path = instances.select(vault, registry_spec("categories"), scope).overlay(vault)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            categories = {
+                "pace": {"description": text},
+                "frequency": {"description": "Maintenance interval", "scope": {"page_types": ["insight"]}},
+            }
+            path.write_text(yaml.safe_dump({"schema_version": 1, "categories": categories}))
+
+        define(None, "Episodes per week")
+        define(SCOPE, "Minutes per turn")
+        instances.select(vault, source_taxonomy.KIND_SPEC, None).overlay(vault).write_text(TAXONOMY)
+        _refresh(vault)
+        caller = context_views.CallerView.current(vault)
+        reading = domain_profiles.Reading(
+            source_taxonomy.load_taxonomy(vault),
+            (
+                domain_profiles.ProfilePage(private_path, private_path, "games"),
+                domain_profiles.ProfilePage(public_path, public_path, "media"),
+            ),
+            ("games",), domain_profile_selection.LEXICAL,
+        )
+        block = domain_profiles.compile_block(vault, caller, reading=reading)
+        assert len(block["profiles"]) == 2, block
+        lines = {p["domain"]: p["lines"][0] for p in block["profiles"]}
+        assert {d["definition"]: d["refs"] for d in block["category_definitions"]} == {
+            "Minutes per turn": [lines["games"]["ref"]], "Episodes per week": [lines["media"]["ref"]],
+        }
+        rendered = hook._format_domain_profiles_block(block)
+        assert f"pace: Minutes per turn [{lines['games']['ref']}]" in rendered
+        known = {p["domain"]: p["generation"] for p in block["profiles"]}
+        define(SCOPE, "Seconds per turn")
+        refreshed = domain_profiles.compile_block(vault, caller, reading=reading, known_generations=known)
+        assert [(d["definition"], d["refs"]) for d in refreshed["category_definitions"]] == [
+            ("Seconds per turn", [lines["games"]["ref"]]),
+        ]
+
+    with principal.request_scope(private_instances("limited")), principal.invocation_scope():
+        public = domain_profiles.compile_block(vault, context_views.CallerView.current(vault), reading=reading)
+        assert [p["domain"] for p in public["profiles"]] == ["media"]
+        assert public["category_definitions"] == [
+            {"category": "pace", "definition": "Episodes per week", "refs": [lines["media"]["ref"]]},
+        ]
+
+
+def test_a_definition_that_does_not_fit_is_counted_and_never_pushes_out_a_line(profiles_vault, monkeypatch) -> None:
+    _with_a_goal(profiles_vault)
+    roomy = _activate(profiles_vault, GAMES_TURN)
+    served = [entry["domain"] for entry in roomy["domain_profiles"]["profiles"]]
+    _set_budgets(profiles_vault, profiles_max_chars=_cost(roomy, *served))
+
+    tight = _activate(profiles_vault, GAMES_TURN)["domain_profiles"]
+
+    assert _served({"domain_profiles": tight}) == _served(roomy)
+    assert tight["omitted"] == roomy["domain_profiles"]["omitted"]
+    assert tight["category_definitions"] == []
+    assert tight["definitions_omitted"] == 1
+    # Give the hook exactly the room the served lines occupy, so the notice must survive a full block.
+    monkeypatch.setattr(hook, "_PROFILES_MAX_CHARS", _cost(roomy, *served))
+    rendered = hook._format_domain_profiles_block(tight)
+    assert GOAL in rendered
+    assert "1 category definition not shown" in rendered
+    assert "schema.inspect" in rendered and "registry_scope" in rendered
 
 
 def test_a_shared_ancestor_cannot_displace_a_directly_touched_profile(profiles_vault) -> None:

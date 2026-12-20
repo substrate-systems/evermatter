@@ -179,11 +179,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # ceiling and the total round up to the next 10 bytes; with skill-lifecycle the merged wire is 41,267 bytes.
 # `memory_settings.domain`, which resets one domain's saving value, and the `why` text that now covers a domain change
 # added 90 B on 2026-12-17 (scope-capture-to-the-subject); the merged wire is 41,357 bytes.
-TOTAL_BUDGET = 41_360
+# `add_observation.category` and `edit_note.category` take one category or a list of them, primary first, and an
+# edit that omits it keeps the unit's categories (type-units-with-several-categories D8). Round the total and the
+# add_observation ceiling up to the next 10 bytes.
+TOTAL_BUDGET = 41_550
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
-    "add_observation": 2040,
+    "add_observation": 2140,
     "add_plan_item": 680,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
