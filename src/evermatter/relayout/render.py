@@ -96,7 +96,7 @@ def outcome(plan: RelayoutPlan) -> str:
             [
                 "The relayout removes the nested Notes hub, keeps its bytes in the audit and turns"
                 f" {unlinked} links to it into the text they showed."
-                + (f" {kept} more links to it cannot become text; the plan names them." if kept else "")
+                + (f" {kept} more links to it cannot become text; the plan lists their pages." if kept else "")
             ]
             if counts["retired_files"] else []
         ),
