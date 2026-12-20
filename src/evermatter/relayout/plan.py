@@ -133,7 +133,7 @@ class RelayoutPlan:
     registry: layout.Registry
     unmappable: tuple[layout.Unmappable, ...]
     unregistered_folders: tuple[tuple[str, int], ...]
-    #: Other generated navigation pages directly in `Notes/`, which keep that folder in `root`.
+    #: Generated navigation pages directly in `Notes/` that keep that folder in `root`: a log, or a class-scoped vault's hub.
     kept_in_notes: tuple[str, ...]
     #: Pages directly in `Notes/` that move to the vault root, where `root` has no `Notes/` level.
     moved_from_notes: tuple[str, ...]

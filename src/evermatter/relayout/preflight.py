@@ -47,9 +47,10 @@ def require_plan(plan: RelayoutPlan) -> None:
     if disclosure is not None and disclosure.not_evaluated.get(disclosure_module.RESTORED_UNDER_CLASS_SCOPES):
         raise OpError(
             "RELAYOUT_DISCLOSURE_UNVERIFIED",
-            "Remove the sensitivity class scopes "
-            f"{', '.join(disclosure.class_scopes)} from the policy, revert, then add them back: "
-            "the retired Notes hub has no class lineage to restore under them.",
+            "The retired Notes hub has no class lineage to restore under the sensitivity class scopes "
+            f"{', '.join(disclosure.class_scopes)}. With the service stopped, remove those scopes from the policy, "
+            "run --revert and --verify, then add them back before you start the service: while they are gone, "
+            "class-restricted pages lose their restriction.",
         )
     if disclosure is None or disclosure.differences is None or disclosure.unevaluated_governed():
         raise OpError("RELAYOUT_DISCLOSURE_UNVERIFIED", "Resolve the disclosure gaps named by relayout --plan.")

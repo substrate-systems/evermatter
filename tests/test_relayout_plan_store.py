@@ -1051,7 +1051,7 @@ def test_the_relayout_removes_the_notes_hub_and_the_revert_brings_it_and_its_lin
 
     # A class scope added after the retirement leaves the restored hub's membership unknown; the refusal names the fix.
     restrict_external(stored, 'sensitivity: ["health"]')
-    with pytest.raises(OpError, match="Remove the sensitivity class scopes 01ARZ3NDEKTSV4RRFFQ69G5FAV"):
+    with pytest.raises(OpError, match="class scopes 01ARZ3NDEKTSV4RRFFQ69G5FAV. With the service stopped"):
         preflight.require_plan(plan(stored, layout.Layout.NESTED))
     for folder in ("scopes", "rules"):
         shutil.rmtree(stored / "_Governance" / folder)

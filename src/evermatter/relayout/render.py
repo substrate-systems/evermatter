@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from .. import kbdir, vault
 from . import disclosure as disclosure_diff
 from .links import LinkEdit
-from .plan import CHOICES, Move, RelayoutPlan
+from .plan import CHOICES, REMOVED_LINK_APPEND_ONLY, Move, RelayoutPlan
 from .sampled import Sampled
 
 
@@ -84,8 +84,11 @@ def outcome(plan: RelayoutPlan) -> str:
     counts = plan.counts()
     managed = kbdir.managed_root_rel(layout=kbdir.Layout.NESTED)
     # A link in frontmatter, an append-only page or another owner's page stays a link, and the apply refuses it.
-    unlinked = sum(edit.unlinks for edit in plan.links.edits)
-    kept = len(plan.links.retired_unlinkable) + len(plan.collection_links.retired_unlinkable)
+    sealed = {note.page for note in plan.pointers.failures if note.reason == REMOVED_LINK_APPEND_ONLY}
+    unlinks = [edit for edit in plan.links.edits if edit.unlinks]
+    unlinked = sum(edit.page not in sealed for edit in unlinks)
+    kept = (len(unlinks) - unlinked + len(plan.links.retired_unlinkable)
+            + len(plan.collection_links.retired_unlinkable))
     parts = [
         f"Relayout plan from {plan.current.value} to {plan.target.value}: the content of {managed} moves to the vault root.",
         f"{counts['moved_files']} of {counts['files']} files move and {counts['renamed_files']} get a new file name.",
@@ -197,8 +200,9 @@ def render(plan: RelayoutPlan, *, full: bool = False) -> dict[str, object]:
             "pages": Sampled(list(plan.restored)),
         },
         "kept_in_notes": {
-            "note": "Other generated navigation pages, such as a log, that keep a Notes folder at the vault root. "
-            "A root vault neither lists nor refreshes them; delete one once you no longer need its text.",
+            "note": "Generated navigation pages that keep a Notes folder at the vault root: a log, or the Notes hub of "
+            "a vault with class scopes, which restricted reads still rebuild from released content. A root vault "
+            "neither lists nor refreshes them; delete a log once you no longer need its text.",
             "pages": Sampled(list(plan.kept_in_notes)),
         },
         "outside_content": {
