@@ -31,6 +31,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from sqlite3 import Connection, OperationalError
 from typing import TYPE_CHECKING, TypeVar
@@ -820,6 +821,9 @@ def drain(
     kept = math.inf if deadline is None else -math.inf if whole_through is None else whole_through
     with _UNADVANCED_LOCK:
         _OWED.pop(root, None)
+    # A store-thread turn (a deadline, not a stop) waits for a request in flight between two pages of a batch,
+    # one budget for the whole turn. A request's own drain runs as foreground work and never waits.
+    waits = foreground_priority.PassBudget() if deadline is not None and not stopping else None
     with scope(root):
         _advance(root, writer)
         while not result.stopped and (deadline is None or time.monotonic() < deadline):
@@ -852,7 +856,7 @@ def drain(
                         yielded = True
                         break
                     continue
-                completed = _derive_measured(root, writer, batch, result, began, deadline)
+                completed = _derive_measured(root, writer, batch, result, began, deadline, waits)
                 taken = True
                 if deadline is not None and result.name_lookup_work:
                     # The next name batch may have more expensive pages than this one.
@@ -864,7 +868,7 @@ def drain(
                 for intent in batch:
                     if result.stopped or not _batch_limit(writer, deadline):
                         break
-                    _derive_measured(root, writer, [intent], result, time.monotonic(), deadline)
+                    _derive_measured(root, writer, [intent], result, time.monotonic(), deadline, waits)
             except connection.CollectionStoreError:
                 result.stopped = True
     due_now = _owe_remaining(root, writer, stopped=result.stopped)
@@ -900,12 +904,16 @@ def _derive_measured(
     result: Drained,
     began: float,
     deadline: float | None,
+    waits: foreground_priority.PassBudget | None = None,
 ) -> bool:
     """``_derive``, measured from ``began``, less its catalogue fold, whose cost tracks the vault's size and not
-    the batch's pages."""
+    the batch's pages, and less the time it waited for a request (``waits``): a page costs what it takes to derive."""
     folding = result.catalogue_seconds
-    completed = _derive(root, writer, batch, result)
-    _measured(writer, len(batch), time.monotonic() - began - (result.catalogue_seconds - folding), deadline)
+    waited = 0.0 if waits is None else waits.waited
+    completed = _derive(root, writer, batch, result, waits)
+    if waits is not None:
+        waited = waits.waited - waited
+    _measured(writer, len(batch), time.monotonic() - began - (result.catalogue_seconds - folding) - waited, deadline)
     return completed
 
 
@@ -1037,8 +1045,16 @@ def _revision_fits_a_slice(writer: CollectionWriter, revision: int) -> bool:
     return count <= pages
 
 
-def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: Drained) -> bool:
-    """Derive ``batch`` in one transaction; on failure record it against each intent and return False."""
+def _derive(
+    root: Path, writer: CollectionWriter, batch: list[_Intent], result: Drained,
+    waits: foreground_priority.PassBudget | None = None,
+) -> bool:
+    """Derive ``batch`` in one transaction; on failure record it against each intent and return False.
+
+    With ``waits``, the derivation waits for a request in flight between two of its pages, transaction open.
+    A batch with a metered intent never does: its room reservation holds the allocation lock that an
+    upload waits on, and a wait there would stall the upload behind the recall it gave way to.
+    """
     from . import relationships, write
 
     if len(batch) == 1 and batch[0].cursor is not None:
@@ -1073,6 +1089,7 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
                 metered=frozenset(metered), relationship_moves=frozenset(relationship_moves),
                 dependency_revisions={intent.path: intent.revision for intent in batch},
                 dependency_limit=BATCH_PAGES,
+                give_way=None if waits is None or metered else partial(foreground_priority.give_way, waits),
                 # An intent that failed before runs alone; its walks step on the store thread instead.
                 name_walk_step=not any(intent.attempts for intent in batch),
             )

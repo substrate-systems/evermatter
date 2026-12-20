@@ -721,7 +721,12 @@ class LocalRuntimeActivation:
 
     def _start_media_worker(self, vault_root: Path) -> None:
         self._media_worker_absence_proven = bool(os.environ.get(media_engines.RUNTIME_DISABLE_ENV))
-        self.media_worker = _start_media_worker(vault_root)
+        # The shutdown ends the start-up reconcile's waits and the reconcile itself between two files.
+        try:
+            with foreground_priority.cancellable(self._shutdown):
+                self.media_worker = _start_media_worker(vault_root)
+        except foreground_priority.BulkCancelled:
+            return  # the runtime is shutting down: no worker starts
         if self.media_worker is not None:
             from . import face_scan
 
@@ -1583,17 +1588,20 @@ def _start_media_worker(vault_root: Path) -> Any | None:
                 holder_kind="background",
             )
 
-        media_processing.reconcile_all_media(
-            vault_root,
-            limit=media_processing.DEFAULT_RECONCILE_LIMIT,
-            reconcile_one=lambda binary: media_processing.reconcile_media(
+        # A bulk pass: its yields park for a recall in flight, which they do not outside `bulk()`. A
+        # stretch that holds a mutation guard never parks (`foreground_priority._holds_a_boundary`).
+        with foreground_priority.bulk():
+            media_processing.reconcile_all_media(
                 vault_root,
-                binary,
-                explicit=False,
-                commit_guard=reconcile_commit_guard,
-                enqueue_preview=False,
-            ),
-        )
+                limit=media_processing.DEFAULT_RECONCILE_LIMIT,
+                reconcile_one=lambda binary: media_processing.reconcile_media(
+                    vault_root,
+                    binary,
+                    explicit=False,
+                    commit_guard=reconcile_commit_guard,
+                    enqueue_preview=False,
+                ),
+            )
         if unavailable_reason is not None and unavailable_action is not None:
 
             def unavailable_commit_guard():
@@ -1609,6 +1617,11 @@ def _start_media_worker(vault_root: Path) -> Any | None:
                 next_action=unavailable_action,
                 commit_guard=unavailable_commit_guard,
             )
+    except foreground_priority.BulkCancelled:
+        # A shutdown ended the reconcile between two files; the next start finishes it. The worker
+        # started above still belongs to the runtime, which stops it.
+        log.info("media worker startup discovery stopped by shutdown")
+        return worker
     except Exception as exc:  # noqa: BLE001 - startup discovery is best-effort
         log.warning("media worker startup discovery failed: %s", exc)
     if worker is None:

@@ -657,8 +657,11 @@ def warm_all(vault_root: Path) -> dict[str, float]:
     foreground_priority.check_cancelled()
     semantic_started = time.perf_counter()
     # Writes wait for this step. In file mode a write parks for it, and the parked write holds bulk
-    # passes back; a store-mode write is refused instead, so the step holds them back itself.
-    with foreground_priority.foreground() if store_serves else nullcontext():
+    # passes back. A store-mode write is refused until the step ends, and the step is a bulk pass that
+    # parks for requests, so a recall in flight is not slowed by it. The accepted cost is a longer
+    # window of refused writes after a start: a recall is a read that a person waits on, and a
+    # refused write is retryable.
+    with foreground_priority.bulk() if store_serves else nullcontext():
         try:
             if "semantic_corpus" in carried:
                 log.info("semantic corpus carried from standby; re-proving after watcher seed")
