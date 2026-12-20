@@ -26,4 +26,4 @@ None.
 
 ## Impact
 
-`domain_profile_selection.select` returns per-page scores beside the pages. `domain_profiles` copies them into each entry. `recall_summary` keeps `basis` in the compact reply. The keyword query no longer runs on a fully embedded vault. No convention value changes. A turn that only the keyword reading reached will no longer receive that profile; the measurement in the design bounds that loss, and the recall latency gate measures the net cost.
+`domain_profile_selection.select` returns per-page scores beside the pages. `domain_profiles` copies them into each entry. `recall_summary` keeps `basis` in the compact reply. The keyword query no longer runs on a fully embedded vault. No convention value changes. A turn that only the keyword reading reached will no longer receive that profile; the measurement in the design bounds that loss, and a timing of the profile selection stage on the measurement fixture shows the net cost.
