@@ -16,6 +16,10 @@ Without "do not search for one", an agent that already holds every row reads pag
 
 An older installed hook renders the `say` field within a fixed length. A longer `say` would be cut there. The `rules` field has its own limit.
 
+The hook drops the entire field past that limit. Shorten the planning instructions to fit the combined rules.
+Keep the instructions for bookings, plan creation, dates, deadlines, inbox items, waiting and changes of state.
+The earlier replay tested the correction sentence with the earlier planning text.
+
 ## Risks / Trade-offs
 
 - **A wrong correction.** The agent cites its source in `why`, the row keeps its history, and the person can restore it.

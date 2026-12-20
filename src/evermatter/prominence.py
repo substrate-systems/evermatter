@@ -335,12 +335,12 @@ _STRUCTURED_WORK_CAPTURE = (
 #: approval as a note, which the agenda cannot read. It names kinds the agent judges, never words the server
 #: matches.
 _PLANNING_CAPTURE = (
-    "A stated commitment goes in Planning, even without a date. A booked event goes to a dated Records "
-    "collection when one fits. If saving is allowed and there is no plan collection, use the planning example "
-    "from records.describe in plans.create before adding the item. Put a stated day or period in window_start "
-    "and window_end. Put a deadline in the plan's due field if it declares one, otherwise in window_end alone. "
-    "In the inbox, keep the commitment in the item text without inventing a date or parent. Put items awaited "
-    "from others in waiting. When the person reports one done, dropped or moved, update its item."
+    "Put stated commitments in Planning even without a date. Use dated Records for booked events when a "
+    "collection fits. If saving is allowed but no plan collection exists, start with plans.create using the "
+    "planning example from records.describe. Set window_start and window_end for a stated day or period. "
+    "Use the declared due field for deadlines, else window_end alone. In the inbox keep the commitment "
+    "as item text. Invent no date or parent. Put items awaited from others in waiting. "
+    "Update items the person reports done, dropped or moved."
 )
 
 #: What a generated file is worth as a save, positive rule first. Handing a file to the user is the
