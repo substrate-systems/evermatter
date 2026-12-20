@@ -2,7 +2,7 @@
 
 ### Requirement: Subject domain is an independent open vocabulary
 
-Source, note and Evidence capture SHALL accept an optional subject domain, resolved through the open-vocabulary rules of source kind and held independent of it; `create_note` and `save_evidence` SHALL store it in the page's `topics`. Any valid kind and domain SHALL combine. A key that closely resembles a registered key (`DOMAIN_NEAR_MISS`) SHALL be refused at entry, naming the registered key. A capture with no domain SHALL be stored without one. Built-in domains SHALL be generic.
+Source, note and Evidence capture SHALL accept an optional subject domain, resolved through the open-vocabulary rules of source kind and held independent of it; the three tools SHALL store it in the page's `topics`. Any valid kind and domain SHALL combine. A near miss of a registered key SHALL warn, naming the registered key, and still save. A capture with no domain SHALL be stored without one. Built-in domains SHALL be generic.
 
 #### Scenario: A previously unseen meaningful domain is accepted
 
@@ -23,13 +23,13 @@ Source, note and Evidence capture SHALL accept an optional subject domain, resol
 - **THEN** the capture succeeds
 - **AND** the stored source declares no domain
 
-#### Scenario: A note and an Evidence file take the domain
+#### Scenario: A note, an Evidence file and a source take the domain
 
-- **WHEN** `create_note` and `save_evidence` are called with a registered domain
+- **WHEN** `create_note`, `save_evidence` and `save_source` are called with a domain
 - **THEN** each page's `topics` hold that key
 
-#### Scenario: A near miss of a registered domain is refused
+#### Scenario: A near miss warns and still saves
 
 - **WHEN** a save tool is called with a domain that closely resembles a registered key
-- **THEN** the call is refused at entry, before anything is stored, with `DOMAIN_NEAR_MISS`
-- **AND** the refusal names the registered key to send
+- **THEN** the save succeeds
+- **AND** the reply carries a warning that names the registered key

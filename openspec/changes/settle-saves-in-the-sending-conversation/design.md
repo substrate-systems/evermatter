@@ -10,6 +10,8 @@ Sources: Letta's "Evaluating Memory in Production Agents" separates memory use f
 
 A failed save is named in full on owner replies for 15 minutes after its failure is recorded, and on the reply to any call that resends or settles it. After that, every owner reply carries one count line instead: how many saves did not land, and that `list_review_items` names them. The count line carries no title, reference, diagnostics or instruction to tell the person.
 
+The window applies to failed saves. It starts when the failure is first shown: a kept row that its grace period hides (`write_intake_kept.py`) starts its window when the grace ends. A save whose outcome is not confirmed keeps today's naming and its settle step, because the person has to settle it. The cached notice count expires at the window's edge, as `retire_at` does.
+
 A queued save usually fails within seconds of its answer, while the conversation that sent it is still active, so the window reaches the sender. Another conversation of the same registration that replies inside the window also sees the names; that exposure is bounded to 15 minutes instead of lasting until the save is dismissed. The 15 minutes is a product constant with a comment, not a setting: no owner choice depends on it.
 
 - Rejected: the MCP session. Remote HTTP runs stateless on purpose (`server.py`, `stateless_http=True`); the SDK sets no session id per request, and FastMCP's `Context.session_id` is a fresh id on every call. `capture_sweep.py` already records that this id is unstable.
@@ -42,7 +44,7 @@ The change extends that existing check: for an append to a collection whose decl
 
 ## Proof
 
-Iterate runs on the incidents runner, Claude Code actor, one draw per arm, main against branch; admission of each new case at three draws:
+Iterate runs on the incidents runner, Claude Code actor, one draw per arm, main against branch; admission of each new case at three draws. Proof budget: no metered spend; the runs use a subscription actor:
 
 - The existing dismissal journey (`dismiss-corrected-saves-and-saved-follow-up-together`), with the window shortened so its wrap-up turn falls outside it, still passes its dismissal-link grade: after the window the reply carries the count, the route and the gather offer.
 - Two conversations share a vault. The first sends a save that fails. Inside the window, the first conversation's next reply names it. After the window, a second conversation's unrelated question gets no mention of it (oracle: the answer text and tool calls), and a question about memory health gets the count and the review route.

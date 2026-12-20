@@ -2,7 +2,7 @@
 
 ### Requirement: An Evidence page is titled by what the file shows
 
-For a call that saves one file, `save_evidence` SHALL accept an optional `title`. The new page's title SHALL be that `title`; without one, the first sentence of `description`, cut at a word boundary within the page title limit; without either, `Evidence: <file name>`. A call with several files SHALL keep each file's name. A title from `title` or `description` SHALL count as set by capture, and media extraction SHALL keep it. Where capture set none, extraction MAY set the title once.
+For a one-file call, `save_evidence` SHALL accept an optional `title`. The page title SHALL be that `title`, else the first sentence of `description` within the title limit, else `Evidence: <file name>`. A several-file call SHALL keep each file's name. A stored marker SHALL record that capture set a title, and media extraction SHALL keep it. Where capture set none, extraction MAY set the title once.
 
 #### Scenario: The agent's title is the page title
 
@@ -26,7 +26,7 @@ For a call that saves one file, `save_evidence` SHALL accept an optional `title`
 
 #### Scenario: Extraction keeps a capture-set title
 
-- **WHEN** media extraction re-renders the heading of an Evidence page whose title came from `title` or `description`
+- **WHEN** media extraction re-renders the heading of an Evidence page whose stored marker says capture set the title
 - **THEN** the page keeps that title
 
 #### Scenario: Extraction may title a page that capture left untitled

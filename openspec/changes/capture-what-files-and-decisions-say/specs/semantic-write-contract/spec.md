@@ -2,18 +2,19 @@
 
 ### Requirement: A replaced standing choice is superseded on its own page
 
-A standing choice that replaces an earlier `standing` unit SHALL be superseded with `edit_note` `supersede_observation` on that unit's own page. The save SHALL add no argument and no `supersedes` link. A note that the save produces SHALL link to the replacing unit and hold no second copy. Where the page is not writable for the caller, or the replacement is unsure, the agent SHALL name the candidate to the person.
+The agent SHALL preview a standing choice. One that replaces an earlier `standing` unit SHALL be written with `edit_note` `supersede_observation` on that unit's own page, in place of a new unit, with no new argument and no `supersedes` link. A replacement learned from a committed save's reply SHALL still be superseded there, and the note keeps its copy. Where the page is not writable or the replacement is unsure, the agent SHALL name the candidate to the person.
 
-#### Scenario: A newer decision supersedes the older unit on its page
+#### Scenario: A previewed decision is written as a supersession
 
-- **WHEN** an agent saves a decision that replaces a decision unit in force on another page
-- **THEN** the agent calls `edit_note` with `supersede_observation` on the older unit's page
+- **WHEN** an agent previews a decision and the preview lists a decision unit in force on another page that the new one replaces
+- **THEN** the agent calls `edit_note` with `supersede_observation` on the older unit's page, in place of a new unit
 - **AND** recall serves the new rule with what it replaced, and not the old unit as in force
 
-#### Scenario: The note links to the replacing unit
+#### Scenario: A replacement learned after the save is still superseded
 
-- **WHEN** the save also produces a note
-- **THEN** the note links to the replacing unit and holds no second copy of the rule
+- **WHEN** a committed save's reply lists a decision that the new one replaces
+- **THEN** the agent supersedes the older unit on its own page
+- **AND** the note that the save produced keeps its copy of the rule
 
 #### Scenario: An unwritable page leaves the choice to the person
 
@@ -27,13 +28,19 @@ A standing choice that replaces an earlier `standing` unit SHALL be superseded w
 
 ### Requirement: A save of a standing choice lists the earlier ones still in force
 
-When a `create_note` or `add_observation` save's category carries the registry trait `standing`, its reply SHALL list up to three earlier `standing` units in force on pages that share a domain, project or topic with the save, as `possible_supersedes`, each with a reference and one line, ranked by retrieval. A save with no domain, project or topic SHALL get none. No code SHALL name a category in place of the trait.
+When a `create_note` or `add_observation` save's category carries the registry trait `standing`, its reply SHALL list up to three earlier `standing` units in force on pages that share a domain, project or topic with the save, as `possible_supersedes`, each with a reference and one line, ranked by retrieval. A `preview` of the save SHALL return the same list without writing. A save with no domain, project or topic SHALL get none. No code SHALL name a category in place of the trait.
 
 #### Scenario: A newer decision lists the older one
 
 - **WHEN** an agent saves a decision on a domain for which an earlier decision is in force on another page of that domain
 - **THEN** the reply carries `possible_supersedes` with that decision's reference and one line
 - **AND** the earlier decision stays in force until the agent supersedes it
+
+#### Scenario: A preview lists the candidates and writes nothing
+
+- **WHEN** an agent previews a decision on a domain with an earlier decision in force on another page
+- **THEN** the preview carries `possible_supersedes` with that decision
+- **AND** nothing is written
 
 #### Scenario: A save with no shared subject lists nothing
 
@@ -57,19 +64,19 @@ When a `create_note` or `add_observation` save's category carries the registry t
 
 ### Requirement: A file save lists the collections its row may belong to
 
-The `save_evidence` reply SHALL list up to three collections that share the save's domain or project, ranked by how well their description and fields match the file's description, as `record_candidates`, with the line "If the file shows a row for one of these, add it now with add_record". A save with no domain or project SHALL get none. No list of kinds of file or row SHALL live in code.
+The `save_evidence` reply SHALL list up to three collections whose declared `claims` (tags, terms, entity types, evidence kinds) match the file, as `record_candidates`, with the line "If the file shows a row for one of these, add it now with add_record". Matching SHALL use recall's claims routing and its score floor. A file that matches no collection's claims SHALL get none. No list of kinds of file or row SHALL live in code.
 
-#### Scenario: A meal photo lists the meals collection in its domain
+#### Scenario: A meal photo lists the collection whose claims match it
 
-- **WHEN** an agent saves a photo with a description of a meal and a domain, and a meals collection shares that domain
+- **WHEN** an agent saves a photo with a description of a meal and a meals collection declares claims that match it
 - **THEN** the reply carries `record_candidates` naming that collection and the line to add the row now
 
-#### Scenario: A save with no domain or project lists nothing
+#### Scenario: A file that matches no claims lists nothing
 
-- **WHEN** an agent saves a file with neither a domain nor a project
+- **WHEN** an agent saves a file that matches no collection's declared claims
 - **THEN** the reply carries no `record_candidates`
 
-#### Scenario: A collection outside the domain is not listed
+#### Scenario: A collection below the score floor is not listed
 
-- **WHEN** a collection matches the description but shares neither the save's domain nor its project
+- **WHEN** a collection's claims match the file below recall's score floor
 - **THEN** the reply does not list it

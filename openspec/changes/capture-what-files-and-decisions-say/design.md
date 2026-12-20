@@ -12,21 +12,22 @@ For a call that saves one file, `save_evidence` takes an optional `title`. The p
 
 - Rejected: a required `title`. Upload completions and older clients send none.
 
-A title from `title` or `description` counts as set by capture. Media extraction keeps it: the re-render that rebuilds the heading (`media_processing._SIDECAR_BOILERPLATE_RE`) replaces only the `Evidence:` and `Source:` headings that capture did not set. Where capture set none and extraction produces a caption, extraction may set the title once; desktop media ingestion owns that step and agrees its wording.
+A title from `title` or `description` counts as set by capture, and the sidecar stores a marker that says so. Media extraction keeps it: the re-render passes the stored title to `_render_sidecar` (`media_processing.py`), which today re-renders `Evidence: <file>` and leaves a custom heading behind as a preserved note. Where capture set none and extraction produces a caption, extraction may set the title once; desktop media ingestion owns that step and agrees its wording.
 
 ### A domain on every save tool, landing where the settings read it
 
 `create_note` and `save_evidence` take `domain`, as `save_source` does. The key lands in the page's `topics`, the field that the capture and recall settings read (`vocabulary_topics.page_domain_origins`), so the person's per-domain settings reach the save. Task 1.1 checks whether `save_source` writes `topics` today and makes it do so.
 
-A key that the registry lacks is registered on first use, as `save_source` does today: the vocabulary stays open, and the person never has to manage it. A key that is a near miss of a registered one (`DOMAIN_NEAR_MISS`, `add.py`) is refused at the three tools' entry, naming the registered key to send instead. The shared resolver is not changed, so link acquisition, adoption and reclassification keep their behaviour.
+A key that the registry lacks is registered on first use, and a near miss of a registered key is a warning that names the registered key, both as `save_source` does today. The vocabulary stays open, and the person never has to manage it. The shared resolver is not changed.
 
 - Rejected: refusing every unregistered key. It closes an open vocabulary that the canonical spec keeps open, and asks the person to manage it.
+- Rejected: refusing a near miss. Near misses are often distinct real words (`source_taxonomy.py` keeps them as warnings for that reason), and the only way past such a refusal is a hand edit of the registry.
 
 ### The server finds candidates; the agent supersedes on the old page
 
 A save whose category carries the registry trait `standing` (a decision, a rule) gets, in its reply, up to three earlier `standing` units that are still in force and sit on pages sharing a domain, project or topic with the save, as `possible_supersedes` with a ref and one line each. Retrieval ranks them within that shared subject; a save with no domain, project or topic gets none.
 
-When the new rule replaces one of them, the agent writes the new rule with `edit_note`'s `supersede_observation` on the earlier unit's page. Recall already reads that same-page edge: the old unit stops counting as in force, and the standing rule carries what it replaced ("A Standing Rule Carries The Rule It Replaced"). A note that the save also produces links to the replacing unit and holds no second copy of the rule. When the earlier page is not writable for the caller (a Source, a read-only or restricted page), or the agent is unsure the new rule replaces the old one, the agent names the candidate to the person instead.
+`create_note` and `add_observation` already take `preview`; a preview of a standing save returns the same `possible_supersedes` without writing. The capture skill tells the agent to preview a standing choice first. When the new rule replaces a candidate, the agent writes it with `edit_note`'s `supersede_observation` on the earlier unit's page instead of as a new unit. Recall already reads that same-page edge: the old unit stops counting as in force, and the standing rule carries what it replaced ("A Standing Rule Carries The Rule It Replaced"). When the agent learns of the replacement only from a committed save's reply, it still supersedes on the earlier page; the new note keeps its copy, which is current and does no harm. When the earlier page is not writable for the caller (a Source, a read-only or restricted page), or the agent is unsure the new rule replaces the old one, the agent names the candidate to the person instead.
 
 No new argument: the edge is the existing same-page supersession.
 
@@ -38,7 +39,7 @@ The supersession reference keeps its rule for claims: a refuted claim keeps its 
 
 ### Files bring their rows through the reply
 
-The `save_evidence` reply lists up to three collections that share the save's domain or project, ranked by how well their description and fields match the file's description, as `record_candidates`, with the line "If the file shows a row for one of these, add it now with add_record". A save with no domain or project lists none. No list of kinds lives in code. The capture skill says the same in its file step.
+The `save_evidence` reply lists up to three collections whose declared `claims` (tags, terms, entity types, evidence kinds; `structured_collections.py`) match the file, as `record_candidates`, with the line "If the file shows a row for one of these, add it now with add_record". Matching uses the same claims routing that recall uses, with its score floor; a file that matches no collection's claims lists none. Collections declare no domain or project, so those cannot select them. No list of kinds lives in code. The capture skill says the same in its file step.
 
 ### A named place is part of its event
 
@@ -46,11 +47,11 @@ The capture skill's event step says to keep a named venue in the event's row, in
 
 ## Proof
 
-Iterate runs on the incidents runner, Claude Code actor, one draw per arm, main against branch, each with a tool-argument oracle; admission of each new case at three draws:
+Iterate runs on the incidents runner, Claude Code actor, one draw per arm, main against branch, each with a tool-argument oracle; admission of each new case at three draws. Proof budget: no metered spend; the runs use a subscription actor:
 
-1. A meal photo with a caption, in a vault with a meals collection in the same domain: the Evidence page title says what it shows, and a row lands in that collection.
+1. A meal photo with a caption, in a vault with a meals collection whose claims match it: the Evidence page title says what it shows, and a row lands in that collection.
 2. A newer decision on a subject with an older one in force on another page of the same domain: the agent supersedes the older unit on its own page, and recall then serves the new rule with what it replaced.
-3. A note about a registered subject: its `topics` hold the registered key. A near-miss key is refused and corrected in the same turn.
+3. A note about a registered subject: its `topics` hold the registered key.
 4. An event at a named place: the place lands in the event's row.
 
 Then the read-only recall measurement that found the Evidence gap runs again with its own method on saves made after the release, by its owner (continuity discovery).
