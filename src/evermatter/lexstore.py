@@ -13983,7 +13983,8 @@ class LexicalStore:
                 release.append(egress.page_release_filter(self.vault_root))
             return release[0] is None or bool(release[0](path))
 
-        return frozenset(store_read.cut_admitted(self.vault_root, cut, rows.paths, check))
+        # Only unit queries read these parents, so a page without indexed units never needs file admission.
+        return frozenset(store_read.cut_admitted(self.vault_root, cut, rows.paths, check, unit_parents=True))
 
     def _admitted_unit_statistics(
         self, conn: sqlite3.Connection, scope: str, parents: set[str], view: _SelectedUnits,
