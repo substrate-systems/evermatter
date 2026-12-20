@@ -821,9 +821,11 @@ def test_a_list_follow_up_plays_each_entry_as_its_own_new_session_in_order(
     played, record, fake = play_claude(tmp_path, monkeypatch, case, replies)
     main, later_one, later_two, later_two_again = (run["argv"] for run in fake.runs)
     assert [run["argv"][2] for run in fake.runs] == ["first", "second", "third", "fourth"]
-    assert "--resume" not in later_one and "--no-session-persistence" in later_one
+    # Stop hooks run, so even the one-turn later session keeps a transcript, under its own id.
+    later_session = option(later_one, "--session-id")
+    assert later_session and later_session != option(main, "--session-id") and "--resume" not in later_one
     session = option(later_two, "--session-id")
-    assert session and option(later_two_again, "--resume") == session
+    assert session and session != later_session and option(later_two_again, "--resume") == session
     homes = [run["env"]["EVERMATTER_HOOK_HOME"] for run in fake.runs]
     assert len({homes[0], homes[1], homes[2]}) == 3 and homes[3] == homes[2]
     # The follow-up judge reads the last session; the calls of every later session stay, each labelled.
