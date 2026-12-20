@@ -34,14 +34,14 @@ A deprecated entry's value SHALL stay in force for pages still tagged with it an
 - **THEN** the receipt says the value went with it and that no domain carries it now
 
 ### Requirement: An unreadable registry asks first
-A domain overlay that cannot be read SHALL count as unreadable, not as empty, and so SHALL a `domains` section that is not a mapping. The resolver SHALL answer advisory for it, for every page including one with no domains. Activation SHALL serve a short block saying that the owner's subject settings could not be read and naming the repair, so the agent asks before saving unasked, and SHALL NOT serve the cleared marker.
+A domain overlay that cannot be read SHALL count as unreadable. A `domains` section that is not a mapping SHALL also count as unreadable. The resolver SHALL take the lower of advisory and the vault-wide value for every page, including a page with no domains. For a caller whose view admits the domain registry, activation SHALL serve a short block that says the owner's subject settings could not be read and names the repair. It SHALL NOT serve the cleared marker.
 
 #### Scenario: An overlay that fails to parse
 - **WHEN** the domain overlay holds invalid YAML and the vault-wide value is silent
 - **THEN** a page resolves to advisory, the next activation carries the block that says the settings could not be read, and a caller that held a list is not told the list is cleared
 
 ### Requirement: A value that cannot be read asks first
-A domain row of the wrong shape, or a saving value outside off, advisory and silent (an unquoted `off`, which YAML reads as false), SHALL resolve that domain to advisory. The block, the save line and the settings view SHALL say that the value could not be read and name the repair: fix the domain settings file or restore a kept version.
+A domain row of the wrong shape or a saving value outside off, advisory and silent SHALL contribute advisory to the resolver. This includes an unquoted `off`, which YAML reads as false. The resolver SHALL still apply any stricter value from the vault, an ancestor, or a deprecated predecessor. When the activation block or save line reports an unreadable value, it SHALL name the repair. The settings view SHALL report the unreadable value and say how to repair or reset it.
 
 #### Scenario: An unquoted off
 - **WHEN** the owner types `proactive_capture: off` without quotes for `health` and the vault-wide value is silent
