@@ -731,6 +731,8 @@ class MediaJobResult:
     payload: dict[str, Any]
     payload_hash: str
     job: MediaJob
+    #: The evidence version of the page the result was computed from, without its custody keys
+    #: (`originals.CUSTODY_FIELDS`); a result recorded by an earlier release holds the whole page's version.
     sidecar_before_evidence_version: str | None = None
     target_evidence_version: str | None = None
     target_hash: str | None = None
@@ -836,6 +838,27 @@ RETRY_FIRST_SECONDS = 60
 RETRY_LIMIT_SECONDS = 15 * 60
 #: The wait before a returned row's next claim, in SQL: doubles with each return up to the limit.
 _RETRY_WAIT_SQL = f"MIN({RETRY_LIMIT_SECONDS}, {RETRY_FIRST_SECONDS} * (1 << MIN(returns, 4)))"
+#: How many times a media result whose page or original changed before the parent published it sends its job back to
+#: the queue. Then the job fails, and the page shows why.
+STALE_RESULT_RETURNS = 3
+#: Why a media result ended without its text: each names its own case (`media_worker.MediaWorker._settle_stale_result`).
+STALE_SIDECAR_UNREADABLE = "stale media result: the sidecar could not be read"
+STALE_ORIGINAL_UNREADABLE = "stale media result: the original could not be read"
+STALE_ORIGINAL_CHANGED = "stale media result: the original changed while it was processed"
+STALE_SIDECAR_CHANGED = "stale media result: the sidecar kept changing while it was processed"
+STALE_RESULT_ACTION = "retry media processing"
+STALE_RESULT_ERRORS = (STALE_SIDECAR_UNREADABLE, STALE_ORIGINAL_UNREADABLE, STALE_ORIGINAL_CHANGED, STALE_SIDECAR_CHANGED)
+#: The error that earlier releases gave every stale result: the job failed for good and its page still said pending.
+LEGACY_STALE_ERROR = "stale media result: sidecar content changed"
+#: The stale ends that leave the page as it was, because the page or the original could not be read. A start runs
+#: such a job again while its page still waits for text (`MediaJobStore.rearm_stale_result`). These are the code's own
+#: error values, matched exactly; no person writes them.
+UNSHOWN_STALE_ERRORS = (LEGACY_STALE_ERROR, STALE_SIDECAR_UNREADABLE, STALE_ORIGINAL_UNREADABLE)
+_UNSHOWN_STALE_FAILURE = (
+    "state = 'failed' AND do_ocr = 1 AND reprocess = 0 "
+    f"AND last_error IN ({','.join('?' for _error in UNSHOWN_STALE_ERRORS)}) "
+    "AND NOT EXISTS (SELECT 1 FROM media_job_results WHERE media_job_results.job_id = jobs.id)"
+)
 _ORDINARY_JOB = f"media_type != '{PREVIEW_MEDIA_TYPE}'"
 _PENDING_PREVIEW = f"state = 'pending' AND media_type = '{PREVIEW_MEDIA_TYPE}'"
 _PENDING_PREVIEW_RECEIPT = f"{_PENDING_PREVIEW} AND preview_finish_error IS NOT NULL"
@@ -2657,8 +2680,11 @@ class MediaJobStore:
         finally:
             conn.close()
 
-    def return_result_for_retry(self, result: MediaJobResult, reason: str) -> bool:
-        """Drop a handed-off result and return its claim to the queue, refunding the attempt, as `return_for_retry` does."""
+    def return_result_for_retry(self, result: MediaJobResult, reason: str, *, limit: int | None = None) -> bool:
+        """Drop a handed-off result and return its claim to the queue, refunding the attempt, as `return_for_retry` does.
+
+        With `limit`, a job already returned that many times stays as it is, and this returns False.
+        """
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -2666,14 +2692,74 @@ class MediaJobStore:
             changed = conn.execute(
                 "UPDATE jobs SET state = 'pending', attempts = MAX(0, attempts - 1), pinned = 0, hydrated = 0, "
                 f"retry_at = ? + {_RETRY_WAIT_SQL}, returns = returns + 1, last_error = ?, updated_at = ? "
-                "WHERE id = ? AND state = 'running' AND claim_revision = ?",
-                (now, reason[:1000] or None, now, result.job_id, result.claim_revision),
+                "WHERE id = ? AND state = 'running' AND claim_revision = ? AND (? IS NULL OR returns < ?)",
+                (now, reason[:1000] or None, now, result.job_id, result.claim_revision, limit, limit),
             ).rowcount
             deleted = conn.execute(
                 "DELETE FROM media_job_results WHERE job_id = ? AND claim_revision = ? AND payload_hash = ?",
                 (result.job_id, result.claim_revision, result.payload_hash),
             ).rowcount
             if changed != 1 or deleted != 1:
+                conn.rollback()
+                return False
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def restage_as_failure(
+        self,
+        result: MediaJobResult,
+        *,
+        error: str,
+        sidecar_before_hash: str,
+        sidecar_before_evidence_version: str | None,
+        binary_identity: dict[str, Any],
+    ) -> bool:
+        """Turn a result that can no longer publish into a failure that the parent shows on the page as it is now.
+
+        A failure result keeps its own failure and its job's state. Any other result fails its running job with
+        `error`, retryable. Either way the result now rests on the current page and original, so its publication
+        compares against those, and the page says what the ledger says.
+        """
+        payload = result.payload if result.kind == "failure" else {"error": error, "next_action": STALE_RESULT_ACTION}
+        validated = _validated_result_payload("failure", payload)
+        identity = _validated_binary_identity(binary_identity)
+        if (validated is None or identity is None or not _is_sha256(sidecar_before_hash)
+                or (sidecar_before_evidence_version is not None and not _is_sha256(sidecar_before_evidence_version))):
+            return False
+        payload_json = _canonical_json(validated)
+        now = time.time()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            if result.kind == "failure":
+                job_holds = conn.execute(
+                    "SELECT 1 FROM jobs WHERE id = ? AND state IN ('blocked', 'failed') AND claim_revision = ?",
+                    (result.job_id, result.claim_revision),
+                ).fetchone() is not None
+            else:
+                job_holds = conn.execute(
+                    "UPDATE jobs SET state = 'failed', last_error = ?, blocked_reason = NULL, blocked_context = NULL, "
+                    "updated_at = ? WHERE id = ? AND state = 'running' AND claim_revision = ?",
+                    (error[:1000] or None, now, result.job_id, result.claim_revision),
+                ).rowcount == 1
+            restaged = job_holds and conn.execute(
+                """
+                UPDATE media_job_results SET kind = 'failure', sidecar_before_hash = ?,
+                    sidecar_before_evidence_version = ?, binary_identity_json = ?, payload_json = ?, payload_hash = ?,
+                    target_hash = NULL, target_size = NULL, target_evidence_version = NULL, receipt_revision = NULL,
+                    updated_at = ?
+                WHERE job_id = ? AND claim_revision = ? AND payload_hash = ?
+                """,
+                (sidecar_before_hash, sidecar_before_evidence_version, _canonical_json(identity), payload_json,
+                 _result_payload_digest(validated, encoded=payload_json), now,
+                 result.job_id, result.claim_revision, result.payload_hash),
+            ).rowcount == 1
+            if not restaged:
                 conn.rollback()
                 return False
             conn.commit()
@@ -3144,6 +3230,34 @@ class MediaJobStore:
                     (time.time(), *job_ids),
                 ).rowcount
                 return int(changed)
+        finally:
+            conn.close()
+
+    def stale_result_failures(self, *, limit: int) -> list[MediaJob]:
+        """Failed extraction jobs that a stale result ended with their page left as it was (`UNSHOWN_STALE_ERRORS`)."""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                f"SELECT * FROM jobs WHERE {_UNSHOWN_STALE_FAILURE} ORDER BY id LIMIT ?", (*UNSHOWN_STALE_ERRORS, limit),
+            ).fetchall()
+            return [self._row_to_job(row) for row in rows]
+        finally:
+            conn.close()
+
+    def rearm_stale_result(self, job: MediaJob) -> bool:
+        """Queue again, its attempt refunded, a job that a stale result failed while its page still waits for text.
+
+        The caller has read the page. The row must still be that failure, so a second call changes nothing.
+        """
+        conn = self._connect()
+        try:
+            with conn:
+                return conn.execute(
+                    "UPDATE jobs SET state = 'pending', attempts = MAX(0, attempts - 1), last_error = NULL, "
+                    "returns = 0, retry_at = NULL, pinned = 0, hydrated = 0, updated_at = ? "
+                    f"WHERE id = ? AND claim_revision = ? AND {_UNSHOWN_STALE_FAILURE}",
+                    (time.time(), job.id, job.claim_revision, *UNSHOWN_STALE_ERRORS),
+                ).rowcount == 1
         finally:
             conn.close()
 
@@ -4207,6 +4321,8 @@ def _status_job(row: Any) -> dict[str, Any]:
         )
     elif reprocess_failed:
         actions[FAILED] = "the transcript was not replaced; reprocess the file again to replace it"
+    elif state == FAILED and error in STALE_RESULT_ERRORS:
+        actions[FAILED] = STALE_RESULT_ACTION
     elif state == FAILED and error and "sidecar content changed" in error:
         actions[FAILED] = "review the sidecar changes, then retry media processing"
     elif state == FAILED and error and error.startswith("stale extraction:"):

@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
 import threading
 import time
 from contextlib import contextmanager
@@ -530,6 +531,7 @@ def test_parent_keeps_ocr_enqueued_during_deferred_result_completion(
 def test_parent_retires_failed_result_after_foreign_sidecar_change(
     vault, foreign_bytes: bytes | None
 ) -> None:
+    """A failure that meets an edited page must still reach it, or the page claims pending for a failed job."""
     result = _preserve_media_stub(vault, filename="foreign-failure.mp3")
     binary = vault / result.path
     sidecar = vault / result.sidecar_path
@@ -561,7 +563,12 @@ def test_parent_retires_failed_result_after_foreign_sidecar_change(
     assert store.pending_result_count() == 0
     current = store.get(claimed.id)
     assert current is not None and current.state == media_jobs.FAILED
-    assert current.last_error == "stale media result: sidecar content changed"
+    if foreign_bytes == b"FOREIGN EDIT":
+        page = sidecar.read_text(encoding="utf-8")
+        assert "FOREIGN EDIT" in page
+        assert "processing_state: failed" in page and "decoder failed" in page
+    else:
+        assert current.last_error == media_jobs.STALE_SIDECAR_UNREADABLE
 
 
 @pytest.mark.parametrize("recovery_raises", [False, True])
@@ -1907,9 +1914,11 @@ def test_changed_media_identity_is_automatically_reconciled_without_retry(
     assert frontmatter["binary_sha256"] == hashlib.sha256(replacement).hexdigest()
 
 
-def test_pending_sidecar_edit_during_durable_asr_is_persisted_as_retryable_failure(
+def test_a_pending_page_that_keeps_changing_during_asr_runs_again_then_shows_the_failure(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """An edit during a transcription returns the job and keeps the edit; a page that never stops changing must end
+    in a failure that the page shows, not in an endless loop or a failed job behind a pending page."""
     result = _preserve_media_stub(vault, filename="durable-sidecar-stale.m4a")
     binary = vault / result.path
     sidecar = vault / result.sidecar_path
@@ -1933,21 +1942,34 @@ def test_pending_sidecar_edit_during_durable_asr_is_persisted_as_retryable_failu
         media_jobs.MediaJob(binary_path=binary, sidecar_path=sidecar, media_type="audio")
     )
 
+    for _returned in range(media_jobs.STALE_RESULT_RETURNS):
+        assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1) == 0
+        media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
+        [returned] = media_jobs.status(vault)["jobs"]
+        assert returned["state"] == media_jobs.PENDING
+        assert returned["error"] == media_jobs.STALE_SIDECAR_CHANGED
+        assert "extracted_by: pending" in sidecar.read_text(encoding="utf-8")
+        with sqlite3.connect(media_jobs.job_store_path(vault)) as ledger:
+            ledger.execute("UPDATE jobs SET retry_at = NULL")  # the wait before the next claim has passed
+
     assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1) == 0
     media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
 
     [failed] = media_jobs.status(vault)["jobs"]
     assert failed["state"] == media_jobs.FAILED
     assert failed["retryable"] is True
-    assert failed["error"] == "stale media result: sidecar content changed"
-    assert failed["next_action"] == "review the sidecar changes, then retry media processing"
-    assert "USER CANONICAL EDIT" in sidecar.read_text(encoding="utf-8")
-    assert "stale transcript" not in sidecar.read_text(encoding="utf-8")
+    assert failed["error"] == media_jobs.STALE_SIDECAR_CHANGED
+    assert failed["next_action"] == media_jobs.STALE_RESULT_ACTION
+    page = sidecar.read_text(encoding="utf-8")
+    assert page.count("USER CANONICAL EDIT") == media_jobs.STALE_RESULT_RETURNS + 1
+    assert "processing_state: failed" in page and media_jobs.STALE_SIDECAR_CHANGED in page
+    assert "stale transcript" not in page
 
 
-def test_combined_binary_and_sidecar_stale_remains_actionable(
+def test_combined_binary_and_sidecar_stale_returns_the_job(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A result whose original and page both changed under it must run again on both, keeping the edit."""
     result = _preserve_media_stub(vault, filename="combined-stale.m4a")
     binary = vault / result.path
     sidecar = vault / result.sidecar_path
@@ -1976,10 +1998,11 @@ def test_combined_binary_and_sidecar_stale_remains_actionable(
 
     assert store.pending_result_count() == 1
     media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
-    [failed] = media_jobs.status(vault)["jobs"]
-    assert failed["state"] == media_jobs.FAILED
-    assert failed["error"] == "stale media result: sidecar content changed"
-    assert failed["next_action"] == "review the sidecar changes, then retry media processing"
+    [returned] = media_jobs.status(vault)["jobs"]
+    assert returned["state"] == media_jobs.PENDING
+    assert returned["error"] == media_jobs.STALE_ORIGINAL_CHANGED
+    page = sidecar.read_text(encoding="utf-8")
+    assert "USER CANONICAL EDIT" in page and "stale transcript" not in page
 
 
 def test_transient_stable_commit_precondition_is_retried_without_repeating_asr(

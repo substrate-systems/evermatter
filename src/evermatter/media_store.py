@@ -2290,13 +2290,26 @@ def _prepare_edit(vault: Path, snapshot: OriginalSnapshot, edit: Callable[[dict[
         read_guarded_text,
         render_frontmatter_document,
         serialize_frontmatter,
+        set_frontmatter_entries,
     )
     text, guard = read_guarded_text(vault, snapshot.sidecar_path)
     if content_hash(text) != snapshot.sidecar_hash:
         raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the sidecar binding changed")
     fields, body, _marker = parse_frontmatter(text, custody=True)
-    edit(fields)
-    rendered = render_frontmatter_document(serialize_frontmatter(fields), body)
+    # The edit sees only the custody keys and the write changes only their entries, so an extraction that read
+    # this page while the original was stored still applies to it (`media_worker._basis_version_or_none`).
+    custody = {key: value for key, value in fields.items() if key in originals.CUSTODY_FIELDS}
+    edit(custody)
+    if stray := sorted(set(custody) - originals.CUSTODY_FIELDS):
+        raise ValueError(f"a custody edit set keys outside originals.CUSTODY_FIELDS: {', '.join(stray)}")
+    rendered = set_frontmatter_entries(text, originals.CUSTODY_FIELDS, custody)
+    if rendered is None:
+        # A layout that the in-place edit cannot keep is written whole, as before; an extraction that read the page
+        # then runs again (`media_worker.MediaWorker._settle_stale_result`).
+        for key in originals.CUSTODY_FIELDS - set(custody):
+            fields.pop(key, None)
+        fields.update(custody)
+        rendered = render_frontmatter_document(serialize_frontmatter(fields), body)
     return ReferencePublication(snapshot, PlannedWrite(
         snapshot.sidecar_path, rendered, guard=guard, expected_hash=content_hash(text),
     ), retirement_meta)

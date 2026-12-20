@@ -1335,6 +1335,66 @@ def test_the_restart_scan_queues_the_pending_extraction_of_an_evicted_original(v
     assert report.with_name(report.name + ".md").read_bytes() == companion
 
 
+@pytest.mark.parametrize("recovered_by", ["start", "scan"])
+def test_a_start_finishes_an_extraction_that_a_stale_result_failed_behind_a_pending_page(
+    vault: Path, selected_store, monkeypatch, recovered_by
+):
+    """Defect: an earlier release failed an extraction whose page changed under it and left the page pending, and
+    nothing ran it again, so the evicted original never got its text. A start must run it once, from the ledger or
+    from the scan, and the claim must fetch the evicted original back."""
+    import base64
+    import os
+
+    from evermatter import (
+        extract,
+        media_jobs,
+        media_processing,
+        media_store,
+        media_worker,
+        preserve,
+    )
+
+    ledger = media_jobs.MediaJobStore(vault)
+    report = vault / preserve.preserve(vault, scope="Test", category="documents", filename="report.pdf",
+                                       content_base64=base64.b64encode(b"pending pdf bytes").decode()).path
+    sidecar = report.with_name(report.name + ".md")
+    media_processing.reconcile_media(vault, report)
+    _offload(vault, report)
+    claimed = ledger.claim_next()
+    assert claimed is not None and claimed.binary_path == report and claimed.do_ocr
+    assert ledger.record_result(
+        claimed, kind="extraction",
+        sidecar_before_hash=hashlib.sha256(b"the page before the offload").hexdigest(),
+        binary_identity=media_worker._result_binary_identity(media_worker._binary_identity(report)),
+        payload={"text": "Text from a stale read.", "engine": "test"},
+    )
+    [stale] = ledger.pending_results()
+    assert ledger.terminalize_result(stale, state=media_jobs.FAILED, error=media_jobs.LEGACY_STALE_ERROR)
+    assert media_store.evict(vault, report)
+    assert "extracted_by: pending" in sidecar.read_text(encoding="utf-8")
+
+    worker = media_worker.MediaWorker(vault, execution_mode="process")
+    if recovered_by == "start":
+        monkeypatch.setattr(media_worker.MediaWorker, "_supervise", lambda _self: None)
+        monkeypatch.setattr(extract, "log_diarization_readiness", lambda *_args, **_kwargs: None)
+        worker.start()
+        worker.stop()
+        assert worker._recover_stale_results() == 0
+    else:
+        assert worker._scan_pending_ocr() == 1
+        assert worker._scan_pending_ocr() == 0
+    rearmed = ledger.get(claimed.id)
+    assert rearmed.state == media_jobs.PENDING and rearmed.attempts == 0 and rearmed.last_error is None
+
+    monkeypatch.setattr(extract, "extract_text", lambda *_args, **_kwargs: extract.ExtractResult(
+        text="Words read from the report.", media_type="pdf", engine="test"))
+    assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
+    media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
+
+    page = sidecar.read_text(encoding="utf-8")
+    assert "Words read from the report." in page and "processing_state: completed" in page
+
+
 def test_hydration_reservation_bounds_concurrency(vault: Path, selected_store, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor

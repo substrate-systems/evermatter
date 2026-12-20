@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import sqlite3
+
 import pytest
 
 from evermatter import deferred_index, extract, media_jobs, media_worker, preserve, provenance
@@ -184,8 +187,17 @@ def test_parent_does_not_call_changed_binary_a_foreign_completed_extraction(vaul
     latest = job.sidecar_path.read_bytes()
     worker._drain_parent_results()
     assert job.sidecar_path.read_bytes() == latest
-    assert store.get(job.id).do_ocr
-    assert store.get(job.id).state == media_jobs.FAILED
+    returned = store.get(job.id)
+    assert returned.do_ocr
+    assert (returned.state, returned.last_error) == (media_jobs.PENDING, media_jobs.STALE_ORIGINAL_CHANGED)
+    # The returned job runs again and must not extract over the transcript that a person wrote meanwhile.
+    with sqlite3.connect(media_jobs.job_store_path(vault)) as ledger:
+        ledger.execute("UPDATE jobs SET retry_at = NULL")  # the wait before the next claim has passed
+    monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
+    assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1) == 0
+    worker._drain_parent_results()
+    assert job.sidecar_path.read_bytes() == latest
 
 
 def test_invalid_yaml_never_matches_another_invalid_evidence_version(vault, monkeypatch):
@@ -215,5 +227,6 @@ def test_legacy_result_keeps_exact_byte_protection_after_backlinks(vault):
     latest = job.sidecar_path.read_bytes()
     media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
     assert job.sidecar_path.read_bytes() == latest
-    assert store.get(job.id).state == media_jobs.FAILED
-    assert store.get(job.id).do_ocr
+    returned = store.get(job.id)
+    assert (returned.state, returned.last_error) == (media_jobs.PENDING, media_jobs.STALE_SIDECAR_CHANGED)
+    assert returned.do_ocr
