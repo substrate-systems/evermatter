@@ -37,7 +37,7 @@
 
 ## 2. The Rust core (D5, D8)
 
-- [ ] 2.1 Create the crate `native/catalogue-read-model` as a PyO3 `abi3-py311` module in the companion distribution.
+- [x] 2.1 Create the crate `native/catalogue-read-model` as a PyO3 `abi3-py311` module in the companion distribution.
   - Proof: `uv sync --frozen` without the extra runs with no Rust toolchain, and the main wheel stays pure.
 - [x] 2.2 Add a build check that fails when the companion links a SQLite library.
   - Proof: the check fails on a test build that links rusqlite, and passes on the crate.

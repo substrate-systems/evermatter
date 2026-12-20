@@ -89,6 +89,8 @@ Issues = "https://github.com/substrate-systems/evermatter/issues"
 # aren't importable. Full hybrid:
 #   uv sync --extra embeddings
 [project.optional-dependencies]
+# Release wheels share one version. A missing platform wheel leaves the pure install available.
+native = ["evermatter-native==0.253.0"] # x-release-please-version
 image-codecs = [
     "pillow>=11.3.0",  # the first wheels with AVIF
     # HEIF decode only: its wheels bundle LGPL libheif and libde265 and no encoder.
@@ -378,6 +380,8 @@ markers = [
 required-version = "==0.11.28"
 
 [tool.uv.sources]
+# Resolve the next release before its optional wheels exist on the index.
+evermatter-native = { path = "native/catalogue-read-model" }
 torch = [
   { index = "pytorch-cu132", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
 ]

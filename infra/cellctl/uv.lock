@@ -862,6 +862,7 @@ requires-dist = [
     { name = "evermatter", extras = ["image-codecs"], marker = "extra == 'embeddings'" },
     { name = "evermatter", extras = ["image-codecs"], marker = "extra == 'frame-codecs'" },
     { name = "evermatter", extras = ["media-cpu"], marker = "extra == 'media'" },
+    { name = "evermatter-native", marker = "extra == 'native'", directory = "../../native/catalogue-read-model" },
     { name = "faster-whisper", marker = "extra == 'media'", specifier = ">=1.2,<2" },
     { name = "fastmcp", specifier = "==4.0.3" },
     { name = "filelock", specifier = ">=3.29,<4" },
@@ -927,7 +928,7 @@ requires-dist = [
     { name = "webvtt-py", specifier = ">=0.8,<0.9" },
     { name = "yt-dlp", marker = "extra == 'link'", specifier = ">=2026.11.23" },
 ]
-provides-extras = ["image-codecs", "frame-codecs", "link", "cloud-executor", "embeddings", "embeddings-onnx", "reranker-onnx", "nli", "media-cpu", "media", "media-mlx", "ocr-second-reader", "diarization", "vision", "tui"]
+provides-extras = ["native", "image-codecs", "frame-codecs", "link", "cloud-executor", "embeddings", "embeddings-onnx", "reranker-onnx", "nli", "media-cpu", "media", "media-mlx", "ocr-second-reader", "diarization", "vision", "tui"]
 
 [package.metadata.requires-dev]
 dev = [
