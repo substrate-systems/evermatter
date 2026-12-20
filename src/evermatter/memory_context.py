@@ -120,7 +120,7 @@ def assemble_context(
         document: dict[str, Any] = {
             "path": page.rel_path,
             "title": page.title,
-            "type": page.page_type,
+            "type": page.listed_type,
             "status": page.status,
             "body": body,
         }
@@ -240,7 +240,7 @@ def _context_hits(
 def _hit_for_page(page: ParsedPage, type_basis: note_types.Basis) -> Hit:
     return Hit(
         path=page.rel_path,
-        type=page.page_type,
+        type=page.listed_type,
         scope=page.scope_under(type_basis),
         title=page.title,
         updated=page.updated,

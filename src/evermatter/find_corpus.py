@@ -572,22 +572,32 @@ def corpus_paths(
     whose walk admits pages by another rule: it takes a stored page's vault-relative path. Give it
     the path form of that walk's own rule, so a stored page is listed as its file would be.
     """
-    from .vault_store import ownership, read
+    from .vault_store import read
 
     if not store_serves(vault_root):
         return disk_walk()
     with read.snapshot(vault_root) as view:
-        # Only a path the store owns: the walk lists a stored page's file whenever the store does
-        # not own its path, so listing both would count the page twice.
-        members = tuple(
-            meta
-            for meta in view.pages()
-            if (member(meta.path) if member is not None else read.corpus_member(meta.path, scope))
-            and ownership.classify(meta.path) is ownership.Ownership.PAGE
-        )
+        listed = stored_page_lister(scope, member)
+        members = tuple(meta for meta in view.pages() if listed(meta.path))
     return StoreCorpus(
         vault_root=Path(vault_root), revision=view.revision, pages=members, disk=disk_walk
     )
+
+
+def stored_page_lister(scope: str, member: Callable[[str], bool] | None = None) -> Callable[[str], bool]:
+    """The test of whether the store-mode corpus of ``scope`` lists the stored page at a
+    vault-relative path (``corpus_paths``)."""
+    from .vault_store import ownership, read
+
+    admitted = member if member is not None else (lambda rel: read.corpus_member(rel, scope))
+    page = ownership.Ownership.PAGE
+
+    def listed(rel: str) -> bool:
+        # Only a path the store owns: the walk lists a stored page's file whenever the store does
+        # not own its path, so listing both would count the page twice.
+        return admitted(rel) and ownership.classify(rel) is page
+
+    return listed
 
 
 def _corpus_read_ran(vault_root: Path) -> None:
@@ -1390,8 +1400,9 @@ def _parse_page_after_checkpoint(
         display_title = provenance.withheld_prose(str(authored_title), owner_path=rel_path)
         if display_title != str(authored_title):
             display_frontmatter = {**frontmatter, "title": display_title}
+    # The vault-relative path, so a skill's name titles it only where `vault_skills.recognise` admits the path.
     title = resolve_display_title(
-        display_frontmatter, provenance.withheld_prose(body, owner_path=rel_path), path
+        display_frontmatter, provenance.withheld_prose(body, owner_path=rel_path), rel_path
     )
 
     return ParsedPage(
@@ -1428,7 +1439,7 @@ def passes_filters(
 
         if not access.is_indexable(vault_root, page.rel_path):
             return False
-    if types and page.page_type not in types:
+    if types and page.listed_type not in types:
         return False
     if projects:
         page_projects = all_projects(page.frontmatter)

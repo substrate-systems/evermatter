@@ -234,21 +234,21 @@ _ADVERSARIAL = {
 
 
 @pytest.mark.embeddings
-@pytest.mark.parametrize("case", sorted(_ADVERSARIAL))
-def test_no_character_capped_chunk_exceeds_the_encoder_limit(case: str) -> None:
+def test_no_character_capped_chunk_exceeds_the_encoder_limit() -> None:
     tokenizers = pytest.importorskip("tokenizers")
-    huggingface_hub = pytest.importorskip("huggingface_hub")
+    pytest.importorskip("huggingface_hub")
     from evermatter import embedding_backend
 
-    # The embeddings job fetches the pinned tokenizer; a cold, offline cache
-    # fails here instead of skipping, so the bound is never silently unchecked.
-    path = huggingface_hub.hf_hub_download(
-        "BAAI/bge-m3",
-        "tokenizer.json",
-        revision=embedding_backend.served_artifact("BAAI/bge-m3").revision,
-    )
+    # Separate parameters send the same cold download to several shards. Check every case on one runner.
+    model = "BAAI/bge-m3"
+    assert embedding_backend.served_artifact(model) is not None, "the encoder test needs a pinned revision"
+    path = embedding_backend.require_tokenizer(model)
     tokenizer = tokenizers.Tokenizer.from_file(path)
-    title, body = _ADVERSARIAL[case]
-    for chunk in embeddings.chunk_text(title, body):
-        # encode() adds the two special tokens the encoder also counts.
-        assert len(tokenizer.encode(chunk).ids) <= 512, (case, len(chunk))
+    over_limit = []
+    for case, (title, body) in _ADVERSARIAL.items():
+        for chunk in embeddings.chunk_text(title, body):
+            # encode() adds the two special tokens the encoder also counts.
+            tokens = len(tokenizer.encode(chunk).ids)
+            if tokens > 512:
+                over_limit.append((case, len(chunk), tokens))
+    assert not over_limit, over_limit

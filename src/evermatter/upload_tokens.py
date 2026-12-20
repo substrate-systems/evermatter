@@ -371,7 +371,7 @@ class _DerivativeKey:
 
 
 #: The optional keys a download grant may carry beside `_ARTIFACT_KEYS`; absence means the whole file. One table,
-#: keyed by name: `serve-media-moments` adds its time `range` here, whichever of the two changes lands first.
+#: keyed by name, covers both image boxes and audio excerpts.
 #: Every other key is refused, so an older checker refuses a newer key without sending bytes.
 DERIVATIVE_KEYS: dict[str, _DerivativeKey] = {
     "region": _DerivativeKey("pixels", _artifact_region),
@@ -406,6 +406,18 @@ def _derivative(payload: dict, *, delivery: str) -> dict | None:
     return derivative
 
 
+def image_recipe(value: dict) -> dict | None:
+    """Validate exactly one image box with the download protocol's own normalizers."""
+    if "tile" not in value and "region" not in value:
+        return None
+    if not value.keys() <= DERIVATIVE_KEYS.keys():
+        return None
+    try:
+        return _derivative(value, delivery=ARTIFACT_HTTPS)
+    except OverflowError:  # A JSON integer can exceed the range of a pixel fraction.
+        return None
+
+
 def _artifact_signature(signing_root: str, delivery: str, exp: int, claim: str) -> str:
     # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     message = f"exomem.artifact-recovery/v4\0{delivery}\0{exp}\0{claim}"
@@ -419,16 +431,23 @@ def _signed_artifact(signing_root: str, payload: dict, *, delivery: str, exp: in
 
 def mint_artifact(signing_root: str, principal, descriptor: dict, *,
                   deployment: str, delivery: str, ttl: int = DEFAULT_TTL,
-                  now: int | None = None, time_range: tuple[float, float] | None = None) -> tuple[str, int]:
-    """Delegate one stored version under the issuing principal, never a path wildcard.
+                  now: int | None = None, time_range: tuple[float, float] | None = None,
+                  derivative: dict | None = None) -> tuple[str, int]:
+    """Delegate a stored version, optionally limited to a time range or an image box.
 
-    `time_range` (start, end) in seconds limits the grant to that range of the original; only the ranged fetch
-    serves such a grant, and every whole-file route refuses it.
+    The image grant carries the same normalized keys that its reader accepts.
     """
     if delivery not in (ARTIFACT_HTTPS, ARTIFACT_NATIVE):
         raise ValueError("invalid artifact delivery audience")
     exp = int(time.time() if now is None else now) + ttl
     payload = {"principal": asdict(principal), "artifact": descriptor, "deployment": deployment}
+    if derivative is not None:
+        if time_range is not None:
+            raise ValueError("an image derivative cannot have a time range")
+        checked = image_recipe(derivative) if delivery == ARTIFACT_HTTPS else None
+        if not checked:
+            raise ValueError("invalid artifact derivative")
+        payload.update(checked)
     if time_range is not None:
         payload["range"] = [float(time_range[0]), float(time_range[1])]
     return _signed_artifact(signing_root, payload, delivery=delivery, exp=exp), exp

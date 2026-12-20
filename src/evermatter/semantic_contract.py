@@ -52,6 +52,7 @@ from . import (
     semantic_language_registry,
     semantic_units,
     vault,
+    vault_skills,
 )
 from . import find as find_module
 from .cli_ops import OpError, relation_review_stable_id_remediation
@@ -1838,6 +1839,17 @@ def enrich_page_state(
         classification.require()
     # An unavailable class is never "not live": the flag below keeps it unknown.
     live = needed and not unavailable_status and classification.live
+    # A link to a method is a connection. Kept apart from `needed`: a status class on the skill page itself would put
+    # the skill's own saves under the relation barrier and the status refusal, which a skill does not owe.
+    linkable_skill = (
+        state.structurally_placed_connectable
+        and vault_skills.recognise(state.path, state.frontmatter) is not None
+        and not vault_skills.switched_off(
+            status_basis.classify(
+                state.frontmatter.get("status"), path=state.path, frontmatter=state.frontmatter
+            ).lifecycle_class
+        )
+    )
     return replace(
         state,
         document=document,
@@ -1848,7 +1860,7 @@ def enrich_page_state(
         definitions_unavailable=unavailable,
         eligible_governed=governed and live,
         eligible_compiled=compiled and live,
-        connectable_target=connectable and live,
+        connectable_target=(connectable and live) or linkable_skill,
         collection_target=manifest and live,
         status_class=classification.lifecycle_class,
         status_unregistered=classification.unregistered,
@@ -2267,6 +2279,11 @@ def current_reference_identity_snapshot(
             on_decline(reason)
 
     root = Path(vault_root)
+    if find_corpus.store_serves(root):
+        # This authority is captioned at the file registry's checkpoint, which names no store
+        # revision, and a store-mode watcher seeds no registry (D9). Checked first so a store-mode
+        # decline names its own reason: file_events_serve is also false there.
+        return decline("store_mode")
     if not find_corpus.file_events_serve(root, "vault"):
         return decline("events_not_live")
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
@@ -3458,9 +3475,11 @@ def _disk_page_census(root: Path) -> frozenset[_FileEntry] | None:
             # census must refuse to vouch for that tree rather than mask it.
             if not stat.S_ISDIR(kb_info.st_mode) or vault._is_reparse(kb_info):
                 raise _CensusUnsafe
-            # The managed root's own path is "." in a `root` vault, and the strict entries have always been spelled from it.
+            # In a `root` vault this path is ".". As a prefix it would spell a page "./x", which no reader of the
+            # census asks for and the ownership test takes for a dot folder, so each stored page counted as unowned.
+            prefix = kb.relative_to(root).as_posix()
             rule = find_corpus.EntryRule(strict_name, strict_kind, listed=strict_listed)
-            walk(kb, kb.relative_to(root).as_posix(), rule, refuse, strict=True)
+            walk(kb, "" if prefix == "." else prefix, rule, refuse, strict=True)
         rule = find_corpus.EntryRule(loose_name, loose_kind, listed=loose_listed)
         walk(root, "", rule, loose_stat_error, strict=False)
     except _CensusUnsafe:

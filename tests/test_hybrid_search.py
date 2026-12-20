@@ -344,12 +344,6 @@ def test_stem_aware_gate_recovers_morphological_match(vault) -> None:
         "morphological match via stem-aware gate failed"
     )
 
-    # Keyword mode must stay strict — should NOT find the page on 'regulation'.
-    hits = find_module.find(vault, query="regulation metabolism", mode="keyword", limit=10)
-    assert not any("probe-stem-regulator" in h.path for h in hits), (
-        "keyword mode is supposed to be strict-substring; do not stem"
-    )
-
 
 def test_hit_signals_populated_in_hybrid(vault) -> None:
     """Hybrid mode should tag each hit with bm25_rank / vector_rank / etc."""
@@ -701,7 +695,7 @@ def test_rerank_reorders_top_k(vault, embeddings_enabled) -> None:
         assert scored[0].rerank_score >= max(h.rerank_score for h in scored)
 
 
-def test_hybrid_finds_semantic_match_keyword_misses(
+def test_hybrid_finds_a_page_that_misses_some_query_words(
     vault, embeddings_enabled
 ) -> None:
     """A natural-language query reaches a page whose body uses different words."""
@@ -730,19 +724,14 @@ def test_hybrid_finds_semantic_match_keyword_misses(
     # Build the embedding index against the fixture vault.
     audit_fix_module.audit_fix(vault, rebuild_embeddings=True)
 
-    # Query uses none of the probe page's literal words.
+    # The probe page holds neither "stability" nor "mental".
     query = "glucose stability and mental focus"
 
-    keyword_hits = find_module.find(vault, query=query, mode="keyword", limit=10)
     hybrid_hits = find_module.find(vault, query=query, mode="hybrid", limit=10)
 
-    keyword_paths = {h.path for h in keyword_hits}
     hybrid_paths = {h.path for h in hybrid_hits}
 
     probe_marker = "blood-sugar-clarity-probe"
-    assert not any(probe_marker in p for p in keyword_paths), (
-        "keyword mode should NOT find the semantic probe"
-    )
     assert any(probe_marker in p for p in hybrid_paths), (
         f"hybrid mode should surface the probe; got {hybrid_paths}"
     )

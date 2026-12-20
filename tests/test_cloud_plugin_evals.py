@@ -15,7 +15,7 @@ from evermatter import cloud_plugin_evals as checks
 ROOT = Path(__file__).resolve().parents[1]
 IDENTITY = {
     "version": "0.99.0",
-    "skill_contract": "a" * 64,
+    "skills_digest": "a" * 64,
     "corpus_digest": "b" * 64,
     "profile": "product-cloud",
     "resource": "https://example.com/mcp",
@@ -81,7 +81,7 @@ def trace(name="grounded-recall"):
             {"kind": "user", "text": prompt},
             tool(
                 "read_instructions",
-                {"profile": "session", "skill_contract": IDENTITY["skill_contract"]},
+                {"profile": "session", "skill_contract": IDENTITY["version"]},
                 boot,
             ),
             tool(
