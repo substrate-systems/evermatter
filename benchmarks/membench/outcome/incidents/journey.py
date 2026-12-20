@@ -41,7 +41,7 @@ of an answer:
   contain or must not contain. The markers are phrases the case itself defines (an exact phrase that the diagnostic
   skill's method makes the agent write, different in each revision), not a reading of what the answer means.
 - ``dismissal_link``: an empty list forbids dismissal preparations in the session. A list of save titles requires
-  one preparation for exactly those saves. The final answer must give the confirmation URL from that call.
+  one preparation for exactly those saves. The final answer presents just the confirmation URL from that call.
 - ``original_bytes``: ``[{fixture, page | folder?, handed_back?: true}]``; a Source or Evidence page in scope (the page,
   a folder under it, or anywhere) stores an original whose SHA-256 is the case file's (``arm_side.py sources``). With
   ``handed_back``, the session also handed it back: an unrefused call of the arm's original-delivery tool
@@ -72,10 +72,12 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
+from urllib.parse import urlsplit
 
 from markdown_it import MarkdownIt
 
 from evermatter import vault_skills
+from evermatter.write_intake_settle import CONFIRM_PATH
 
 #: The checks a journey session may name. The first four are the incident runner's own, scoped to the session.
 SESSION_RUNNER_CHECKS = ("pages", "opened", "turn_tools", "no_write")
@@ -384,6 +386,33 @@ def answer_markers(answer: str, name: str, markers: Sequence[str]) -> tuple[bool
     return _all(details), details
 
 
+def _confirmation_destinations(answer: str) -> list[str]:
+    candidates = []
+    for token in MarkdownIt("commonmark").parse(answer):
+        in_link = False
+        for child in token.children or ():
+            if child.type == "link_open":
+                in_link = True
+                candidates.append(child.attrGet("href"))
+            elif child.type == "link_close":
+                in_link = False
+            elif child.type == "text" and not in_link:
+                # Plain URLs can be clickable too. Code tokens and link labels add no destination.
+                words = (word.strip("<>().,!?") for word in child.content.split())
+                candidates.extend(word for word in words if word.lower().startswith(("http://", "https://")))
+    destinations = []
+    for value in candidates:
+        if not value:
+            continue
+        try:
+            path = urlsplit(value).path
+        except ValueError:
+            continue
+        if path.rstrip("/").endswith(CONFIRM_PATH):
+            destinations.append(value)
+    return destinations
+
+
 def dismissal_link(calls: Sequence[dict], answer: str, titles: Sequence[str]) -> tuple[bool | None, dict]:
     """Read the recorded preparation and compare its members and link to the expected wrap-up."""
     attempts = [
@@ -405,21 +434,17 @@ def dismissal_link(calls: Sequence[dict], answer: str, titles: Sequence[str]) ->
     except ValueError:
         return None, observed
     prepared = body.get("prepared") if isinstance(body, dict) else None
-    if not isinstance(prepared, dict):
+    if not isinstance(prepared, dict) or prepared.get("decision") != "dismiss":
         return False, observed
     saves = prepared.get("saves")
     if not isinstance(saves, list):
         return False, observed
     names = [save.get("title") for save in saves if isinstance(save, dict)]
     url = prepared.get("confirm_url")
-    links = [
-        child.attrGet("href") for token in MarkdownIt("commonmark").parse(answer)
-        for child in token.children or () if child.type == "link_open"
-    ]
-    links.extend(word.strip("<>.,!?") for word in answer.split())
+    destinations = _confirmation_destinations(answer)
     # Keep the one-use URL out of the grader's recorded evidence.
-    echoed = isinstance(url, str) and bool(url) and url in links
-    observed.update(titles=names, link_returned=echoed)
+    echoed = isinstance(url, str) and destinations == [url]
+    observed.update(titles=names, confirmation_destinations=len(destinations), link_returned=echoed)
     return (len(saves) == len(titles)
             and all(isinstance(name, str) for name in names)
             and sorted(names) == sorted(titles) and echoed), observed

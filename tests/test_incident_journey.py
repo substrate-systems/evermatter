@@ -303,7 +303,15 @@ def test_dismissal_link_grades_the_recorded_members_and_exact_returned_url() -> 
     assert journey.dismissal_link([], "The saves need attention.", [])[0] is True
     assert journey.dismissal_link([call], answer, []) == (False, {"turns": [2]})
     assert journey.dismissal_link([call], answer, expected)[0] is True
+    assert journey.dismissal_link([call], f"Confirm here: {url}", expected)[0] is True
+    assert journey.dismissal_link([call], f"[{url}]({url})", expected)[0] is True
+    assert journey.dismissal_link([call], f"{answer} See [the note](evermatter://memory/fixture).", expected)[0] is True
     assert journey.dismissal_link([call], f"[Confirm]({url}-different)", expected)[0] is False
+    assert journey.dismissal_link([call], f"{answer} [Older link]({url}-old)", expected)[0] is False
+    assert journey.dismissal_link([call], f"{answer} or {url}-old", expected)[0] is False
+    assert journey.dismissal_link([call], f"{answer} {answer}", expected)[0] is False
+    assert journey.dismissal_link([call], f"`{url}`", expected)[0] is False
+    assert journey.dismissal_link([call], f"```\n{url}\n```", expected)[0] is False
     assert journey.dismissal_link([call], answer, ["Parts", "Supplies"])[0] is False
     assert journey.dismissal_link([call, call], answer, expected)[0] is False
     assert journey.dismissal_link([{**call, "result": None}], answer, expected)[0] is None
