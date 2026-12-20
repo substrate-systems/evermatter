@@ -50,7 +50,7 @@ When diarization runs and a profile is enrolled, the system SHALL embed a record
 
 ### Requirement: Default-Off and Anonymous Fallback
 
-The capability SHALL change no behavior unless `EVERMATTER_DIARIZE` is set truthy. The values `""`, `0`, `false`, `no`, and `off` (case-insensitive, after trimming whitespace) SHALL be treated as unset. With diarization disabled, the system SHALL produce the plain transcript. Enabled with zero enrolled profiles and voice prints off, it SHALL produce today's anonymous diarization, with lines split at speaker changes, and load no voice-embedding model.
+The capability SHALL change no behavior unless `EVERMATTER_DIARIZE` is set truthy or a request sets `diarize`. The values `""`, `0`, `false`, `no`, and `off` (case-insensitive, after trimming whitespace) SHALL be treated as unset. With diarization disabled, the system SHALL produce the plain transcript. Enabled with zero enrolled profiles and voice prints off, it SHALL produce today's anonymous diarization, with lines split at speaker changes, and load no voice-embedding model.
 
 #### Scenario: No profiles enrolled
 
@@ -193,7 +193,7 @@ Voice prints of unknown voices SHALL stay off until the owner runs `evermatter v
 
 ### Requirement: Unmatched Voices Are Kept As Local Voice Prints
 
-While prints are on, each unclaimed cluster, with named turns below `named_share` of its speech and unnamed turns of at least `min_print_seconds`, SHALL be stored as a print of those turns, with its Source ref, turn spans and up to three sample lines. A print SHALL join the most similar voice centroid when it clears `print_join` and beats the runner-up by `print_margin`, never one holding a print of the same recording. Otherwise, or while those values are absent, it SHALL start a voice.
+While prints are on, each unclaimed cluster, with named turns below `named_share` of its speech and unnamed turns of at least `min_print_seconds`, SHALL be stored as a print of those turns with Source ref, turn spans and at most three sample lines. A print SHALL join the most similar voice centroid when it clears `print_join` and beats the runner-up by `print_margin`, never one holding a print of its recording. Otherwise it SHALL start a voice. Without those values, no print SHALL be stored.
 
 #### Scenario: A voice heard in one recording
 
@@ -218,7 +218,8 @@ While prints are on, each unclaimed cluster, with named turns below `named_share
 #### Scenario: Print join values absent
 
 - **WHEN** the speaker policy holds no `print_join` or no `print_margin`
-- **THEN** each print starts its own voice, no voice spans two recordings, and no recurring-voice item is raised
+- **THEN** no print is stored, even with prints on, and no recurring-voice item is raised
+- **AND** `evermatter voice-prints on` says that recurring voices wait for calibrated values
 
 #### Scenario: Two clusters of one recording
 
