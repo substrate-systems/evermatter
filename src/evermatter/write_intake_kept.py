@@ -871,6 +871,8 @@ def _kept_is(subject: str) -> str:
 
 #: The fate of a save whose input is kept, as its reply says it: the same sentence on every surface.
 INPUT_KEPT = _kept_is("Your input is")
+#: An unknown save's copy cannot be redeemed until the row is settled, so its sentence promises no recovery.
+INPUT_HELD_UNKNOWN = "Your input is kept: Evermatter holds a copy while the outcome is unknown, and does not retry it on its own."
 
 
 _WIRE_CALL: ContextVar[tuple[str, str, dict[str, Any]] | None] = ContextVar("exomem_kept_wire_call", default=None)
@@ -1925,8 +1927,8 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         error.kept_lead = _NOT_CONFIRMED_LEAD  # type: ignore[attr-defined]
         error.kept = {"ref": ref}  # type: ignore[attr-defined]
         error.kept_fate = (  # type: ignore[attr-defined]
-            "Your save is queued and will apply. Read its receipt with the reference in `kept` once the login can be "
-            "checked.")
+            "Your save is queued, not saved yet: it applies only if its login is confirmed when it runs. Read its "
+            "receipt with the reference in `kept` once the login can be checked.")
         error.kept_diagnostics = {"kept_state": write_intake.QUEUED, "attempts": keeping.attempts}  # type: ignore[attr-defined]
         return
     unknown = unconfirmed is not None
@@ -1954,7 +1956,7 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
                 f"{found} Your input was not kept, because {because}; Evermatter lists this save without it.{where}")
             error.kept_diagnostics["not_kept"] = keeping.not_kept  # type: ignore[attr-defined]
             return
-        error.kept_fate = f"{found} {INPUT_KEPT}{where}"  # type: ignore[attr-defined]
+        error.kept_fate = f"{found} {INPUT_HELD_UNKNOWN}{where}"  # type: ignore[attr-defined]
         return
     if keeping.intake_id is not None:
         ref = write_intake.ref_for(keeping.intake_id)

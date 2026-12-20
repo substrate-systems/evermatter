@@ -403,7 +403,7 @@ Each pinned hold is bound to the row's scope and counts against the byte caps of
 - a stored file, with its stored reference;
 - an unstored file, with its pinned handle.
 
-A held upload is spent when it is claimed (`held_uploads.py:467`), so a resend of a stored file's handle answers `HELD_UPLOAD_UNAVAILABLE` (`held_uploads.py:136-138`). A redeem therefore sends only the unstored files. The reply leads with "Partly saved: N of M files are saved. The other files are kept as <ref>." It does not lead with "Not saved:".
+A held upload is spent when it is claimed (`held_uploads.py:467`), so a resend of a stored file's handle answers `HELD_UPLOAD_UNAVAILABLE` (`held_uploads.py:136-138`). A redeem therefore sends only the unstored files. The reply leads with "Partly saved: N of M files are saved. The other files are kept: Evermatter holds a copy so the save can be recovered, and does not retry it on its own." The reference is in `kept`. It does not lead with "Not saved:".
 
 ### 14. Caps, retention and failing open
 

@@ -923,7 +923,7 @@ When a covered save fails after it staged a fetched or held file, the service SH
 
 ### Requirement: A busy capture that stored some files redeems only the rest
 
-A busy file capture that answers `committed: null` SHALL keep a row that records each file's state: a stored file with its stored reference, an unstored file with its pinned handle. Its reply SHALL lead with "Partly saved: N of M files are saved. The other files are kept as <ref>." A redeem SHALL send only the unstored files, because a held file that was stored cannot be claimed again.
+A busy file capture that answers `committed: null` SHALL keep a row that records each file's state: a stored file with its stored reference, an unstored file with its pinned handle. Its reply SHALL lead with "Partly saved: N of M files are saved." and say the other files are kept, with the reference in `kept`, not in the text. A redeem SHALL send only the unstored files, because a held file that was stored cannot be claimed again.
 
 #### Scenario: A redeem of a partly saved capture stores only the rest
 
