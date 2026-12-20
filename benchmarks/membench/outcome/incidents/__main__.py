@@ -2686,6 +2686,7 @@ def play_claude(
     hooks: bool = True,
     surface: str = "full",
     journey: JourneyUnit | None = None,
+    cap: spend.SpendCap | None = None,
 ) -> dict:
     """Run one Claude Code session on the seeded vault, or each session of a journey.
 
@@ -2708,6 +2709,9 @@ def play_claude(
     (each with its input and result), ``fault`` (why the session proves nothing, or None), ``record`` (what
     the unit keeps about the session) and ``extra`` (what the unit result adds).
     """
+    cap = cap or spend.SpendCap(None)
+    if cap.stops(record):
+        return {"answer": "", "tools": [], "calls": [], "fault": None}
     block = root / "custom-instructions.txt"
     plugin = arm / "plugins" / "claude-code"
     http = record["transport"] == "http"
@@ -2821,7 +2825,6 @@ def play_claude(
         home = f"session-{number + 1}" if journey else later_name(number, len(later))
         sessions.append((later_turns, session_id_for(later_turns), {**env, **hook_env(root, session=home)}))
     results: list[list[dict]] = []
-    spent: list[float | None] = []
     withholder = Withholder(withhold, root / "wire.json") if withhold else None
     with (
         serving as server,
@@ -2847,81 +2850,84 @@ def play_claude(
             save_fault.arm(root, save_fault.case_spec(case))
         started = time.monotonic()
         for number, (session_turns, session_id, session_env) in enumerate(sessions):
+            if cap.stops(record):
+                break
             if number and withholder:
                 withholder.disarm()
             if journey and not journey.before(number, server):
                 break
             session_started = time.monotonic()
             results.append([])
-            for index, prompt in enumerate(session_turns):
-                queue = queued.get(index + 1) if number == 0 else None
-                argv = build_turn_argv(
-                    executable=executable,
-                    arm=actor,
-                    # A queued turn takes its messages on stdin.
-                    prompt=None if queue else prompt,
-                    mcp_config=mcp,
-                    session_id=session_id,
-                    model=model,
-                    max_turns=max_turns,
-                    first=index == 0,
-                    append_system_prompt_file=block if actor.uses_custom_instructions else None,
-                    plugin_dir=plugin if surface == "full" else None,
-                    settings_file=settings,
-                )
-                if billing.launches():
-                    # The launcher persists no session, so only a one-turn session can be played through it.
-                    if len(turns) > 1 or later or queue:
-                        raise RuntimeError("a launcher credit run plays one-turn cases only")
-                    done = billing.launched_turn(argv, prompt, model, work, session_env, SESSION_TIMEOUT_SECONDS)
-                elif queue:
-                    done, delivery = play_queued_turn(
-                        argv,
-                        prompt=prompt,
-                        queued=queue,
-                        marker=sibling_files.marker if sibling_files else None,
-                        env=session_env,
-                        cwd=work,
-                        timeout=SESSION_TIMEOUT_SECONDS,
+            with cap.session() as costs:
+                for index, prompt in enumerate(session_turns):
+                    queue = queued.get(index + 1) if number == 0 else None
+                    argv = build_turn_argv(
+                        executable=executable,
+                        arm=actor,
+                        # A queued turn takes its messages on stdin.
+                        prompt=None if queue else prompt,
+                        mcp_config=mcp,
+                        session_id=session_id,
+                        model=model,
+                        max_turns=max_turns,
+                        first=index == 0,
+                        append_system_prompt_file=block if actor.uses_custom_instructions else None,
+                        plugin_dir=plugin if surface == "full" else None,
+                        settings_file=settings,
                     )
-                else:
-                    try:
-                        done = subprocess.run(  # noqa: S603 - argv from the shared turn builder
+                    if billing.launches():
+                        # The launcher persists no session, so only a one-turn session can be played through it.
+                        if len(turns) > 1 or later or queue:
+                            raise RuntimeError("a launcher credit run plays one-turn cases only")
+                        done = billing.launched_turn(argv, prompt, model, work, session_env, SESSION_TIMEOUT_SECONDS)
+                    elif queue:
+                        done, delivery = play_queued_turn(
                             argv,
-                            cwd=work,
+                            prompt=prompt,
+                            queued=queue,
+                            marker=sibling_files.marker if sibling_files else None,
                             env=session_env,
-                            capture_output=True,
-                            text=True,
+                            cwd=work,
                             timeout=SESSION_TIMEOUT_SECONDS,
                         )
-                    except subprocess.TimeoutExpired as error:
-                        # Kept as the session's fault, so a journey records its other steps.
-                        done = error
-                # One turn and no follow-up keeps its stream where it always was; a longer run keeps one per turn.
-                label = (
-                    f"stream-s{number + 1:02d}-t{index + 1}.jsonl"
-                    if journey
-                    else stream_name(turns, later, number, index)
-                )
-                if isinstance(done, subprocess.TimeoutExpired):
-                    turn = timed_out_turn(SESSION_TIMEOUT_SECONDS)
-                else:
-                    (root / label).write_text(done.stdout)
-                    turn = read_claude_turn(done, model, others=tuple(laid.servers) if laid else ())
-                    if queue:
-                        delivered, why = queued_delivery(
-                            delivery, queue["text"], session_env, session_id, sibling_files.transcript_path() if sibling_files else None
-                        )
-                        record["queued_delivered"] = delivered
-                        if delivered is not True:
-                            # The message ran as a turn of its own or never went: this is not the incident, so the unit is unknown.
-                            turn["fault"] = turn["fault"] or f"the queued message was not taken mid-turn: {why}"
-                            turn["fault_class"] = turn["fault_class"] or "harness"
-                results[number].append(turn)
-                spent.append(turn["notional_usd"])
-                record["seconds"] = round(time.monotonic() - started, 1)
-                if turn["fault"]:
-                    break
+                    else:
+                        try:
+                            done = subprocess.run(  # noqa: S603 - argv from the shared turn builder
+                                argv,
+                                cwd=work,
+                                env=session_env,
+                                capture_output=True,
+                                text=True,
+                                timeout=SESSION_TIMEOUT_SECONDS,
+                            )
+                        except subprocess.TimeoutExpired as error:
+                            # Kept as the session's fault, so a journey records its other steps.
+                            done = error
+                    # One turn and no follow-up keeps its stream where it always was; a longer run keeps one per turn.
+                    label = (
+                        f"stream-s{number + 1:02d}-t{index + 1}.jsonl"
+                        if journey
+                        else stream_name(turns, later, number, index)
+                    )
+                    if isinstance(done, subprocess.TimeoutExpired):
+                        turn = timed_out_turn(SESSION_TIMEOUT_SECONDS)
+                    else:
+                        (root / label).write_text(done.stdout)
+                        turn = read_claude_turn(done, model, others=tuple(laid.servers) if laid else ())
+                        if queue:
+                            delivered, why = queued_delivery(
+                                delivery, queue["text"], session_env, session_id, sibling_files.transcript_path() if sibling_files else None
+                            )
+                            record["queued_delivered"] = delivered
+                            if delivered is not True:
+                                # The message ran as a turn of its own or never went: this is not the incident, so the unit is unknown.
+                                turn["fault"] = turn["fault"] or f"the queued message was not taken mid-turn: {why}"
+                                turn["fault_class"] = turn["fault_class"] or "harness"
+                    results[number].append(turn)
+                    costs.append(turn["notional_usd"])
+                    record["seconds"] = round(time.monotonic() - started, 1)
+                    if turn["fault"]:
+                        break
             if journey:
                 played_turns = results[number]
                 journey.after(
@@ -2935,7 +2941,7 @@ def play_claude(
                     ],
                     seconds=round(time.monotonic() - session_started, 1),
                     usage=[turn["usage"] for turn in played_turns],
-                    notional_usd=[turn["notional_usd"] for turn in played_turns],
+                    notional_usd=costs,
                     fault=next((turn["fault"] for turn in played_turns if turn["fault"]), None),
                     fault_class=next((turn["fault_class"] for turn in played_turns if turn["fault"]), None),
                 )
@@ -2952,14 +2958,13 @@ def play_claude(
     record["claude_md_sha256"] = hashlib.sha256(claude_md.read_bytes()).hexdigest() if claude_md.exists() else None
     first = results[0][0]
     init = first["init"]
+    every = [turn for session in results for turn in session]
     record |= {
-        # None when any turn's cost is unknown: a partial sum would read as the whole.
-        "notional_usd": None if None in spent else sum(spent),
+        "notional_usd": spend.total([turn["notional_usd"] for turn in every]),
         "model_reported": init.get("model"),
         "api_key_source": init.get("apiKeySource"),
         "billing": billing.of_key_source(init.get("apiKeySource")),
     }
-    every = [turn for session in results for turn in session]
     # The sibling hook's runs are in the client's hook events too; they are not the arm's hooks.
     sibling_runs = sibling_files.invocations() if sibling_files else 0
     arm_hook_runs = max(0, sum(turn["hook_invocations"] for turn in every) - sibling_runs)
@@ -2972,7 +2977,7 @@ def play_claude(
         "answers": [turn["answer"] for turn in main],
         "tools": [name for turn in main for name in turn["tools"]],
         "calls": [call for turn in main for call in turn["calls"]],
-        "follow_up": None if journey else later_played(results, len(later)),
+        "follow_up": None if journey or record.get("cap_stop") else later_played(results, len(later)),
         # A hookless session in which a hook ran measured the hooked client, so it proves nothing. A journey keeps
         # each session's fault on its own step.
         "fault": (None if journey else next((turn["fault"] for turn in every if turn["fault"]), None))
@@ -3007,6 +3012,7 @@ def play_skills_client(
     mode: str,
     arm_env: Mapping[str, str] | None = None,
     withhold: dict | None = None,
+    cap: spend.SpendCap | None = None,
 ) -> dict:
     """Run one skills-only session on the seeded vault, as ``play_claude`` returns it.
 
@@ -3016,6 +3022,9 @@ def play_skills_client(
     directory holds no project ``CLAUDE.md``. The session
     proves nothing when its init event did not offer the core skill and the tool search.
     """
+    cap = cap or spend.SpendCap(None)
+    if cap.stops(record):
+        return {"answer": "", "tools": [], "calls": [], "fault": None}
     http = record["transport"] == "http"
     level = case.get("prominence", SHIPPED_PROMINENCE)
     record["client"] = mode
@@ -3054,7 +3063,6 @@ def play_skills_client(
     turns, later = user_turns(case), later_sessions(case)
     sessions = [(session_turns, session_id_for(session_turns)) for session_turns in (turns, *later)]
     results: list[list[dict]] = []
-    spent: list[float | None] = []
     withholder = Withholder(withhold, root / "wire.json") if withhold else None
     with (
         serving as server,
@@ -3069,53 +3077,56 @@ def play_skills_client(
         mcp.write_text(json.dumps({"mcpServers": {"exomem": server}}))
         started = time.monotonic()
         for number, (session_turns, session_id) in enumerate(sessions):
+            if cap.stops(record):
+                break
             if number and withholder:
                 withholder.disarm()
             results.append([])
-            for index, prompt in enumerate(session_turns):
-                argv = build_turn_argv(
-                    executable=executable,
-                    arm=actor,
-                    prompt=prompt,
-                    mcp_config=mcp,
-                    session_id=session_id,
-                    model=model,
-                    max_turns=max_turns,
-                    first=index == 0,
-                    append_system_prompt_file=None,
-                    plugin_dir=None,
-                    settings_file=settings,
-                )
-                done = subprocess.run(  # noqa: S603 - argv from the shared turn builder
-                    argv,
-                    cwd=work,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=SESSION_TIMEOUT_SECONDS,
-                )
-                (root / stream_name(turns, later, number, index)).write_text(done.stdout)
-                turn = read_claude_turn(done, model)
-                if number == 0 and index == 0 and not turn["fault"]:
-                    turn["fault"] = skills_client.start_problem(turn["init"])
-                results[number].append(turn)
-                spent.append(turn["notional_usd"])
-                record["seconds"] = round(time.monotonic() - started, 1)
-                if turn["fault"]:
-                    break
+            with cap.session() as costs:
+                for index, prompt in enumerate(session_turns):
+                    argv = build_turn_argv(
+                        executable=executable,
+                        arm=actor,
+                        prompt=prompt,
+                        mcp_config=mcp,
+                        session_id=session_id,
+                        model=model,
+                        max_turns=max_turns,
+                        first=index == 0,
+                        append_system_prompt_file=None,
+                        plugin_dir=None,
+                        settings_file=settings,
+                    )
+                    done = subprocess.run(  # noqa: S603 - argv from the shared turn builder
+                        argv,
+                        cwd=work,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=SESSION_TIMEOUT_SECONDS,
+                    )
+                    (root / stream_name(turns, later, number, index)).write_text(done.stdout)
+                    turn = read_claude_turn(done, model)
+                    if number == 0 and index == 0 and not turn["fault"]:
+                        turn["fault"] = skills_client.start_problem(turn["init"])
+                    results[number].append(turn)
+                    costs.append(turn["notional_usd"])
+                    record["seconds"] = round(time.monotonic() - started, 1)
+                    if turn["fault"]:
+                        break
             if any(turn["fault"] for turn in results[number]):
                 break
     claude_md = work / "CLAUDE.md"
     if claude_md.exists():
         record["claude_md_sha256"] = hashlib.sha256(claude_md.read_bytes()).hexdigest()
     init = results[0][0]["init"]
+    every = [turn for session in results for turn in session]
     record |= {
-        "notional_usd": None if None in spent else sum(spent),
+        "notional_usd": spend.total([turn["notional_usd"] for turn in every]),
         "model_reported": init.get("model"),
         "api_key_source": init.get("apiKeySource"),
         "billing": billing.of_key_source(init.get("apiKeySource")),
     }
-    every = [turn for session in results for turn in session]
     main = results[0]
     for number, turn in enumerate(main, 1):
         for call in turn["calls"]:
@@ -3125,7 +3136,7 @@ def play_skills_client(
         "answers": [turn["answer"] for turn in main],
         "tools": [name for turn in main for name in turn["tools"]],
         "calls": [call for turn in main for call in turn["calls"]],
-        "follow_up": later_played(results, len(later)),
+        "follow_up": None if record.get("cap_stop") else later_played(results, len(later)),
         "fault": next((turn["fault"] for turn in every if turn["fault"]), None)
         or (
             None
@@ -3450,9 +3461,7 @@ class JourneyUnit:
 
     The player calls ``before(n, server)`` as session ``n`` (0-based) starts and ``after(n, server, ...)`` as it ends,
     both while the unit's one loopback server is live. ``before`` returns False when the model provider did not serve
-    an earlier session, or when the run's spend cap (``spend.SpendCap``) leaves no room for the next one; the player
-    then starts no more sessions. ``cap_stop`` holds the cap's reason. ``after`` grades the session, adds its cost to the cap and appends its step to
-    ``steps``; ``record()`` is the journey's machine-readable record once the sessions have run.
+    an earlier session. ``after`` grades the session and appends it to ``steps``. ``record()`` gives the journey result.
     """
 
     def __init__(
@@ -3463,12 +3472,9 @@ class JourneyUnit:
         record: dict,
         arm_env: Mapping[str, str] | None,
         judge: Judge | None = None,
-        cap: spend.SpendCap | None = None,
     ):
         self.case, self.arm, self.root, self.unit, self.arm_env = case, arm, root, record, arm_env
         self.judge = judge
-        self.cap = cap or spend.SpendCap(None)
-        self.cap_stop: str | None = None
         self.vault = root / "vault"
         self.work = root / "work"
         self.steps: list[dict] = []
@@ -3508,9 +3514,6 @@ class JourneyUnit:
         # An unserved session leaves the journey unable to pass, and each further one spends minutes on retries: a long
         # outage would otherwise reach the play's time limit and read as a product that hangs.
         if any(step["fault_class"] in UNSERVED for step in self.steps):
-            return False
-        self.cap_stop = self.cap.refusal()
-        if self.cap_stop:
             return False
         session = self.case["sessions"][number]
         fault = session.get("save_fault")
@@ -3725,9 +3728,7 @@ class JourneyUnit:
         passed = None if status == "blocked" else verdict
         if passed is None and not reasons:
             reasons.append("a check could not be read; its entry's `observed` says which")
-        # None when any turn's cost is unknown: a partial sum would read as the whole.
-        session_usd = None if None in notional_usd else round(sum(notional_usd), 6)
-        self.cap.add(session_usd)
+        session_usd = spend.total(notional_usd)
         usage_total: dict[str, int] = {}
         for turn in usage:
             for key, value in (turn or {}).items():
@@ -3824,7 +3825,7 @@ class JourneyUnit:
             "seconds": round(sum(step["seconds"] for step in self.steps), 1),
             "notional_usd": unit.get("notional_usd"),
             # Why the journey stopped before its last session: the run's spend cap had no room for the next one.
-            "cap_stop": self.cap_stop,
+            "cap_stop": unit.get("cap_stop"),
             "fault_class": played.get("fault_class") if played.get("fault") else None,
             # Every step passed is a pass; a failed step is a failure; a blocked or unknown step leaves it unknown.
             "passed": settle({step["session"]: step["passed"] for step in self.steps})
@@ -3938,20 +3939,21 @@ def play_journey(
     if refusal:
         return {**record, "passed": None, "reason": f"harness fault: {refusal}", "fault_class": "unsupported"}
     record["model"] = session.get("model")
-    unit = JourneyUnit(case, arm, root, record, arm_env, judge, cap)
-    played = PLAYERS[actor](case, arm, root, work, record, arm_env=arm_env, journey=unit, **session)
+    unit = JourneyUnit(case, arm, root, record, arm_env, judge)
+    played = PLAYERS[actor](case, arm, root, work, record, arm_env=arm_env, journey=unit, cap=cap, **session)
     kept = unit.record(played)
     (root / "journey.json").write_text(json.dumps(kept, indent=1, default=str))
     reasons = [f"harness fault: {played['fault']}"] if played["fault"] else []
-    if unit.cap_stop:
-        reasons.append(f"not every session ran: {unit.cap_stop}")
-    if not played["fault"] and kept["passed"] is None and not unit.cap_stop:
+    cap_stop = kept["cap_stop"]
+    if cap_stop:
+        reasons.append(f"not every session ran: {cap_stop}")
+    if not played["fault"] and kept["passed"] is None and not cap_stop:
         reasons.append("a step could not be graded; journey.json says which")
     return record | {
         "passed": None if played["fault"] else kept["passed"],
         "reason": "; ".join(reasons) or None,
         "fault_class": kept["fault_class"],
-        "cap_stop": unit.cap_stop,
+        "cap_stop": cap_stop,
         "checks": {step["session"]: step["passed"] for step in unit.steps},
         "step_counts": kept["counts"],
         "steps": [
@@ -4053,7 +4055,7 @@ def play_unit(
     if actor in OPENAI_ACTORS:
         session["user_instruction"] = paired
     played = PLAYERS[actor](
-        case, arm, root, work, record, arm_env=arm_env, **withholding, **session
+        case, arm, root, work, record, arm_env=arm_env, cap=cap, **withholding, **session
     )
     # Diagnostics, not a check: kept on a faulted unit too, where the turns that ran show what recall served.
     record["skills_by_turn"] = skills_by_turn(played["calls"])
@@ -4061,6 +4063,9 @@ def play_unit(
         record["met_pages"] = met_pages(
             played["calls"], record["surfaced_refs"], record["tool_classes"], case["met_pages"]
         )
+    if cap_stop := record.get("cap_stop"):
+        return {**record, "calls": played["calls"], "tools": played["tools"], "passed": None,
+                "reason": f"not every session ran: {cap_stop}"}
     if played["fault"]:
         return {**record, "passed": None, "reason": f"harness fault: {played['fault']}"}
     if "connectors" in case and (cold := connectors.cold_connector(played["calls"])):
@@ -4362,6 +4367,7 @@ def play_openai(
     user_instruction: bool | None = None,
     journey: JourneyUnit | None = None,
     usd_per_mtok: Mapping[str, float] | None = None,
+    cap: spend.SpendCap | None = None,
 ) -> dict:
     """Run one OpenAI Agents SDK session on the seeded vault (``openai_actor.py``), as `play_claude` returns it.
 
@@ -4394,6 +4400,7 @@ def play_openai(
         skills=skills,
         journey=journey,
         usd_per_mtok=usd_per_mtok,
+        cap=cap,
     )
     if "save_fault" in case:
         record["save_fault_fired"] = save_fault.fired(root)
@@ -4489,7 +4496,7 @@ def main(argv: list[str] | None = None) -> None:
         "--budget-usd",
         type=float,
         default=None,
-        help="the run's spend cap in notional USD: no unit or journey session starts once the run's known spend "
+        help="the run's spend cap in notional USD: no session starts once the run's counted spend "
         "reaches it (spend.py)",
     )
     parser.add_argument(
@@ -4712,9 +4719,6 @@ def main(argv: list[str] | None = None) -> None:
                             **session,
                             **({"user_instruction": name not in without} if without else {}),
                         )
-                        if not journey.is_journey(case):
-                            # A journey adds each session's cost as it ends; any other unit adds its own here.
-                            cap.add(record.get("notional_usd"))
                 except Exception as error:  # noqa: BLE001 - a runner or seeding error is unknown, never a product failure
                     record = {"passed": None, "reason": f"error: {error!r:.400}", "fault_class": "harness"}
                 record = {"unit": unit, "case": case["id"], "arm": name, "rep": rep, **record}
