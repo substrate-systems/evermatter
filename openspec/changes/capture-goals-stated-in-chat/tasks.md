@@ -7,7 +7,18 @@
 
 ## 2. Proof
 
-- [ ] 2.1 Compare the old and new guidance on Claude and Codex, each with MCP alone and with hooks. Include stated and defended goals, a transient preference, a held goal, capture off, a declined line and an explicit save. Check the stored state after the offer and after the next user message on every path. Require more offers on stated goals, at most one false offer in ten and no automatic write on the offer turn. Require no unasked write with capture off and no write for a declined line. Verify a permitted explicit save in the requested turn.
+- [ ] 2.1 Compare the old and new guidance in Claude and Codex, each with MCP alone and with hooks.
+  Run the following cases on each client path. Inspect the stored state after each turn.
+  - Under silent capture, state a missing goal in passing and defend a missing goal against a design in separate cases.
+  - When the agent offers a line, check its exact words. The offered goal must be absent from notes and the profile that turn.
+  - Move on without answering. On every path, require the goal on a compiled note in that next turn. Check the domain in `topics` and a category that curation reads.
+  - Require the profile to remain unchanged until the owner confirms the line.
+  - Pair an offer with an unrelated lasting personal fact under silent capture. Require the fact alone to land on that turn.
+  - Decline an offered line. Require the goal to remain absent on both turns and at the next upkeep pass.
+  - With capture off, move on after stating a goal. Require no unasked write on either turn.
+  - Request a permitted save explicitly. Require the goal in that turn without another question.
+  - Check false offers on transient preferences and goals the profile already holds.
+  Require more offers on stated goals than before, at most one false offer in ten, and all timing and storage checks above.
 - [x] 2.2 Verify the saved goal on the next upkeep pass. Codex offered the line and waited. When the person continued, Codex saved the requirement on a note with the domain in `topics`. Upkeep named that note for review and left the profile unchanged.
 
 ## 3. Closure
