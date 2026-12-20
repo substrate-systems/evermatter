@@ -11715,7 +11715,11 @@ def _continuing_call_outcome(func):
                 and isinstance(injected[0], (str, os.PathLike))
             ):
                 try:
-                    kept = curation_module.progress_is_kept(Path(injected[0]), command.name, kwargs)
+                    from .domain_packs import operations as pack_operations
+
+                    kept = pack_operations.continues_when_repeated(command.name, kwargs) or curation_module.progress_is_kept(
+                        Path(injected[0]), command.name, kwargs
+                    )
                 except Exception:  # noqa: BLE001 - this text never replaces the pending outcome it annotates
                     kept = False
                 if kept:
