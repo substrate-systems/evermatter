@@ -804,6 +804,7 @@ def test_the_packet_replaces_the_reminder(
     # and the workspace as a hash of the project, never its path (ruling S5-1).
     assert seen[0]["attribution"] == {
         "client": "claude-code",
+        "initiator": "product_hook",
         "session": hook.episode_key("claude-code", SESSION),
         "workspace": hook.workspace_key(os.getcwd()),
     }

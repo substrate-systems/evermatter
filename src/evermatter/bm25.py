@@ -274,6 +274,18 @@ def token_units(text: str, *, query: bool = False) -> list[TokenUnit]:
     return _scan_units(text, query)
 
 
+def query_word_stems(text: str, *, max_chars: int) -> Iterator[tuple[str, str]]:
+    """Yield the ranking scanner's surface words and stems until the excerpt has enough terms."""
+    if text.isascii():
+        matches = _TOKEN_RE.finditer(text.lower())
+    else:
+        matches = _scanner()[0].finditer(unicodedata.normalize("NFKC", text).casefold())
+    for match in matches:
+        if match.end() - match.start() <= max_chars:
+            word = match.group()
+            yield word, stem_word(word)
+
+
 def tokenize(text: str, *, query: bool = False) -> list[str]:
     """The stems of `text`, in order: index side by default, query side on request.
 

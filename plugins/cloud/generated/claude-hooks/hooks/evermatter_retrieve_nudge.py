@@ -2146,7 +2146,7 @@ def _fetch_packet_via_cli(
             ),
             *(
                 flag
-                for name in ("client", "session", "workspace", "repository")
+                for name in ("client", "session", "workspace", "repository", "initiator")
                 if step.get(name)
                 for flag in (f"--{name}", str(step[name]))
             ),
@@ -5259,7 +5259,8 @@ def _fetch_context(
             packet, lane = _gather_packet_with_lane(
                 turn,
                 continuity,
-                _attribution_with_native_skills(attribution(session_id, str(data.get("cwd") or ""))),
+                # The hook renders routes and links only. Leave the room for excerpts to direct recall.
+                {**_attribution_with_native_skills(attribution(session_id, str(data.get("cwd") or ""))), "initiator": "product_hook"},
                 _conversation_from_transcript(
                     str(data.get("transcript_path") or data.get("transcriptPath") or ""),
                     turn,

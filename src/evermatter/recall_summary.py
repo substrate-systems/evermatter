@@ -209,7 +209,7 @@ _BLOCK_ITEM_KEEP: Mapping[str, frozenset[str]] = {
 _EVERY_STATE = frozenset({"standing_rules"})
 #: A task lead also keeps the connections the allowance already charged it with (`context_task.item_line`), so an
 #: agent reading the compact reply sees a fact another page records about the lead, and the count it left out.
-CANDIDATE_ITEM_KEEP = ITEM_KEEP | frozenset({"links", "links_omitted", "links_truncated"})
+CANDIDATE_ITEM_KEEP = ITEM_KEEP | frozenset({"links", "links_omitted", "links_truncated", "excerpt"})
 #: The fields of a kept link: what the hook's own line shows (title, read handle, reason) and the ended-relation mark.
 LINK_KEEP = frozenset({"title", "target_ref", "why", "history"})
 DUE_ITEM_KEEP = frozenset({"id", "category", "ref", "fingerprint", "due_since", "anchor"})

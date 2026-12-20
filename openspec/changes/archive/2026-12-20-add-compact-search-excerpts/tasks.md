@@ -10,5 +10,5 @@
 
 ## 2. Delivery
 
-- [ ] 2.1 Review the exact change independently, with the release plane as the main risk; resolve findings.
-- [ ] 2.2 Merge, then synchronize this delta into the canonical specs and archive this change with `openspec archive`.
+- [x] 2.1 Review the exact change independently, with the release plane as the main risk; resolve findings.
+- [x] 2.2 Merge, then synchronize this delta into the canonical specs and archive this change with `openspec archive`.

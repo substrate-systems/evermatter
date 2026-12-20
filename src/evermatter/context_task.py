@@ -118,6 +118,8 @@ def _own_line(item: Mapping[str, Any], *, method: bool) -> str:
             return f"Approved procedure: {title}. Read it, then follow it where it fits."
         return f"Method: {title}. Read the source for applicability and exclusions."
     line = f"{vault_skills.task_lead_label(item)}: {item.get('reason', '')}"
+    if item.get("excerpt"):
+        line += f" Excerpt: {json.dumps(str(item['excerpt']), ensure_ascii=False)}"
     # The listed links are served beside the lead, so the allowance charges them with it.
     # The title is page text, so it is quoted and escaped exactly as the hook renderer quotes it.
     links = [
@@ -131,6 +133,42 @@ def _own_line(item: Mapping[str, Any], *, method: bool) -> str:
 
 #: Served once at the end of a block that carries at least one link.
 LINKS_ADVICE = "Read a link when its reason bears on the answer."
+
+
+@dataclass
+class LeadExcerpts:
+    """Hold only eligible released bodies until the rest of the packet has taken its space."""
+
+    allowance: int = 0
+    turn: str = ""
+    focus: str = ""
+    bodies: dict[str, str] = field(default_factory=dict)
+
+    def attach(self, block: dict[str, Any], remaining: int) -> int:
+        if not self.bodies or remaining <= 0:
+            return 0
+        before = packet_chars(block)
+        limit = min(self.allowance, before + remaining)
+        scan = find_results.WINDOW_MAX_TEXT_CHARS
+        for item in block["candidates"]:
+            path = item["source_ref"]
+            body = self.bodies.get(path)
+            # A long turn can fill the term cap before the refresh focus gets a single word.
+            query = self.focus if self.focus and "focus" in item["origins"] else self.turn
+            if not query or not body or len(body) > scan:
+                continue
+            # The enclosing request holds the final guard's reserve. Never spend it on an optional scan.
+            if not request_budget.can_afford(request_budget.ACTIVATION_STAGE_RESERVE_SECONDS):
+                break
+            scan -= len(body)
+            body = provenance.withheld_prose(body, owner_path=path)
+            # Strip whole references before clipping. A window can otherwise expose part of a withheld target.
+            excerpt = find_results.query_excerpt(egress.without_wikilinks(body), query)
+            if excerpt:
+                item["excerpt"] = excerpt
+                if packet_chars(block) > limit:
+                    del item["excerpt"]
+        return packet_chars(block) - before
 
 
 def packet_chars(block: Mapping[str, Any]) -> int:
@@ -270,6 +308,8 @@ class SourceProjection:
     #: Whether no task path offers that skill on its own: it is switched off, or runs only when the person names it
     #: (`vault_skills.offered_to_model`).
     unoffered: bool = False
+    #: False if a caller-specific release removed text from this page.
+    whole: bool = True
 
 
 class TaskDeadline(TimeoutError):
@@ -478,6 +518,7 @@ def project_source(
             reference = memory_refs.ref_from_markdown(prepared.source)
             if reference is not None:
                 released["ref"] = reference
+            original_body = body
             for actor, _view in views:
                 check()
                 with principal.request_scope(actor):
@@ -501,7 +542,8 @@ def project_source(
             off = not vault_skills.offered_to_model(skill_mode)
             result = SourceProjection(released, page.snapshot_hash, version, _with_skill(methods, skill is not None and not off, released, reference),
                                       egress.without_wikilinks(title) if title else None, carrier if isinstance(carrier, str) else None,
-                                      reference, current=current, skill=skill, unoffered=off)
+                                      reference, current=current, skill=skill, unoffered=off,
+                                      whole=all(kept) and released["body"] == original_body)
     if cache is not None and provider is None:
         cache[source_ref] = result
     return result
@@ -939,6 +981,7 @@ def compile_context(
     index_token: tuple[int, int, int] | None = None,
     prepare_slice: Callable[[], tuple[frozenset[str], int]] | None = None,
     reach: Reach | None = None,
+    excerpts: LeadExcerpts | None = None,
 ) -> dict[str, Any]:
     """Revalidate before selection, then allocate complete source-bound read routes.
 
@@ -1315,6 +1358,19 @@ def compile_context(
                     # A named lead without one listed link would only repeat the turn slice's route.
                     block["candidates"].remove(item)
                     _add_missing(block, "budget")
+        if excerpts is not None and block["candidates"] and packet_chars(block) < allowance:
+            excerpts.allowance = allowance
+            excerpts.turn = working_set_runtime.content_words(turn) if turn else ""
+            excerpts.focus = working_set_runtime.content_words(conversation.focus) if conversation.focus else ""
+            method_sources = {method["source_ref"] for method in block["methods"]["items"]}
+            named_again = {id(item) for item, _links, named in linked if named}
+            for item in block["candidates"]:
+                path = item["source_ref"]
+                if path in method_sources or id(item) in named_again or item is carrier or item.get("kind") == SKILL_KIND:
+                    continue
+                source = sources.get(path)
+                if source is not None and source.whole:
+                    excerpts.bodies[path] = source.public["body"]
         if reach is not None:
             _record_reach(reach.paths, candidates, block["candidates"], covered, target_paths)
             if carrier is not None:

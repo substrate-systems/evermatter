@@ -8122,6 +8122,7 @@ def op_activate_context(
                             intent_resolution=intent_resolution,
                             reserved_chars=agenda_reserve + carried_reserve + ledger_reserve + later_turns,
                             native_skills=vault_skills_module.bounded_native_names(native_skills),
+                            include_excerpts=initiator != "product_hook",
                         )
                         # Spend the reserved move before optional carriers share the public ceiling.
                         if isinstance(packet.get("budget"), dict):
@@ -8649,6 +8650,7 @@ def _op_activate_context_body(
     intent_resolution: dict[str, Any] | None = None,
     reserved_chars: int = 0,
     native_skills: frozenset[str] = frozenset(),
+    include_excerpts: bool = True,
 ) -> dict:
     """`op_activate_context`'s implementation, called with a budget already
     bound (either the caller's MCP budget, or the door budget the public
@@ -9003,7 +9005,7 @@ def _op_activate_context_body(
         # Already bounded by the caller; bounding a bounded value again would return none.
         task_conversation = conversation if conversation is not None else working_set_conversation_module.NONE
 
-        def task_context(caller, catalogue, allowance, prepare_slice):
+        def task_context(caller, catalogue, allowance, prepare_slice, excerpts):
             from . import context_task
 
             return context_task.compile_context(
@@ -9014,6 +9016,7 @@ def _op_activate_context_body(
                 index_token=evidence_token,
                 prepare_slice=prepare_slice,
                 reach=reach,
+                excerpts=excerpts if include_excerpts else None,
             )
 
         def recorded_positions(caller):

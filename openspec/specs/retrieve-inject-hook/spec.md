@@ -122,10 +122,9 @@ transport returns zero compact hits for the prompt.
 
 ### Requirement: Injected Content Is Bounded, Stub-Only Routing Data
 
-The injected block SHALL contain only routing-stub fields already present in
-`find(detail="compact")` output (`path`, `type`, `updated`, and any other
-compact-dict field) — never `excerpt`, `signals`, or any other page body/text.
-It SHALL show at most 3 hits and SHALL be truncated to approximately 400
+The injected block SHALL show only the `path`, `type` and `updated` fields of each compact hit returned by
+`find(detail="compact")` — never `excerpt`, `signals`, or any other page body/text, even when the compact hit
+carries one. It SHALL show at most 3 hits and SHALL be truncated to approximately 400
 characters if the formatted block would otherwise exceed that.
 
 #### Scenario: Three or fewer hits are shown verbatim
@@ -133,8 +132,8 @@ characters if the formatted block would otherwise exceed that.
 - **WHEN** the active transport returns 1 to 3 compact hits
 - **THEN** the injected block contains one line per hit, in the order
   returned, each showing only `path`, `type`, and `updated`
-- **AND** no hit's `excerpt` or `signals` (neither requested nor present in
-  compact mode) appears anywhere in the block
+- **AND** no hit's `excerpt` or `signals` (a compact hit may carry an `excerpt`; the block never shows it)
+  appears anywhere in the block
 
 #### Scenario: An oversized block is truncated, never hit-count-limited beyond 3
 

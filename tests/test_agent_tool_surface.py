@@ -103,6 +103,35 @@ def test_a_host_on_a_cached_tool_surface_can_still_restrict_a_search_through_opt
     assert images.get("hits") and all(hit.get("media_type") == "image" for hit in images["hits"]), images
 
 
+def test_an_agent_can_bound_a_search_by_date_inside_filters(build, vault) -> None:
+    """The eval failure shape reaches retrieval through the public tool."""
+    for slug, updated in (
+        ("fresh-boundary-note", "2026-11-07"),
+        ("stale-boundary-note", "2026-11-05"),
+    ):
+        path = vault / f"Knowledge Base/Notes/Insights/{slug}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"---\ntype: insight\nstatus: active\nupdated: {updated}\n---\n\n"
+            f"# {slug}\n\ndate bounded probe\n",
+            encoding="utf-8",
+        )
+
+    async def scenario(client):
+        return await _call(
+            client,
+            "search_memory",
+            {"query": "date bounded probe", "filters": {"updated_after": "2026-11-06"}},
+        )
+
+    reply = _session(build(), scenario)
+
+    assert "error" not in reply, reply
+    payload = json.dumps(reply)
+    assert "fresh-boundary-note" in payload
+    assert "stale-boundary-note" not in payload
+
+
 def test_an_old_tool_name_is_refused_and_the_reply_lists_the_new_ones(build) -> None:
     async def scenario(client):
         return await _call(client, "ask_memory", {"query": "x"})

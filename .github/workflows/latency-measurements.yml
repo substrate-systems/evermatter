@@ -121,6 +121,42 @@ jobs:
           echo "shard_count=$(jq -r .paired_shards benchmarks/recall-latency/profile.json)" >> "$GITHUB_OUTPUT"
           echo "shards=$(jq -c '.paired_shards as $n | [range(1; $n + 1)]' benchmarks/recall-latency/profile.json)" >> "$GITHUB_OUTPUT"
 
+  activation-leads:
+    name: warm activation with task leads
+    needs: [recall-latency-series]
+    if: github.event_name == 'workflow_dispatch' && github.ref_name != github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with: *setup-uv-inputs
+      - name: Run the same instrument on the merge base and candidate
+        env:
+          BASE_COMMIT: ${{ needs.recall-latency-series.outputs.base_commit }}
+          UV_PYTHON: /usr/bin/python3
+          UV_PYTHON_DOWNLOADS: never
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_COMMIT"
+          for arm in base head; do
+            tree="$GITHUB_WORKSPACE"
+            if [ "$arm" = base ]; then tree="$RUNNER_TEMP/base"; fi
+            export MEASURE_OUTPUT="$RUNNER_TEMP/$arm.json"
+            export MEASURE_COMMIT="$(git -C "$tree" rev-parse HEAD)"
+            cp benchmarks/recall-latency/query_centred_excerpt_bench.py "$tree/tests/"
+            # Each arm builds the full graph before sampling. Both arms share the job deadline.
+            (cd "$tree" && uv run --frozen python -m pytest -qs --timeout=720 tests/query_centred_excerpt_bench.py)
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: warm-activation-leads
+          path: |
+            ${{ runner.temp }}/base.json
+            ${{ runner.temp }}/head.json
+
   recall-latency-paired:
     name: recall latency samples (${{ matrix.series }}, shard ${{ matrix.shard }})
     needs: [recall-latency-series]
