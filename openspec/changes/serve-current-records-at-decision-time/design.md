@@ -61,6 +61,19 @@ Constraint 2 applies here. The pointer is therefore `next_action`, with the call
 - A surface that cannot call the Records query gets no records move.
 - The trade-off: on a turn where `next_action` points at the rows, the skills list is still in that packet, and the catalogue pointer is not owed later. The catalogue is sent once per conversation (`skills_context.py:5`), so a later turn cannot be pointed at it without serving it again.
 
+#### Repeating a read ordered by last write
+
+A store without an indexed date can still show recent edits. The default query orders by key, so it can skip those edits on the first page.
+Use `order_by: "last_change"` in the version 1 query for this read. This form names an order, so a field with the same name stays usable.
+The query sorts by last write transaction descending, then by item key ascending. It accepts a scalar selection and a page.
+It uses the query engine's admission, visit charge, temporary storage limit, deadline, page size and cursor.
+Only the admitted row identities and their order need a temporary index. A write that moves a row invalidates the cursor, even for an unselected field.
+
+This order reveals writes. Offer it only on uniformly released store Records whose reader can see every field and every link.
+If recall cannot show ages and lacks a readable date order, serve a header with the ordinary query.
+A caller can still read released values without learning that a hidden field changed.
+Keep recall's existing scan limit. Prove the call against the served rows, including a continuation, a write between pages and a restricted reader.
+
 ### 4. A row page, a `latest` row and the records block carry `changed`
 
 The promise, of an age and of a date-passed note, covers a closed list: the records block's rows, each row under a `query_records` reply's `rows`, and the row of a `latest` aggregate. Two producers mark the query rows: `row_ages.mark_reply` for a flat reply and `row_ages.for_page` for a typed or reference page. A promise for every query path is an open set that no test can cover, so any reply outside the list promises neither, whatever rows it shows. Today these are:
@@ -72,7 +85,8 @@ The promise, of an age and of a date-passed note, covers a closed list: the reco
 
 The last three say nothing about age in the reply; the guidance says it once for all of them. A caller who needs the age queries the row. Marking title matches and the newest rows of `subject_records` is the first item of this programme's next Records change.
 
-`changed` is the one name for a row's last change, as rows in last-change order already carry it. No second name is added.
+A row uses `changed`, `changed_basis` and `date_passed` for its age metadata.
+When a name belongs to the collection or appears on the row, prefix it with `row_` until the name is free.
 
 - **Store collections.** One statement per served collection or `query_records` page reads `items` by `(collection_id, item_key)`, then `txns` by `updated_txn`. Each lookup uses a primary key or a unique index. The row carries `changed` and no stated effective time. Every row page of the queried collection carries ages, whichever path builds it: the flat query, a typed page, and the row pages of a query or a filtered total that follows a reference. A related row that a reference brings in carries none.
 - **Planning collections** share the query engine and carry no ages. The agenda reads their dates.
