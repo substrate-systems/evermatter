@@ -1065,7 +1065,7 @@ def observe_memory(
         access_tier = access.access_tier(vault_root, editable.rel_path)
         if access_tier != access.TIER_READ_WRITE:
             if egress.caller_restricted(vault_root):
-                # The tier is the owner's to know: the other writers give this caller the same one message.
+                # Other writers keep the access tier private from this caller too.
                 raise target_unavailable()
             if (
                 stored_page is not None
@@ -1404,11 +1404,11 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
 
 
 def _unit_id_of_own_reference(document: Any, unit: str) -> str:
-    """The current id of the unit that a full unit reference of this note names, else `unit` unchanged.
+    """Resolve a full unit reference of this note to its current unit id.
 
-    A read returns a unit as `unit_ref`, the note's reference and the unit's anchor, and an agent sends that text
-    back as the unit. It binds as its anchor binds (`resolve_fragment`). A reference of another note is refused
-    and names that note: its unit cannot be this note's.
+    A read returns `unit_ref` using the note reference and unit anchor. Resolve its
+    fragment the same way as the anchor alone. Refuse references to another note.
+    Return other input unchanged for id or anchor lookup.
     """
     if not memory_refs.names_reference(unit):
         return unit
@@ -1419,7 +1419,8 @@ def _unit_id_of_own_reference(document: Any, unit: str) -> str:
     if named != memory_refs.parse_memory_ref(document.parent_ref):
         raise ObserveMemoryError(
             "UNIT_NOT_FOUND",
-            f"unit {unit} belongs to another note ({parent}); name a unit of the note you are saving to",
+            f"unit {unit} belongs to another note ({parent}); "
+            "name a unit of the note you are saving to",
         )
     found = document.resolve_fragment(unquote(fragment)).unit
     return unit_id(found) if found is not None and found.unit_ref else unit
@@ -1451,7 +1452,8 @@ def _bind_unit_id(
             )
         raise ObserveMemoryError(
             "UNIT_NOT_FOUND",
-            f"unit id {unit} names no unit of this note; send the `id` that read_page lists for the unit, "
+            f"unit id {unit} names no unit of this note; "
+            "send the `id` that read_page lists for the unit, "
             + ("its anchor, " if by_anchor else "") + "or its `unit_ref`",
         )
     if len(found) > 1:

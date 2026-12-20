@@ -2932,9 +2932,16 @@ def test_unknown_selector_with_local_writer_never_executes_the_leaf(
 @pytest.mark.parametrize(
     ("command_name", "kwargs"),
     [
-        pytest.param("connect_memory", {"operation": "create-entity"}, id="connect-create-entity"),
         pytest.param(
-            "connect_memory", {"operation": "accept-relation"}, id="connect-accept-relation"
+            "connect_memory",
+            {"operation": "create-entity", "name": "Example Studio", "entity_type": "organization",
+             "summary": "A workshop that produces field guides."},
+            id="connect-create-entity",
+        ),
+        pytest.param(
+            "connect_memory",
+            {"operation": "accept-relation", "why": "The source names it."},
+            id="connect-accept-relation",
         ),
         pytest.param("connect_memory", {"operation": ""}, id="connect-empty"),
         pytest.param("connect_memory", {"operation": None}, id="connect-explicit-none"),

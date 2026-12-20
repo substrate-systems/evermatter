@@ -1444,10 +1444,11 @@ def test_validate_refuses_access_policy_boundaries(tmp_path: Path, tier: str) ->
 
 
 def test_a_restricted_caller_never_learns_that_a_page_is_write_protected(tmp_path: Path) -> None:
-    """Defect: a caller with limited access was told the page's tier, where every other writer gives one answer
-    for a page that is withheld, absent or protected."""
+    """Restricted callers receive the same refusal for withheld, absent or protected pages."""
     _write_page(tmp_path)
-    (tmp_path / "Knowledge Base" / "_access.yaml").write_text("readonly:\n  - Notes/Insights\n", encoding="utf-8")
+    (tmp_path / "Knowledge Base" / "_access.yaml").write_text(
+        "readonly:\n  - Notes/Insights\n", encoding="utf-8",
+    )
 
     with request_scope(RequestPrincipal(audience_id="external", surface="mcp", resolved=True)), \
             pytest.raises(ValueError) as refused:
@@ -2095,21 +2096,24 @@ def test_a_principal_on_a_released_view_cannot_bind_a_unit_id(tmp_path: Path) ->
                 observe_memory._bind_unit_id(tmp_path, document, given)
 
 
-def test_a_supersede_naming_the_unit_ref_that_a_read_returned_lands_and_another_notes_ref_is_refused(
+def test_supersede_accepts_the_returned_unit_ref_and_refuses_another_notes_ref(
     tmp_path: Path,
 ) -> None:
-    """An agent copies `unit_ref` from a read into `unit`; the save used to fail at replay as an unknown unit."""
+    """Use the returned `unit_ref` directly as the `unit` argument."""
     page = _write_page(tmp_path, source=_page_source(
         "# Observe\n\n## Observations\n\n- [rule] Opens at nine. ^opening\n"
     ))
     unit_ref = commands.op_read_memory(tmp_path, path=PAGE, units=True)["units"][0]["unit_ref"]
     assert unit_ref == f"{memory_refs.memory_ref(PAGE_ID)}#opening"
     other = memory_refs.memory_ref("00000000-0000-4000-8000-0000000000a1") + "#opening"
-    call = dict(path=PAGE, operation="supersede", content="Opens at ten.", reason="The hours changed.")
+    call = dict(
+        path=PAGE, operation="supersede", content="Opens at ten.", reason="The hours changed.",
+    )
 
     with pytest.raises(ValueError, match="UNIT_NOT_FOUND") as refused:
         commands.op_observe_memory(tmp_path, unit=other, **call)
-    assert "belongs to another note" in str(refused.value) and other.partition("#")[0] in str(refused.value)
+    assert "belongs to another note" in str(refused.value)
+    assert other.partition("#")[0] in str(refused.value)
 
     result = commands.op_observe_memory(tmp_path, unit=unit_ref, **call)
 
@@ -2118,7 +2122,9 @@ def test_a_supersede_naming_the_unit_ref_that_a_read_returned_lands_and_another_
 
 
 def test_the_no_match_refusal_lists_the_forms_a_unit_may_be_named_by(tmp_path: Path) -> None:
-    _write_page(tmp_path, source=_page_source("# Observe\n\n## Observations\n\n- [rule] Opens. ^opening\n"))
+    _write_page(
+        tmp_path, source=_page_source("# Observe\n\n## Observations\n\n- [rule] Opens. ^opening\n"),
+    )
 
     with pytest.raises(ValueError, match="UNIT_NOT_FOUND") as refused:
         commands.op_observe_memory(
