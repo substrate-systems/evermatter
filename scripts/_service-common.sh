@@ -1262,17 +1262,23 @@ evermatter_release_lock_probe() {
         && "$scratch/lock-probe/bin/python" -I "$EXOMEM_INSTALL_INFO_TOOL" "$profile"
 }
 
+evermatter_install_native() {
+    "$1" -I "$EXOMEM_INSTALL_INFO_TOOL" install-native uv exomem >/dev/null \
+        || echo "Optional native companion installation did not complete." >&2
+}
+
 # Install a release, then the lock its artifact carries ($3; empty for a release without locks).
 # A release without locks installs once with the caller's flags, so `--upgrade` still refreshes its dependencies.
 evermatter_install_release() {
     local python="$1" requirement="$2" lock="$3"
     shift 3
     if [[ -z "$lock" ]]; then
-        uv pip install "$@" --python "$python" "$requirement" --compile-bytecode
-        return
+        uv pip install "$@" --python "$python" "$requirement" --compile-bytecode || return
+    else
+        uv pip install "$@" --python "$python" --no-deps "$requirement" --compile-bytecode || return 1
+        evermatter_install_lock "$python" "$lock" || return
     fi
-    uv pip install "$@" --python "$python" --no-deps "$requirement" --compile-bytecode || return 1
-    evermatter_install_lock "$python" "$lock"
+    evermatter_install_native "$python"
 }
 
 # Install a release with the lock its own artifact carries. The lock is read before the target changes.

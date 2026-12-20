@@ -263,6 +263,7 @@ $packagesBefore = Get-PackageSnapshot -PythonPath $servicePython
 Write-Host "`nUpgrading Evermatter to $Version (extras: $Extras) ..." -ForegroundColor Cyan
 & uv pip install --python $servicePython "exomem[$Extras]==$Version" --compile-bytecode
 if ($LASTEXITCODE -ne 0) { Fail "uv pip install returned $LASTEXITCODE." }
+Install-EvermatterNative -Python $servicePython
 Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "installed"
 
 # Whatever did move, say so. Silent drift is how both incidents stayed invisible

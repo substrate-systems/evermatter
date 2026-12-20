@@ -42,7 +42,7 @@ def _wheel(
     dist_info = f"{name.replace('-', '_')}-{version}.dist-info"
     path.parent.mkdir(parents=True, exist_ok=True)
     members = {
-        "evermatter/__init__.py": b"",
+        **({"evermatter/__init__.py": b""} if name in DISTRIBUTION_NAMES else {}),
         f"{dist_info}/METADATA": (
             f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
             + (f"Requires-Dist: {requires}\n" if requires else "")
@@ -1082,6 +1082,44 @@ def test_a_release_with_a_lock_file_stages_its_locked_dependencies(
     assert dependencies == {
         "profile": "lean", "source": "release lock", "lock_sha256": hashlib.sha256(lock).hexdigest(),
     }
+
+
+@pytest.mark.parametrize("route", ["index", "unlisted", "incompatible", "candidate"])
+def test_only_an_index_release_installs_its_hash_pinned_companion(tmp_path, monkeypatch, capfd, route):
+    from evermatter import service_upgrade
+
+    mirror = tmp_path / "mirror"
+    tag = "cp27-cp27m-win_amd64" if route == "incompatible" else "py3-none-any"
+    native = _wheel(mirror / f"evermatter_native-9.9.9-{tag}.whl", name="evermatter-native")
+    digest = "0" * 64 if route == "unlisted" else hashlib.sha256(native.read_bytes()).hexdigest()
+    native_lock = f"evermatter-native==9.9.9 --hash=sha256:{digest}\n".encode()
+    profile_lock = b'lock-version = "1.0"\ncreated-by = "test"\nrequires-python = ">=3.11"\npackages = []\n'
+    wheel = _wheel(
+        mirror / "exomem-9.9.9-py3-none-any.whl",
+        files={
+            "evermatter/_release_lock/pylock.lean.toml": profile_lock,
+            "evermatter/_release_lock/pylock.lean.txt": b"# No dependencies for this profile.\n",
+            "evermatter/_release_lock/pylock.native.txt": native_lock,
+        },
+    )
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
+    monkeypatch.setenv("UV_NO_INDEX", "1")
+    monkeypatch.setenv("UV_FIND_LINKS", str(mirror))
+
+    args = ("", wheel, "a" * 40) if route == "candidate" else ("9.9.9",)
+    target = service_upgrade.stage(tmp_path / "managed", sys.executable, "lean", *args)
+
+    probe = subprocess.check_output(
+        [target["python"], "-I", "-c", "import importlib.metadata as m; "
+         "print(any(d.metadata['Name'] == 'evermatter-native' for d in m.distributions()))"], text=True,
+    )
+    assert target["version"] == "9.9.9"
+    assert (probe.strip() == "True") == (route == "index")
+    output = capfd.readouterr()
+    assert output.out == ""
+    assert ("Optional native companion installation did not complete." in output.err) == (
+        route in {"unlisted", "incompatible"}
+    )
 
 
 def test_mirror_install_uses_the_hashed_export_instead_of_direct_downloads(tmp_path, monkeypatch, capsys):

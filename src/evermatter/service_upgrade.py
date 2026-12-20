@@ -576,6 +576,12 @@ def _stage_into(
                 "installed_python": str(target_python),
             },
         )
+    else:
+        subprocess.run(
+            [str(target_python), "-I", str(Path(__file__).with_name("install_info.py")),
+             "install-native", uv, distribution],
+            stdout=subprocess.DEVNULL, check=False,
+        )
     return {
         "python": str(target_python),
         "version": version,

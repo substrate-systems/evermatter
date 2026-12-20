@@ -578,6 +578,7 @@ echo "Installed version: ${BEFORE:-unknown} -> ${AFTER:-unknown}"
 # silent no-op deploy through on the Windows path (#578).
 evermatter_assert_install_applied "$REQUIREMENT" "$BEFORE" "$AFTER" "$TARGET" \
     || die "the target package was not installed; the service remains stopped."
+evermatter_install_native "$VENV_PYTHON"
 evermatter_update_transition_receipt \
     "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
     "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" installed

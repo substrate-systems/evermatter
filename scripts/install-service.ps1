@@ -265,6 +265,7 @@ function Install-ReleaseVenv {
 
     Install-EvermatterPackage -Python $venvPython -Profile $Profile -PackageVersion $PackageVersion
     Repair-TorchCuda -Python $venvPython -Profile $Profile -CudaTorch $CudaTorch
+    Install-EvermatterNative -Python $venvPython
     return $venvPython
 }
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -342,6 +343,44 @@ def release_lock(profile: str, uv: str = "uv") -> Path | None:
     return found.get("toml")
 
 
+def install_native(uv: str, package: str) -> None:
+    """Install the optional binary from this index release's installed lock."""
+    failure = "Optional native companion installation did not complete."
+    try:
+        dist = distribution(package)
+        # A local artifact or editable checkout carries its own provenance.
+        if dist.read_text("direct_url.json") is not None:
+            return
+        entry = next((
+            entry for entry in dist.files or ()
+            if entry.as_posix() == "evermatter/_release_lock/pylock.native.txt" and entry.hash is not None
+        ), None)
+        if entry is None:
+            return
+        path = Path(entry.locate())
+        # The release format permits one exact pin and SHA-256 hashes, with no index options or URLs.
+        source = path.read_text(encoding="utf-8").replace("\\\n", " ")
+        pins = [line.split() for line in source.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        if len(pins) != 1 or len(pins[0]) < 2 or pins[0][0] != f"evermatter-native=={dist.version}" or any(
+            re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", digest) is None for digest in pins[0][1:]
+        ):
+            print("Optional native companion lock is invalid.", file=sys.stderr)
+            return
+        # An already installed version cannot prove it came from one of the locked wheels.
+        result = subprocess.run(
+            [uv, "pip", "install", "--only-binary=:all:", "--no-deps", "--require-hashes",
+             "--reinstall-package", "evermatter-native", "-r", str(path), "--python", sys.executable],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=60, check=False,
+        )
+        if result.returncode:
+            print(failure, file=sys.stderr)
+    except PackageNotFoundError:
+        return
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        print(failure, file=sys.stderr)
+
+
 def _uv(uv: str, *arguments: str) -> subprocess.CompletedProcess[str]:
     # The probes judge this interpreter, the one the install targets.
     return subprocess.run(
@@ -378,6 +417,8 @@ def _resolves(uv: str, lock: Path) -> bool:
 
 
 if __name__ == "__main__":
-    # Run the operator's probe in the target interpreter, which can predate lock support.
-    # The caller names the uv it installs with, when that is not the one on PATH.
-    print(release_lock(sys.argv[1], *sys.argv[2:3]) or "")
+    # Run in the target interpreter, which can predate lock support.
+    if sys.argv[1] == "install-native":
+        install_native(sys.argv[2], sys.argv[3])
+    else:
+        print(release_lock(sys.argv[1], *sys.argv[2:3]) or "")

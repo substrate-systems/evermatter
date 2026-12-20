@@ -722,6 +722,7 @@ if [[ "$MODE" == "release" ]]; then
             || die "installed release does not provide the managed service launcher"
     else
         uv pip install --upgrade --python "$VENV_PYTHON" "$PACKAGE_REQUIREMENT" --compile-bytecode
+        evermatter_install_native "$VENV_PYTHON"
     fi
 fi
 if [[ "$EXISTING_SERVICE" == 1 ]]; then

@@ -755,6 +755,18 @@ function Install-EvermatterPackage {
     Assert-EvermatterInstallApplied -PackageSpec $pkg -Before $before -After $after -Target $target
 }
 
+function Install-EvermatterNative {
+    param([string]$Python)
+
+    $tool = Join-Path $PSScriptRoot "..\src\evermatter\install_info.py"
+    $result = Invoke-EvermatterNative -CommandArgs @($Python, "-I", $tool, "install-native", "uv", "exomem") -Quiet
+    if ($result.ExitCode -ne 0) {
+        Write-Warning "Optional native companion installation did not complete."
+    } else {
+        foreach ($line in $result.Lines) { Write-Host $line }
+    }
+}
+
 function Repair-TorchCuda {
     <#
     .SYNOPSIS

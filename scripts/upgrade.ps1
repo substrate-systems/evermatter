@@ -184,6 +184,7 @@ Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "bound"
 # --- Upgrade --------------------------------------------------------------------
 Install-EvermatterPackage -Python $ServicePy -Profile $Profile -PackageVersion $PackageVersion
 Repair-TorchCuda -Python $ServicePy -Profile $Profile -CudaTorch $CudaTorch
+Install-EvermatterNative -Python $ServicePy
 
 # Reaching here means Install-EvermatterPackage already ASSERTED that $after equals the
 # version it resolved before installing. This line is the receipt for that check,
