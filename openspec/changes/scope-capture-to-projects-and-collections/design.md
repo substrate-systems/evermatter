@@ -2,49 +2,61 @@
 
 The shipped `capture-scopes` capability gives a domain its own `proactive_capture` value. The value sits on the domain's registry entry, only lowers the vault-wide value, and the lowest value along every chain wins. `capture_scopes.value_for_page` resolves a page through its domains: its topics, plus each of its projects' declared and carried domains. A row or plan item takes the vault-wide value.
 
-Today the collection paths read only the vault-wide value (`envelope.active()`):
+Today the collection paths read these values:
 
-- `automatic_collection.require_bounds` checks an automatic create. The collection may have no id yet.
-- `automatic_collection.require_field_bounds` checks an automatic field addition. It holds the parsed manifest.
-- `records_disposition.disposition` files a note's recurring items into a collection. It caps by the note's value (`value_for_page`) but not by the target collection's.
-- `table_calls.keep_rule` and `import_draft._capture` decide before any collection exists. `import_draft.extension` drafts a revise of an existing collection but also reads the vault-wide value.
+- `automatic_collection.require_bounds` checks an automatic create under the vault-wide value. Its key allowlist refuses `topics`, `project` and `projects`.
+- `automatic_collection.require_field_bounds` checks an automatic field addition under the vault-wide value. It holds the parsed manifest.
+- `records_disposition.disposition` files a note's recurring items under the note's value (`value_for_page`), not the target collection's.
+- `table_calls.keep_rule` and `import_draft._capture` decide under the vault-wide value before any collection exists. `import_draft.extension` drafts a revise of an existing collection, also under the vault-wide value.
 
 Plan items read no capture value.
 
 Facts that the decisions rest on:
 
 - `structured_collections._manifest_from_frontmatter` ignores unknown top-level manifest keys. Nested blocks such as `capture` refuse unknown keys.
-- The context catalogue already stores a collection manifest's `topics` and `projects` as raw declarations.
+- The context catalogue already stores a collection manifest's `topics` and `projects` as raw declarations. It collapses whitespace in a title and keeps every other character.
 - `project-keys.yaml` has only append writers (`plan_project_keys`, `register_project_key`), with a hash guard and no history or reason.
-- `topic-carriers` and `homes` are overlay-only registries with an empty shipped pack. They are written through `vocabulary.contract.save` (hash guard, reason, kept versions, restore, receipts).
-- `RegistrySpec.owner_attributes` already refuses an agent's save of an owner attribute.
-- `CallerView` has `domains_admitted`, `projects_admitted` and `carriers_admitted`. A restricted caller reads the project registry only at full release. `CallerView.sees(path)` filters collections by path.
+- `topic-carriers` and `homes` are overlay-only registries with an empty shipped pack, written through `vocabulary.contract.save` (hash guard, reason, kept versions, restore, receipts).
+- `vocabulary.contract` admits a restricted caller to any registry whose overlay path has full release. `project_keys.registry_admitted` does the same for the project registry.
+- `memory_settings` is a metadata-only command in the egress check: it never names a vault path or title.
+- `collection_refs.resolve_collection` passes an unknown title through for the leaf's own refusal. Its ambiguity refusal carries manifest paths, and it reports collections in a store this thread does not serve as unread.
+- `memory_settings._drop_unresolved_value` removes a domain value that the registry cannot address through `registry.commit`, after its own admission check.
 
 ## Goals / Non-Goals
 
-**Goals:** the owner gives a project or a collection its own lower value. Every row, plan item and page follows the lowest value along every chain that reaches it. Every client learns the values that its caller may see. Every reply about a value says what applies and who holds it.
+**Goals:** the owner gives a project or a collection its own lower value. Every row, plan item, automatic create and page follows the lowest value along every chain that reaches it. Every unrestricted client learns the values. Every reply about a value says what applies and who holds it.
 
 **Non-Goals:**
 - Raising capture anywhere above the vault-wide value (shipped D2).
 - Values per folder, per tag or per Records field. D5 says why a field needs none.
 - Moving domain values off the domain entry. A domain value follows deprecation to its replacement, and moving it would migrate stored owner settings for no change in behaviour.
 - A server refusal of saves by scope (shipped Non-Goal: the server cannot tell an asked save from an unasked one).
+- Project or collection values for a restricted caller. Such a caller is still bound by them, but learns nothing about them.
 
 ## Decisions
 
 ### D1. One owner-only registry holds project and collection values
 
-A new overlay-only registry, `capture-scopes` (`_Schema/capture-scopes.yaml`), has an empty shipped pack, like `topic-carriers` and `homes`. Each entry carries three attributes:
+A new overlay-only registry, `capture-scopes` (`_Schema/capture-scopes.yaml`), has an empty shipped pack, like `topic-carriers`. Each entry carries three attributes:
 
 - `kind`: `project` or `collection`. The registry schema declares this closed set, and the resolver implements each kind.
 - `match`: the project key, or the collection's `evermatter_id`. The id survives a rename, a move and a store import of the collection.
 - `proactive_capture`: the value, from the closed range in `envelope.RANGES`.
 
-`kind` and `match` are immutable, and one entry exists per kind and match. `memory_settings` is the only writer. It saves through `vocabulary.contract.save` with `owner_setting`, which keeps the hash guard, the reason, the kept versions and the receipts, as the domain value does. `RegistrySpec` gains an owner-only flag. With it set, `contract.save` refuses every save that does not carry `owner_setting`, whatever the delta changes, and names `memory_settings`. An agent therefore cannot set, change or remove a value. A restore stays available as the repair, as for the domain registry, and its receipt names each scope whose value it sets, changes or drops.
+`kind` and `match` are immutable. A save that would give two entries one kind and match is refused, as `topic-carriers` refuses a duplicate carrier.
+
+`memory_settings` is the only writer. It saves through `vocabulary.contract.save` with `owner_setting`, which keeps the hash guard, the reason, the kept versions and the receipts, as the domain value does. Agents reach the values only through `memory_settings`. The shipped rule already tells them to change `memory_settings` only when the person asks, and this change adds no confirmation step.
+
+`RegistrySpec` gains an owner-only flag, with two effects:
+
+- `contract.save` refuses every save that does not carry `owner_setting`, whatever the delta changes, and names `memory_settings`. An agent's own registry save cannot set, change or remove a value.
+- `contract._admission_refusal` admits a read only for an unrestricted owner, whatever the overlay path's release level. The overlay lists every collection id, so a restricted caller would otherwise learn which collections exist.
+
+The flag does not reach `registry.commit`. `memory_settings` keeps its raw reset path, as `_drop_unresolved_value` has for domains, to remove an entry that the registry cannot address by kind and match. That path checks the same admission first. A restore stays available as the repair, and its receipt names each scope whose value it sets, changes or drops.
 
 Rejected:
-- **A manifest key and a `project-keys.yaml` key**, as the shipped Non-Goals sketched. The collection key needs a refusal in the file revise, the store revise, every create and every draft. The project key needs a node-preserving editor and a history for a file that has only an append writer. An older release cannot refuse an agent's revise that sets the manifest key. Its revise of a manifest that omits the key silently drops the owner's value. Listing the values for activation needs a catalogue column over every manifest.
-- **An attribute on `topic-carriers` entries.** That registry's job is the topics a carrier gives. Agents write its rows, and an older release re-renders a row from the fields it knows, which drops the value. A project with no topics would need an empty carrier to hold a value.
+- **A manifest key and a `project-keys.yaml` key**, as the shipped Non-Goals sketched. The collection key needs a refusal in the file revise, the store revise, every create and every draft. The project key needs a node-preserving editor and a history for a file that has only an append writer. An older release cannot refuse an agent's revise that sets the manifest key. Its revise of a manifest that omits the key silently drops the owner's value.
+- **An attribute on `topic-carriers` entries.** That registry's job is the topics a carrier gives. Agents write its rows, and an older release re-renders a row from the fields it knows, which drops the value.
 - **The owner's preference record.** It is machine-local (shipped D1).
 
 ### D2. The resolver takes the lowest along every chain
@@ -55,54 +67,57 @@ The order stays off < advisory < silent, and the resolver reads at owner level, 
 - **A row or plan item** takes the lowest of the vault-wide value, its collection's value, and the value that its collection's manifest takes as a page. That last value comes from the manifest's own `topics`, `project` and `projects` keys, read by the page rule above. The parsed manifest keeps these keys raw, as the context catalogue does. A plan item is a row of a Planning collection, so it follows the same rule.
 - **A Records disposition** takes the lower of the note's value and the target collection's row value.
 - **A workflow contract** takes the lowest of the vault-wide value, its context domain's chain, its context project's value, and the chains of that project's declared and carried domains.
-- **Before a collection exists**, the vault-wide value decides: an automatic create, the table keep rule and a create draft. An automatic manifest cannot declare topics or projects, and nothing can hold a value for a collection that does not exist yet. The keep rule's yield sentence still points the agent at the block.
+- **An automatic create** takes the value that its manifest takes as a page from the topics and projects it declares (D8). With no declaration that is the vault-wide value.
+- **The table keep rule and a create draft** take the vault-wide value, because no collection and no declaration exist yet. The keep rule's yield sentence still points the agent at the block.
 - **An automatic field addition and an import extension draft** take their collection's row value. The active change that bounds field additions serves "the effective disposition", which is this value.
 
 A row's own fields are not read. They are the data of the collection's schema, not a declaration of subject. A collection that mixes subjects is lowered as a whole.
 
-A project value applies wherever a page or context names its key, even when the project registry no longer holds the key, because lowering is the safe direction. The settings view marks such a key. A collection value on an id that no collection holds reaches no row. The settings view shows it as stranded and offers a reset.
+A project value applies wherever a page or context names its key, even when the project registry no longer holds the key, because lowering is the safe direction. A collection value applies to every row of its collection.
 
-The unreadable rules follow the shipped ones, narrowed to what the overlay can reach:
-
-- An overlay that fails to parse counts as unreadable, never as empty. So does a registry load that returns findings, or a read that raises.
-- An unreadable overlay gives the lower of advisory and the vault-wide value to every row and plan item and to every page or context that names a project. A page that names no project cannot hold a project or collection value, so it keeps its value.
-- An entry whose value cannot be read stands in as advisory for its scope alone. The likeliest case is an unquoted `off`, which YAML loads as false.
-- An unreadable domain overlay now also gives advisory to every row and plan item. A row reaches domain values through its manifest, and the shipped rule already lowers every page, including one with no domains.
-
-Scale: the resolver reads cached snapshots of the overlay and the project registry, as the domain resolver does. It resolves once per call and collection, never once per row of a bulk import.
+Scale: the resolver reads cached snapshots of the overlay and the project registry, keyed by content hash, as the domain resolver does. It resolves once per call and collection, never once per row of a bulk import.
 
 Rejected:
 - **A narrower scope that overrides a broader one**, such as a collection set to silent inside a lowered domain. It would let a collection or project raise capture above a subject that the owner lowered.
-- **Rows that ignore the manifest's subject**, as shipped. An owner who lowered `health` would see rows saved unasked into a collection about health, while the settings show `health` as quiet.
+- **Rows that ignore the manifest's subject**, as shipped. An owner who lowered `health` would see fields added unasked to a collection about health, while the settings show `health` as quiet.
 
-### D3. A value reaches only callers that may see its scope
+### D3. Unreadable, stranded and unknown values
 
-`CallerView` gains `scopes_admitted`: the caller may read the `capture-scopes` overlay. Like the project registry, the overlay is admitted only at full release. The overlay lists every collection id, so admitting it to a restricted caller would disclose collections that the caller cannot see.
+The adapter reads the overlay in two levels.
 
-**The activation block** keeps the shipped domain sentences and their gate. It adds sentences for lowered projects and collections, ordered domains, then projects, then collections:
+- **The file.** YAML that fails to parse, an `entries` section that is not a mapping, or a read that raises makes the whole overlay unreadable. It never counts as empty. Every scope the overlay could hold then takes the lower of advisory and the vault-wide value: every row and plan item, every automatic create, and every page or context that names a project. A page that names no project cannot hold a project or collection value, so it keeps its value.
+- **One entry.** The adapter parses each entry on its own, so one bad entry never makes the file unreadable.
+  - An entry whose `kind` and `match` read but whose value does not (the likeliest case is an unquoted `off`, which YAML loads as false) gives advisory to its own scope alone.
+  - An entry whose `kind` or `match` does not read names no scope and lowers nothing, as a domain row on a key the registry no longer resolves lowers nothing.
+  - The settings view shows both kinds of bad entry with the repair and the raw reset (D1).
 
-- `project client-x: ask first.` when `scopes_admitted` and `projects_admitted` hold. A project key is a registry slug, so it carries no prose.
-- `collection "Reading list" (<record ref>): ask first.` when `scopes_admitted` holds and the caller sees the manifest's path. The ref is stable and no agent can rewrite it. The title comes from the context catalogue as quoted data: one line, without line-breaking or control characters, and cut to 60 characters. A collection that the catalogue does not hold is named by its ref alone.
+A collection value is **stranded** when the context catalogue answers that no collection holds its id. It reaches no row, and the settings view offers its reset. The value is **unknown** when the catalogue is still building, or a visible collection lives in a store this thread does not serve. The view then says that it could not check the collection, to retry later, and offers no reset, as a topic carrier does for a folder it could not count (`CARRIER_FOLDER_UNCHECKED`).
 
-A scope is listed only when its own value decides below the vault-wide value, as for domains. The lead sentence also covers the projects and collections that declare a lowered subject. One 600-character bound, one overflow pointer to `memory_settings` and one digest cover the whole block. An unreadable overlay adds one sentence, for a caller with `scopes_admitted`: project and collection settings could not be read, so ask before saving into a project or collection unasked, and the repair. It never serves the cleared marker.
+An unreadable domain overlay now also gives advisory to every row, plan item and automatic create. A row reaches domain values through its manifest, and the shipped rule already lowers every page, including one with no domains.
 
-**The save line** (`capture_scope`) names each holder below the vault-wide value, as far as the caller's view admits it:
+Rejected: treating a load that returns any finding as an unreadable file. One hand-edited entry would lower every row in the vault and hide which scope was wrong.
 
-- a domain, under the shipped rules;
-- a project key, under `scopes_admitted` and `projects_admitted`;
-- "this collection" for the collection that the save wrote, under `scopes_admitted`;
-- a domain or project that the collection's manifest declares, under `scopes_admitted` and that domain's or project's registry admission.
+### D4. Only an unrestricted caller learns project and collection values
 
-Otherwise the line says only that a lowered setting applies. A committed row or plan-item save carries the line at the top level of its reply, whatever the detail level, and in its diagnostics part, as a page save does. The producer keeps the bounds.
+`CallerView` gains `scopes_admitted`, true only where `CallerView.visible` is None: the unrestricted owner. A helper, `context_views.scopes_admitted`, answers it without building the rest of the view. A restricted caller is still bound by every value, but learns no project or collection value, name or count from activation, the save line or `memory_settings`.
+
+**The activation block** keeps the shipped domain sentences and their gate. The outer gate in `capture_carrier.scopes_current` becomes "domains or scopes admitted". For an unrestricted caller, the block adds one sentence per lowered project and collection, after the domains:
+
+- `project client-x: ask first.` A project key is a registry slug, so it carries no prose.
+- `collection evermatter://memory/<id>: save only when asked.` A collection is named by its memory reference (`memory_refs.memory_ref` of its `evermatter_id`), never by its title or by a record reference.
+
+A scope is listed only when its own value decides below the vault-wide value, as for domains. The lead sentence now covers subjects, projects, collections, and the collections that declare a listed subject. One 600-character bound, one overflow pointer to `memory_settings` and one digest cover the whole block. The unreadable-overlay sentence goes only to an unrestricted caller. The cleared text that a holder of an earlier list receives (`SCOPES_CLEARED`) no longer names only domains: it says that the settings the earlier block listed no longer apply. It names no kind of scope, so it stays true for a restricted caller while a project or collection it may not learn is still lowered.
+
+Budget, from the published constants: the lead grows to about 170 characters. A collection sentence is 79 characters at advisory and 90 at off, plus one separating space. Beside no domain or project, the bound holds four collection sentences at off, or five at advisory, without the overflow pointer. With the pointer it holds four. Domains and projects come first because their sentences are short. The pointer gives the count left out, and `memory_settings` lists every value.
+
+The collection part of the block is cached per overlay hash, catalogue generation and vault-wide value. An activation does not rebuild `CallerView` or read the catalogue when nothing changed. The catalogue is read only to skip a stranded collection. While the catalogue cannot answer, the block names every entry below the vault-wide value, which errs towards asking.
+
+**The save line** (`capture_scope`) for an unrestricted caller names each holder below the vault-wide value: a domain, a project key, the saved row's collection by memory reference, or a domain or project that the collection's manifest declares. For any other caller, the shipped rule still names a page's domain holders as far as the domain registry is admitted. Any other holder becomes the neutral sentence that a lowered setting applies. A committed row or plan-item save carries the line at the top level of its reply, whatever the detail level, and in its diagnostics part, as a page save does.
 
 Rejected:
-- **A collection named by its ref alone.** The agent could not tell from the person's words which collection is lowered before it saves, which is when the block matters.
-- **The title verbatim.** An agent's confirmed revise can set a multi-line title, which would reach every client inside a block that claims the owner's authority.
-- **A per-entry `sees(path)` filter for a restricted caller.** The caller could still read the overlay's other entries through the registry. Full release keeps one rule for the block, the save line and the registry read.
-
-### D4. The hook's header names what the block now holds
-
-The hook renders the block unchanged within its bound. Its header now says that the owner set each value, that the names are registry keys or record references, and that a quoted title is the collection's own name. An older hook renders the block under its older header, which calls every name a registry key. The block's own sentences label each collection, so an agent still reads the title as a name.
+- **A collection title in the block or the save line**, even quoted and bounded. The catalogue keeps every character of a title but line breaks, so a title that closes the quote can forge a sentence that reads as the owner's. The memory reference lets the agent find the collection through the reads it already makes before a save.
+- **Admission by the overlay path's release level.** A restricted caller at full release would read every collection id, and `memory_settings` would disclose collections through a metadata-only command.
+- **A per-entry `sees(path)` filter.** It needs a path lookup for every entry on every activation, and the registry read would still expose the other entries.
 
 ### D5. "Per field" needs nothing beyond collections
 
@@ -112,12 +127,14 @@ Rejected: a value per Records field. It needs a key per field in the manifest an
 
 ### D6. Settings
 
+- **Who.** Only an unrestricted caller may show, change or reset a project or collection value. A restricted caller's show omits them without a count. Its change or reset with `project` or `collection` is refused with one fixed sentence that names nothing.
 - **Change.** `change` takes `{"saving_without_asking": {"value": ..., "project": ...}}` or `{"value": ..., "collection": ...}`, beside the shipped `domain` form. Exactly one scope key is allowed.
-- **Validation.** A project must be a key that the project registry holds; a miss names the closest keys. A collection is named by title, manifest path, id or ref, resolved by `collection_refs.resolve_collection`. A collection that the caller cannot see answers as one that does not exist, and an ambiguous title names the candidates.
-- **Admission first.** The tool checks `scopes_admitted` before it resolves a name, so a refusal never tells a restricted caller whether a collection exists.
+- **Naming a project.** The key must be one that the project registry holds. A miss names the closest keys.
+- **Naming a collection.** `memory_settings` resolves the collection itself, by memory reference, `evermatter_id` or exact title. It refuses a name that matches no collection, and a title that matches several, naming the candidates by memory reference. It never passes an unknown name through as `collection_refs.resolve_collection` does.
+- **No titles or paths.** No reply names a collection title or manifest path, so the command stays metadata-only.
 - **Refusals.** The tool refuses a value above the vault-wide value, naming it. It also refuses a value above what the scope's own chain already gives, naming the holder. A project's chain is its declared and carried domains. A collection's chain is the topics and projects its manifest declares.
-- **Reset.** `reset ["saving_without_asking"]` takes a `project` or `collection` argument, as it takes `domain`. Reset stays allowed on a stranded value and on a value that could not be read.
-- **Show.** The show lists each project and collection value with `applies`, `held_by` and its state: in force, above the vault-wide value, overridden (naming the holder), stranded, or could not be read. A collection is shown by title and ref.
+- **Reset.** `reset ["saving_without_asking"]` takes a `project` or `collection` argument, as it takes `domain`. A collection reset takes a memory reference or id and needs no live collection, so a stranded value can be removed. An entry that names no scope is removed through the raw reset.
+- **Show.** The show lists each project and collection value with `applies`, `held_by` and its state: in force, above the vault-wide value, overridden (naming the holder), stranded, unknown, or could not be read.
 - **Replies.** Every reply about a scope states the value that applies, from the resolver, and the scope that holds it.
 
 The shipped domain view already reports a value that could not be read, but its requirement lists only three reasons. This change adds the fourth.
@@ -128,17 +145,27 @@ Rejected: one generic `scope` argument. The `domain` argument already ships, and
 
 Neither kind alone delivers the goal:
 
-- **Projects alone** leave every row write on the vault-wide value. Rows are where most unasked writes happen: filed recurring items, automatic field additions and imports.
+- **Projects alone** leave every row write on the vault-wide value: automatic field additions, imports and automatic creates.
 - **Collections alone** leave a project quiet only through its declared domains, which also lowers every other page in those domains.
 
-The manifest's subject (D2) is one resolver call, and it closes the gap where an owner's lowered domain looks in force but rows ignore it. Folder and tag values are not added: nothing asks for them. The registry's kind set can grow later without a stored-form change.
+The manifest's subject (D2) and the automatic create's declaration (D8) are each one resolver call. Together they close the gap where an owner's lowered domain looks in force but rows ignore it. Folder and tag values are not added: nothing asks for them. The registry's kind set can grow later without a stored-form change.
+
+### D8. An automatic create may declare its subject
+
+An automatic create may now declare `topics` and `project` or `projects` beside the minimal manifest's keys: through `records.create` with `automatic: true`, and through `add_record`'s `new_collection`. The server checks each topic against the vocabulary topics registry and each project key against the project registry. It checks them when it validates the call and again when the create commits, and refuses an unknown key, naming the closest keys. It then decides the create under the value that these declarations give by the page rule. The served text for `new_collection` and the keep rule's yield sentence tell the agent to declare the subject the row belongs to.
+
+An automatic create that declares nothing keeps the vault-wide value. An agent that creates a collection about health without declaring `health` creates it under the vault-wide value, even when `health` is lowered. Rows added after that, and fields added to it, follow the collection's value, which is still the vault-wide value until someone declares the topic or the owner lowers the collection.
+
+The automatic create's bounds live in the active change `capture-structured-work-automatically`, whose key allowlist does not list these keys. This change adds them through its own `records` requirement. Whichever of the two changes archives second reconciles the key list in the bounds requirement.
+
+Rejected: inferring the subject from the collection's title or fields. That is a word match on meaning, which the vocabulary rules forbid; the agent that names the row's subject is the judge.
 
 ## Mixed-release window and rollout
 
 One release delivers this change. A reader-first release is needed only when an older release would misread, refuse or drop a new stored form, and nothing here does that:
 
 - The new overlay is a file for which an older release has no registry spec. It neither reads nor writes the file, so it cannot drop a value.
-- Manifests, `project-keys.yaml` and the domain registry keep their stored form. The manifest's `topics`, `project` and `projects` keys are read where they already exist.
+- Manifests, `project-keys.yaml` and the domain registry keep their stored form. The manifest's `topics`, `project` and `projects` keys are read where they already exist. An older release reads an automatic manifest that declares them, because it ignores unknown top-level keys.
 - A rollback leaves the overlay in place and ignored, so the change needs no upgrade barrier entry.
 
 On a machine that still runs an older release, project and collection values do not apply: agents there follow the vault-wide and domain values. The release note tells the owner to update every machine that syncs the vault before relying on these values. The values stay intact and apply again once that machine updates.
@@ -147,7 +174,14 @@ Rejected: a two-release rollout with a reader first. It delays the owner's setti
 
 ## Risks / Trade-offs
 
-- An agent may misjudge which collection or project a save belongs to, or ignore the block. The server paths in D2 apply the values where the server decides, and the save line shows a lowered save with the next step. The real-model proof measures how often agents respect a lowered project and collection.
-- A collection title is agent-written text inside the block. It is bounded to one quoted line, and the header and the sentence label it as the collection's name. The real-model proof includes a hostile title.
+- An agent may misjudge which collection or project a save belongs to, skip the declaration on an automatic create, or ignore the block. The server paths in D2 apply the values where the server decides, and the save line shows a lowered save with the next step. The paired real-model run measures how often agents respect a lowered project and collection, and how often they declare a subject.
+- A memory reference is opaque to the person. The agent finds the collection by that reference through the reads it makes before a save. The paired run checks that it does.
+- An owner who already lowered a domain sees rows lowered at once wherever a manifest declares that domain's topics. The user note and the release note say so.
 - A restore of the registry can drop an owner value. The receipt names it, as for domain values.
 - Stranded collection entries can accumulate after collections are deleted. The registry cap bounds them, and the show lists each one with its reset.
+
+## Open Questions
+
+1. **Should a project value keep applying after the project registry drops its key?** Recommendation: yes, as D2 says. Lowering is the safe direction, and the settings view marks the key and offers the reset. The alternative is to treat the value as stranded, as a deleted collection's value is.
+2. **Should an unreadable domain overlay lower every row?** Recommendation: yes, as D3 says. It keeps one rule for pages and rows. The cost is that a broken domain file also stops automatic field additions and automatic creates until it is repaired.
+3. **Should the block show a collection's title to help the agent match the person's words?** Recommendation: no, as D4 now decides. The memory reference is enough for an agent that reads before it saves, and a title can forge an owner sentence. The paired run checks the cost.

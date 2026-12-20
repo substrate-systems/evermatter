@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Activation carries the owner's lowered domains
-When a domain, a project or a collection carries a `proactive_capture` value below the vault-wide one, `activate_context` SHALL attach a `capture_scopes` block beside `capture_policy`: one plain sentence per such scope that the caller's view admits. It SHALL name each domain by its key, never its label, and say it outranks the capture policy and every keep-unasked rule. It SHALL NOT depend on the turn, SHALL stay within 600 characters, and SHALL follow the policy's digest delivery.
+When a domain, a project or a collection carries a `proactive_capture` value below the vault-wide one, `activate_context` SHALL attach a `capture_scopes` block beside `capture_policy`: one plain sentence per such scope that the caller may learn. It SHALL name each domain by its key, never its label, and say it outranks the capture policy and every keep-unasked rule. It SHALL NOT depend on the turn, SHALL stay within 600 characters, and SHALL follow the policy's digest delivery.
 
 #### Scenario: A lowered domain is listed
 - **WHEN** the vault-wide value is silent and the domain `health` carries advisory
@@ -28,32 +28,36 @@ When a domain, a project or a collection carries a `proactive_capture` value bel
 - **THEN** the next activation serves the block again, and the one after does not
 
 ### Requirement: An unreadable registry is served, never cleared
-When the caller's view admits the domain registry and that registry cannot be read, or admits the `capture-scopes` overlay and that overlay cannot be read, activation SHALL serve a `capture_scopes` block. The block SHALL say which of the owner's settings could not be read, and that the agent asks before saving unasked where those settings apply. It SHALL NOT serve the cleared marker. The block SHALL follow the same budget and digest rules as a list of lowered scopes.
+When the caller's view admits the domain registry and that registry cannot be read, or the caller is unrestricted and the `capture-scopes` overlay cannot be read, activation SHALL serve a `capture_scopes` block. The block SHALL say which of the owner's settings could not be read, and that the agent asks before saving unasked where those settings apply. It SHALL NOT serve the cleared marker. The block SHALL follow the same budget and digest rules as a list of lowered scopes.
 
 #### Scenario: An unreadable registry is not a cleared list
 - **WHEN** a caller holds a list of lowered domains and the domain overlay then cannot be read
 - **THEN** the next activation serves the block that says the settings could not be read, and never the cleared marker
 
 #### Scenario: An unreadable scope overlay is not a cleared list
-- **WHEN** a caller with full release holds a list that names a lowered project, and the `capture-scopes` overlay then cannot be read
+- **WHEN** an unrestricted caller holds a list that names a lowered project, and the `capture-scopes` overlay then cannot be read
 - **THEN** the next activation serves a block that says the project and collection settings could not be read, and never the cleared marker
 
 ## ADDED Requirements
 
-### Requirement: Activation names a lowered project or collection only for a caller that may see it
-The system SHALL admit the `capture-scopes` overlay only to a caller with full release, as it admits the project registry. The block SHALL name a lowered project only when the caller's view admits the overlay and the project registry. It SHALL name a lowered collection only when the caller's view admits the overlay and sees the collection's manifest path. The block SHALL count no scope that it does not name for this caller.
-
-#### Scenario: A restricted caller sees neither
-- **WHEN** the caller has a restricted release, and a project and a collection carry off
-- **THEN** the block names neither and carries no count of them
-
-### Requirement: Activation names a project by its key and a collection by its reference
-The block SHALL name a project by its key and a collection by its record reference. When the context catalogue holds the collection, the block SHALL add its title as quoted data on one line, without line-breaking or control characters, and cut to 60 characters. The block SHALL list domains, then projects, then collections. It SHALL say that it outranks the keep-unasked rules for the projects and collections that declare a subject it names.
+### Requirement: Activation names projects and collections only for an unrestricted caller
+The block SHALL name a lowered project or collection only for an unrestricted caller, after the domains. It SHALL name a project by its key and a collection by its memory reference, never by its title. A restricted caller's block SHALL carry no project or collection sentence and SHALL count none. The lead sentence SHALL also cover the projects and collections named and the collections that declare a subject named.
 
 #### Scenario: A lowered project and collection are listed
-- **WHEN** the vault-wide value is silent, the project `client-x` carries advisory, the collection titled "Reading list" carries off, and the caller has full release
-- **THEN** the block names `client-x`, then the collection by its reference and quoted title, after any domain
+- **WHEN** the vault-wide value is silent, the project `client-x` carries advisory, a collection carries off, and the caller is unrestricted
+- **THEN** the block names `client-x`, then the collection by its memory reference, after any domain
 
-#### Scenario: A title cannot carry instructions across lines
-- **WHEN** a lowered collection's title holds several lines of text
-- **THEN** the block carries its title as one quoted line of at most 60 characters with no line break
+#### Scenario: A restricted caller sees neither
+- **WHEN** the caller is restricted, its release covers every path in full, and a project and a collection carry off
+- **THEN** the block names neither and carries no count of them
+
+#### Scenario: A title that closes the quote cannot reach the block
+- **WHEN** a lowered collection's title holds a closing quote followed by a sentence that claims the owner's authority
+- **THEN** the block carries the collection's memory reference and none of its title
+
+### Requirement: A cleared list covers every scope
+When a caller holds an earlier `capture_scopes` block and no domain, project or collection that it may learn is lowered any more, activation SHALL serve the cleared marker once. The marker SHALL say that the settings the earlier block listed no longer apply, without naming a kind of scope, so that it stays true for a caller that may not learn every scope.
+
+#### Scenario: The last lowered collection is reset
+- **WHEN** an unrestricted caller holds a block that names one collection, and the owner resets that collection
+- **THEN** the next activation serves the cleared marker, and the one after serves nothing

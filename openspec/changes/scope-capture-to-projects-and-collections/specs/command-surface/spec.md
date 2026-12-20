@@ -14,11 +14,18 @@
 ## ADDED Requirements
 
 ### Requirement: Settings show each project's and collection's saving value
-`memory_settings` SHALL list every project and collection that carries its own saving-without-asking value, with the value that applies and the scope that holds it. It SHALL say why a value is not in force: above the vault-wide value, decided by a lower value on its chain (naming it), a project key the registry no longer holds, a collection that no longer exists, or a value that could not be read. It SHALL show a collection by its title and reference.
+For an unrestricted caller, `memory_settings` SHALL list every project and collection that carries its own saving-without-asking value, with the value that applies and the scope that holds it. It SHALL say why a value is not in force: above the vault-wide value, decided by a lower value on its chain (naming it), a project key the registry no longer holds, a stranded collection, a collection it could not check, or a value that could not be read.
 
-#### Scenario: A collection is listed by its title
-- **WHEN** the collection titled "Reading list" carries off
-- **THEN** the show lists it by title and reference with off, its meaning, what applies and who holds it
+#### Scenario: A collection is listed by its memory reference
+- **WHEN** a collection carries off and an unrestricted caller asks for the settings
+- **THEN** the show lists the collection by its memory reference with off, its meaning, what applies and who holds it
+
+### Requirement: Settings never name a collection's title or path
+No `memory_settings` reply SHALL name a collection's title or manifest path. A reply SHALL name a collection by its memory reference. A restricted caller's show SHALL carry no project or collection value and no count of them. Its change or reset with a `project` or a `collection` SHALL be refused with one fixed sentence that names no scope.
+
+#### Scenario: A restricted caller learns nothing about a collection
+- **WHEN** a restricted caller sets a value for a collection by title
+- **THEN** nothing changes, and the reply says only that this caller may not change project or collection settings
 
 ### Requirement: Settings change a project's or collection's saving value
 `change` SHALL take `{"saving_without_asking": {"value": ..., "project": ...}}` or the same object with `collection`, one scope per call. `reset` SHALL take a `project` or a `collection` argument, as it takes `domain`. Every reply about a project or a collection SHALL state the value that applies, from the resolver, and the scope that holds it.
@@ -31,24 +38,24 @@
 - **WHEN** the owner resets `client-x`, which declares the domain `work`, and `work` carries off
 - **THEN** the reply says that `work`'s off still applies
 
-### Requirement: Settings name a project or collection without disclosing it
-`change` and `reset` with a `project` or a `collection` SHALL check that the caller's view admits the `capture-scopes` overlay before they resolve the name. `change` SHALL refuse a project key that the project registry does not hold, naming the closest keys. A collection that the caller cannot see SHALL be refused as one that does not exist, and an ambiguous title SHALL be refused with its candidates.
+### Requirement: Settings resolve a project or collection themselves
+`change` SHALL refuse a project key that the project registry does not hold, naming the closest keys. `memory_settings` SHALL resolve a collection itself, by memory reference, `evermatter_id` or exact title. It SHALL refuse a name that matches no collection, and a title that matches several, naming the candidates by memory reference. A reset by memory reference or id SHALL NOT need a live collection.
 
 #### Scenario: An unknown project is refused
 - **WHEN** the owner names a project key that the registry does not hold
 - **THEN** nothing changes and the reply names the closest registered keys
 
-#### Scenario: A restricted caller learns nothing about a collection
-- **WHEN** a caller without full release sets a value for a collection by title
-- **THEN** nothing changes, and the reply says that this caller may not change project or collection settings and does not say whether the collection exists
+#### Scenario: Two collections share a title
+- **WHEN** the owner sets a value for a title that two collections carry
+- **THEN** nothing changes, and the reply names both candidates by memory reference and no title or path
 
 ### Requirement: Settings change a project's or collection's value only where it can take effect
-`change` SHALL refuse a value above the vault-wide value, naming that value, and a value above the lowest value that the scope's own chain gives, naming its holder. A project's chain is its declared and carried domains. A collection's chain is the topics and projects that its manifest declares. `reset` SHALL remove a value, including a stranded value and a value that could not be read.
+`change` SHALL refuse a value above the vault-wide value, naming that value, and a value above the lowest value that the scope's own chain gives, naming its holder. A project's chain is its declared and carried domains. A collection's chain is the topics and projects that its manifest declares. `reset` SHALL remove a value, including a stranded value, a value that could not be read, and an entry that names no scope.
 
 #### Scenario: A value above the collection's chain is refused
-- **WHEN** the manifest of the collection "Medications" declares the topic `health`, `health` carries advisory, and the owner sets silent for that collection
+- **WHEN** a collection's manifest declares the topic `health`, `health` carries advisory, and the owner sets silent for that collection
 - **THEN** nothing changes and the reply says that `health` holds advisory for that collection
 
 #### Scenario: A stranded collection value can be reset
-- **WHEN** the overlay holds a value for a collection id that no collection holds, and the owner resets it with that id
+- **WHEN** the overlay holds a value for a collection id that no collection holds, and the owner resets it by its memory reference
 - **THEN** the value is removed and the show no longer lists it
