@@ -17,7 +17,7 @@
 
 - [x] 3.1 Carry effective status and history through full and compact `task_context` and the budgeted hook without a date. Name no withheld successor (D9).
 - [x] 3.2 Teach the three capture outcomes in the capture skill text (D10). Support a date-only `until` edit in preview and commit. Check both read paths for preservation, precision and a linked change with no known last day.
-- [ ] 3.3 Verify compiler negative controls, continuity and paired hosted p95 before archiving `add-activation-temporal-currency` (D12).
+- [x] 3.3 Verify compiler negative controls, continuity and paired hosted p95 before archiving `add-activation-temporal-currency` (D12).
 
 ## 4. Migration and measurement
 
@@ -28,7 +28,7 @@
 ## 5. Proof and delivery
 
 - [x] 5.1 Write the handler-level test of the proof plan and the tests named there.
-- [ ] 5.2 Use the blind capture key. Preflight saves in fresh vaults. State the cost in the ledger, then run the two paired checks with readback and record it in the eval-runs collection.
+- [x] 5.2 Use the blind capture key. Preflight saves in fresh vaults. State the cost in the ledger, then run the two paired checks with readback and record it in the eval-runs collection.
 - [ ] 5.3 Send the recall-accuracy programme the `units_concerning` contract when it ships.
 - [ ] 5.4 Run the full corpus, add a user note, and open the PR. Get a blind review, then merge after `type-units-with-several-categories`, and release.
 - [ ] 5.5 Sync the specs and archive this change.
