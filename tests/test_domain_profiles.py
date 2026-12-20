@@ -951,7 +951,7 @@ def test_the_framing_names_the_categories_the_vaults_curation_reads_and_hides_th
 
     assert "house_aim" in owner and "requirement" in owner
     assert "`fields.topics`" in owner
-    assert "offer it as a line" in restricted and "house_aim" not in restricted
+    assert restricted and "house_aim" not in restricted and "requirement" not in restricted
     assert "`fields.topics`" not in restricted
 
 

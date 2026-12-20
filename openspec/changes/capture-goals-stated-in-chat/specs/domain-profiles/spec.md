@@ -2,7 +2,20 @@
 
 ### Requirement: The framing asks for a missing goal line
 
-Besides what the framing requirement lists, a profiles block's `about` SHALL say that a lasting goal the person states for a served domain that no line holds is proposed as a line for the person to confirm; if the person goes on without confirming or declining it, it is saved on a compiled note whose `topics` hold that domain, in a listed category, as that domain's capture value allows. A declined line SHALL NOT be saved.
+For a lasting goal the person states or defends that a served profile lacks, `about` SHALL ask the agent to offer exact words.
+Even under silent capture, wait for a later user message before saving automatically. Never save a declined line.
+If the person moves on, save only as the domain allows, on a compiled note with the domain in `topics` and a listed category.
+An explicit save request follows existing write rules immediately.
+
+#### Scenario: The person has a chance to decline
+
+- **WHEN** the person states a missing goal in passing under silent capture
+- **THEN** the agent offers the exact line and saves neither a note nor a profile change for that goal in that turn
+
+#### Scenario: The person asks to save directly
+
+- **WHEN** the person explicitly asks the agent to save a goal without asking again and the write is allowed
+- **THEN** the agent saves it in that turn without asking for confirmation of the offer
 
 #### Scenario: A stated goal reaches curation
 - **WHEN** the served `atlas` profile holds no line about offline use, the person says Atlas must always work offline and goes on without confirming or declining the offered line, and the capture value for `atlas` allows saving

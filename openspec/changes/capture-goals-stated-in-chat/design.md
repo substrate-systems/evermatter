@@ -4,11 +4,17 @@
 
 ## Decisions
 
-### D1. One sentence in the one framing text
+### D1. The profiles block governs the offer
 
-`about` gains: when the person states or defends a lasting goal for one of these domains that no line here holds, propose that line and ask them to confirm its words; if they go on without confirming or declining it, save it on a compiled note whose `topics` hold that domain, in a category that a curation role maps, as the capture value for that domain allows; a declined line is not saved. Whether a statement is a lasting goal, and which category fits, is the agent's judgement; the sentence lists the categories to choose from, which the service reads from the vault's registry through the same projection that curation reads. So the sentence can be followed as it stands on every client: it sends the agent to no reference or call, and no category is written in code. A restricted caller gets the offer without the save clause, because the vault's category names are not theirs to see.
+The service writes the offer and save instructions once in `about`. The hook renders that text.
+The agent judges whether the person stated or defended a lasting goal missing from the served lines.
+It proposes exact words and waits for the next user message before saving automatically, even under silent capture.
+The general capture guidance and native reminder defer to this offer for the goal alone.
+A direct request to save follows the existing explicit write rules.
 
-`about` stays one text per block. Per-domain behaviour comes from the capture value the response already serves for each domain ("as the capture value for that domain allows"), so a domain whose capture is off gets no save; the two texts are read together rather than the framing text varying by domain.
+If the person moves on without answering, the agent follows the domain's capture setting.
+The agent never saves a declined line. The service lists eligible categories from the same registry projection as curation.
+A restricted caller receives the offer without the automatic save instructions or the vault's category names.
 
 ### D2. The existing curation loop is the later check
 
