@@ -466,6 +466,18 @@ def test_an_agent_without_hooks_that_sends_its_folder_path_is_served_the_bound_p
     assert elsewhere["domain_profiles"]["state"] == "empty"
 
 
+@pytest.mark.parametrize("share", ["//host/share/atlas", "\\\\host\\share\\atlas", "/\\host\\share\\atlas"])
+def test_a_recall_never_probes_a_network_share(share, monkeypatch) -> None:
+    """Probing a share would make a Windows service connect out to the named host with its own credentials."""
+    from evermatter import project_binding
+
+    probed: list[str] = []
+    monkeypatch.setattr(project_binding.os.path, "isdir", lambda path: probed.append(path) or True)
+
+    assert project_binding.recall_folder(share) is not None
+    assert probed == []
+
+
 @pytest.mark.parametrize(("bound", "sent"), [
     ("/srv/elsewhere/atlas", "/srv/elsewhere/atlas/"),
     ("C:\\example\\atlas", "C:\\example\\atlas"),
