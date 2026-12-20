@@ -279,7 +279,17 @@ def _domain_change(vault_root: Path, value: object) -> tuple[str, str]:
         raise OpError(
             "DOMAIN_DEPRECATED",
             f"{key} is deprecated, so nothing changed"
-            + (f"; set the value on {entry.replaced_by} instead." if entry.replaced_by else "."),
+            + (
+                f"; set the value on {entry.replaced_by} instead."
+                if entry.replaced_by
+                else "; set the value on a current domain or change the vault-wide value instead."
+            ),
+        )
+    if not capture_scopes.readable(vault_root):
+        # Unread, the values above this domain are unknown, so the set could neither be checked nor promised to apply.
+        raise OpError(
+            "DOMAIN_SETTING_REFUSED",
+            f"the domain settings could not be read, so nothing changed on {key}. {capture_scopes.REPAIR}",
         )
     wide = capture_scopes.vault_wide()
     above = capture_scopes.inherited(vault_root, key)
