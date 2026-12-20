@@ -32,7 +32,7 @@ import json
 import logging
 import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -261,17 +261,20 @@ def linked_collections(vault_root: Path, leads: Sequence[Mapping[str, Any]], *,
         seconds = _window(settings) if settings is not None else 0.0
         if seconds <= 0:
             return []
+        # Only a request that already runs under a budget gets this step's shorter bound: an unmanaged runtime binds
+        # none (test_unmanaged_runtime_never_binds_a_door_budget), so there the step runs unbounded like its recall.
+        bound = request_budget.bound_to(seconds) if request_budget.current() is not None else nullcontext()
         with declared_purpose_scope(purpose):
-            with request_budget.bound_to(seconds), request_budget.optional_read("activation.records_links") as allowed:
+            with bound, request_budget.optional_read("activation.records_links") as allowed:
                 if allowed:
-                    return _linked(root, leads)
+                    return _linked(root, leads, seconds)
             return []
     except Exception:  # noqa: BLE001 - an optional route never breaks an activation
         log.debug("records digest: linked collections unavailable", exc_info=True)
         return []
 
 
-def _linked(root: Path, leads: Sequence[Mapping[str, Any]]) -> list[tuple[str, str]]:
+def _linked(root: Path, leads: Sequence[Mapping[str, Any]], seconds: float) -> list[tuple[str, str]]:
     from . import context_views, find_corpus, find_results, obsidian_links, provenance
     from .page_citations import RECALL_HITS
     from .working_set_index import (
@@ -348,9 +351,10 @@ def _linked(root: Path, leads: Sequence[Mapping[str, Any]]) -> list[tuple[str, s
                 return []  # A partial candidate batch cannot prove that a link is unique.
     if not candidates:
         return []
-    # What is left of the step's own bound; `open_reads` here would take the guard's reserve off a second time.
+    # What is left of the step's own bound, else its whole window when no budget runs; `open_reads` here would take
+    # the guard's reserve off a second time.
     budget = request_budget.current()
-    with _reads_within(root, budget.remaining() if budget is not None else 0.0) as reads:
+    with _reads_within(root, budget.remaining() if budget is not None else seconds) as reads:
         manifests = _released_link_manifests(root, candidates, reads)
     resolver = obsidian_links.IndexResolver(obsidian_links.build_index(manifests))
     by_name: dict[str, set[str]] = {}
