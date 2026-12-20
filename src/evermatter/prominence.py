@@ -359,12 +359,13 @@ _SETTING_PRECEDENCE = (
     "It outranks any keep-unasked rule."
 )
 
-#: The route for a delivery the user reports: find the receipt the adoption left, then link it.
+#: The route for a delivery or posting the user reports. It names the person's own file too: worded
+#: for agent-made artifacts only, agents kept a handed-over file and recorded no posting.
 #: Shared like the doctrine above, so the block and bootstrap give one route.
 _DELIVERY_CAPTURE = (
-    "Reported delivery: search for the artifact's Evidence receipt, then append a "
-    "delivery Record linking it to the compatible collection; no remote byte "
-    "inference."
+    "Reported delivery or posting: a dated Record in the compatible collection, "
+    "linking the kept file (your own artifact: its Evidence receipt); no remote "
+    "byte inference."
 )
 
 #: The identity rule rides the per-turn `capture_policy` only: the bootstrap core is at its byte
