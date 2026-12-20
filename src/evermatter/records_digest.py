@@ -541,11 +541,11 @@ def _arguments(item: _Item, *, columns: bool = False) -> dict[str, Any]:
     No call names a page size: one the size of the block returns only the rows the caller was already shown.
     """
     read, arguments = item.read, {"action": "query", "collection": item.reach.selector}
-    chosen = list(read.select) if columns and read is not None and read.select else None
-    if read is not None and read.order not in (None, records_rows.LAST_CHANGE) and read.rows:
+    chosen = list(read.select) if read is not None and read.select and (columns or read.last_change) else None
+    if read is not None and read.order is not None and read.rows:
         if read.engine:
             arguments["query"] = {"version": 1, **({"select": chosen} if chosen else {}),
-                                  "order_by": [{"field": read.order, "direction": "desc"}]}
+                                  "order_by": records_rows.order_request(read.order, last_change=read.last_change)}
         else:
             arguments |= {"sort_by": read.order, "descending": True, **({"columns": chosen} if chosen else {})}
     return arguments
@@ -638,10 +638,10 @@ def _sentence(item: _Item, now: dt.datetime, count: int, day: record_currency.Da
     """
     read = item.read
     assert read is not None
-    by = "by last change" if read.order == records_rows.LAST_CHANGE else f"by {read.order}"
+    by = "by last change" if read.last_change else f"by {read.order}"
     when = f"read at {now.strftime('%H:%M')} UTC"
     call = _call(item)
-    rest = "the call lists them all, a page at a time" + (", in another order" if read.order == records_rows.LAST_CHANGE else "")
+    rest = "read one page at a time with"
     if read.total == 0:
         lead = f"{item.title} holds no rows, {when}; read again with: {call}."
     elif read.total is not None and read.total <= count:

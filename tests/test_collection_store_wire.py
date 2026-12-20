@@ -240,7 +240,7 @@ def _query_parity_projection(result):
         # The row `id` embeds the item version, which differs between the two modes.
         row.pop("item_version", None)
         row.pop("id", None)
-        for slot in (*record_currency.CHANGED_SLOTS, *record_currency.BASIS_SLOTS, *record_currency.NOTE_SLOTS):
+        for slot in (record_currency.CHANGED, record_currency.BASIS, record_currency.DATE_PASSED):
             row.pop(slot, None)
     if isinstance(projected.get("aggregate"), dict):
         profile = projected["aggregate"].get("profile")
@@ -470,7 +470,7 @@ def test_numeric_date_and_list_queries_match_file_mode(paired):
                    for mode in (0, 1)]
         assert _query_parity_projection(results[0]) == _query_parity_projection(results[1])
         # A `latest` row is returned outside `rows`; without its age it would read as current.
-        ages = [record_currency.CHANGED_SLOTS[0] in row for row in record_currency.returned_rows(results[1])]
+        ages = [record_currency.CHANGED in row for row in record_currency.returned_rows(results[1])]
         assert all(ages) and bool(ages) is (query != {"aggregate": "sum:count"})
         assert results[0].get("row_ages") == (record_currency.UNKNOWN if ages else None)
         if query.get("filters", [{}])[0].get("column") == "related":

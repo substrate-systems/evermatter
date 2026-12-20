@@ -145,8 +145,8 @@ def vault_bytes(root, *, outside=None):
 #: the concurrency token (§8 C2), a migrated log row's ``inferred`` flag (§8 C25), the
 #: public row ``id``, which is the key joined to that token, and the row's age with its notes,
 #: which only the store can tell: a file keeps no time per row.
-REPRESENTATION = ("item_version", "inferred", "id", *record_currency.CHANGED_SLOTS,
-                  *record_currency.BASIS_SLOTS, *record_currency.NOTE_SLOTS)
+REPRESENTATION = ("item_version", "inferred", "id", record_currency.CHANGED,
+                  record_currency.BASIS, record_currency.DATE_PASSED)
 
 
 def rows(root, collection):

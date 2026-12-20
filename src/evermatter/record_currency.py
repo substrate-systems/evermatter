@@ -24,11 +24,9 @@ DATE_TYPE = "date"
 #: The most rows an entry sentence names; the rest are counted.
 NAMED_ROWS = 3
 
-# Where a query row carries its age, its basis and its notes: the first name of each that the collection does not
-# declare, as `page_ids.ROW_ID_SLOTS` places the row id, so a declared field keeps its stored value.
-CHANGED_SLOTS = ("changed", "row_changed")
-BASIS_SLOTS = ("changed_basis", "row_changed_basis")
-NOTE_SLOTS = ("date_passed", "row_date_passed")
+CHANGED = "changed"
+BASIS = "changed_basis"
+DATE_PASSED = "date_passed"
 #: What a reply says once for rows whose last change no store records: a file collection keeps no commit time, and a
 #: file's modification time is not the row's. Said per row, it would grow a page of thousands of rows by a constant.
 UNKNOWN = "Row ages are unknown for this collection."
@@ -36,8 +34,6 @@ UNKNOWN = "Row ages are unknown for this collection."
 WHOLE_ROWS_ONLY = "Row ages are shown to readers of whole rows."
 #: A row's `changed` when egress may hold back one of its links from the caller: a write to that link moves the age.
 WITHHELD = "withheld"
-# The longest basis `mark` writes: `collection_store.row_ages.AT_OR_BEFORE`.
-_WIDEST_BASIS = "at_or_before"
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,8 +137,7 @@ def mark(rows: Sequence[Any], ages: Sequence[Any], fields: Mapping[str, Any], da
         if not isinstance(row, dict) or age is None:
             continue
         taken = set(fields) | set(row)
-        if (slot := _slot(CHANGED_SLOTS, taken)) is None:
-            continue
+        slot = _slot(CHANGED, taken)
         # The test reads the served row alone: a held-back link reads like one never saved, so both rows lose
         # their age alike, and an array or object of links can drop a member unseen, so it never passes.
         if links is not None and not all(whole and row.get(name) is not None for name, whole in links.items()):
@@ -150,18 +145,24 @@ def mark(rows: Sequence[Any], ages: Sequence[Any], fields: Mapping[str, Any], da
             continue
         found = notes(list(row.items()), dates, age.changed, day)
         row[slot] = age.changed
-        if age.basis is not None and (basis := _slot(BASIS_SLOTS, taken)) is not None:
-            row[basis] = age.basis
-        if found and (noted := _slot(NOTE_SLOTS, taken)) is not None:
-            row[noted] = list(found)
+        if age.basis is not None:
+            row[_slot(BASIS, taken)] = age.basis
+        if found:
+            row[_slot(DATE_PASSED, taken)] = list(found)
 
 
 def widest(fields: Mapping[str, Any]) -> dict[str, Any]:
     """The largest addition `mark` can make to one row of a collection with ``fields``, for a page sized before."""
+    from .collection_store.row_ages import AT_OR_BEFORE
+
+    taken = set(fields)
     longest = "0000-00-00T00:00:00.000000+00:00"
     note = [f"{name} 0000-00-00 has passed since this row last changed (0000-00-00)" for name in date_fields(fields)]
-    return {CHANGED_SLOTS[-1]: longest, BASIS_SLOTS[-1]: _WIDEST_BASIS, **({NOTE_SLOTS[-1]: note} if note else {})}
+    return {_slot(CHANGED, taken): longest, _slot(BASIS, taken): AT_OR_BEFORE,
+            **({_slot(DATE_PASSED, taken): note} if note else {})}
 
 
-def _slot(names: Sequence[str], taken: set[str]) -> str | None:
-    return next((name for name in names if name not in taken), None)
+def _slot(name: str, taken: set[str]) -> str:
+    while name in taken:
+        name = f"row_{name}"
+    return name

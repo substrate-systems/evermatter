@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from . import tokens
+from . import derived_rows, tokens
 
 #: The `changed_basis` of a row whose `changed` is the legacy import's checkpoint, an upper bound.
 AT_OR_BEFORE = "at_or_before"
@@ -114,7 +114,7 @@ def for_page(session, collection_id: str, items: str) -> PageAges:
     fields = session.full_fields(collection_id)
     if fields is None:
         return PageAges(0, lambda rows, ids: {"row_ages": record_currency.WHOLE_ROWS_ONLY} if rows else {})
-    if items != _STORE_ITEMS:
+    if items != derived_rows.STORE.items:
         return PageAges(0, lambda rows, ids: {"row_ages": record_currency.UNKNOWN} if rows else {})
 
     links = held_links(session.vault_root, fields)
@@ -126,10 +126,6 @@ def for_page(session, collection_id: str, items: str) -> PageAges:
         return {}
 
     return PageAges(_added_bytes(record_currency.widest(fields)), aged)
-
-
-# The relation a store-backed query reads; a derived file collection reads its own.
-_STORE_ITEMS = "main.items"
 
 
 def _added_bytes(addition: dict) -> int:
