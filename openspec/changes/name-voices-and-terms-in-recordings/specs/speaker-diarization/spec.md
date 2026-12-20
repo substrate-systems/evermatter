@@ -60,7 +60,7 @@ The capability SHALL change no behavior unless `EVERMATTER_DIARIZE` is set truth
 
 #### Scenario: Diarization disabled
 
-- **WHEN** `EVERMATTER_DIARIZE` is unset
+- **WHEN** `EVERMATTER_DIARIZE` is unset and the request does not set `diarize`
 - **THEN** extraction emits the plain transcript with no diarization and no profile lookup
 
 #### Scenario: Falsy value counts as unset
