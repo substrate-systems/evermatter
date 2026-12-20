@@ -16,7 +16,7 @@ Where an Evermatter Stop hook continues a turn, it SHALL use the client's docume
 
 ### Requirement: The capture check names its rules and their sources
 
-The capture check SHALL name the rules that prevent known incidents: no transcripts, supersede a contradicted conclusion and failed advice at once, intent to Planning and outcomes to Records, no transient code, test or CI output. It SHALL name `saving_without_asking` in `memory_settings` as the setting that governs unasked saves. It SHALL call the listed rules its own and name no source that lacks a rule it lists. It SHALL ask the agent to end without comment when nothing is durable.
+The capture check SHALL name the rules that prevent known incidents: no transcripts, correct or supersede at once what the user corrects or says failed, intent to Planning and outcomes to Records, no transient code, test or CI output. It SHALL name `saving_without_asking` in `memory_settings` as the setting that governs unasked saves. It SHALL call the listed rules its own and name no source that lacks a rule it lists. It SHALL ask the agent to end without comment when nothing is durable.
 
 #### Scenario: The person can find where a rule comes from
 
