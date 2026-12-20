@@ -324,6 +324,7 @@ def test_a_pending_acknowledgement_says_the_save_is_unknown() -> None:
 
 def test_composed_refusal_text_passes_the_identifier_gate() -> None:
     from test_agent_text_plain import _all_tool_allowed, _check
+
     from evermatter import commands, public_surface
 
     ctx = {
@@ -371,6 +372,7 @@ def test_an_invalid_record_audit_refusal_names_the_repair(tmp_path: Path, monkey
     assert error["diagnostics"]["producer_message"].casefold() == "collection audit head is invalid."
 
     from test_agent_text_plain import _all_tool_allowed, _check
+
     from evermatter import commands, public_surface
 
     ctx = {
@@ -480,3 +482,22 @@ def test_an_add_with_no_kind_is_refused_before_it_waits_for_the_store(tmp_path: 
         writer_lease.invoke_command(add, vault, content="The terms.", title="Pasted terms")
 
     assert refused.value.code == "SOURCE_KIND_REQUIRED"
+
+
+def test_entity_fields_point_to_the_declared_creation_call_but_shared_fields_do_not(tmp_path, monkeypatch):
+    from evermatter import operation_entries
+
+    _, call = _serve(tmp_path, monkeypatch)
+    declaration = operation_entries.OPERATIONS["connect_memory"]
+    required = declaration.required_fields()["create-entity"]
+    args = {"title": "Signal", "type": "insight", "content": "A signal.", "preview": True}
+    for key, value in (
+        ("entity_type", "person"), ("aliases", ["Beacon"]), ("summary", "A summary."), ("tags", ["signal"]),
+    ):
+        result = call("create_note", {**args, "fields": {key: value}})
+        message = result.get("error", {}).get("message", "")
+        if key in {"summary", "tags"}:
+            assert "connections.create_entity" not in message
+        else:
+            assert "connections.create_entity" in message, result
+            assert all(field in message for field in required)

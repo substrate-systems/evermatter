@@ -91,6 +91,7 @@ class Mention:
 class ProseRegions:
     mask: tuple[Span, ...]
     wikilinks: tuple[str, ...]
+    link_spans: tuple[Span, ...]
 
 
 def build_index(entries: Iterable[entity_recurrence.RegistryEntry]) -> NameIndex:
@@ -316,7 +317,11 @@ def prose_regions(text: str, *, excluded: Sequence[Span] = ()) -> ProseRegions:
         *((marker.start, marker.end) for marker in markers),
         *((match.index, match.last_index) for match in (_linkify().match(text) or ())),
     ]
-    return ProseRegions(merge_masks(spans), tuple(match.group(1).strip() for match in links))
+    return ProseRegions(
+        merge_masks(spans), tuple(match.group(1).strip() for match in links),
+        tuple(match.span() for match in links
+              if not any(start < match.end() and end > match.start() for start, end in excluded)),
+    )
 
 
 _THREAD = threading.local()

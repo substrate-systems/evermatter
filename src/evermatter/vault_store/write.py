@@ -649,7 +649,7 @@ _LEXICAL_SOURCE_TABLES = (("pages", "path"), ("semantic_units", "parent_path"), 
 _GRAPH_SOURCE_TABLES = (
     ("graph_nodes", "path"), ("graph_parent_refs", "path"), ("graph_edges", "source_path"),
     ("graph_dependencies", "source_path"), ("graph_dependency_coverage", "source_path"),
-    ("graph_unit_links", "source_path"), ("graph_unit_categories", "path"),
+    ("graph_unit_links", "source_path"), ("graph_unit_subjects", "source_path"), ("graph_unit_categories", "path"),
 )
 
 

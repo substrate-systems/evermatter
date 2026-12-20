@@ -604,10 +604,14 @@ def current_supersessions(
         for path, source_ref, source, target_ref, target in relationships.same_page_pairs(
             view.connection, paths, registry.keys_with("replaces"),
         ):
-            found.setdefault(path, []).append((
-                semantic_units._anchored_unit_ref(source_ref, source),
-                semantic_units._anchored_unit_ref(target_ref, target),
-            ))
+            # Pages without a memory id issue path-based anchors, even when both stored parent refs are null.
+            source_parent = semantic_units._effective_parent_ref(source_ref, path)
+            target_parent = semantic_units._effective_parent_ref(target_ref, path)
+            if source_parent and target_parent:
+                found.setdefault(path, []).append((
+                    semantic_units._anchored_unit_ref(source_parent, source),
+                    semantic_units._anchored_unit_ref(target_parent, target),
+                ))
     return found
 
 

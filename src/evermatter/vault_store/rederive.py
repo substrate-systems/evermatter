@@ -88,7 +88,8 @@ NAME_MENTIONS_OWNER_VERSION = 12
 CANONICITY_OWNER_VERSION = 13
 SENSITIVITY_LINEAGE_OWNER_VERSION = 14
 UNIT_CATEGORIES_OWNER_VERSION = 15
-OWNER_SCHEMA_VERSION = UNIT_CATEGORIES_OWNER_VERSION
+UNIT_SUBJECTS_OWNER_VERSION = 16
+OWNER_SCHEMA_VERSION = UNIT_SUBJECTS_OWNER_VERSION
 #: The oldest owner schema that answers may read while a pass builds the newer owner objects. Each newer object's
 #: readers must withhold what its unfilled rows cannot prove: sensitivity lineage answers None for an unproven
 #: item, and a filtering read refuses until the lineage settles. Raise it to the new version when an owner bump's
@@ -100,7 +101,8 @@ SERVING_OWNER_FLOOR = CANONICITY_OWNER_VERSION
 # `graph_unit_categories`. Each reader treats an absent table as "no unit holds a second category". The parser bump
 # re-derives every parent too, and until its pass reaches a parent that parent's rows are unproven, so the
 # parser-pass rules withhold that parent rather than serve its unfilled rows as "no extra category".
-SERVING_CHECKED_THROUGH = UNIT_CATEGORIES_OWNER_VERSION
+# The subject reader reports pending until the version 16 owner pass publishes its complete graph.
+SERVING_CHECKED_THROUGH = UNIT_SUBJECTS_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
 # An admission change can require new facts without changing parser inputs.
@@ -630,6 +632,7 @@ def _create_owner_objects(tx: Connection, root: Path) -> None:
     # These are schema tables an earlier pass may not have created.
     if created.keys() & {
         "page_admission", "prior_paths", "graph_unit_links", "unit_categories", "graph_unit_categories",
+        "graph_unit_subjects",
         canonicity.TABLE,
         block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE, *scope_sets.TABLES,
         *sensitivity_lineage.TABLES,

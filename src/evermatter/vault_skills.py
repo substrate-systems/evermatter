@@ -366,13 +366,23 @@ def bounded_native_names(names: object) -> frozenset[str]:
     return frozenset(name for name in kept if name and len(name) <= NATIVE_SKILL_NAME_MAX_CHARS)
 
 
-def task_lead_label(item: Mapping[str, Any]) -> str:
+def task_lead_label(item: Mapping[str, Any], *, title: str | None = None) -> str:
     """Label a task lead for packet budgeting and the standalone hook."""
-    if item.get("kind") == KIND_SKILL:
+    if title is None and item.get("kind") == KIND_SKILL:
         # Quote the authored name so it cannot introduce a new instruction line.
         name = json.dumps(str(item.get("name", "")), ensure_ascii=False)
-        return f"{KIND_SKILL} {name}"
-    return item.get("title", "")
+        title = f"{KIND_SKILL} {name}"
+    if title is None:
+        title = item.get("title", "")
+    if item.get("history") is not True:
+        return title
+    status = item.get("status") or "history"
+    successor = item.get("successor")
+    if isinstance(successor, dict) and successor.get("title") and successor.get("ref"):
+        name = json.dumps(str(successor["title"]), ensure_ascii=False)
+        handle = " ".join(str(successor["ref"]).split())
+        return f"{title} ({status}; successor {name} [{handle}])"
+    return f"{title} ({status})"
 
 
 def item_line(item: Mapping[str, Any]) -> str:

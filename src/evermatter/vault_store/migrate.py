@@ -350,7 +350,7 @@ def _graph_sidecar_differences(
         # An older file-mode sidecar has no unit-link or unit-category projection. Stage those tables
         # from the fresh derivation and compare the graph rows the old sidecar holds.
         present = schema_objects(sidecar)
-        for optional in ("graph_unit_links", epistemic_graph.UNIT_CATEGORIES):
+        for optional in ("graph_unit_links", epistemic_graph.UNIT_CATEGORIES, epistemic_graph.UNIT_SUBJECTS):
             if optional not in present and optional in tables:
                 tables.remove(optional)
         return verify.compare_tables(sidecar, expected, only=tables).differences

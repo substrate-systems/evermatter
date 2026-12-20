@@ -59,7 +59,7 @@ _INBOUND_TABLES = ("inbound_links", "inbound_sources")
 _UNIT_TABLES = ("store_unit_ids", "store_unit_block_names", "store_unit_block_conflicts")
 _EDGE_TABLES = (
     "store_relationships", "store_relationship_history", "store_unit_referrer_reviews", "graph_edges",
-    "graph_unit_links",
+    "graph_unit_links", "graph_unit_subjects",
 )
 _NODE_TABLES = ("graph_nodes",)
 _PARENT_TABLES = ("graph_parent_refs",)
@@ -85,8 +85,8 @@ REGISTRY: dict[str, Mapped | Excluded] = {
               "counts (unit_edges, referrer_review.pages)",
               "store_relationships", "store_relationship_history", "store_unit_referrer_reviews", protected=True),
     **_mapped("released_edges", "graph_edges", protected=True),
-    **_mapped("the trusted source, cut to released authors by graph_released.Released", "graph_unit_links",
-              protected=True),
+    **_mapped("the trusted source, cut to released authors by graph_released.Released",
+              "graph_unit_links", "graph_unit_subjects", protected=True),
     **_mapped("the trusted source, cut to released pages by graph_released.Released", "graph_unit_categories",
               protected=True),
     **_mapped("released_nodes", *_NODE_TABLES, protected=True),

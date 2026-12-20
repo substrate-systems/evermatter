@@ -105,6 +105,24 @@ def test_a_move_refuses_every_argument_that_only_an_edit_takes(
         )
 
 
+def test_a_date_only_edit_keeps_the_anchor_when_promoting_a_compact_unit(tmp_path: Path) -> None:
+    _write_page(tmp_path, source=_page_source(
+        "## Observations\n\n- [config] The west dock is open. #ferry (Summer) ^dock\n"
+    ))
+    before = commands.op_read_memory(tmp_path, path=PAGE, units=True)["units"][0]
+
+    result = commands.op_observe_memory(
+        tmp_path, path=PAGE, operation="update", unit=before["id"], until="2026-07-20",
+    )
+
+    assert result["unit"]["form"] == "rich"
+    assert result["unit_ref"] == before["unit_ref"]
+    assert result["unit"]["content"] == before["text"]
+    assert result["unit"]["tags"] == ["ferry"]
+    assert result["unit"]["context"] == "Summer"
+    assert result["unit"]["until"] == "2026-07-20"
+
+
 def test_dated_and_compact_observations_share_a_section_before_references(tmp_path: Path) -> None:
     page = _write_page(tmp_path, source=_page_source(
         "# Observe\n\n## Observations\n\n- [rule] Earlier fact ^earlier\n\n"

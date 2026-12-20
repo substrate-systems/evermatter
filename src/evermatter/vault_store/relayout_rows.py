@@ -164,6 +164,12 @@ def rekey_graph(conn: Connection, generations: Mapping[str, str], destination: M
             UPDATE graph_unit_links AS link SET dst_key = nodes.new_key FROM relayout_nodes nodes
             WHERE link.dst_key = nodes.old_key
         """)
+        _update_path(conn, "graph_unit_subjects", "source_path")
+        _update_path(conn, "graph_unit_subjects", "subject_path")
+        conn.execute("""
+            UPDATE graph_unit_subjects AS subject SET src_key = nodes.new_key FROM relayout_nodes nodes
+            WHERE subject.src_key = nodes.old_key
+        """)
         _update_path(conn, "graph_unit_categories", "path")
         conn.execute("""
             UPDATE graph_unit_categories AS category SET node_key = nodes.new_key FROM relayout_nodes nodes

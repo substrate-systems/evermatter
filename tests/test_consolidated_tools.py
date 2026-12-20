@@ -138,6 +138,55 @@ def test_edit_note_refuses_a_field_it_does_not_take(vault: Path, monkeypatch) ->
     assert "bogus" in json.dumps(out["error"])
 
 
+def test_edit_note_previews_and_records_the_last_day_of_an_observation(vault: Path, monkeypatch) -> None:
+    rel = _make_page(
+        vault,
+        "# Timetable\n\n## Claim\n- category: config, constraint\n- id: ferry-stop\n"
+        "- as_of: 2026-07-01\n- as_of_precision: month\n- until: 2026-08-31\n"
+        "- until_precision: month\n- tags: transport\n- context: Summer timetable\n"
+        "- relations: cites: [[Ferry schedule]]\n\nThe ferry stops at the west dock.\n",
+        name="timetable.md",
+    )
+    (vault / "Knowledge Base/Sources/Ferry schedule.md").write_text(
+        "---\ntitle: Ferry schedule\ntype: source\n---\n\n# Ferry schedule\n",
+        encoding="utf-8",
+    )
+    mcp = _build(monkeypatch)
+    read = {"page": rel, "part": "units"}
+    before = _tool(mcp, "read_page", read)["units"][0]
+    edit = {
+        "note": rel,
+        "why": "The ferry changed docks.",
+        "action": "edit_observation",
+        "observation": before["id"],
+        "until": "2026-07-20",
+    }
+
+    preview = _tool(mcp, "edit_note", {**edit, "preview": True})
+    assert preview["unit"]["until"] == "2026-07-20"
+    assert _tool(mcp, "read_page", read)["units"][0] == before
+
+    for is_preview in (True, False):
+        refused = _tool(mcp, "edit_note", {**edit, "until": "2026-06-30", "preview": is_preview})
+        assert "INVALID_SEMANTIC_DATE_ORDER" in json.dumps(refused)
+
+    committed = _tool(mcp, "edit_note", {**edit, "detail": "full"})["diagnostics"]["unit"]
+    after = _tool(mcp, "read_page", read)["units"][0]
+    assert after["unit_ref"] == before["unit_ref"]
+    assert after["text"] == before["text"]
+    assert after["categories"] == ["config", "constraint"]
+    assert (after["as_of"], after["as_of_precision"]) == ("2026-07-01", "month")
+    assert (after["until"], after["until_precision"]) == ("2026-07-20", "day")
+    assert committed["tags"] == ["transport"]
+    assert committed["context"] == "Summer timetable"
+    assert [(edge["kind"], edge["target"]) for edge in committed["relations"]] == [
+        ("cites", "[[Ferry schedule]]"),
+    ]
+    for is_preview in (True, False):
+        refused = _tool(mcp, "edit_note", {**edit, "preview": is_preview})
+        assert "STALE_UNIT_REFERENCE" in json.dumps(refused)
+
+
 def test_edit_batch_mode_routes_to_multi_edit(vault: Path, monkeypatch) -> None:
     mcp = _build(monkeypatch)
     rel = _make_page(vault, "# S\n\nalpha\nbeta\n")

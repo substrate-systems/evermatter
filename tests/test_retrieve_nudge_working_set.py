@@ -3014,6 +3014,21 @@ def test_a_lead_the_turn_slice_shows_adds_its_links_but_not_a_second_lead_line()
     assert sum("[alpha.md]" in line for line in lines) == 2  # the slice's own line and the links line
 
 
+@pytest.mark.parametrize("carried", [False, True])
+def test_a_historical_lead_and_its_successor_fit_on_the_same_hook_line(carried: bool) -> None:
+    lead = _lead_with("alpha.md")
+    lead.update(status="superseded", history=True, successor={"ref": "report.md", "title": "Calibration report"})
+    packet = _task_packet(lead, slice_refs=("alpha.md",) if carried else ())
+    full = hook._format_map_with_slice(packet, 4000, "")[0]
+    line = next(line for line in full.splitlines() if "[alpha.md]" in line)
+    assert 'superseded; successor "Calibration report" [report.md]' in line
+    assert full.count("[alpha.md]") == 1
+    for ceiling in range(0, len(full) + 32):
+        rendered = hook._format_map_with_slice(packet, ceiling, "")[0]
+        assert ("[alpha.md]" in rendered) == (line in rendered)
+        assert ("[report.md]" in rendered) == (line in rendered)
+
+
 def _crowded_packet() -> dict:
     """The shape the server serves: a map, a protected seven-lead slice, and leads with their five links."""
     links = [{"relation": "evidenced_by", "target_ref": f"exomem://memory/target-{n}", "title": f"A calibration report titled {n}"} for n in range(5)]

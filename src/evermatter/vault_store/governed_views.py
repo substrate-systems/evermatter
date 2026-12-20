@@ -124,6 +124,7 @@ TRUSTED_SOURCES = {
     "store_relationship_history": "SELECT * FROM store_relationship_history WHERE relationship_id = relationship_id",
     "store_unit_referrer_reviews": "SELECT * FROM store_unit_referrer_reviews WHERE source_path = source_path",
     "graph_unit_links": "SELECT * FROM graph_unit_links WHERE source_path = source_path",
+    "graph_unit_subjects": "SELECT * FROM graph_unit_subjects WHERE source_path = source_path",
     "graph_unit_categories": "SELECT * FROM graph_unit_categories WHERE path = path",
     "graph_dependency_coverage": (
         "SELECT rowid AS rowid, * FROM graph_dependency_coverage WHERE source_path = source_path"

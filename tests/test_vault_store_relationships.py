@@ -455,6 +455,8 @@ def test_supersession_is_stored_once_and_updates_current_history(served, writer)
         )
         read = commands.op_read_memory(served, path=page, include_history=True)
         units = observe_memory.page_units(served, read)
+        exact = commands.op_read_memory(served, path=page, unit_ref=prior.unit_ref)
+        assert exact["unit"]["superseded_by"] == [result["unit_ref"]]
         with store_read.request_snapshot(served):
             find.recall_resolver_snapshot(served)
             corrections = unit_corrections.discover(served, [prior.unit_ref], accept=lambda _row: True)
@@ -548,6 +550,45 @@ def test_reclassifying_a_claim_preserves_authored_and_stored_links(served, write
     assert result["unit"]["categories"] == ["rule", "constraint"]
     assert b"evidenced_by: [[Knowledge Base/Notes/Alpha]]" in stored_body(served, page)
     assert rows(served, "SELECT relation_type FROM store_relationships WHERE retired_revision IS NULL") == [("supports",)]
+
+
+def test_a_date_only_edit_preserves_authored_and_stored_links(served, writer):  # noqa: F811
+    page = "Knowledge Base/Notes/Observations/Timetable.md"
+    original = (
+        b"---\ntitle: Timetable\ntype: insight\nstatus: active\n"
+        b"exomem_id: 0b9be0ef-dc71-485b-9be7-b6aabe4eaa26\n---\n\n# Timetable\n\n"
+        b"## Claim\n- id: stop\n- category: config, constraint\n- as_of: 2020-06-01\n"
+        b"- as_of_precision: month\n- relations: evidenced_by: [[Knowledge Base/Notes/Alpha]]\n\n"
+        b"The ferry stops at the west dock.\n\n"
+        b"## Claim\n- id: schedule\n\nRead the schedule.\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the timetable.", puts=(write.PagePut(page, original),),
+    ))
+    with library_scope():
+        commands.op_observe_memory(
+            served, path=page, operation="assess", unit="stop", reason="Record support.",
+            relations=[{"kind": "supports", "target": "[[#^schedule]]"}],
+        )
+        source_before = stored_body(served, page)
+        before = commands.op_read_memory(served, path=page, units=True)["units"][0]
+        edit = dict(path=page, unit=before["id"], until="2020-06-20", reason="The ferry changed docks.")
+        preview = commands.op_observe_memory(served, operation="validate", **edit)
+        assert preview["unit"]["until"] == "2020-06-20"
+        assert stored_body(served, page) == source_before
+        commands.op_observe_memory(served, operation="update", **edit)
+        after = commands.op_read_memory(served, path=page, units=True)["units"][0]
+        [edge] = unit_edges.relationship_page(served, page, "stop").as_dict()["items"]
+
+    assert (after["unit_ref"], after["text"], after["categories"]) == (
+        before["unit_ref"], before["text"], before["categories"],
+    )
+    assert (after["as_of"], after["as_of_precision"]) == ("2020-06-01", "month")
+    assert (after["until"], after["until_precision"]) == ("2020-06-20", "day")
+    assert b"evidenced_by: [[Knowledge Base/Notes/Alpha]]" in stored_body(served, page)
+    assert (edge["kind"], edge["target_anchor"], edge["until_precision"], edge["history"]) == (
+        "supports", "schedule", "day", True,
+    )
 
 
 def test_relation_suggestions_find_a_question_filed_second_in_the_store(served, writer):  # noqa: F811
@@ -1303,3 +1344,51 @@ def test_a_unit_linked_before_the_writer_changed_keeps_its_stored_identity(
 
     # The link already holds between the stored identities, so the unchanged pages get no second identity.
     assert plan is not None and plan.change is None
+
+
+def test_about_reads_a_stored_subject_and_exact_evidence_without_a_markdown_edit(served, writer):  # noqa: F811
+    note = "Knowledge Base/Notes/Observations/Watch.md"
+    body = (b"---\ntitle: Watch\ntype: insight\nstatus: planned\n---\n\n# Watch\n\n"
+            b"- [rule] Raise the flag. ^flag\n")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the watch.", puts=(write.PagePut(note, body),),
+    ))
+    with library_scope():
+        vault_module.batch_atomic_write(
+            (), vault_root=served,
+            _relationship_change=relationships.Change(
+                actor="owner", identities=(relationships.UnitIdentity("flag-id", note, "flag"),),
+                added=(relationships.Relationship("flag-place", "flag-id", "refines", target_page_path=ALPHA),
+                       relationships.Relationship("flag-source", "flag-id", "evidenced_by", target_page_path=BETA)),
+                reason="Link the flag to its location and source.",
+            ),
+        )
+        assert stored_body(served, note) == body
+        result = commands.op_read_memory(served, path=ALPHA, about=True)["about"]
+        assert result["status"] == "available", result
+        [entry] = [item for item in result["units"] if item["parent"] == note]
+        assert entry["origins"] == [{"origin": "relation:refines", "stored": True}]
+        assert entry["sources"] == [{"path": BETA, "grain": "unit"}]
+        assert entry["lifecycle"] == "pending" and not entry["history"]
+        cited = commands.op_read_memory(served, path=BETA, about=True)["about"]
+        assert all(item["parent"] != note for item in cited["units"])
+
+        [previous] = commands.op_read_memory(served, path=note, units=True)["units"]
+        successor = commands.op_observe_memory(
+            served, path=note, operation="supersede", unit=previous["id"],
+            content="Ring the bell.", reason="The watch signal changed.",
+        )
+        about = commands.op_read_memory(served, path=ALPHA, about=True)["about"]
+        [old] = [item for item in about["units"] if item["unit_ref"] == previous["unit_ref"]]
+        # Currency retains the pending page class even when a unit has a successor.
+        assert old["lifecycle"] == "pending" and not old["history"]
+        assert old["superseded_by"] == [successor["unit_ref"]]
+        exact = commands.op_read_memory(served, path=note, unit_ref=previous["unit_ref"])
+        assert exact["unit"]["superseded_by"] == old["superseded_by"]
+        active = stored_body(served, note).replace(b"status: planned", b"status: active")
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Begin the watch.", puts=(write.PagePut(note, active),),
+        ))
+        about = commands.op_read_memory(served, path=ALPHA, about=True)["about"]
+        [old] = [item for item in about["units"] if item["unit_ref"] == previous["unit_ref"]]
+        assert old["lifecycle"] == "superseded" and old["history"]

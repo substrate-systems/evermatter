@@ -19,7 +19,7 @@
               "type": "array"
             }
           ],
-          "description": "Observation category, such as decision or finding. A list, primary first, files it under each."
+          "description": "One observation can need several keys. Check each clause, including conditions. If it both states something and sets a limit, list the two keys, primary first. Choose the best key for each distinct role. Use one key for one role. decision, fact, finding, insight, constraint, requirement, assumption, risk, problem, question, action, technique, preference, goal, code, design, config. For local keys call schema.inspect for categories."
         },
         "text": {
           "description": "The observation, on one line. Wikilink each person or thing the text names that could have an Entity page, even with no page yet; if the text is about one with no page, resolve it and create its Entity, as capture allows.",
@@ -72,7 +72,7 @@
         },
         "until": {
           "type": "string",
-          "description": "The date this stops holding. Needs kind."
+          "description": "Last day this held. Needs kind."
         },
         "check_by": {
           "type": "string",
@@ -571,6 +571,10 @@
           "type": "string",
           "description": "The date the claim started holding."
         },
+        "until": {
+          "type": "string",
+          "description": "Last day the observation held. For edit_observation, omit text and category to keep them."
+        },
         "category": {
           "anyOf": [
             {
@@ -583,7 +587,7 @@
               "type": "array"
             }
           ],
-          "description": "Omit to keep the categories."
+          "description": "Omit to keep categories. One observation can need several keys. Check each clause, including conditions. If it both states something and sets a limit, list the two keys, primary first. Choose the best key for each distinct role. Use one key for one role. decision, fact, finding, insight, constraint, requirement, assumption, risk, problem, question, action, technique, preference, goal, code, design, config. For local keys call schema.inspect for categories."
         },
         "text": {
           "type": "string"
@@ -1256,10 +1260,11 @@
             "text",
             "history",
             "units",
+            "about",
             "brief"
           ],
           "type": "string",
-          "description": "Text by default. Get unit IDs or a topic brief."
+          "description": "Use units for edit IDs, about for observations concerning this page."
         },
         "more": {
           "type": "string",

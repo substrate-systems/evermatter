@@ -104,6 +104,41 @@ def test_task_discovery_does_not_require_an_anchor(vault: Path, monkeypatch: pyt
     assert refreshed["task_context"]["methods"]["items"] == []
 
 
+@pytest.mark.parametrize("withheld", [False, True])
+def test_recall_leads_carry_page_currency_without_dates(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, withheld: bool,
+) -> None:
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    target = _page(vault, "Calibration report", f"exomem_id: {PROCEDURE_ID}\n")
+    body = "Inspect the optical alignment before the workshop.\n"
+    superseded = _page(vault, "alignment-first", f'superseded_by: "[[{target}]]"\n', body=body)
+    live = _page(vault, "alignment-current", body=body)
+    archived = _write(
+        vault, live.replace("alignment-current", "alignment-archive"),
+        f"---\ntype: insight\nstatus: archived\nupdated: 2024-01-03\n---\n\n# Archived inspection\n\n{body}",
+    )
+    if withheld:
+        _withhold(vault, target, ceiling=0)
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    packet = _activate(vault, _external(), turn=body.strip(), max_chars=8000)
+    assert not packet.get("abstained"), packet.get("abstention")
+    for reply in (packet, recall_summary.project(packet, "full"), recall_summary.project(packet, "compact")):
+        leads = {item["read_ref"]: item for item in reply["task_context"]["candidates"]}
+        assert (leads[live]["status"], leads[live]["history"]) == ("active", False)
+        assert (leads[archived]["status"], leads[archived]["history"]) == ("archived", True)
+        old = leads[superseded]
+        assert (old["status"], old["history"]) == ("superseded", True)
+        assert all("date" not in lead and "updated" not in lead and "as_of" not in lead for lead in leads.values())
+        if withheld:
+            assert "successor" not in old
+            assert not any(value in str(reply) for value in (target, "Calibration report", PROCEDURE_ID))
+        else:
+            assert old["successor"] == {"ref": memory_refs.memory_ref(PROCEDURE_ID), "title": "Calibration report"}
+
+
 def test_method_fill_wait_keeps_the_earlier_lead_at_the_deadline(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -762,10 +797,12 @@ def test_a_deadline_during_projection_serves_the_leads_already_projected(
 
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    successor = _page(vault, "Calibration report", f"exomem_id: {PROCEDURE_ID}\n")
     pages = {
         _page(
             vault,
             f"alignment-visit-{number}",
+            f'superseded_by: "[[{successor}]]"\n',
             body="Inspect the optical alignment before the workshop.\n",
         )
         for number in range(3)
@@ -781,19 +818,21 @@ def test_a_deadline_during_projection_serves_the_leads_already_projected(
     projected: list[str] = []
 
     def starves_after_the_first_lead(root, source_ref, *args, **kwargs):
-        source = project(root, source_ref, *args, **kwargs)
-        if not projected:
+        if kwargs.get("expected_hash") is None:
             projected.append(source_ref)
-            # The host was starved for the CPU while this lead was read, to half a second before the call's
-            # 50 s deadline: too late to project another lead, in time for the final guard.
-            clock[0] += 49.5
-        return source
+            if len(projected) == 2:
+                # The second source runs past the child deadline and must not discard the first.
+                clock[0] += 49.5
+        return project(root, source_ref, *args, **kwargs)
 
     monkeypatch.setattr(context_task, "project_source", starves_after_the_first_lead)
     packet, _ = _activate_within(vault, 50, turn=turn, max_chars=8000)
     task = packet["task_context"]
-    assert len(projected) == 1
-    assert [item["source_ref"] for item in task["candidates"]] == projected
+    assert len(projected) == 2
+    assert [item["source_ref"] for item in task["candidates"]] == projected[:1]
+    lead = task["candidates"][0]
+    assert (lead["status"], lead["history"]) == ("superseded", True)
+    assert lead["successor"] == {"ref": memory_refs.memory_ref(PROCEDURE_ID), "title": "Calibration report"}
     assert task["state"] == "partial"
     assert {"role": "task_context", "reason": "budget"} in task["missing"]
     assert not packet.get("abstained") and packet["map"]

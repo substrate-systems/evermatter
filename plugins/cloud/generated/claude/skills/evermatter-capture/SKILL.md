@@ -53,6 +53,21 @@ is durable: save it when it is agreed, as `proactive_capture` allows.
 6. Compiled notes: check for an existing note on the same question first, and prefer `edit_note`, `add_observation` or `supersede_note` over a parallel page. Otherwise call `create_note` with the note type that fits, `sources` naming what steps 2 and 3 saved, and the links you already know; ask `create_note(..., suggest_links=true)` or `inspect_memory(operation="connections.suggest_links", arguments={"path": "<page path>"})` (or `"draft_title"` and `"draft_body"` for an unsaved draft) when links are still unknown.
 7. Save each claim at its true strength: a held view attributed and with its uncertainty, an unsure report as unsure, an open question as open, settled values in full. Save what the person says about their aims, priorities, the people they know, their belongings or their past in the turn they say it, whatever the task: just that statement, on the known entity when one resolves. A person who relates to the user also gets a relation to the owner's page in that turn, without being asked ([writing](../evermatter/references/writing.md#people-and-the-owners-page)).
 
+### When a fact changes
+
+Read the note with `read_page(part="units")` to get the observation’s current `id`.
+Check whether the same fact changed. A plan, question or unconfirmed report leaves it in force.
+Keep a plan explicitly planned. On a request to save an uncertain report, record it as open.
+
+If the fact changed and you know its last day, keep both periods.
+
+1. Set `until` to that inclusive date with `edit_note(action="edit_observation", observation=id)`.
+2. Add the new fact with `add_observation`. For a known start date, include `kind="record"` and `as_of`.
+
+If a confirmed change has no known last day, describe it with `edit_note(action="supersede_observation", unit=id)` and leave `until` unset.
+For a correction, use that same action and explain what was wrong. Give the corrected `as_of` when known.
+Keep the earlier belief readable. A replacement alone does not mean the earlier statement was wrong.
+
 ## Output contract
 Report the `user_summary` of each write in one line, in plain words; name a collection the way recall cites a page. The words Planning, Records, collection, schema and natural key never lead the report. If nothing durable was saved, say why.
 

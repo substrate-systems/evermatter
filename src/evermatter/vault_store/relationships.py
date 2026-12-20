@@ -370,7 +370,7 @@ def _require_new_successor(tx: Connection, check: SupersessionCheck) -> None:
 
 def same_page_pairs(
     tx: Connection, paths: Iterable[str], types: Iterable[str],
-) -> Iterator[tuple[str, str, str, str, str]]:
+) -> Iterator[tuple[str, str | None, str, str | None, str]]:
     """Read same-page relation endpoints shaped like (path, source ref, source anchor, target ref, target anchor)."""
     try:
         rows = tx.execute(
@@ -379,7 +379,7 @@ def same_page_pairs(
             f" CROSS JOIN {edge_source(tx)} AS r ON r.source_unit_id=src.id"
             f" JOIN {unit_source(tx)} AS dst ON dst.id=r.target_unit_id AND dst.parent_path=src.parent_path"
             " WHERE r.retired_revision IS NULL AND r.relation_type IN (SELECT value FROM json_each(?))"
-            " AND src.parent_ref IS NOT NULL AND dst.parent_ref IS NOT NULL AND src.id != dst.id",
+            " AND src.id != dst.id",
             (json.dumps(sorted(set(paths))), json.dumps(sorted(set(types)))),
         )
     except OperationalError:

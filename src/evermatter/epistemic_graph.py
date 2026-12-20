@@ -120,7 +120,7 @@ def _sqlite_connect_owned(
     return sqlite3.connect(database, *args, **kwargs)
 
 # File graphs must rebuild before a category search can rely on the secondary rows.
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 _ENTITY_MENTION_NAMES = "entity_mention_names"
 #: What an Entity's inbound read says while name walks for its names still run.
 NAME_MENTIONS_PENDING_OUTCOME = (
@@ -2832,6 +2832,17 @@ class PageGraphRows:
     unit_links: tuple[UnitLink, ...] = ()
     #: `(node_key, position, category_key)` for each unit's categories 2 and later.
     unit_categories: tuple[tuple[str, int, str], ...] = ()
+    unit_subjects: tuple[UnitSubject, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class UnitSubject:
+    src_key: str
+    origin: str
+    path: str | None
+    key: str
+    spelling: str
+    line: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -3156,9 +3167,47 @@ def page_graph_rows(
         tuple(_dependency_records(state.body, state.candidates))
         if prepared_dependencies is None else prepared_dependencies
     )
-    if entity_names is not None:
+    subjects: dict[tuple[str, str, str], UnitSubject] = {}
+    # A previously unresolved link can match a unique alias after a later edit.
+    for alias in entity_recurrence.alias_values(page.frontmatter.get("aliases")):
+        key = subject_alias_key(alias)
+        subjects[rel, "alias", key] = UnitSubject(_file_key(rel), "alias", None, key, alias, 0)
+    regions = prepared_mention_regions
+    if regions is None and (entity_names or ("[[" in state.body and unit_nodes)):
+        try:
+            regions = name_mentions.page_prose_regions(
+                state.body, state.prose_carriers, frontmatter=page.frontmatter,
+            )
+        except markdown_regions.MarkdownPositionError:
+            pass
+    if regions is not None:
+        locations = _UnitLocations(state)
+        for start, end in regions.link_spans:
+            if start and state.body[start - 1] == "!":
+                continue
+            unit = locations.at(start, end)
+            if unit is None or not locations.in_text(unit, start, end):
+                continue
+            target, fragment = _split_target_fragment(state.body[start:end])
+            if not target or semantic_units.is_unit_anchor_shaped(fragment):
+                continue
+            landed = _link_target(
+                vault_root, target, resolver, None, source_path=rel, landing=landing,
+            )
+            if landed is None:
+                continue
+            _, _, page_key, details = landed
+            path = None
+            if details["target_resolution"] != "unresolved":
+                path = page_key.removeprefix("file:")
+            src = _unit_candidate_key(rel, unit)
+            key = subject_link_key(target)
+            subjects.setdefault((src, "wikilink", path or target), UnitSubject(
+                src, "wikilink", path, key, target, locations.line(start),
+            ))
+    if entity_names is not None and regions is not None:
         derived, names = _name_mention_rows(
-            vault_root, page, state, resolver, edges, entity_names, prepared_mention_regions,
+            vault_root, page, state, resolver, edges, entity_names, regions, locations, subjects,
         )
         edges.extend(derived)
         dependencies = _merge_dependency_rows(dependencies, names)
@@ -3174,6 +3223,7 @@ def page_graph_rows(
             if unit_links else ()
         ),
         unit_categories=unit_categories,
+        unit_subjects=tuple(subjects.values()),
     )
 
 
@@ -3187,6 +3237,44 @@ def _merge_dependency_rows(
     return tuple((key, target, body_link) for (key, target), body_link in merged.items())
 
 
+def subject_alias_key(target: str) -> str:
+    return "alias:" + vault_module.title_key(vault_module.wikilink_page_key(target))
+
+
+def subject_link_key(target: str) -> str:
+    return "wikilink:" + vault_module.title_key(vault_module.wikilink_page_key(target))
+
+
+class _UnitLocations:
+    """Map graph prose offsets to the same occurrences and lines for links and names."""
+
+    def __init__(self, state: semantic_index.SemanticParentIndexState):
+        self.units = sorted(state.document.units, key=lambda unit: unit.span.start_offset)
+        self.starts = [unit.span.start_offset for unit in self.units]
+        self.line_starts, _ = markdown_regions.line_bounds(state.body)
+        self._text: dict[int, tuple[int, int]] = {}
+
+    def line(self, start: int) -> int:
+        return bisect_right(self.line_starts, start)
+
+    def at(self, start: int, end: int) -> semantic_units.SemanticUnit | None:
+        i = bisect_right(self.starts, start) - 1
+        return self.units[i] if i >= 0 and end <= self.units[i].span.end_offset else None
+
+    def in_text(self, unit: semantic_units.SemanticUnit, start: int, end: int) -> bool:
+        span = unit.span
+        if span.start_offset not in self._text:
+            if unit.form == "rich":
+                lo = span.start_offset + semantic_blocks.block_body_offset(span.text)
+                hi = span.end_offset
+            else:
+                lo = span.start_offset + span.text.index(unit.content, span.text.index("]") + 1)
+                hi = lo + len(unit.content)
+            self._text[span.start_offset] = lo, hi
+        lo, hi = self._text[span.start_offset]
+        return lo <= start and end <= hi
+
+
 def _name_mention_rows(
     vault_root: Path,
     page: ParsedPage,
@@ -3194,17 +3282,12 @@ def _name_mention_rows(
     resolver: vault_module.WikilinkResolver,
     authored_edges: Sequence[GraphEdge],
     index: name_mentions.NameIndex,
-    regions: name_mentions.ProseRegions | None,
+    regions: name_mentions.ProseRegions,
+    locations: _UnitLocations,
+    subjects: dict[tuple[str, str, str], UnitSubject],
 ) -> tuple[list[GraphEdge], tuple[tuple[str, str, bool], ...]]:
     """Derive one row per Entity from the location of its first unlinked mention."""
     if not index.owners:
-        return [], ()
-    try:
-        if regions is None:
-            regions = name_mentions.page_prose_regions(
-                state.body, state.prose_carriers, frontmatter=page.frontmatter,
-            )
-    except markdown_regions.MarkdownPositionError:
         return [], ()
     matches = name_mentions.find_mentions(state.body, index, regions.mask)
     if not matches:
@@ -3233,9 +3316,6 @@ def _name_mention_rows(
         for link in markdown_regions.local_links(state.body) if not link.image
     )
 
-    units = sorted(state.document.units, key=lambda unit: unit.span.start_offset)
-    starts = [unit.span.start_offset for unit in units]
-    line_starts, _ = markdown_regions.line_bounds(state.body)
     first: dict[str, tuple[name_mentions.Mention, str, str | None, int]] = {}
     counts: Counter[tuple[str, str]] = Counter()
     dependencies = {
@@ -3244,16 +3324,22 @@ def _name_mention_rows(
     }
     for mention in matches:
         dst = _file_key(mention.path)
+        unit = locations.at(mention.start, mention.end)
+        src = _unit_candidate_key(rel, unit) if unit is not None else own_key
+        line = locations.line(mention.start)
+        key = name_mention_dependency_key(mention.written)
+        if unit is not None and locations.in_text(unit, mention.start, mention.end):
+            subjects.setdefault((src, relation_registry.NAME_MENTION_ORIGIN, dst), UnitSubject(
+                src, relation_registry.NAME_MENTION_ORIGIN, mention.path, key,
+                mention.written, line,
+            ))
+            dependencies.add((key, mention.written, False))
         if dst in linked:
             continue
-        at = bisect_right(starts, mention.start) - 1
-        unit = units[at] if at >= 0 and mention.end <= units[at].span.end_offset else None
-        src = _unit_candidate_key(rel, unit) if unit is not None else own_key
         anchor = _unit_anchor(unit) if unit is not None else None
-        line = bisect_right(line_starts, mention.start)
         first.setdefault(dst, (mention, src, anchor, line))
         counts[(src, dst)] += 1
-        dependencies.add((name_mention_dependency_key(mention.written), mention.written, False))
+        dependencies.add((key, mention.written, False))
 
     registry = relation_registry.core_registry()
     edges = [
@@ -3275,7 +3361,7 @@ def write_page_graph_rows(
     *,
     derived_columns: bool = True,
     unit_links: bool = True,
-    unit_categories: bool = True,
+    unit_categories: bool = True, unit_subjects: bool = True,
     relationship_batches: Iterable[tuple[GraphEdge, ...]] = (),
     before_write: Callable[[str, tuple[PageGraphRecords, ...], bool], None] | None = None,
 ) -> None:
@@ -3332,6 +3418,13 @@ def write_page_graph_rows(
         UNIT_CATEGORIES, ("path", "node_key", "position", "category_key"),
         tuple((rel, *row) for row in rows.unit_categories),
     )
+    subject_rows = PageGraphRecords(
+        UNIT_SUBJECTS,
+        ("source_path", "src_key", "ordinal", "origin",
+         "subject_path", "subject_key", "spelling", "line"),
+        tuple((rel, row.src_key, i, row.origin, row.path, row.key, row.spelling, row.line)
+              for i, row in enumerate(rows.unit_subjects)),
+    )
     if before_write is not None:
         nodes = PageGraphRecords(
             "graph_nodes", _NODE_COLUMNS, tuple(_node_values(node) for node in rows.nodes),
@@ -3340,11 +3433,13 @@ def write_page_graph_rows(
         records = (
             nodes, parent, edges, dependencies, coverage,
             *((link_rows,) if unit_links else ()), *((category_rows,) if unit_categories else ()),
+            *((subject_rows,) if unit_subjects else ()),
         )
         before_write(rel, records, True)
 
     EpistemicGraphIndex._drop_own_rows(
-        conn, rel, unit_links=unit_links, unit_categories=unit_categories
+        conn, rel, unit_links=unit_links, unit_categories=unit_categories,
+        unit_subjects=unit_subjects,
     )
     for key, value in registry_stamps:
         conn.execute("INSERT OR REPLACE INTO graph_meta(key, value) VALUES (?, ?)", (key, value))
@@ -3363,6 +3458,8 @@ def write_page_graph_rows(
         link_rows.write(conn)
     if unit_categories:
         category_rows.write(conn)
+    if unit_subjects:
+        subject_rows.write(conn)
     for batch in relationship_batches:
         stored_edges = PageGraphRecords(
             "graph_edges", edge_columns,
@@ -3375,7 +3472,8 @@ def write_page_graph_rows(
 
 
 def drop_page_graph_rows(
-    conn: sqlite3.Connection, rel: str, *, unit_links: bool = True, unit_categories: bool = True,
+    conn: sqlite3.Connection, rel: str, *, unit_links: bool = True,
+    unit_categories: bool = True, unit_subjects: bool = True,
 ) -> None:
     """Remove the rows that the page's own bytes derived, and no others.
 
@@ -3385,7 +3483,8 @@ def drop_page_graph_rows(
     `dependent_paths` names the pages to re-derive when ``rel`` goes.
     """
     EpistemicGraphIndex._drop_own_rows(
-        conn, rel, unit_links=unit_links, unit_categories=unit_categories
+        conn, rel, unit_links=unit_links, unit_categories=unit_categories,
+        unit_subjects=unit_subjects,
     )
     _bump_generation(conn)
 
@@ -3719,6 +3818,24 @@ class EpistemicGraphIndex:
                 PRIMARY KEY(source_path, occurrence)
             )
         """)
+        # Path and stem resolution need the original case even though the title index folds it.
+        conn.execute(f"""
+            CREATE TABLE IF NOT EXISTS {UNIT_SUBJECTS} (
+                source_path TEXT NOT NULL, src_key TEXT NOT NULL, ordinal INTEGER NOT NULL,
+                origin TEXT NOT NULL, subject_path TEXT, subject_key TEXT NOT NULL,
+                spelling TEXT NOT NULL, line INTEGER NOT NULL,
+                PRIMARY KEY(source_path, src_key, ordinal)
+            )
+        """)
+        for column in ("subject_path", "subject_key"):
+            conn.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_{UNIT_SUBJECTS}_{column} "
+                f"ON {UNIT_SUBJECTS}({column}, source_path, src_key)"
+            )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_graph_edges_subject "
+            "ON graph_edges(dst_page_key, source_path, src_key)"
+        )
         # graph_nodes keeps the primary. The table lets filters index every other category.
         conn.execute(f"""
             CREATE TABLE IF NOT EXISTS {UNIT_CATEGORIES} (
@@ -7646,7 +7763,7 @@ class EpistemicGraphIndex:
         rel: str,
         *,
         unit_links: bool = True,
-        unit_categories: bool = True,
+        unit_categories: bool = True, unit_subjects: bool = True,
     ) -> None:
         """Remove what the pass derived from `rel`'s own bytes, and nothing more.
 
@@ -7663,6 +7780,8 @@ class EpistemicGraphIndex:
             conn.execute("DELETE FROM graph_unit_links WHERE source_path = ?", (rel,))
         if unit_categories:
             conn.execute(f"DELETE FROM {UNIT_CATEGORIES} WHERE path = ?", (rel,))
+        if unit_subjects:
+            conn.execute(f"DELETE FROM {UNIT_SUBJECTS} WHERE source_path = ?", (rel,))
 
     def _rebuild_all_pass(
         self,
@@ -7676,6 +7795,7 @@ class EpistemicGraphIndex:
                 conn.execute("DELETE FROM graph_edges")
                 conn.execute("DELETE FROM graph_unit_links")
                 conn.execute(f"DELETE FROM {UNIT_CATEGORIES}")
+                conn.execute(f"DELETE FROM {UNIT_SUBJECTS}")
                 conn.execute("DELETE FROM graph_nodes")
                 conn.execute("DELETE FROM graph_parent_refs")
                 conn.execute("DELETE FROM graph_dependencies")
@@ -10704,6 +10824,7 @@ class EpistemicGraphIndex:
                         file_key = file_node_key(path)
                         conn.execute("DELETE FROM graph_unit_links WHERE source_path = ?", (path,))
                         conn.execute(f"DELETE FROM {UNIT_CATEGORIES} WHERE path = ?", (path,))
+                        conn.execute(f"DELETE FROM {UNIT_SUBJECTS} WHERE source_path = ?", (path,))
                         changed += conn.execute(
                             "DELETE FROM graph_edges WHERE source_path = ? "
                             "OR src_key = ? OR dst_page_key = ?",
@@ -11093,6 +11214,7 @@ class EpistemicGraphIndex:
             )
             conn.execute("DELETE FROM graph_unit_links WHERE source_path = ?", (rel_path,))
             conn.execute(f"DELETE FROM {UNIT_CATEGORIES} WHERE path = ?", (rel_path,))
+            conn.execute(f"DELETE FROM {UNIT_SUBJECTS} WHERE source_path = ?", (rel_path,))
             cur = conn.execute("DELETE FROM graph_nodes WHERE path = ?", (rel_path,))
             conn.execute("DELETE FROM graph_parent_refs WHERE path = ?", (rel_path,))
             conn.execute("DELETE FROM graph_dependencies WHERE source_path = ?", (rel_path,))
@@ -16067,6 +16189,7 @@ STRUCTURAL_METADATA = "structural"
 CANDIDATE_KIND = "candidate"
 #: Each unit node's categories 2 and later (OpenSpec type-units-with-several-categories D2).
 UNIT_CATEGORIES = "graph_unit_categories"
+UNIT_SUBJECTS = "graph_unit_subjects"
 #: Stored edges whose existence or meaning needs the authoring page's selected
 #: interpretation. Readers that skip it never mistake a candidate for a fact.
 CANDIDATE_STATUS = "candidate"
