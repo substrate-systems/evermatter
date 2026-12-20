@@ -7314,9 +7314,19 @@ def test_a_link_filter_after_a_page_write_answers_once_the_warm_its_refusal_star
     walks_inside_a_query = _walks_inside_queries(monkeypatch)
     by_link = {"action": "query", "collection": linked,
                "filters": [{"column": "related", "op": "contains", "value": reference}]}
-    call(service.root, "record_memory", action="query", collection=linked)
-    assert find.await_recall_resolver_warm()
-    before = call(service.root, "record_memory", **by_link)
+    before = None
+
+    def initial_query_answers():
+        nonlocal before
+        # A reconcile can advance the checkpoint after a completed warm.
+        try:
+            before = call(service.root, "record_memory", **by_link)
+        except OpError as refused:
+            assert refused.code == "LINK_INDEX_WARMING"
+            assert find.await_recall_resolver_warm()
+        return before is not None
+
+    _until(initial_query_answers, seconds=30)
 
     call(service.root, "remember", title="Later note", slug="later-note", suggestions=False,
          content="# Later note\n\n- [operating constraint] Notes arrive monthly.\n",

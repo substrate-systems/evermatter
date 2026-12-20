@@ -774,7 +774,8 @@ def test_collection_setup_cleanup_does_not_confirm_an_append(vault, managers, dr
             write_intake._apply(vault, claim)
     write_intake.stop(vault)
     write_intake.start(vault)
-    recovered = claim_head(vault)
+    # Startup maintenance can hold the intake store while the drainer's claim is paused.
+    recovered = write_intake._with_store_retry(lambda: claim_head(vault))
     assert recovered.generation == claim.generation and recovered.commit_reached
     write_intake._apply(vault, recovered)
 
