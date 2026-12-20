@@ -1,29 +1,39 @@
-"""Speech terms: the words a vault asks the speech engine to hear and spell its way (D11).
+"""Speech terms: the names and words a vault lists so that a reader of its transcripts can spell them its way (D11).
 
 The terms are one registry, `speech-terms`: an empty shipped pack plus the vault overlay `_Schema/speech-terms.yaml`,
 which a person or an agent extends through `schema_memory(subject='speech-terms')`. Each entry's label is a term as it
-is spelled. Code holds no term. faster-whisper receives the terms as `hotwords`: a hint that it reads as text before
-each window. The hint shares the decoder's context, so the engine takes only the leading whole terms that fit its
-hint budget, and the sidecar records how many it used and dropped, with a fingerprint of the applied list.
+is spelled. Code holds no term.
+
+The speech engine never receives the terms: a decode-time hint shares the decoder's context, so it can make the
+decoder drop speech. A read or a search that returns a recording's transcript text carries them instead
+(`reader_field`), so the agent reading a misheard name can resolve it to the listed term, and the stored transcript
+stays what the engine heard.
 """
 
 from __future__ import annotations
 
-import hashlib
 import logging
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping
 from pathlib import Path
 
-from .asr_facts import TERMS_APPLIED, TERMS_NONE, TERMS_UNSUPPORTED_ENGINE
+from . import media_types
 from .vault import kb_root
 from .vocabulary import registry
 
 log = logging.getLogger(__name__)
 
 PACK = "speech-terms.yaml"
-# The hint is one line of text, so the terms are written as a list a person would write.
-SEPARATOR = ", "
+#: The key of the labelled terms in a read or a search result.
+FIELD = "speech_terms"
+#: The most characters of terms one result carries, counted over the terms themselves. About a hundred tokens: the
+#: field rides on every transcript read, so a long list must not crowd out the transcript it serves.
+MAX_CHARS = 400
+LABEL = (
+    "Names and terms this vault lists for its recordings. Speech recognition can misspell them: read a similar word "
+    "in the transcript as one of these only when the context supports it."
+)
+LEFT_OUT = " More are listed than fit here; schema_memory inspect with subject speech-terms lists them all."
+UNREAD = "The vault's speech terms could not be read just now, so a misheard name cannot be checked against them."
 
 
 def registry_path(root: Path) -> Path:
@@ -31,7 +41,7 @@ def registry_path(root: Path) -> Path:
 
 
 def _check(entry: registry.Entry, entries: Mapping[str, registry.Entry]) -> None:
-    # The label is the term itself: without one there is nothing to hear, and a second line would split the hint.
+    # The label is the term itself: without one there is nothing to show, and a second line would read as two terms.
     if not entry.label.strip() or "\n" in entry.label or "\r" in entry.label:
         raise registry.RegistryError("INVALID_SPEECH_TERM: the label holds the term as it is spelled, on one line")
 
@@ -42,7 +52,7 @@ SPEC = registry.RegistrySpec(
     overlay=registry_path,
     adapter=registry.FixedPackAdapter(PACK, lambda: SPEC, _check),
     fields=frozenset({"label", "description", "status"}),
-    # A vault's terms are many and private names; an agent reads them with schema.inspect when it needs them.
+    # A vault's terms are many and private names; a transcript read carries them, and schema.inspect lists them.
     summarize_keys=False,
     # No page's derived rows read the terms, so saving one derives no page again.
     page_input=False,
@@ -55,46 +65,50 @@ def terms(vault_root: Path | None) -> tuple[str, ...]:
         return ()
     snapshot = registry.load(SPEC, vault_root)
     if snapshot.findings:
-        # The registry reports the finding to the owner; the decode runs without the overlay meanwhile.
-        log.warning("speech terms overlay has %s finding(s); decoding without the vault's terms", len(snapshot.findings))
+        # The registry reports the finding to the owner; reads carry the terms it could load meanwhile.
+        log.warning("speech terms overlay has %s finding(s); reads carry only the terms that loaded", len(snapshot.findings))
     return tuple(entry.label.strip() for entry in snapshot.active)
 
 
-@dataclass(frozen=True)
-class Hint:
-    """The hint one decode receives: the joined leading terms, or None, and what the sidecar records of it."""
+def reader_field(vault_root: Path) -> dict | None:
+    """The labelled terms that a result holding a recording's transcript text carries; None when it carries none.
 
-    hotwords: str | None
-    state: str
-    used: int
-    dropped: int
-    fingerprint: str | None
+    A registry that cannot be read gives an `unchecked` field, so the reader never takes the gap for an empty list.
 
-
-def fit(listed: Sequence[str], encode: Callable[[str], Sequence[int]], budget: int) -> Hint:
-    """The leading whole terms whose hint encodes to at most `budget` tokens, as `encode` counts them.
-
-    `encode` is the engine's own tokenizer on the text the engine will encode, so the count is the engine's, and the
-    engine never cuts a term in half. A term that does not fit ends the list: the registry order is the priority.
+    The terms go in registry order, whole, until the next one would pass `MAX_CHARS`; `left_out` counts the rest.
+    Only an unrestricted caller receives them: the list is the whole vault's, not part of the page or hit it rides on.
     """
-    used = 0
-    for count in range(1, len(listed) + 1):
-        if len(encode(SEPARATOR.join(listed[:count]))) > budget:
+    from .governance import egress
+
+    try:
+        if egress.caller_restricted(vault_root):
+            return None
+        listed = terms(vault_root)
+    except Exception:  # noqa: BLE001 - the terms never break a read; the field says they could not be read
+        log.warning("speech terms unavailable beside a transcript", exc_info=True)
+        return {"label": UNREAD, "unchecked": True}
+    if not listed:
+        return None
+    shown: list[str] = []
+    size = 0
+    for term in listed:
+        size += len(term)
+        if size > MAX_CHARS:
+            # The registry order is the priority, so a term that does not fit ends the list.
             break
-        used = count
-    if not used:
-        # Not even the first term fits: the decode gets no hint, and the dropped count says why.
-        return Hint(None, TERMS_NONE, 0, len(listed), None)
-    applied = listed[:used]
-    return Hint(SEPARATOR.join(applied), TERMS_APPLIED, used, len(listed) - used, fingerprint(applied))
+        shown.append(term)
+    field: dict = {"label": LABEL, "terms": shown}
+    if len(shown) < len(listed):
+        field["label"] += LEFT_OUT
+        field["left_out"] = len(listed) - len(shown)
+    return field
 
 
-def fingerprint(applied: Sequence[str]) -> str:
-    """A short hash of the applied terms in order, so a reader can tell which list decoded a recording."""
-    # 64 bits tell one vault's lists apart; the sidecar line stays short.
-    return hashlib.sha256("\n".join(applied).encode("utf-8")).hexdigest()[:16]
+def is_recording(fields: object) -> bool:
+    """Whether a page's front matter, or a search hit, is a recording's, whose text is its transcript."""
+    return isinstance(fields, Mapping) and fields.get("media_type") in media_types.SPEECH_KINDS
 
 
-def without_hint(vault_root: Path | None) -> str:
-    """`asr_terms` for an engine that takes no hint words: `unsupported-engine` when the vault lists terms."""
-    return TERMS_UNSUPPORTED_ENGINE if terms(vault_root) else TERMS_NONE
+def shows_transcript(hit: object) -> bool:
+    """Whether a search hit returns transcript text: a recording's hit with an excerpt or a passage."""
+    return isinstance(hit, Mapping) and is_recording(hit) and bool(hit.get("excerpt") or hit.get("passage"))

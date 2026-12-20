@@ -12,9 +12,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from _speech_terms import save_terms
 
-from evermatter import extract, speech_terms
+from evermatter import extract
 
 faster_whisper = pytest.importorskip("faster_whisper")  # only the `media` extra installs the speech engine
 
@@ -94,7 +93,7 @@ def decode(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.delenv(extract.ASR_LANGUAGE_ENV, raising=False)
 
-    def run(speech: list[tuple[float, float]], said: list[Said], vault_root: Path | None = None):
+    def run(speech: list[tuple[float, float]], said: list[Said]):
         # A sample holds its own time plus one second, so a frame shows the model where it is; the engine pads with 0.
         audio = np.arange(int(speech[-1][1] * RATE), dtype=np.float32) / RATE + 1
         model = library.WhisperModel.__new__(library.WhisperModel)  # no weights: the answers are planted
@@ -109,7 +108,7 @@ def decode(monkeypatch: pytest.MonkeyPatch):
             library, "get_speech_timestamps",
             lambda *_args, **_options: [{"start": int(a * RATE), "end": int(b * RATE)} for a, b in speech],
         )
-        result = extract._transcribe(Path("x.wav"), "audio", vault_root, timestamps=True, language="en", diarize=False)
+        result = extract._transcribe(Path("x.wav"), "audio", timestamps=True, language="en", diarize=False)
         return result, model.model
 
     return run
@@ -197,24 +196,6 @@ def test_a_sound_that_the_model_never_finishes_reading_ends_in_a_mark(transcribe
     *read, last = lines
     assert 1 < len(read) < 10
     assert last == f"[0:{len(read):02d}] {extract.UNREAD_SPEECH}" and unread == 1
-
-
-def test_the_vault_s_speech_terms_reach_every_read_whole_and_the_sidecar_counts_them(decode, vault: Path) -> None:
-    """Catches terms that never reach the batched decode or a second read, and a term that the library cuts in half."""
-    # A planted token is one character, so the eleventh term passes the library's cut at half its 448-token context.
-    listed = [f"Zarnowick Halvery {n}" for n in range(12)]
-    save_terms(vault, listed)
-
-    result, model = decode([(0, 12)], [Said(0, 4, "Good morning.", asks=True), Said(4, 12, "Zarnowick Halvery 3 here.")], vault)
-
-    hint = ", ".join(listed[:10])
-    sot_prev, sot = _Letters().token_to_id("<|startofprev|>"), _Letters().token_to_id("<|startoftranscript|>")
-    assert len(model.prompts) == 2  # the first read, and the second read from where the model asked for one
-    for prompt in model.prompts:
-        assert prompt[0] == sot_prev and _Letters().decode(prompt[1 : prompt.index(sot)]) == f" {hint}"
-    asr = result.asr
-    assert (asr.terms, asr.terms_used, asr.terms_dropped) == ("applied", 10, 2)
-    assert asr.terms_fingerprint == speech_terms.fingerprint(listed[:10])
 
 
 def test_tokens_that_fail_the_check_for_reading_on_decode_the_file_sequentially_and_say_why(

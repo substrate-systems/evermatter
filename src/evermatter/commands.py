@@ -202,6 +202,7 @@ from . import skill_block as skill_block_module
 from . import source_closure as source_closure_module
 from . import source_coverage as source_coverage_module
 from . import speech_attach_schema as speech_attach_schema_module
+from . import speech_terms as speech_terms_module
 from . import state_paths as state_paths_module
 from . import structured_files as structured_files_module
 from . import topic_brief as topic_brief_module
@@ -7692,6 +7693,11 @@ def op_ask_memory(
             # The citations are decided under the purpose the search declared, as its hits were.
             with principal_module.declared_purpose_scope(purpose):
                 _cite_search_hits(vault_root, result["hits"])
+            if any(speech_terms_module.shows_transcript(hit) for hit in result["hits"]):
+                # Once per reply, not per hit: the terms are the vault's, the same beside every transcript.
+                field = speech_terms_module.reader_field(vault_root)
+                if field is not None:
+                    result[speech_terms_module.FIELD] = field
             read_next_action.attach(result, search=True)
     return recall_timing_module.completed(result, trace)
 
@@ -9847,6 +9853,15 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
         available = ocr_facts_module.ocr_text_available(frontmatter.get("extracted_by"))
         if available is not None:
             result["ocr_text_available"] = available
+    body = result.get("body")
+    if speech_terms_module.is_recording(frontmatter) and isinstance(body, str) and (
+        # A window's body is a stretch of the transcript; a whole body holds it under its heading, once extracted.
+        "window" in result or _preserve_module().extracted_text(body)
+    ):
+        # The reader gets the vault's terms beside the transcript, to resolve a misheard name.
+        field = speech_terms_module.reader_field(vault_root)
+        if field is not None:
+            result[speech_terms_module.FIELD] = field
     if capabilities_module.shows_links_by_title():
         result = _show_links_by_title(vault_root, result)
     return result

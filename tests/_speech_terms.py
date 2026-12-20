@@ -19,5 +19,5 @@ def save_terms(vault: Path, labels: list[str]) -> None:
             # A saved overlay lists its entries by key, so the zero-padded keys carry the order.
             proposal={"upsert": {f"term-{n:02d}": {"label": label} for n, label in enumerate(labels)}},
             expected_hash=current["content_hash"],
-            why="List the speech terms that the test decodes with.",
+            why="List the speech terms that the test reads with.",
         )
