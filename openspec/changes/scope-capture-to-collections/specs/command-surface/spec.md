@@ -21,7 +21,7 @@ For an unrestricted caller, `memory_settings` SHALL list every collection that c
 - **THEN** the show lists the collection by its memory reference with off, its meaning, what applies and who holds it
 
 ### Requirement: Settings never name a collection's title or path
-No `memory_settings` reply SHALL name a collection's title or manifest path. A reply SHALL name a collection by its memory reference. A restricted caller's show SHALL carry no collection value and no count of them. Its change or reset with a `collection` SHALL be refused with one fixed sentence that names no collection.
+No `memory_settings` reply SHALL name a collection's title or manifest path. A reply SHALL name a collection by its memory reference. A restricted caller's show SHALL carry no collection value and no count of them. Its change, reset or repair of collection values SHALL be refused with one fixed sentence that names no collection.
 
 #### Scenario: A restricted caller learns nothing about a collection
 - **WHEN** a restricted caller sets a value for a collection by title
@@ -39,18 +39,22 @@ No `memory_settings` reply SHALL name a collection's title or manifest path. A r
 - **THEN** the reply says that `work`'s off still applies
 
 ### Requirement: Settings resolve a collection themselves
-`change` SHALL resolve a collection by memory reference, `evermatter_id` or exact title. It SHALL refuse a name that matches no collection, and a title that matches several, naming the candidates by memory reference. `reset` SHALL take any collection id or memory reference that the overlay holds, whatever the context catalogue says or whether it can answer.
+`change` SHALL resolve a collection by memory reference, `evermatter_id` or exact title, from the collections and the store, never from the context catalogue. An id or memory reference SHALL resolve also for a collection in a store this process does not serve. `change` SHALL refuse a name that matches no collection, and a title that matches several, naming the candidates by memory reference. When the store cannot answer, `change` SHALL write nothing and name the retry.
 
 #### Scenario: Two collections share a title
 - **WHEN** the owner sets a value for a title that two collections carry
 - **THEN** nothing changes, and the reply names both candidates by memory reference and no title or path
 
-#### Scenario: A reset while the catalogue cannot answer
-- **WHEN** a collection carries advisory, the context catalogue is still building, and the owner resets the collection by its memory reference
-- **THEN** the value is removed, and the reply says what now applies
+#### Scenario: A change while the catalogue builds
+- **WHEN** the context catalogue is still building and the owner sets advisory for a collection by its title
+- **THEN** the tool finds the collection, and the overlay holds advisory for its id
+
+#### Scenario: A store read that fails
+- **WHEN** the owner sets a value for a collection by its title, and the store read fails
+- **THEN** nothing changes, and the reply says that the collection could not be checked and names the retry
 
 ### Requirement: Settings change a collection's value only where it can take effect
-`change` SHALL refuse a value above the vault-wide value, naming that value, and a value above the lowest value that the collection's chain gives, naming its holder. A collection's chain is the domains of the topics that its manifest declares. `reset` SHALL remove a value, including a stranded value, a value that could not be read, and an entry that names no collection.
+`change` SHALL refuse a value above the vault-wide value, naming that value. It SHALL also refuse a value above what the page rule gives the collection's manifest, naming its holder. `reset` SHALL take any collection id or memory reference that the overlay holds, whatever the context catalogue says or whether it can answer. It SHALL remove a stranded value, a value that could not be read, and an entry that names no collection.
 
 #### Scenario: A value above the collection's chain is refused
 - **WHEN** a collection's manifest declares the topic `health`, `health` carries advisory, and the owner sets silent for that collection
@@ -59,3 +63,36 @@ No `memory_settings` reply SHALL name a collection's title or manifest path. A r
 #### Scenario: A stranded collection value can be reset
 - **WHEN** the overlay holds a value for a collection id that no collection holds, and the owner resets it by its memory reference
 - **THEN** the value is removed and the show no longer lists it
+
+#### Scenario: A reset while the catalogue cannot answer
+- **WHEN** a collection carries advisory, the context catalogue is still building, and the owner resets the collection by its memory reference
+- **THEN** the value is removed, and the reply says what now applies
+
+### Requirement: Settings check a whole call before they write
+`memory_settings` SHALL check every part of a call before it writes any part. For a collection value, the check SHALL cover the registry's cap, a duplicate kind and match, the overlay hash, and a registry instance that the vault requires but has not assigned. A call that any part would refuse SHALL write nothing.
+
+#### Scenario: A mixed call that the cap refuses
+- **WHEN** the overlay holds as many entries as its cap, and one call changes the involvement level and sets a value for a collection with no entry
+- **THEN** the reply names the cap, and neither the involvement level nor the overlay changes
+
+### Requirement: The stale-change check covers only what the caller may learn
+For an unrestricted caller, the stale-change check SHALL cover each overlay entry as read: its kind, its match, and its value or the fact that it could not be read. It SHALL cover no state that the context catalogue derives. For a restricted caller, it SHALL cover no part of the overlay.
+
+#### Scenario: A catalogue build does not make settings stale
+- **WHEN** the owner was shown the settings, and the context catalogue then finishes a build that makes a collection value stranded
+- **THEN** the owner's next change is not refused as stale
+
+#### Scenario: A restricted caller is not told of a collection change
+- **WHEN** a restricted caller was shown the settings, and the owner then sets a collection's value
+- **THEN** the restricted caller's next change is not refused as stale
+
+### Requirement: Settings repair an unreadable collection settings file
+When the `capture-scopes` overlay's YAML fails to parse or its `entries` section is not a mapping, `memory_settings` `{"repair": "capture-scopes"}` SHALL write the newest kept version that reads, or an empty overlay when none reads. It SHALL keep its reason and history, and SHALL be refused while the overlay reads. Until then, a `reset` of a collection value SHALL be refused and SHALL name the repair.
+
+#### Scenario: A broken file is repaired
+- **WHEN** the overlay holds invalid YAML, an earlier kept version reads, and the owner calls the repair
+- **THEN** the overlay holds that kept version, and the reply says which values now apply
+
+#### Scenario: A readable file is not repaired
+- **WHEN** the overlay reads and the owner calls the repair
+- **THEN** nothing changes, and the reply says that the file can be read and names the reset

@@ -41,7 +41,7 @@ When the caller's view admits the domain registry and that registry cannot be re
 ## ADDED Requirements
 
 ### Requirement: Activation names collections only for an unrestricted caller
-The block SHALL name a lowered collection only for an unrestricted caller, after the domains. It SHALL name a collection by its memory reference, never by its title. A restricted caller's block SHALL carry no collection sentence and SHALL count none. The lead sentence SHALL also cover the collections named and the collections that declare a named domain's topic.
+For an unrestricted caller, the block SHALL name each overlay entry whose value is below the vault-wide value, after the domains, from the overlay alone. It SHALL name a collection by its memory reference, never by its title. A restricted caller's block SHALL carry no collection sentence and SHALL count none. The lead sentence SHALL also cover the collections named and the collections that declare a named domain.
 
 #### Scenario: A lowered collection is listed
 - **WHEN** the vault-wide value is silent, a collection carries off, and the caller is unrestricted
@@ -56,8 +56,12 @@ The block SHALL name a lowered collection only for an unrestricted caller, after
 - **THEN** the block carries the collection's memory reference and none of its title
 
 ### Requirement: A cleared list covers every scope
-When a caller holds an earlier `capture_scopes` block and no domain or collection that it may learn is lowered any more, activation SHALL serve the cleared marker once. The marker SHALL say that the settings the earlier block listed no longer apply, without naming a kind of scope, so that it stays true for a caller that may not learn every scope.
+When a caller holds an earlier `capture_scopes` block and no domain or collection that it may learn is lowered any more, activation SHALL serve the cleared marker once. The marker SHALL say that the settings the earlier block listed no longer apply, and SHALL name no kind of scope. It then stays true for a caller that may not learn every scope. An answer of the context catalogue SHALL NOT clear the block.
 
 #### Scenario: The last lowered collection is reset
 - **WHEN** an unrestricted caller holds a block that names one collection, and the owner resets that collection
 - **THEN** the next activation serves the cleared marker, and the one after serves nothing
+
+#### Scenario: A catalogue that answers no collection does not clear the list
+- **WHEN** an unrestricted caller holds a block that names a collection, and the context catalogue then answers that no collection exists
+- **THEN** the next activation does not serve the cleared marker, and the overlay entry still binds
