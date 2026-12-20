@@ -100,9 +100,10 @@ When a name belongs to the collection or appears on the row, prefix it with `row
 - **Planning collections** share the query engine and carry no ages. The agenda reads their dates.
 - **Legacy rows.** A row whose `updated_txn` equals the collection's legacy import checkpoint carries that checkpoint as `changed` with `changed_basis: "at_or_before"`. The checkpoint bounds the row's last change from above and is not the row's own time.
 - **File collections** report the age as unknown, never a file modification time.
+- **Derived collections** report the age as unknown too: the store keeps no write time for their rows.
 - **A caller whose field plan withholds any field** gets no `changed`, because a write to the withheld field would move it. The reply says ages are shown to readers of whole rows.
 
-**Edit ids.** An id names a released, usable edit version, so a row that the caller cannot edit whole gets none. Such a reader queries the row before it edits; the context-activation delta states who gets an id.
+**Edit ids.** An id names a released, usable edit version, so a row that the caller cannot edit whole gets none. Only the unrestricted owner can: a connector that limits the owner also confines its writes to the scopes the host grants. The context-activation delta states the rule. Any other reader queries the row before it edits.
 
 ### 5. The date-passed note reads types and times only
 
@@ -133,6 +134,7 @@ The new closed tokens are protocol values that this change defines: the `records
 - **Packets grow on strong routes.** A strong route adds at most `records_max_chars` charged characters beyond `max_chars`, and more serialized bytes than that. Task 4.6 measures charged characters and serialized packet bytes per turn before and after.
 - **A held-back link costs the age of rows with no link too.** A held-back link reads like one never saved, so a caller from whom egress can hold back a link gets `changed: "withheld"` on every row that does not show a single link value in each field that can hold a link. The records block shows no link, so it withholds ages from such a caller for a collection with a link field.
 - **A restricted reader can lose a preview.** When a reader cannot see every edit, a header keeps the query available without revealing write order.
+- **The query a restricted reader edits from has an open defect.** For another audience, and for the owner through a limiting connector on a collection with a link field, the `query_records` id still moves when only a held-back link changes. A probe on 2026-12-19 got `STALE_RECORD`. A separate change fixes it; this change does not.
 
 ## Migration Plan
 

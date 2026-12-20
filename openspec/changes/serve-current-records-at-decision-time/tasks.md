@@ -13,7 +13,7 @@
 
 - [x] 2.1 When the turn strongly reaches a collection, bound the `records` block by `records_max_chars` and charge it outside `used_chars`, as the skills catalogue is. Keep a block of weak routes only inside `max_chars`.
 - [x] 2.2 Pass `linked` into `records_digest.for_packet` at `commands.py:7946`. Classify a link from a turn-resolved Entity's page as strong, and keep every other link weak. Keep the shipped strong routes in `records_digest.py:58-60` unchanged.
-- [x] 2.3 Serve an edit id only on a row that the caller may edit whole, as the context-activation delta states. Lead a truncated entry with how many rows it shows and how many exist.
+- [x] 2.3 Serve an edit id only to the unrestricted owner, as the context-activation delta states. Lead a truncated entry with how many rows it shows and how many exist.
 - [x] 2.4 Add the `records_query` next step.
   1. Make `records_digest.for_packet` return its unserved and truncated strong reaches.
   2. Make `read_next_action.attach` hold `MAX_CHARS` while a strong Records reach exists.
@@ -26,9 +26,11 @@
   - a strong reach leaves the map, the slice and the leads unchanged, and the packet grows by at most the block's bound;
   - a turn-resolved Entity's link gives rows, and a link from another lead gives a header;
   - a cut read gives `records_query`, and its args, run as given, return the entry's rows and columns;
-  - a truncated entry names its shown and total counts, and the owner's rows carry ids that `edit_record` accepts;
+  - a truncated entry names its shown and total counts, and the unrestricted owner's rows carry ids that `edit_record` accepts;
   - another audience and the owner through a limited connector get rows without ids, and a hidden link edit leaves their preview unchanged;
-  - an unrestricted caller's file rows carry ids that `edit_record` accepts, and dataset rows carry none;
+  - the owner through a limited connector gets no id even on rows that carry their age;
+  - the unrestricted owner's file rows carry ids that `edit_record` accepts, another audience's carry none, and dataset rows carry none;
+  - a derived collection's entry says its ages are unknown, and its rows carry no id;
   - a weak route gives no records move, and its header stays inside `max_chars`;
   - a surface without the Records query gets no records move.
 
