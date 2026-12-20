@@ -390,7 +390,8 @@ class ReportingDetailMiddleware(Middleware):
         # authorization never sees (an unknown field, a missing argument) still carries the choice.
         caller = principal_module.resolve_mcp_principal()
         # Read inline, not on a worker thread: a reply that already holds the last request worker would wait for
-        # its own reporting line until timeout. The read is one lstat and at most 1 KiB.
+        # its own reporting line until timeout. The read resolves the owner's state path, then one lstat and at most
+        # 1 KiB; a vault on a slow mount pays that on the event loop.
         wording = reporting_detail.guidance(self.vault_root, caller=caller)
         return _rewrite_payload(result, lambda body: reporting_detail.with_guidance(body, wording))
 

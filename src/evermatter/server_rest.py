@@ -253,6 +253,8 @@ _OPENAPI_ERROR_SCHEMA = {
     "required": ["code", "message", "remediation"],
     "additionalProperties": False,
 }
+#: The owner's reporting choice that an outcome reply carries: how the agent tells the person about it.
+_OPENAPI_REPORTING_DETAIL = {"type": "string"}
 _OPENAPI_ERROR_ENVELOPE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -260,8 +262,7 @@ _OPENAPI_ERROR_ENVELOPE_SCHEMA = {
         "error": {"$ref": "#/components/schemas/Error"},
         "validation_state": {"const": "rejected"},
         "mutated": {"const": False},
-        # The owner's reporting choice: how the agent tells the person about this refusal.
-        "reporting_detail": {"type": "string"},
+        "reporting_detail": _OPENAPI_REPORTING_DETAIL,
     },
     "required": ["success", "error"],
     "additionalProperties": False,
@@ -293,6 +294,7 @@ def _openapi_success_schema(
             "properties": {
                 "success": {"const": True},
                 "data": result_schema,
+                "reporting_detail": _OPENAPI_REPORTING_DETAIL,
             },
             "required": ["success", "data"],
             "additionalProperties": False,
