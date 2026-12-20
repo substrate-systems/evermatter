@@ -202,8 +202,10 @@ def test_a_cold_store_title_read_joins_the_existing_corpus_warm(stored, builds, 
     with store_thread(stored):
         try:
             assert entered.wait(10)
-            with under_budget(), pytest.raises(page_names.PageTitlesWarming):
-                commands.op_read_memory(stored, path="Alpha")
+            # A date or decision read must not turn a retryable title lookup into a missing page.
+            for options in ({}, {"trajectory": True}, {"known_at": "2026-03-01"}, {"valid_at": "2026-03-01"}):
+                with under_budget(), pytest.raises(page_names.PageTitlesWarming):
+                    commands.op_read_memory(stored, path="Alpha", **options)
             assert builds == []
         finally:
             held.set()

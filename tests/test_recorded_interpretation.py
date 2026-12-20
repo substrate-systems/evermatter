@@ -9,7 +9,14 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_rederive import project, store_writer
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import commands, compiled_history, record_history, registry_history, semantic_index, semantic_units
+from evermatter import (
+    commands,
+    compiled_history,
+    record_history,
+    registry_history,
+    semantic_index,
+    semantic_units,
+)
 from evermatter.collection_store import preview, runtime
 from evermatter.governance.principal import library_scope
 from evermatter.vault_store import derivation, read, write
@@ -161,6 +168,11 @@ def seed_late_correction(stored, monkeypatch):  # noqa: F811
             _correct(stored, "Later correction.")
         finally:
             preview._BOUND.reset(token)
+        decision = (
+            "---\ntype: insight\ntitle: Sailing\n---\n# Sailing\n\n## Decision\n- id: ferry\n"
+            "- as_of: 2026-05-01\n- relations: depends_on: [[Observe#tide]]\n\nUse the ferry.\n"
+        )
+        write.commit(handle, put("Knowledge Base/Notes/Sailing.md", decision.encode()))
         # Finish the fixture writes before the server takes over its store thread.
         project(handle, stored)
         derivation.drain(stored, handle)
@@ -229,7 +241,8 @@ def test_reversal_separates_the_requested_day_from_the_store_cutoff(served, writ
     old, new = case.graph.claims
     start = old.status_timeline[0].valid_from
     change = new.status_timeline[0].valid_from
-    first = _page_source(f"## Claim\n- category: fact\n- id: host\n- as_of: {start}\n\n{old.object.value}")
+    # A store can prove a full path. Resolving a historical title through today's aliases would be unsafe.
+    first = _page_source(f"See [[{ALPHA}]].\n\n## Claim\n- category: fact\n- id: host\n- as_of: {start}\n\n{old.object.value}")
     monkeypatch.setattr(write, "timestamp", lambda: f"{start}T01:00:00Z")
     write.commit(writer, put(PAGE, first.encode()))
     monkeypatch.setattr(write, "timestamp", lambda: f"{change}T01:00:00Z")

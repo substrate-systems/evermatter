@@ -1661,54 +1661,6 @@ def test_wikilink_scanning_keeps_the_line_masker_for_ordinary_pages() -> None:
     )
 
 
-def _dispatch_sample(rows, bar):
-    import math
-
-    samples = sorted(row["total_ms"] for row in rows)
-    assert len(samples) == bar.min_samples
-    return {
-        "samples": len(samples), "errors": sum(row["outcome"] != "ok" for row in rows),
-        "p90_ms": samples[math.ceil(len(samples) * bar.percentile / 100) - 1],
-    }
-
-
-async def _date_reads(root, state, bar):
-    """Use a separate public client. The server ledger excludes process launch and client parsing."""
-    import os
-
-    from test_call_ledger import _rows
-    from test_recorded_interpretation import FIRST, PAGE
-
-    from benchmarks.collection_ingest.mcp_session import McpSession, isolated_env
-
-    options = {k: v for k, v in os.environ.items() if k.startswith("EVERMATTER_WRITER_LEASE_")}
-    options.update(EVERMATTER_STATE_ROOT=os.environ["EVERMATTER_STATE_ROOT"], EVERMATTER_DISABLE_FILE_WATCHER="1")
-    env = isolated_env(state=state, vault=root, server_root=_SCRIPTS.parent, extra=options)
-    ledger = Path(env["EVERMATTER_CALL_LEDGER_DIR"])
-    cases = {
-        "known_at": {"page": PAGE, "known_at": "2026-04-30"},
-        "valid_at": {"page": PAGE, "valid_at": "2026-04-30"},
-        "trajectory": {"page": "Sailing", "part": "trajectory"},
-    }
-    report = {}
-    async with McpSession(python=Path(sys.executable), state=state, env=env) as client:
-        for label, args in cases.items():
-            status, data, receipt = await client.call("read_page", args, journey="dates", step=label)
-            assert status == "ok" and data.get("status") == "available", (receipt, data)
-            if label == "known_at":
-                assert data["source"] == FIRST
-            elif label == "valid_at":
-                assert data["units"][-1]["text"] == "Later correction."
-            else:
-                assert data["steps"][0]["dependencies"][0]["text"] == "Later correction."
-            start = len(_rows(ledger))
-            for _ in range(bar.min_samples):
-                status, data, code, message = await client.invoke("read_page", args)
-                assert status == "ok" and data.get("status") == "available", (code, message, data)
-            report[label] = _dispatch_sample(_rows(ledger)[start:], bar)
-    return report
-
-
 def _seed_subject_hub(root, count):
     """Five units per note, six outbound links and half the notes on one shared Entity."""
     from test_vault_store_rederive import project, store_writer
@@ -1722,10 +1674,6 @@ def _seed_subject_hub(root, count):
         references = " ".join(f"[[{name[:-3]}]]" for name in paths[:500])
         puts = [
             write.PagePut(hub, b"---\ntype: entity\nentity_type: person\nstatus: active\n---\n# Harbour Pilot\n"),
-            write.PagePut("Knowledge Base/Notes/Sailing.md", (
-                "---\ntype: insight\ntitle: Sailing\n---\n# Sailing\n\n## Decision\n- id: ferry\n"
-                "- as_of: 2026-05-01\n- relations: depends_on: [[Observe#tide]]\n\nUse the ferry.\n"
-            ).encode()),
             write.PagePut(author, (
                 "---\ntype: insight\n---\n# Watch\n\n"
                 + "\n".join(f"- [fact] [[Harbour Pilot]] issued notice {i}." for i in range(120))
@@ -1776,6 +1724,69 @@ def _subject_plans(root, hub):
         return {"statements": len(statements), "plans": sorted(set(plans))}
 
 
+def _stdio_reader(root, state):
+    import os
+
+    from benchmarks.collection_ingest.mcp_session import McpSession, isolated_env
+
+    options = {k: v for k, v in os.environ.items() if k.startswith("EVERMATTER_WRITER_LEASE_")}
+    options.update(EVERMATTER_STATE_ROOT=os.environ["EVERMATTER_STATE_ROOT"], EVERMATTER_DISABLE_FILE_WATCHER="1")
+    env = isolated_env(state=state, vault=root, server_root=_SCRIPTS.parent, extra=options)
+    return McpSession(python=Path(sys.executable), state=state, env=env)
+
+
+async def _read_sample(client, args, label, bar, report):
+    """Warm the route, then count every call at the server boundary, excluding client time."""
+    import math
+
+    from test_call_ledger import _rows
+
+    status, data, receipt = await client.call("read_page", args, journey="read", step=label)
+    assert status == "ok", receipt
+    warm = data.get("about", data)
+    assert warm.get("status") == "available", warm.get("reasons")
+    ledger = Path(client.env["EVERMATTER_CALL_LEDGER_DIR"])
+    start = len(_rows(ledger))
+    for _ in range(bar.min_samples):
+        status, data, code, message = await client.invoke("read_page", args)
+        assert status == "ok" and data.get("about", data).get("status") == "available", (code, message, data)
+    rows = _rows(ledger)[start:]
+    samples = sorted(row["total_ms"] for row in rows)
+    assert len(samples) == bar.min_samples
+    report[label] = {
+        "samples": len(samples), "errors": sum(row["outcome"] != "ok" for row in rows),
+        "p90_ms": samples[math.ceil(len(samples) * bar.percentile / 100) - 1],
+    }
+    return warm
+
+
+async def _subject_reads(root, state, bar, hub, author):
+    report = {}
+    async with _stdio_reader(root, state) as client:
+        first = await _read_sample(client, {"page": hub, "part": "about"}, "first", bar, report)
+        second = await _read_sample(client, {
+            "page": hub, "part": "about", "options": {"relationship_after": first["next_after"]},
+        }, "continuation", bar, report)
+        inbound = await _read_sample(client, {"page": author, "part": "about"}, "author", bar, report)
+        assert all(len(batch["units"]) == 50 for batch in (first, second, inbound))
+        assert not ({row["unit_ref"] for row in first["units"]} & {row["unit_ref"] for row in second["units"]})
+    return report
+
+
+async def _date_reads(root, state, bar):
+    from test_recorded_interpretation import FIRST, PAGE
+
+    report = {}
+    async with _stdio_reader(root, state) as client:
+        earlier = await _read_sample(client, {"page": PAGE, "known_at": "2026-04-30"}, "known_at", bar, report)
+        assert earlier["source"] == FIRST
+        current = await _read_sample(client, {"page": PAGE, "valid_at": "2026-04-30"}, "valid_at", bar, report)
+        assert current["units"][-1]["text"] == "Later correction."
+        choices = await _read_sample(client, {"page": "Sailing", "part": "trajectory"}, "trajectory", bar, report)
+        assert choices["steps"][0]["dependencies"][0]["text"] == "Later correction."
+    return report
+
+
 @pytest.mark.timeout(1200)
 @pytest.mark.parametrize("count", (N_NOTES, 20_000))
 def test_subject_dispatch_stays_bounded_at_a_shared_entity(
@@ -1784,41 +1795,20 @@ def test_subject_dispatch_stays_bounded_at_a_shared_entity(
     """Measure the ordinary dispatch boundary on first, continuation and high fan-out reads."""
     import asyncio
 
-    from test_call_ledger import _rows
-    from test_consolidated_tools import _build, _tool
     from test_recorded_interpretation import seed_late_correction
     from test_vault_store_migration import migrate_apply
 
     from evermatter.request_latency_contract import load_contract
 
     assert migrate_apply(store_vault) == 0
-    seed_late_correction(store_vault, monkeypatch)
     (hub, author), counts = _seed_subject_hub(store_vault, count)
     bar = load_contract().bar("watch-ordinary")
-    dates = asyncio.run(_date_reads(store_vault, ledger_dir.parent / "stdio", bar))
-    request.node.user_properties.append(("date_reads", json.dumps(dates)))
-    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(store_vault))
-    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
-    mcp = _build(monkeypatch)
-
-    def page(args):
-        result = _tool(mcp, "read_page", {"part": "about", **args})
-        about = result.get("about", {})
-        assert about.get("status") == "available", (result.get("error"), about.get("reasons"))
-        assert len(about["units"]) == 50
-        return about
-
-    first = page({"page": hub})
-    second = {"page": hub, "options": {"relationship_after": first["next_after"]}}
-    assert not ({row["unit_ref"] for row in first["units"]}
-                & {row["unit_ref"] for row in page(second)["units"]})
-    page({"page": author})
-    report = {"counts": counts, **_subject_plans(store_vault, hub)}
-    for label, args in (("first", {"page": hub}), ("continuation", second), ("author", {"page": author})):
-        before = len(_rows(ledger_dir))
-        for _ in range(bar.min_samples):
-            page(args)
-        report[label] = _dispatch_sample(_rows(ledger_dir)[before:], bar)
+    samples = asyncio.run(_subject_reads(store_vault, ledger_dir.parent / "stdio", bar, hub, author))
+    report = {"counts": counts, **_subject_plans(store_vault, hub), **samples}
     request.node.user_properties.append(("subject_read", json.dumps(report)))
-    for sample in (report["first"], report["continuation"], report["author"], *dates.values()):
+    # Keep the baseline store identical until all existing routes have run.
+    seed_late_correction(store_vault, monkeypatch)
+    dates = asyncio.run(_date_reads(store_vault, ledger_dir.parent / "dates", bar))
+    request.node.user_properties.append(("date_reads", json.dumps(dates)))
+    for sample in (*samples.values(), *dates.values()):
         assert not sample["errors"] and sample["p90_ms"] <= bar.threshold_ms, (report, dates)

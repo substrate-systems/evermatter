@@ -615,7 +615,7 @@ def _recorded_image(
 
 def recorded(root: Path, *, path: str, known_at: str) -> dict[str, Any]:
     """Select one interpretation in the current path life, without resolving links against today's pages."""
-    from . import commands
+    from . import commands, find
     from .cli_ops import OpError
     from .collection_store.connection import CollectionStoreError, CollectionStoreUnavailable
     from .governance import egress
@@ -664,6 +664,8 @@ def recorded(root: Path, *, path: str, known_at: str) -> dict[str, Any]:
             }
     except request_budget.ReadBudgetExhausted:
         return {**base, "status": "incomplete"}
+    except find.RetrievalIndexWarming:
+        raise
     except (
         ValueError, provenance.OriginError, OSError, sqlite3.Error, OpError,
         CollectionStoreError, CollectionStoreUnavailable,

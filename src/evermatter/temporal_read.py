@@ -285,7 +285,7 @@ def read_page(
             caller = context_views.CallerView.current(root)
             try:
                 current = commands.read_memory_stored(root, path=path, follow_corrections=False)
-            except (ValueError, OpError):
+            except ValueError:
                 return unavailable
             if not current.get("content_hash") or not caller.sees(current["path"]):
                 return unavailable
@@ -302,6 +302,7 @@ def read_page(
     except request_budget.ReadBudgetExhausted:
         return {"status": "incomplete", "reasons": ["read budget exhausted"]}
     except find.RetrievalIndexWarming:
-        return {"status": "pending"}
+        # Keep the resolver's retry hint. The page may be available as soon as the title index is ready.
+        raise
     except (OSError, sqlite3.Error, graph.GraphSnapshotUnavailable, OpError):
         return unavailable

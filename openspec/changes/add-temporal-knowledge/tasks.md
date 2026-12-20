@@ -16,7 +16,7 @@
 
 - [x] 3.1 Verify same-page decision history with a fictional fixture. Test withheld targets, truncation, a date without a rationale and open options before a decision.
 - [ ] 3.2 Measure hosted dispatch at the store target through the middleware ledger. Verify coverage and compare existing routes with baseline.
-- [ ] 3.3 Start with one real client read of a late correction. Then verify hostile inputs and record outcomes and cost.
+- [x] 3.3 Start with one real client read of a late correction. Then verify hostile inputs and record outcomes and cost.
 - [ ] 3.4 Run the full corpus and gates, add a user note and get a blind review of the finished patch.
 - [ ] 3.5 Merge after the subject read, release and verify the installed read paths.
 - [ ] 3.6 Synchronize the canonical specifications and archive the change.
