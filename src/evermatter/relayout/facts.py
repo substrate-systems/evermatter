@@ -13,7 +13,6 @@ from pathlib import Path
 import yaml
 
 from .. import fold_leaf, memory_refs, originals, vault
-from ..cli_ops import OpError
 from ..find_types import ParsedPage
 from ..governance import membership
 
@@ -32,6 +31,15 @@ CONTAINER_PATH_KEYS = ("parent_path", "parent_page", "artifact_path")
 #: descriptor's artifact, and the data file of a dataset card (the companion registry binds both).
 # nosemgrep: ep-word-set -- closed pointer-field names of the companion registry, not vocabulary.
 COMPANION_FIELDS = (f"{originals.GOVERNANCE_COMPANION}.{originals.NESTED_PATH_KEY}", "data_file")
+
+
+class FrontmatterUnread(Exception):
+    """A page whose frontmatter the parser refuses. The inventory collects these so one refusal names every page."""
+
+    def __init__(self, path: str, reason: str) -> None:
+        super().__init__(f"{path}: {reason}")
+        self.path = path
+        self.reason = reason
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,13 +106,10 @@ def read_fact(path: str, data: bytes | None) -> PageFact:
     # A text-mode read translates newlines before it parses; the bytes path parses the same text.
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     try:
-        # The lenient reader returns {} for a value YAML cannot construct; a plan must name the page instead.
         frontmatter, body, block = vault.parse_frontmatter(text, reject_invalid_values=True)
-    except ValueError as error:  # an impossible date, such as 2026-99-99, or a header past the reader's bounds
-        raise OpError(
-            "RELAYOUT_FRONTMATTER",
-            f"{path}: its frontmatter does not read ({error}). Fix it, then run relayout --plan again.",
-        ) from error
+    except vault.FrontmatterError as error:
+        # The reader's reason excludes the rejected value, which can contain a secret.
+        raise FrontmatterUnread(path, str(error)) from None
     pointers: list[tuple[str, str]] = []
     for key in originals.SCALAR_POINTERS:
         value = frontmatter.get(key)

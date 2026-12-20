@@ -352,20 +352,83 @@ def test_a_page_in_a_notes_folder_that_no_type_owns_keeps_its_path_and_is_report
     assert items(report["unregistered_notes_folders"]) == [{"folder": "Misc stuff", "files": 1}]
 
 
-def test_a_page_directly_in_notes_moves_to_the_root_and_the_notes_hub_is_named(vault, capsys):
-    """A root vault has no Notes level; the nested hub would take the top index's name there, so the plan names it."""
+def test_a_page_directly_in_notes_moves_to_the_root_and_the_notes_hub_is_retired(vault, capsys):
+    """A root vault has no Notes level, so the plan removes the hub and still lists any other navigation page there."""
     notes = vault / KB / "Notes"
     (notes / "Loose thought.md").write_text("---\ntype: insight\ntitle: Loose thought\n---\nOutside its area.\n")
     (notes / "Untyped jotting.md").write_text("A note with no type.\n")
     (notes / "index.md").write_text("# Notes — Index\n")
+    (notes / "log.md").write_text("# Notes log\n")
     report = full_report(capsys, vault)
 
     assert move_of(report, f"{KB}/Notes/Loose thought.md")["new_path"] == "Loose thought.md"
     assert move_of(report, f"{KB}/Notes/Untyped jotting.md")["new_path"] == "Untyped jotting.md"
-    assert move_of(report, f"{KB}/Notes/index.md")["new_path"] == "Notes/index.md"
-    assert items(report["kept_in_notes"]["pages"]) == [f"{KB}/Notes/index.md"]
+    assert items(report["retired_pages"]["pages"]) == [f"{KB}/Notes/index.md"]
+    assert not [move for move in items(report["moves"]["folder_only"]) if move["current_path"] == f"{KB}/Notes/index.md"]
+    assert items(report["kept_in_notes"]["pages"]) == [f"{KB}/Notes/log.md"]
     assert items(report["moved_from_notes"]["pages"]) == [f"{KB}/Notes/Loose thought.md", f"{KB}/Notes/Untyped jotting.md"]
     assert "generated navigation pages that keep a Notes folder at the vault root: 1" in report["outcome"]
+    assert report["counts"]["retired_files"] == 1 and "removes the nested Notes hub" in report["outcome"]
+
+
+def test_no_navigation_page_keeps_a_notes_folder_when_the_hub_is_the_only_one(vault, capsys):
+    (vault / KB / "Notes" / "index.md").write_text("# Notes — Index\n")
+    report = full_report(capsys, vault)
+
+    assert items(report["retired_pages"]["pages"]) == [f"{KB}/Notes/index.md"]
+    assert items(report["kept_in_notes"]["pages"]) == []
+    assert report["counts"]["pages_kept_in_notes"] == 0
+    assert "keep a Notes folder" not in report["outcome"]
+
+
+def test_a_link_to_the_retired_hub_that_the_plan_cannot_turn_into_text_is_reported(vault, capsys):
+    """A frontmatter link or a link from outside the managed folder to the removed hub would dangle, so the plan says so."""
+    notes = vault / KB / "Notes"
+    (notes / "index.md").write_text("# Notes — Index\n")
+    (notes / "Reader.md").write_text('---\ntype: insight\ntitle: Reader\nrelated: "[[Notes/index]]"\n---\nBody.\n')
+    (vault / "Reference" / "Pointer.md").write_text("Start at [[Knowledge Base/Notes/index]].\n")
+    report = full_report(capsys, vault)
+
+    failures = report["diagnostics"]["pointer_failures"]
+    assert [(failure["page"], failure["value"]) for failure in failures] == [(f"{KB}/Notes/Reader.md", "Notes/index")]
+    assert "remove this link first" in failures[0]["reason"]
+    (outside,) = [link for link in items(report["outside_content"]["links_into_managed_folder"]) if link["page"] == "Reference/Pointer.md"]
+    assert (outside["new_target"], outside["breaks"]) == (None, True)
+
+
+def test_a_span_edited_after_the_move_keeps_its_edit_when_the_revert_relinks_the_others():
+    """The revert finds each unlinked hub span by its place in an untouched page and by its surroundings in an edited one."""
+    from dataclasses import asdict
+
+    from evermatter.relayout import repoint, reverse_links
+    from evermatter.relayout.links import LinkEdit
+
+    page = "Harbour log.md"
+    link = "[[Notes/index|the hub]]"
+    original = f"Start here.\n\nFirst read {link} before the trip.\n\nThen after the chart, see {link} again.\n".encode()
+    text = original.decode()
+    edits = [
+        LinkEdit(page, "body", link, "the hub", start, unlinks=True)
+        for start in (text.index(link), text.rindex(link))
+    ]
+    moved, inverse = repoint.prepare(page, original, links=edits, pointers=[])
+    image = reverse_links.capture_links(moved, edits, inverse)
+    recorded = reverse_links.RecordedLinks.read(page, image, [asdict(edit) for edit in inverse])
+
+    def relinked(body: str) -> str:
+        found, lost = recorded.relinks(body.encode(), body)
+        assert lost == ()
+        return repoint._splice(page, body, found)[0]
+
+    assert relinked(moved.decode()) == text
+    assert relinked("A line added later.\n" + moved.decode()) == "A line added later.\n" + text
+    both_edited = moved.decode().replace("First read the hub", "First read my own words")
+    assert relinked(both_edited) == both_edited.replace("see the hub again", f"see {link} again")
+    nearby_edit = moved.decode().replace("before the trip", "after the trip")
+    assert recorded.relinks(nearby_edit.encode(), nearby_edit)[1]
+    # Two copies of the same surroundings cannot say which span was the unlinked one, so the revert names the page.
+    doubled = moved.decode() * 2
+    assert recorded.relinks(doubled.encode(), doubled)[1] != ()
 
 
 def test_the_obsidian_config_location_is_reported_for_each_place_it_can_be(tmp_path, capsys):
@@ -495,14 +558,48 @@ def test_a_page_whose_frontmatter_does_not_read_fails_the_plan_and_names_the_fix
     assert "frontmatter does not read" in failure["reason"] and "repeated key" in failure["reason"]
 
 
-def test_a_page_with_an_impossible_date_refuses_the_plan_by_name():
-    """The lenient reader turns an impossible date into empty front matter; the plan must stop and name the page."""
-    from evermatter.relayout import facts
+def test_a_frontmatter_value_that_raises_a_key_error_names_its_page_instead_of_crashing_the_plan(vault, capsys):
+    """`!!bool maybe` raises KeyError, which the plan did not catch, so it ended in a traceback with no page named."""
+    page = f"{KB}/Notes/Insights/maybe-flag.md"
+    (vault / page).write_text("---\ntype: insight\ntitle: Maybe flag\nready: !!bool maybe\n---\n\nBody.\n", encoding="utf-8")
 
-    page = b"---\ntitle: Scan\nevidence_file: Evidence/scan.pdf\nupdated: 2026-02-30\n---\n\nBody.\n"
-    with pytest.raises(OpError) as refused:
-        facts.read_fact("Notes/scan.md", page)
-    assert refused.value.code == "RELAYOUT_FRONTMATTER" and "Notes/scan.md" in str(refused.value)
+    code, out, err = run(capsys, vault)
+
+    assert (code, out) == (1, "")
+    assert "RELAYOUT_FRONTMATTER" in err and page in err and "its YAML type cannot hold" in err
+
+
+def test_one_refusal_names_every_page_whose_frontmatter_does_not_read_inside_and_outside_the_managed_folder(vault, capsys):
+    """The plan stopped at the first such page, so an owner with several ran it once per page."""
+    inside = f"{KB}/Notes/Insights/maybe-flag.md"
+    dated = f"{KB}/Notes/Insights/impossible-date.md"
+    outside = "Reference/impossible-date.md"
+    (vault / inside).write_text("---\nready: !!bool maybe\n---\n\nBody.\n", encoding="utf-8")
+    (vault / dated).write_text("---\nreviewed: 2026-99-99\n---\n\nBody.\n", encoding="utf-8")
+    (vault / outside).parent.mkdir(exist_ok=True)
+    (vault / outside).write_text("---\nreviewed: 2026-99-99\n---\n\nBody.\n", encoding="utf-8")
+
+    code, _out, err = run(capsys, vault)
+
+    assert code == 1
+    assert "(3)" in err
+    assert all(page in err for page in (inside, dated, outside))
+
+
+def test_the_frontmatter_refusal_lists_a_bounded_number_of_pages_and_counts_the_rest(vault, capsys):
+    """A vault with thousands of bad pages must not print thousands of lines; the refusal shows the sample limit and the count."""
+    from evermatter.relayout.sampled import SAMPLE_LIMIT
+
+    total = SAMPLE_LIMIT + 5
+    folder = vault / KB / "Notes" / "Insights"
+    for number in range(total):
+        (folder / f"flag-{number:03}.md").write_text("---\nready: !!bool maybe\n---\n\nBody.\n", encoding="utf-8")
+
+    code, _out, err = run(capsys, vault)
+
+    assert code == 1
+    assert f"({total})" in err and "and 5 more" in err
+    assert err.count("its YAML type cannot hold") == SAMPLE_LIMIT
 
 
 def test_a_refused_value_is_not_quoted_in_the_plan_error():
@@ -510,7 +607,7 @@ def test_a_refused_value_is_not_quoted_in_the_plan_error():
     from evermatter.relayout import facts
 
     page = b"---\ntitle: Scan\napi_key: !!int sk-example-not-a-number\n---\n\nBody.\n"
-    with pytest.raises(OpError) as refused:
+    with pytest.raises(facts.FrontmatterUnread) as refused:
         facts.read_fact("Notes/scan.md", page)
     # A logged traceback prints every chained cause, so the refusal must not carry the quoting error either.
     assert "sk-example" not in "".join(traceback.format_exception(refused.value))

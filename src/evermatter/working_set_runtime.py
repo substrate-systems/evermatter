@@ -43,6 +43,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -53,7 +54,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date
 from functools import wraps
 from pathlib import Path
@@ -87,6 +88,41 @@ CACHE_SIZE = 16
 _PACKET_WARNING_EMITTED = False
 _SLICE_WARNING_EMITTED = False
 _RELEASED_CORPUS_TASKS_WARNING_EMITTED = False
+_COALESCE_WARNING_EMITTED = False
+
+#: The least time between the end of one background build of a job and the start of its next (`_schedule_build`).
+#: 30 s is longer than the gap between builds that a burst of saves starts, so a burst folds into one build
+#: per gap, and shorter than the usual quiet gap between bursts, so a lone save waits for nothing.
+WARM_COALESCE_SECONDS = 30.0
+WARM_COALESCE_ENV = "EVERMATTER_WARM_COALESCE_SECONDS"
+#: The setting's ceiling, ten default gaps: a gap is lag that every save pays, so a mistyped hour must not hold the maps
+#: behind. When it fires wrongly, an operator who wanted a longer gap gets 300 s and one warning; only CPU pays.
+WARM_COALESCE_MAX_SECONDS = 300.0
+
+
+def warm_coalesce_seconds() -> float:
+    """The coalescing gap in seconds: `EVERMATTER_WARM_COALESCE_SECONDS`, read at each call.
+
+    Unset means `WARM_COALESCE_SECONDS`; a value that is not a finite number of seconds, 0 or more, means it too.
+    A value above `WARM_COALESCE_MAX_SECONDS` means that ceiling. 0 starts every build at once, as before
+    coalescing. It takes `_CACHE_LOCK` to warn once, so call it outside that lock.
+    """
+    global _COALESCE_WARNING_EMITTED
+    raw = os.environ.get(WARM_COALESCE_ENV)
+    if raw is None:
+        return WARM_COALESCE_SECONDS
+    try:
+        seconds = float(raw)
+    except ValueError:
+        seconds = math.nan
+    if math.isfinite(seconds) and 0.0 <= seconds <= WARM_COALESCE_MAX_SECONDS:
+        return seconds
+    used = WARM_COALESCE_MAX_SECONDS if math.isfinite(seconds) and seconds > 0.0 else WARM_COALESCE_SECONDS
+    with _CACHE_LOCK:
+        if not _COALESCE_WARNING_EMITTED:
+            log.warning("invalid %s; using %s", WARM_COALESCE_ENV, used)
+            _COALESCE_WARNING_EMITTED = True
+    return used
 
 
 def activation_packet_mode() -> str:
@@ -140,7 +176,9 @@ def activation_released_corpus_tasks() -> bool:
     return False
 
 
-_DEFERRED_BUILDS: ContextVar[dict[Path, str] | None] = ContextVar(
+#: The activation index builds a request holds back (`defer_index_refreshes`): each vault's first freshness key,
+#: and whether any of its triggers was cold.
+_DEFERRED_BUILDS: ContextVar[dict[Path, tuple[str, bool, float]] | None] = ContextVar(
     "activation_deferred_index_builds", default=None
 )
 
@@ -206,7 +244,7 @@ def defer_index_refreshes() -> Iterator[None]:
     if _DEFERRED_BUILDS.get() is not None:
         yield
         return
-    pending: dict[Path, str] = {}
+    pending: dict[Path, tuple[str, bool, float]] = {}
     repairs: set[Path] = set()
     token = _DEFERRED_BUILDS.set(pending)
     repair_token = _DEFERRED_LEXICAL_REPAIRS.set(repairs)
@@ -215,9 +253,9 @@ def defer_index_refreshes() -> Iterator[None]:
     finally:
         _DEFERRED_BUILDS.reset(token)
         _DEFERRED_LEXICAL_REPAIRS.reset(repair_token)
-        for root, stamp in pending.items():
+        for root, (stamp, cold, at) in pending.items():
             try:
-                _schedule_build(root, freshness_stamp=stamp)
+                _schedule_build(root, freshness_stamp=stamp, cold=cold, triggered_at=at)
             except Exception:  # noqa: BLE001 - optional dispatch cannot replace the earned result
                 log.warning("deferred activation refresh could not start", exc_info=True)
         if repairs:
@@ -303,7 +341,35 @@ def background_build_state(vault_root: Path) -> dict[str, object]:
 
 _CACHE_LOCK = threading.Lock()
 _PACKET_CACHE: OrderedDict[tuple, tuple[dict[str, Any], tuple[str, str]]] = OrderedDict()
+#: Each vault's one background slot: the thread that runs its pending jobs (`_run_slot`), one at a time.
 _BUILDS: dict[Path, threading.Thread] = {}
+
+
+@dataclass(slots=True)
+class _Pending:
+    """A job's one pending build: what its newest trigger asked for (`_schedule_build`)."""
+
+    #: The newest trigger's job; None runs the activation index pass.
+    job: Callable[[], None] | None
+    #: The newest non-empty freshness key a trigger brought; the index pass records it.
+    stamp: str
+    #: When the trigger that brought `stamp` came, by `time.monotonic()`: a deferred trigger keeps its own time.
+    stamp_at: float
+    #: When the entry was made, by `time.monotonic()`.
+    since: float
+    #: When the first cold trigger came, or None while no trigger was cold.
+    cold_since: float | None
+
+
+#: The jobs each vault's slot still owes, by label: at most one each, replaced by every trigger.
+_PENDING: dict[Path, dict[str, _Pending]] = {}
+#: When each job's last build in a vault's slot ended, by label: its next build waits out its gap from there.
+_JOB_ENDS: dict[Path, dict[str, float]] = {}
+#: When the key of each job's last build taken from the slot arrived, by label: a trigger held back to its request's
+#: end that brings an older key than that build's is already covered by it.
+_TAKEN_STAMPS: dict[Path, dict[str, float]] = {}
+#: Wakes a slot thread that waits out a gap: a trigger or a stop may change what it runs next.
+_SLOT_WAKE = threading.Condition(_CACHE_LOCK)
 #: When the build in a vault's slot started, which job it runs, and how the last ones failed.
 _BUILD_RECORD = build_record.BuildRecord()
 _BUILD_SHUTDOWNS: dict[Path, threading.Event] = {}
@@ -1146,6 +1212,9 @@ def reset_caches_for_tests(*, packets_only: bool = False) -> None:
             return
         _BUILDS.clear()
         _BUILD_SHUTDOWNS.clear()
+        _PENDING.clear()
+        _JOB_ENDS.clear()
+        _TAKEN_STAMPS.clear()
         _REEMBED_SCHEDULED.clear()
         _INLINE_LOCKS.clear()
         _STAMP_CHECKPOINTS.clear()
@@ -1160,6 +1229,7 @@ def ensure_index(
     visible: Callable[[str], bool] | None = None,
     registry_visible: bool = True,
     warm_wait: Callable[[], float] | None = None,
+    abstains_on_lag: bool = False,
 ) -> tuple[str, working_set_index.WorkingSetIndex | None, bool]:
     """Return a usable, current index — or say why there is not one yet.
 
@@ -1177,6 +1247,8 @@ def ensure_index(
     is behind only by pages that reader may not see is not stale for it. A
     project-registry edit is no page, so it stays a lag for every such reader
     unless its view omits what the registry defines (`registry_visible=False`).
+    `abstains_on_lag` says that reader answers warming while it lags, so the
+    background build it schedules for that lag starts without waiting out its gap.
     """
     if working_set_index.disabled():
         return DISABLED, None, False
@@ -1205,7 +1277,7 @@ def ensure_index(
         return UNAVAILABLE, None, False
     if not index.anchors():
         if _managed():
-            _schedule_build(root, freshness_stamp=freshness_stamp)
+            _schedule_build(root, freshness_stamp=freshness_stamp, cold=True)
             build_record.note_warming(build_record.WAITING_ON_ACTIVATION_INDEX, background_build_state(root))
             return WARMING, None, False
         with _inline_lock(root.absolute()):
@@ -1230,15 +1302,16 @@ def ensure_index(
         or _store_readable_again(root, index)
     ):
         built_at = index.freshness_stamp()
-        refreshed = refresh_index(index, freshness_stamp=freshness_stamp)
+        # A managed refresh never lands inside the request, so its reader's lag is decided before it is scheduled:
+        # a reader that answers warming on the lag has nothing to serve until that build lands.
+        lags = None
+        if visible is not None and _managed():
+            lags = _view_lags(root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
+        refreshed = refresh_index(index, freshness_stamp=freshness_stamp, cold=abstains_on_lag and bool(lags))
         if not refreshed and visible is not None:
-            # The anchors packet serves the path-less project anchors to every reader
-            # (`anchor_visible`), so only a caller that omits them may ignore an edit.
-            registry_lag = registry_changed and registry_visible
-            pages_moved = bool(freshness_stamp) and built_at != freshness_stamp
-            return READY, index, registry_lag or (
-                pages_moved and not lag_is_withheld(root, built_at, visible)
-            )
+            if lags is None:
+                lags = _view_lags(root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
+            return READY, index, lags
         return READY, index, not refreshed
     if _managed():
         _schedule_reembed(root, index, freshness_stamp=freshness_stamp)
@@ -1279,6 +1352,18 @@ def _remember_stamp(
         _STAMP_CHECKPOINTS.move_to_end(key)
         while len(_STAMP_CHECKPOINTS) > STAMP_CHECKPOINT_LIMIT:
             _STAMP_CHECKPOINTS.popitem(last=False)
+
+
+def _view_lags(
+    root: Path, built_at: str, freshness_stamp: str, registry_lag: bool, visible: Callable[[str], bool]
+) -> bool:
+    """Whether a restricted reader sees an index built at `built_at` as behind `freshness_stamp`.
+
+    The anchors packet serves the path-less project anchors to every reader (`anchor_visible`), so only a
+    caller that omits them may ignore a project-registry edit: `registry_lag` says whether this one may not.
+    """
+    pages_moved = bool(freshness_stamp) and built_at != freshness_stamp
+    return registry_lag or (pages_moved and not lag_is_withheld(root, built_at, visible))
 
 
 def lag_is_withheld(root: Path, built_at: str, visible: Callable[[str], bool]) -> bool:
@@ -2856,16 +2941,17 @@ def _names_title(
     return False
 
 
-def refresh_index(index: working_set_index.WorkingSetIndex, *, freshness_stamp: str = "") -> bool:
+def refresh_index(index: working_set_index.WorkingSetIndex, *, freshness_stamp: str = "", cold: bool = False) -> bool:
     """Bring a stale index up to the current vault state; False when it could not.
 
     A managed runtime hands the walk to the background thread, so the request
     thread reports `index_stale` rather than paying for work it did not budget
-    for. An unmanaged runtime has no background worker to wait for and does the
+    for; `cold` starts that walk without its gap (`_schedule_build`). An
+    unmanaged runtime has no background worker to wait for and does the
     update inline — the honest trade for a single-user install.
     """
     if _managed():
-        _schedule_build(index.vault_root, freshness_stamp=freshness_stamp)
+        _schedule_build(index.vault_root, freshness_stamp=freshness_stamp, cold=cold)
         return False
     try:
         result = index.update(freshness_stamp=freshness_stamp or None)
@@ -2896,6 +2982,7 @@ def stop_builds(vault_root: Path) -> None:
         stop = _BUILD_SHUTDOWNS.get(Path(vault_root).absolute())
         if stop is not None:
             stop.set()
+            _SLOT_WAKE.notify_all()  # a slot waiting out a gap drops its pending builds now
 
 
 def join_builds(vault_root: Path) -> None:
@@ -2918,81 +3005,165 @@ def _warm_index(root: Path, freshness_stamp: str, stop: threading.Event | None) 
         )
 
 
+def _ready_at(entry: _Pending, ended: float | None, gap: float) -> float:
+    """When a pending build may start: at once when cold, else a gap after its own job's last build ended."""
+    if entry.cold_since is not None:
+        return entry.cold_since
+    return entry.since if ended is None else max(entry.since, ended + gap)
+
+
 def _schedule_build(
     vault_root: Path,
     *,
     freshness_stamp: str = "",
     job: Callable[[], None] | None = None,
     label: str = "activation index",
+    cold: bool = False,
+    triggered_at: float | None = None,
 ) -> None:
-    """Single-flight a cold or stale build away from the request thread.
+    """Run a cold or stale build away from the request thread, in the vault's one background slot.
 
     The build records the freshness key it was scheduled for, exactly as the
     unmanaged inline update does. Without it the catalogue never stops reading
     as stale: every request reports `index_stale` and, with no build in flight,
-    schedules another whole-vault walk. The walk starts after the key was read,
-    so what it writes is at least as new as the key it records; a vault that
-    moved again in between simply reads as stale once more. A build already in
-    flight keeps its own key, and the next request decides whether that was
-    enough.
+    schedules another whole-vault walk.
+
+    Each job, by `label`, has at most one pending build. A trigger replaces it
+    with its own job and the newest freshness key a trigger brought, so the
+    build that runs records that key. The walk starts after every trigger it
+    folds read its key, so what it writes is at least as new as the key it
+    records. A trigger while the job's build runs leaves one pending rerun, so
+    a save that the running walk missed is folded by the next one.
+
+    The slot's one thread runs one pending build at a time, in the order they
+    became ready. A build is ready at once when it is `cold`, because its
+    requests have nothing to serve or abstain until it lands: an index without
+    anchors, a catalogue never built, a map never published, or a restricted
+    caller that would answer warming. Any other build is ready once
+    `warm_coalesce_seconds()` has passed since its own job's last build ended,
+    so a burst of saves folds into one build per gap. The cost is freshness,
+    not answers: requests keep serving what is stored and mark it stale. A
+    save therefore reaches what a job serves within the rest of that job's
+    running build, its gap, the build holding the slot when the gap ends, one
+    build of each other job and its own build. A cold trigger waits only for
+    the build holding the slot and one build of each other job that became
+    ready before it. A stop drops every pending build and wakes the slot.
 
     `job` replaces the activation index pass with a sibling sidecar's own; the
     context catalogue passes its fold here so both share one slot per vault, one
     shutdown binding and one thread name, and the fold reads cancellation through
     `foreground_priority.check_cancelled`.
-    A custom job writes its own sidecar, not the evidence `defer_index_refreshes`
-    holds back for the request, so it is dispatched at once. `label` names the
-    job in the log.
+    Inside `defer_index_refreshes`, an activation index trigger is held until
+    the request ends, and keeps the time it came (`triggered_at`): a request
+    that ends late must not replace a newer key that another request brought. A custom job writes its own sidecar, not the evidence that
+    the request holds back, so it is dispatched at once. `label` names the job
+    in the log and in `background_build_state`.
     """
     root = Path(vault_root).absolute()
-    from . import foreground_priority
-
-    pending = _DEFERRED_BUILDS.get()
+    deferred = _DEFERRED_BUILDS.get()
+    if deferred is not None and job is None:
+        # Before the slot: a build that would start now could rewrite the evidence this request still reads.
+        # A request keeps the first key it read, as main's single-flight owner did, and that key's time.
+        held, was_cold, held_at = deferred.get(root, ("", False, 0.0))
+        if held or not freshness_stamp:
+            deferred[root] = (held, was_cold or cold, held_at)
+        else:
+            deferred[root] = (freshness_stamp, was_cold or cold, time.monotonic())
+        return
+    gap = warm_coalesce_seconds()  # outside the lock: its warning takes it
     with _CACHE_LOCK:
         stop = _BUILD_SHUTDOWNS.get(root)
-        if (stop is not None and stop.is_set()) or root in _BUILDS:
+        if stop is not None and stop.is_set():
             return
-        if pending is not None and job is None:
-            # Preserve the first dispatch's stamp, as the existing single-flight owner does.
-            pending.setdefault(root, freshness_stamp)
+        now = time.monotonic()
+        jobs = _PENDING.setdefault(root, {})
+        prior = jobs.get(label)
+        at = now if triggered_at is None else triggered_at
+        if prior is None and freshness_stamp and at < _TAKEN_STAMPS.get(root, {}).get(label, 0.0):
+            return  # the build taken last, or running now, was asked for a newer key than this late trigger
+        newer = bool(freshness_stamp) and (prior is None or at >= prior.stamp_at)
+        jobs[label] = entry = _Pending(
+            job=job,
+            stamp=freshness_stamp if newer else (prior.stamp if prior is not None else ""),
+            stamp_at=at if newer else (prior.stamp_at if prior is not None else 0.0),
+            since=prior.since if prior is not None else now,
+            cold_since=prior.cold_since if prior is not None and prior.cold_since is not None else (now if cold else None),
+        )
+        if root in _BUILDS:
+            _SLOT_WAKE.notify_all()  # a slot waiting out a gap may now have a build that is ready sooner
             return
-
-    def _warm() -> None:
-        try:
-            # A bulk pass: its walks yield to a request in flight, never under a lock one waits on.
-            with foreground_priority.bulk(stop=stop):
-                if job is None:
-                    _warm_index(root, freshness_stamp, stop)
-                else:
-                    job()
-            _BUILD_RECORD.succeeded(root, job=label)
-        except foreground_priority.BulkCancelled:
-            _BUILD_RECORD.ended(root)
-        except Exception as error:  # noqa: BLE001 - the optional stage stays soft-failing
-            _BUILD_RECORD.failed(root, error, job=label)
-            log.warning("%s background build failed", label, exc_info=True)
-        except BaseException:
-            _BUILD_RECORD.ended(root)
-            raise
-        finally:
-            with _CACHE_LOCK:
-                _BUILDS.pop(root, None)
-
-    thread = threading.Thread(target=_warm, name="exomem-working-set-warm", daemon=True)
-    with _CACHE_LOCK:
-        # Register and start under the same lock so shutdown cannot join an unstarted thread.
-        stop = _BUILD_SHUTDOWNS.get(root)
-        if (stop is not None and stop.is_set()) or root in _BUILDS:
-            return
+        thread = threading.Thread(target=_run_slot, args=(root,), name="exomem-working-set-warm", daemon=True)
+        # Registered and started in the hold that adds the entry, so shutdown cannot join an unstarted thread
+        # and the trigger cannot find the slot taken by a thread that already found nothing pending.
         _BUILDS[root] = thread
         # Recorded when the slot is taken, so a reader never sees a scheduled build as not started.
-        _BUILD_RECORD.started(root, job=label)
+        if _ready_at(entry, _JOB_ENDS.get(root, {}).get(label), gap) <= now:
+            _BUILD_RECORD.started(root, job=label)
+        else:
+            _BUILD_RECORD.waiting(root, job=label)
         try:
             thread.start()
         except Exception as error:  # noqa: BLE001 - a thread-start failure cannot fail a read
             _BUILD_RECORD.failed(root, error, job=label)
             _BUILDS.pop(root, None)
+            _PENDING.pop(root, None)  # nothing else was pending: a slot with no thread has no entries
             log.warning("%s background build could not start", label, exc_info=True)
+
+
+def _run_slot(root: Path) -> None:
+    """A vault's slot thread: run each pending build once it is ready, until none is pending."""
+    from . import foreground_priority
+
+    try:
+        while True:
+            gap = warm_coalesce_seconds()  # outside the lock: its warning takes it
+            with _CACHE_LOCK:
+                shown: str | None = None
+                while True:
+                    stop = _BUILD_SHUTDOWNS.get(root)
+                    jobs = _PENDING.get(root)
+                    if not jobs or (stop is not None and stop.is_set()):
+                        # In the hold that finds nothing pending, so every trigger either finds the slot
+                        # taken and leaves its entry to this thread, or finds it free and starts the next.
+                        _PENDING.pop(root, None)
+                        _BUILDS.pop(root, None)
+                        _BUILD_RECORD.ended(root)  # a wait the trigger or this thread recorded ends with it
+                        return
+                    ends = _JOB_ENDS.get(root, {})
+                    label, entry = min(jobs.items(), key=lambda item: _ready_at(item[1], ends.get(item[0]), gap))
+                    remaining = _ready_at(entry, ends.get(label), gap) - time.monotonic()
+                    if remaining <= 0.0:
+                        del jobs[label]
+                        if entry.stamp:
+                            _TAKEN_STAMPS.setdefault(root, {})[label] = entry.stamp_at
+                        _BUILD_RECORD.started(root, job=label)
+                        break
+                    if shown != label:
+                        _BUILD_RECORD.waiting(root, job=label)
+                        shown = label
+                    _SLOT_WAKE.wait(remaining)  # a trigger or `stop_builds` wakes it sooner
+            try:
+                # A bulk pass: its walks yield to a request in flight, never under a lock one waits on.
+                with foreground_priority.bulk(stop=stop):
+                    if entry.job is None:
+                        _warm_index(root, entry.stamp, stop)
+                    else:
+                        entry.job()
+                _BUILD_RECORD.succeeded(root, job=label)
+            except foreground_priority.BulkCancelled:
+                _BUILD_RECORD.ended(root)
+            except Exception as error:  # noqa: BLE001 - the optional stage stays soft-failing
+                _BUILD_RECORD.failed(root, error, job=label)
+                log.warning("%s background build failed", label, exc_info=True)
+            with _CACHE_LOCK:
+                _JOB_ENDS.setdefault(root, {})[label] = time.monotonic()
+    except BaseException:
+        # While this thread is registered no trigger starts another, so the slot is still its own to free.
+        with _CACHE_LOCK:
+            _BUILDS.pop(root, None)
+            _PENDING.pop(root, None)
+            _BUILD_RECORD.ended(root)
+        raise
 
 
 @principal.invocation_scope()
@@ -3443,7 +3614,8 @@ def request_lookup_refresh(vault_root: Path, lookup: NameLookup) -> None:
     the vault itself.
     """
     if lookup.needs_build and _managed():
-        _schedule_build(vault_root, freshness_stamp=lookup.stamp)
+        # Cold: every caller is refused until this build lands, so the gap would only lengthen the refusal.
+        _schedule_build(vault_root, freshness_stamp=lookup.stamp, cold=True)
 
 
 def unevaluated_continuity(continuity: str | None) -> str:

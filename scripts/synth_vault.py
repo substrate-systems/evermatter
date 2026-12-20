@@ -206,6 +206,12 @@ def gen_reference_vault(root: Path, profile: dict, words: list[str]) -> list[str
     def passage(offset: int, count: int) -> str:
         return " ".join(words[(offset + j) % len(words)] for j in range(count))
 
+    queries = profile.get("dimension_queries")
+    if queries:
+        from recall_family_fixture import endpoint_pairs
+
+        targets_by_source = dict(endpoint_pairs(rels))
+        endpoints = targets_by_source.keys() | set(targets_by_source.values())
     for index, rel in enumerate(rels):
         paragraphs = [
             passage(index * 37 + paragraph * 53, profile["paragraph_words"])
@@ -217,6 +223,18 @@ def gen_reference_vault(root: Path, profile: dict, words: list[str]) -> list[str
                 for j in range(profile["units_per_page"])
             )
         targets = rng.sample(rels, rng.randint(profile["links_min"], profile["links_max"]))
+        if queries and index in endpoints:
+            relation = ""
+            if profile["dimension_origin"] == "authored" and index in targets_by_source:
+                destination = rels[targets_by_source[index]]
+                relation = f"\n- relations: derived_from: [[{destination[:-3]}#binding]]"
+                if len(targets) == profile["links_max"]:
+                    targets.pop()
+            # Anchor each query in enough eligible units to fill a full result window.
+            paragraphs.append(
+                f"## Claim\n- id: binding{relation}\n\n{queries[index // 16 % len(queries)]} "
+                + passage(index * 37 + 19, 16) + "\n\n## Links"
+            )
         paragraphs.append("\n".join(f"- [[{target[:-3]}]]" for target in targets))
         frontmatter = (
             "---\n"

@@ -3226,6 +3226,11 @@ class JourneyUnit:
         self.started: dict = {}
         self.writers: list[str] | None = None
         self.statuses: dict[str, str] = {}
+        self.plan_day = None
+        if any("plan_state" in session["pass"] for session in case["sessions"]):
+            from . import plan_evidence
+
+            self.plan_day = plan_evidence.today(self.vault)
 
     def skills(self) -> dict | None:
         """The arm's recognised skills and page names (``arm_side.py skills``); None when the arm could not list them."""
@@ -3378,7 +3383,10 @@ class JourneyUnit:
         if "no_write" in rule:
             if self.writers is None:
                 self.writers = run_arm_side(self.arm, self.root, "write_tools", arm_env=self.arm_env)["tools"]
-            keep("no_write", no_write(calls, self.writers), True)
+            quiet = rule["no_write"]
+            selected = calls if quiet is True else [call for call in calls if call.get("turn") in quiet]
+            unknown = quiet is not True and any(call.get("turn") is None for call in calls)
+            keep("no_write", None if unknown else no_write(selected, self.writers), quiet)
         if "skill_registered" in rule:
             verdict, found = journey.skill_registered(read["skills"] if read else None, rule["skill_registered"])
             checks["skill_registered"] = verdict
@@ -3428,6 +3436,26 @@ class JourneyUnit:
             )
             checks["original_bytes"] = verdict
             details += found
+        if "served_agenda" in rule or "plan_state" in rule:
+            from . import plan_evidence
+
+            if self.plan_day is not None and plan_evidence.today(self.vault) != self.plan_day:
+                fault = fault or "the agenda day changed during this journey"
+            if "served_agenda" in rule:
+                passed, evidence = plan_evidence.served(calls, rule["served_agenda"])
+                keep("served_agenda", passed, rule["served_agenda"], evidence)
+            if "plan_state" in rule:
+                rows = None
+                try:
+                    rows, state = asyncio.run(plan_evidence.read_state(server, self.vault, self.plan_day))
+                except Exception as error:  # noqa: BLE001 - a failed read leaves the step unknown
+                    keep("plan_state", None, rule["plan_state"], str(error)[:200])
+                else:
+                    keep("plan_state", len(rows) == len(state) and state == rule["plan_state"],
+                         rule["plan_state"], state)
+                if "plan_history" in rule:
+                    passed, evidence = plan_evidence.history(calls, rows, rule["plan_history"], self.vault)
+                    keep("plan_history", passed, rule["plan_history"], evidence)
         if "record_rows" in rule:
             listed = self.arm_read("collections")
             verdict, found = journey.record_rows(
