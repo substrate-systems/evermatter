@@ -295,6 +295,22 @@ def test_an_agents_vocabulary_save_cannot_set_a_domains_saving_value(
     assert capture_scopes.domain_values(vault) == ()
 
 
+def test_an_agents_save_that_rewrites_an_unreadable_row_says_it_dropped_the_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The adapter rebuilds a row from what it read, so an unread owner value is lost; the agent must be told, not the file alone."""
+    vault, call = served_over_mcp(tmp_path, monkeypatch)
+    write_overlay(vault, UNREADABLE_ROWS["unquoted-off"])
+    current = call("schema_memory", {"subject": "domains", "operation": "inspect"})
+
+    saved = call("schema_memory", {
+        "subject": "domains", "operation": "save", "proposal": {"upsert": {"health": {"label": "Health and care"}}},
+        "expected_hash": current["content_hash"], "why": "Clearer label.",
+    })
+
+    assert "capture_value_dropped" in str(saved) and "memory_settings" in str(saved)
+
+
 def test_a_workflow_contract_resolved_in_a_lowered_domain_withholds_proactive_capture(served) -> None:
     """A contract that says 'capture proactively' must not tell the agent so in a subject the owner asked it to ask first about."""
     from evermatter import commands

@@ -932,6 +932,23 @@ def test_the_show_says_the_whole_domain_registry_could_not_be_read(owner, vault)
     assert domains.startswith("could not be read") and capture_scopes.REPAIR in domains
 
 
+def test_a_domain_change_is_refused_while_the_domain_registry_cannot_be_read(owner, vault):
+    """Defect: the change was checked against no values and its save replaced the unreadable section with one row."""
+    from test_capture_scopes import UNREADABLE_ROWS, write_overlay
+
+    from evermatter import capture_scopes, source_taxonomy
+
+    write_overlay(vault, UNREADABLE_ROWS["domains-not-a-mapping"])
+    before = source_taxonomy.registry_path(vault).read_text(encoding="utf-8")
+
+    with request_scope(owner):
+        with pytest.raises(OpError) as error:
+            _invoke(vault, change={"saving_without_asking": {"value": "off", "domain": "health"}})
+
+    assert error.value.code == "DOMAIN_SETTING_REFUSED" and capture_scopes.REPAIR in error.value.message
+    assert source_taxonomy.registry_path(vault).read_text(encoding="utf-8") == before
+
+
 def test_the_settings_tool_writes_a_domain_value_the_registry_reads_back(owner, vault):
     """An unquoted `off` in the registry file reads back as false; the tool's own write must survive its own read."""
     import yaml

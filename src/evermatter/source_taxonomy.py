@@ -1338,6 +1338,30 @@ class _Adapter:
     def parse(self, text: str | None, digest: str) -> SourceTaxonomy:
         return _parse_overlay_text(text)
 
+    def save_findings(
+        self, vault_root: Path, spec: Any, candidate: SourceTaxonomy, live: Mapping[str, Any]
+    ) -> list[dict[str, str]]:
+        """A notice for each touched domain whose saving value could not be read and this save rewrites without it.
+
+        The adapter rebuilds a row from the fields it read, so an unread value does not survive the rewrite.
+        """
+        if self.axis != "domain":
+            return []
+        unread = load_taxonomy(vault_root).unreadable_domains
+        return [
+            {
+                "code": "capture_value_dropped",
+                "path": key,
+                "severity": "warning",
+                "detail": (
+                    f"{key}'s saving value could not be read, and this save rewrote its row without it. "
+                    "The owner can set it again with memory_settings."
+                ),
+            }
+            for key in sorted(set(live) & unread)
+            if (definition := candidate.domains.get(key)) is None or definition.proactive_capture is None
+        ]
+
     def parse_document(self, document: Mapping[str, Any]) -> SourceTaxonomy:
         return taxonomy_from_data(dict(document), governed=True)
 
