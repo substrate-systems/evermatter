@@ -84,6 +84,9 @@ class Corpus:
             index = index.patch([], batch)
         return cls(index, exclusions)
 
+    def bytes_by_structure(self) -> dict[str, int]:
+        return self.index.bytes_by_structure()
+
     def patched(self, conn: sqlite3.Connection, ids: Mapping[str, int], changed: frozenset[str]) -> Corpus:
         if not changed:
             return self
@@ -94,7 +97,6 @@ class Corpus:
     def admitted(self, paths: Any, scope: str) -> Counts:
         return Counts(self.index.admit(list(paths.page_ids()), scope == "vault"))
 
-
     def current_exclusions(self) -> bool:
         return self.exclusions == _exclusions()
 
@@ -104,6 +106,9 @@ class Counts:
     """One selection owns both its statistics and the postings those statistics describe."""
 
     selection: Any
+
+    def bytes_by_structure(self) -> dict[str, int]:
+        return self.selection.bytes_by_structure()
 
     def advance(self, corpus: Corpus, remove: Iterable[int], add: Iterable[int]) -> Counts:
         return Counts(corpus.index.advance(self.selection, list(remove), list(add)))

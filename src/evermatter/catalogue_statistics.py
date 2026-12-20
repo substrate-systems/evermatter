@@ -50,20 +50,33 @@ class Counts:
     frequency: HashTrieMap[str, int] = field(default_factory=HashTrieMap)
     histogram: Mapping[int, int] = field(default_factory=HashTrieMap)
 
+    slots: int = 0
+    term_bytes: int = 0
+
+    def bytes_by_structure(self) -> dict[str, int]:
+        # Document slots share interned stems. Charge their UTF-8 bytes once to the whole corpus.
+        return {"frequencies": 16 * len(self.frequency), "histogram": 16 * len(self.histogram)}
+
     def changed(self, *, remove: Iterable[Document] = (), add: Iterable[Document] = ()) -> Counts:
         """Move only words in the edited documents between histogram bins."""
-        pages, length = self.pages, self.length
+        pages, length, slots = self.pages, self.length, self.slots
         delta: Counter[str] = Counter()
         for document in remove:
             pages -= 1
             length -= document.length
+            slots -= len(document.terms)
             delta.subtract(document.terms)
         for document in add:
             pages += 1
             length += document.length
+            slots += len(document.terms)
             delta.update(document.terms)
         if not self.pages:
-            return Counts(pages, length, HashTrieMap(delta), MappingProxyType(Counter(delta.values())))
+            return Counts(
+                pages, length, HashTrieMap(delta), MappingProxyType(Counter(delta.values())),
+                slots, sum(len(word.encode()) for word in delta),
+            )
+        term_bytes = self.term_bytes
         frequency = self.frequency
         histogram = Counter(self.histogram)
         for word, change in delta.items():
@@ -71,6 +84,8 @@ class Counts:
                 continue
             old = frequency.get(word, 0)
             new = old + change
+            if not old or not new:
+                term_bytes += len(word.encode()) * (1 if new else -1)
             if old:
                 histogram[old] -= 1
                 if not histogram[old]:
@@ -80,7 +95,7 @@ class Counts:
                 frequency = frequency.insert(word, new)
             else:
                 frequency = frequency.remove(word)
-        return Counts(pages, length, frequency, MappingProxyType(histogram))
+        return Counts(pages, length, frequency, MappingProxyType(histogram), slots, term_bytes)
 
     def statistics(self) -> CorpusStatistics:
         from .bm25 import CorpusStatistics
@@ -110,6 +125,12 @@ class Corpus:
                 foreground_priority.yield_in_bulk()
             documents[path] = Document.from_stems(stemmed, kb, vault)
         return cls(HashTrieMap(documents), Counts().changed(add=documents.values()))
+
+    def bytes_by_structure(self) -> dict[str, int]:
+        return {
+            "documents": 24 * len(self.documents), "slots": 8 * self.whole.slots,
+            "terms": self.whole.term_bytes, **self.whole.bytes_by_structure(),
+        }
 
     def patched(self, conn: sqlite3.Connection, changed: Set[str]) -> Corpus:
         from .lexstore import lexical_source

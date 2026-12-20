@@ -192,6 +192,11 @@ class PageRow:
     status: str | None = None
 
 
+class _Regions(NamedTuple):
+    ids: HashTrieMap = HashTrieMap()
+    size: int = 0
+
+
 @dataclass(frozen=True, slots=True)
 class Model:
     """One published generation. Nothing in it is ever changed: the follower builds the next one beside it."""
@@ -213,17 +218,37 @@ class Model:
     #: The collections that commits since the generation before landed on.
     moved: frozenset[str]
     #: The memory model's count of this generation's bytes (D8): its rows and the path bytes they hold.
-    bytes: int = 0
+    row_bytes: int = 0
     #: The kept verdicts of each live key at this generation (`Verdicts`). The mapping is the one mutable part:
     #: requests that pin this generation add the verdicts they decide, and the follower carries them forward.
     verdicts: dict = field(default_factory=dict, compare=False)
     verdicts_lock: Any = field(default_factory=threading.Lock, compare=False, repr=False)
     id_epoch: object = field(default_factory=object, compare=False, repr=False)
     declarations: HashTrieMap = field(default_factory=HashTrieMap, repr=False)
-    ownership_paths: HashTrieMap = field(default_factory=HashTrieMap, repr=False)
+    ownership_paths: _Regions = field(default_factory=_Regions, repr=False)
     corpus: catalogue_statistics.Corpus | catalogue_native.Corpus | None = field(default=None, repr=False)
     # A second publication can advance the derived rows alone while the index still needs the save.
     activation_change: tuple[int, frozenset[str]] | None = None
+
+    def base_sizes(self) -> dict[str, int]:
+        sizes = {
+            "rows": self.row_bytes, "ownership": self.ownership_paths.size,
+            "declarations": 40 * len(self.declarations),
+        }
+        if self.corpus is not None:
+            sizes.update(self.corpus.bytes_by_structure())
+        return sizes
+
+    def bytes_by_structure(self) -> dict[str, int]:
+        sizes = Counter(self.base_sizes())
+        with self.verdicts_lock:
+            for table in self.verdicts.values():
+                sizes.update(table.bytes_by_structure())
+        return dict(sizes)
+
+    @property
+    def bytes(self) -> int:
+        return sum(self.bytes_by_structure().values())
 
     def page_id(self, path: str) -> int | None:
         """The page's ID while it is live in this generation, else None."""
@@ -254,6 +279,7 @@ class _Vault:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.key = _key(root)
         self.model: Model | None = None
         self.lock = threading.Lock()
         self.wake = threading.Event()
@@ -272,6 +298,9 @@ class _Vault:
         #: The process cap dropped this vault's read model; its next request reloads it in bulk.
         self.evicted = False
         self.evictions = 0
+        self.capped: tuple[Generation, int] | None = None
+        self.charged = 0
+        self.key_evictions = 0
         self.last_pinned = 0.0
         #: Verdicts that requests decided with today's predicates because no table kept them.
         self.decided = 0
@@ -297,6 +326,7 @@ class _Vault:
 
 _VAULTS: dict[Path, _Vault] = {}
 _VAULTS_LOCK = threading.Lock()
+_RESIDENT_BYTES = 0
 
 
 def _key(vault_root: Path) -> Path:
@@ -352,6 +382,11 @@ def _pinned(root: Path, view: Any, current: str) -> Model | None:
         vault.count(ENGINE_ERROR)
         return None
     model = vault.model
+    cap = _cap(MAX_BYTES_ENV)
+    if (model is None and vault.capped is not None and values is not None and context is not None
+            and vault.capped == (_generation(values, context), cap)):
+        vault.count(VAULT_CAP)
+        return None
     if model is None and vault.evicted:
         vault.count(EVICTED)
         vault.start()
@@ -360,10 +395,11 @@ def _pinned(root: Path, view: Any, current: str) -> Model | None:
         vault.count(GENERATION_MISMATCH)
         vault.start()
         return None
-    cap = _cap(MAX_BYTES_ENV)
-    if cap is not None and model.bytes > cap:
-        vault.count(VAULT_CAP)
-        return None
+    if cap is not None and vault.charged > cap:
+        _recharge(vault, model)
+        if vault.model is not model:
+            vault.count(VAULT_CAP)
+            return None
     if model.past_tombstone_bound():
         vault.count(TOMBSTONE_BOUND)
         vault.start()
@@ -539,11 +575,12 @@ class _Selection:
 class AdmittedSet(Set[str]):
     """A request's admitted IDs, with live verdicts applied only to this handle."""
 
-    __slots__ = ("model", "admission_key", "_kept", "_table", "_selection", "key")
+    __slots__ = ("model", "admission_key", "_kept", "_table", "_selection", "_vault", "key")
 
     def __init__(
-        self, model: Model, key: tuple, selection: _Selection, live: dict[int, Any], table: Verdicts,
+        self, model: Model, key: tuple, selection: _Selection, live: dict[int, Any], table: Verdicts, vault: _Vault,
     ) -> None:
+        self._vault = vault
         self.model = model
         self.admission_key = key
         self._table = table
@@ -584,7 +621,9 @@ class AdmittedSet(Set[str]):
         else:
             return base.counts.statistics()
         # Concurrent requests can replace this hint. The figures and the IDs they include travel together.
-        counts[scope] = _Ranked(updated, live)
+        with self._table.lock:
+            counts[scope] = _Ranked(updated, live)
+        _recharge(self._vault, self.model)
         return updated.statistics()
 
     def entry(self, path: str) -> Any:
@@ -600,7 +639,10 @@ class AdmittedSet(Set[str]):
         if held is not None and held[0] == self.key:
             return held[1]
         encoded = json.dumps(sorted(self), ensure_ascii=False)
-        self._table.sql_paths = self.key, encoded
+        with self._table.lock:
+            self._table.sql_paths = self.key, encoded
+            self._table.sql_bytes = len(encoded.encode())
+        _recharge(self._vault, self.model)
         return encoded
 
     def task_entries(self) -> list[Any]:
@@ -662,7 +704,8 @@ class Verdicts:
     pages whose records name the whole vault, and by named path.
     """
 
-    __slots__ = ("lock", "states", "entries", "records", "by_collection", "whole_vault", "dependants", "used", "selection", "sql_paths")
+    __slots__ = ("lock", "states", "entries", "records", "by_collection", "whole_vault", "dependants", "used", "selection",
+                 "sql_paths", "sql_bytes", "entry_count", "witness_count")
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -676,6 +719,25 @@ class Verdicts:
         self.used = time.monotonic()
         self.selection: _Selection | None = None
         self.sql_paths: tuple[tuple, str] | None = None
+        self.sql_bytes = self.entry_count = self.witness_count = 0
+
+    def bytes_by_structure(self) -> Counter[str]:
+        """Charge logical table rows and indexes. Shared catalogue rows stay with their generation."""
+        with self.lock:
+            sizes = Counter(
+                verdicts=8 * (len(self.states) + len(self.entries) + self.entry_count),
+                records=16 * len(self.records) + 8 * self.witness_count,
+                sql_paths=self.sql_bytes,
+            )
+            selection = self.selection
+            if selection is not None:
+                sizes["selection"] = 8 * (len(selection.pending) + len(selection.kept))
+                if selection.source is not None:
+                    sizes["selection"] += 8 * len(selection.source)
+                for base in selection.counts.copy().values():
+                    sizes["selection"] += 8 * len(base.live)
+                    sizes.update(base.counts.bytes_by_structure())
+            return sizes
 
     def kept(self, page_id: int) -> tuple[int, Record]:
         """The page's state and the record of its kept verdict."""
@@ -701,7 +763,9 @@ class Verdicts:
 
     def keep_entry(self, page_id: int, entry: Any, allowed: bool, record: Record) -> None:
         with self.lock:
-            self.entries = self.entries.insert(page_id, {**self.entries.get(page_id, {}), entry: allowed})
+            previous = self.entries.get(page_id, {})
+            self.entry_count += int(entry not in previous)
+            self.entries = self.entries.insert(page_id, {**previous, entry: allowed})
             held = self.records.get(page_id)
             self._index(page_id, record if held is None else held.joined(record))
 
@@ -709,6 +773,7 @@ class Verdicts:
         self._unindex(page_id)
         if record == _LOCAL:
             return
+        self.witness_count += len(record.collections) + len(record.paths) + int(record.whole_vault)
         self.records = self.records.insert(page_id, record)
         for cid in record.collections:
             self.by_collection = self.by_collection.insert(cid, self.by_collection.get(cid, _NO_IDS).insert(page_id))
@@ -721,6 +786,7 @@ class Verdicts:
         record = self.records.get(page_id)
         if record is None:
             return
+        self.witness_count -= len(record.collections) + len(record.paths) + int(record.whole_vault)
         self.records = self.records.discard(page_id)
         for cid in record.collections:
             self.by_collection = _without_id(self.by_collection, cid, page_id)
@@ -750,9 +816,11 @@ class Verdicts:
             following.records, following.by_collection = self.records, self.by_collection
             following.whole_vault, following.dependants = self.whole_vault, self.dependants
             following.used = self.used
+            following.entry_count, following.witness_count = self.entry_count, self.witness_count
             selection = self.selection
         for page_id in dropped:
             following.states = following.states.discard(page_id)
+            following.entry_count -= len(following.entries.get(page_id, ()))
             following.entries = following.entries.discard(page_id)
             following._unindex(page_id)
         if selection is not None:
@@ -1046,9 +1114,12 @@ def task_entries(
     if selection is None:
         selection = _Selection(HashTrieMap(), HashTrieSet(model.ids[path] for path in model.entries))
     if not selection.pending:
-        with table.lock:
-            table.selection = selection
-        return AdmittedSet(model, slot, selection, {}, table)
+        vault = _vault(vault_root)
+        if table.selection is not selection:
+            with table.lock:
+                table.selection = selection
+            _recharge(vault, model)
+        return AdmittedSet(model, slot, selection, {}, table, vault)
 
     kept, pending, live = selection.kept, HashTrieSet(), {}
     with connection.recording_releases(transaction=model.generation.txn) as records:
@@ -1095,7 +1166,8 @@ def task_entries(
     vault = _vault(vault_root)
     with vault.lock:
         vault.decided += decider.decided
-    return AdmittedSet(model, slot, selection, live, table)
+    _recharge(vault, model)
+    return AdmittedSet(model, slot, selection, live, table, vault)
 
 
 def _joined(first: Record | None, second: Record | None) -> Record | None:
@@ -1139,9 +1211,12 @@ def admitted_handle(
 
         selection = replace(selection, source=candidates, pending=HashTrieSet(i for i in selection.pending if candidate(i)))
     if not selection.pending:
-        with table.lock:
-            table.selection = selection
-        return AdmittedSet(model, slot, selection, {}, table)
+        vault = _vault(vault_root)
+        if table.selection is not selection:
+            with table.lock:
+                table.selection = selection
+            _recharge(vault, model)
+        return AdmittedSet(model, slot, selection, {}, table, vault)
 
     kept, pending, live = selection.kept, HashTrieSet(), {}
     with connection.recording_releases(transaction=model.generation.txn) as records:
@@ -1186,7 +1261,8 @@ def admitted_handle(
     vault = _vault(vault_root)
     with vault.lock:
         vault.decided += decider.decided
-    return AdmittedSet(model, slot, selection, live, table)
+    _recharge(vault, model)
+    return AdmittedSet(model, slot, selection, live, table, vault)
 
 
 def uses_native(model: Model) -> bool:
@@ -1230,6 +1306,8 @@ def admitted(
     vault = _vault(vault_root)
     with vault.lock:
         vault.decided += decider.decided
+    if decider.decided:
+        _recharge(vault, model)
     return found
 
 
@@ -1342,15 +1420,18 @@ def _vault_status(vault: _Vault) -> dict[str, Any]:
             "restricted_projections": vault.restricted_projections,
             "vocabulary_additions": vocabulary_delta.status(vault.root),
         }
+    counters["key_evictions"] = vault.key_evictions
     if model is None:
         return {"generation": None, **counters}
+    sizes = model.bytes_by_structure()
     return {
         "generation": model.sequence,
         "epoch": model.epoch,
         "pages": model.live_pages(),
         "ids": len(model.ids),
         "tombstones": model.tombstones,
-        "bytes": model.bytes,
+        "bytes": sum(sizes.values()),
+        "bytes_by_structure": sizes,
         "keys": len(model.verdicts),
         **counters,
     }
@@ -1366,9 +1447,11 @@ def settle(vault_root: Path, timeout: float = 30.0) -> bool:
 
 def reset() -> None:
     """Stop every follower and drop every read model."""
+    global _RESIDENT_BYTES
     with _VAULTS_LOCK:
         vaults = list(_VAULTS.values())
         _VAULTS.clear()
+        _RESIDENT_BYTES = 0
     for vault in vaults:
         vault.stop.set()
         vault.wake.set()
@@ -1500,7 +1583,7 @@ def _patched(
     declarations, affected = _ownership_delta(root, model, moved, revisions)
     ownership_paths = model.ownership_paths
     next_id = len(model.pages)
-    size = model.bytes + ENTRY_ROW_BYTES * sum(
+    size = model.row_bytes + ENTRY_ROW_BYTES * sum(
         len(entries.get(path, ())) - len(model.entries.get(path, ())) for path in changed
     )
     for path in sorted(changed):
@@ -1536,7 +1619,7 @@ def _patched(
     )
 
 
-def _index_ownership_path(root: Path, index: HashTrieMap, path: str, page_id: int, *, keep: bool) -> HashTrieMap:
+def _index_ownership_path(root: Path, index: _Regions, path: str, page_id: int, *, keep: bool) -> _Regions:
     from . import structured_collections
     from .collection_store import ownership
 
@@ -1546,17 +1629,24 @@ def _index_ownership_path(root: Path, index: HashTrieMap, path: str, page_id: in
     if reference is None:
         return index
     key = structured_collections._portable_path_key(reference)
+    ids, size = index
     # Assignment can change at an exact path, a subtree or a log item boundary.
     for prefix in (key, *(key[:offset + 1] for offset, separator in enumerate(key) if separator in "/#")):
-        index = (index.insert(prefix, index.get(prefix, _NO_IDS).insert(page_id)) if keep
-                 else _without_id(index, prefix, page_id))
-    return index
+        current = ids.get(prefix, _NO_IDS)
+        if keep != (page_id in current):
+            if keep:
+                size += 8 + (0 if current else len(prefix.encode()))
+                ids = ids.insert(prefix, current.insert(page_id))
+            else:
+                size -= 8 + (len(prefix.encode()) if len(current) == 1 else 0)
+                ids = _without_id(ids, prefix, page_id)
+    return _Regions(ids, size)
 
 
-def _ownership_index(root: Path, paths: Iterable[str]) -> HashTrieMap:
+def _ownership_index(root: Path, paths: Iterable[str]) -> _Regions:
     from . import foreground_priority
 
-    index = HashTrieMap()
+    index = _Regions()
     for page_id, path in enumerate(paths):
         if page_id and not page_id % BULK_YIELD_EVERY:
             foreground_priority.yield_in_bulk()
@@ -1584,9 +1674,9 @@ def _ownership_delta(
             exact, subtrees, log_prefix = regions
             ids = set()
             for key in (*exact, *subtrees):
-                ids.update(model.ownership_paths.get(key, _NO_IDS))
+                ids.update(model.ownership_paths.ids.get(key, _NO_IDS))
             if log_prefix is not None:
-                for page_id in model.ownership_paths.get(log_prefix, _NO_IDS):
+                for page_id in model.ownership_paths.ids.get(log_prefix, _NO_IDS):
                     path = model.pages.get(page_id).path
                     reference = structured_collections._reference_key(root, path)
                     if reference is not None and authority._owns_key(
@@ -1608,28 +1698,57 @@ def _bytes(paths: Iterable[str], entries: Mapping[str, tuple[Any, ...]]) -> int:
 
 
 def _publish(vault: _Vault, model: Model) -> None:
-    """Swap in `model` as the vault's newest generation, then hold the process within its cap.
-
-    One reference assignment publishes: a request that pinned the generation before keeps reading it whole.
-    """
-    vault.model = model
-    with vault.lock:
-        vault.evicted = False
-    cap = _cap(PROCESS_MAX_BYTES_ENV)
-    if cap is None:
-        return
+    """Charge the tables before publication and evict keys before the vault."""
     with _VAULTS_LOCK:
-        held = [found for found in _VAULTS.values() if found.model is not None]
-    total = sum(found.model.bytes for found in held)
-    # The least recently pinned vault goes first, and the one that just published goes last.
+        if _VAULTS.get(vault.key) is vault:
+            _charge(vault, model)
+
+
+def _recharge(vault: _Vault, model: Model) -> None:
+    """A pinned reader can add a key after the follower has already replaced this generation."""
+    with _VAULTS_LOCK:
+        if vault.model is model and _VAULTS.get(vault.key) is vault:
+            _charge(vault, model)
+
+
+def _charge(vault: _Vault, model: Model) -> None:
+    """Account for a published generation while holding the process lock."""
+    global _RESIDENT_BYTES
+    cap = _cap(MAX_BYTES_ENV)
+    size = sum(model.base_sizes().values())
+    if cap is not None and size > cap:
+        _RESIDENT_BYTES -= vault.charged
+        vault.capped = (model.generation, cap)
+        vault.evicted = False
+        vault.model = None
+        vault.charged = 0
+        return
+    with model.verdicts_lock:
+        charges = {key: sum(table.bytes_by_structure().values()) for key, table in model.verdicts.items()}
+        size += sum(charges.values())
+        while cap is not None and size > cap and model.verdicts:
+            oldest = min(model.verdicts, key=lambda key: model.verdicts[key].used)
+            size -= charges[oldest]
+            del model.verdicts[oldest]
+            vault.key_evictions += 1
+    _RESIDENT_BYTES += size - vault.charged
+    vault.charged = size
+    vault.evicted = False
+    vault.capped = None
+    vault.model = model
+    process = _cap(PROCESS_MAX_BYTES_ENV)
+    if process is None or _RESIDENT_BYTES <= process:
+        return
+    # Another follower must not evict a model between reading its size and charging the new one.
+    held = [found for found in _VAULTS.values() if found.model is not None]
     for found in sorted(held, key=lambda other: (other is vault, other.last_pinned)):
-        if total <= cap:
-            return
-        total -= found.model.bytes
-        with found.lock:
-            found.model = None
-            found.evicted = True
-            found.evictions += 1
+        _RESIDENT_BYTES -= found.charged
+        found.charged = 0
+        found.evicted = True
+        found.model = None
+        found.evictions += 1
+        if _RESIDENT_BYTES <= process:
+            break
 
 
 def _row(
@@ -1756,7 +1875,7 @@ def _compact(vault: _Vault, model: Model, view: Any) -> None:
             model, sequence=model.sequence + 1, epoch=model.epoch + 1,
             ids=ids, pages=pages, tombstones=0, corpus=corpus,
             ownership_paths=_ownership_index(vault.root, live),
-            changed=frozenset(), moved=frozenset(), bytes=_bytes(live, model.entries),
+            changed=frozenset(), moved=frozenset(), row_bytes=_bytes(live, model.entries),
             # A new epoch gives every page a new ID, so no kept verdict names its page any more.
             verdicts={}, verdicts_lock=threading.Lock(), id_epoch=object(),
         ))

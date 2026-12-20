@@ -983,6 +983,30 @@ def test_search_withdraws_a_frame_when_only_its_parent_becomes_private(store_ser
     assert frame in original
 
 
+def test_a_key_that_exceeds_the_vault_cap_leaves_the_catalogue_and_its_pinned_reader_intact(store_served, monkeypatch):
+    from evermatter import lexstore
+    from evermatter.governance import egress
+
+    root = store_served
+    store_commit(root, puts=(write.PagePut(GAMMA, page("Gamma")),))
+    model = settled(root)
+    base = crm.status(root)
+    assert base["bytes_by_structure"]["slots"] > 0
+    store = lexstore.get_store(root)
+    with request_scope(owner_principal()), read.request_snapshot(root), store._query_connection() as conn:
+        context = lexstore.RequestQueryContext(root, egress.release_walk_filter(root), None, caller_release=True)
+        admitted = store._request_admitted_paths(conn, context)
+        assert GAMMA in admitted
+        expanded = crm.status(root)
+        assert expanded["bytes"] > base["bytes"]
+        monkeypatch.setenv(crm.MAX_BYTES_ENV, str(base["bytes"]))
+        assert admitted.statistics("kb").pages > 0
+        capped = crm.status(root)
+        assert capped["key_evictions"] and capped["bytes"] == base["bytes"]
+        assert GAMMA in admitted
+    assert crm.pin(root) is model
+
+
 def test_a_page_edit_updates_only_its_terms_and_keeps_the_admitted_ranking(store_served, monkeypatch):
     from evermatter import bm25, catalogue_statistics, lexstore
     from evermatter.governance import egress
@@ -1044,6 +1068,7 @@ def test_native_ranking_keeps_an_old_reader_on_its_own_generation(store_served, 
     def ranking():
         model = settled(root)
         assert crm.uses_native(model)
+        assert crm.status(root)["bytes_by_structure"]["postings"] > 0
         with request_scope(owner_principal()), read.request_snapshot(root), store._query_connection() as conn:
             context = lexstore.RequestQueryContext(root, egress.release_walk_filter(root), None, caller_release=True)
             admitted = store._request_admitted_paths(conn, context)
