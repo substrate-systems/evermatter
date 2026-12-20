@@ -14,7 +14,7 @@
 ## ADDED Requirements
 
 ### Requirement: Settings show each project's and collection's saving value
-For an unrestricted caller, `memory_settings` SHALL list every project and collection that carries its own saving-without-asking value, with the value that applies and the scope that holds it. It SHALL say why a value is not in force: above the vault-wide value, decided by a lower value on its chain (naming it), a project key the registry no longer holds, a stranded collection, a collection it could not check, or a value that could not be read.
+For an unrestricted caller, `memory_settings` SHALL list every project and collection that carries its own saving-without-asking value, with the value that applies and the scope that holds it. It SHALL say why a value is not in force: above the vault-wide value, decided by a lower value on its chain (naming it), a project key the registry no longer holds, a stranded collection, a project or collection it could not check, or a value that could not be read.
 
 #### Scenario: A collection is listed by its memory reference
 - **WHEN** a collection carries off and an unrestricted caller asks for the settings
@@ -39,11 +39,15 @@ No `memory_settings` reply SHALL name a collection's title or manifest path. A r
 - **THEN** the reply says that `work`'s off still applies
 
 ### Requirement: Settings resolve a project or collection themselves
-`change` SHALL refuse a project key that the project registry does not hold, naming the closest keys. `memory_settings` SHALL resolve a collection itself, by memory reference, `evermatter_id` or exact title. It SHALL refuse a name that matches no collection, and a title that matches several, naming the candidates by memory reference. A reset by memory reference or id SHALL NOT need a live collection.
+`change` SHALL refuse a project key that `project-keys.yaml` itself does not hold, naming the closest keys, and SHALL refuse every project key while that file is missing or cannot be read. `change` SHALL resolve a collection by memory reference, `evermatter_id` or exact title, and refuse no match or several, naming candidates by memory reference. `reset` SHALL take any project key or collection id or reference that the overlay holds, whatever the registries say or whether they can be read.
 
 #### Scenario: An unknown project is refused
 - **WHEN** the owner names a project key that the registry does not hold
 - **THEN** nothing changes and the reply names the closest registered keys
+
+#### Scenario: A reset while the project registry cannot be read
+- **WHEN** `client-x` carries advisory, `project-keys.yaml` holds invalid YAML, and the owner resets `client-x`
+- **THEN** the value is removed, and the reply says what now applies
 
 #### Scenario: Two collections share a title
 - **WHEN** the owner sets a value for a title that two collections carry

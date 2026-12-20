@@ -96,7 +96,7 @@ The owner MAY give a project or a collection its own `proactive_capture` value. 
 - **THEN** a row added to it still resolves to off
 
 ### Requirement: Only the owner's settings write a project or collection value
-Only `memory_settings` SHALL write the `capture-scopes` overlay. Every other registry save to it SHALL be refused and SHALL name `memory_settings`. A `schema_memory` restore of the registry SHALL be refused and SHALL name `memory_settings`, whose reset undoes a value. Each write SHALL keep its reason and a kept version. The removal of an entry that names no scope SHALL stay available to `memory_settings`.
+Only `memory_settings` SHALL write the `capture-scopes` overlay. The registry's commit guard SHALL refuse every other commit to it, from any writer, including a `schema_memory` restore, and SHALL name `memory_settings`. Validation SHALL refuse what the guard refuses. Each write SHALL keep its reason and a kept version. The removal of an entry that names no scope SHALL stay available to `memory_settings`.
 
 #### Scenario: An agent's registry save is refused
 - **WHEN** an agent's own registry save adds, changes or removes an entry of `capture-scopes`
@@ -105,6 +105,10 @@ Only `memory_settings` SHALL write the `capture-scopes` overlay. Every other reg
 #### Scenario: A restore is refused
 - **WHEN** a caller restores the `capture-scopes` registry to an earlier kept version
 - **THEN** the restore is refused, nothing changes, and the refusal names `memory_settings`
+
+#### Scenario: A direct commit outside the settings tool is refused
+- **WHEN** server code other than `memory_settings` commits a new `capture-scopes` overlay text
+- **THEN** the commit guard refuses it before anything is written, and names `memory_settings`
 
 ### Requirement: Only an unrestricted caller reads project and collection values
 The system SHALL admit a read of the `capture-scopes` overlay only for an unrestricted owner, whatever the release level of the overlay's path. A restricted caller SHALL still be bound by every project and collection value.
@@ -139,11 +143,15 @@ A project value SHALL apply wherever a page or context names the project key, al
 - **THEN** the settings view says that it could not check the collection, to retry later, and offers no reset
 
 ### Requirement: An unreadable project registry leaves project values unchecked
-The project registry SHALL report a `project-keys.yaml` that exists but cannot be read, in place of passing its built-in set as the owner's registry. While it cannot be read, the settings view SHALL say that it could not check each project value. It SHALL NOT mark a key as no longer registered, and SHALL offer no reset. A `change` that names a project SHALL be refused, naming the repair. Each project value SHALL still apply where a page names its key.
+The project registry SHALL report a `project-keys.yaml` that is missing or cannot be read. While it cannot be read, or is missing and the overlay holds a project value, the settings view SHALL say that it could not check each project value. It SHALL NOT mark a key as no longer registered or offer a reset, though a reset call still works. A `change` naming a project SHALL be refused with the repair. Each project value SHALL still apply where a page names its key.
 
 #### Scenario: A project value while the project registry fails to parse
 - **WHEN** `client-x` carries advisory and `project-keys.yaml` holds invalid YAML
 - **THEN** the settings view says that it could not check `client-x`, offers no reset, and a page that names `client-x` resolves to advisory
+
+#### Scenario: A project value while the project registry is missing
+- **WHEN** `client-x` carries advisory and `project-keys.yaml` is missing
+- **THEN** the settings view says that it could not check `client-x` and does not judge it by the built-in set
 
 ### Requirement: A save into a lowered collection says so
 A committed row or plan-item save whose value is below the vault-wide value SHALL carry the `capture_scope` line at the top level of its reply, whatever the detail level, and the same line in the diagnostics part. The line SHALL end with the next step: tell the person about a save they did not ask for and offer to undo it. The producer SHALL bound the line. The save's outcome SHALL be unchanged.
@@ -153,7 +161,7 @@ A committed row or plan-item save whose value is below the vault-wide value SHAL
 - **THEN** the row commits, the outcome reads as an ordinary save, and the reply's line names the collection by its memory reference, says that it asks first, and says to tell the person and offer to undo
 
 ### Requirement: The save line names a project or collection only for an unrestricted caller
-The save line SHALL name a project key, a collection, or a domain or project that a collection's manifest declares, only for an unrestricted caller. It SHALL name a collection by its memory reference, never by its title. A restricted caller's save line, and the refusal of its automatic create or field addition, SHALL state the level that binds the save, never the project or collection that holds it. A page's domain holders SHALL follow the shipped rule. A row's line SHALL name no holder.
+The save line SHALL name a project key, a collection, or a domain or project that a collection's manifest declares, only for an unrestricted caller. It SHALL name a collection by its memory reference, never by its title. For a restricted caller, the save line and the refusal of an automatic create or field addition SHALL state the binding level, never the project or collection that holds it. Its page line SHALL name domain holders by the shipped rule, and its row line no holder.
 
 #### Scenario: A restricted caller saves into a lowered project
 - **WHEN** a restricted caller's agent saves a page that names a project that carries off
