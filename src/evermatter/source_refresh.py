@@ -1596,6 +1596,9 @@ def coverage(vault_root: Path, row: connected_sources.Provider, collection_id: s
         "provider_count": count if count is not None else UNKNOWN,
         "provider_count_read_at": state.get("provider_count_read_at") or UNKNOWN,
         "schedule": source_schedule.status(vault_root, row.key),
+        # Where the duplicate sweep still waits, shown only while it does: totals count those pairs twice until then.
+        **({"unmarked_duplicates_from": _iso(sweep["from"])} if isinstance(sweep := state.get("sweep"), Mapping)
+           and isinstance(sweep.get("from"), int) else {}),
         # None: the collection's view mode has no row limit; `unknown`: the store did not answer.
         "row_limit": limit, "rows_used": stored,
     }
@@ -1637,6 +1640,15 @@ def _stale(row: connected_sources.Provider, block: Mapping[str, Any]) -> str:
         return ""
     return (f" {row.label} was last refreshed at {block['last_success']}, so items after that may be missing from this "
             "collection.")
+
+
+def _unmarked(row: connected_sources.Provider, block: Mapping[str, Any]) -> str:
+    """The sentence that says play totals may count some listens twice, or "" when no duplicate sweep waits."""
+    since = block.get("unmarked_duplicates_from")
+    if not isinstance(since, str):
+        return ""
+    return (f" Some {row.label} plays from {since} on that two apps both reported still count twice in totals; each "
+            "refresh marks more of them.")
 
 
 def _covered(vault_root: Path, row: connected_sources.Provider, reply: dict[str, Any]) -> dict[str, Any]:
@@ -1685,7 +1697,7 @@ def with_coverage(vault_root: Path, result: dict[str, Any], *, later_page: bool 
                 block: Any = ON_FIRST_PAGE
             else:
                 block = coverage(vault_root, row, collection_id, served=False)
-                note = (_stale(row, block) + _gap(row, block)).strip()
+                note = (_stale(row, block) + _gap(row, block) + _unmarked(row, block)).strip()
                 block = {**block, "note": note} if note else block
             invocation = invocation_served()
             if invocation is None:
@@ -1734,11 +1746,12 @@ def contract() -> dict[str, Any]:
                     "the schedule; coverage.schedule.overdue is true when no process ran a due refresh",
         "coverage": "every reply that is not a refusal, and the first page of a query_records read on the "
                     "collection, carries coverage; a page read with a cursor says that the first page has it. On a "
-                    "read, coverage.note says in one sentence when the collection is stale or has a gap, and how to "
-                    "fill it: tell the person. Coverage holds the last success and whether it is stale, the newest "
+                    "read, coverage.note says in one sentence when the collection is stale, has a gap or still counts "
+                    "some plays twice, and how that resolves: tell the person. Coverage holds the last success and whether it is stale, the newest "
                     "and oldest stored items, the stored and provider counts, skipped counting the items no file "
                     "could hold (since skipped_since, shown when any were), missing_at_least when the provider "
-                    "counts more, older_history_missing, the schedule, and rows_used against row_limit, which is "
+                    "counts more, older_history_missing, the schedule, unmarked_duplicates_from while the duplicate "
+                    "sweep has plays left to mark, and rows_used against row_limit, which is "
                     "null when the collection has no row limit. A value with no source is unknown, never 0",
         "more_available": "true when the call stopped before the newest items: refresh again",
         "export": "a provider with export_mapping fills older history from its export file: preserve the zip with "

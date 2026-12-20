@@ -39,6 +39,7 @@ from evermatter import (
     auth_sessions,
     commands,
     connected_sources,
+    source_refresh,
     source_runs,
     source_schedule,
     writer_lease,
@@ -392,7 +393,7 @@ def export_import(root, collection, months, folder=""):
 
 @pytest.mark.parametrize("folder", ["", "listens-export/"], ids=["at-the-root", "in-one-folder"])
 def test_an_export_fills_older_history_adds_no_stored_listen_and_its_second_reports_are_marked(
-        service, origin, silent, folder):
+        service, origin, silent, folder, monkeypatch):
     unmatched = listen(T0 + 50, "late")
     unmatched["track_metadata"]["mbid_mapping"] = None
     origin.listens = [unmatched]
@@ -416,10 +417,19 @@ def test_an_export_fills_older_history_adds_no_stored_listen_and_its_second_repo
     assert mbids(service.root, created["collection"]) == {
         "bare": None, "older": "rec-older", "late": "rec-late", "relay": "rec-late"}
     origin.listens = [listen(T0 + 50, "late")]
+    # A refresh with no time left to mark leaves the pair counted twice, and a read says so.
+    budget = source_refresh.ASKED_MARK_SECONDS
+    monkeypatch.setattr(source_refresh, "ASKED_MARK_SECONDS", 0.0)
+    assert refresh(service.root, provider=PROVIDER)["coverage"]["unmarked_duplicates_from"] <= "2025-12-06T05:48:00Z"
+    read = call(service.root, "record_memory", action="query", collection=created["collection"],
+                sort_by="listened_at", descending=True, limit=1, columns=["listened_at", "artist", "track"])
+    assert "count twice" in read["coverage"]["note"], read["coverage"]
+    monkeypatch.setattr(source_refresh, "ASKED_MARK_SECONDS", budget)
 
     reply = refresh(service.root, provider=PROVIDER)
 
     assert reply["outcome"] == "up_to_date" and reply["saved_to_vault"] is True, reply
+    assert "unmarked_duplicates_from" not in reply["coverage"], reply["coverage"]
     assert "now count once (1 marked)" in reply["message"]
     assert reply["coverage"]["skipped"] == 1 and "skipped_since" in reply["coverage"]  # the export's rejected listen
     assert marks(service.root, created["collection"]) == {
