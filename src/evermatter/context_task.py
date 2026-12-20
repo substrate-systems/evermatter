@@ -410,7 +410,8 @@ def project_source(
             guard.recheck(root)
             check()
         page = _source(root, source_ref, caller)
-        if page is None:
+        # A file can change between the guarded read and the corpus read that supplies the text.
+        if page is None or (expected_hash is not None and page.snapshot_hash != expected_hash):
             return None
         public = {"path": source_ref, "frontmatter": dict(page.frontmatter), "body": page.body}
         reference = procedure_approval.page_ref(page.frontmatter)
