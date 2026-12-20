@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from .. import kbdir, vault
 from . import disclosure as disclosure_diff
 from .links import LinkEdit
-from .plan import CHOICES, Move, RelayoutPlan
+from .plan import CHOICES, REMOVED_LINK_APPEND_ONLY, Move, RelayoutPlan
 from .sampled import Sampled
 
 
@@ -83,9 +83,27 @@ def outcome(plan: RelayoutPlan) -> str:
     """The sentence that states the plan's result, for a person or an agent to repeat."""
     counts = plan.counts()
     managed = kbdir.managed_root_rel(layout=kbdir.Layout.NESTED)
+    # A link in frontmatter, an append-only page or another owner's page stays a link, and the apply refuses it.
+    sealed = {note.page for note in plan.pointers.failures if note.reason == REMOVED_LINK_APPEND_ONLY}
+    unlinks = [edit for edit in plan.links.edits if edit.unlinks]
+    unlinked = sum(edit.page not in sealed for edit in unlinks)
+    kept = (len(unlinks) - unlinked + len(plan.links.retired_unlinkable)
+            + len(plan.collection_links.retired_unlinkable))
     parts = [
         f"Relayout plan from {plan.current.value} to {plan.target.value}: the content of {managed} moves to the vault root.",
         f"{counts['moved_files']} of {counts['files']} files move and {counts['renamed_files']} get a new file name.",
+        *(
+            [
+                "The relayout removes the nested Notes hub, keeps its bytes in the audit and turns"
+                f" {unlinked} links to it into the text they showed."
+                + (f" {kept} more links to it cannot become text; the plan names them." if kept else "")
+            ]
+            if counts["retired_files"] else []
+        ),
+        *(
+            ["The revert restores the nested Notes hub with the bytes that the audit kept."]
+            if counts["restored_files"] else []
+        ),
         f"{counts['link_edits']} links change in {counts['link_edit_pages']} pages"
         f" and {counts['pointer_edits']} pointer fields change;"
         f" {counts['link_edits_in_collection_and_part_pages']} more link edits sit in pages"
@@ -171,9 +189,20 @@ def render(plan: RelayoutPlan, *, full: bool = False) -> dict[str, object]:
             "note": "Files directly in the Notes folder, which move to the vault root with their names.",
             "pages": Sampled(list(plan.moved_from_notes)),
         },
+        "retired_pages": {
+            "note": "Generated pages that the relayout removes: the nested Notes hub, which a root vault neither lists "
+            "nor refreshes. The audit keeps its exact bytes, each link to it becomes the text it showed, and the "
+            "revert restores both.",
+            "pages": Sampled(list(plan.retired)),
+        },
+        "restored_pages": {
+            "note": "Pages that this revert writes back, with the bytes that the audit of the reverted move kept.",
+            "pages": Sampled(list(plan.restored)),
+        },
         "kept_in_notes": {
-            "note": "Generated navigation pages that keep a Notes folder at the vault root, such as the nested "
-            "Notes hub. A root vault neither lists nor refreshes them; delete one once you no longer need its text.",
+            "note": "Generated navigation pages that keep a Notes folder at the vault root: a log, or the Notes hub of "
+            "a vault with class scopes, which restricted reads still rebuild from released content. A root vault "
+            "neither lists nor refreshes them; delete a log once you no longer need its text.",
             "pages": Sampled(list(plan.kept_in_notes)),
         },
         "outside_content": {

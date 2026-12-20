@@ -225,6 +225,15 @@ def test_a_move_fields_patch_cannot_set_the_class_of_a_page(vault: Path) -> None
     assert (vault / NOTES[0]).is_file()
 
 
+def test_a_move_fields_patch_cannot_set_a_pointer_that_only_the_relayout_writes(vault: Path) -> None:
+    """A rehome that repoints a page's media parent past the relayout's path check, which a frontmatter
+    edit and a kind move both refuse."""
+    with pytest.raises(curation.CurationError, match="CURATION_STEP_INVALID.*parent_media.*relayout"):
+        _propose(vault, _move_step(NOTES[0], parent_media="Sources/Video/Other.md"))
+
+    assert (vault / NOTES[0]).is_file()
+
+
 def test_a_move_its_contract_would_refuse_is_refused_at_proposal(vault: Path) -> None:
     """A plan that seals a move whose commit must refuse, so its run stops part way through, after
     the earlier moves committed."""

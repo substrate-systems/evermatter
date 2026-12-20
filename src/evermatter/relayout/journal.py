@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
 import json
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -74,6 +77,26 @@ def committed_audit(view: read.StoreSnapshot, operation: str) -> dict:
         return audit
     except (AttributeError, TypeError, ValueError) as error:
         raise _audit_invalid() from error
+
+
+def keep_page(sha256: str, body: bytes) -> dict[str, str]:
+    """The audit's entry for a page that the move removes: its digest and its exact bytes."""
+    return {"sha256": sha256, "body": base64.b64encode(body).decode("ascii")}
+
+
+def kept_pages(audit: dict, wanted: Iterable[str]) -> dict[str, bytes]:
+    """The exact bytes that a move's audit kept for each page in `wanted`, each checked against its digest."""
+    kept = audit.get("retired", {})
+    found = {}
+    for path in wanted:
+        try:
+            body = base64.b64decode(kept[path]["body"], validate=True)
+            if hashlib.sha256(body).hexdigest() != kept[path]["sha256"]:
+                raise ValueError
+        except (KeyError, TypeError, ValueError, binascii.Error) as error:
+            raise OpError("RELAYOUT_AUDIT_INVALID", f"Recover the bytes that the audit kept for {path} before continuing.") from error
+        found[path] = body
+    return found
 
 
 def latest_audit(view: read.StoreSnapshot) -> tuple[str, dict] | None:
