@@ -2,6 +2,7 @@
 
 import asyncio
 import shutil
+from contextlib import AsyncExitStack
 from datetime import timedelta
 from pathlib import Path
 
@@ -20,7 +21,7 @@ from evermatter import agenda
 
 async def call(client, tool, **args):
     reply = await _call(client, tool, args)
-    assert "error" not in reply and not reply.get("is_error"), reply
+    assert "error" not in reply and not reply.get("is_error"), str(reply)
     return reply
 
 
@@ -43,7 +44,8 @@ def test_a_fresh_client_can_finish_a_dated_item_and_another_can_verify_its_histo
     tomorrow = (NOW.date() + timedelta(days=1)).isoformat()
 
     async def scenario():
-        async with Client(server) as a:
+        async with AsyncExitStack() as stack:
+            a = await stack.enter_async_context(Client(server))
             manifest = sqlite_text(dated_plan()).replace(CID, RELEASE_PLAN_ID).replace("title: Work", "title: Studio")
             await call(a, "manage_memory", operation="plans.create", arguments={
                 "manifest_path": "Knowledge Base/Planning/Studio/_collection.md", "manifest_text": manifest,
@@ -55,14 +57,14 @@ def test_a_fresh_client_can_finish_a_dated_item_and_another_can_verify_its_histo
                     "horizon": "week", "window_start": day, "window_end": day,
                 }, why="Agreed at the site meeting")
 
-        async with Client(server) as b:
+            b = await stack.enter_async_context(Client(server))
             block = await outstanding(b)
             [row] = block["today"]
             assert row["title"] == "Return the gallery keys" and row["starts"] == today
             await call(b, "edit_plan_item", collection=row["in"], plan_item=row["id"],
                        status="completed", why="Keys handed back at reception")
 
-        async with Client(server) as c:
+            c = await stack.enter_async_context(Client(server))
             block = await outstanding(c)
             assert block["counts"]["today"] == 0 and not block.get("today"), block
             [other] = block["next_days"]
