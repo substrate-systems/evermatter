@@ -50,16 +50,16 @@ When diarization runs and a profile is enrolled, the system SHALL embed a record
 
 ### Requirement: Diarization Default And Anonymous Fallback
 
-With `EVERMATTER_DIARIZE` unset or empty, diarization SHALL run where its sidecar is installed and the compute mode is performance, and stay off in every other mode. `0`, `false`, `no` and `off`, in any case after trimming, SHALL turn it off in any mode; any other value SHALL turn it on. A request's `diarize` SHALL win over both. A host without the sidecar SHALL produce the plain transcript. With no profile enrolled and voice prints off, diarization SHALL emit anonymous labels.
+With `EVERMATTER_DIARIZE` unset or empty, diarization SHALL run where its sidecar is installed and the diarizer's device resolves to CUDA on a usable GPU, never by default on a CPU. `0`, `false`, `no` and `off`, trimmed and in any case, SHALL turn it off; any other value SHALL turn it on. A request's `diarize` SHALL win over both. A host without the sidecar SHALL produce the plain transcript. With no profile enrolled and voice prints off, diarization SHALL emit anonymous labels.
 
-#### Scenario: Performance mode with the variable unset
+#### Scenario: A usable CUDA GPU with the variable unset
 
-- **WHEN** `EVERMATTER_DIARIZE` is unset, the compute mode is performance and the sidecar is installed
+- **WHEN** `EVERMATTER_DIARIZE` is unset, the sidecar is installed, and the diarizer's device resolves to CUDA on a usable GPU, by `EVERMATTER_DIARIZE_DEVICE` or by the compute mode
 - **THEN** the recording is diarized and its clusters are matched against enrolled profiles
 
-#### Scenario: Another mode with the variable unset
+#### Scenario: A CPU device with the variable unset
 
-- **WHEN** `EVERMATTER_DIARIZE` is unset and the compute mode is not performance
+- **WHEN** `EVERMATTER_DIARIZE` is unset and the diarizer's device resolves to the CPU, or the GPU is not usable
 - **THEN** extraction emits the plain transcript with no diarization and no profile lookup
 
 #### Scenario: No profiles enrolled
@@ -78,9 +78,9 @@ With `EVERMATTER_DIARIZE` unset or empty, diarization SHALL run where its sideca
 - **WHEN** `EVERMATTER_DIARIZE` is set to an empty or whitespace-only value
 - **THEN** extraction behaves exactly as if the variable were unset
 
-#### Scenario: An off value in performance mode
+#### Scenario: An off value on a CUDA GPU
 
-- **WHEN** `EVERMATTER_DIARIZE` is `0`, `false`, `no` or `off` (any case) and the compute mode is performance
+- **WHEN** `EVERMATTER_DIARIZE` is `0`, `false`, `no` or `off` (any case) and the diarizer's device resolves to a usable CUDA GPU
 - **THEN** extraction emits the plain transcript with no diarization and no profile lookup
 
 #### Scenario: No sidecar
@@ -90,7 +90,7 @@ With `EVERMATTER_DIARIZE` unset or empty, diarization SHALL run where its sideca
 
 ### Requirement: Local Voice-Profile Store
 
-Voice profiles SHALL be persisted in a single local JSON store beside the embedding sidecar, NOT under the vault's note trees, NOT a queryable markdown sidecar, and never indexed by `find`. Each profile SHALL record its name, one or more 192-dim ECAPA centroids each with its sample count, an optional threshold override, an `is_self` flag and an optional `entity`. A write that follows a failed read of the store SHALL be refused.
+Voice profiles SHALL be persisted in a single local JSON store beside the embedding sidecar, NOT under the vault's note trees, NOT a queryable markdown sidecar, and never indexed by `find`. Each profile SHALL record its name, one or more 192-dim ECAPA centroids each with its sample count, `centroid` as the one with most samples, an optional threshold override, an `is_self` flag and an optional `entity`. A write after a failed read of an existing store file SHALL be refused.
 
 #### Scenario: Profile persisted outside vault content
 
@@ -112,8 +112,19 @@ Voice profiles SHALL be persisted in a single local JSON store beside the embedd
 
 #### Scenario: A failed read refuses a write
 
-- **WHEN** the store cannot be read and an enrolment tries to write a profile
+- **WHEN** an existing store file cannot be read and an enrolment tries to write a profile
 - **THEN** the write is refused with a reason, and the store file is unchanged
+
+#### Scenario: No store file yet
+
+- **WHEN** no store file exists and the owner enrols a profile
+- **THEN** the store is created with that profile
+
+#### Scenario: A rollback to an older release
+
+- **WHEN** a retained older release reads a profile that holds several centroids
+- **THEN** it matches the profile by `centroid`
+- **AND** an enrolment that it writes drops the extra centroids and the `entity` link
 
 ### Requirement: Speaker-Scoped Search
 
@@ -139,7 +150,7 @@ The system SHALL support filtering `find` results by speaker: a `speakers` filte
 
 ### Requirement: Speaker Thresholds Are One Policy Record
 
-Every speaker threshold SHALL be read from the speaker policy in `media_models.json`, which carries a source line for its values: the matching floor, margin, confident delta, relative gap, merge threshold, turn rules, split rule, print rules, recurrence count and retention. An `EVERMATTER_VOICE_*` override SHALL win over the record, and a profile's stored threshold SHALL win for that profile. No speaker threshold SHALL be a constant in code.
+Every speaker threshold SHALL be read from the speaker policy in `media_models.json`, which carries a source line for its values: the matching floor, margin, confident delta, relative gap, merge threshold, turn, split and print rules, named share, recurrence count, retention and ignored-print cap. An `EVERMATTER_VOICE_*` override SHALL win over the record, and a profile's stored threshold SHALL win for that profile. No speaker threshold SHALL be a constant in code.
 
 #### Scenario: A threshold from the policy record
 
@@ -172,7 +183,7 @@ When a transcript line overlaps another speaker's turns for at least the speaker
 
 ### Requirement: Voice Prints Are The Owner's Opt-In
 
-Voice prints of unknown voices SHALL stay off until the owner runs `evermatter voice-prints on` at a terminal, reads the disclosure and types the confirmation. The command SHALL refuse without a terminal, and no flag or agent-reachable call SHALL turn prints on. `evermatter voice-prints off` SHALL stop new prints and delete every stored print, reporting the counts. A Cloud cell SHALL store no print.
+Voice prints of unknown voices SHALL stay off until the owner runs `evermatter voice-prints on` at a terminal, reads the disclosure and types the confirmation, which records `consent_at`. The command SHALL refuse without a terminal, and no flag or agent-reachable call SHALL turn prints on. `evermatter voice-prints off` SHALL stop new prints and delete every stored print, reporting the counts. A Cloud cell SHALL store no print.
 
 #### Scenario: Prints are off by default
 
@@ -191,7 +202,7 @@ Voice prints of unknown voices SHALL stay off until the owner runs `evermatter v
 
 ### Requirement: Unmatched Voices Are Kept As Local Voice Prints
 
-While prints are on, each cluster that no profile claims, with no named turn and at least `min_print_seconds` of speech, SHALL be stored as a print with its centroid, Source ref, turn spans and up to three sample line spans. A print SHALL join the voice whose centroid is most similar when it clears `print_join` and beats the runner-up by `print_margin`, and never a voice that holds a print of the same recording. Otherwise it SHALL start a voice.
+While prints are on, each cluster that no profile claims, with at least `min_print_seconds` of speech and named turns below `named_share` of it, SHALL be stored as a print of its unnamed turns: centroid, Source ref, turn spans and up to three sample line spans. A print SHALL join the voice whose centroid is most similar when it clears `print_join` and beats the runner-up by `print_margin`, and never a voice that holds a print of the same recording. Otherwise it SHALL start a voice.
 
 #### Scenario: A voice heard in one recording
 
@@ -205,8 +216,13 @@ While prints are on, each cluster that no profile claims, with no named turn and
 
 #### Scenario: A cluster with a named turn
 
-- **WHEN** a cluster stays anonymous but one of its turns takes a profile's name
+- **WHEN** a cluster stays anonymous and its named turns hold at least `named_share` of its speech
 - **THEN** no print is stored for that cluster
+
+#### Scenario: A cluster with a few named turns
+
+- **WHEN** a cluster stays anonymous and its named turns hold less than `named_share` of its speech
+- **THEN** its print is computed from its unnamed turns only
 
 #### Scenario: Two clusters of one recording
 
@@ -215,12 +231,17 @@ While prints are on, each cluster that no profile claims, with no named turn and
 
 ### Requirement: The Voice-Print Store Is Private And Short-Lived
 
-The print store SHALL be a SQLite database in the account's private state directory with `secure_delete` on, declared rebuildable so that backups leave it out, and never in pages or the search index. Its removal registry entry SHALL be `clear`, keyed by Source ref. Removing a Source SHALL delete its prints. A voice heard in one recording only SHALL expire after `single_recording_days`. Diarizing a recording again SHALL replace its prints and keep each voice by turn overlap.
+The print store SHALL be a SQLite database in the private state directory with `secure_delete` on, rebuildable so backups leave it out, never in pages or the index. Its removal entry SHALL be `clear` by Source ref, so removing a Source deletes its prints. A sweep at each print write and worker start SHALL delete one-recording voices older than `single_recording_days` and prints whose Source no longer resolves. Diarizing again SHALL replace a recording's prints, keeping voices by turn overlap.
 
 #### Scenario: The recording of a voice is removed
 
 - **WHEN** the Source of a recording that holds prints is removed
 - **THEN** that recording's prints are deleted, and a voice left without prints is deleted
+
+#### Scenario: A recording deleted outside the removal path
+
+- **WHEN** a recording's Source no longer resolves, whatever removed it
+- **THEN** the next sweep deletes that recording's prints
 
 #### Scenario: A one-recording voice expires
 
@@ -276,7 +297,7 @@ The owner's "Keep a voice" action SHALL also take a voice id, through `enroll-sp
 
 ### Requirement: An Agent Relays Only Not Now, Ignore Or Forget
 
-The owner operation `voice_prints.answer` SHALL take a voice id and one of `not_now`, `ignore` or `forget`, and SHALL refuse a name. `not_now` SHALL record the review queue's dismissal with reason `deferred`, and the item SHALL return when the voice reaches one more recording. `ignore` SHALL mark the voice ignored, keep its prints under the store's rules, and raise no item for it again. `forget` SHALL delete the voice's prints.
+The owner operation `voice_prints.answer` SHALL take a voice id and one of `not_now`, `ignore` or `forget`, and SHALL refuse a name. `not_now` SHALL record the review queue's dismissal with reason `deferred`, and the item SHALL return when the voice reaches one more recording. `ignore` SHALL mark the voice ignored and raise no item for it again; it SHALL keep at most `ignored_prints_max` prints, dropping the oldest. `forget` SHALL delete the voice's prints.
 
 #### Scenario: The owner says not now
 
@@ -287,6 +308,7 @@ The owner operation `voice_prints.answer` SHALL take a voice id and one of `not_
 
 - **WHEN** the answer is `ignore` and the voice is later heard in more recordings
 - **THEN** the later prints join the ignored voice, and no item is raised for it
+- **AND** beyond `ignored_prints_max` prints the oldest is dropped, and the voice's centroid is computed again from the prints it keeps
 
 #### Scenario: The owner forgets the voice
 

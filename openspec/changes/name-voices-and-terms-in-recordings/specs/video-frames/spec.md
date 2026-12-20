@@ -2,7 +2,7 @@
 
 ### Requirement: The Restoring Answer Carries An Estimate
 
-`MEDIA_RESTORING` SHALL estimate from the bytes not yet restored and a throughput: this restore's own after a second of transfer, else that of recent restores, kept across restarts. While it waits for a slot, bytes that running restores hold SHALL count as ahead, and the answer SHALL add `waited_seconds`. It SHALL name its basis. Without a throughput the estimate SHALL read `unknown`, never 0. A repeated read SHALL get `MEDIA_RESTORING`, never `STORE_BUSY`, and start no second restore.
+`MEDIA_RESTORING` SHALL estimate from the bytes not yet restored at a throughput: the restore's own after a second of transfer, else recent restores', kept across restarts. While it waits for a slot, the bytes of every holder of the hydration budget SHALL count as ahead, and the answer SHALL add `waited_seconds`. It SHALL name its basis. Without a throughput the estimate SHALL read `unknown`, never 0. A repeated read SHALL get `MEDIA_RESTORING`, never `STORE_BUSY`, and start no second restore.
 
 #### Scenario: A second read during the restore
 
@@ -22,7 +22,7 @@
 #### Scenario: A restore that waits for its slot
 
 - **WHEN** the restore waits for the hydration slot and recent restores have a throughput
-- **THEN** the estimate covers the bytes that running restores hold plus this restore's bytes, and its basis reads `bytes ahead and recent restores`
+- **THEN** the estimate covers the bytes that every holder of the hydration budget holds plus this restore's bytes, and its basis reads `bytes ahead and recent restores`
 - **AND** the answer carries `waited_seconds` and says that another waiting restore may take the slot first
 
 #### Scenario: A restore that has run for a while

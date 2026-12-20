@@ -30,7 +30,7 @@ A vault SHALL hold its speech terms in the `speech-terms` registry, which ships 
 
 ### Requirement: GPU Speech Decoding Runs Batched With Timestamped Lines
 
-On CUDA the speech stage SHALL decode batched with the batch size and options that `media_models.json` declares, keeping segment timestamps so that each line covers a citable span; on CPU it SHALL decode sequentially. A CUDA out-of-memory error in batched decoding or language detection SHALL pin sequential decoding on the job and end the media child with its protocol status. The sidecar SHALL record the policy revision, `asr_decoding`, and `asr_decoding_reason` after a fallback.
+On CUDA the speech stage SHALL decode batched with the batch size and options in `media_models.json`, with segment timestamps so each line covers a citable span; on CPU, sequentially. A CUDA out-of-memory error in any batched stage SHALL pin the job to sequential decoding and CPU-sized language detection and end the media child with its protocol status; a second one SHALL defer the job or run it on CPU. The sidecar SHALL record the policy revision, `asr_decoding`, and `asr_decoding_reason`.
 
 #### Scenario: A GPU run decodes batched
 
@@ -55,12 +55,13 @@ On CUDA the speech stage SHALL decode batched with the batch size and options th
 
 - **WHEN** batched language detection raises a CUDA out-of-memory error
 - **THEN** the job takes the same path as a batched decode that runs out of memory
+- **AND** the next child detects the language with `detection_batch_cpu`
 
 #### Scenario: The sequential decode also runs out of memory
 
-- **WHEN** the pinned sequential decode raises a CUDA out-of-memory error
+- **WHEN** the pinned job raises a CUDA out-of-memory error again, in decoding or in language detection
 - **THEN** an explicit CUDA request defers the job as for a busy GPU
-- **AND** automatic mode runs the job on the CPU
+- **AND** automatic mode runs the job on the CPU, so no job runs out of memory a third time
 
 ### Requirement: Batched Decoding Reads On Where The Model Leaves A Window Open
 
