@@ -566,6 +566,10 @@ def _withdraw_locked(feed: _Feed) -> None:
     feed.rebuilding = False
     feed.epoch += 1
     feed.version += 1
+    # Requests walk the vault until the next base, and `_demand_publication` wakes only for a vault's first
+    # demand, so a withdrawal wakes the publisher itself instead of leaving it to its reconcile interval.
+    if feed.demanded and feed.demand_wake is not None:
+        feed.demand_wake.set()
 
 
 def withdraw(vault_root: Path) -> None:
@@ -750,11 +754,6 @@ def rebuild_published(
                     feed.collecting = False
 
 
-class _PendingPageCheckpoint(request_budget.ReadCheckpoint):
-    # A busy store can still answer within the release check's time allowance.
-    waits_for_store_locks = True
-
-
 def _store_page_paths(vault_root: Path) -> Collection[str]:
     """Keep acknowledged page names even while their Markdown projection is pending."""
     from ..collection_store import connection
@@ -766,7 +765,10 @@ def _store_page_paths(vault_root: Path) -> Collection[str]:
     # through the publisher thread, which reads under its own snapshot.
     check = request_budget.current_checkpoint()
     if check is not None and not check.bound_store_reads:
-        check = _PendingPageCheckpoint(check.budget, bound_store_reads=True)
+        # A busy store can still answer within the release check's remaining allowance.
+        check = request_budget.ReadCheckpoint(
+            check.budget, parent=check, bound_store_reads=True, waits_for_store_locks=True,
+        )
     with request_budget.checking(check):
         try:
             if not mode.store_mode_for_reads(vault_root):

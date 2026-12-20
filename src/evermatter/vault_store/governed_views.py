@@ -124,6 +124,7 @@ TRUSTED_SOURCES = {
     "store_relationship_history": "SELECT * FROM store_relationship_history WHERE relationship_id = relationship_id",
     "store_unit_referrer_reviews": "SELECT * FROM store_unit_referrer_reviews WHERE source_path = source_path",
     "graph_unit_links": "SELECT * FROM graph_unit_links WHERE source_path = source_path",
+    "graph_unit_categories": "SELECT * FROM graph_unit_categories WHERE path = path",
     "graph_dependency_coverage": (
         "SELECT rowid AS rowid, * FROM graph_dependency_coverage WHERE source_path = source_path"
     ),
@@ -150,6 +151,7 @@ TRUSTED_SOURCES = {
     "wikilink_keys": "SELECT * FROM wikilink_keys WHERE path = path",
     "semantic_units": "SELECT rowid AS rowid, * FROM semantic_units WHERE parent_path = parent_path",
     "unit_row_keys": "SELECT * FROM unit_row_keys WHERE parent_path = parent_path",
+    "unit_categories": "SELECT * FROM unit_categories WHERE parent_path = parent_path",
     "unit_revisions": "SELECT * FROM unit_revisions WHERE parent_path = parent_path",
     # A scope's page count (`read.recall_checkpoint`). Its filter names a column that both scope indexes hold, so each
     # count reads its scope's covering index; the whole-row source above reads every page row to test `path`.

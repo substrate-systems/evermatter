@@ -757,16 +757,12 @@ def test_the_same_arguments_recorded_under_another_command_clear_nothing(
 
 
 def _wait_for_recorded_call(vault: Path) -> None:
-    """The drainer records a failed save's call just after it publishes the failure, and recounts its open saves
-    only after the whole apply returns; a resend before that recount would queue behind the stale count, not apply."""
+    """The drainer records a failed save's call just after it publishes the failure."""
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         with sqlite3.connect(write_intake.store_path(vault)) as conn:
-            recorded = conn.execute(
-                "SELECT 1 FROM intake WHERE state = 'failed' AND resend_digest IS NOT NULL").fetchone()
-        drainer = write_intake.drainer_for(vault)
-        if recorded and (drainer is None or not drainer.has_backlog()):
-            return
+            if conn.execute("SELECT 1 FROM intake WHERE state = 'failed' AND resend_digest IS NOT NULL").fetchone():
+                return test_write_intake._wait_for_drainer_recount(vault, deadline=deadline)
         time.sleep(0.05)
     raise AssertionError("the failed save never recorded its call")
 
@@ -926,7 +922,7 @@ def test_a_queued_save_whose_outcome_is_not_known_names_the_read_first_and_its_d
     with request_scope(sender):
         prepared = write_intake_settle.prepare(vault, failed["ref"], "dismiss", None, "the save landed")
 
-    assert "Wait for their next message" in named and "settle the earlier save as superseded" in named
+    assert "you sent this save in this conversation" in named and "settle the earlier save as superseded" in named
     assert "settle it in review" not in named
     assert "whose outcome is not known" in prepared["for_the_person"]
     assert "did not save" not in prepared["for_the_person"]
@@ -991,7 +987,7 @@ def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
     assert "Correct it and send it again" in said["Refused note"]
     assert write_intake_settle.DISMISSAL_OFFER in said["Refused note"]
     # An unmarked unknown row reads as read-first: the agent sends nothing until the person has heard what it holds.
-    assert "Wait for their next message" in said["Unconfirmed note"]
+    assert "you sent this save in this conversation" in said["Unconfirmed note"]
     assert "Correct it" not in said["Unconfirmed note"]
     assert not any(word in line for line in said.values() for word in ("SCHEMA_ENUM", "remember", refused, unconfirmed))
     for ref in (refused, unconfirmed):

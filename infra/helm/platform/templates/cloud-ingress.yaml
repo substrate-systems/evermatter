@@ -122,6 +122,8 @@ metadata:
 spec:
   headers:
     customRequestHeaders:
+      # One name only: the gateway refuses any other x-exomem- or x-evermatter- request header, so a second
+      # spelling would fail every request. The gateway and Traefik read this one name from the same value.
       {{ .Values.cloudGateway.trustedIngressSourceHeader }}: {{ .Values.cloudGateway.trustedIngressSourceValue | quote }}
 {{- if .Values.cloudIngress.functionalHealthEnabled }}
 ---

@@ -1734,9 +1734,12 @@ def publish_replica_concurrently(
     if not serial.lock.acquire(blocking=False):
         return PublicationResult("retry_pending", reason="another replica publication is running")
     publisher = None
+    unwatched = ExitStack()
     try:
         def stop():
             return serial.waiters > 0 or (cancelled is not None and cancelled())
+
+        unwatched.enter_context(_unwatched(serial, deadline, stop))
 
         with reserved_paths._subsystem_authority_scope(_OWNER):
             with ExitStack() as steps:
@@ -1776,7 +1779,7 @@ def publish_replica_concurrently(
             raise
         return PublicationResult("retry_pending", reason=error.code, stopped=_stopped(error))
     except (_Retry, TimeoutError, held_fs.HeldFsError, OSError, sqlite3.OperationalError) as error:
-        return PublicationResult("retry_pending", reason=str(error), stopped=_stopped(error))
+        return PublicationResult("retry_pending", reason=_reason(error), stopped=_stopped(error))
     except OpError as error:
         # Either step's authority check: the lease manager fenced this token or could not
         # reach the coordinator. The copy is abandoned like a lost lease; the next window retries.
@@ -1784,6 +1787,7 @@ def publish_replica_concurrently(
     finally:
         if publisher is not None:
             publisher.writer = publisher.authority_check = None
+        unwatched.close()
         serial.lock.release()
 
 
@@ -1793,6 +1797,8 @@ class _Serial:
     def __init__(self):
         self.lock = threading.Lock()
         self.waiters = 0
+        #: Held by a publication for its whole run, and by the replica watch while it hashes the replica.
+        self.watch_gate = threading.Lock()
 
 
 _SERIAL_GUARD = threading.Lock()
@@ -1805,6 +1811,16 @@ def _serial(root):
         if serial is None:
             serial = _SERIALS[root] = _Serial()
         return serial
+
+
+def _reason(error):
+    """The error's text, with the system error number of a held refusal's cause when it has one.
+
+    A refusal's text names no path; the number tells a sharing violation from a denied access.
+    """
+    cause = getattr(error, "cause", None) if isinstance(error, held_fs.HeldFsError) else None
+    code = getattr(cause, "winerror", None) or getattr(cause, "errno", None)
+    return f"{error} (system error {code})" if code else str(error)
 
 
 @contextmanager
@@ -1821,9 +1837,51 @@ def _alone(root, deadline):
     if not acquired:
         raise _Retry("a concurrent replica copy did not stop")
     try:
-        yield
+        with _unwatched(serial, deadline):
+            yield
     finally:
         serial.lock.release()
+
+
+#: How often a publication waiting out the watch's hash checks its deadline and its stop.
+_GATE_POLL_SECONDS = 0.05
+
+
+@contextmanager
+def _unwatched(serial, deadline, stopped=None):
+    """Keep the replica watch's hash out of one publication, waiting out a hash already running.
+
+    On Windows the hash's open has no share-delete, so a publication's delete-access open of the
+    replica is refused while it runs. The publication waits instead of skipping its window: the
+    watch takes this gate without blocking, so it never makes a publication give up. The wait ends
+    at the deadline or when ``stopped`` says so, such as an orderly publication waiting.
+    """
+    while not serial.watch_gate.acquire(
+            timeout=min(_GATE_POLL_SECONDS, max(0.0, deadline - time.monotonic()))):
+        if time.monotonic() >= deadline or (stopped is not None and stopped()):
+            raise _Retry("the replica watch did not finish its hash")
+    try:
+        yield
+    finally:
+        serial.watch_gate.release()
+
+
+@contextmanager
+def watch_turn(root):
+    """Yield whether the replica watch may hash ``root``'s replica now, holding the gate if so.
+
+    True holds the gate that every publication of this vault holds for its run; False means one
+    is running. The gate's owner stays referenced here while it is held: ``_SERIALS`` keeps an
+    owner only while someone references it, and a freed owner gives the next publication a new gate.
+    """
+    serial = _serial(Path(root).resolve())
+    if not serial.watch_gate.acquire(blocking=False):
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        serial.watch_gate.release()
 
 
 def _run(root, writer, authority_check, deadline, cancelled, *, stage_new, force=False):
@@ -1858,4 +1916,4 @@ def _outcome(writer, attempt, *, metadata=None):
     except (_Retry, TimeoutError, held_fs.HeldFsError, OSError, sqlite3.OperationalError) as error:
         if schema.META_REPLICA_DIVERGENCE in (metadata() if metadata else _metadata(writer)):
             return PublicationResult("diverged", reason=f"foreign preservation pending: {error}")
-        return PublicationResult("retry_pending", reason=str(error), stopped=_stopped(error))
+        return PublicationResult("retry_pending", reason=_reason(error), stopped=_stopped(error))

@@ -547,6 +547,12 @@ def find(vault_root: Path, request: Mapping[str, Any]) -> dict:
         }
     )
     plan = structured_filters.compile_filter(request["filters"], shortcuts=shortcuts)
+    from . import find as find_module
+
+    # Passage eligibility reads the stored project rows, so it refuses during a membership refresh as `find` does.
+    find_module.refuse_stale_store_rows(
+        vault_root, reads_projects=structured_filters.reads_project_membership(plan)
+    )
     # Admission refuses immediately; admitted encodes share the existing serialized execution turn.
     with runtime_resources.model_admission():
         try:

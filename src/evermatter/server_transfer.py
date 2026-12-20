@@ -12,6 +12,7 @@ import mimetypes
 import os
 import secrets
 import tempfile
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from email.utils import formatdate
@@ -32,6 +33,7 @@ from starlette.responses import (
     JSONResponse,
     PlainTextResponse,
     Response,
+    StreamingResponse,
 )
 
 from . import (
@@ -1096,12 +1098,16 @@ def _restore_read_only(error: media_store.MediaStoreError) -> JSONResponse:
 
 
 async def _issued_restore_notice(root: Path, capability: str, who, error: artifact_recovery.RecoveryDeferred,
-                                 *, excerpt: bool = False) -> JSONResponse:
+                                 *, excerpt: bool = False, derivative: bool = False) -> JSONResponse:
     # The login and the signed link can both expire while the original is being staged.
     if await auth_sessions.origin_session_active(who) and (notice := await run_in_threadpool(error.notice)):
         try:
             if excerpt:
                 artifact_recovery.excerpt_claim(root, capability)
+            elif derivative:
+                # `claim()` refuses a pixel grant by design, so a box link rechecks its own grant kind.
+                if artifact_recovery.pixel_claim(root, capability) is None:
+                    raise artifact_recovery.RecoveryUnavailable
             else:
                 artifact_recovery.claim(root, capability, delivery=upload_tokens.ARTIFACT_HTTPS)
         except artifact_recovery.RecoveryUnavailable:
@@ -1221,6 +1227,134 @@ class _HeldFileResponse(FileResponse):
 def _original_busy() -> JSONResponse:
     return JSONResponse({"code": "ORIGINAL_BUSY", "reason": "other downloads are in progress; retry shortly"},
                         status_code=503, headers={**_RECOVERY_HEADERS, "retry-after": "5"})
+
+
+def _derivative_headers(descriptor: dict, part, decoder: str, rotation: int, digest: str) -> dict[str, str]:
+    """What a derivative response is of: its original, box, turn, scale and codecs, and the digest of its bytes."""
+    left, top, width, height = part.box
+    stem = Path(descriptor["file_name"]).stem
+    name = f"{stem} {left},{top} {width}x{height}" + (f" turned {rotation}" if rotation else "") + ".png"
+    identity = {
+        "x-exomem-original-sha256": descriptor["sha256"],
+        "x-exomem-source-box": f"{left},{top},{width},{height}",
+        "x-exomem-rotation": str(rotation),
+        "x-exomem-scale": f"{part.scale:g}",
+        "x-exomem-encoder": part.encoder,
+        "x-exomem-decoder": decoder,
+        "x-exomem-lossy": "true" if part.lossy else "false",
+    }
+    if part.lossy_reason:
+        identity["x-exomem-lossy-reason"] = part.lossy_reason
+    headers = {
+        **_RECOVERY_HEADERS,
+        "content-disposition": "inline; filename*=utf-8''" + quote(name, safe=""),
+        "content-length": str(len(part.data)),
+        "repr-digest": repr_digest(digest),
+    }
+    for key, value in identity.items():
+        # Codec names and reasons are ASCII today; a header must never fail on one that is not.
+        wire_headers.write(headers, key, value.encode("ascii", "replace").decode("ascii"))
+    return headers
+
+
+async def _send_derivative(vault_root: Path, capability: str, found: tuple, scope, receive, send) -> None:
+    """Serve a pixel claim: hold the original under the whole-file checks, cut its box and send it as PNG (D1).
+
+    Nothing is filed and the original's bytes never leave. A busy download slot or decode slot answers 503 with
+    `Retry-After`; a box that cannot be cut answers 422; every other refusal is the whole-file route's 404.
+    """
+    from . import image_lineage, image_view, media_restore, media_store, request_budget
+
+    descriptor, who, _, derivative = found
+    delivery_deadline = artifact_recovery.request_deadline()
+    deadline = delivery_deadline - request_budget.DELIVERY_RESERVE_SECONDS
+    started = False
+
+    def possible() -> bool:
+        with principal_module.request_scope(who):
+            return egress.release_allows_download(vault_root, descriptor["path"], principal=who)
+
+    try:
+        if time.monotonic() >= deadline:
+            raise artifact_recovery.RecoveryBusy
+        request = image_view.derivative_request(derivative)
+        if not await auth_sessions.origin_session_active(who):
+            raise artifact_recovery.RecoveryUnavailable
+        async with artifact_recovery.staged(
+            vault_root, descriptor["path"], who, expected=descriptor, preflight=possible,
+            restore=media_store.RESTORE_BACKGROUND, delivery_deadline=deadline,
+        ) as (held, _, proofs):
+            part, decoder, digest = await run_in_threadpool(
+                image_view.render_derivative, vault_root, held, descriptor, request, deadline,
+            )
+            # Authority is live: the grant can expire, the session end or the release change while the box decodes.
+            if artifact_recovery.pixel_claim(vault_root, capability) is None:
+                raise artifact_recovery.RecoveryUnavailable
+            if not await auth_sessions.origin_session_active(who):
+                raise artifact_recovery.RecoveryUnavailable
+            revision = await run_in_threadpool(artifact_recovery.require_current, vault_root, held, who, byte_proofs=proofs)
+            if not await auth_sessions.origin_session_active(who):
+                raise artifact_recovery.RecoveryUnavailable
+            artifact_recovery.require_revision(vault_root, who, held, revision, byte_proofs=proofs)
+            if artifact_recovery.pixel_claim(vault_root, capability) is None:
+                raise artifact_recovery.RecoveryUnavailable
+            if time.monotonic() >= deadline:
+                raise artifact_recovery.RecoveryBusy
+            image_lineage.rendered(vault_root, descriptor["path"], descriptor["sha256"], derivative, part, decoder,
+                                   digest=digest)
+            rotation = derivative.get("rotation") or 0
+
+            async def chunks():
+                # The transport checks backpressure before each send, including the empty end of the stream.
+                size = _HeldFileResponse.chunk_size
+                for start in range(0, len(part.data), size):
+                    yield part.data[start:start + size]
+
+            response = StreamingResponse(chunks(), media_type="image/png",
+                                         headers=_derivative_headers(descriptor, part, decoder, rotation, digest))
+            started = True
+            with anyio.fail_after(max(0.0, delivery_deadline - time.monotonic())):
+                await response(scope, receive, send)
+            return
+    except (artifact_recovery.RecoveryBusy, media_restore.MediaRestoring):
+        if started:
+            raise
+        response = _original_busy()
+    except (artifact_recovery.RecoveryUnavailable, reserved_paths.ReservedPathLeafError) as error:
+        if started:
+            raise
+        if isinstance(error, artifact_recovery.RecoveryDeferred):
+            # Answered as the whole-file and excerpt routes answer a restore this vault may not run.
+            response = await _issued_restore_notice(vault_root, capability, who, error, derivative=True)
+        elif time.monotonic() >= deadline:
+            response = _original_busy()
+        else:
+            response = JSONResponse({"code": "ORIGINAL_UNAVAILABLE", "reason": "original recovery is unavailable"},
+                                    status_code=404, headers=_RECOVERY_HEADERS)
+    except image_view.ImageViewError as error:
+        if error.code == "IMAGE_TIMEOUT":
+            response = _original_busy()
+        elif error.code == "DERIVATIVE_NO_BOX":
+            # A signed grant that no minter writes: refused as a grant this route does not serve.
+            response = JSONResponse({"code": "ORIGINAL_UNAVAILABLE", "reason": "original recovery is unavailable"},
+                                    status_code=404, headers=_RECOVERY_HEADERS)
+        else:
+            response = JSONResponse(
+                {"code": error.code, "reason": "this box of the original cannot be cut as a PNG here; download the "
+                 "whole original instead"},
+                status_code=422, headers=_RECOVERY_HEADERS)
+    except disk_report.SpaceRefusal as error:
+        if started:
+            raise
+
+        def explain_disk_refusal(refusal: disk_report.SpaceRefusal) -> disk_report.SpaceRefusal:
+            with principal_module.request_scope(who):
+                return refusal.renewed().explain(defer_coverage=True)
+
+        answer = await run_in_threadpool(explain_disk_refusal, error)
+        response = JSONResponse({"code": answer.code, "reason": answer.message},
+                                status_code=503, headers=_RECOVERY_HEADERS)
+    await response(scope, receive, send)
 
 
 class _HeldReader(io.RawIOBase):
@@ -1365,6 +1499,7 @@ async def _send_excerpt(vault_root: Path, capability: str, found: tuple, scope, 
 class _OriginalDownloadResponse(Response):
     """Starlette sends only a held, verified original; this response owns its lifetime.
 
+    A claim that cuts an image's pixels is a derivative: its box is sent as PNG, never the whole file.
     A claim that names a time range is an audio excerpt: it is decoded and sent as FLAC, never as the whole file.
     """
 
@@ -1375,6 +1510,10 @@ class _OriginalDownloadResponse(Response):
         self.capability = download_links.expand(capability) or ""
 
     async def __call__(self, scope, receive, send):
+        cut = artifact_recovery.pixel_claim(self.vault_root, self.capability)
+        if cut is not None:
+            await _send_derivative(self.vault_root, self.capability, cut, scope, receive, send)
+            return
         try:
             ranged = artifact_recovery.excerpt_claim(self.vault_root, self.capability)
         except artifact_recovery.RecoveryUnavailable:
@@ -1490,16 +1629,17 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     if status == 201 and "save" in ticket:
         body = _saved_answer(body)
         if not cloud_cell.is_cloud_issuer_family(ticket["principal"].issuer_family):
-            response_headers[upload_handoff.RECEIPT_HEADER] = _receipt_header(body)
+            wire_headers.write(response_headers, upload_handoff.RECEIPT_HEADER, _receipt_header(body))
     if "save" in ticket and cloud_cell.is_cloud_issuer_family(ticket["principal"].issuer_family):
         if status == 201:
             receipt_state = body["diagnostics"].get("state")
-            response_headers[upload_sessions.STATE_HEADER] = (
+            wire_headers.write(response_headers, upload_sessions.STATE_HEADER, (
                 upload_sessions.STATE_ALREADY_SAVED if receipt_state == upload_sessions.STATE_ALREADY_SAVED
                 else upload_sessions.STATE_SAVED
-            )
+            ))
         elif status == 202:
-            response_headers[upload_sessions.STATE_HEADER] = _bound_verdict(save) or upload_sessions.STATE_UNKNOWN
+            wire_headers.write(
+                response_headers, upload_sessions.STATE_HEADER, _bound_verdict(save) or upload_sessions.STATE_UNKNOWN)
     return _upload_response(body, status=status, headers=response_headers)
 
 
@@ -1564,7 +1704,8 @@ def _upload_response(body: dict, *, status: int = 200, headers: dict[str, str] |
             cut = plain[: _OUTCOME_HEADER_BYTES - len(_CUT_MARK)].decode("utf-8", "ignore")
             plain = cut.encode("utf-8") + _CUT_MARK
         if plain:
-            response.raw_headers.append((upload_handoff.OUTCOME_HEADER.lower().encode("ascii"), plain))
+            response.raw_headers.extend(
+                wire_headers.write_pairs([(upload_handoff.OUTCOME_HEADER.lower().encode("ascii"), plain)]))
     return response
 
 
@@ -2238,11 +2379,13 @@ class _CloudOriginalDownloadResponse(Response):
                     # Every answer, including a refused range, names the whole file's identity.
                     identity = {
                         **_RECOVERY_HEADERS,
-                        "x-exomem-sha256": descriptor["sha256"],
                         "repr-digest": repr_digest(descriptor["sha256"]),
-                        "x-exomem-size": str(descriptor["size"]),
                         "content-disposition": "attachment; filename*=utf-8''" + quote(descriptor["file_name"], safe=""),
                     }
+                    # The identity headers go out under both spellings: the
+                    # gateway relays only the exomem ones to older clients.
+                    wire_headers.write(identity, "x-exomem-sha256", descriptor["sha256"])
+                    wire_headers.write(identity, "x-exomem-size", str(descriptor["size"]))
                     ranges = Headers(scope=scope).getlist("range")
                     if len(ranges) > 1 or "," in "".join(ranges):
                         # One slice is the contract; repeated Range headers or a multipart answer are not offered.
@@ -2362,7 +2505,7 @@ def _tus_headers(
             save = (receipt.get("save") or (receipt.get("diagnostics") or {}).get("save")
                     if isinstance(receipt, Mapping) else None)
             state = _bound_verdict(save)
-        headers[upload_sessions.STATE_HEADER] = state
+        wire_headers.write(headers, upload_sessions.STATE_HEADER, state)
     return headers
 
 #: What a spent session-route ticket's refusal tells the caller, unless a save call issued the ticket.
@@ -2495,10 +2638,13 @@ async def _serve_session_create(
     def opened(session: upload_sessions.Session, secret: str) -> Response:
         return Response(
             status_code=201,
-            headers=_tus_headers(session, **{
-                "Location": f"{upload_sessions.SESSIONS_PATH}/{session.id}",
-                upload_sessions.SECRET_HEADER: secret,
-            }),
+            headers=_tus_headers(
+                session,
+                Location=f"{upload_sessions.SESSIONS_PATH}/{session.id}",
+                # One spelling only: the Cloud gateway rewrites this header to a capsule-bound value, so a second
+                # spelling would carry a conflicting value to any path that relays it. A credential has one name.
+                **{upload_sessions.SECRET_HEADER: secret},
+            ),
         )
 
     async def check_destination(hold: bool = False) -> None:
@@ -2722,6 +2868,7 @@ async def _serve_upload_session(
         )
     except upload_sessions.SessionError as exc:
         # Behind the gateway a bare 404 or 410 proves nothing; the mark says this cell knows the session is gone.
+        # One spelling only: the gateway consumes this mark and must never relay it, so it has no second name.
         gone = {upload_sessions.CELL_REFUSAL_HEADER: upload_sessions.SESSION_GONE} if cloud and exc.gone else {}
         return _tus_refusal(exc.code, exc.reason, exc.status, **gone)
     who = None
@@ -2781,7 +2928,7 @@ async def _serve_upload_session(
             outcome = answer["outcome"]
             view = {**view, "outcome": outcome, "receipt": answer}
             if not cloud:
-                headers[upload_handoff.RECEIPT_HEADER] = _receipt_header(answer)
+                wire_headers.write(headers, upload_handoff.RECEIPT_HEADER, _receipt_header(answer))
         return _upload_response({"outcome": upload_handoff.outcome_sentence(outcome), **view}, headers=headers)
     if request.method == "HEAD":
         if state == upload_sessions.FAILED:

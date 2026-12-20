@@ -668,9 +668,11 @@ def _transaction(vault_root: Path, deadline: float, *, prepare: bool = False) ->
             if not prepare:
                 raise _NotPrepared
             ensure_schema(conn)
-            # An empty store needs its scope index before the first retained row makes it non-empty.
-            if conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None and not write_intake_access.indexed(conn):
-                write_intake_access.ensure_index(conn)
+        # An empty store needs its scope index before the first retained row makes it non-empty. This is no part of the
+        # branch above: a first keep that ran out of time leaves a store with the kept schema and no index.
+        if (prepare and not write_intake_access.indexed(conn)
+                and conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None):
+            write_intake_access.ensure_index(conn)
         # Every kept write may name the columns, and a store from an older release lacks them.
         _add_late_columns(conn)
         yield conn

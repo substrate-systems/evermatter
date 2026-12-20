@@ -95,7 +95,14 @@ from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import call_spans, context_refs, owner_relation_review, page_ids, published_admission
+from . import (
+    call_spans,
+    collection_profiles,
+    context_refs,
+    owner_relation_review,
+    page_ids,
+    published_admission,
+)
 from . import promotions as promotions_module
 from . import review_state as review_state_module
 from .collection_store.preview import (
@@ -1712,7 +1719,7 @@ def _routing_targets(
             # decision per item made each save's reply cost grow with the vault's rows.
             allowed = writer.released_item_keys(
                 manifest.collection_id, [str(item.get("key") or "") for item in items],
-                facade_profile="records",
+                facade_profile=collection_profiles.RECORDS_PROFILE.name,
             )
             items = [item for item in items if str(item.get("key") or "") in allowed]
         else:
@@ -2077,11 +2084,14 @@ def _schedule_reconcile(
 
     def _run() -> None:
         try:
+            from . import foreground_priority
             from .foreground_activity import background_scope
             from .governance.principal import library_scope
 
-            # An owner-local worker: a request's principal does not cross into this thread.
-            with background_scope(vault_root), library_scope():
+            # An owner-local worker: a request's principal does not cross into this thread. Its
+            # whole-vault audit is a bulk pass; no read waits for it, since a read that notices the gap
+            # only schedules this thread.
+            with background_scope(vault_root), library_scope(), foreground_priority.bulk():
                 reconcile(vault_root, today=today)
         except Exception:  # noqa: BLE001
             # Due state is advisory. Its recovery may be retried by a later read,

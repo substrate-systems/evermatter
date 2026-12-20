@@ -180,7 +180,8 @@ def _object(value: Any, at: str, allowed, required=()) -> Mapping:
     unknown = value.keys() - set(allowed)
     if unknown:
         key = sorted(unknown)[0]
-        _fail("QUERY_KEY_UNKNOWN", f"{at}.{key}" if at else key, "closed query object", allowed)
+        _fail("QUERY_KEY_UNKNOWN", f"{at}.{key}" if at else key, "closed query object", allowed,
+              f"This object takes only {', '.join(sorted(allowed))}.")
     for key in required:
         if key not in value:
             _fail("QUERY_VALUE_INVALID", f"{at}.{key}" if at else key, "required field")

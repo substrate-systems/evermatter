@@ -1747,7 +1747,7 @@ def test_a_page_with_a_non_text_frontmatter_key_migrates(vault, capsys):
 def test_a_page_named_with_a_fullwidth_colon_migrates_reads_and_takes_a_safe_name_in_store_mode(vault, capsys):
     """An older release saved `Plan：notes.md`; the migration left the page out, so the store never served it.
 
-    A literal colon is a name no door opens: the migration leaves that file out, and its report says so.
+    The migration counts each refused entry once, including a folder with multiple pages.
     """
     from evermatter import append_to_file, commands, move_file
     from evermatter.collection_store import preview
@@ -1759,11 +1759,15 @@ def test_a_page_named_with_a_fullwidth_colon_migrates_reads_and_takes_a_safe_nam
     )
     (vault / page).write_text(body, encoding="utf-8")
     (vault / "Knowledge Base/Notes/Ratio:draft.md").write_text("# Ratio\n\nA draft.\n", encoding="utf-8")
+    refused = vault / "Knowledge Base/Notes/Drafts:old"
+    refused.mkdir()
+    for name in ("First", "Second"):
+        (refused / f"{name}.md").write_text(f"# {name}\n", encoding="utf-8")
     build_indexes(vault)
     capsys.readouterr()
 
     assert migrate_apply(vault) == 0, capsys.readouterr().err
-    assert printed(capsys)["skipped"].get("unsafe-name") == 1
+    assert printed(capsys)["skipped"].get("unsafe-name") == 2
     assert mode.store_mode_active(vault)
     with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
         assert store.execute("SELECT body FROM store_pages WHERE path = ?", (page,)).fetchone() == (body.encode(),)

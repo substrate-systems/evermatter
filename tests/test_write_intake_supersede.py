@@ -21,6 +21,7 @@ from test_write_intake import (
     _remember_kwargs,
     _send,
     _send_after_deadline,
+    _wait_for_drainer_recount,
     _wait_for_state,
 )
 from test_write_intake import (
@@ -511,6 +512,8 @@ def _queued_remember_that_failed(vault: Path, holder, monkeypatch, fail, number:
     )
     ref = receipt["queued_write"]["ref"]
     _wait_for_state(vault, ref, "failed")
+    # An outcome-unknown failure records no call, so wait for the recount itself, not for a recorded call.
+    _wait_for_drainer_recount(vault)
     return sent, ref
 
 

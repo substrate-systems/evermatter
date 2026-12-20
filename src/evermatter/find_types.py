@@ -14,7 +14,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
 
-from . import call_spans, date_precision, recall_timing, temporal
+from . import call_spans, date_precision, project_membership, recall_timing, temporal
 
 if TYPE_CHECKING:
     from .note_types import Basis
@@ -92,6 +92,13 @@ class ParsedPage:
         t = self.frontmatter.get("type")
         return str(t) if t else None
 
+    @property
+    def listed_type(self) -> str | None:
+        """The type a type filter matches: `page_type`, or the skill note type for a skill page that declares none."""
+        from . import vault_skills
+
+        return self.page_type or vault_skills.implied_type(self.rel_path, self.frontmatter)
+
     # A parsed page is shared across callers, and each admits the note-type overlay for itself, so
     # every role-based reading takes the caller's basis. A graph build or a search request builds it
     # once; the overlay loads once per basis, never once per page.
@@ -101,13 +108,7 @@ class ParsedPage:
         t = self.page_type
 
         def _project_or_projects() -> str | None:
-            if proj := fm.get("project"):
-                return str(proj)
-            if projects := fm.get("projects"):
-                if isinstance(projects, list) and projects:
-                    return ",".join(str(p) for p in projects)
-                return str(projects)
-            return None
+            return ",".join(project_membership.page_projects(fm)) or None
 
         if t == "production-log":
             return str(fm["medium"]) if fm.get("medium") else None
@@ -437,10 +438,12 @@ def parse_timestamp(text: object) -> int | None:
 
 
 #: What a page can lend to another page's hit: its text (excerpt, matched passage and part, transcript
-#: time) or its scene frame. Each `Hit` field that can be lent names its role in its field metadata.
+#: time), its scene frame, or its path as the superseded page that led to the hit. Each `Hit` field that
+#: can be lent names its role in its field metadata.
 LENT_TEXT = "text"
 LENT_FRAME = "frame"
-LENT_ROLES = frozenset({LENT_TEXT, LENT_FRAME})
+LENT_PATH = "path"
+LENT_ROLES = frozenset({LENT_TEXT, LENT_FRAME, LENT_PATH})
 
 
 @dataclass
@@ -487,6 +490,9 @@ class Hit:
     transcript_ts: float | None = field(default=None, metadata={"lent": LENT_TEXT})
     status: str | None = None
     superseded_by: list[str] = field(default_factory=list)
+    #: How a keyword hit that does not hold the query literally came to be in the answer (see `match`).
+    match_kind: str | None = None
+    successor_of: str | None = field(default=None, metadata={"lent": LENT_PATH})
     activation: float | None = None
     usage_boost_applied: float | None = None
     graph_provenance: GraphProvenance | None = None
@@ -557,6 +563,17 @@ class Hit:
                 # `excerpt` is the one lendable field with no default: it clears to empty.
                 setattr(self, spec.name, "" if spec.default is dataclasses.MISSING else spec.default)
 
+    @property
+    def match(self) -> dict[str, str] | None:
+        """Why a keyword hit that does not hold the query literally is here; None for any other hit.
+
+        `partial` is a page that BM25 ranked on some of the query's words. `successor` is the current
+        version of the superseded page `of`, which is the page that matched.
+        """
+        if self.match_kind is None:
+            return None
+        return {"kind": self.match_kind, **({"of": self.successor_of} if self.successor_of else {})}
+
     def as_dict(self) -> dict:
         out: dict = {
             "path": self.path,
@@ -602,6 +619,8 @@ class Hit:
             out["status"] = self.status
         if self.superseded_by:
             out["superseded_by"] = self.superseded_by
+        if self.match is not None:
+            out["match"] = self.match
         if self.matched_units is not None:
             out["matched_units"] = self.matched_units
             if self.matched_units_truncated:
@@ -684,6 +703,8 @@ class Hit:
             out["status"] = self.status
         if self.superseded_by:
             out["superseded_by"] = self.superseded_by
+        if self.match is not None:
+            out["match"] = self.match
         if self.matched_units is not None:
             out["matched_units"] = self.matched_units
             if self.matched_units_truncated:
@@ -720,6 +741,8 @@ class SemanticUnitHit:
     parent_updated: str
     parent_superseded_by: list[str] = field(default_factory=list)
     relations: list[dict[str, Any]] = field(default_factory=list)
+    # Every resolved category, primary first, for a unit with several; empty for one, whose `category` is all.
+    categories: list[str] = field(default_factory=list)
     # Governed unit metadata. Absent means "not judged" / "no check date", which
     # is a different statement from any value, so both stay `None` and are
     # omitted from every serializer rather than emitted as null.
@@ -770,6 +793,7 @@ class SemanticUnitHit:
             "category_raw": self.category_raw,
             "category_key": self.category_key,
             "category": self.category,
+            **({"categories": self.categories} if self.categories else {}),
             "kind": self.kind,
             "content": self.content,
             "excerpt": self.excerpt,
@@ -817,6 +841,7 @@ class SemanticUnitHit:
             "result_type": "semantic_unit",
             "unit_ref": self.unit_ref,
             "category": self.category,
+            **({"categories": self.categories} if self.categories else {}),
             "kind": self.kind,
             "excerpt": self.excerpt,
             "source_anchor": self.source_anchor,

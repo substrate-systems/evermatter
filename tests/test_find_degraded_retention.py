@@ -18,8 +18,8 @@ a match) — and at least one present word must be a CONTENT word, so
 function-word overlap ("what is the … of the …") cannot carry the majority
 against paragraph-length prose. The gate is per-candidate: another lane's
 silence on one page is no evidence against it, whether the semantic lanes
-are live or absent. Exactly half is still vetoed; keyword mode's
-conjunctive contract is untouched.
+are live or absent. Exactly half is still vetoed. Keyword mode answers a
+question that no page holds literally in `test_plain_question_search.py`.
 """
 
 from __future__ import annotations
@@ -133,14 +133,11 @@ def test_degraded_hybrid_retains_bm25_top_hit(degraded_vault: Path) -> None:
     assert "41.3" in top.excerpt
 
 
-def test_keyword_mode_conjunctive_contract_unchanged(degraded_vault: Path) -> None:
-    """mode="keyword" keeps its documented conjunctive precision contract."""
-    assert find_module.find(degraded_vault, query=QUERY, mode="keyword") == []
-
-
 def test_no_shared_stem_query_still_returns_nothing(degraded_vault: Path) -> None:
-    """A query sharing no stem with any page stays empty in degraded hybrid."""
-    assert find_module.find(degraded_vault, query=IRRELEVANT_QUERY) == []
+    """A complete search that finds nothing must not report a method failure."""
+    failed = []
+    assert find_module.find(degraded_vault, query=IRRELEVANT_QUERY, failed_out=failed) == []
+    assert failed == []
 
 
 def _with_active_vector_lane(monkeypatch: pytest.MonkeyPatch, ranked_rel: str) -> None:
