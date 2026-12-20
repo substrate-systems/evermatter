@@ -576,7 +576,7 @@ def page_facts(
     if not state.eligible_compiled:
         return PageFacts(ref, version, False, NOT_LIVE)
     categories = context_roles.projection_categories(context_roles.load_roles(root), "method")
-    if not any(unit.category in categories for unit in state.document.units):
+    if not any(categories.intersection(unit.resolved_categories) for unit in state.document.units):
         return PageFacts(ref, version, False, NO_METHOD_UNIT)
     if ref is None:
         return PageFacts(None, version, False, NO_STABLE_ID)

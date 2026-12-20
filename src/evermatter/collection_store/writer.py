@@ -2691,7 +2691,7 @@ class CollectionWriter:
         if manifest.view_diagnostics:
             diagnostic = manifest.view_diagnostics[0]
             raise collections.CollectionError(diagnostic.code, diagnostic.reason)
-        reference_declarations.require_targets(self._operation, manifest)
+        reference_declarations.require_declarations(self._operation, manifest)
         link_declarations.require_relations(self.root, manifest)
         return manifest, manifest_text, declared, supplied
 
@@ -3915,23 +3915,7 @@ class CollectionWriter:
         collections.require_valid_subject(proposed)
         collections.require_valid_dated(proposed)
         collections.require_valid_follow_up(proposed)
-        if (
-            proposed.collection_id,
-            proposed.semantic_profile,
-            proposed.storage,
-            proposed.schema.version,
-            proposed.schema.natural_key,
-        ) != (
-            current.collection_id,
-            current.semantic_profile,
-            current.storage,
-            current.schema.version,
-            current.schema.natural_key,
-        ):
-            raise collections.CollectionError(
-                "IMMUTABLE_COLLECTION_REPRESENTATION",
-                "revision cannot migrate collection representation",
-            )
+        collections.require_same_representation(current, proposed)
         # A populated collection never changes view mode in place; refuse
         # before any manifest, mapping, file, guard or cursor work.
         if proposed.derived != current.derived:
@@ -3973,7 +3957,7 @@ class CollectionWriter:
             diagnostic = proposed.view_diagnostics[0]
             raise collections.CollectionError(diagnostic.code, diagnostic.reason)
         record_formats.validate_storage_contract(proposed)
-        reference_declarations.require_targets(self._operation, proposed, current)
+        reference_declarations.require_declarations(self._operation, proposed, current)
         link_declarations.require_relations(self.root, proposed, current)
         if declared.kind == "intended":
             planning.require_planning_profile(proposed)

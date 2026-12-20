@@ -3,8 +3,8 @@
 claude.ai cannot ask a plugin for a server address, so each self-hosted server
 serves its own plugin. The generator packages a server edition whose connection
 points at a placeholder origin and whose release is a placeholder; this module
-fills in the server's origin and installed release and names the plugin after
-its host.
+fills in the server's origin and installed release, names the plugin after its
+host and adds the installed skills.
 """
 
 from __future__ import annotations
@@ -20,8 +20,10 @@ from .cloud_plugins import (
     _json_bytes,
     _validate_claude_manifest,
     server_plugin_name,
+    skill_files,
+    zip_entry,
 )
-from .package_skills import RELEASE_PLACEHOLDER, release_version
+from .package_skills import release_version
 
 ROUTE = "/claude-plugin.zip"
 _TEMPLATE = PACKAGED_EDITION_DIR / "claude-server.zip"
@@ -57,8 +59,9 @@ def build(base_url: str) -> bytes:
     return _build(_origin(base_url), release_version(), stat.st_mtime_ns, stat.st_size)
 
 
-# The archive depends only on the origin, the release and the installed template; an
-# upgrade changes the template's mtime or size, which are part of the key.
+# The archive depends on the origin, the release, the installed template and the installed
+# skills. An upgrade changes the release. A development server that runs from a checkout serves
+# an edited skill only after a restart.
 @functools.lru_cache(maxsize=4)
 def _build(origin: str, release: str, mtime_ns: int, size: int) -> bytes:  # noqa: ARG001
     host = urlsplit(origin).netloc
@@ -82,8 +85,7 @@ def _build(origin: str, release: str, mtime_ns: int, size: int) -> bytes:  # noq
         output = io.BytesIO()
         with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             for info in template.infolist():
-                data = personalised.get(info.filename) or template.read(info)
-                if info.filename.startswith("skills/") and info.filename.endswith(".md"):
-                    data = data.decode("utf-8").replace(RELEASE_PLACEHOLDER, release).encode()
-                archive.writestr(info, data)
+                archive.writestr(info, personalised.get(info.filename) or template.read(info))
+            for relative, content in skill_files(release).items():
+                archive.writestr(zip_entry(f"skills/{relative}"), content)
     return output.getvalue()

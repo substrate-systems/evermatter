@@ -114,9 +114,9 @@ def test_and_of_two_category_equalities_narrows_to_intersection() -> None:
     assert algebra.category_seeds == frozenset({"config"})
 
 
-def test_contradictory_category_equalities_prove_complete_empty() -> None:
-    # Two exact positive seeds intersect to nothing: the plan stays *complete*
-    # with zero candidates so the request returns no hits WITHOUT a scope walk.
+def test_two_category_equalities_seed_one_and_post_filter_the_other() -> None:
+    # A unit may be filed under both categories, so two different equalities are no
+    # contradiction: the plan seeds one and the post-filter checks the other (D5).
     algebra = structured_filters.plan_index_candidates(
         _plan(
             {
@@ -128,8 +128,8 @@ def test_contradictory_category_equalities_prove_complete_empty() -> None:
         )
     )
     assert algebra.status == "complete"
-    assert algebra.definitely_empty is True
-    assert algebra.clauses == ()
+    assert algebra.definitely_empty is False
+    assert algebra.post_filter_required is True
 
 
 def test_or_of_seeded_branches_is_complete() -> None:

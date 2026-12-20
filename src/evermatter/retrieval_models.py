@@ -114,6 +114,8 @@ class PageHit(TypedDict):
     outside_kb: NotRequired[bool]
     status: NotRequired[str]
     superseded_by: NotRequired[list[str]]
+    # A keyword hit that does not hold the query literally: `kind` is `partial`, or `successor` with the page in `of`.
+    match: NotRequired[dict[str, str]]
     # A Source with a correction: the page that stands for it now. Absent when the successor is withheld.
     corrected_by: NotRequired[dict[str, str]]
     signals: NotRequired[dict[str, Any]]
@@ -155,6 +157,8 @@ class SemanticUnitHit(TypedDict):
     form: NotRequired[str]
     category_raw: NotRequired[str]
     category_key: NotRequired[str]
+    # Every category, primary first, only for a unit with several.
+    categories: NotRequired[list[str]]
     content: NotRequired[str]
     tags: NotRequired[list[str]]
     context: NotRequired[str | None]

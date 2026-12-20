@@ -16,6 +16,7 @@ from test_context_catalogue import _built, _seed, _write
 from test_domain_profiles import GAMES_TURN, GENERAL_TURN, _seed_profiles
 from test_domain_profiles import _activate as _activate_profiles
 from test_domain_profiles import _set_budgets as _set_profile_budgets
+from test_governance_bridges import _write_bridge_fixture
 from test_governance_egress import _external, _reset_caches
 from test_working_set_index import _seed_planning
 from test_working_set_withheld_twins import _withhold
@@ -232,6 +233,39 @@ def test_a_caller_who_cannot_see_a_skill_is_told_nothing_of_it(skills_vault):
 
     assert _names(restricted) == ["alpha", "zeta"] and restricted["omitted"] == 0
     assert restricted["generation"] == two_skill_vault["generation"]
+
+
+@pytest.mark.parametrize(("description", "listed"), [
+    ("Plan evening capacity.", True),
+    ("Plan evening capacity. Nights stay out.", True),
+    ("Plan evening capacity from Shift plan. Nights stay out.", False),
+])
+def test_a_summary_cut_inside_the_title_of_a_bridges_source_is_not_listed(skills_vault, description, listed):
+    """The cut left half of a withheld source's title, which the strip of an approved bridge does not recognise."""
+    _write_bridge_fixture(
+        skills_vault, approval=True, review="2099-12-01", bridge_path=f"{KB}/Skills/evenings/SKILL.md",
+        source_title="Shift plan. Nights", bridge_sources=(
+            f"  - '[[{KB}/Notes/Research/Health/private-source]]'\nname: evenings\ndescription: {description}\n"
+        ),
+    )
+    _refresh(skills_vault)
+
+    assert ("evenings" in _names(_activate(skills_vault, caller=_external())["skills"])) is listed
+
+
+@pytest.mark.parametrize(("when", "listed"), [("Read the rota first.", True), ("Read Shift plan. Nights first.", False)])
+def test_a_bridges_skill_whose_when_to_use_names_its_withheld_source_is_not_listed(skills_vault, when, listed):
+    """The listing serves `when_to_use` as `when`, and egress decided only the name and the summary."""
+    _write_bridge_fixture(
+        skills_vault, approval=True, review="2099-12-01", bridge_path=f"{KB}/Skills/evenings/SKILL.md",
+        source_title="Shift plan. Nights", bridge_sources=(
+            f"  - '[[{KB}/Notes/Research/Health/private-source]]'\nname: evenings\ndescription: Plan evening capacity.\n"
+            f"when_to_use: {when}\n"
+        ),
+    )
+    _refresh(skills_vault)
+
+    assert ("evenings" in _names(_activate(skills_vault, caller=_external())["skills"])) is listed
 
 
 def test_a_store_enrolled_vault_serves_a_skill_page_that_has_an_identity(skills_vault):
@@ -455,6 +489,20 @@ def test_advice_tells_the_agent_to_open_a_covering_item_and_is_sent_only_with_it
     assert "skills and collections" in advice and "read_memory" in advice and "existing authority" in advice
     assert "advice" not in later["skills"] and later["skills"]["state"] == "unchanged"
     assert emptied["skills"]["state"] == "empty" and "advice" not in emptied["skills"]
+
+
+def test_a_failed_optional_block_does_not_cost_the_catalogue_its_only_pointer(skills_vault, monkeypatch):
+    """The catalogue comes once, so a move to search that replaces its pointer loses the skills for the conversation."""
+    from evermatter import stance
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the stance could not be read")
+
+    monkeypatch.setattr(stance, "compile_block", broken)
+    packet = _activate(skills_vault, turn="Quokka xylophone?")
+
+    assert packet["user_summary"].startswith("Memory did not finish searching")
+    assert packet["next_action"]["state"] == "skill_check"
 
 
 def test_the_turn_that_receives_the_catalogue_is_pointed_at_it_first(skills_vault):
@@ -894,3 +942,24 @@ def test_a_skill_page_made_unreadable_after_a_held_verdict_is_dropped_on_that_li
     assert block["state"] == "ready" and _names(block) == ["alpha", "zeta"]
     assert block["generation"] != first["generation"]  # a caller holding the old generation is told, not answered "unchanged"
     assert units == {"held": 2, "live": 1}
+
+
+def test_a_category_serves_its_skill_only_when_the_reader_can_open_it(skills_vault):
+    """A category whose `skill` names no skill the reader sees is served as unresolved, never by that name."""
+    before = commands.op_schema_memory(skills_vault, subject="categories", operation="inspect")
+    entries = {
+        "engine_tuning": {"description": "A setting for the engine", "attributes": {"skill": "zeta"}},
+        "passage_plan": {"description": "A planned passage", "attributes": {"skill": "never-written"}},
+    }
+    commands.op_schema_memory(
+        skills_vault, subject="categories", operation="save", proposal={"upsert": entries},
+        expected_hash=before["content_hash"], why="link categories to skills",
+    )
+    _refresh(skills_vault)
+
+    inspected = commands.op_schema_memory(skills_vault, subject="categories", operation="inspect")
+
+    served = {row["key"]: row["attributes"] for row in inspected["entries"] if row["key"] in entries}
+    assert served["engine_tuning"]["skill"] == "zeta"
+    assert served["passage_plan"]["skill_state"] == "unresolved" and "skill" not in served["passage_plan"]
+    assert "never-written" not in json.dumps(inspected["entries"])

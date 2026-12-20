@@ -785,7 +785,8 @@
    ],
    "store": true,
    "store_mode": true,
-   "sessions_from": "skills-lifecycle-journey"
+   "sessions_from": "skills-lifecycle-journey",
+   "acceptance": true
   }
  ]
 }

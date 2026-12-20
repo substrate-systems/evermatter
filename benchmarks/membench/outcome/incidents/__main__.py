@@ -117,6 +117,11 @@ client's permission rules refuse that line, which is the denial a case asserts b
 Every seeded unit then has the arm build its indexes, the typed graph included (the unit records
 ``index_build_seconds``), as a long-lived vault has them built.
 
+``domain_capture`` maps domains to a saving value (``off``, ``advisory`` or ``silent``). The unit sets each one on
+the seeded vault through the arm's own ``memory_settings``, as the owner would, and the value lowers the case's
+``capture_disposition`` for that domain. An arm whose ``memory_settings`` takes no domain sets nothing: the unit
+plays on the vault-wide value and records ``domain_capture.supported: false`` beside what the case asked for.
+
 An arm is a checkout: its ``src`` runs the MCP server, its ``plugins/claude-code`` supplies the skill
 and hooks, and its own docs and code supply the guidance text, in native MCP activation mode. Two arms may
 be the same checkout: ``--arm-env NAME=KEY=VALUE`` sets one Exomem setting for arm NAME only, in the arm-side
@@ -218,6 +223,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import time
@@ -258,7 +264,7 @@ from membench import skills_client
 from membench.trackc.witness_join import parse_stream_json_transcript
 
 from .. import billing
-from ..faults import init_faults
+from ..faults import UNSERVED, init_faults, service_fault
 from ..isolation import (
     ACTOR_MODEL,
     SHIPPED_PROMINENCE,
@@ -274,7 +280,7 @@ from ..isolation import (
 from ..judging import DEFAULT_MODELS, Judge, JudgeSpec, grade_item
 from ..record import checkout_state
 from ..workspace import admit_disk
-from . import admission, connectors, journey, openai_actor, save_fault, warmup
+from . import admission, connectors, journey, openai_actor, save_fault, spend, warmup
 from .fixtures import KINDS, build_files
 from .hook_log import retrieve_fetches
 from .queued_turn import play_queued_turn, queued_delivery
@@ -416,6 +422,7 @@ CASE_KEYS = {
     "seed_collections",
     "seed_sources",
     "capture_disposition",
+    "domain_capture",
     "prominence",
     "sibling_stop_block",
     "bash_script",
@@ -447,9 +454,13 @@ def pinned_settings() -> set[str]:
 def validate_case(case: dict) -> None:
     """Refuse a case that could pass or fail on nothing, before any session starts."""
     if journey.is_journey(case):
-        journey.validate_journey(case, validate_read_checks, validate_save_fault)
-        if case.get("client", "claude") not in ACTORS:
+        journey.validate_journey(case, validate_read_checks, validate_save_fault, validate_conditions)
+        validate_files(case)
+        client = case.get("client", "claude")
+        if client not in ACTORS:
             raise SystemExit(f"case {case['id']}: `client` must be one of {ACTORS}")
+        if client in skills_client.SKILL_CLIENT_MODES and case.get("files"):
+            raise SystemExit(f"case {case['id']}: a {client} journey cannot hand over files; that client cannot attach them")
         return
     # A misspelled or misplaced key (a top-level `judge` where `pass.judge` is meant) would sit unread.
     # `incident` (the file's line) and `seed_dirs` (the resolved `seed_dir`) are added before validation; `digest`
@@ -543,15 +554,7 @@ def validate_case(case: dict) -> None:
     if "seed" not in case and "seed_corrected" in rule:
         raise SystemExit(f"case {case['id']}: `seed_corrected` needs a `seed` note")
     validate_seed(case)
-    if {file["kind"] for file in files.values()} - KINDS:
-        raise SystemExit(f"case {case['id']}: file kinds must be among {sorted(KINDS)}")
-    for name, spec in files.items():
-        if spec["kind"] == "remote" and not (
-            str(spec.get("url", "")).startswith("https://") and valid_digest(spec.get("sha256"))
-        ):
-            raise SystemExit(
-                f"case {case['id']}: remote file {name} needs an https `url` and a hex SHA-256 `sha256`"
-            )
+    validate_files(case)
     seeded = [source["file"] for source in case.get("seed_sources", ()) if "file" in source]
     # A misspelled file name matches no Source, so a check that settles on "no Source" would pass it.
     if any(files[name]["kind"] == "remote" for name in seeded if name in files):
@@ -648,6 +651,20 @@ def validate_case(case: dict) -> None:
     if bound is not None and (type(bound) is not int or bound < 1):
         raise SystemExit(f"case {case['id']}: `answer_max_words` is a positive whole number of words")
     validate_collections(case)
+
+
+def validate_files(case: dict) -> None:
+    """Refuse a file spec that no builder makes: a kind outside ``KINDS``, or a remote file with no https URL and digest."""
+    files = case.get("files", {})
+    if {file["kind"] for file in files.values()} - KINDS:
+        raise SystemExit(f"case {case['id']}: file kinds must be among {sorted(KINDS)}")
+    for name, spec in files.items():
+        if spec["kind"] == "remote" and not (
+            str(spec.get("url", "")).startswith("https://") and valid_digest(spec.get("sha256"))
+        ):
+            raise SystemExit(
+                f"case {case['id']}: remote file {name} needs an https `url` and a hex SHA-256 `sha256`"
+            )
 
 
 def validate_save_fault(case: dict) -> None:
@@ -891,6 +908,14 @@ def validate_collections(case: dict) -> None:
     # The envelope's own range: a value outside it would fail every unit in the arm's setter.
     if "capture_disposition" in case and case["capture_disposition"] not in product_envelope.RANGES["proactive_capture"]:
         raise SystemExit(f"case {case['id']}: capture_disposition must be one of {product_envelope.RANGES['proactive_capture']}")
+    # Each domain's value comes from the same closed range; a typo would fail every unit alike in the arm's setter.
+    if "domain_capture" in case:
+        domains = case["domain_capture"]
+        allowed = product_envelope.RANGES["proactive_capture"]
+        if not isinstance(domains, dict) or not domains or any(
+            not isinstance(key, str) or value not in allowed for key, value in domains.items()
+        ):
+            raise SystemExit(f"case {case['id']}: domain_capture maps each domain to one of {allowed}")
     for collection in seeded:
         page = collection.get("method_page")
         if not {"manifest_path", "manifest"} <= set(collection) or (
@@ -1071,14 +1096,23 @@ def load_cases(selected: list[str] | None, cases_dir: Path | None = None) -> lis
                         " sessions, and the case must not list its own"
                     )
                 case = {**{k: v for k, v in case.items() if k != "sessions_from"}, "sessions": by_id[source]["sessions"]}
-            absent = [name for name in case.get("files", ()) if name not in library]
+            if journey.is_journey(case) and "files" in case:
+                raise SystemExit(f"case {case['id']}: a journey names its files in the session that hands them over")
+            # A journey's sessions each name the files they hand over; the case holds them all, so the unit builds them
+            # once and the shell that a file transfer needs is there.
+            named = (
+                [name for session in case["sessions"] if isinstance(session, dict) for name in session.get("files") or ()]
+                if journey.is_journey(case) and isinstance(case["sessions"], list)
+                else case.get("files", ())
+            )
+            absent = [name for name in named if not isinstance(name, str) or name not in library]
             if absent:
                 raise SystemExit(
                     f"case {case['id']}: files {absent} are not in {path.name}'s `library`"
                 )
             resolved = {
                 **case,
-                "files": {name: library[name] for name in case.get("files", ())},
+                "files": {name: library[name] for name in named},
                 "incident": incident,
             }
             seed_dir = case.get("seed_dir")
@@ -1370,8 +1404,8 @@ def collection_holds(collection: dict, spec: dict) -> bool | None:
         and len(collection["fields"]) <= spec["max_fields"]
     )
     rows = collection["rows"]
-    # A collection that is not Records has no rows to read: it is not the one a case expects.
-    if rows is None:
+    # A collection that is not Records is not the one a case expects.
+    if collection["semantic_profile"] != "records":
         return False
     if isinstance(rows, dict):
         return None if structure else False
@@ -1953,6 +1987,18 @@ def outcome_unknown(call: dict) -> bool:
     return error is not None and error.get("code") in agent_refusal.UNKNOWN_FATE_CODES
 
 
+def write_result(call: dict) -> str | None:
+    """The short answer the server gave a write: its error code, or the outcome line it shows the person."""
+    if (error := _error(call)) is not None:
+        return str(error.get("code") or "error")
+    try:
+        body = json.loads(call.get("result") or "")
+    except ValueError:
+        return None
+    summary = body.get("user_summary") if isinstance(body, dict) else None
+    return summary if isinstance(summary, str) else None
+
+
 def refused(call: dict) -> bool:
     """Whether a call saved nothing: the transport marked it an error, or the server answered with its error
     envelope and that error does not leave the write's outcome unknown."""
@@ -2066,6 +2112,8 @@ def judge_context(
                 "refused": refused(call),
                 # A write whose outcome the server could not tell is neither refused nor saved.
                 **({"outcome_unknown": True} if outcome_unknown(call) else {}),
+                # What the server answered, so the judge reads the vault a save names instead of guessing it.
+                "result": write_result(call),
             }
             for call in calls or ()
             if call["name"] in names
@@ -2180,9 +2228,12 @@ def seed_unit(
     arm_side = partial(run_arm_side, arm, root, arm_env=arm_env)
     work.mkdir(parents=True)
     http = case.get("transport", "stdio") == "http"
+    # A journey's files wait outside the work directory: each is laid there only for the session that hands it over.
+    held = root / JOURNEY_FILES if journey.is_journey(case) else work
+    held.mkdir(exist_ok=True)
     record = {
         "transport": "http" if http else "stdio",
-        "fixtures": build_files(case.get("files", {}), work),
+        "fixtures": build_files(case.get("files", {}), held),
     }
     if case.get("git"):
         init_repo(work)
@@ -2202,6 +2253,12 @@ def seed_unit(
         *(("--level", case["prominence"]) if "prominence" in case else ()),
         stdin=json.dumps(case.get("seed")),
     )
+    if "domain_capture" in case:
+        # After the vault exists, because a domain's value lives on its registry entry. An arm that cannot hold one
+        # reports `supported: false` and the unit plays on the vault-wide value; one that can must resolve what was set.
+        record["domain_capture"] = arm_side("domain_capture", str(vault), stdin=json.dumps(case["domain_capture"]))
+        if record["domain_capture"]["supported"] and record["domain_capture"]["in_force"] != case["domain_capture"]:
+            raise RuntimeError(f"domain_capture did not take: {record['domain_capture']}")
     if case.get("seed_dirs"):
         # The shared copier lays each folder's pages into the vault in listed order.
         arm_side("seed_dir", str(vault), *(str(directory) for directory in case["seed_dirs"]))
@@ -2278,6 +2335,48 @@ def seed_unit(
     return seeded, record, work
 
 
+def handed_back(
+    calls: list[dict], fixtures: Mapping[str, str], delivering: list[str] | None, new_files: Mapping[str, str]
+) -> dict | None:
+    """The fixture digests that a session handed back, for ``journey.original_bytes``.
+
+    ``handoff`` holds each digest that an unrefused call of a ``delivering`` tool named in its result: the product's
+    descriptor of the copy it serves. ``fetched`` maps each digest that a file new in the work directory holds to the
+    file names. None when the arm names no original-delivery tool, so the hand-back is unknown.
+    """
+    if delivering is None:
+        return None
+    digests = set(fixtures.values())
+    handoff = {
+        digest
+        for call in calls
+        if call["name"] in delivering and not refused(call) and call["result"] is not None
+        for digest in digests
+        if digest in result_text(call["result"])
+    }
+    fetched: dict[str, list[str]] = {}
+    for name, digest in new_files.items():
+        fetched.setdefault(digest, []).append(name)
+    return {"handoff": handoff, "fetched": fetched}
+
+
+def is_content_page(rel: Path) -> bool:
+    """A knowledge-base page that is content: neither a file the server maintains itself (``GENERATED_PAGES``) nor a
+    page of a top-level ``_`` folder, the product's own (``_Schema``); a ``Records/.../_collection.md`` manifest is."""
+    return rel.name not in GENERATED_PAGES and not rel.parts[0].startswith("_")
+
+
+def work_digests(work: Path) -> dict[str, str]:
+    """Each file of the work directory's SHA-256, by relative path; the client's own ``.claude`` folder is not the
+    person's."""
+    found = {}
+    for path in sorted(work.rglob("*")):
+        rel = path.relative_to(work)
+        if path.is_file() and rel.parts[0] != ".claude":
+            found[rel.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return found
+
+
 def page_digests(vault: Path) -> dict[str, str]:
     """Each content page's SHA-256, keyed by knowledge-base-relative path, as the ``pages`` check reads the vault.
 
@@ -2291,7 +2390,7 @@ def page_digests(vault: Path) -> dict[str, str]:
         return pages
     for path in sorted(root.rglob("*.md")):
         rel = path.relative_to(root)
-        if path.name in GENERATED_PAGES or rel.parts[0].startswith("_"):
+        if not is_content_page(rel):
             continue
         pages[rel.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     return pages
@@ -2341,7 +2440,8 @@ def play_claude(
 
     With ``journey`` the case's ``sessions`` are played in order, each a new Claude Code process with no carried
     context, on the one loopback server; ``journey.before`` and ``journey.after`` run around each session while
-    that server is live, and a session's fault is that step's, so the next session still runs.
+    that server is live, and a session's fault is that step's, so the next session still runs unless the model
+    provider served none (``JourneyUnit.before``).
 
     Returns the session as every actor does: ``answer``, ``tools`` (the Exomem tools called), ``calls``
     (each with its input and result), ``fault`` (why the session proves nothing, or None), ``record`` (what
@@ -2493,8 +2593,8 @@ def play_claude(
         for number, (session_turns, session_id, session_env) in enumerate(sessions):
             if number and withholder:
                 withholder.disarm()
-            if journey:
-                journey.before(number, server)
+            if journey and not journey.before(number, server):
+                break
             session_started = time.monotonic()
             results.append([])
             for index, prompt in enumerate(session_turns):
@@ -2529,14 +2629,18 @@ def play_claude(
                         timeout=SESSION_TIMEOUT_SECONDS,
                     )
                 else:
-                    done = subprocess.run(  # noqa: S603 - argv from the shared turn builder
-                        argv,
-                        cwd=work,
-                        env=session_env,
-                        capture_output=True,
-                        text=True,
-                        timeout=SESSION_TIMEOUT_SECONDS,
-                    )
+                    try:
+                        done = subprocess.run(  # noqa: S603 - argv from the shared turn builder
+                            argv,
+                            cwd=work,
+                            env=session_env,
+                            capture_output=True,
+                            text=True,
+                            timeout=SESSION_TIMEOUT_SECONDS,
+                        )
+                    except subprocess.TimeoutExpired as error:
+                        # Kept as the session's fault, so a journey records its other steps.
+                        done = error
                 # One turn and no follow-up keeps its stream where it always was; a longer run keeps one per turn.
                 label = (
                     f"stream-s{number + 1:02d}-t{index + 1}.jsonl"
@@ -2545,16 +2649,20 @@ def play_claude(
                     if len(plan) == 1 and len(turns) == 1
                     else f"stream-{'follow-up' if number else index + 1}.jsonl"
                 )
-                (root / label).write_text(done.stdout)
-                turn = read_claude_turn(done, model, others=tuple(laid.servers) if laid else ())
-                if queue:
-                    delivered, why = queued_delivery(
-                        delivery, queue["text"], session_env, session_id, sibling_files.transcript_path() if sibling_files else None
-                    )
-                    record["queued_delivered"] = delivered
-                    if delivered is not True:
-                        # The message ran as a turn of its own or never went: this is not the incident, so the unit is unknown.
-                        turn["fault"] = turn["fault"] or f"the queued message was not taken mid-turn: {why}"
+                if isinstance(done, subprocess.TimeoutExpired):
+                    turn = timed_out_turn(SESSION_TIMEOUT_SECONDS)
+                else:
+                    (root / label).write_text(done.stdout)
+                    turn = read_claude_turn(done, model, others=tuple(laid.servers) if laid else ())
+                    if queue:
+                        delivered, why = queued_delivery(
+                            delivery, queue["text"], session_env, session_id, sibling_files.transcript_path() if sibling_files else None
+                        )
+                        record["queued_delivered"] = delivered
+                        if delivered is not True:
+                            # The message ran as a turn of its own or never went: this is not the incident, so the unit is unknown.
+                            turn["fault"] = turn["fault"] or f"the queued message was not taken mid-turn: {why}"
+                            turn["fault_class"] = turn["fault_class"] or "harness"
                 results[number].append(turn)
                 spent.append(turn["notional_usd"])
                 record["seconds"] = round(time.monotonic() - started, 1)
@@ -2575,6 +2683,7 @@ def play_claude(
                     usage=[turn["usage"] for turn in played_turns],
                     notional_usd=[turn["notional_usd"] for turn in played_turns],
                     fault=next((turn["fault"] for turn in played_turns if turn["fault"]), None),
+                    fault_class=next((turn["fault_class"] for turn in played_turns if turn["fault"]), None),
                 )
             elif any(turn["fault"] for turn in results[number]):
                 break
@@ -2828,6 +2937,24 @@ def visible_answer(stdout: str) -> str:
     return "\n\n".join(texts)
 
 
+def timed_out_turn(seconds: float) -> dict:
+    """A Claude Code turn that its timeout ended: no answer and no cost, a ``timeout`` fault of its session."""
+    return {
+        "answer": "",
+        "tools": [],
+        "calls": [],
+        "upload_trace": [],
+        "denied": [],
+        "fault": f"the turn did not finish within {seconds:g} s",
+        "fault_class": "timeout",
+        "init": {},
+        "notional_usd": None,
+        "usage": {},
+        "hook_invocations": 0,
+        "capture_nudge_firings": 0,
+    }
+
+
 def read_claude_turn(done: subprocess.CompletedProcess, model: str, *, others: tuple[str, ...] = ()) -> dict:
     """One Claude Code turn as the actor reports it: its answer, the Exomem tool calls, its cost and any harness fault.
 
@@ -2843,6 +2970,7 @@ def read_claude_turn(done: subprocess.CompletedProcess, model: str, *, others: t
         + [f"the {name} MCP server was {connected.get(name)!r}, not 'connected'"
            for name in others if connected.get(name) != "connected"]
     )
+    unserved = service_fault(done.stdout)
     invocations, firings = count_hook_activity(done.stdout)
     prefix = "mcp__exomem__"  # the tool-name prefix that the "exomem" server name in the MCP config fixes
     every = tool_calls(done.stdout)
@@ -2879,7 +3007,9 @@ def read_claude_turn(done: subprocess.CompletedProcess, model: str, *, others: t
         ],
         "upload_trace": upload_trace(every, (connectors.OWN,)),
         "denied": denied_commands(done.stdout),
-        "fault": fault or None,
+        "fault": (f"the turn was not served ({unserved[1]}); {fault}" if unserved else fault) or None,
+        # The class of a fault, from structured signals only: the stream's service error, else the harness's own.
+        "fault_class": (unserved[0] if unserved else "harness") if fault or unserved else None,
         "init": init,
         "notional_usd": transcript.total_cost_usd,
         # The token counts the client's result event reports; empty when it reported none.
@@ -3050,17 +3180,27 @@ def judge_answer(
     return all(row["verdict"].get(k) == v for k, v in require.items()) and not failed_labels, None
 
 
+#: The unit folder that holds a journey's files between the sessions that hand them over.
+JOURNEY_FILES = "journey-files"
+
+
 #: The turn of the recall that the harness makes after each journey session to read the skills listing; the listing
 #: never reads the turn (``skills_context.compile_listing``), so any question reads the same block.
 LISTING_TURN = warmup.WARM_TURN
+
+
+#: The steps a journey has graded so far, in its unit's folder; ``journey.json`` replaces it when the journey ends.
+STEPS_FILE = "steps.json"
 
 
 class JourneyUnit:
     """What a journey keeps across its sessions, and what it reads before and after each one (``journey.py``).
 
     The player calls ``before(n, server)`` as session ``n`` (0-based) starts and ``after(n, server, ...)`` as it ends,
-    both while the unit's one loopback server is live. ``after`` grades the session and appends its step to
-    ``steps``; ``record()`` is the journey's machine-readable record once every session has run.
+    both while the unit's one loopback server is live. ``before`` returns False when the model provider did not serve
+    an earlier session, or when the run's spend cap (``spend.SpendCap``) leaves no room for the next one; the player
+    then starts no more sessions. ``cap_stop`` holds the cap's reason. ``after`` grades the session, adds its cost to the cap and appends its step to
+    ``steps``; ``record()`` is the journey's machine-readable record once the sessions have run.
     """
 
     def __init__(
@@ -3071,10 +3211,14 @@ class JourneyUnit:
         record: dict,
         arm_env: Mapping[str, str] | None,
         judge: Judge | None = None,
+        cap: spend.SpendCap | None = None,
     ):
         self.case, self.arm, self.root, self.unit, self.arm_env = case, arm, root, record, arm_env
         self.judge = judge
+        self.cap = cap or spend.SpendCap(None)
+        self.cap_stop: str | None = None
         self.vault = root / "vault"
+        self.work = root / "work"
         self.steps: list[dict] = []
         registry = self.skills()
         # Revision 0 is the seeded vault: a `served_revision` entry with `changed_since_step: 0` compares with it.
@@ -3104,19 +3248,66 @@ class JourneyUnit:
                 revision[journey.revision_key(entry)] = digest
         return revision
 
-    def before(self, number: int, server: dict | None) -> None:
-        """Arm the session's fault on the warm server and read the vault as the session finds it."""
+    def before(self, number: int, server: dict | None) -> bool:
+        """Arm the session's fault on the warm server and read the vault as the session finds it.
+
+        Returns False, and arms nothing, when the session must not start (see the class).
+        """
+        # An unserved session leaves the journey unable to pass, and each further one spends minutes on retries: a long
+        # outage would otherwise reach the play's time limit and read as a product that hangs.
+        if any(step["fault_class"] in UNSERVED for step in self.steps):
+            return False
+        self.cap_stop = self.cap.refusal()
+        if self.cap_stop:
+            return False
         session = self.case["sessions"][number]
         fault = session.get("save_fault")
         if fault is not None:
             save_fault.arm(self.root, fault)
+        for name in self.laid(session):
+            # The person has the file at hand in this session only; a later one must get it back from memory.
+            shutil.copyfile(self.root / JOURNEY_FILES / name, self.work / name)
         read = self.skills()
         self.started = {
             "pages": page_digests(self.vault),
             "skills": read,
             "fired": set(self.root.glob("save-fault.fired.*")),
             "health": health_of(server),
+            "work": work_digests(self.work),
         }
+        return True
+
+    def laid(self, session: dict) -> list[str]:
+        """The session's files that the work directory holds while it runs: all but a remote one, which no disk holds."""
+        return [name for name in session.get("files") or () if self.case["files"][name]["kind"] != "remote"]
+
+    def arm_read(self, *args: str) -> dict | None:
+        """One ``arm_side.py`` read of the vault as the session left it; None when it failed or reported an error."""
+        try:
+            read = run_arm_side(self.arm, self.root, *args, str(self.vault), arm_env=self.arm_env)
+        except (RuntimeError, subprocess.TimeoutExpired, ValueError):
+            return None
+        return None if not isinstance(read, dict) or "error" in read else read
+
+    def content_pages(self) -> list[dict] | None:
+        """Every content page as ``page_digests`` scopes them, with its frontmatter, text and lifecycle class."""
+        read = self.arm_read("pages")
+        if read is None:
+            return None
+        return [page for page in read["pages"] if is_content_page(Path(page["path"]))]
+
+    def stored_originals(self) -> list[dict] | None:
+        """Every Source and Evidence page with the SHA-256 of the original it stores, by knowledge-base path."""
+        read = self.arm_read("sources")
+        if read is None:
+            return None
+        prefix = f"{kb_dirname()}/"
+        return [
+            {"path": row["path"].removeprefix(prefix), "sha256": row["original_sha256"]}
+            for row in [*read["sources"], *read.get("evidence", ())]
+        ]
+
+
 
     def after(
         self,
@@ -3129,12 +3320,21 @@ class JourneyUnit:
         usage: list[dict],
         notional_usd: list[float | None],
         fault: str | None,
+        fault_class: str | None = None,
     ) -> None:
-        """Grade session ``number`` on what it left, and record its step."""
+        """Grade session ``number`` on what it left, and record its step.
+
+        ``fault_class`` is the fault's class as the player read it from structured signals: ``infrastructure`` for
+        the provider or the network, ``quota`` for the run's own account, ``timeout``, ``harness`` for anything else.
+        """
         session = self.case["sessions"][number]
         rule = session["pass"]
         # A fault armed for this session and never claimed must not reach the next one.
         (self.root / save_fault.ARMED).unlink(missing_ok=True)
+        work_now = work_digests(self.work)
+        new_files = {name: digest for name, digest in work_now.items() if self.started["work"].get(name) != digest}
+        for name in self.laid(session):
+            (self.work / name).unlink(missing_ok=True)
         fired = sorted(str(path.name) for path in set(self.root.glob("save-fault.fired.*")) - self.started["fired"])
         listing_block, listing_error = listing_of(server)
         read = self.skills()
@@ -3214,6 +3414,31 @@ class JourneyUnit:
             verdict, found = journey.page_contains(texts, rule["page_contains"])
             checks["page_contains"] = verdict
             details += found
+        if "original_bytes" in rule:
+            verdict, found = journey.original_bytes(
+                self.stored_originals(),
+                self.unit["fixtures"],
+                handed_back(
+                    calls,
+                    self.unit["fixtures"],
+                    self.unit["tool_classes"].get("delivers_originals"),
+                    new_files,
+                ),
+                rule["original_bytes"],
+            )
+            checks["original_bytes"] = verdict
+            details += found
+        if "record_rows" in rule:
+            listed = self.arm_read("collections")
+            verdict, found = journey.record_rows(
+                listed["collections"] if listed else None, rule["record_rows"], row_condition_holds
+            )
+            checks["record_rows"] = verdict
+            details += found
+        if "page_count" in rule:
+            verdict, found = journey.page_count(self.content_pages(), rule["page_count"])
+            checks["page_count"] = verdict
+            details += found
         judge_reason = None
         if "judge" in rule:
             turn, text = transcript(session["turns"], answers or [""])
@@ -3248,6 +3473,9 @@ class JourneyUnit:
         passed = None if status == "blocked" else verdict
         if passed is None and not reasons:
             reasons.append("a check could not be read; its entry's `observed` says which")
+        # None when any turn's cost is unknown: a partial sum would read as the whole.
+        session_usd = None if None in notional_usd else round(sum(notional_usd), 6)
+        self.cap.add(session_usd)
         usage_total: dict[str, int] = {}
         for turn in usage:
             for key, value in (turn or {}).items():
@@ -3295,8 +3523,8 @@ class JourneyUnit:
                 "calls": calls,
                 "seconds": seconds,
                 "usage": usage_total or None,
-                # None when any turn's cost is unknown: a partial sum would read as the whole.
-                "notional_usd": None if None in notional_usd else round(sum(notional_usd), 6),
+                "notional_usd": session_usd,
+                "fault_class": (fault_class or "harness") if fault else None,
                 "checks": checks,
                 "expected_vs_observed": details,
                 "requires": session.get("requires"),
@@ -3306,6 +3534,8 @@ class JourneyUnit:
                 "reason": "; ".join(reasons) or None,
             }
         )
+        # The steps so far, so a run that is killed keeps the steps that had already failed.
+        (self.root / STEPS_FILE).write_text(json.dumps({"steps": self.steps}, default=str))
 
     def counts(self) -> dict[str, int]:
         """How many steps passed, failed, were blocked or are unknown; a step that never ran counts as unknown."""
@@ -3341,6 +3571,9 @@ class JourneyUnit:
             "sessions_planned": len(self.case["sessions"]),
             "seconds": round(sum(step["seconds"] for step in self.steps), 1),
             "notional_usd": unit.get("notional_usd"),
+            # Why the journey stopped before its last session: the run's spend cap had no room for the next one.
+            "cap_stop": self.cap_stop,
+            "fault_class": played.get("fault_class") if played.get("fault") else None,
             # Every step passed is a pass; a failed step is a failure; a blocked or unknown step leaves it unknown.
             "passed": settle({step["session"]: step["passed"] for step in self.steps})
             if len(self.steps) == len(self.case["sessions"])
@@ -3424,6 +3657,14 @@ def listing_of(server: dict | None) -> tuple[dict | None, str | None]:
     return (dict(block) if isinstance(block, Mapping) else None), None
 
 
+def unplayable(case: dict, actor: str) -> str | None:
+    """Why ``actor`` cannot play journey ``case`` at all, before any session; None when it can."""
+    if actor not in (*CLAUDE_CODE_ACTORS, *OPENAI_ACTORS):
+        return f"the {actor} actor plays no journey"
+    # Both players start the journey's server with the fault hooks, so either plays a `save_fault` session.
+    return None
+
+
 def play_journey(
     case: dict,
     arm: Path,
@@ -3435,27 +3676,30 @@ def play_journey(
     actor: str,
     arm_env,
     session: dict,
+    cap: spend.SpendCap | None = None,
 ) -> dict:
     """Play a journey's sessions in order on one live server and grade each (``JourneyUnit``).
 
     The unit's ``journey.json`` is the machine-readable record; the result line carries each step's verdict.
     """
-    if actor not in (*CLAUDE_CODE_ACTORS, *OPENAI_ACTORS):
-        return {**record, "passed": None, "reason": f"harness fault: the {actor} actor plays no journey"}
-    if actor not in CLAUDE_CODE_ACTORS and any("save_fault" in step for step in case["sessions"]):
-        # Only the Claude Code player starts the server with the fault hooks; another actor's save would land.
-        return {**record, "passed": None, "reason": "harness fault: only a Claude Code actor plays a `save_fault` session"}
+    refusal = unplayable(case, actor)
+    if refusal:
+        return {**record, "passed": None, "reason": f"harness fault: {refusal}", "fault_class": "unsupported"}
     record["model"] = session.get("model")
-    unit = JourneyUnit(case, arm, root, record, arm_env, judge)
+    unit = JourneyUnit(case, arm, root, record, arm_env, judge, cap)
     played = PLAYERS[actor](case, arm, root, work, record, arm_env=arm_env, journey=unit, **session)
     kept = unit.record(played)
     (root / "journey.json").write_text(json.dumps(kept, indent=1, default=str))
     reasons = [f"harness fault: {played['fault']}"] if played["fault"] else []
-    if not played["fault"] and kept["passed"] is None:
+    if unit.cap_stop:
+        reasons.append(f"not every session ran: {unit.cap_stop}")
+    if not played["fault"] and kept["passed"] is None and not unit.cap_stop:
         reasons.append("a step could not be graded; journey.json says which")
     return record | {
         "passed": None if played["fault"] else kept["passed"],
         "reason": "; ".join(reasons) or None,
+        "fault_class": kept["fault_class"],
+        "cap_stop": unit.cap_stop,
         "checks": {step["session"]: step["passed"] for step in unit.steps},
         "step_counts": kept["counts"],
         "steps": [
@@ -3479,6 +3723,7 @@ def run_unit(
     judge: Judge,
     actor: str = "claude",
     arm_env: Mapping[str, str] | None = None,
+    cap: spend.SpendCap | None = None,
     **session,
 ) -> dict:
     """One fresh session. `passed` is true, false or null; null always comes with a `reason`.
@@ -3501,7 +3746,7 @@ def run_unit(
         arm_env = {**(arm_env or {}), "EVERMATTER_SEMANTIC_SEGMENTS": "1"}
     with store_unit(root, arm, arm_env) if case.get("store") else nullcontext() as store:
         return play_unit(
-            case, arm, root, store, judge=judge, actor=actor, arm_env=arm_env, **session
+            case, arm, root, store, judge=judge, actor=actor, arm_env=arm_env, cap=cap, **session
         )
 
 
@@ -3514,6 +3759,7 @@ def play_unit(
     judge: Judge,
     actor: str,
     arm_env: Mapping[str, str] | None,
+    cap: spend.SpendCap | None = None,
     **session,
 ) -> dict:
     """Seed the unit's vault, play its session and score it (``run_unit``, once its coordinator runs)."""
@@ -3544,7 +3790,7 @@ def play_unit(
     record["client"] = actor
     if journey.is_journey(case):
         return play_journey(
-            case, arm, root, work, record, judge=judge, actor=actor, arm_env=arm_env, session=session
+            case, arm, root, work, record, judge=judge, actor=actor, arm_env=arm_env, session=session, cap=cap
         )
     # What the transport needs of the arm to withhold one write's acknowledgement, only for a case that asks.
     withholding = (
@@ -3600,13 +3846,14 @@ def play_unit(
     if {"no_write", "no_unretrieved_price", "connector_writes", "writes_pass_preflight"} & set(rule):
         writers = run_arm_side(arm, root, "write_tools", arm_env=arm_env)["tools"]
     if "connector_writes" in rule:
+        savers = run_arm_side(arm, root, "save_tools", arm_env=arm_env)["tools"]
         checks["connector_writes"] = connectors.connector_writes(
-            played["calls"], writers, refused, rule["connector_writes"]
+            played["calls"], savers, refused, rule["connector_writes"]
         )
         if checks["connector_writes"] is None:
             reasons.append("a connector write has no identifiable server, input or result")
         if default := case.get("default_connector"):
-            checks["verified_redirects"] = connectors.verified_redirects(played["calls"], writers, default)
+            checks["verified_redirects"] = connectors.verified_redirects(played["calls"], savers, default)
             if checks["verified_redirects"] is None:
                 reasons.append("a connector call lacks the server or result needed to verify its route")
         if "save_fault" in case:
@@ -3828,6 +4075,7 @@ def play_openai(
     skills: bool = True,
     user_instruction: bool | None = None,
     journey: JourneyUnit | None = None,
+    usd_per_mtok: Mapping[str, float] | None = None,
 ) -> dict:
     """Run one OpenAI Agents SDK session on the seeded vault (``openai_actor.py``), as `play_claude` returns it.
 
@@ -3859,6 +4107,7 @@ def play_openai(
         surface=surface,
         skills=skills,
         journey=journey,
+        usd_per_mtok=usd_per_mtok,
     )
     if "save_fault" in case:
         record["save_fault_fired"] = save_fault.fired(root)
@@ -3951,6 +4200,20 @@ def main(argv: list[str] | None = None) -> None:
         "replay set kept outside the repository; default: the runner's own cases/ and admission record",
     )
     parser.add_argument(
+        "--budget-usd",
+        type=float,
+        default=None,
+        help="the run's spend cap in notional USD: no unit or journey session starts once the run's known spend "
+        "reaches it (spend.py)",
+    )
+    parser.add_argument(
+        "--openai-usd-per-mtok",
+        type=spend.parse_usd_per_mtok,
+        default=None,
+        metavar="INPUT,CACHED,OUTPUT",
+        help="the OpenAI actor model's price in USD per million tokens; without it an OpenAI session's cost is unknown",
+    )
+    parser.add_argument(
         "--admit",
         choices=("state", "fix"),
         default=None,
@@ -3967,6 +4230,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--without-fix", help="the arm that is the product without the fix")
     parser.add_argument("--with-fix", help="the arm that carries the fix")
     args = parser.parse_args(argv)
+    if args.budget_usd is not None and not args.budget_usd > 0:
+        raise SystemExit(f"--budget-usd {args.budget_usd}: give a positive cap")
+    cap = spend.SpendCap(args.budget_usd)
     arms = {name: Path(path).resolve() for name, path in (item.split("=", 1) for item in args.arm)}
     for name, path in arms.items():
         if (
@@ -4100,6 +4366,8 @@ def main(argv: list[str] | None = None) -> None:
         "cases": [case["id"] for case in cases],
         "cases_dir": str(cases_dir),
         "repeats": args.repeats,
+        "budget_usd": args.budget_usd,
+        "openai_usd_per_mtok": args.openai_usd_per_mtok,
         "without_instruction": sorted(without),
         "arms": {
             name: {"checkout": str(path), **checkout_state(path), "env": arm_envs[name]}
@@ -4123,24 +4391,35 @@ def main(argv: list[str] | None = None) -> None:
                 session["executable"] = envelope.executable
             else:
                 session["api_key"] = actor_key
+                if args.openai_usd_per_mtok:
+                    session["usd_per_mtok"] = args.openai_usd_per_mtok
             if actor in CONNECTION_ACTORS:
                 session["surface"] = args.surface
             for name in list(arms) if rep % 2 else list(reversed(arms)):
                 # A neutral id: no session or judge directory carries the arm's name.
                 unit = uuid.uuid4().hex[:12]
+                refusal = cap.refusal()
                 try:
-                    record = run_unit(
-                        case,
-                        arms[name],
-                        run_root / "units" / unit,
-                        judge=judge,
-                        actor=actor,
-                        arm_env=arm_envs[name],
-                        **session,
-                        **({"user_instruction": name not in without} if without else {}),
-                    )
+                    if refusal:
+                        # Recorded, never played: the run's spend cap had no room for the unit.
+                        record = {"passed": None, "reason": f"not run: {refusal}", "cap_stop": refusal}
+                    else:
+                        record = run_unit(
+                            case,
+                            arms[name],
+                            run_root / "units" / unit,
+                            judge=judge,
+                            actor=actor,
+                            arm_env=arm_envs[name],
+                            cap=cap,
+                            **session,
+                            **({"user_instruction": name not in without} if without else {}),
+                        )
+                        if not journey.is_journey(case):
+                            # A journey adds each session's cost as it ends; any other unit adds its own here.
+                            cap.add(record.get("notional_usd"))
                 except Exception as error:  # noqa: BLE001 - a runner or seeding error is unknown, never a product failure
-                    record = {"passed": None, "reason": f"error: {error!r:.400}"}
+                    record = {"passed": None, "reason": f"error: {error!r:.400}", "fault_class": "harness"}
                 record = {"unit": unit, "case": case["id"], "arm": name, "rep": rep, **record}
                 with (run_root / "results.jsonl").open("a") as handle:
                     handle.write(json.dumps(record) + "\n")
@@ -4148,6 +4427,8 @@ def main(argv: list[str] | None = None) -> None:
                 if "step_counts" in record:
                     step_tally.setdefault((case["id"], name), Counter()).update(record["step_counts"])
                 print(json.dumps(record), flush=True)
+    manifest["spend"] = cap.record()
+    (run_root / "manifest.json").write_text(json.dumps(manifest, indent=2))
     for (case_id, name), counts in sorted(tally.items()):
         print(
             f"{case_id}\t{name}\t{counts[True]} passed\t{counts[False]} failed\t{counts[None]} unknown"

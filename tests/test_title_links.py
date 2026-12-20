@@ -460,3 +460,37 @@ def test_an_observation_written_with_a_title_link_stores_the_path_form(build, va
     assert "Still bounded by [[Knowledge Base/Notes/Insights/backoff-ceiling]]" in stored
     assert "[[Backoff ceiling]]" not in stored
     assert "Still bounded by [[Backoff ceiling]]" in str(units["units"])
+
+
+@pytest.mark.parametrize(("short_link", "clear"), [(False, False), (True, False), (False, True)])
+def test_editing_categories_with_the_text_from_read_page_keeps_evidence_unless_cleared(build, vault, short_link, clear):
+    source = _page(vault, "schedule", "Harbor timetable")
+    link = "schedule" if short_link else source
+    note = _page(vault, "arrival", "Ferry arrival")
+    path = vault / f"{note}.md"
+    with path.open("a") as stream:
+        stream.write(
+            f"\n## Claim\n- id: ferry\n- category: fact\n- relations: evidenced_by: [[{source}]]\n\n"
+            f"The ferry follows [[{link}]].\n"
+        )
+    _resident_resolver(vault)
+
+    async def scenario(client):
+        read = await _call(client, "read_page", {"page": "Ferry arrival", "part": "units"})
+        unit, = read["units"]
+        assert unit["text"] == "The ferry follows [[Harbor timetable]]."
+        change = {
+            "note": "Ferry arrival", "action": "edit_observation", "why": "Classify the constraint.",
+            "observation": unit["id"], "text": unit["text"], "category": ["fact", "constraint"],
+        }
+        if clear:
+            change["links"] = []
+        preview = await _call(client, "edit_note", {**change, "preview": True})
+        assert "error" not in preview, preview
+        return await _call(client, "edit_note", change)
+
+    result = _session(build(), scenario)
+    stored = path.read_text()
+    assert f"The ferry follows [[{link}]]." in stored
+    assert "category: fact, constraint" in stored, result
+    assert ("evidenced_by" in stored) is not clear
