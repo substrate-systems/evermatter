@@ -83,8 +83,8 @@ class Row(NamedTuple):
     """One row as served: its natural key or its record ref, its last write time, its readable values in order.
 
     ``id`` is the row id that `query_records` returns and `edit_record` accepts. Only a caller who may edit the row
-    whole gets one: the owner reading a store row whole, or an unrestricted caller reading a versioned file row; else
-    None, and a dataset row has none. ``basis`` is `row_ages.AT_OR_BEFORE`
+    whole gets one: the unrestricted owner (`_edits_whole`), on a store row that carries its age or a versioned file
+    row; else None, and a derived or dataset row has none. ``basis`` is `row_ages.AT_OR_BEFORE`
     when ``changed`` only bounds the last change from above (a legacy row), else None. ``key_values`` holds the key's
     parts by field, so a date that only the key shows gets its date-passed note; a row shown by its ref holds none.
     """
@@ -180,11 +180,17 @@ def read_store(session, collection_id: str, *, rows: int, scan_rows: int) -> Rea
         if error.code == "QUERY_RESULT_TOO_LARGE":
             return Read(UNAVAILABLE, title, ROW_TOO_LARGE)
         raise
-    served = _aged(session, lookup, [_row(collection_id, record, key_parts, shown, by_ref) for record in page.rows],
-                   page.row_ids, whole=whole)
+    shown_rows = [_row(collection_id, record, key_parts, shown, by_ref) for record in page.rows]
+    if lookup.source is not derived_rows.STORE:
+        # The store keeps no write time for a derived collection's rows (`row_ages.for_page`), so the entry says
+        # their ages are unknown; a row with no age carries no id, and no edit accepts a derived row anyway.
+        served, ages = tuple(shown_rows), AGES_UNKNOWN
+    else:
+        served = _aged(session, lookup, shown_rows, page.row_ids, whole=whole)
+        ages = None if whole else AGES_WITHHELD
     read = Read(READY, title, order=LAST_CHANGE if last_change else order, rows=served, fields_left=fields_left,
-                engine=True, ages=None if whole else AGES_WITHHELD, dates=record_currency.date_fields(fields),
-                select=select, last_change=last_change)
+                engine=True, ages=ages, dates=record_currency.date_fields(fields), select=select,
+                last_change=last_change)
     return _totalled(session, lookup, read, has_more=page.has_more, known=known)
 
 
@@ -197,17 +203,30 @@ def _shows_ages(session, lookup) -> bool:
             and row_ages.held_links(session.vault_root, lookup.manifest.schema.fields) is None)
 
 
+def _edits_whole(vault_root: Path) -> bool:
+    """Whether a served row may carry its edit id for this caller: only the unrestricted owner, with RAW authority on a
+    connection that no connector boundary limits (`egress.caller_restricted`).
+
+    An id names the whole-row version an edit binds. Another reader's would move on an edit it cannot see, and a
+    connector that limits the owner confines its writes to the scopes the host grants it, so a row it reads whole may
+    still refuse its edit. Either gets no id and queries before it edits.
+    """
+    from .governance import egress
+    from .governance.principal import effective_principal
+
+    return not egress.caller_restricted(vault_root, principal=effective_principal())
+
+
 def _aged(session, lookup, rows: list[Row], row_ids, *, whole: bool) -> tuple[Row, ...]:
-    """``rows`` with, for a reader of whole rows, when each last changed, and for the owner among them its edit id.
+    """``rows`` with, for a reader of whole rows, when each last changed, and for the unrestricted owner its edit id.
 
     One statement reads the ages; a caller who does not read whole rows gets neither, so it is not run for one.
     """
     if not whole:
         return tuple(rows)
     ages = row_ages.by_row_id(session.connection, lookup.collection_id, row_ids)
-    # Owner-only: an id names the whole-row version an edit binds. Another reader's id would name a version that
-    # moves on an edit it cannot see, or one it cannot edit with, so it gets none and queries before it edits.
-    editable = lookup.plan.owner
+    # Not `plan.owner`: the owner through a limiting connector reads whole rows but may not edit them (`_edits_whole`).
+    editable = _edits_whole(session.vault_root)
     out = []
     for row, row_id in zip(rows, row_ids, strict=True):
         age = ages.get(row_id)
@@ -346,8 +365,6 @@ def read_file(vault_root: Path, path: str, *, rows: int, scan_rows: int, seconds
     ``seconds``, so a large directory of item files is never opened.
     """
     from . import record_governance
-    from .governance import egress
-    from .governance.principal import effective_principal
 
     title = ""
     try:
@@ -378,9 +395,8 @@ def read_file(vault_root: Path, path: str, *, rows: int, scan_rows: int, seconds
     natural = manifest.schema.natural_key
     key_parts = () if any(_is_link(manifest.schema.fields[name]) for name in natural) else tuple(natural)
     shown, fields_left = _shown(manifest, None, key_parts)
-    # Unrestricted callers only: a file row's version hashes its stored bytes, so a restricted caller's id would move
-    # on an edit it cannot see. A dataset row carries no version, so `row_id` gives it no id.
-    editable = not egress.caller_restricted(vault_root, principal=effective_principal())
+    # A file row's version hashes its stored bytes (`_edits_whole`). A dataset row has none, so `row_id` gives it no id.
+    editable = _edits_whole(vault_root)
     served = []
     for record in result.rows:
         # A part the caller may not read is absent from the row, so the key is shown only when every part is there.
