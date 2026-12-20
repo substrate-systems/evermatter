@@ -336,7 +336,8 @@ def test_a_plan_item_its_tool_refuses_replies_not_saved_and_keeps_the_call_as_se
 
     ref = error["kept"]["ref"]
     assert error["message"].startswith("Not saved: add_plan_item: `item`: ")
-    assert error["message"].endswith(f"Your input is kept as {ref}. {serving_vault.FAILED_WRITE_RULE}")
+    assert error["message"].endswith(f"{kept.INPUT_KEPT} {serving_vault.FAILED_WRITE_RULE}")
+    assert ref not in error["message"]
     assert error["kept"]["redeem"] == {
         "tool": "manage_memory", "arguments": {"operation": "review.redeem_save", "arguments": {"ref": ref}},
     }

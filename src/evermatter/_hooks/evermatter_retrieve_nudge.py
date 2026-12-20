@@ -807,7 +807,8 @@ def _cooldown_stamp_ok(key: str, cooldown: int) -> tuple[bool, Path]:
     if cooldown <= 0:
         return True, stamp
     try:
-        if stamp.exists() and (time.time() - stamp.stat().st_mtime) < cooldown:
+        # A clock set back ends the window instead of suppressing the reminder until it catches up.
+        if 0 <= time.time() - stamp.stat().st_mtime < cooldown:
             return False, stamp
     except OSError:
         pass

@@ -153,7 +153,7 @@ def changed(vault_root: Any, kept: Kept, current: Current | None, *, unverified:
         "withheld_fields": [*withheld, *(field for field in values if field not in visible)],
     }
     error.kept_fate = (  # type: ignore[attr-defined]
-        f"This save stays kept as {kept.ref}; a new edit of the row replaces it.")
+        "This save stays kept; its reference is in `kept`. A new edit of the row replaces it.")
     error.kept_diagnostics = {  # type: ignore[attr-defined]
         "kept_state": "kept", "attempts": kept.attempts,
     }

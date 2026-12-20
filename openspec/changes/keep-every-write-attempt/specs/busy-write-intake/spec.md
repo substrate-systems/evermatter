@@ -91,14 +91,14 @@ Each covered operation SHALL declare on its operation entry that it keeps its in
 
 ### Requirement: A refused save's reply names its kept reference
 
-The reply to a refused covered save SHALL lead with "Not saved: <reason>. Your input is kept as <ref>." It SHALL carry `kept` with that reference and the complete `review.redeem_save` call, which for an edit that named its row by a key alone leaves the `record` or `plan_item` override to fill with the row's current `id`. It SHALL NOT say that the save was saved or queued. Codes, request ids and the row's state SHALL go in the diagnostics part.
+The reply to a refused covered save SHALL lead with "Not saved: <reason>." and say that a copy is kept for recovery and not retried on its own; its text SHALL NOT carry the reference. It SHALL carry `kept` with that reference and the complete `review.redeem_save` call, leaving a key-named edit's `record` or `plan_item` override for the row's current `id`. It SHALL NOT say the save was saved or queued. Codes, request ids and the row's state SHALL go in the diagnostics part.
 
 #### Scenario: A note refusal on an idle vault names the kept input
 
 - **WHEN** the owner sends a `create_note` call that its schema refuses
 - **AND** no other save is waiting
-- **THEN** the reply leads with "Not saved:", the reason and a reference
-- **AND** the reply carries `kept` with that reference and a complete `review.redeem_save` call
+- **THEN** the reply leads with "Not saved:", the reason and the sentence that the input is kept
+- **AND** the reply carries `kept` with its reference and a complete `review.redeem_save` call, and the text names no reference
 
 ### Requirement: Identical refusals share one row and a told row waits out a grace
 
@@ -923,7 +923,7 @@ When a covered save fails after it staged a fetched or held file, the service SH
 
 ### Requirement: A busy capture that stored some files redeems only the rest
 
-A busy file capture that answers `committed: null` SHALL keep a row that records each file's state: a stored file with its stored reference, an unstored file with its pinned handle. Its reply SHALL lead with "Partly saved: N of M files are saved. The other files are kept as <ref>." A redeem SHALL send only the unstored files, because a held file that was stored cannot be claimed again.
+A busy file capture that answers `committed: null` SHALL keep a row that records each file's state: a stored file with its stored reference, an unstored file with its pinned handle. Its reply SHALL lead with "Partly saved: N of M files are saved." and say the other files are kept, with the reference in `kept`, not in the text. A redeem SHALL send only the unstored files, because a held file that was stored cannot be claimed again.
 
 #### Scenario: A redeem of a partly saved capture stores only the rest
 

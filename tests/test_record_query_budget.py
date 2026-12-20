@@ -114,6 +114,7 @@ def test_a_full_read_follows_more_within_the_budget_and_returns_every_row_exactl
     entries = _entries()
 
     async def scenario(client):
+        await _call(client, "memory_settings", {"change": {"reporting_detail": "technical"}})
         await _setup(client, entries)
         predicate = [{"column": "slug", "op": "in", "value": [f"no-such-slug-{n:04d}" for n in range(300)] + [e["slug"] for e in entries]}]
         return await _read_all(client, {"filters": predicate, "options": {"detail": "full"}, "limit": 100})
@@ -126,6 +127,7 @@ def test_a_full_read_follows_more_within_the_budget_and_returns_every_row_exactl
         for name in ("exact_text", "details", "metrics", "channels", "word_count"):
             assert rows[entry["slug"]][name] == entry[name], (entry["slug"], name)
     assert any(reply.get("fragment") for reply in replies), "the oversized row must arrive as fragments"
+    assert all("technical details" in reply["reporting_detail"] for reply in replies)
 
 
 def test_a_plain_browse_omits_declared_long_text_and_every_other_selection_keeps_it(build) -> None:
@@ -153,8 +155,9 @@ def test_a_plain_browse_omits_declared_long_text_and_every_other_selection_keeps
 
 # Each case fits the page whole only when no cursor is reserved, so it must sit in that narrow window.
 # Every result carries the serverInfo stamp with the packaged icon, and the page reserves the `store` block's
-# bound, so a change to icon.svg or to `serving_vault.BLOCK_MAX_BYTES` moves the window.
-@pytest.mark.parametrize("repetitions", [(6788,), (3226, 3226)])
+# bound, so a change to icon.svg or to `serving_vault.BLOCK_MAX_BYTES` moves the window. So does a field that every
+# row or every reply carries; recalibrate to the largest count that still fits whole.
+@pytest.mark.parametrize("repetitions", [(6788,), (3220, 3220)])
 def test_rows_that_fit_share_a_whole_page_even_if_the_estimate_reserves_a_cursor(build, repetitions) -> None:
     entries = [_entry(f"entry-{index}", "a " * count) for index, count in enumerate(repetitions)]
 
@@ -166,6 +169,7 @@ def test_rows_that_fit_share_a_whole_page_even_if_the_estimate_reserves_a_cursor
     reply, size = _session(build(), scenario)
 
     assert size <= BUDGET
+    assert "plain language" in reply["reporting_detail"]
     assert {row["slug"]: row["exact_text"] for row in reply["rows"]} == {
         entry["slug"]: entry["exact_text"] for entry in entries}
     assert reply["continuation"] is None and "fragment" not in reply

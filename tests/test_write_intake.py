@@ -2437,7 +2437,7 @@ def test_a_note_of_an_unsupported_type_behind_the_queue_is_refused_at_once_and_n
     _writer, holder = managers
     first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
     try:
-        with pytest.raises(ValueError, match="INVALID_NOTE: note_type 'entity' is not supported"):
+        with pytest.raises(ValueError, match="INVALID_NOTE: note_type 'entity' is an entity page"):
             _send(_command("remember"), vault, {
                 "content": "# Rollout\n\n## Observations\n\n- [operating constraint] Roll out in steps\n",
                 "title": "Rollout", "note_type": "entity", "suggestions": False,
@@ -4591,7 +4591,9 @@ def test_a_busy_record_refusal_blocks_a_credential_in_the_declared_values_as_the
         return direct, busy
 
     direct, busy = asyncio.run(run())
-    assert f"Your input is kept as {write_intake.REF_PREFIX}" in busy.structured_content["error"]["message"]
+    busy_error = busy.structured_content["error"]
+    assert write_intake_kept.INPUT_KEPT in busy_error["message"]
+    assert busy_error["kept"]["ref"].startswith(write_intake.REF_PREFIX)
     for reply in (direct, busy):
         assert _CREDENTIAL not in _reply_text(reply)
         error = reply.structured_content["error"]
@@ -6733,6 +6735,7 @@ def test_a_typed_mcp_edit_during_a_hold_is_queued_and_applied_after_it(
             assert result.structured_content is not None
             receipt = result.structured_content
             assert receipt["state"] == "queued", receipt
+            assert "plain language" in receipt["reporting_detail"]
             ref = receipt["queued_write"]["ref"]
             pending = [{"ref": ref, "status": "accepted"}]
             with_refs = {"pending_write_refs": [ref]}
@@ -7103,7 +7106,7 @@ def test_a_login_check_that_ends_an_accepted_save_names_the_receipt_the_save_wro
     assert refusal["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
     assert refusal["kept"] == {"ref": ref}
     # A save that only queued has not run: the reply says it is queued, not that its outcome is unknown.
-    assert refusal["kept_lead"] == "Not confirmed:" and ref in refusal["fate"]
+    assert refusal["kept_lead"] == "Not confirmed:" and "queued" in refusal["fate"] and ref not in refusal["fate"]
     assert refusal["kept_diagnostics"]["kept_state"] == "queued"
     # The reference is the receipt's own: it reads and settles once the issuer answers.
     issuer["login"] = auth_sessions.OriginLogin.VALID
@@ -7136,7 +7139,7 @@ def test_a_queued_edit_whose_login_check_fails_is_told_queued_and_names_no_path_
     refusal = cli_ops.error_dict(unchecked.value)
     assert refusal["kept"] == {"ref": ref}
     assert refusal["kept_lead"] == "Not confirmed:" and refusal["kept_diagnostics"]["kept_state"] == "queued"
-    assert ref in refusal["fate"] and "will apply" in refusal["fate"]
+    assert ref not in refusal["fate"] and "not saved yet" in refusal["fate"]
     assert "Check whether" not in refusal["fate"] and page not in refusal["fate"]
     issuer["login"] = auth_sessions.OriginLogin.VALID
     assert _wait_for_state(vault, ref, "applied")["state"] == "applied"

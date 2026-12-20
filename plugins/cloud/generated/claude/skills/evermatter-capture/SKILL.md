@@ -38,11 +38,13 @@ is durable: save it when it is agreed, as `proactive_capture` allows.
 2. Split the material into objects that a later question would ask for separately, and give each one home:
    - a raw text or file the user shares: `save_source` (`content` or `files`, with `source_kind` and `domain`);
    - a proof file (a receipt, label, invoice, warranty): `save_evidence(files=...)` in the turn it arrives, or `upload_files(lane="evidence", ...)` when you hold no file handle, and put the returned `cite` wikilink in the text you write about it. Keep identity, health and financial documents in full and name their classes in `sensitivity`; never keep an authenticator (a payment card number, a security code, a password or a live credential), and ask for a copy with it covered ([page types](../evermatter/references/page-types.md#sensitivity));
+   - a fact that a shared picture or file clearly shows, such as a purchase, a thing the person owns or a booked event: capture that fact where steps 3 to 5 put it, beside the file, as if the person had said it; what it only suggests is saved as unsure or not at all;
    - a recurring named item or measurement: a Records row (step 3);
+   - something the person reports as done, such as a file posted, sent or published: a dated Records row (step 3) that links the kept file;
    - a stated intent or commitment: a plan item (step 4);
    - a fact about a known person, place or thing: that entity (step 5);
    - a conclusion, decision, failure or method: a compiled note (step 6).
-3. Records: call `query_records(collection=<name>)` on the collection that fits, then `add_record` or `edit_record` by its natural key. When none fits and the item recurs, `add_record` with `new_collection` creates a minimal one under the capture disposition. A fact that no field holds goes in with `new_fields`, never into another field.
+3. Records: call `query_records(collection=<name>)` on the collection that fits, then `add_record` or `edit_record` by its natural key. When none fits and the item recurs or is a reported event, `add_record` with `new_collection` creates a minimal one under the capture disposition. A fact that no field holds goes in with `new_fields`, never into another field. Keep each measured number in its own number field named with its unit; if the collection lacks it, list the name in new_fields. Never in prose or an open object. With `new_collection`, declare that field.
 4. Planning: look for an existing item with `query_plan_items` before `add_plan_item`; change an item with `edit_plan_item`. An observed outcome never moves a plan item by itself. Dates decide what the owner's agenda shows, so capture them in the fields the agenda reads:
    1. A booked event that occupies a day or period goes in a Records collection that declares `dated`, when one fits. Otherwise it is a plan item with `window_start` and `window_end`; a single day sets both. A plan that lacks the two fields gains them from that write.
    2. Anything awaited from someone else, such as an approval, is a plan item in `waiting`; name who it waits on in the title or body.
@@ -54,7 +56,7 @@ is durable: save it when it is agreed, as `proactive_capture` allows.
 7. Save each claim at its true strength: a held view attributed and with its uncertainty, an unsure report as unsure, an open question as open, settled values in full. Save what the person says about their aims, priorities, the people they know, their belongings or their past in the turn they say it, whatever the task: just that statement, on the known entity when one resolves. For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically. A person who relates to the user also gets a relation to the owner's page in that turn, without being asked ([writing](../evermatter/references/writing.md#people-and-the-owners-page)).
 
 ## Output contract
-Report the `user_summary` of each write in one line, in plain words; name a collection the way recall cites a page. The words Planning, Records, collection, schema and natural key never lead the report. If nothing durable was saved, say why.
+Lead with the write's `user_summary` in plain words. Follow `reporting_detail` when present. Name a collection the way recall cites a page. Report a failed, uncertain, or unfinished save with the next step the result gives. When the person asks to save something and nothing qualifies, explain why. End an unasked capture check quietly when nothing qualifies.
 
 ## Save rules
 Keep raw material verbatim in Sources or Evidence and conclusions concise in compiled notes. One review of the whole write plan, not one per write.
