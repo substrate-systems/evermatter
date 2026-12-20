@@ -52,10 +52,18 @@ def put(writer, path, body):  # noqa: F811
 
 
 @pytest.fixture
-def model_vault(served, monkeypatch):  # noqa: F811
-    """The served vault with its context catalogue built and the Python read model switched on."""
+def engine():
+    """The pure install exercises Python. The wheel job runs the same cases against the core."""
+    from evermatter import catalogue_native
+
+    return crm.NATIVE if catalogue_native.companion() is not None else crm.PYTHON
+
+
+@pytest.fixture
+def model_vault(served, monkeypatch, engine):  # noqa: F811
+    """The served vault with its context catalogue built and the read model switched on."""
     _built(served)
-    monkeypatch.setenv(crm.ENV, crm.PYTHON)
+    monkeypatch.setenv(crm.ENV, engine)
     crm.reset()
     yield served
     crm.reset()
@@ -279,9 +287,9 @@ def live_rows_with_stamp(model):
 
 
 def test_a_request_during_the_bulk_load_serves_todays_path_with_todays_answer(model_vault, monkeypatch):
-    monkeypatch.setenv(crm.ENV, crm.OFF)
-    expected = answer(model_vault)
-    monkeypatch.setenv(crm.ENV, crm.PYTHON)
+    with monkeypatch.context() as control:
+        control.setenv(crm.ENV, crm.OFF)
+        expected = answer(model_vault)
     loading, release = threading.Event(), threading.Event()
     rows = crm._lexical_rows
 
@@ -319,8 +327,8 @@ def test_off_starts_nothing_and_an_unknown_value_reads_as_off(model_vault, monke
     assert crm.status() == {"mode": crm.OFF, "core": "absent", "vaults": []}
 
 
-def test_a_file_mode_vault_serves_todays_path_and_counts_file_mode(vault, monkeypatch):  # noqa: F811
-    monkeypatch.setenv(crm.ENV, crm.PYTHON)
+def test_a_file_mode_vault_serves_todays_path_and_counts_file_mode(vault, monkeypatch, engine):  # noqa: F811
+    monkeypatch.setenv(crm.ENV, engine)
     crm.reset()
     try:
         assert crm.pin(vault) is None
@@ -331,9 +339,9 @@ def test_a_file_mode_vault_serves_todays_path_and_counts_file_mode(vault, monkey
 
 @pytest.mark.parametrize("reason", [crm.ENGINE_ERROR, crm.VAULT_CAP, crm.EVICTED])
 def test_each_fallback_serves_todays_answer_and_counts_its_reason(model_vault, monkeypatch, reason):
-    monkeypatch.setenv(crm.ENV, crm.OFF)
-    expected = answer(model_vault)
-    monkeypatch.setenv(crm.ENV, crm.PYTHON)
+    with monkeypatch.context() as control:
+        control.setenv(crm.ENV, crm.OFF)
+        expected = answer(model_vault)
     model = settled(model_vault)
     assert crm.pin(model_vault) is model
     if reason == crm.ENGINE_ERROR:
@@ -374,10 +382,10 @@ def test_native_without_the_core_serves_the_python_read_model_and_says_so(model_
 
 
 @pytest.fixture
-def recall_vault(stored, monkeypatch):  # noqa: F811
-    """The stored vault with no writer bound, as a recall request meets it, and the Python read model settled."""
+def recall_vault(stored, monkeypatch, engine):  # noqa: F811
+    """The stored vault with no writer bound, as a recall request meets it, and the read model settled."""
     _built(stored)
-    monkeypatch.setenv(crm.ENV, crm.PYTHON)
+    monkeypatch.setenv(crm.ENV, engine)
     crm.reset()
     yield stored
     crm.reset()
@@ -422,9 +430,9 @@ def test_an_unkeyed_leg_serves_todays_answer_and_counts_its_reason(recall_vault,
                     answers.append(type(error).__name__)
         return answers
 
-    monkeypatch.setenv(crm.ENV, crm.OFF)
-    expected = recall()
-    monkeypatch.setenv(crm.ENV, crm.PYTHON)
+    with monkeypatch.context() as control:
+        control.setenv(crm.ENV, crm.OFF)
+        expected = recall()
     assert recall() == expected
     assert crm.status(recall_vault)["fallbacks"][crm.UNKEYED_LEG] >= 1
 
@@ -438,15 +446,17 @@ REF_TARGET = f"{NOTES}/Ref target.md"
 
 
 @pytest.fixture
-def store_served(stored, monkeypatch):  # noqa: F811
+def store_served(stored, monkeypatch, engine):  # noqa: F811
     """The stored vault with the service's own store thread, which serves each store decision that does not run
     beside it, a policy that withholds `secret` pages from the external caller, and the read model settled."""
     restrict_external(stored, 'tags: ["secret"]')
     _built(stored)
-    monkeypatch.setenv(crm.ENV, crm.PYTHON)
+    monkeypatch.setenv(crm.ENV, engine)
     crm.reset()
+    if engine == crm.NATIVE:
+        pytest.importorskip("evermatter_native")
     with store_thread(stored):
-        settled(stored)
+        assert crm.uses_native(settled(stored)) == (engine == crm.NATIVE)
         yield stored
     crm.reset()
 
@@ -899,12 +909,9 @@ def test_a_warm_task_handle_only_revisits_live_paths(store_served, monkeypatch):
 
 @pytest.mark.parametrize("engine", [crm.PYTHON, crm.NATIVE])
 def test_connections_follow_a_changed_target_in_both_directions_and_keep_the_reader_cut(
-    store_served, monkeypatch, engine,
+    store_served, engine,
 ):
-    if engine == crm.NATIVE:
-        pytest.importorskip("evermatter_native")
     root = store_served
-    monkeypatch.setenv(crm.ENV, engine)
     alpha = f"{NOTES}/Alpha.md"
     hidden = f"{NOTES}/Hidden.md"
     private = page("Hidden", "See [[Gamma]].").replace(b"type: note", b'type: note\ntags: ["secret"]')
@@ -1254,6 +1261,7 @@ def test_a_key_that_exceeds_the_vault_cap_leaves_the_catalogue_and_its_pinned_re
     assert crm.pin(root) is model
 
 
+@pytest.mark.parametrize("engine", [crm.PYTHON])  # Counts.changed records which Python documents were visited.
 def test_a_page_edit_updates_only_its_terms_and_keeps_the_admitted_ranking(store_served, monkeypatch):
     from evermatter import bm25, catalogue_statistics, lexstore
     from evermatter.governance import egress
@@ -1340,6 +1348,14 @@ def test_native_ranking_keeps_an_old_reader_on_its_own_generation(store_served, 
                 assert [score for _, score in actual] == pytest.approx(
                     [score for _, score in expected], rel=1e-9, abs=1e-15,
                 )
+            # A caller with a complete release keeps SQLite's catalogue scores in both scopes.
+            for scope in ("kb", "vault"):
+                paths = {GAMMA, "Knowledge Base/Notes/Alpha.md", "Knowledge Base/Notes/Absent.md"}
+                actual = store._bm25_query(conn, tokens, 20, scope, paths)
+                with monkeypatch.context() as control:
+                    control.setenv(crm.ENV, crm.OFF)
+                    expected = store._bm25_query(conn, tokens, 20, scope, paths)
+                assert actual and actual == expected
             assert crm.status(root)["fallbacks"].get(crm.ENGINE_ERROR, 0) == 0
             return admitted.statistics("kb").selection
 
@@ -1390,6 +1406,41 @@ def test_native_contacts_keep_the_live_filter_and_the_carry_limit(store_served, 
         assert not crm.status(root)["fallbacks"].get(crm.ENGINE_ERROR)
         monkeypatch.setenv(crm.ENV, crm.OFF)
         assert actual == lookup()
+
+
+def test_a_hidden_successor_neither_wins_the_native_rank_nor_blocks_a_partial_match(store_served, monkeypatch):
+    from evermatter import find
+
+    pytest.importorskip("evermatter_native")
+    root = store_served
+    question = "Which courier handles parcels abroad?"
+    old = (
+        f'---\ntitle: Gamma\ntype: note\nstatus: superseded\nsuperseded_by:\n  - "[[{DELTA[:-3]}]]"\n---\n'
+        '# Gamma\n\nA courier takes our parcels overseas. Check the shipping tariff.\n'
+    ).encode()
+    new = f'---\ntitle: Delta\ntype: note\ntags: ["secret"]\n---\n# Delta\n\n{question}\n'.encode()
+    store_commit(root, puts=(write.PagePut(GAMMA, old), write.PagePut(DELTA, new)))
+    assert crm.uses_native(settled(root))
+
+    def first(who, query):
+        def hit():
+            find.reset_result_cache()
+            reply = commands.op_find(root, query=query, mode="keyword", limit=1)
+            item = (reply["hits"] if isinstance(reply, dict) else reply)[0]
+            return item["path"], item.get("match")
+
+        with request_scope(who), read.request_snapshot(root):
+            with monkeypatch.context() as control:
+                control.setenv(crm.ENV, crm.OFF)
+                expected = hit()
+            actual = hit()
+            assert actual == expected
+            return actual
+
+    assert first(owner_principal(), "shipping tariff") == (DELTA, {"kind": "successor", "of": GAMMA})
+    assert first(EXTERNAL, "shipping tariff") == (GAMMA, None)
+    assert first(owner_principal(), question)[0] == DELTA
+    assert first(EXTERNAL, question) == (GAMMA, {"kind": "partial"})
 
 
 def test_parity_keeps_the_original_answer_when_only_the_alternative_ranks_a_match(store_served, monkeypatch):

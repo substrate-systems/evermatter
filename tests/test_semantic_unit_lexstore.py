@@ -6,7 +6,13 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from test_catalogue_read_model import EXTERNAL, settled, store_commit, store_served  # noqa: F401
+from test_catalogue_read_model import (  # noqa: F401
+    EXTERNAL,
+    engine,
+    settled,
+    store_commit,
+    store_served,
+)
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored  # noqa: F401

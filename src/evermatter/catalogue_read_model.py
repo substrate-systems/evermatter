@@ -1942,12 +1942,13 @@ def _bulk_load(vault: _Vault, view: Any, values: tuple[tuple[str, str], int, cha
         vault.loading = True
     try:
         with foreground_priority.bulk():
-            lexical = _lexical_rows(view.connection, None)
-            foreground_priority.yield_in_bulk()
-            held = _store_held(view.connection, None)
+            # Before the whole-store reads: without task rows no generation can publish, and the next wake retries.
             rows = context_catalogue.read_task_rows(vault.root)
             if rows is None or rows.position is None:
                 return
+            lexical = _lexical_rows(view.connection, None)
+            foreground_priority.yield_in_bulk()
+            held = _store_held(view.connection, None)
             entries = _grouped(rows.rows)
             paths = sorted({*lexical, *held, *entries})
             declarations = HashTrieMap((row[0], row) for row in ownership.declaration_revisions(view.connection))

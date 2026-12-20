@@ -581,16 +581,17 @@ PLAN_REPORT = os.environ.get("EVERMATTER_READERS_PLAN_REPORT")
 #: The tables whose rows do not grow with the vault. The settings tables hold one row per setting,
 #: never one per page, so reading all of them costs the same at any vault size. The derivation
 #: queue holds only the intents that still lag, which the store thread drains before each request:
-#: its rows follow the lag, not the vault.
-UNSCALED_TABLES = {"meta", "store_meta", "store_mode", "store_derivation_queue"}
+#: its rows follow the lag, not the vault. The schema table grows with the store's schema objects.
+UNSCALED_TABLES = {"meta", "store_meta", "store_mode", "store_derivation_queue", "sqlite_schema"}
 
 
 def full_reads(reader, sql):
     """The stored tables that ``sql`` reads from end to end, from its SQLite bytecode.
 
     A cursor that ``OpenRead`` opens on a table or an index and that ``Rewind`` or ``Last`` then
-    starts at one end walks every row; an indexed lookup seeks instead. SQLite's opcode names are
-    its documented, closed instruction set.
+    starts at one end walks every row; an indexed lookup seeks instead. A read of one end row does
+    not walk: the min/max shortcut jumps past its loop's step, and a ``LIMIT`` that skips no row
+    leaves the loop at its count. SQLite's opcode names are its documented, closed instruction set.
     """
     tables = {
         root: table
@@ -598,13 +599,33 @@ def full_reads(reader, sql):
             "SELECT rootpage, tbl_name FROM sqlite_schema WHERE rootpage > 0"
         )
     }
+    tables[1] = "sqlite_schema"
     code = reader.execute(f"EXPLAIN {sql}").fetchall()
     opened = {cursor: tables.get(root) for _addr, op, cursor, root, *_rest in code if op == "OpenRead"}
-    return {
-        opened[cursor]
-        for _addr, op, cursor, *_rest in code
-        if op in ("Rewind", "Last") and cursor in opened
-    } - UNSCALED_TABLES
+    walked = set()
+    for start, op, cursor, *_rest in code:
+        if op not in ("Rewind", "Last") or cursor not in opened:
+            continue
+        step = next(
+            (addr for addr, step_op, step_cursor, *_ in code[start + 1:]
+             if step_op in ("Next", "Prev") and step_cursor == cursor),
+            None,
+        )
+        if step is not None and _ends_after_one_row(code, start, step):
+            continue
+        walked.add(opened[cursor])
+    return walked - UNSCALED_TABLES
+
+
+def _ends_after_one_row(code, start, step):
+    """Whether the loop from ``start`` to its ``step`` stops at a count of rows it returns, skipping none."""
+    body = code[start + 1:step]
+    if any(target == step for _addr, _op, _p1, target, *_rest in body):
+        return False  # a filter skips rows, so a limit can still walk the table
+    if body and body[-1][1] == "Goto":
+        return True  # the min/max shortcut leaves before its step
+    ones = {register for _addr, op, value, register, *_rest in code[:start] if op == "Integer" and value == 1}
+    return any(op == "DecrJumpZero" and counter in ones for _addr, op, counter, *_rest in body)
 
 
 @pytest.mark.timeout(1800)
