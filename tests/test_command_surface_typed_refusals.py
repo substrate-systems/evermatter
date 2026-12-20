@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from _public_call import public_call
 
-from evermatter import server, serving_vault
+from evermatter import server, serving_vault, write_intake_kept
 
 
 def test_edit_refusal_over_mcp_carries_its_code(
@@ -46,7 +46,8 @@ def test_edit_refusal_over_mcp_carries_its_code(
     error = result.structured_content["error"]
     assert error["code"] == "STRING_NOT_FOUND"
     assert error["message"].startswith("Not saved:")
-    assert error["message"].endswith(f"Your input is kept as {error['kept']['ref']}. {serving_vault.FAILED_WRITE_RULE}")
+    assert error["message"].endswith(f"{write_intake_kept.INPUT_KEPT} {serving_vault.FAILED_WRITE_RULE}")
+    assert error["kept"]["ref"] not in error["message"]
 
 
 def test_unknown_filter_field_over_mcp_is_a_refusal_naming_its_path(

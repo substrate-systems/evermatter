@@ -4591,7 +4591,9 @@ def test_a_busy_record_refusal_blocks_a_credential_in_the_declared_values_as_the
         return direct, busy
 
     direct, busy = asyncio.run(run())
-    assert f"Your input is kept as {write_intake.REF_PREFIX}" in busy.structured_content["error"]["message"]
+    busy_error = busy.structured_content["error"]
+    assert write_intake_kept.INPUT_KEPT in busy_error["message"]
+    assert busy_error["kept"]["ref"].startswith(write_intake.REF_PREFIX)
     for reply in (direct, busy):
         assert _CREDENTIAL not in _reply_text(reply)
         error = reply.structured_content["error"]
@@ -7104,7 +7106,7 @@ def test_a_login_check_that_ends_an_accepted_save_names_the_receipt_the_save_wro
     assert refusal["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
     assert refusal["kept"] == {"ref": ref}
     # A save that only queued has not run: the reply says it is queued, not that its outcome is unknown.
-    assert refusal["kept_lead"] == "Not confirmed:" and ref in refusal["fate"]
+    assert refusal["kept_lead"] == "Not confirmed:" and "queued" in refusal["fate"] and ref not in refusal["fate"]
     assert refusal["kept_diagnostics"]["kept_state"] == "queued"
     # The reference is the receipt's own: it reads and settles once the issuer answers.
     issuer["login"] = auth_sessions.OriginLogin.VALID
@@ -7137,7 +7139,7 @@ def test_a_queued_edit_whose_login_check_fails_is_told_queued_and_names_no_path_
     refusal = cli_ops.error_dict(unchecked.value)
     assert refusal["kept"] == {"ref": ref}
     assert refusal["kept_lead"] == "Not confirmed:" and refusal["kept_diagnostics"]["kept_state"] == "queued"
-    assert ref in refusal["fate"] and "will apply" in refusal["fate"]
+    assert ref not in refusal["fate"] and "will apply" in refusal["fate"]
     assert "Check whether" not in refusal["fate"] and page not in refusal["fate"]
     issuer["login"] = auth_sessions.OriginLogin.VALID
     assert _wait_for_state(vault, ref, "applied")["state"] == "applied"

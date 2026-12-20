@@ -859,6 +859,19 @@ _NOT_CONFIRMED_LEAD = "Not confirmed:"
 _FULL_ON_PERSONAL = ("Kept saves are full: the owner can review them, or run `evermatter intake list` on the "
                      "vault's host.")
 _UNAVAILABLE = "Evermatter could not keep your input this time."
+#: What "kept" means, said plainly. The reference is in the structured `kept` part, never in this text: an agent that
+#: reads an internal reference in a message repeats it to the person (a real-model replay of an unconfirmed save did).
+_HELD_COPY = "Evermatter holds a copy so the save can be recovered, and does not retry it on its own."
+
+
+def _kept_is(subject: str) -> str:
+    """The sentence that says a copy of `subject` is held; it names no reference."""
+    return f"{subject} kept: {_HELD_COPY}"
+
+
+#: The fate of a save whose input is kept, as its reply says it: the same sentence on every surface.
+INPUT_KEPT = _kept_is("Your input is")
+
 
 _WIRE_CALL: ContextVar[tuple[str, str, dict[str, Any]] | None] = ContextVar("exomem_kept_wire_call", default=None)
 
@@ -1876,6 +1889,8 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
          read_first: bool = False, overrides: Mapping[str, Any] | None = None) -> None:
     """Attach what was kept to the refusal, for every surface's reply (`cli_ops.public_refusal`).
 
+    No fate sentence names the kept reference: `kept` carries it, so an agent does not repeat it to the person.
+
     `unconfirmed` titles the save whose outcome nobody knows ("" names its target). Its reply leads "Not confirmed:",
     gives the step that `read_first` picks (`write_intake_settle.unknown_step`), and gives no redeem: the save may
     already have landed. Its remediation is that step, so the reply never says that every identical retry fails. A
@@ -1894,7 +1909,7 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         if keeping.intake_id is not None:
             ref = write_intake.ref_for(keeping.intake_id)
             error.kept = _retry(ref, fill, overrides)  # type: ignore[attr-defined]
-            error.kept_fate = f"The other files are kept as {ref}."  # type: ignore[attr-defined]
+            error.kept_fate = _kept_is("The other files are")  # type: ignore[attr-defined]
             error.kept_diagnostics = {**diagnostics, "kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
         else:
             error.kept = "unavailable" if keeping.not_kept == "unavailable" else "not_kept"  # type: ignore[attr-defined]
@@ -1910,13 +1925,13 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         error.kept_lead = _NOT_CONFIRMED_LEAD  # type: ignore[attr-defined]
         error.kept = {"ref": ref}  # type: ignore[attr-defined]
         error.kept_fate = (  # type: ignore[attr-defined]
-            f"Your save is queued as {ref} and will apply. Read its receipt with that reference once the login can be "
+            "Your save is queued and will apply. Read its receipt with the reference in `kept` once the login can be "
             "checked.")
         error.kept_diagnostics = {"kept_state": write_intake.QUEUED, "attempts": keeping.attempts}  # type: ignore[attr-defined]
         return
     unknown = unconfirmed is not None
     if unknown:
-        from .write_intake_settle import named, unknown_step
+        from .write_intake_settle import SETTLE_CALL, named, unknown_step
 
         error.kept_lead = _NOT_CONFIRMED_LEAD  # type: ignore[attr-defined]
         step = unknown_step(unconfirmed, read_first=read_first, kept=keeping.intake_id is not None)
@@ -1926,6 +1941,8 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         ref = write_intake.ref_for(keeping.intake_id)
         error.kept = {"ref": ref}  # type: ignore[attr-defined]
         found = f"{named(unconfirmed)} appears to be there." if inferred else step
+        # The step names the settlement, and its `ref` is in `kept`, not in the text that an agent repeats.
+        where = "" if inferred else f" Its reference is in `kept`; pass it to {SETTLE_CALL}."
         error.kept_diagnostics = {  # type: ignore[attr-defined]
             "kept_state": "applied" if inferred else "outcome_unknown", "attempts": keeping.attempts,
             **({} if inferred else {"read_first": read_first}),
@@ -1934,16 +1951,15 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
             # Past a cap the row records how the save ended, without its input (`Attempt.ending`).
             because = _because(keeping.not_kept)
             error.kept_fate = (  # type: ignore[attr-defined]
-                f"{found} Your input was not kept, because {because}; this save is listed as "
-                f"{ref}.")
+                f"{found} Your input was not kept, because {because}; Evermatter lists this save without it.{where}")
             error.kept_diagnostics["not_kept"] = keeping.not_kept  # type: ignore[attr-defined]
             return
-        error.kept_fate = f"{found} Your input is kept as {ref}."  # type: ignore[attr-defined]
+        error.kept_fate = f"{found} {INPUT_KEPT}{where}"  # type: ignore[attr-defined]
         return
     if keeping.intake_id is not None:
         ref = write_intake.ref_for(keeping.intake_id)
         error.kept = _retry(ref, fill, overrides)  # type: ignore[attr-defined]
-        error.kept_fate = f"Your input is kept as {ref}."  # type: ignore[attr-defined]
+        error.kept_fate = INPUT_KEPT  # type: ignore[attr-defined]
         if fill is not None and fill not in (overrides or {}):
             error.kept_fate += f" {fill_sentence(fill)}"  # type: ignore[attr-defined]
         error.kept_diagnostics = {"kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]

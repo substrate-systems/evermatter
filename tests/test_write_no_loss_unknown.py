@@ -74,9 +74,32 @@ def test_the_reply_leads_not_confirmed_and_names_the_change_it_cannot_confirm(va
     # An append states no row to overwrite, so the step is one read, then landed or the same call (OpenSpec
     # settle-unknown-save-outcomes, decision 7).
     assert "once. If it holds this save, settle it as landed" in reply["message"]
-    assert error.kept["ref"] in reply["message"]
+    assert kept.INPUT_KEPT in reply["message"] and error.kept["ref"] not in reply["message"]
     assert reply["code"] == "MUTATION_OUTCOME_UNKNOWN"
     assert reply["diagnostics"]["kept_state"] == "outcome_unknown"
+
+
+def test_an_unconfirmed_save_reply_keeps_its_queued_write_ref_out_of_its_text_and_says_unknown_not_failed(
+    vault: Path,
+) -> None:
+    """Defect: an agent repeated the queued-write ref to the person and told them the change was not saved after one
+    read that lacked it, though a just-saved page can lag its read: the reply's text carried the internal ref and
+    said that a read without the change settles the save."""
+    collection = _ledger_declaring_a_status(vault)
+    leaf = _status_call(collection, "append", "published", slug="lagging-read")
+    error = _keep(vault, leaf)
+
+    reply = agent_refusal.reply(
+        cli_ops.public_refusal(error), error, command="record_memory", called=leaf, parameters=(), write=True,
+        full=False, envelope={},
+    )["error"]
+
+    # The ref is in the structured part, where an agent reads it, and nowhere in what it repeats.
+    assert reply["kept"]["ref"].startswith(write_intake.REF_PREFIX)
+    assert write_intake.REF_PREFIX not in reply["message"] and "queued-write" not in reply["message"]
+    # One read that lacks the change leaves the outcome unknown, and "kept" says what the held copy is for.
+    assert "the outcome is still unknown, not failed" in reply["message"]
+    assert "does not retry it on its own" in reply["message"]
 
 
 def test_an_input_that_cannot_be_kept_still_says_not_confirmed_and_never_invites_a_resend(
@@ -127,4 +150,4 @@ def test_past_a_full_cap_an_unconfirmed_save_is_listed_without_its_input(
 
     (row,) = _rows(vault)
     assert (row["state"], row["arguments"]) == ("failed", None)
-    assert "Your input was not kept" in error.kept_fate and error.kept["ref"] in error.kept_fate
+    assert "Your input was not kept" in error.kept_fate and error.kept["ref"] not in error.kept_fate

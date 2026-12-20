@@ -113,7 +113,8 @@ def test_cloud_outcome_unknown_asks_for_one_check_and_refuses_owner_decisions(ce
     def tells_the_agent_to_check(step: str) -> None:
         assert "Read " in step and " once." in step
         assert "If it holds this save, settle it as landed" in step
-        assert "If it does not, send the same call again, unchanged." in step
+        assert "the outcome is still unknown, not failed" in step
+        assert "send the same call again, unchanged." in step
 
     async def scenario(client):
         async def call(tool, arguments):
