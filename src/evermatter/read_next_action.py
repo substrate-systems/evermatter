@@ -33,6 +33,7 @@ def templates(activate: str, read: str, search: str) -> dict[str, str]:
         # packet already says which blocks the budget cut. The MCP door's `say` names both (`_follow_up`).
         "task_refresh": f"Recall ran out of time before it finished its context. Call {activate} again with the same turn and `trigger` set to `task_refresh`.",
         "refresh_cut": f"Recall ran out of time again. Use {search} for what you need instead of recalling again.",
+        "unfinished": f"Recall did not finish searching and found no lead. Use {search} with the names or key words in the message as the query before you say what memory holds.",
         "related": f"Related pages (not loaded). Use {read} to read a relevant ref before relying on it.",
         "search_miss": "Empty recall means not found in that query/scope. Try related terms or scope='vault'. Raw Records/Planning remain excluded; inspect/query collections.",
     }
@@ -210,6 +211,7 @@ def _cut_blocks(packet: Mapping[str, Any]) -> list[str]:
             stage.startswith(DISCOVERY_STAGE_PREFIX) and stage != f"{DISCOVERY_STAGE_PREFIX}_links" for stage in stages
         ),
         "positions": "working_set.positions" in stages,
+        "rules in force": "working_set.standing_rules" in stages,
         "topic profiles": "working_set.profiles" in stages,
     }
     return [block for block, was_cut in cut.items() if was_cut]
@@ -245,7 +247,27 @@ def _focus(subjects: Sequence[str]) -> list[str]:
     return kept
 
 
-def state(packet: Mapping[str, Any], *, search: bool = False, trigger: str | None = None) -> str | None:
+#: The state that names the Records query of a strongly reached collection whose rows the packet cut.
+RECORDS_QUERY = "records_query"
+
+
+def _records_call(cuts: Sequence[Any]) -> tuple[str, dict[str, Any]] | None:
+    """The first cut collection's Records query, spelled for this surface, or None when the surface cannot call it."""
+    return _offered("record_memory", cuts[0].arguments) if cuts else None
+
+
+def _records_say(title: str, tool: str) -> str:
+    """Run the call before saying what the collection records; a long title is shortened to keep the bound."""
+    for limit in (_SUBJECT_MAX_CHARS, 40, 24):
+        text = (f"This recall shows only part of {json.dumps(_shortened(title, limit), ensure_ascii=False)}. "
+                f"Run {tool} with these args, page by page, before you say what it records, and answer from its rows.")
+        if len(text) <= MAX_CHARS:
+            return text
+    return f"This recall shows only part of a collection. Run {tool} with these args before you say what it records."
+
+
+def state(packet: Mapping[str, Any], *, search: bool = False, trigger: str | None = None,
+          records: Sequence[Any] = ()) -> str | None:
     if (packet.get("abstention") or {}).get("reason") == activation_result.INDEX_WARMING:
         return activation_result.INDEX_WARMING
     if search:
@@ -271,12 +293,15 @@ def state(packet: Mapping[str, Any], *, search: bool = False, trigger: str | Non
         return "refresh_cut" if trigger == "task_refresh" else "task_refresh"
     if any(item.get("review_due") for item in (packet.get("stance") or {}).get("items", ())):
         return "review_due"
+    # A cut Records read outranks every state below: the rows answer the turn, and the call returns them.
+    if _records_call(records) is not None:
+        return RECORDS_QUERY
     from .context_task import METHOD_FIT
 
     if any(item.get("selection") == METHOD_FIT for item in (task.get("methods") or {}).get("items", ())):
         return "method_selected"
     catalogue = packet.get("skills") or {}
-    if catalogue.get("state") == "ready" and catalogue.get("items"):
+    if catalogue.get("state") in ("ready", "behind") and catalogue.get("items"):
         # The catalogue is served once per conversation; on that turn the agent checks it before reading leads.
         return "skill_check"
     if task.get("candidates") or (task.get("methods") or {}).get("items"):
@@ -290,11 +315,20 @@ def state(packet: Mapping[str, Any], *, search: bool = False, trigger: str | Non
 
 def move(
     packet: Mapping[str, Any], *, search: bool = False, trigger: str | None = None, turn: str = "",
+    records: Sequence[Any] = (),
 ) -> dict[str, Any] | None:
-    selected = state(packet, search=search, trigger=trigger)
+    """The move for this packet; ``records`` holds the strong Records reaches whose rows it cut (`records_digest.Cut`)."""
+    selected = state(packet, search=search, trigger=trigger, records=records)
     if selected is None:
         return None
-    command = {activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory", "task_refresh": "activate_context", "refresh_cut": "search_memory"}.get(selected)
+    if selected == RECORDS_QUERY:
+        tool, spelled = _records_call(records)
+        return {"state": selected, "say": _records_say(records[0].title, tool), "tool": tool, "args": spelled}
+    return _move_for(selected, packet, turn)
+
+
+def _move_for(selected: str, packet: Mapping[str, Any], turn: str) -> dict[str, Any] | None:
+    command = {activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory", "task_refresh": "activate_context", "refresh_cut": "search_memory", "unfinished": "search_memory"}.get(selected)
     if command is not None and not _callable(command):
         return None
     if selected == "media_view":
@@ -394,16 +428,77 @@ def _media_view_move(packet: Mapping[str, Any]) -> dict[str, Any]:
     return {"state": "media_view", "say": text, "tool": tool, "args": args}
 
 
-def attach(packet: dict[str, Any], *, search: bool = False, trigger: str | None = None, turn: str = "") -> None:
+def attach(packet: dict[str, Any], *, search: bool = False, trigger: str | None = None, turn: str = "",
+           hold: bool = False) -> int:
+    """Attach the move and return the characters charged for it.
+
+    With ``hold`` (the packet strongly reaches a Records collection) the full `MAX_CHARS` is charged whatever the
+    move, so the records move still fits once the block shows whether its rows were cut; `settle_records` then
+    charges the final move's real length and releases the rest.
+    """
     try:
         action = move(packet, search=search, trigger=trigger, turn=turn)
-        if action is not None:
+        charged = MAX_CHARS if hold else len(action["say"]) if action is not None else 0
+        if charged:
             budget = packet.get("budget")
             if budget is not None:
                 used = budget.get("used_chars", 0)
-                if used + len(action["say"]) > budget["limit_chars"]:
+                if used + charged > budget["limit_chars"]:
                     raise ValueError("no room for the reserved next action")
-                budget["used_chars"] = used + len(action["say"])
+                budget["used_chars"] = used + charged
+        if action is not None:
             packet["next_action"] = action
+        return charged if packet.get("budget") is not None else 0
+    except Exception:  # noqa: BLE001 - an optional move never fails the read
+        packet.setdefault("diagnostics", []).append("next_action_unavailable")
+        return 0
+
+
+def settle_records(packet: dict[str, Any], cuts: Sequence[Any], held: int, *, trigger: str | None = None,
+                   turn: str = "") -> None:
+    """After the records block: swap in `records_query` when it ranks highest, and charge the final move's real length.
+
+    ``held`` is what `attach` charged with ``hold``. Only that hold is released, so a move attached without one is
+    left as it is. Never raises.
+    """
+    try:
+        if held != MAX_CHARS:
+            return
+        if cuts:
+            found = move(packet, trigger=trigger, turn=turn, records=cuts)
+            if found is not None and found["state"] == RECORDS_QUERY:
+                packet["next_action"] = found
+        budget = packet.get("budget")
+        if budget is not None:
+            chosen = packet.get("next_action")
+            budget["used_chars"] = budget.get("used_chars", 0) - held + (len(chosen["say"]) if chosen else 0)
+    except Exception:  # noqa: BLE001 - an optional move never fails the read
+        packet.setdefault("diagnostics", []).append("next_action_unavailable")
+
+
+#: The moves that an unfinished recall does not replace.
+_KEPT_WHEN_UNFINISHED = frozenset({"method_reset", "review_due", RECORDS_QUERY, "method_selected", "skill_check"})
+
+
+def attach_unfinished(packet: dict[str, Any]) -> None:
+    """Point a recall that did not finish and found no lead at search, in place of the move its blocks chose.
+
+    The recall reply calls this on its final packet: a block can be cut or refused after `attach` ran. A move that
+    asks for something other than leads stays, because it may not come again and `user_summary` asks for the search.
+    """
+    earlier = packet.get("next_action") or {}
+    if earlier.get("state") in _KEPT_WHEN_UNFINISHED:
+        return
+    try:
+        action = _move_for("unfinished", packet, "")
+        if action is None:
+            return
+        budget = packet.get("budget")
+        if budget is not None:
+            used = budget.get("used_chars", 0) + len(action["say"]) - len(earlier.get("say", ""))
+            if used > budget["limit_chars"]:
+                raise ValueError("no room for the move of an unfinished recall")
+            packet["budget"] = {**budget, "used_chars": used}
+        packet["next_action"] = action
     except Exception:  # noqa: BLE001 - an optional move never fails the read
         packet.setdefault("diagnostics", []).append("next_action_unavailable")

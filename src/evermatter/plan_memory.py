@@ -445,6 +445,8 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
         parts = []
         if surplus:
             parts.append(f"unexpected for {action}: " + ", ".join(sorted(surplus)))
+            if takers := operation_entries.PLANS.takers_text(action, surplus):
+                parts.append(takers)
         if missing:
             parts.append(f"missing for {action}: " + ", ".join(sorted(missing)))
         _invalid_arguments(

@@ -172,6 +172,28 @@ def test_an_aging_unanswered_question_surfaces_as_a_candidate(vault: Path) -> No
     assert "never a defect" in finding.detail.lower()
 
 
+def test_a_unit_filed_under_a_vault_category_that_carries_the_question_trait_is_a_question(vault: Path) -> None:
+    """The `question` trait decides, not the category's name: a vault's own category can carry it, as a second category."""
+    _write(
+        vault,
+        "Knowledge Base/_Schema/semantic-language-registry.yaml",
+        "schema_version: 1\nkinds: {}\ncategories:\n"
+        "  puzzle:\n    description: Something the studio has not worked out\n    traits: [question]\n",
+    )
+    head = "---\ntitle: glaze\ntype: insight\nstatus: active\ncreated: 2026-05-01\nupdated: 2026-05-01\n---\n\n"
+    rel = _write(
+        vault,
+        f"{INSIGHTS}/glaze.md",
+        head + "## Claim\n\n- id: craze\n- category: fact, puzzle\n\nWhy does the celadon craze on the north shelf?\n\n"
+        "## Claim\n\n- id: shelf\n- category: fact\n\nThe north shelf runs cooler.\n",
+    )
+
+    findings = _findings(vault, "question_aging")
+
+    assert _paths(findings) == [rel]
+    assert findings[0].meta["anchor"] == "craze"
+
+
 def test_a_question_younger_than_the_threshold_is_not_surfaced(vault: Path) -> None:
     _question_page(vault, "fresh", created="2026-08-01")
 

@@ -153,7 +153,7 @@ In `root` layout, a page path SHALL hold an area, the group folders that the pag
 - **AND** its metadata records the new domain
 
 ### Requirement: Derived names are unique across the vault
-A page name derived under `title` style in a `root` vault SHALL be unique among owned Markdown pages across the vault, compared after NFC normalisation and casefolding. A restricted create SHALL use a suffix from the new page's identity on every derived name. On a collision the writer SHALL append ` (2)`, ` (3)` and so on, taking the lowest number that no page holds. Suffixes SHALL count toward the filename length cap. A derived name SHALL yield to fixed names whatever the path order. A relayout SHALL resolve collisions among derived names in ascending order of the pages' current paths, so that the same plan input gives the same names. A slug name, and a `title` name in a `nested` vault, SHALL keep the collision contract of the `vault-file-naming` requirement "Case-Insensitive Collision Detection".
+A page name derived under `title` style in a `root` vault SHALL be unique among owned Markdown pages across the vault, compared after NFC normalisation and casefolding. A restricted writer SHALL use a suffix from the page's identity on every derived name it chooses: in a create, a restore, a relocation and an import plan. On a collision the writer SHALL append ` (2)`, ` (3)` and so on, taking the lowest number that no page holds. Suffixes SHALL count toward the filename length cap. A derived name SHALL yield to fixed names whatever the path order. A relayout SHALL resolve collisions among derived names in ascending order of the pages' current paths, so that the same plan input gives the same names. A slug name, and a `title` name in a `nested` vault, SHALL keep the collision contract of the `vault-file-naming` requirement "Case-Insensitive Collision Detection".
 
 #### Scenario: Two pages with the same title get distinct names
 - **WHEN** an unrestricted writer creates a second page with the same derived name in a `root` vault
@@ -178,6 +178,23 @@ A page name derived under `title` style in a `root` vault SHALL be unique among 
 - **WHEN** a restricted caller restores a page from the trash in a `root` vault
 - **THEN** the restored page takes the suffix from its own identity
 - **AND** its name is the same whether or not a page withheld from the caller holds its former name
+
+#### Scenario: A restricted relocation uses the page's identity
+- **WHEN** a restricted caller relocates a page with a title-derived name in a `root` vault, or a write suggests a new name for it
+- **THEN** the planned name takes the suffix from the page's own identity
+- **AND** the name is the same whether or not a page withheld from the caller holds the title
+- **AND** a page that has no identity keeps its current name
+
+#### Scenario: A relocation in a root vault checks names across the vault
+- **WHEN** an unrestricted writer relocates a page with a title-derived name in a `root` vault, and an owned page in another folder holds that name
+- **THEN** the relocated page takes the lowest free numbered suffix
+
+#### Scenario: A restricted import plan names its note from the note's identity
+- **WHEN** a restricted caller plans the import of a note with a title-derived name in a `root` vault
+- **THEN** the plan names the note with the suffix from an identity that the plan mints and records
+- **AND** the name is the same whether or not a page withheld from the caller holds the title
+- **AND** the apply writes the note under the planned name with that identity
+- **AND** an apply that computes a different name for the caller refuses as a stale plan and writes no note
 
 #### Scenario: A derived name yields to an original
 - **WHEN** a relayout plans a derived name that an Evidence original already holds, and the derived page's path sorts before the original's
@@ -301,9 +318,9 @@ The relayout SHALL write a durable record in the vault with a row for each moved
 
 Apply and revert SHALL preserve RAW and lifecycle protection. They SHALL refuse before writing a marker when a move would change either protection or invalidate an exact release that still matches its approved bytes. They SHALL also refuse if the move changes the path used to remove a collection field release, even when the projected manifest is absent. A RAW marker on a folder or filename SHALL remain present in each protected file's new path. Apply and revert SHALL use the canonical store's governance catalog admission rule.
 
-`--verify` SHALL prove that every owned page maps to a single new path with its `exomem_id` unchanged, that every member set is equal by identity, and that each proved wikilink in managed content resolves to the same target as before. The projected files SHALL match the manifest for the verified stored bytes. Page and binary bytes SHALL equal the old bytes apart from the planned wikilink and pointer-field edits. A fresh derivation SHALL equal the stored rows at the same store revision.
+`--verify` SHALL check that each continuing owned page maps to a single path with its identity unchanged. Each proved wikilink between continuing pages SHALL keep its target. The bytes of the retired or restored Notes hub SHALL match the audit. Graph edges between continuing pages SHALL remain equal by identity. The hub's retirement or restoration SHALL preserve scope, protected access tier, binding, and path protection membership. The projected files SHALL match the manifest for the verified stored bytes. Page and binary bytes SHALL equal the old bytes apart from the planned wikilink and pointer-field edits. A fresh derivation SHALL equal the stored rows at the same store revision.
 
-`--revert` SHALL plan back to `nested` with the same planner. The relayout record SHALL hold each page's old path, and the relayout SHALL record each link span's old text in its audit. The revert SHALL return every page that existed at the relayout to its recorded path, SHALL restore the old text of every recorded link span that is still byte-identical, and SHALL give a page created after the relayout nested placement by rule and today's link form. In the same store change it SHALL write a `nested` layout record in the wrapper's `_Schema/`, remove the record in the vault root and write a relayout record of its own moves. The managed upgrade migrator SHALL NOT run a relayout.
+`--revert` SHALL plan back to `nested` with the same planner. The relayout record SHALL hold each page's old path, and the relayout SHALL record each link span's old text in its audit. The revert SHALL return continuing pages to their recorded paths and restore the retired Notes hub from its audited bytes. It SHALL restore each audited link span it can prove is unchanged. An unlocatable or ambiguous span SHALL block the revert. A page created after the relayout SHALL take nested placement by rule and today's link form. In the same store change it SHALL write a `nested` layout record in the wrapper's `_Schema/`, remove the record in the vault root and write a relayout record of its own moves. The managed upgrade migrator SHALL NOT run a relayout.
 
 #### Scenario: The plan writes nothing
 - **WHEN** `--plan` runs on a store-mode vault
@@ -312,7 +329,7 @@ Apply and revert SHALL preserve RAW and lifecycle protection. They SHALL refuse 
 
 #### Scenario: A resolved wikilink in a managed page keeps its target
 - **WHEN** `--verify` runs after `--apply`
-- **THEN** it proves that each managed wikilink that resolved before still names its target
+- **THEN** it proves that each resolved wikilink between continuing managed pages still names its target
 - **AND** each page carries exactly the planned link text, which the plan checked against Obsidian's basename-or-path rule
 
 #### Scenario: The move leaves no empty folder behind
@@ -398,8 +415,8 @@ Apply and revert SHALL preserve RAW and lifecycle protection. They SHALL refuse 
 
 #### Scenario: A revert restores old paths and old link text
 - **WHEN** `--revert` runs after a relayout
-- **THEN** every page that existed at the relayout returns to its recorded path
-- **AND** every recorded link span that is still byte-identical has its old text again
+- **THEN** each continuing page returns to its recorded path
+- **AND** each audited link span that the plan can prove is unchanged has its old text again
 
 #### Scenario: A revert records the nested layout
 - **WHEN** `--revert` runs after a relayout
@@ -446,7 +463,7 @@ Apply and revert SHALL preserve RAW and lifecycle protection. They SHALL refuse 
 - **AND** no page moves
 
 ### Requirement: Relayout places every page by rule
-The relayout SHALL keep a page in an exempt or unregistered folder at its path relative to the managed root, so that only the wrapper segment drops. A `Notes/<X>` folder whose `<X>` names no registered area SHALL count as unregistered, so it keeps its `Notes/` level, and `--plan` SHALL list each such folder. A page directly in `Notes/` SHALL move to the managed root. A generated navigation page directly in `Notes/`, such as the nested Notes hub, SHALL keep its `Notes/` folder, and `--plan` SHALL list it. The relayout SHALL flatten each partition folder below the group level into the group folder, or into the area when the area has no group folder. It SHALL keep every fixed name, and SHALL give every existing derived name the form of the vault's resolved filename style, which is `title` by default in `root`, with the date prefix taken from the page's recorded date, unique across the vault. A page named after the file it describes SHALL keep its name: the page `<file name>.md` of any file, and the page `<stem>-notes.md` of an unprotected Markdown original. A Markdown original that carries its own type and title SHALL keep its name together with its `<file name>.md` page. `--plan` SHALL report two fixed names that would take a single path. `--apply` SHALL refuse and name any page that the plan cannot map to exactly a single new path, including those pages.
+The relayout SHALL keep a page in an exempt or unregistered folder at its path relative to the managed root, so that only the wrapper segment drops. A `Notes/<X>` folder whose `<X>` names no registered area SHALL count as unregistered, so it keeps its `Notes/` level, and `--plan` SHALL list each such folder. A page directly in `Notes/` SHALL move to the managed root. The plan SHALL list the nested Notes hub under `retired_pages` when the vault has no sensitivity class scopes. When it has class scopes, the hub SHALL keep `Notes/index.md` with its identity and inbound links. Every other generated navigation page directly in `Notes/` SHALL keep its folder too, and the plan SHALL list them under `kept_in_notes`. The relayout SHALL flatten each partition folder below the group level into the group folder, or into the area when the area has no group folder. It SHALL keep every fixed name, and SHALL give every existing derived name the form of the vault's resolved filename style, which is `title` by default in `root`, with the date prefix taken from the page's recorded date, unique across the vault. A page named after the file it describes SHALL keep its name: the page `<file name>.md` of any file, and the page `<stem>-notes.md` of an unprotected Markdown original. A Markdown original that carries its own type and title SHALL keep its name together with its `<file name>.md` page. `--plan` SHALL report two fixed names that would take a single path. `--apply` SHALL refuse and name any page that the plan cannot map to exactly a single new path, including those pages.
 
 Content outside the old wrapper SHALL stay at its path and stay unmanaged: Exomem SHALL index it for search where it indexes it today and SHALL NOT write it. The layout record SHALL list each such top-level entry under `unmanaged`. `--plan` SHALL list each of them with its links into the managed tree, which the relayout cannot repoint. A top-level entry whose name is an area's, `index.md` or `log.md` SHALL refuse `--apply` until the owner renames or removes it.
 
@@ -474,7 +491,25 @@ Content outside the old wrapper SHALL stay at its path and stay unmanaged: Exome
 #### Scenario: A page directly in Notes moves to the vault root
 - **WHEN** a relayout plans a page `Notes/<Name>.md` directly in the wrapper's `Notes/` folder
 - **THEN** the page moves to `<Name>.md` at the vault root
-- **AND** the nested Notes hub `Notes/index.md` keeps its `Notes/` folder and `--plan` lists it
+
+#### Scenario: The relayout retires the Notes hub
+- **WHEN** a relayout moves a `nested` vault with no sensitivity class scopes whose `Notes/index.md` hub holds text that the owner wrote and other pages link to it
+- **THEN** the store change removes the hub and keeps its exact bytes in the relayout's audit
+- **AND** each link to the hub becomes plain text: its alias, or the link's target as written when it has no alias
+- **AND** `--verify` accepts the removal and the new text as planned edits
+- **AND** `--revert` restores the hub and each provably unchanged link, byte for byte
+
+#### Scenario: The relayout refuses to retire a hub that belongs to a scope
+- **WHEN** a scope includes the nested Notes hub
+- **THEN** the plan reports the lost member
+- **AND** apply refuses before writing the marker
+
+#### Scenario: A vault with sensitivity class scopes keeps the hub in Notes
+- **WHEN** a `nested` vault has sensitivity class scopes
+- **THEN** the plan lists its Notes hub under `kept_in_notes` at `Notes/index.md`
+- **AND** the kept hub keeps its identity and inbound links
+- **AND** restricted reads still omit hand-written text and frontmatter from the listing
+- **AND** restricted search does not return the hub's text
 
 #### Scenario: An unregistered Notes folder keeps its path
 - **WHEN** a relayout plans a page in `Notes/Scratch/` and no compiled type has the area `Scratch`

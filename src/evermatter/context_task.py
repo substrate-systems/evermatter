@@ -188,7 +188,7 @@ def _source(root: Path, source_ref: str, caller: Any):
     return page
 
 
-def _unit_candidates(page: Any, selected: Any) -> tuple[list[Any], dict[str, str]]:
+def _unit_candidates(page: Any, selected: Any) -> tuple[list[Any], dict[str, tuple[str, ...]]]:
     relation_registry = selected.definitions.snapshots["relations"].typed if selected.definitions is not None else None
     candidates, categories = [], {}
     for unit in selected.document.units:
@@ -197,7 +197,7 @@ def _unit_candidates(page: Any, selected: Any) -> tuple[list[Any], dict[str, str
             for error in selected.document.errors if error.line is not None
         ):
             continue
-        categories[unit.unit_ref] = unit.category
+        categories[unit.unit_ref] = unit.resolved_categories
         candidates.append(working_set.LaneItem(
             role="", level="unit", ref=unit.unit_ref, path=page.rel_path, title=page.title,
             text=unit.content, lifecycle=page.status or "", updated=unit.as_of or "", anchor=page.rel_path,
@@ -220,7 +220,7 @@ def _method_refs(
     if selected.parent_source_hash != page.snapshot_hash:
         raise ValueError("method source changed during selection")
     categories = context_roles.projection_categories(context_roles.load_roles(root), "method")
-    if not any(unit.category in categories for unit in selected.document.units):
+    if not any(categories.intersection(unit.resolved_categories) for unit in selected.document.units):
         return ()
     candidates, category_by_ref = _unit_candidates(page, selected)
     if admitted is None:
@@ -230,7 +230,7 @@ def _method_refs(
     current = working_set_currency.annotate(admitted, status_basis=basis, visible=caller.visible)
     return tuple(
         item.ref for item in current
-        if category_by_ref[item.ref] in categories and not working_set_currency.state(item, status_basis=basis)[0]
+        if categories.intersection(category_by_ref[item.ref]) and not working_set_currency.state(item, status_basis=basis)[0]
     )
 
 
@@ -267,8 +267,9 @@ class SourceProjection:
     current: bool = False
     #: The skill this page is, as released to the caller; None for any other page.
     skill: vault_skills.Skill | None = None
-    #: Whether the page's status class switches that skill off, so no task path offers it.
-    switched_off: bool = False
+    #: Whether no task path offers that skill on its own: it is switched off, or runs only when the person names it
+    #: (`vault_skills.offered_to_model`).
+    unoffered: bool = False
 
 
 class TaskDeadline(TimeoutError):
@@ -409,7 +410,8 @@ def project_source(
             guard.recheck(root)
             check()
         page = _source(root, source_ref, caller)
-        if page is None:
+        # A file can change between the guarded read and the corpus read that supplies the text.
+        if page is None or (expected_hash is not None and page.snapshot_hash != expected_hash):
             return None
         public = {"path": source_ref, "frontmatter": dict(page.frontmatter), "body": page.body}
         reference = procedure_approval.page_ref(page.frontmatter)
@@ -420,12 +422,13 @@ def project_source(
             )
         else:
             current, methods = _current_methods(root, page, caller, check=check)
-            skill, off = skill_block.identify(root, public["path"], public.get("frontmatter"))
+            skill, skill_mode = skill_block.classify(root, public["path"], public.get("frontmatter"))
+            off = not vault_skills.offered_to_model(skill_mode)
             result = SourceProjection(
                 public, page.snapshot_hash, page.snapshot_hash,
                 _with_skill(methods, skill is not None and not off, public, reference),
                 egress.without_wikilinks(page.title), page.page_type, reference, current=current, skill=skill,
-                switched_off=off,
+                unoffered=off,
             )
     else:
         with runtime_resources.semantic_preparation(root, path, check=check, expected_hash=expected_hash) as prepared:
@@ -494,10 +497,11 @@ def project_source(
             prepared.guard.recheck(root)
             check()
             version = hashlib.sha256(json.dumps(released, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-            skill, off = skill_block.identify(root, released["path"], released.get("frontmatter"))
+            skill, skill_mode = skill_block.classify(root, released["path"], released.get("frontmatter"))
+            off = not vault_skills.offered_to_model(skill_mode)
             result = SourceProjection(released, page.snapshot_hash, version, _with_skill(methods, skill is not None and not off, released, reference),
                                       egress.without_wikilinks(title) if title else None, carrier if isinstance(carrier, str) else None,
-                                      reference, current=current, skill=skill, switched_off=off)
+                                      reference, current=current, skill=skill, unoffered=off)
     if cache is not None and provider is None:
         cache[source_ref] = result
     return result
@@ -732,8 +736,8 @@ def _method_items(
     `whole` serves a page that lists no method as one method itself, for a page its owner named as the method.
     A skill carries its released body as its contract, within `contract_chars`, and the lead's `selection`.
     """
-    if source.switched_off:
-        return []  # a switched-off skill is no method, whatever named the page as one
+    if source.unoffered:
+        return []  # a skill no route offers on its own is no method, whatever named the page as one
     skill = source.skill
     references = source.methods or ((skill_ref(source),) if whole and source.methods == () else ())
     items = []
@@ -797,7 +801,9 @@ def _selected_methods(
         # Skills first: when the input allowance runs out, the user's own skills are offered before collections.
         for entry in catalogue.entries_by_id(catalogue.skill_ids()):
             # A switched-off skill is no candidate; the page is checked again when it is read.
-            if entry.path and entry.path not in pending and not vault_skills.switched_off(entry.lifecycle_class):
+            if entry.path and entry.path not in pending and vault_skills.offered_to_model(
+                vault_skills.mode(entry.skill_mode, entry.lifecycle_class),
+            ):
                 carriers.append({
                     "name": entry.skill, "path": entry.path, "kind": SKILL_KIND, "description_of": _skill_description,
                     "max_chars": vault_skills.DESCRIPTION_MAX_CHARS,
@@ -1012,20 +1018,28 @@ def compile_context(
             activation_conventions.load_conventions(root).conventions.budget("method_contract_max_chars") or 0
         )
 
-        def affordable(path: str) -> bool:
-            """Whether one more projection, of `path`, still leaves the final guard its time."""
-            if not projected:
-                return True
-            mean_projection = projection_seconds / projected
+        def projection_hold(path: str, *, default_cost: float = 0.0) -> float | None:
+            """The guard's reserve if one more projection fits, or None if it would spend that time."""
+            budget = request_budget.current()
+            if budget is None or (not projected and not default_cost):
+                return 0.0
+            estimated_cost = projection_seconds / projected if projected else default_cost
             paths = {item["source_ref"] for item in candidates} | {path}
             reserve = _guard_reserve(
-                root, caller, paths, set(methods_by_source), full_cost=mean_projection, ceiling=guard_ceiling,
+                root, caller, paths, set(methods_by_source), full_cost=estimated_cost, ceiling=guard_ceiling,
             )
-            budget = request_budget.current()
-            return budget is None or budget.can_afford(mean_projection + reserve)
+            # Before a measurement, the stage reserve already covers the start threshold. The first
+            # projection can use even a short allowance left by discovery, bounded by the guard hold.
+            needed = reserve + estimated_cost if projected else reserve
+            return reserve if budget.can_afford(needed) else None
 
         for candidate in discovered:
-            if not affordable(candidate["source_ref"]):
+            path = candidate["source_ref"]
+            cache_hit = path in sources
+            reserve = projection_hold(
+                path, default_cost=0.0 if cache_hit else request_budget.ACTIVATION_STAGE_RESERVE_SECONDS,
+            )
+            if reserve is None:
                 # The leads already projected are complete; the next one would leave the guard no time. It is a
                 # time cut like the deadline's, so the request budget records it: the reply says time ran out,
                 # and the positions read it, rather than a lead that did not fit the size limit.
@@ -1033,12 +1047,25 @@ def compile_context(
                 _add_missing(block, "budget")
                 break
             if candidate.pop("routed", False):
-                routed.add(candidate["source_ref"])
-            cache_hit = candidate["source_ref"] in sources
+                routed.add(path)
             started = time.monotonic()
             try:
                 with find_types.timing_span(timings, PROJECTION_STAGE):
-                    source = project_source(root, candidate["source_ref"], caller, cache=sources)
+                    if cache_hit or not reserve:
+                        source = project_source(root, path, caller, cache=sources)
+                    else:
+                        completed = False
+                        with request_budget.optional_read(PROJECTION_STAGE, reserve=reserve) as run:
+                            if run:
+                                # The affordability check already priced the start. Check the child deadline
+                                # without keeping another stage reserve inside it.
+                                source = project_source(
+                                    root, path, caller, cache=sources, check=request_budget.checkpoint,
+                                )
+                                completed = True
+                        if not completed:
+                            _add_missing(block, "budget")
+                            break
             except TaskDeadline:
                 # The leads already projected are complete; the rest stay unread and the block says so.
                 _add_missing(block, "budget")
@@ -1053,8 +1080,9 @@ def compile_context(
                 if reach is not None:
                     reach.stop(_LANE_FAILED)
                 continue
-            if source.switched_off:
-                # A switched-off skill is not admitted as a candidate (design D4): no turn offers it, as a skill or as a lead.
+            if source.unoffered:
+                # A switched-off or explicit-only skill is not admitted as a candidate (design D4): no turn offers it,
+                # as a skill or as a lead.
                 continue
             item = {
                 **candidate, "source_version": source.version,
@@ -1087,7 +1115,8 @@ def compile_context(
                 methods_by_source.setdefault(candidate["source_ref"], []).extend(items)
         passage, gaps = recall_recording.prepare(
             root, caller, cited, carriers={item["source_ref"] for item in candidates}, sources=sources,
-            query=turn if turn.strip() else conversation.focus, affordable=affordable,
+            query=turn if turn.strip() else conversation.focus,
+            affordable=lambda path: projection_hold(path) is not None,
         )
         for reason in gaps:
             _add_missing(block, reason)

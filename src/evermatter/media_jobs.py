@@ -178,6 +178,11 @@ WAIT_ACTION = "wait for media processing"
 MULTILINGUAL_UNSUPPORTED_ACTION = (
     "give one language code or use the faster-whisper engine, then reprocess the file again"
 )
+#: A reprocess that asked for speaker labels and got none keeps the labelled transcript it would have replaced.
+LABELS_KEPT_ACTION = (
+    "the labelled transcript was kept; repair speaker labelling and reprocess the file again, "
+    "or reprocess it with diarize false to replace it without labels"
+)
 #: A stop that moved the engine forward leaves the job pending and spends none of its stops.
 _UNCOUNTED_STOP = "state = 'pending', blocked_reason = NULL, last_error = NULL, blocked_context = NULL"
 
@@ -4205,6 +4210,8 @@ def _status_job(row: Any) -> dict[str, Any]:
             + ("reprocess the file again" if reprocess_failed else "process the file again with reprocess")
             + ", or correct EVERMATTER_ASR_LANGUAGE"
         )
+    elif state == FAILED and (error or "").startswith("DiarizationUnavailable:"):
+        actions[FAILED] = LABELS_KEPT_ACTION
     elif reprocess_failed:
         actions[FAILED] = "the transcript was not replaced; reprocess the file again to replace it"
     elif state == FAILED and error and "sidecar content changed" in error:

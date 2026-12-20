@@ -14,7 +14,7 @@ import os
 import re
 from pathlib import Path
 
-from . import indexes, layout, note_types
+from . import indexes, layout, note_types, obsidian_links
 from .entity_types import (
     ENTITY_TYPE_REGISTRY,
     extension_registry_path,
@@ -109,8 +109,11 @@ def shipped_schema_sources() -> list[Path]:
 
 
 # The scaffold's top index links the `nested` layout's Notes hub. The link syntax and the hub path are
-# fixed by the scaffold file, and a `root` vault has no hub, so it keeps the alias as plain text.
-_NOTES_HUB_LINK = re.compile(r"\[\[" + re.escape(f"{note_types.NOTES_FOLDER}/index") + r"\|([^\]]+)\]\]")
+# fixed by the scaffold file, and a `root` vault has no hub, so the link becomes the text it showed
+# (`obsidian_links.link_label`, the rule that the relayout applies to every link to the hub).
+_NOTES_HUB_LINK = re.compile(
+    r"\[\[(" + re.escape(note_types.NOTES_HUB_PAGE.removesuffix(".md")) + r"\|[^\]]+)\]\]"
+)
 
 
 def _shipped_text(src: Path) -> str:
@@ -136,7 +139,7 @@ def scaffold_markdown(src: Path, vault_layout: Layout) -> str:
     if src in shipped_schema_sources():
         return text
     if vault_layout is Layout.ROOT:
-        return _NOTES_HUB_LINK.sub(r"\1", text)
+        return _NOTES_HUB_LINK.sub(lambda match: obsidian_links.link_label(match.group(1)), text)
     laid = text
     for match in reversed(find_body_wikilinks(text)):
         target, separator, alias = match.group(0)[2:-2].partition("|")

@@ -855,7 +855,7 @@ def test_a_managed_runtime_reports_a_stale_index_rather_than_walking(
     monkeypatch.setattr(
         working_set_runtime,
         "_schedule_build",
-        lambda root, *, freshness_stamp="": scheduled.append((root, freshness_stamp)),
+        lambda root, *, freshness_stamp="", **_kwargs: scheduled.append((root, freshness_stamp)),
     )
 
     packet = working_set_runtime.serve(
@@ -894,7 +894,7 @@ def test_yaml_only_project_edit_reports_lag_then_refreshes_without_restart(
     monkeypatch.setattr(
         working_set_runtime,
         "_schedule_build",
-        lambda root, *, freshness_stamp="": scheduled.append((root, freshness_stamp)),
+        lambda root, *, freshness_stamp="", **_kwargs: scheduled.append((root, freshness_stamp)),
     )
     before = working_set_runtime.serve(
         seeded, turn="Maritime Route", max_chars=2000, freshness_key="unchanged-markdown"

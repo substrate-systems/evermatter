@@ -58,6 +58,8 @@ PARTITIONS = frozenset({"project", "domain", "medium", "none"})
 STEMS = frozenset({"slug", "dated", "started"})
 #: The parent folder that a compiled area sits in under the `nested` layout.
 NOTES_FOLDER = "Notes"
+#: The `nested` layout's generated hub page, below the managed root.
+NOTES_HUB_PAGE = f"{NOTES_FOLDER}/index.md"
 # nosemgrep: ep-word-set -- The typed writer renders these project shapes; a pack entry picks one.
 PROJECT_FIELDS = frozenset({"single", "list"})
 #: The typed arguments the writer renders, each at the position code fixes: `lead` after `updated`,
@@ -175,6 +177,9 @@ class NoteType:
     sink_exempt: bool = False
     #: Pages that record one bounded trial: a start, a window and an outcome.
     trial: bool = False
+    #: The managed folder in which the typed writer saves each page as an Agent Skills page,
+    #: `<skill_folder>/<name>/SKILL.md`; "" for a type the writer saves as a note.
+    skill_folder: str = ""
 
     def values_of(self, field_name: str) -> tuple[str, ...] | None:
         """The values the type accepts for a field, or None when it takes any."""
@@ -222,6 +227,7 @@ def _note_type(entry: registry.Entry) -> NoteType:
         projects_only=bool(attributes.get("projects_only", False)),
         sink_exempt=bool(attributes.get("sink_exempt", False)),
         trial=bool(attributes.get("trial", False)),
+        skill_folder=str(attributes.get("skill_folder") or ""),
     )
 
 
@@ -323,6 +329,14 @@ def titled_name(note_type: NoteType) -> bool:
     return note_type.role == "compiled" or note_type.role == "entity" or note_type.role == "source"
 
 
+def agent_skill(note_type: NoteType) -> bool:
+    """Set M: a type whose new pages are Agent Skills pages, saved as `<skill_folder>/<name>/SKILL.md`.
+
+    A deprecated one saves no new page, as `writable` holds for a compiled type.
+    """
+    return bool(note_type.skill_folder) and note_type.status != "deprecated"
+
+
 def collection_manifest(note_type: NoteType) -> bool:
     """Set L: a structured collection's manifest page, which no other role predicate selects."""
     return note_type.role == PACK_ONLY_ROLE
@@ -388,6 +402,17 @@ def _check_attributes(entry: registry.Entry, *, shipped: bool = False) -> None:
             "that the typed writer does not implement"
         )
     _check_writer_shape(entry)
+    skill_folder = attributes.get("skill_folder")
+    if skill_folder is not None and (
+        not isinstance(skill_folder, str)
+        or len(PurePosixPath(skill_folder).parts) != 1
+        or skill_folder in {".", ".."}  # nosemgrep: ep-word-set -- the relative-path tokens the filesystem fixes
+        or role is not None
+    ):
+        raise registry.RegistryError(
+            f"INVALID_NOTE_TYPE_ATTRIBUTE: {entry.key} skill_folder must be a single folder name, "
+            "on a type with no note-type role"
+        )
     index_row = attributes.get("index_row")
     if index_row is not None and (
         not isinstance(index_row, str) or registry.token(index_row) != index_row
@@ -960,7 +985,21 @@ def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> s
     """
     if definition is not None and writable(definition):
         return None
-    valid = list(basis.keys(writable))
+    if definition is not None and agent_skill(definition):
+        # This writer saves no skill; naming the type among the valid ones would invite this same call again.
+        return (
+            f"note_type {value!r} saves a skill, which this call cannot write. Save the skill with create_note, "
+            "or give this save a note type that is not a skill."
+        )
+    valid = list(basis.keys(lambda note_type: writable(note_type) or agent_skill(note_type)))
+    if definition is None and (category := _line_category(basis, value)) is not None:
+        # A stated decision or constraint lands as a line on its subject's page (where recall's
+        # standing-rules block reads it), not as a page; the type list alone sent agents to a note-only fallback.
+        return (
+            f"note_type {value!r} is not a kind of page: it is the line category {category!r}. Add it with "
+            f"{capabilities.active_tools_text('observe_memory')} as a [{category}] line on the page of what it is "
+            f"about; if that page does not exist yet, create it first as one of {valid}."
+        )
     if definition is None or not compiled(definition):
         return f"note_type {value!r} is not supported. Valid: {valid}."
     # The replacement first, else the parent; a replacement may itself be deprecated, and the
@@ -976,6 +1015,26 @@ def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> s
         return f"note_type {value!r} is deprecated. Write new pages as one of {valid}."
     named = "its replacement" if definition.replaced_by else "its parent type"
     return f"note_type {value!r} is deprecated. Write new pages as {current.key!r}, {named}."
+
+
+def _line_category(basis: Basis, value: object) -> str | None:
+    """The semantic category `value` names in the caller's admitted language, or None.
+
+    Read from the categories registry, never a list here: a vault that adds a category gets the same
+    redirect. An unreadable registry answers None, so the refusal falls back to the type list.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    from . import semantic_language_registry
+
+    language = (
+        semantic_language_registry.load_admitted(basis.root) if basis.root is not None
+        else semantic_language_registry.load_registry(None)
+    )
+    if language is None:
+        return None
+    resolution = language.resolve_category(value)
+    return resolution.resolved if resolution.definition is not None else None
 
 
 def entity_hub(value: object) -> bool:

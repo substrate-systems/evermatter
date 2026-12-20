@@ -40,7 +40,8 @@ _REPAIRS = {
     "QUERY_BUSY": ("query", store_connection.READ_REMEDIES["QUERY_BUSY"], True),
     "QUERY_RELEASE_CHANGED": (
         "query", store_connection.READ_REMEDIES["QUERY_RELEASE_CHANGED"], True),
-    "QUERY_TIMEOUT": ("query", "Lower page.limit or narrow the local-day window. "
+    "QUERY_TIMEOUT": ("query", "Lower page.limit or narrow the local-day window. Where SQL is on, a filter through "
+                      "a link to thousands of rows can run as sql, which joins the link's __ref column to item_key. "
                       "Aggregates can use execution_profile analytics.", True),
     "QUERY_COST_LIMIT": ("query", "Lower page.limit or narrow the local-day window. "
                          "Aggregates can coarsen the bucket or use analytics.", False),
@@ -231,6 +232,8 @@ def run(writer, selector: str, raw, *, facade_profile: str,
                 reference_rows.check_shape(session, query, bound_refs, manifest=manifest)
             elif query.aggregate is None:
                 typed_rows.check_shape(replace(query, mode="execute"), manifest, basis, item_key_withheld=withheld)
+                if query.order_by.last_change:
+                    typed_rows.check_last_change(session, manifest, uniform, session.row_source(collection_id))
             else:
                 reductions.check_shape(query, manifest, limits)
             return {**view_meta, "source": asdict(query.source), "query_version": query.version,
@@ -376,7 +379,9 @@ def chapter(name: str | None) -> dict:
                                     "reference did not resolve is unknown under three-valued logic; "
                                     "where is allowed on a reduction and forces the base-row path"},
             "order_by": f"up to {limits['order_by']} of {{field, direction: asc|desc, nulls: first|last}}; "
-                        "a grouped query orders its groups by group keys or aggregate aliases",
+                        "a grouped query orders its groups by group keys or aggregate aliases. "
+                        f"The string {ir.LAST_CHANGE_ORDER!r} orders a plain row page by last write, newest first, "
+                        "on a store Records collection released whole, including its fields and links.",
             "group_by": {"max": limits["group_by"], "key": {"field": "<declared field or reference path>",
                                                              "bucket": list(validation.BUCKETS),
                                                              "from": "inclusive local date, bucketed key only",

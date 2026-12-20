@@ -580,10 +580,10 @@ def test_managed_refresh_refuses_binding_to_another_profile(tmp_path):
     assert not (tmp_path / "other-profile").exists()
 
 
-def test_a_mode_switch_prunes_refresh_entries_wired_under_the_previous_names(tmp_path):
-    # A profile installed before the rename holds the refresh argv under the old
-    # script names; `_is_refresh_entry` matches the whole argv, so the prune list
-    # must be rendered under each name the entries were wired with.
+@pytest.mark.parametrize("shared_home_on_switch", [False, True])
+def test_a_mode_switch_prunes_refresh_entries_wired_under_the_previous_names(
+    tmp_path, monkeypatch, shared_home_on_switch
+):
     profile = tmp_path / "profile"
     settings = profile / "settings.json"
     installer.install_hook(
@@ -599,6 +599,18 @@ def test_a_mode_switch_prunes_refresh_entries_wired_under_the_previous_names(tmp
         .replace("evermatter_continuation_checkpoint", "exomem_continuation_checkpoint")
         .replace("evermatter-continuation-checkpoint", "exomem-continuation-checkpoint")
     )
+    if shared_home_on_switch:
+        config = json.loads(settings.read_text())
+        for groups in config["hooks"].values():
+            for group in groups:
+                for hook in group["hooks"]:
+                    args = shlex.split(hook["command"])
+                    if "--refresh-event" in args and "--hook-home" in args:
+                        position = args.index("--hook-home")
+                        del args[position : position + 2]
+                        hook["command"] = shlex.join(args)
+        settings.write_text(json.dumps(config))
+        monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path / "shared"))
     installer.install_hook(
         hook_dir=profile / "hooks",
         settings_path=settings,
@@ -1038,44 +1050,58 @@ def test_repository_task_sentence_follows_the_level(monkeypatch, capsys, level, 
     assert ("A task in the user's own repository or project" in out) is has_repo_task
 
 
-def _session_start_entries(settings: Path) -> list[dict]:
-    groups = json.loads(settings.read_text(encoding="utf-8"))["hooks"].get("SessionStart", [])
-    return [
-        (group, hook)
-        for group in groups
-        for hook in group["hooks"]
-        if installer.SESSION_START_FLAG in hook["command"].split()
-    ]
+FETCH_ENTRIES = [("SessionStart", "--session-start"), ("PostToolUse", "--repository-switch")]
+# Codex has no `if` filter, so a repository-switch entry would start an interpreter after every tool call.
+FETCH_CLIENTS = {"--session-start": ("claude", "codex"), "--repository-switch": ("claude",)}
 
 
-def test_claude_gets_one_session_start_fetch_beside_its_other_session_start_entries(tmp_path):
-    """Two retrieve entries on one event replaced each other by script name; reinstalling must keep one of each."""
+def _fetch_entries(settings: Path, event: str, flag: str) -> list[tuple[dict, dict]]:
+    groups = json.loads(settings.read_text(encoding="utf-8"))["hooks"].get(event, [])
+    return [(group, hook) for group in groups for hook in group["hooks"] if flag in hook["command"].split()]
+
+
+@pytest.mark.parametrize("bindings", [None, ("evermatter",)], ids=["plain", "with-checkpoints"])
+def test_claude_gets_one_of_each_fetch_beside_the_other_entries_on_its_event(tmp_path, bindings):
+    """Retrieve entries on one event replaced each other by script name; reinstalling must keep one of each."""
     settings, hooks = tmp_path / "profile" / "settings.json", tmp_path / "hooks"
     for _ in range(2):
-        installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp")
+        installer.install_hook(
+            hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp", refresh_bindings=bindings,
+        )
 
-    entries = _session_start_entries(settings)
-    assert len(entries) == 1
-    group, hook = entries[0]
-    assert "matcher" not in group and hook["timeout"] == 10
+    (start,), (switch,) = (_fetch_entries(settings, *entry) for entry in FETCH_ENTRIES)
+    assert "matcher" not in start[0] and start[1]["timeout"] == 10
+    # Without the filter the hook starts an interpreter after every tool call.
+    assert switch[0]["matcher"] == "Bash" and switch[1]["if"] == "Bash(cd *)"
     assert "compact|resume" in [g.get("matcher") for g in json.loads(settings.read_text())["hooks"]["SessionStart"]]
+    assert len(_fetch_entries(settings, "PostToolUse", "--refresh-event")) == (1 if bindings else 0)
     assert installer.check_hooks(
         clients=("claude",), hook_dir=hooks, settings_path=settings, activation_mode="mcp"
     )["success"]
 
 
-def test_another_mode_removes_the_session_start_fetch(tmp_path):
+def test_codex_gets_one_session_start_fetch_and_no_repository_switch(tmp_path):
+    settings, hooks = tmp_path / "profile" / "settings.json", tmp_path / "hooks"
+    for _ in range(2):
+        installer.install_hook(hook_dir=hooks, settings_path=settings, client="codex", activation_mode="mcp")
+
+    (start,) = _fetch_entries(settings, "SessionStart", "--session-start")
+    assert "matcher" not in start[0] and start[1]["timeout"] == 10
+    assert _fetch_entries(settings, "PostToolUse", "--repository-switch") == []
+    assert installer.check_hooks(
+        clients=("codex",), hook_dir=hooks, settings_path=settings, activation_mode="mcp"
+    )["success"]
+
+
+@pytest.mark.parametrize(
+    "event,flag,client", [(event, flag, client) for event, flag in FETCH_ENTRIES for client in FETCH_CLIENTS[flag]]
+)
+def test_another_mode_removes_a_fetch_entry(tmp_path, event, flag, client):
     """Its command names native activation, so a leftover entry would keep fetching after a switch."""
     settings, hooks = tmp_path / "profile" / "settings.json", tmp_path / "hooks"
-    installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp")
+    installer.install_hook(hook_dir=hooks, settings_path=settings, client=client, activation_mode="mcp")
+    assert _fetch_entries(settings, event, flag)
 
-    installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="working-set")
+    installer.install_hook(hook_dir=hooks, settings_path=settings, client=client, activation_mode="working-set")
 
-    assert _session_start_entries(settings) == []
-
-
-def test_codex_gets_no_session_start_fetch_yet(tmp_path):
-    settings = tmp_path / "codex" / "hooks.json"
-    installer.install_hook(hook_dir=tmp_path / "hooks", settings_path=settings, client="codex", activation_mode="mcp")
-
-    assert _session_start_entries(settings) == []
+    assert _fetch_entries(settings, event, flag) == []

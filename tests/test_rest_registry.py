@@ -278,8 +278,9 @@ def test_replace_memory_route_exists(vault, monkeypatch: pytest.MonkeyPatch) -> 
     assert "code" in body["error"]
 
 
+@pytest.mark.parametrize("category", ["config", ["config", "constraint"]])
 def test_observe_memory_route_mutates_one_structured_unit(
-    vault, monkeypatch: pytest.MonkeyPatch
+    vault, monkeypatch: pytest.MonkeyPatch, category
 ) -> None:
     rel = "Knowledge Base/Notes/Insights/rest-observe.md"
     (vault / rel).write_text(
@@ -300,7 +301,7 @@ def test_observe_memory_route_mutates_one_structured_unit(
         json={
             "path": rel,
             "operation": "add",
-            "category": "config",
+            "category": category,
             "content": "REST structured unit",
             "response_detail": "full",
         },
@@ -310,6 +311,8 @@ def test_observe_memory_route_mutates_one_structured_unit(
     assert response.status_code == 200, response.text
     result = response.json()["data"]["diagnostics"]
     assert result["unit"]["category_key"] == "config"
+    if isinstance(category, list):
+        assert result["unit"]["categories"] == category
     assert result["unit_ref"] == result["unit"]["unit_ref"]
 
 
@@ -811,6 +814,7 @@ def test_edit_memory_rest_and_openapi_use_discriminated_primary_shape(
         "edit_section",
         "patch_frontmatter",
         "fill_row",
+        "revert",
     }
     guarded_fields = {
         "kind",

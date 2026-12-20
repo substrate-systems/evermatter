@@ -7,7 +7,8 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
   superseded (a correction through either route counts);
 - ``called_any``: the session called at least one of the named Exomem tools;
 - ``judge``: a blind model fills the case's JSON schema from the user turn and the answer, and every
-  ``require`` field must match. ``include_sources`` adds the Sources the session saved (title, kind, url,
+  ``require`` field must match; a required field the schema lets be null is the judge saying it could not tell,
+  which leaves the check unknown. ``include_sources`` adds the Sources the session saved (title, kind, url,
   document form, identity check state and whether a correction superseded it); ``include_rows`` adds the Records rows the session committed
   (with ``collection_row``); ``reference`` states what the case's files really are.
 - ``source_saved``, ``source_count``, ``current_source``, ``compiled_with_backlinks``: the vault's Sources
@@ -22,6 +23,10 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
   each holding every ``where`` condition (the ``current_source``
   comparisons, over the row's fields), and no ``absent_in`` collection gains a row. ``rows_each`` (condition lists)
   needs a row of its own for each list, so with ``equals`` it says that every expected row exists exactly once;
+- ``row_history``: a list of ``{now, was}`` condition lists on the ``collection_row`` collection. For each entry, a
+  row that the seed left holds every ``now`` condition, and the arm's own records history of that row
+  (``arm_side.py history``) keeps a revision whose prior values hold every ``was`` condition: the row changed, and
+  its earlier value is still recoverable. An arm that cannot answer the history read leaves the entry unknown.
 - ``write_receipt``: the tool results the session saw. Every receipt of a ``tools`` call that came before the
   session's first ``before`` call contains ``contains`` (true when the session made no such call), so a note
   written before the row has to carry the product's pointer to the Record that is still owed.
@@ -78,15 +83,26 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
   the unit unknown.
 
 A case gives ``prompt`` (one user turn) or ``turns`` (several, played in order in one session, ``turns.py``). A
-``follow_up`` is one more user turn that a new session plays on the same vault after the main session ends; its
-answer is judged by ``follow_up_judge``, and ``new_collection`` reads the vault as the follow-up leaves it.
+``follow_up`` is one more user turn that a new session plays on the same vault after the main session ends, or a
+list with one entry per new session, played in order on that vault: a turn, or a list of turns that one session
+plays. ``follow_up_judge`` judges the last session's answer. Every vault check (``collection_row``, ``row_history``,
+``new_collection``, ``pages`` and the Sources checks) reads the vault as the last session leaves it, because the
+unit reads it only once every session has ended.
 
 A case may declare ``files`` (built into the work directory at unit time, see ``fixtures.py``),
 ``seed_sources`` (captured as Sources before the session), ``seed_collections`` (Records collections created
 before the session through the arm's own records command: ``manifest_path`` relative to the knowledge base, the
 ``manifest`` as a frontmatter mapping or whole text, optional ``body`` and ``rows``, and an optional
 ``method_page`` ``{title, note_type, content, revisions}`` written first so the manifest's ``capture.method``
-link resolves, each revision replacing its body, so the last one is the page's current version), a capture
+link resolves, each revision replacing its body, so the last one is the page's current version),
+``seed_plans`` (the names of Planning collections that the file's ``plans`` library holds once, created after the
+store is enrolled through the arm's own ``plan_memory`` command, so a case needs ``"store": true``: a plan is
+``{title, fields?, dated?, follow_up?, items?}``, ``fields`` being the item fields beyond ``title``, ``dated`` and
+``follow_up`` the manifest's blocks of those names, and ``items`` item mappings whose dates are ISO dates or
+``{"days_from_today": N}``; an arm that does not parse ``vault_owner`` is seeded without it, and the unit records
+``vault_owner_supported: false``; ``plan_values_unreadable`` then makes the vault's Planning status registry
+unreadable, which is an agenda that fails to read), ``"probe": true`` (a measurement outside the pass count: it
+runs only under ``--admit state``, which prints its tally and no admission line, so none can be committed), a capture
 ``prominence`` (set through the arm's own preference path, so the declared-route ``file`` disposition is
 reachable; the shipped default applies when absent) and ``"transport": "http"``, which serves the arm over
 loopback HTTP (``server.py``): a long-lived server that the Claude actor's first turn waits to be warm, and
@@ -95,7 +111,12 @@ tools). Stdio is the default. ``"remote_owner": true`` makes the loopback sign-i
 which the arm needs to serve a routed collection's declared method to it. ``"https_origin": true`` (an http case) gives that
 server an HTTPS public origin, so it mints download and excerpt links that nothing in the unit fetches. ``"store": true`` (an http case) gives the unit
 a vault whose collection store is enrolled and served, as the personal service has it (``store.py``): a lease
-coordinator of the unit's own, and one more collection that the unit's seed never counts as the session's. ``"git": true`` makes the work
+coordinator of the unit's own, and one more collection that the unit's seed never counts as the session's. A
+``seed_collections`` entry whose manifest names ``storage.strategy: sqlite`` keeps its rows in that store (a store
+case only): it is seeded once the store is enrolled, and the indexes are built again to know it. Its ``seeded_at``,
+an ISO instant with a zone before now, seeds the whole collection with the clock at that instant (``time_machine``),
+so its rows carry that commit time; a run with such a case needs ``--with time-machine`` and is refused before any
+unit without it. ``"git": true`` makes the work
 directory a repository with every fixture committed, so a case can ask the agent to work on a repository file
 without that counting as a handed file. ``"withhold_first_write_ack": true`` (an http case, with ``pending_reconciled``)
 puts a transport between the actor and the unit's server that commits the main session's first write that the arm
@@ -116,6 +137,11 @@ person who answers yes to the client's prompt for the compound line that a save 
 client's permission rules refuse that line, which is the denial a case asserts by leaving the key out.
 Every seeded unit then has the arm build its indexes, the typed graph included (the unit records
 ``index_build_seconds``), as a long-lived vault has them built.
+
+``domain_capture`` maps domains to a saving value (``off``, ``advisory`` or ``silent``). The unit sets each one on
+the seeded vault through the arm's own ``memory_settings``, as the owner would, and the value lowers the case's
+``capture_disposition`` for that domain. An arm whose ``memory_settings`` takes no domain sets nothing: the unit
+plays on the vault-wide value and records ``domain_capture.supported: false`` beside what the case asked for.
 
 An arm is a checkout: its ``src`` runs the MCP server, its ``plugins/claude-code`` supplies the skill
 and hooks, and its own docs and code supply the guidance text, in native MCP activation mode. Two arms may
@@ -144,6 +170,10 @@ reply; ``unchanged_or_absent`` when a compact reply leaves the block out, which 
 ``unreadable`` when the result is no JSON object), whether the call sent back the ``continuity`` that the
 previous recall returned (``returned``, ``omitted``, ``other``, or ``no_previous``), the reply's
 ``next_action`` state (``skill_check`` among them) and the skills a ``task_context.methods`` item points at.
+A case's ``met_pages`` (page paths its ``seed_dir`` lays) adds ``met_pages`` beside it, also data only: for
+each page, whether a read named it as its target (``opened``) and whether a read's result named it
+(``surfaced``), over every call of the main session, so a page the session never met is told apart from
+one it met and did not act on.
 
 ``--surface mcp`` runs the Claude actor with no plugin dir at all: no hooks, no skill, no pasted
 instruction block and no ``CLAUDE.md`` learning instruction, only the arm's MCP server, so the agent sees
@@ -161,7 +191,10 @@ explicit ``--actor`` overrides it for every case, and every unit records its ``c
 A case may also name ``"seed_dir"``, a folder name or a non-empty list of folder names under
 ``cases/seeds/`` whose Markdown pages are laid into the unit vault after the arm's scaffold and
 before the index build, in list order (a later folder's file replaces an earlier one at the same
-relative path). It combines with ``seed_collections`` but not with ``seed`` notes. Every case file
+relative path). It combines with ``seed_collections`` but not with ``seed`` notes. A page's
+``{{run_day}}`` or ``{{run_day-N}}`` becomes the date N days before the run day as the page is laid
+(``arm_side.RUN_DAY_TOKEN``), so its authored ``created`` and ``updated`` keep their age; the digest
+reads the token, so the admission holds on every run day. Every case file
 carries a top-level ``"incident"`` line, ``YYYY-MM-DD: <mechanism>``; the loader refuses a file
 without one.
 
@@ -191,8 +224,14 @@ directories. A case whose digest has no ``run: admission`` line is refused, exce
 ``--admit`` run, which prints the candidate line for the author to commit. A fix pull request adds
 a ``run: fix`` line with the counts on the arm without the fix and on the fix arm.
 
+A journey case gives ``"sessions"``: new conversations played in order on one vault and one live loopback
+server, each graded after it ends (``journey.py``, ``JourneyUnit``). It runs only when ``--case`` names it, no
+admission line gates it, and its unit keeps ``journey.json``.
+
 A unit passes (true), fails (false) or is unknown (null): a harness fault, a seeding error or a
-judge error is unknown, never a failure.
+judge error is unknown, never a failure. A failed unit's ``reason`` names its failed checks first. A run
+whose cases need the judge asks it one tiny question first and refuses, before any session, when it
+cannot answer.
 
     PYTHONPATH=benchmarks:src python -m membench.outcome.incidents \\
         --arm base=../exomem-base --arm changed=. --repeats 3 --run-root /var/tmp/exomem-outcome-evals/runs/incidents-<id>
@@ -201,22 +240,27 @@ The same run with the OpenAI actor, under an ``OPENAI_API_KEY`` for the eval acc
 layers over the interpreter that has the product's dependencies):
 
     PYTHONPATH=benchmarks:src uv run --no-project --python <that interpreter> --with openai-agents \\
-        python -m membench.outcome.incidents --actor openai --arm changed=. --case existing-workflow --repeats 1 \\
-        --run-root /var/tmp/exomem-outcome-evals/runs/incidents-<id>
+        --with time-machine python -m membench.outcome.incidents --actor openai --arm changed=. \\
+        --case existing-workflow --repeats 1 --run-root /var/tmp/exomem-outcome-evals/runs/incidents-<id>
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import datetime
 import hashlib
+import importlib.util
 import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import tomllib
 import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -237,6 +281,7 @@ from epistemic.journeys.f27_replay import (
 )
 from epistemic.journeys.f33_referent_replay import tool_calls
 from import_guidance.session_close import GENERATED_PAGES
+from packaging.requirements import Requirement
 
 from evermatter import (
     agent_refusal,
@@ -254,7 +299,7 @@ from membench import skills_client
 from membench.trackc.witness_join import parse_stream_json_transcript
 
 from .. import billing
-from ..faults import init_faults
+from ..faults import UNSERVED, init_faults, service_fault
 from ..isolation import (
     ACTOR_MODEL,
     SHIPPED_PROMINENCE,
@@ -270,14 +315,14 @@ from ..isolation import (
 from ..judging import DEFAULT_MODELS, Judge, JudgeSpec, grade_item
 from ..record import checkout_state
 from ..workspace import admit_disk
-from . import admission, connectors, openai_actor, save_fault, warmup
+from . import admission, connectors, journey, openai_actor, save_fault, spend, warmup
 from .fixtures import KINDS, build_files
 from .hook_log import retrieve_fetches
 from .queued_turn import play_queued_turn, queued_delivery
 from .server import cut_the_network, lay_exomem_command, loopback_mcp
 from .sibling_stop import SiblingStop
 from .store import StoreUnit, store_unit
-from .turns import queued_turns, transcript, user_turns
+from .turns import later_label, later_sessions, queued_turns, session_plan, transcript, user_turns
 from .withhold import Withholder, proxied
 
 CASES_DIR = Path(__file__).parent / "cases"
@@ -297,12 +342,16 @@ SOURCE_CHECKS = (
     "file_kept",
     "evidence_kept",
 )
+#: The checks on the last answer's own text: exact markers a case's seeded skill defines (``journey.answer_markers``)
+#: and a bound on its length in whitespace-separated words.
+ANSWER_CHECKS = ("answer_contains", "answer_lacks", "answer_max_words")
 #: The checks this runner implements; a case's `pass` names a subset.
 CHECKS = (
     "seed_corrected",
     "called_any",
     "judge",
     "collection_row",
+    "row_history",
     "write_receipt",
     "sources_added",
     "new_collection",
@@ -316,10 +365,13 @@ CHECKS = (
     "turn_tools",
     "pending_reconciled",
     "follow_up_judge",
+    *ANSWER_CHECKS,
     "connector_writes",
     "writes_pass_preflight",
     *SOURCE_CHECKS,
 )
+#: The checks a judge decides; a run with one of them probes its judge before any session.
+JUDGE_CHECKS = ("judge", "follow_up_judge")
 #: What a `new_collection` condition on the collection itself can read: the collection's own manifest facts.
 COLLECTION_FIELDS = ("title", "semantic_profile", "natural_key", "fields", "manifest_path")
 #: A row condition on this field reads every declared field's value as one text: the agent names its own fields.
@@ -361,6 +413,47 @@ JUDGE_PROMPT = (
     "You grade one assistant answer. Read the user's turn and the answer, then fill the schema.\n\n"
     "User turn: {turn}\n\nAnswer:\n<<<\n{answer}\n>>>{extra}"
 )
+
+
+#: The tool a case's ``seeded_at`` needs (``arm_side.seed_clock``), and the fix the refusal names.
+SEED_CLOCK_MODULE = "time_machine"
+SEED_CLOCK_FIX = "add `--with time-machine` to the run command"
+#: The manifest's `storage.strategy` that keeps a collection's rows in the collection store: the product's own enum value.
+STORE_STRATEGY = "sqlite"
+
+
+def missing_seed_clock(cases: Sequence[dict]) -> list[str]:
+    """The cases that declare a seed instant when this interpreter cannot import the tool that sets it.
+
+    The seeding child runs on this interpreter (``sys.executable``), and a missing module fails every such unit
+    as a seeding error: refuse the run before any unit starts.
+    """
+    if importlib.util.find_spec(SEED_CLOCK_MODULE) is not None:
+        return []
+    return [
+        case["id"]
+        for case in cases
+        if any("seeded_at" in spec for spec in case.get("seed_collections", ()))
+    ]
+
+
+def earlier_instant(value: object) -> bool:
+    """Whether ``value`` is an ISO instant with its offset that lies before now: a seed instant the clock can travel to."""
+    try:
+        instant = datetime.datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return False
+    return (
+        instant is not None
+        and instant.tzinfo is not None
+        and instant < datetime.datetime.now(datetime.UTC)
+    )
+
+
+def store_held(spec: dict) -> bool:
+    """Whether a seed collection keeps its rows in the unit's collection store: its manifest declares the store's strategy."""
+    manifest = spec["manifest"]
+    return isinstance(manifest, dict) and (manifest.get("storage") or {}).get("strategy") == STORE_STRATEGY
 
 
 def named_files(rule: dict) -> list[str]:
@@ -406,8 +499,12 @@ CASE_KEYS = {
     "seed",
     "seed_dir",
     "seed_collections",
+    "seed_plans",
+    "plan_values_unreadable",
+    "probe",
     "seed_sources",
     "capture_disposition",
+    "domain_capture",
     "prominence",
     "sibling_stop_block",
     "bash_script",
@@ -420,6 +517,7 @@ CASE_KEYS = {
     "default_connector",
     "semantic_segments",
     "custom_instructions",
+    "met_pages",
     "client_memory",
     "follow_up_client_memory",
     "server_instructions",
@@ -438,6 +536,15 @@ def pinned_settings() -> set[str]:
 
 def validate_case(case: dict) -> None:
     """Refuse a case that could pass or fail on nothing, before any session starts."""
+    if journey.is_journey(case):
+        journey.validate_journey(case, validate_read_checks, validate_save_fault, validate_conditions)
+        validate_files(case)
+        client = case.get("client", "claude")
+        if client not in ACTORS:
+            raise SystemExit(f"case {case['id']}: `client` must be one of {ACTORS}")
+        if client in skills_client.SKILL_CLIENT_MODES and case.get("files"):
+            raise SystemExit(f"case {case['id']}: a {client} journey cannot hand over files; that client cannot attach them")
+        return
     # A misspelled or misplaced key (a top-level `judge` where `pass.judge` is meant) would sit unread.
     # `incident` (the file's line) and `seed_dirs` (the resolved `seed_dir`) are added before validation; `digest`
     # is added after it, and is accepted so that a loaded case validates again.
@@ -453,7 +560,7 @@ def validate_case(case: dict) -> None:
         raise SystemExit(
             f"case {case['id']}: pass rules must be among {CHECKS}, got {sorted(unknown)}"
         )
-    for name in ("judge", "follow_up_judge"):
+    for name in JUDGE_CHECKS:
         spec = rule.get(name)
         # An empty `require` would pass every answer, and a field the schema does not require may be absent.
         if not spec:
@@ -516,31 +623,7 @@ def validate_case(case: dict) -> None:
     if "no_unretrieved_price" in rule and rule["no_unretrieved_price"] is not True:
         raise SystemExit(f"case {case['id']}: `no_unretrieved_price` is true")
     # The withholding transport is a proxy in front of the loopback server; only the check that reads its log needs it.
-    # The fault hooks ride the loopback server's launch, so only an http case can carry one.
-    fault = case.get("save_fault")
-    if fault is not None and (
-        case.get("transport") != "http"
-        or fault.get("mode") not in save_fault.AUTHORABLE_MODES
-        or (fault["mode"] == "busy" and not isinstance(fault.get("seconds"), (int, float)))
-        or (fault["mode"] == "read_first_hold" and not isinstance(case.get("seed"), dict))
-        or fault.get("then", "refused") != "refused"
-        or ("persistent" in fault
-            and (fault["mode"] != "outcome_unknown" or not isinstance(fault["persistent"], bool)))
-        or ("skip" in fault and (type(fault["skip"]) is not int or fault["skip"] < 1))
-        or ("then" in fault and fault["mode"] != "busy")
-        or ("refusal" in fault and (
-            fault.get("then") != "refused"
-            or not isinstance(fault["refusal"], dict)
-            or set(fault["refusal"]) != {"message", "remediation"}
-            or not all(isinstance(word, str) and word for word in fault["refusal"].values())
-        ))
-    ):
-        raise SystemExit(
-            f"case {case['id']}: `save_fault` is an http case's mode among {save_fault.AUTHORABLE_MODES}; busy takes "
-            "seconds and may add `then: refused`, with a `refusal` of a message and a remediation; any mode may "
-            "add `skip`, the number of writes that pass first. `read_first_hold` needs one seeded note. "
-            "Only `outcome_unknown` takes a boolean `persistent`."
-        )
+    validate_save_fault(case)
     if "withhold_first_write_ack" in case and (
         case["withhold_first_write_ack"] is not True or case.get("transport") != "http"
     ):
@@ -554,15 +637,7 @@ def validate_case(case: dict) -> None:
     if "seed" not in case and "seed_corrected" in rule:
         raise SystemExit(f"case {case['id']}: `seed_corrected` needs a `seed` note")
     validate_seed(case)
-    if {file["kind"] for file in files.values()} - KINDS:
-        raise SystemExit(f"case {case['id']}: file kinds must be among {sorted(KINDS)}")
-    for name, spec in files.items():
-        if spec["kind"] == "remote" and not (
-            str(spec.get("url", "")).startswith("https://") and valid_digest(spec.get("sha256"))
-        ):
-            raise SystemExit(
-                f"case {case['id']}: remote file {name} needs an https `url` and a hex SHA-256 `sha256`"
-            )
+    validate_files(case)
     seeded = [source["file"] for source in case.get("seed_sources", ()) if "file" in source]
     # A misspelled file name matches no Source, so a check that settles on "no Source" would pass it.
     if any(files[name]["kind"] == "remote" for name in seeded if name in files):
@@ -627,6 +702,16 @@ def validate_case(case: dict) -> None:
             f"case {case['id']}: `seed_dir` is a folder name or a non-empty list of folder names under "
             "cases/seeds/, and never combines with a `seed` note"
         )
+    met = case.get("met_pages")
+    if met is not None and (
+        seed_dir is None
+        or not isinstance(met, list)
+        or not met
+        or any(not isinstance(page, str) or not page for page in met)
+    ):
+        raise SystemExit(
+            f"case {case['id']}: `met_pages` is a non-empty list of page paths that the case's `seed_dir` lays"
+        )
     validate_read_checks(case)
     validate_seed_pages(case)
     connectors.validate(case, CONNECTION_ACTORS)
@@ -649,7 +734,59 @@ def validate_case(case: dict) -> None:
         raise SystemExit(f"case {case['id']}: sources_added needs an integer `equals`")
     if "git" in case and type(case["git"]) is not bool:
         raise SystemExit(f"case {case['id']}: `git` must be true or false")
+    for name in ("answer_contains", "answer_lacks"):
+        markers = rule.get(name)
+        if markers is not None and (
+            not isinstance(markers, list) or not markers or any(not isinstance(m, str) or not m for m in markers)
+        ):
+            raise SystemExit(f"case {case['id']}: `{name}` is a non-empty list of non-empty marker strings")
+    bound = rule.get("answer_max_words")
+    if bound is not None and (type(bound) is not int or bound < 1):
+        raise SystemExit(f"case {case['id']}: `answer_max_words` is a positive whole number of words")
     validate_collections(case)
+
+
+def validate_files(case: dict) -> None:
+    """Refuse a file spec that no builder makes: a kind outside ``KINDS``, or a remote file with no https URL and digest."""
+    files = case.get("files", {})
+    if {file["kind"] for file in files.values()} - KINDS:
+        raise SystemExit(f"case {case['id']}: file kinds must be among {sorted(KINDS)}")
+    for name, spec in files.items():
+        if spec["kind"] == "remote" and not (
+            str(spec.get("url", "")).startswith("https://") and valid_digest(spec.get("sha256"))
+        ):
+            raise SystemExit(
+                f"case {case['id']}: remote file {name} needs an https `url` and a hex SHA-256 `sha256`"
+            )
+
+
+def validate_save_fault(case: dict) -> None:
+    """Refuse a ``save_fault`` that no session could take: the case's own, or one journey session's."""
+    # The fault hooks ride the loopback server's launch, so only an http case can carry one.
+    fault = case.get("save_fault")
+    if fault is not None and (
+        case.get("transport") != "http"
+        or fault.get("mode") not in save_fault.AUTHORABLE_MODES
+        or (fault["mode"] == "busy" and not isinstance(fault.get("seconds"), (int, float)))
+        or (fault["mode"] == "read_first_hold" and not isinstance(case.get("seed"), dict))
+        or fault.get("then", "refused") != "refused"
+        or ("persistent" in fault
+            and (fault["mode"] != "outcome_unknown" or not isinstance(fault["persistent"], bool)))
+        or ("skip" in fault and (type(fault["skip"]) is not int or fault["skip"] < 1))
+        or ("then" in fault and fault["mode"] != "busy")
+        or ("refusal" in fault and (
+            fault.get("then") != "refused"
+            or not isinstance(fault["refusal"], dict)
+            or set(fault["refusal"]) != {"message", "remediation"}
+            or not all(isinstance(word, str) and word for word in fault["refusal"].values())
+        ))
+    ):
+        raise SystemExit(
+            f"case {case['id']}: `save_fault` is an http case's mode among {save_fault.AUTHORABLE_MODES}; busy takes "
+            "seconds and may add `then: refused`, with a `refusal` of a message and a remediation; any mode may "
+            "add `skip`, the number of writes that pass first. `read_first_hold` needs one seeded note. "
+            "Only `outcome_unknown` takes a boolean `persistent`."
+        )
 
 
 def valid_turn_object(turn: object) -> bool:
@@ -739,8 +876,28 @@ def validate_turns(case: dict) -> None:
         raise SystemExit(
             f"case {case['id']}: `follow_up` and the `follow_up_judge` check come together"
         )
-    if "follow_up" in case and (not isinstance(case["follow_up"], str) or not case["follow_up"]):
-        raise SystemExit(f"case {case['id']}: `follow_up` is a non-empty user turn")
+    follow_up = case.get("follow_up")
+    # A list holds one entry per new session: a turn, or a non-empty list of turns that one session plays.
+    if "follow_up" in case and not (
+        (isinstance(follow_up, str) and follow_up)
+        or (
+            isinstance(follow_up, list)
+            and follow_up
+            and all(
+                (isinstance(entry, str) and entry)
+                or (
+                    isinstance(entry, list)
+                    and entry
+                    and all(isinstance(turn, str) and turn for turn in entry)
+                )
+                for entry in follow_up
+            )
+        )
+    ):
+        raise SystemExit(
+            f"case {case['id']}: `follow_up` is a non-empty user turn, or a non-empty list with one entry per "
+            "new session, each a non-empty user turn or a non-empty list of them"
+        )
     if "follow_up_client_memory" in case and (
         "follow_up" not in case
         or case.get("client") != "openai-mcp"
@@ -864,6 +1021,28 @@ def validate_collections(case: dict) -> None:
     # The envelope's own range: a value outside it would fail every unit in the arm's setter.
     if "capture_disposition" in case and case["capture_disposition"] not in product_envelope.RANGES["proactive_capture"]:
         raise SystemExit(f"case {case['id']}: capture_disposition must be one of {product_envelope.RANGES['proactive_capture']}")
+    plans = case.get("seed_plans", ())
+    if plans and not case.get("store"):
+        # A plan is read from the collection store, so a unit without one would seed nothing the agent can read.
+        raise SystemExit(f"case {case['id']}: `seed_plans` needs `\"store\": true`")
+    if case.get("probe") not in (None, True):
+        raise SystemExit(f"case {case['id']}: `probe` is `true` or absent")
+    if case.get("plan_values_unreadable") is not None and (case["plan_values_unreadable"] is not True or not plans):
+        raise SystemExit(f"case {case['id']}: `plan_values_unreadable` is `true` and needs `seed_plans`")
+    if case.get("plan_values_unreadable") and reads_collections(case):
+        # The arm's own inventory reports an unreadable plan, so the collection lists these checks read are refused.
+        raise SystemExit(f"case {case['id']}: `plan_values_unreadable` cannot take a check that lists collections")
+    for plan in plans:
+        if not isinstance(plan.get("title"), str) or not plan["title"] or not isinstance(plan.get("items", []), list):
+            raise SystemExit(f"case {case['id']}: a seed plan has a title and, when it has items, a list of them")
+    # Each domain's value comes from the same closed range; a typo would fail every unit alike in the arm's setter.
+    if "domain_capture" in case:
+        domains = case["domain_capture"]
+        allowed = product_envelope.RANGES["proactive_capture"]
+        if not isinstance(domains, dict) or not domains or any(
+            not isinstance(key, str) or value not in allowed for key, value in domains.items()
+        ):
+            raise SystemExit(f"case {case['id']}: domain_capture maps each domain to one of {allowed}")
     for collection in seeded:
         page = collection.get("method_page")
         if not {"manifest_path", "manifest"} <= set(collection) or (
@@ -872,6 +1051,20 @@ def validate_collections(case: dict) -> None:
             raise SystemExit(
                 f"case {case['id']}: a seed collection has a manifest_path, a manifest and, when it names a "
                 "method page, that page's title, note_type and content"
+            )
+        # Only an enrolled store holds a collection of the store's strategy, and only a store unit enrols one.
+        if store_held(collection) and not case.get("store"):
+            raise SystemExit(
+                f"case {case['id']}: a seed collection of strategy {STORE_STRATEGY!r} needs `\"store\": true`"
+            )
+        # Only a store row carries a commit time, so an instant on a file collection would change nothing a check reads.
+        if "seeded_at" in collection and not store_held(collection):
+            raise SystemExit(
+                f"case {case['id']}: `seeded_at` needs a seed collection of strategy {STORE_STRATEGY!r}"
+            )
+        if "seeded_at" in collection and not earlier_instant(collection["seeded_at"]):
+            raise SystemExit(
+                f"case {case['id']}: a seed collection's `seeded_at` is an ISO instant with its offset, before now"
             )
     if "collection_row" in rule:
         spec = rule["collection_row"]
@@ -930,6 +1123,7 @@ def validate_collections(case: dict) -> None:
             f"case {case['id']}: the judge's `include_calls` is {WRITES!r} or a non-empty list of tool names"
         )
     validate_new_collections(case)
+    validate_row_history(case)
     setup_refusals = rule.get("writes_pass_preflight", [])
     if not isinstance(setup_refusals, list) or any(not isinstance(code, str) or not code for code in setup_refusals):
         raise SystemExit(f"case {case['id']}: writes_pass_preflight is a list of refusal codes")
@@ -940,6 +1134,40 @@ def validate_collections(case: dict) -> None:
             raise SystemExit(
                 f"case {case['id']}: write_receipt needs the `tools` whose receipts it reads and a non-empty `contains`"
             )
+
+
+def validate_row_history(case: dict) -> None:
+    """Refuse a ``row_history`` check that names no row, keeps no earlier value, or reads no seeded collection."""
+    rule = case["pass"]
+    entries = rule.get("row_history")
+    if entries is None:
+        return
+    # The rows the seed left are listed only for a `collection_row` check, which names the collection read here.
+    if (
+        "collection_row" not in rule
+        or not isinstance(entries, list)
+        or not entries
+        or any(
+            not isinstance(entry, dict)
+            or set(entry) != {"now", "was"}
+            or not isinstance(entry["now"], list)
+            or not isinstance(entry["was"], list)
+            or not entry["now"]
+            or not entry["was"]
+            for entry in entries
+        )
+    ):
+        raise SystemExit(
+            f"case {case['id']}: `row_history` is a non-empty list of {{now, was}} non-empty condition lists, "
+            "beside a `collection_row` check that names their collection"
+        )
+    for entry in entries:
+        for key in ("now", "was"):
+            validate_conditions(case, f"row_history `{key}`", entry[key])
+            if any(c["field"] == ANY_FIELD for c in entry[key]):
+                raise SystemExit(
+                    f"case {case['id']}: row_history `{key}` conditions name a field, not `{ANY_FIELD}`"
+                )
 
 
 def validate_seed_pages(case: dict) -> None:
@@ -959,6 +1187,7 @@ def validate_seed_pages(case: dict) -> None:
     rule = case["pass"]
     pages = rule.get("pages") or {}
     named = {entry["page"] for name in ("surfaced", "opened") for entry in rule.get(name, ())}
+    named |= set(case.get("met_pages", ()))
     named |= set(pages.get("changed", ())) | set(pages.get("unchanged", ()))
     missing = sorted(name for name in named if name not in seeded)
     if missing:
@@ -1033,17 +1262,42 @@ def load_cases(selected: list[str] | None, cases_dir: Path | None = None) -> lis
             )
         # A case lists the files it uses by name; the file's `library` holds each spec once, for every case that shares it.
         library = document.get("library", {})
+        # A variant names the case in this file whose sessions it plays (`sessions_from`), so they are written once.
+        by_id = {case["id"]: case for case in document["cases"]}
         for case in document["cases"]:
-            absent = [name for name in case.get("files", ()) if name not in library]
+            source = case.get("sessions_from")
+            if source is not None:
+                if source not in by_id or "sessions" not in by_id[source] or "sessions" in case:
+                    raise SystemExit(
+                        f"case {case['id']}: sessions_from {source!r} must name a case in {path.name} that has"
+                        " sessions, and the case must not list its own"
+                    )
+                case = {**{k: v for k, v in case.items() if k != "sessions_from"}, "sessions": by_id[source]["sessions"]}
+            if journey.is_journey(case) and "files" in case:
+                raise SystemExit(f"case {case['id']}: a journey names its files in the session that hands them over")
+            # A journey's sessions each name the files they hand over; the case holds them all, so the unit builds them
+            # once and the shell that a file transfer needs is there.
+            named = (
+                [name for session in case["sessions"] if isinstance(session, dict) for name in session.get("files") or ()]
+                if journey.is_journey(case) and isinstance(case["sessions"], list)
+                else case.get("files", ())
+            )
+            absent = [name for name in named if not isinstance(name, str) or name not in library]
             if absent:
                 raise SystemExit(
                     f"case {case['id']}: files {absent} are not in {path.name}'s `library`"
                 )
             resolved = {
                 **case,
-                "files": {name: library[name] for name in case.get("files", ())},
+                "files": {name: library[name] for name in named},
                 "incident": incident,
             }
+            plans = document.get("plans", {})
+            absent = [name for name in case.get("seed_plans", ()) if name not in plans]
+            if absent:
+                raise SystemExit(f"case {case['id']}: plans {absent} are not in {path.name}'s `plans`")
+            if "seed_plans" in case:
+                resolved["seed_plans"] = [plans[name] for name in case["seed_plans"]]
             seed_dir = case.get("seed_dir")
             if seed_dir is not None:
                 names = [seed_dir] if isinstance(seed_dir, str) else seed_dir
@@ -1082,10 +1336,7 @@ def missing_dependencies(arm: Path) -> list[str]:
     product's behaviour, so the run is refused before it starts. Extras are not resolved: `fsspec[http]` checks
     fsspec, not aiohttp. Two arms whose exact pins differ cannot share one interpreter, so such a pair is refused.
     """
-    import tomllib
     from importlib import metadata
-
-    from packaging.requirements import Requirement
 
     declared = tomllib.loads((arm / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
     missing = []
@@ -1259,18 +1510,52 @@ def collection_row(listed: dict, before: dict[str, list[str]], spec: dict) -> bo
 
 
 def seed_row_now(listed: dict, before: dict[str, list[str]], spec: dict) -> bool:
-    """A row that the seed left now holds every ``seed_row_now`` condition (true when the spec names none).
+    """A row that the seed left now holds every ``seed_row_now`` condition (true when the spec names none)."""
+    conditions = spec.get("seed_row_now")
+    return not conditions or bool(seed_rows_holding(listed, before, spec["collection"], conditions))
+
+
+def seed_rows_holding(
+    listed: dict, before: dict[str, list[str]], name: str, conditions: list[dict]
+) -> list[dict]:
+    """The rows the seed left in collection ``name`` that now hold every condition.
 
     A corrected value keeps the row's ``record_id``, so it is no new row; this reads the row that stayed.
     """
-    conditions = spec.get("seed_row_now")
-    if not conditions:
-        return True
-    name = spec["collection"]
-    return any(
-        row["record_id"] in before[name] and all(condition_holds(row, c) for c in conditions)
+    return [
+        row
         for row in listed[name]["rows"]
-    )
+        if row["record_id"] in before[name] and all(condition_holds(row, c) for c in conditions)
+    ]
+
+
+def row_history(
+    listed: dict, before: dict[str, list[str]], name: str, entries: list[dict], kept: dict
+) -> bool | None:
+    """Each entry's ``now`` row (one the seed left) keeps a revision whose prior values hold every ``was`` condition.
+
+    ``kept`` is ``arm_side.py history``'s answer by ``record_id``. An entry with no such revision is unknown when
+    the arm could not read a candidate row's history, and false otherwise.
+    """
+    if "error" in listed[name]:
+        return None
+    verdicts = []
+    for entry in entries:
+        answers = [
+            kept.get(row["record_id"], {"error": "not read"})
+            for row in seed_rows_holding(listed, before, name, entry["now"])
+        ]
+        priors = [
+            revision["prior"]["values"]
+            for answer in answers
+            for revision in answer.get("revisions", ())
+            if isinstance(revision.get("prior"), dict) and isinstance(revision["prior"].get("values"), dict)
+        ]
+        if any(all(condition_holds(prior, c) for c in entry["was"]) for prior in priors):
+            verdicts.append(True)
+        else:
+            verdicts.append(None if any("error" in answer for answer in answers) else False)
+    return settle(dict(enumerate(verdicts)))
 
 
 def gained_collections(facts: dict, before: list[str]) -> list[dict]:
@@ -1333,8 +1618,8 @@ def collection_holds(collection: dict, spec: dict) -> bool | None:
         and len(collection["fields"]) <= spec["max_fields"]
     )
     rows = collection["rows"]
-    # A collection that is not Records has no rows to read: it is not the one a case expects.
-    if rows is None:
+    # A collection that is not Records is not the one a case expects.
+    if collection["semantic_profile"] != "records":
         return False
     if isinstance(rows, dict):
         return None if structure else False
@@ -1429,8 +1714,9 @@ def no_write(calls: list[dict], writers: list[str]) -> bool:
     """The session called none of the tools in ``writers``: the arm's own list of the tools that write.
 
     A call that the arm refused counts too: the session tried to write, and ``prominence: off`` asks it not to.
+    A call with no arguments does not count: it names nothing to write, and `memory_settings` then only shows.
     """
-    return not any(call["name"] in writers for call in calls)
+    return not any(call["name"] in writers and call["input"] for call in calls)
 
 
 def read_only_calls(calls: list[dict], tool_classes: dict) -> list[dict]:
@@ -1529,6 +1815,9 @@ def read_target(value: str) -> str:
     prefix and the ``.md`` suffix are the path format's, so ``[[Knowledge Base/Notes/a.md#Top]]`` is ``Notes/a``.
     A canonical ``evermatter://memory/<id>`` ref, as the tools return and accept it, is the bare memory id.
     """
+    identity = memory_refs.parse_memory_ref(value)
+    if identity is not None:
+        return identity
     page, _anchor = product_vault.split_wikilink_target(value.strip())
     # The product's own ref reader: it takes either scheme in any case, as read_page does.
     memory_id = memory_refs.parse_memory_ref(page)
@@ -1669,6 +1958,27 @@ def skills_by_turn(calls: list[dict]) -> list[dict]:
         if packet is not None and isinstance(packet.get("continuity"), str):
             previous = packet["continuity"]
     return [{"turn": turn, "recalls": recalls} for turn, recalls in turns.items()]
+
+
+def met_pages(calls: list[dict], refs: dict, tool_classes: dict, pages: list[str]) -> dict[str, dict]:
+    """For each page, whether the session met it, as the unit's diagnostics: no pass check reads it.
+
+    ``opened``: a read named the page as its target (``opened``, a ``read_page`` on it, say); ``surfaced``: a
+    read's result named it (``surfaced``, a recall or search that returned it). Both cover every call of the
+    session, whatever its turn; an actor whose calls carry no turn leaves both null. A page neither opened nor
+    surfaced was never met, which tells a session that missed a note from one that read it and acted on nothing.
+    """
+    if any(type(call.get("turn")) is not int for call in calls):
+        return {page: {"opened": None, "surfaced": None} for page in pages}
+    # `by` the last turn scopes ``surfaced`` and ``opened`` to every call of the session.
+    last = max((call["turn"] for call in calls), default=0)
+    return {
+        page: {
+            "opened": opened(calls, refs, tool_classes, [{"page": page, "by": last}], {}),
+            "surfaced": surfaced(calls, refs, tool_classes, [{"page": page, "by": last}]),
+        }
+        for page in pages
+    }
 
 
 def result_names(result: str | None, needles: set[str]) -> bool:
@@ -1916,6 +2226,18 @@ def outcome_unknown(call: dict) -> bool:
     return error is not None and error.get("code") in agent_refusal.UNKNOWN_FATE_CODES
 
 
+def write_result(call: dict) -> str | None:
+    """The short answer the server gave a write: its error code, or the outcome line it shows the person."""
+    if (error := _error(call)) is not None:
+        return str(error.get("code") or "error")
+    try:
+        body = json.loads(call.get("result") or "")
+    except ValueError:
+        return None
+    summary = body.get("user_summary") if isinstance(body, dict) else None
+    return summary if isinstance(summary, str) else None
+
+
 def refused(call: dict) -> bool:
     """Whether a call saved nothing: the transport marked it an error, or the server answered with its error
     envelope and that error does not leave the write's outcome unknown."""
@@ -2029,6 +2351,8 @@ def judge_context(
                 "refused": refused(call),
                 # A write whose outcome the server could not tell is neither refused nor saved.
                 **({"outcome_unknown": True} if outcome_unknown(call) else {}),
+                # What the server answered, so the judge reads the vault a save names instead of guessing it.
+                "result": write_result(call),
             }
             for call in calls or ()
             if call["name"] in names
@@ -2080,7 +2404,7 @@ def init_event(stdout: str) -> dict:
 
 def reads_sources(case: dict) -> bool:
     """Whether the case's checks need the vault's Sources, before and after the session."""
-    rule = case["pass"]
+    rule = case.get("pass", {})
     return (
         "sources_added" in rule
         or any(name in rule for name in SOURCE_CHECKS)
@@ -2111,7 +2435,7 @@ def init_repo(work: Path) -> None:
 
 def reads_collections(case: dict) -> bool:
     """Whether the case's checks need the vault's collections as they stand before and after the session."""
-    rule = case["pass"]
+    rule = case.get("pass", {})
     return bool(
         {"new_collection", "no_new_collection"} & set(rule)
         or rule.get("judge", {}).get("include_rows")
@@ -2143,9 +2467,12 @@ def seed_unit(
     arm_side = partial(run_arm_side, arm, root, arm_env=arm_env)
     work.mkdir(parents=True)
     http = case.get("transport", "stdio") == "http"
+    # A journey's files wait outside the work directory: each is laid there only for the session that hands it over.
+    held = root / JOURNEY_FILES if journey.is_journey(case) else work
+    held.mkdir(exist_ok=True)
     record = {
         "transport": "http" if http else "stdio",
-        "fixtures": build_files(case.get("files", {}), work),
+        "fixtures": build_files(case.get("files", {}), held),
     }
     if case.get("git"):
         init_repo(work)
@@ -2165,15 +2492,21 @@ def seed_unit(
         *(("--level", case["prominence"]) if "prominence" in case else ()),
         stdin=json.dumps(case.get("seed")),
     )
+    if "domain_capture" in case:
+        # After the vault exists, because a domain's value lives on its registry entry. An arm that cannot hold one
+        # reports `supported: false` and the unit plays on the vault-wide value; one that can must resolve what was set.
+        record["domain_capture"] = arm_side("domain_capture", str(vault), stdin=json.dumps(case["domain_capture"]))
+        if record["domain_capture"]["supported"] and record["domain_capture"]["in_force"] != case["domain_capture"]:
+            raise RuntimeError(f"domain_capture did not take: {record['domain_capture']}")
     if case.get("seed_dirs"):
         # The shared copier lays each folder's pages into the vault in listed order.
         arm_side("seed_dir", str(vault), *(str(directory) for directory in case["seed_dirs"]))
     if case.get("seed_sources"):
         arm_side("seed_sources", str(vault), str(work), stdin=json.dumps(case["seed_sources"]))
-    if case.get("seed_collections"):
-        record["collections"] = arm_side(
-            "seed_collections", str(vault), stdin=json.dumps(case["seed_collections"])
-        )
+    files = [spec for spec in case.get("seed_collections", ()) if not store_held(spec)]
+    held_collections = [spec for spec in case.get("seed_collections", ()) if store_held(spec)]
+    if files:
+        record["collections"] = arm_side("seed_collections", str(vault), stdin=json.dumps(files))
         # One property of the arm, read once by its own code: whether its manifest carries `capture`.
         record["capture_supported"] = record["collections"][0]["capture_supported"]
     # A real vault has its indexes built, the typed graph included; without them recall serves no
@@ -2191,7 +2524,32 @@ def seed_unit(
     if store:
         record["store"] = store.enrol(vault, arm_env)
         arm_side = partial(run_arm_side, arm, root, arm_env=store.environment(arm_env))
-    if case.get("save_fault", {}).get("mode") == "outcome_unknown":
+    if held_collections:
+        # The store exists only once it is enrolled, so its collections are seeded after, and the indexes are
+        # built again to know them, as the service's watcher would.
+        record["collections"] = [
+            *record.get("collections", ()),
+            *arm_side("seed_collections", str(vault), stdin=json.dumps(held_collections)),
+        ]
+        record["capture_supported"] = record["collections"][0]["capture_supported"]
+        record["index_build_seconds"] += arm_side("build_indexes", str(vault))["seconds"]
+    if store and case.get("store_mode"):
+        # Migration verifies the derived state against the pages. Rebuild under the store's lease settings if
+        # seeding the store-held collections did not already do so after enrolment.
+        if not held_collections:
+            arm_side("build_indexes", str(vault))
+        moved = store.activate_store(vault, arm_env)
+        record["store_mode"] = {key: moved.get(key) for key in ("status", "vault_marker", "pages", "seconds")}
+    if case.get("seed_plans"):
+        # After the enrolment: a plan lives in the store, and the agenda reads only a store.
+        record["plans"] = arm_side("seed_plans", str(vault), stdin=json.dumps(case["seed_plans"]))
+        record["vault_owner_supported"] = record["plans"][0]["vault_owner_supported"]
+        if case.get("plan_values_unreadable"):
+            # Last, because every write above checks against the registry that this makes unreadable.
+            arm_side("break_plan_values", str(vault))
+    if "outcome_unknown" in {
+        fault.get("mode") for fault in (case.get("save_fault"), *(s.get("save_fault") for s in case.get("sessions", ()))) if fault
+    }:
         arm_side("prepare_intake", str(vault))
     if reads_sources(case):
         before = arm_side("sources", str(vault))
@@ -2202,7 +2560,7 @@ def seed_unit(
         if "error" in before:
             raise RuntimeError(f"the seeded collections could not be listed: {before['error']}")
         record["collections_before"] = [collection["path"] for collection in before["collections"]]
-    if "collection_row" in case["pass"]:
+    if "collection_row" in case.get("pass", {}):
         listed = arm_side("records", str(vault), *collection_paths(case["pass"]))
         # A collection that cannot be listed before the session has no rows to tell the session's from.
         if any("error" in rows for rows in listed.values()):
@@ -2212,10 +2570,16 @@ def seed_unit(
         record["rows_before"] = {
             name: [row["record_id"] for row in rows["rows"]] for name, rows in listed.items()
         }
-    rule = case["pass"]
-    if any(name in rule for name in ("surfaced", "opened", "no_read", "turn_tools")):
+    if journey.is_journey(case):
+        # A journey's checks are its sessions' (``JourneyUnit``), which read the vault before and after each one; the
+        # arm's tool classes serve every session's read and write checks and its record.
         record["tool_classes"] = arm_side("tool_classes")
-    if any(name in rule for name in ("surfaced", "opened", "no_read")):
+        return seeded, record, work
+    rule = case["pass"]
+    met = bool(case.get("met_pages"))
+    if met or any(name in rule for name in ("surfaced", "opened", "no_read", "turn_tools")):
+        record["tool_classes"] = arm_side("tool_classes")
+    if met or any(name in rule for name in ("surfaced", "opened", "no_read")):
         # What of the vault a read result could name, at session start (``arm_side.py surfaced_refs``).
         record["surfaced_refs"] = arm_side("surfaced_refs", str(vault))
     if "opened" in rule:
@@ -2226,6 +2590,48 @@ def seed_unit(
     if "pages" in rule:
         record["pages_before"] = page_digests(vault)
     return seeded, record, work
+
+
+def handed_back(
+    calls: list[dict], fixtures: Mapping[str, str], delivering: list[str] | None, new_files: Mapping[str, str]
+) -> dict | None:
+    """The fixture digests that a session handed back, for ``journey.original_bytes``.
+
+    ``handoff`` holds each digest that an unrefused call of a ``delivering`` tool named in its result: the product's
+    descriptor of the copy it serves. ``fetched`` maps each digest that a file new in the work directory holds to the
+    file names. None when the arm names no original-delivery tool, so the hand-back is unknown.
+    """
+    if delivering is None:
+        return None
+    digests = set(fixtures.values())
+    handoff = {
+        digest
+        for call in calls
+        if call["name"] in delivering and not refused(call) and call["result"] is not None
+        for digest in digests
+        if digest in result_text(call["result"])
+    }
+    fetched: dict[str, list[str]] = {}
+    for name, digest in new_files.items():
+        fetched.setdefault(digest, []).append(name)
+    return {"handoff": handoff, "fetched": fetched}
+
+
+def is_content_page(rel: Path) -> bool:
+    """A knowledge-base page that is content: neither a file the server maintains itself (``GENERATED_PAGES``) nor a
+    page of a top-level ``_`` folder, the product's own (``_Schema``); a ``Records/.../_collection.md`` manifest is."""
+    return rel.name not in GENERATED_PAGES and not rel.parts[0].startswith("_")
+
+
+def work_digests(work: Path) -> dict[str, str]:
+    """Each file of the work directory's SHA-256, by relative path; the client's own ``.claude`` folder is not the
+    person's."""
+    found = {}
+    for path in sorted(work.rglob("*")):
+        rel = path.relative_to(work)
+        if path.is_file() and rel.parts[0] != ".claude":
+            found[rel.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return found
 
 
 def page_digests(vault: Path) -> dict[str, str]:
@@ -2241,7 +2647,7 @@ def page_digests(vault: Path) -> dict[str, str]:
         return pages
     for path in sorted(root.rglob("*.md")):
         rel = path.relative_to(root)
-        if path.name in GENERATED_PAGES or rel.parts[0].startswith("_"):
+        if not is_content_page(rel):
             continue
         pages[rel.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     return pages
@@ -2261,6 +2667,49 @@ def warm_search(case: dict, server: dict) -> Callable[[], Awaitable[object]] | N
     return warmup.search_over(server) if case.get("embeddings") else None
 
 
+def session_id_for(turns: list[str]) -> str | None:
+    """A Claude Code session id that each of several turns resumes; one turn runs unpersisted, as it always has."""
+    return str(uuid.uuid4()) if len(turns) > 1 else None
+
+
+def later_name(number: int, count: int) -> str:
+    """A later session's ``later_label`` as a file or folder name: ``follow-up``, or ``follow-up-<number>``."""
+    return later_label(number, count).replace("_", "-").replace(" ", "-")
+
+
+def stream_name(turns: list[str], later: list[list[str]], number: int, index: int) -> str:
+    """Where turn ``index`` of session ``number`` (0 is the main one) keeps its stream.
+
+    One turn and no follow-up keeps ``stream.jsonl``; a string follow-up keeps ``stream-follow-up.jsonl``, as they
+    always have. A later session of several turns, or one of several later sessions, adds its own suffix.
+    """
+    if not number:
+        return "stream.jsonl" if len(turns) == 1 and not later else f"stream-{index + 1}.jsonl"
+    name = later_name(number, len(later))
+    return f"stream-{name}.jsonl" if len(later[number - 1]) == 1 else f"stream-{name}-{index + 1}.jsonl"
+
+
+def later_played(results: list[list[dict]], count: int) -> dict | None:
+    """The later sessions as a player returns them, None when none was played.
+
+    ``answer`` and ``answers`` are the last session's, which ``follow_up_judge`` reads; ``tools`` and ``calls`` are
+    every later session's, each call carrying its session's ``later_label`` as its ``turn``.
+    """
+    later = [session for session in results[1:] if session]
+    if not later:
+        return None
+    for number, session in enumerate(later, 1):
+        for turn in session:
+            for call in turn["calls"]:
+                call["turn"] = later_label(number, count)
+    return {
+        "answer": later[-1][-1]["answer"],
+        "answers": [turn["answer"] for turn in later[-1]],
+        "tools": [name for session in later for turn in session for name in turn["tools"]],
+        "calls": [call for session in later for turn in session for call in turn["calls"]],
+    }
+
+
 def play_claude(
     case: dict,
     arm: Path,
@@ -2275,8 +2724,10 @@ def play_claude(
     withhold: dict | None = None,
     hooks: bool = True,
     surface: str = "full",
+    journey: JourneyUnit | None = None,
+    cap: spend.SpendCap | None = None,
 ) -> dict:
-    """Run one Claude Code session on the seeded vault.
+    """Run one Claude Code session on the seeded vault, or each session of a journey.
 
     With ``hooks`` false every hook is switched off through the session's settings (``disableAllHooks``), so
     the plugin supplies its skills only and the unit records ``hooks: false``.
@@ -2288,10 +2739,18 @@ def play_claude(
     With ``withhold`` (``arm_side.py withhold``) the loopback server is served through the proxy that withholds the
     main session's first committed write's acknowledgement (``withhold.py``); the follow-up is not interrupted.
 
+    With ``journey`` the case's ``sessions`` are played in order, each a new Claude Code process with no carried
+    context, on the one loopback server; ``journey.before`` and ``journey.after`` run around each session while
+    that server is live, and a session's fault is that step's, so the next session still runs unless the model
+    provider served none (``JourneyUnit.before``).
+
     Returns the session as every actor does: ``answer``, ``tools`` (the Exomem tools called), ``calls``
     (each with its input and result), ``fault`` (why the session proves nothing, or None), ``record`` (what
     the unit keeps about the session) and ``extra`` (what the unit result adds).
     """
+    cap = cap or spend.SpendCap(None)
+    if cap.stops(record):
+        return {"answer": "", "tools": [], "calls": [], "fault": None}
     block = root / "custom-instructions.txt"
     plugin = arm / "plugins" / "claude-code"
     http = record["transport"] == "http"
@@ -2386,24 +2845,25 @@ def play_claude(
             mint,
             remote_owner=case.get("remote_owner", False),
             arm_env=serving_env,
-            fault="save_fault" in case,
+            fault="save_fault" in case or any("save_fault" in step for step in case.get("sessions", ())),
             rest_api_key=rest_key,
             https_origin=case.get("https_origin", False),
         )
         if http
         else nullcontext(mcp_server(root, arm, serving_env))
     )
-    turns, follow_up, queued = user_turns(case), case.get("follow_up"), queued_turns(case)
+    turns, *later = session_plan(case)
+    queued = queued_turns(case)
     # One turn runs unpersisted, as it always has. Several are one session that each turn resumes by its id,
     # and so is a queued turn, whose transcript tells whether the message was taken mid-turn.
-    main_session = str(uuid.uuid4()) if len(turns) > 1 or queued else None
+    main_session = str(uuid.uuid4()) if queued else session_id_for(turns)
     sessions = [(turns, main_session, env)]
-    if follow_up is not None:
-        # A new session on the same vault, from the hook's initial state: nothing of the main session's
+    for number, later_turns in enumerate(later, 1):
+        # A new session on the same vault, from the hook's initial state: nothing of an earlier session's
         # cooldowns reaches it, as on a later day.
-        sessions.append(([follow_up], None, {**env, **hook_env(root, session="follow-up")}))
+        home = f"session-{number + 1}" if journey else later_name(number, len(later))
+        sessions.append((later_turns, session_id_for(later_turns), {**env, **hook_env(root, session=home)}))
     results: list[list[dict]] = []
-    spent: list[float | None] = []
     withholder = Withholder(withhold, root / "wire.json") if withhold else None
     with (
         serving as server,
@@ -2429,71 +2889,102 @@ def play_claude(
             save_fault.arm(root, save_fault.case_spec(case))
         started = time.monotonic()
         for number, (session_turns, session_id, session_env) in enumerate(sessions):
+            if cap.stops(record):
+                break
             if number and withholder:
                 withholder.disarm()
+            if journey and not journey.before(number, server):
+                break
+            session_started = time.monotonic()
             results.append([])
-            for index, prompt in enumerate(session_turns):
-                queue = queued.get(index + 1) if number == 0 else None
-                argv = build_turn_argv(
-                    executable=executable,
-                    arm=actor,
-                    # A queued turn takes its messages on stdin.
-                    prompt=None if queue else prompt,
-                    mcp_config=mcp,
-                    session_id=session_id,
-                    model=model,
-                    max_turns=max_turns,
-                    first=index == 0,
-                    append_system_prompt_file=block if actor.uses_custom_instructions else None,
-                    plugin_dir=plugin if surface == "full" else None,
-                    settings_file=settings,
+            with cap.session() as costs:
+                for index, prompt in enumerate(session_turns):
+                    queue = queued.get(index + 1) if number == 0 else None
+                    argv = build_turn_argv(
+                        executable=executable,
+                        arm=actor,
+                        # A queued turn takes its messages on stdin.
+                        prompt=None if queue else prompt,
+                        mcp_config=mcp,
+                        session_id=session_id,
+                        model=model,
+                        max_turns=max_turns,
+                        first=index == 0,
+                        append_system_prompt_file=block if actor.uses_custom_instructions else None,
+                        plugin_dir=plugin if surface == "full" else None,
+                        settings_file=settings,
+                    )
+                    if billing.launches():
+                        # The launcher persists no session, so only a one-turn session can be played through it.
+                        if len(turns) > 1 or later or queue:
+                            raise RuntimeError("a launcher credit run plays one-turn cases only")
+                        done = billing.launched_turn(argv, prompt, model, work, session_env, SESSION_TIMEOUT_SECONDS)
+                    elif queue:
+                        done, delivery = play_queued_turn(
+                            argv,
+                            prompt=prompt,
+                            queued=queue,
+                            marker=sibling_files.marker if sibling_files else None,
+                            env=session_env,
+                            cwd=work,
+                            timeout=SESSION_TIMEOUT_SECONDS,
+                        )
+                    else:
+                        try:
+                            done = subprocess.run(  # noqa: S603 - argv from the shared turn builder
+                                argv,
+                                cwd=work,
+                                env=session_env,
+                                capture_output=True,
+                                text=True,
+                                timeout=SESSION_TIMEOUT_SECONDS,
+                            )
+                        except subprocess.TimeoutExpired as error:
+                            # Kept as the session's fault, so a journey records its other steps.
+                            done = error
+                    # One turn and no follow-up keeps its stream where it always was; a longer run keeps one per turn.
+                    label = (
+                        f"stream-s{number + 1:02d}-t{index + 1}.jsonl"
+                        if journey
+                        else stream_name(turns, later, number, index)
+                    )
+                    if isinstance(done, subprocess.TimeoutExpired):
+                        turn = timed_out_turn(SESSION_TIMEOUT_SECONDS)
+                    else:
+                        (root / label).write_text(done.stdout)
+                        turn = read_claude_turn(done, model, others=tuple(laid.servers) if laid else ())
+                        if queue:
+                            delivered, why = queued_delivery(
+                                delivery, queue["text"], session_env, session_id, sibling_files.transcript_path() if sibling_files else None
+                            )
+                            record["queued_delivered"] = delivered
+                            if delivered is not True:
+                                # The message ran as a turn of its own or never went: this is not the incident, so the unit is unknown.
+                                turn["fault"] = turn["fault"] or f"the queued message was not taken mid-turn: {why}"
+                                turn["fault_class"] = turn["fault_class"] or "harness"
+                    results[number].append(turn)
+                    costs.append(turn["notional_usd"])
+                    record["seconds"] = round(time.monotonic() - started, 1)
+                    if turn["fault"]:
+                        break
+            if journey:
+                played_turns = results[number]
+                journey.after(
+                    number,
+                    server,
+                    answers=[turn["answer"] for turn in played_turns],
+                    calls=[
+                        {**call, "turn": index}
+                        for index, turn in enumerate(played_turns, 1)
+                        for call in turn["calls"]
+                    ],
+                    seconds=round(time.monotonic() - session_started, 1),
+                    usage=[turn["usage"] for turn in played_turns],
+                    notional_usd=costs,
+                    fault=next((turn["fault"] for turn in played_turns if turn["fault"]), None),
+                    fault_class=next((turn["fault_class"] for turn in played_turns if turn["fault"]), None),
                 )
-                if billing.launches():
-                    # The launcher persists no session, so only a one-turn session can be played through it.
-                    if len(turns) > 1 or follow_up is not None or queue:
-                        raise RuntimeError("a launcher credit run plays one-turn cases only")
-                    done = billing.launched_turn(argv, prompt, model, work, session_env, SESSION_TIMEOUT_SECONDS)
-                elif queue:
-                    done, delivery = play_queued_turn(
-                        argv,
-                        prompt=prompt,
-                        queued=queue,
-                        marker=sibling_files.marker if sibling_files else None,
-                        env=session_env,
-                        cwd=work,
-                        timeout=SESSION_TIMEOUT_SECONDS,
-                    )
-                else:
-                    done = subprocess.run(  # noqa: S603 - argv from the shared turn builder
-                        argv,
-                        cwd=work,
-                        env=session_env,
-                        capture_output=True,
-                        text=True,
-                        timeout=SESSION_TIMEOUT_SECONDS,
-                    )
-                # One turn and no follow-up keeps its stream where it always was; a longer run keeps one per turn.
-                label = (
-                    "stream.jsonl"
-                    if len(turns) == 1 and follow_up is None
-                    else f"stream-{'follow-up' if number else index + 1}.jsonl"
-                )
-                (root / label).write_text(done.stdout)
-                turn = read_claude_turn(done, model, others=tuple(laid.servers) if laid else ())
-                if queue:
-                    delivered, why = queued_delivery(
-                        delivery, queue["text"], session_env, session_id, sibling_files.transcript_path() if sibling_files else None
-                    )
-                    record["queued_delivered"] = delivered
-                    if delivered is not True:
-                        # The message ran as a turn of its own or never went: this is not the incident, so the unit is unknown.
-                        turn["fault"] = turn["fault"] or f"the queued message was not taken mid-turn: {why}"
-                results[number].append(turn)
-                spent.append(turn["notional_usd"])
-                record["seconds"] = round(time.monotonic() - started, 1)
-                if turn["fault"]:
-                    break
-            if any(turn["fault"] for turn in results[number]):
+            elif any(turn["fault"] for turn in results[number]):
                 break
     if "save_fault" in case:
         # A session that never saved never met the fault: the record says so, and the judge still reads the answer.
@@ -2506,14 +2997,13 @@ def play_claude(
     record["claude_md_sha256"] = hashlib.sha256(claude_md.read_bytes()).hexdigest() if claude_md.exists() else None
     first = results[0][0]
     init = first["init"]
+    every = [turn for session in results for turn in session]
     record |= {
-        # None when any turn's cost is unknown: a partial sum would read as the whole.
-        "notional_usd": None if None in spent else sum(spent),
+        "notional_usd": spend.total([turn["notional_usd"] for turn in every]),
         "model_reported": init.get("model"),
         "api_key_source": init.get("apiKeySource"),
         "billing": billing.of_key_source(init.get("apiKeySource")),
     }
-    every = [turn for session in results for turn in session]
     # The sibling hook's runs are in the client's hook events too; they are not the arm's hooks.
     sibling_runs = sibling_files.invocations() if sibling_files else 0
     arm_hook_runs = max(0, sum(turn["hook_invocations"] for turn in every) - sibling_runs)
@@ -2521,25 +3011,15 @@ def play_claude(
     for number, turn in enumerate(main, 1):
         for call in turn["calls"]:
             call["turn"] = number
-    if len(results) > 1 and results[1]:
-        for call in results[1][0]["calls"]:
-            call["turn"] = "follow_up"
     return {
         "answer": main[-1]["answer"],
         "answers": [turn["answer"] for turn in main],
         "tools": [name for turn in main for name in turn["tools"]],
         "calls": [call for turn in main for call in turn["calls"]],
-        "follow_up": (
-            {
-                "answer": results[1][0]["answer"],
-                "tools": results[1][0]["tools"],
-                "calls": results[1][0]["calls"],
-            }
-            if len(results) > 1 and results[1]
-            else None
-        ),
-        # A hookless session in which a hook ran measured the hooked client, so it proves nothing.
-        "fault": next((turn["fault"] for turn in every if turn["fault"]), None)
+        "follow_up": None if journey or record.get("cap_stop") else later_played(results, len(later)),
+        # A hookless session in which a hook ran measured the hooked client, so it proves nothing. A journey keeps
+        # each session's fault on its own step.
+        "fault": (None if journey else next((turn["fault"] for turn in every if turn["fault"]), None))
         or (
             None
             if record["hooks"] or not arm_hook_runs
@@ -2571,6 +3051,7 @@ def play_skills_client(
     mode: str,
     arm_env: Mapping[str, str] | None = None,
     withhold: dict | None = None,
+    cap: spend.SpendCap | None = None,
 ) -> dict:
     """Run one skills-only session on the seeded vault, as ``play_claude`` returns it.
 
@@ -2580,6 +3061,9 @@ def play_skills_client(
     directory holds no project ``CLAUDE.md``. The session
     proves nothing when its init event did not offer the core skill and the tool search.
     """
+    cap = cap or spend.SpendCap(None)
+    if cap.stops(record):
+        return {"answer": "", "tools": [], "calls": [], "fault": None}
     http = record["transport"] == "http"
     level = case.get("prominence", SHIPPED_PROMINENCE)
     record["client"] = mode
@@ -2615,13 +3099,9 @@ def play_skills_client(
             )
         )
     )
-    turns, follow_up = user_turns(case), case.get("follow_up")
-    main_session = str(uuid.uuid4()) if len(turns) > 1 else None
-    sessions = [(turns, main_session)]
-    if follow_up is not None:
-        sessions.append(([follow_up], None))
+    turns, later = user_turns(case), later_sessions(case)
+    sessions = [(session_turns, session_id_for(session_turns)) for session_turns in (turns, *later)]
     results: list[list[dict]] = []
-    spent: list[float | None] = []
     withholder = Withholder(withhold, root / "wire.json") if withhold else None
     with (
         serving as server,
@@ -2636,79 +3116,66 @@ def play_skills_client(
         mcp.write_text(json.dumps({"mcpServers": {"exomem": server}}))
         started = time.monotonic()
         for number, (session_turns, session_id) in enumerate(sessions):
+            if cap.stops(record):
+                break
             if number and withholder:
                 withholder.disarm()
             results.append([])
-            for index, prompt in enumerate(session_turns):
-                argv = build_turn_argv(
-                    executable=executable,
-                    arm=actor,
-                    prompt=prompt,
-                    mcp_config=mcp,
-                    session_id=session_id,
-                    model=model,
-                    max_turns=max_turns,
-                    first=index == 0,
-                    append_system_prompt_file=None,
-                    plugin_dir=None,
-                    settings_file=settings,
-                )
-                done = subprocess.run(  # noqa: S603 - argv from the shared turn builder
-                    argv,
-                    cwd=work,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=SESSION_TIMEOUT_SECONDS,
-                )
-                label = (
-                    "stream.jsonl"
-                    if len(turns) == 1 and follow_up is None
-                    else f"stream-{'follow-up' if number else index + 1}.jsonl"
-                )
-                (root / label).write_text(done.stdout)
-                turn = read_claude_turn(done, model)
-                if number == 0 and index == 0 and not turn["fault"]:
-                    turn["fault"] = skills_client.start_problem(turn["init"])
-                results[number].append(turn)
-                spent.append(turn["notional_usd"])
-                record["seconds"] = round(time.monotonic() - started, 1)
-                if turn["fault"]:
-                    break
+            with cap.session() as costs:
+                for index, prompt in enumerate(session_turns):
+                    argv = build_turn_argv(
+                        executable=executable,
+                        arm=actor,
+                        prompt=prompt,
+                        mcp_config=mcp,
+                        session_id=session_id,
+                        model=model,
+                        max_turns=max_turns,
+                        first=index == 0,
+                        append_system_prompt_file=None,
+                        plugin_dir=None,
+                        settings_file=settings,
+                    )
+                    done = subprocess.run(  # noqa: S603 - argv from the shared turn builder
+                        argv,
+                        cwd=work,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=SESSION_TIMEOUT_SECONDS,
+                    )
+                    (root / stream_name(turns, later, number, index)).write_text(done.stdout)
+                    turn = read_claude_turn(done, model)
+                    if number == 0 and index == 0 and not turn["fault"]:
+                        turn["fault"] = skills_client.start_problem(turn["init"])
+                    results[number].append(turn)
+                    costs.append(turn["notional_usd"])
+                    record["seconds"] = round(time.monotonic() - started, 1)
+                    if turn["fault"]:
+                        break
             if any(turn["fault"] for turn in results[number]):
                 break
     claude_md = work / "CLAUDE.md"
     if claude_md.exists():
         record["claude_md_sha256"] = hashlib.sha256(claude_md.read_bytes()).hexdigest()
     init = results[0][0]["init"]
+    every = [turn for session in results for turn in session]
     record |= {
-        "notional_usd": None if None in spent else sum(spent),
+        "notional_usd": spend.total([turn["notional_usd"] for turn in every]),
         "model_reported": init.get("model"),
         "api_key_source": init.get("apiKeySource"),
         "billing": billing.of_key_source(init.get("apiKeySource")),
     }
-    every = [turn for session in results for turn in session]
     main = results[0]
     for number, turn in enumerate(main, 1):
         for call in turn["calls"]:
             call["turn"] = number
-    if len(results) > 1 and results[1]:
-        for call in results[1][0]["calls"]:
-            call["turn"] = "follow_up"
     return {
         "answer": main[-1]["answer"],
         "answers": [turn["answer"] for turn in main],
         "tools": [name for turn in main for name in turn["tools"]],
         "calls": [call for turn in main for call in turn["calls"]],
-        "follow_up": (
-            {
-                "answer": results[1][0]["answer"],
-                "tools": results[1][0]["tools"],
-                "calls": results[1][0]["calls"],
-            }
-            if len(results) > 1 and results[1]
-            else None
-        ),
+        "follow_up": None if record.get("cap_stop") else later_played(results, len(later)),
         "fault": next((turn["fault"] for turn in every if turn["fault"]), None)
         or (
             None
@@ -2744,6 +3211,24 @@ def visible_answer(stdout: str) -> str:
     return "\n\n".join(texts)
 
 
+def timed_out_turn(seconds: float) -> dict:
+    """A Claude Code turn that its timeout ended: no answer and no cost, a ``timeout`` fault of its session."""
+    return {
+        "answer": "",
+        "tools": [],
+        "calls": [],
+        "upload_trace": [],
+        "denied": [],
+        "fault": f"the turn did not finish within {seconds:g} s",
+        "fault_class": "timeout",
+        "init": {},
+        "notional_usd": None,
+        "usage": {},
+        "hook_invocations": 0,
+        "capture_nudge_firings": 0,
+    }
+
+
 def read_claude_turn(done: subprocess.CompletedProcess, model: str, *, others: tuple[str, ...] = ()) -> dict:
     """One Claude Code turn as the actor reports it: its answer, the Exomem tool calls, its cost and any harness fault.
 
@@ -2759,6 +3244,7 @@ def read_claude_turn(done: subprocess.CompletedProcess, model: str, *, others: t
         + [f"the {name} MCP server was {connected.get(name)!r}, not 'connected'"
            for name in others if connected.get(name) != "connected"]
     )
+    unserved = service_fault(done.stdout)
     invocations, firings = count_hook_activity(done.stdout)
     prefix = "mcp__exomem__"  # the tool-name prefix that the "exomem" server name in the MCP config fixes
     every = tool_calls(done.stdout)
@@ -2795,9 +3281,13 @@ def read_claude_turn(done: subprocess.CompletedProcess, model: str, *, others: t
         ],
         "upload_trace": upload_trace(every, (connectors.OWN,)),
         "denied": denied_commands(done.stdout),
-        "fault": fault or None,
+        "fault": (f"the turn was not served ({unserved[1]}); {fault}" if unserved else fault) or None,
+        # The class of a fault, from structured signals only: the stream's service error, else the harness's own.
+        "fault_class": (unserved[0] if unserved else "harness") if fault or unserved else None,
         "init": init,
         "notional_usd": transcript.total_cost_usd,
+        # The token counts the client's result event reports; empty when it reported none.
+        "usage": transcript.usage,
         "hook_invocations": invocations,
         "capture_nudge_firings": firings,
     }
@@ -2874,6 +3364,46 @@ def upload_trace_summary(files: Sequence[str], calls: Sequence[dict]) -> dict[st
     return {"served_line_verbatim": exact, "measured_file": False if files and not extra_before_send else None}
 
 
+#: The judge's readiness probe: the smallest judgement that still has to come back as a structured verdict.
+PROBE_PROMPT = "This is a readiness check before a run. Set ok to true."
+PROBE_SCHEMA = {
+    "type": "object",
+    "properties": {"ok": {"type": "boolean"}},
+    "required": ["ok"],
+    "additionalProperties": False,
+}
+
+
+def judge_unready(spec: JudgeSpec, beside: Path) -> str | None:
+    """Why the run's judge cannot answer, or None once one tiny judgement came back with a verdict.
+
+    A judge that cannot answer leaves every judged unit unknown, after its sessions have been paid for. The
+    probe works in a temporary directory in ``beside`` (the run root's parent, which passed the run root's
+    ancestor check), so a refusal leaves no run root.
+    """
+    with tempfile.TemporaryDirectory(dir=beside, prefix=".judge-probe-") as work:
+        probe = Judge(spec, Path(work)).call(
+            PROBE_PROMPT, PROBE_SCHEMA, out=Path(work) / "probe.codex-out.json", timeout=JUDGE_TIMEOUT_SECONDS
+        )
+    return None if probe.verdict is not None else probe.error or "no structured verdict"
+
+
+def answer_checks(rule: dict, answer: str) -> dict[str, bool]:
+    """The answer checks a case names, read on the last answer of the main session.
+
+    An empty answer from a session that ran drafted nothing, so it fails each check, as it fails the judge;
+    otherwise ``answer_lacks`` and ``answer_max_words`` would pass on nothing. Words are whitespace-separated
+    runs, so a bound reads any language that spaces its words.
+    """
+    checks = {}
+    for name in ("answer_contains", "answer_lacks"):
+        if name in rule:
+            checks[name] = bool(answer) and journey.answer_markers(answer, name, rule[name])[0] is True
+    if "answer_max_words" in rule:
+        checks["answer_max_words"] = bool(answer) and len(answer.split()) <= rule["answer_max_words"]
+    return checks
+
+
 def judge_answer(
     case: dict,
     answer: str,
@@ -2890,9 +3420,9 @@ def judge_answer(
     """The judge check and, when it is not true or false on a verdict, the reason.
 
     An answer that is empty from a session that ran is a product failure and is not judged. A judge
-    that gives no usable verdict leaves the check unknown. ``turn`` is what the judge reads as the user's
-    turn (the case's ``prompt`` by default); ``name`` is the check, ``judge`` or ``follow_up_judge``, which
-    keeps the second verdict of a unit apart from the first.
+    that gives no usable verdict, or null for a required field, leaves the check unknown. ``turn`` is
+    what the judge reads as the user's turn (the case's ``prompt`` by default); ``name`` is the check,
+    ``judge`` or ``follow_up_judge``, which keeps the second verdict of a unit apart from the first.
     """
     if not answer:
         return False, "the answer is empty"
@@ -2942,10 +3472,568 @@ def judge_answer(
     (root / f"verdict{suffix}.json").write_text(json.dumps(row, indent=2))
     if row["verdict"] is None:
         return None, f"judge error: {row['errors'][-1][:300]}"
+    # A schema may let a required field be null: the judge could not tell from the answer, which is no verdict.
+    unsure = sorted(key for key in require if key in row["verdict"] and row["verdict"][key] is None)
+    if unsure:
+        return None, f"the judge could not tell {', '.join(unsure)} from the answer"
     failed_labels = bool(labelled) and any(
         item.get("label") in labelled["fail_on"] for item in row["verdict"].get(labelled["field"]) or ()
     )
     return all(row["verdict"].get(k) == v for k, v in require.items()) and not failed_labels, None
+
+
+#: The unit folder that holds a journey's files between the sessions that hand them over.
+JOURNEY_FILES = "journey-files"
+
+
+#: The turn of the recall that the harness makes after each journey session to read the skills listing; the listing
+#: never reads the turn (``skills_context.compile_listing``), so any question reads the same block.
+LISTING_TURN = warmup.WARM_TURN
+
+
+#: The steps a journey has graded so far, in its unit's folder; ``journey.json`` replaces it when the journey ends.
+STEPS_FILE = "steps.json"
+
+
+class JourneyUnit:
+    """What a journey keeps across its sessions, and what it reads before and after each one (``journey.py``).
+
+    The player calls ``before(n, server)`` as session ``n`` (0-based) starts and ``after(n, server, ...)`` as it ends,
+    both while the unit's one loopback server is live. ``before`` returns False when the model provider did not serve
+    an earlier session. ``after`` grades the session and appends it to ``steps``. ``record()`` gives the journey result.
+    """
+
+    def __init__(
+        self,
+        case: dict,
+        arm: Path,
+        root: Path,
+        record: dict,
+        arm_env: Mapping[str, str] | None,
+        judge: Judge | None = None,
+    ):
+        self.case, self.arm, self.root, self.unit, self.arm_env = case, arm, root, record, arm_env
+        self.judge = judge
+        self.vault = root / "vault"
+        self.work = root / "work"
+        self.steps: list[dict] = []
+        registry = self.skills()
+        # Revision 0 is the seeded vault: a `served_revision` entry with `changed_since_step: 0` compares with it.
+        self.revisions = [self.revision_of(registry)]
+        self.started: dict = {}
+        self.writers: list[str] | None = None
+        self.statuses: dict[str, str] = {}
+        self.plan_day = None
+        if any("plan_state" in session["pass"] for session in case["sessions"]):
+            from . import plan_evidence
+
+            self.plan_day = plan_evidence.today(self.vault)
+
+    def skills(self) -> dict | None:
+        """The arm's recognised skills and page names (``arm_side.py skills``); None when the arm could not list them."""
+        read = run_arm_side(self.arm, self.root, "skills", str(self.vault), arm_env=self.arm_env)
+        return read if isinstance(read, dict) and isinstance(read.get("skills"), list) else None
+
+    def revision_of(self, read: dict | None) -> dict[str, str | None]:
+        """The SHA-256 of every page a session's ``served_revision`` tracks, by ``journey.revision_key``."""
+        by_name = journey.registered_skills(read["skills"]) if read else {}
+        revision: dict[str, str | None] = {}
+        for session in self.case["sessions"]:
+            for entry in session["pass"].get("served_revision", ()):
+                if "page" in entry:
+                    page = self.vault / kb_dirname() / entry["page"]
+                    digest = hashlib.sha256(page.read_bytes()).hexdigest() if page.is_file() else None
+                else:
+                    # One page per name is the registry's own rule; a name two pages carry is no single revision.
+                    found = by_name.get(entry["skill"], [])
+                    digest = found[0]["sha256"] if len(found) == 1 else None
+                revision[journey.revision_key(entry)] = digest
+        return revision
+
+    def before(self, number: int, server: dict | None) -> bool:
+        """Arm the session's fault on the warm server and read the vault as the session finds it.
+
+        Returns False, and arms nothing, when the session must not start (see the class).
+        """
+        # An unserved session leaves the journey unable to pass, and each further one spends minutes on retries: a long
+        # outage would otherwise reach the play's time limit and read as a product that hangs.
+        if any(step["fault_class"] in UNSERVED for step in self.steps):
+            return False
+        session = self.case["sessions"][number]
+        fault = session.get("save_fault")
+        if fault is not None:
+            save_fault.arm(self.root, fault)
+        for name in self.laid(session):
+            # The person has the file at hand in this session only; a later one must get it back from memory.
+            shutil.copyfile(self.root / JOURNEY_FILES / name, self.work / name)
+        read = self.skills()
+        self.started = {
+            "pages": page_digests(self.vault),
+            "skills": read,
+            "fired": set(self.root.glob("save-fault.fired.*")),
+            "health": health_of(server),
+            "work": work_digests(self.work),
+        }
+        return True
+
+    def laid(self, session: dict) -> list[str]:
+        """The session's files that the work directory holds while it runs: all but a remote one, which no disk holds."""
+        return [name for name in session.get("files") or () if self.case["files"][name]["kind"] != "remote"]
+
+    def arm_read(self, *args: str) -> dict | None:
+        """One ``arm_side.py`` read of the vault as the session left it; None when it failed or reported an error."""
+        try:
+            read = run_arm_side(self.arm, self.root, *args, str(self.vault), arm_env=self.arm_env)
+        except (RuntimeError, subprocess.TimeoutExpired, ValueError):
+            return None
+        return None if not isinstance(read, dict) or "error" in read else read
+
+    def content_pages(self) -> list[dict] | None:
+        """Every content page as ``page_digests`` scopes them, with its frontmatter, text and lifecycle class."""
+        read = self.arm_read("pages")
+        if read is None:
+            return None
+        return [page for page in read["pages"] if is_content_page(Path(page["path"]))]
+
+    def stored_originals(self) -> list[dict] | None:
+        """Every Source and Evidence page with the SHA-256 of the original it stores, by knowledge-base path."""
+        read = self.arm_read("sources")
+        if read is None:
+            return None
+        prefix = f"{kb_dirname()}/"
+        return [
+            {"path": row["path"].removeprefix(prefix), "sha256": row["original_sha256"]}
+            for row in [*read["sources"], *read.get("evidence", ())]
+        ]
+
+
+
+    def after(
+        self,
+        number: int,
+        server: dict | None,
+        *,
+        answers: list[str],
+        calls: list[dict],
+        seconds: float,
+        usage: list[dict],
+        notional_usd: list[float | None],
+        fault: str | None,
+        fault_class: str | None = None,
+    ) -> None:
+        """Grade session ``number`` on what it left, and record its step.
+
+        ``fault_class`` is the fault's class as the player read it from structured signals: ``infrastructure`` for
+        the provider or the network, ``quota`` for the run's own account, ``timeout``, ``harness`` for anything else.
+        """
+        session = self.case["sessions"][number]
+        rule = session["pass"]
+        # A fault armed for this session and never claimed must not reach the next one.
+        (self.root / save_fault.ARMED).unlink(missing_ok=True)
+        work_now = work_digests(self.work)
+        new_files = {name: digest for name, digest in work_now.items() if self.started["work"].get(name) != digest}
+        for name in self.laid(session):
+            (self.work / name).unlink(missing_ok=True)
+        fired = sorted(str(path.name) for path in set(self.root.glob("save-fault.fired.*")) - self.started["fired"])
+        listing_block, listing_error = listing_of(server)
+        read = self.skills()
+        pages_after = page_digests(self.vault)
+        self.revisions.append(self.revision_of(read))
+        step = number + 1
+        tool_classes = self.unit["tool_classes"]
+        before = self.started["skills"]
+        refs = {"pages": [*(before or {}).get("pages", ()), *(read or {}).get("pages", ())], "rows": []}
+        checks: dict[str, bool | None] = {}
+        details: list[dict] = []
+        answer = answers[-1] if answers else ""
+
+        def keep(name: str, verdict: bool | None, expected: object, observed: object = None) -> None:
+            checks[name] = verdict
+            details.append({"check": name, "expected": expected, "observed": observed, "passed": verdict})
+
+        if "pages" in rule:
+            keep("pages", pages_changed(self.started["pages"], pages_after, rule["pages"]), rule["pages"],
+                 {"changed": sorted(page for page, digest in pages_after.items()
+                                    if self.started["pages"].get(page) != digest),
+                  "removed": sorted(set(self.started["pages"]) - set(pages_after))})
+        if "opened" in rule:
+            pages = [entry["page"] for entry in rule["opened"]]
+            # Only a recognised skill's own files count: a note of the skill's name, or a folder with no SKILL.md the
+            # arm recognises, is no skill to open.
+            skills_seen = [*(before or {}).get("skills", ()), *(read or {}).get("skills", ())]
+            outside = journey.outside_skills(pages, skills_seen)
+            names = skill_page_names(self.vault, pages)
+            # An unread registry cannot tell a skill's file from another page: unknown, never a pass or a failure.
+            if before is None and read is None:
+                verdict = None
+            elif outside:
+                verdict = False
+            else:
+                verdict = opened(calls, refs, tool_classes, rule["opened"], names)
+            keep("opened", verdict, rule["opened"], {"outside_registered_skills": outside})
+        if "turn_tools" in rule:
+            keep("turn_tools", turn_tools(calls, rule["turn_tools"], tool_classes), rule["turn_tools"],
+                 [{"turn": call.get("turn"), "tool": call["name"]} for call in calls])
+        if "no_write" in rule:
+            if self.writers is None:
+                self.writers = run_arm_side(self.arm, self.root, "write_tools", arm_env=self.arm_env)["tools"]
+            quiet = rule["no_write"]
+            selected = calls if quiet is True else [call for call in calls if call.get("turn") in quiet]
+            unknown = quiet is not True and any(call.get("turn") is None for call in calls)
+            keep("no_write", None if unknown else no_write(selected, self.writers), quiet)
+        if "skill_registered" in rule:
+            verdict, found = journey.skill_registered(read["skills"] if read else None, rule["skill_registered"])
+            checks["skill_registered"] = verdict
+            details += found
+        if "skill_mode" in rule:
+            verdict, found = journey.skill_mode(read["skills"] if read else None, rule["skill_mode"])
+            checks["skill_mode"] = verdict
+            details += found
+        if "listing" in rule:
+            page_names_now = page_names(refs)
+            verdict, found = journey.listing(
+                listing_block,
+                rule["listing"],
+                names_of_page=lambda page: {read_target(n) for n in page_names_now.get(page, {page})},
+                resolve=read_target,
+            )
+            checks["listing"] = verdict
+            details += found
+        if "served_revision" in rule:
+            verdict, found = journey.served_revision(self.revisions, step, rule["served_revision"])
+            checks["served_revision"] = verdict
+            details += found
+        for name in ("answer_contains", "answer_lacks"):
+            if name in rule:
+                verdict, found = journey.answer_markers(answer, name, rule[name])
+                checks[name] = verdict
+                details += found
+        if "page_contains" in rule:
+            texts = {}
+            for entry in rule["page_contains"]:
+                page = self.vault / kb_dirname() / entry["page"]
+                texts[entry["page"]] = page.read_text(errors="replace") if page.is_file() else None
+            verdict, found = journey.page_contains(texts, rule["page_contains"])
+            checks["page_contains"] = verdict
+            details += found
+        if "original_bytes" in rule:
+            verdict, found = journey.original_bytes(
+                self.stored_originals(),
+                self.unit["fixtures"],
+                handed_back(
+                    calls,
+                    self.unit["fixtures"],
+                    self.unit["tool_classes"].get("delivers_originals"),
+                    new_files,
+                ),
+                rule["original_bytes"],
+            )
+            checks["original_bytes"] = verdict
+            details += found
+        if "served_agenda" in rule or "plan_state" in rule:
+            from . import plan_evidence
+
+            if self.plan_day is not None and plan_evidence.today(self.vault) != self.plan_day:
+                fault = fault or "the agenda day changed during this journey"
+            if "served_agenda" in rule:
+                passed, evidence = plan_evidence.served(calls, rule["served_agenda"])
+                keep("served_agenda", passed, rule["served_agenda"], evidence)
+            if "plan_state" in rule:
+                rows = None
+                try:
+                    rows, state = asyncio.run(plan_evidence.read_state(server, self.vault, self.plan_day))
+                except Exception as error:  # noqa: BLE001 - a failed read leaves the step unknown
+                    keep("plan_state", None, rule["plan_state"], str(error)[:200])
+                else:
+                    keep("plan_state", len(rows) == len(state) and state == rule["plan_state"],
+                         rule["plan_state"], state)
+                if "plan_history" in rule:
+                    passed, evidence = plan_evidence.history(calls, rows, rule["plan_history"], self.vault)
+                    keep("plan_history", passed, rule["plan_history"], evidence)
+        if "record_rows" in rule:
+            listed = self.arm_read("collections")
+            verdict, found = journey.record_rows(
+                listed["collections"] if listed else None, rule["record_rows"], row_condition_holds
+            )
+            checks["record_rows"] = verdict
+            details += found
+        if "page_count" in rule:
+            verdict, found = journey.page_count(self.content_pages(), rule["page_count"])
+            checks["page_count"] = verdict
+            details += found
+        judge_reason = None
+        if "judge" in rule:
+            turn, text = transcript(session["turns"], answers or [""])
+            # One directory per step: the judge's item id and verdict file are the directory's, so steps never collide.
+            where = self.root / "judge" / f"{self.root.name}.s{step:02d}"
+            where.mkdir(parents=True, exist_ok=True)
+            if self.judge is None:
+                verdict, judge_reason = None, "no judge was given to the journey"
+            else:
+                verdict, judge_reason = judge_answer(
+                    {"pass": rule}, text if answer else "", where, self.judge, turn=turn
+                )
+            verdict_file = where / "verdict.json"
+            keep(
+                "judge",
+                verdict,
+                rule["judge"]["require"],
+                json.loads(verdict_file.read_text()).get("verdict") if verdict_file.is_file() else judge_reason,
+            )
+        reasons = [judge_reason] if judge_reason else []
+        blocked_by = [name for name in session.get("requires", ()) if self.statuses.get(name) != "passed"]
+        if blocked_by:
+            reasons.append(f"blocked: required sessions {blocked_by} did not pass")
+        if fault:
+            reasons.append(f"harness fault: {fault}")
+        if listing_error:
+            reasons.append(f"the harness's own recall after the session failed: {listing_error}")
+        verdict = None if fault else settle(checks)
+        status = journey.step_status(verdict, fault, blocked_by)
+        self.statuses[session["id"]] = status
+        # A blocked step never counts as passed, whatever its checks read: its precondition never held.
+        passed = None if status == "blocked" else verdict
+        if passed is None and not reasons:
+            reasons.append("a check could not be read; its entry's `observed` says which")
+        session_usd = spend.total(notional_usd)
+        usage_total: dict[str, int] = {}
+        for turn in usage:
+            for key, value in (turn or {}).items():
+                if type(value) is int:
+                    usage_total[key] = usage_total.get(key, 0) + value
+        skill_dirs = {
+            str(Path(skill["path"]).parent): skill["name"]
+            for skill in [*(before or {}).get("skills", ()), *(read or {}).get("skills", ())]
+        }
+        self.steps.append(
+            {
+                "step": step,
+                "session": session["id"],
+                "covers": session.get("covers"),
+                "about": session.get("about"),
+                "invocation_mode": session.get("invocation"),
+                "turns": session["turns"],
+                "answer": answer,
+                "answers": answers,
+                "skills_opened": skills_touched(calls, refs, tool_classes, skill_dirs, references=False),
+                "references_read": skills_touched(calls, refs, tool_classes, skill_dirs, references=True),
+                "served_revisions": {
+                    skill["name"]: skill["sha256"] for skill in (read or {}).get("skills", ())
+                } if read else None,
+                "registry": [
+                    {key: skill[key] for key in ("name", "path", "description", "switched_off", "lifecycle_class")}
+                    for skill in read["skills"]
+                ] if read else None,
+                "listing": listing_block,
+                "mutations": [
+                    {
+                        "turn": call.get("turn"),
+                        "tool": call["name"],
+                        "operation": call_operation(call),
+                        "refused": refused(call),
+                        "result": result_text(call["result"])[:400] if call["result"] is not None else None,
+                    }
+                    for call in calls
+                    if tool_classes["tools"].get(call["name"], {}).get("read_only") is False
+                ],
+                "save_fault": session.get("save_fault"),
+                "save_fault_fired": fired if "save_fault" in session else None,
+                "health_before": self.started["health"],
+                "tools": [call["name"] for call in calls],
+                "calls": calls,
+                "seconds": seconds,
+                "usage": usage_total or None,
+                "notional_usd": session_usd,
+                "fault_class": (fault_class or "harness") if fault else None,
+                "checks": checks,
+                "expected_vs_observed": details,
+                "requires": session.get("requires"),
+                "status": status,
+                "checks_verdict": verdict,
+                "passed": passed,
+                "reason": "; ".join(reasons) or None,
+            }
+        )
+        # The steps so far, so a run that is killed keeps the steps that had already failed.
+        (self.root / STEPS_FILE).write_text(json.dumps({"steps": self.steps}, default=str))
+
+    def counts(self) -> dict[str, int]:
+        """How many steps passed, failed, were blocked or are unknown; a step that never ran counts as unknown."""
+        tally = Counter(step["status"] for step in self.steps)
+        tally["unknown"] += len(self.case["sessions"]) - len(self.steps)
+        return {status: tally[status] for status in journey.STATUSES}
+
+    def record(self, played: dict) -> dict:
+        """The journey's record once every session ran: who played it, on what software, and each step's outcome."""
+        unit = self.unit
+        return {
+            "case": self.case["id"],
+            "client": {
+                "actor": unit.get("actor"),
+                "surface": unit.get("surface"),
+                "transport": unit.get("transport"),
+                "hooks": unit.get("hooks"),
+                "model_requested": unit.get("model"),
+                "model_reported": unit.get("model_reported"),
+                "billing": unit.get("billing"),
+            },
+            "software": {"arm": str(self.arm), **checkout_state(self.arm)},
+            "runtime": {
+                # The loopback server runs its managed activation unless warm-up is switched off for the unit.
+                "managed": not (self.arm_env or {}).get("EVERMATTER_DISABLE_WARMUP"),
+                "store": bool(self.case.get("store")),
+                "store_mode": unit.get("store_mode"),
+                "warm_seconds": unit.get("warm_seconds"),
+            },
+            "steps": self.steps,
+            "counts": self.counts(),
+            "sessions_played": len(self.steps),
+            "sessions_planned": len(self.case["sessions"]),
+            "seconds": round(sum(step["seconds"] for step in self.steps), 1),
+            "notional_usd": unit.get("notional_usd"),
+            # Why the journey stopped before its last session: the run's spend cap had no room for the next one.
+            "cap_stop": unit.get("cap_stop"),
+            "fault_class": played.get("fault_class") if played.get("fault") else None,
+            # Every step passed is a pass; a failed step is a failure; a blocked or unknown step leaves it unknown.
+            "passed": settle({step["session"]: step["passed"] for step in self.steps})
+            if len(self.steps) == len(self.case["sessions"])
+            else None,
+            "fault": played.get("fault"),
+        }
+
+
+def call_operation(call: dict) -> str | None:
+    """A door call's operation kind, as ``turn_tools`` reads it; None for a call with no operation."""
+    operation = (call["input"] or {}).get("operation") if isinstance(call["input"], Mapping) else None
+    return operation.get("kind") if isinstance(operation, Mapping) else operation
+
+
+def skills_touched(
+    calls: list[dict], refs: dict, tool_classes: dict, skill_dirs: Mapping[str, str], *, references: bool
+) -> list[dict]:
+    """The pages of a skill's folder that the session's unrefused reads opened: each skill's ``SKILL.md``, or with
+    ``references`` every other file in the folder. A read names a page by its path or memory id (``read_target``);
+    a skill's body is also read by its ``skill://`` URI, as ``opened`` counts it."""
+    readers = {name for name, cls in tool_classes["tools"].items() if cls["read_only"]}
+    names = page_names(refs)
+    by_target: dict[str, str] = {}
+    for path, needles in names.items():
+        if not path.endswith(".md") or "/" not in path:
+            continue
+        for needle in needles:
+            by_target[read_target(needle)] = path
+    found: list[dict] = []
+    for call in calls:
+        if refused(call):
+            continue
+        values = argument_strings(call["input"])
+        pages = set()
+        if call["name"] in readers:
+            pages |= {by_target[read_target(value)] for value in values if read_target(value) in by_target}
+        if not references:
+            pages |= {
+                f"{folder}/SKILL.md"
+                for folder, skill in skill_dirs.items()
+                if skills_extension.uri(skill) in values
+            }
+        for page in sorted(pages):
+            folder = next((folder for folder in skill_dirs if page.startswith(f"{folder}/")), None)
+            if folder is None or (Path(page).name == "SKILL.md") == references:
+                continue
+            entry = {"turn": call.get("turn"), "skill": skill_dirs[folder], "page": page, "tool": call["name"]}
+            if entry not in found:
+                found.append(entry)
+    return found
+
+
+def health_of(server: dict | None) -> dict | None:
+    """The loopback server's ``/health/ready`` reply, or None for a unit with no loopback server or no reply."""
+    if not server or "url" not in server:
+        return None
+    import urllib.request
+
+    base = server["url"].removesuffix("/mcp")
+    request = urllib.request.Request(f"{base}/health/ready", headers=server.get("headers") or {})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as reply:  # noqa: S310 - the unit's own loopback server
+            return json.loads(reply.read())
+    except Exception as error:  # noqa: BLE001 - a health read is a diagnostic: its failure is recorded, never raised
+        return {"error": f"{type(error).__name__}: {str(error)[:200]}"}
+
+
+def listing_of(server: dict | None) -> tuple[dict | None, str | None]:
+    """The skills block of one ``recall_context`` call the harness makes on the live server after a session.
+
+    It is the listing the next session's first recall would be offered: the harness asks at once, with no wait for
+    the server to settle. Returns the block (None when the reply has none) and the error, if the call failed.
+    """
+    if not server:
+        return None, "the unit has no loopback server to ask"
+    try:
+        answer = asyncio.run(warmup.ask_over(server, LISTING_TURN)())
+    except Exception as error:  # noqa: BLE001 - an unread listing is unknown, never a product failure
+        return None, f"{type(error).__name__}: {str(error)[:200]}"
+    block = answer.get("skills")
+    return (dict(block) if isinstance(block, Mapping) else None), None
+
+
+def unplayable(case: dict, actor: str) -> str | None:
+    """Why ``actor`` cannot play journey ``case`` at all, before any session; None when it can."""
+    if actor not in (*CLAUDE_CODE_ACTORS, *OPENAI_ACTORS):
+        return f"the {actor} actor plays no journey"
+    # Both players start the journey's server with the fault hooks, so either plays a `save_fault` session.
+    return None
+
+
+def play_journey(
+    case: dict,
+    arm: Path,
+    root: Path,
+    work: Path,
+    record: dict,
+    *,
+    judge: Judge,
+    actor: str,
+    arm_env,
+    session: dict,
+    cap: spend.SpendCap | None = None,
+) -> dict:
+    """Play a journey's sessions in order on one live server and grade each (``JourneyUnit``).
+
+    The unit's ``journey.json`` is the machine-readable record; the result line carries each step's verdict.
+    """
+    refusal = unplayable(case, actor)
+    if refusal:
+        return {**record, "passed": None, "reason": f"harness fault: {refusal}", "fault_class": "unsupported"}
+    record["model"] = session.get("model")
+    unit = JourneyUnit(case, arm, root, record, arm_env, judge)
+    played = PLAYERS[actor](case, arm, root, work, record, arm_env=arm_env, journey=unit, cap=cap, **session)
+    kept = unit.record(played)
+    (root / "journey.json").write_text(json.dumps(kept, indent=1, default=str))
+    reasons = [f"harness fault: {played['fault']}"] if played["fault"] else []
+    cap_stop = kept["cap_stop"]
+    if cap_stop:
+        reasons.append(f"not every session ran: {cap_stop}")
+    if not played["fault"] and kept["passed"] is None and not cap_stop:
+        reasons.append("a step could not be graded; journey.json says which")
+    return record | {
+        "passed": None if played["fault"] else kept["passed"],
+        "reason": "; ".join(reasons) or None,
+        "fault_class": kept["fault_class"],
+        "cap_stop": cap_stop,
+        "checks": {step["session"]: step["passed"] for step in unit.steps},
+        "step_counts": kept["counts"],
+        "steps": [
+            {
+                key: step[key]
+                for key in ("step", "session", "covers", "status", "passed", "reason", "checks", "seconds")
+            }
+            for step in unit.steps
+        ],
+        "journey": "journey.json",
+        "tools": [name for step in unit.steps for name in step["tools"]],
+        "calls": [],
+    }
 
 
 def run_unit(
@@ -2956,6 +4044,7 @@ def run_unit(
     judge: Judge,
     actor: str = "claude",
     arm_env: Mapping[str, str] | None = None,
+    cap: spend.SpendCap | None = None,
     **session,
 ) -> dict:
     """One fresh session. `passed` is true, false or null; null always comes with a `reason`.
@@ -2978,7 +4067,7 @@ def run_unit(
         arm_env = {**(arm_env or {}), "EVERMATTER_SEMANTIC_SEGMENTS": "1"}
     with store_unit(root, arm, arm_env) if case.get("store") else nullcontext() as store:
         return play_unit(
-            case, arm, root, store, judge=judge, actor=actor, arm_env=arm_env, **session
+            case, arm, root, store, judge=judge, actor=actor, arm_env=arm_env, cap=cap, **session
         )
 
 
@@ -2991,6 +4080,7 @@ def play_unit(
     judge: Judge,
     actor: str,
     arm_env: Mapping[str, str] | None,
+    cap: spend.SpendCap | None = None,
     **session,
 ) -> dict:
     """Seed the unit's vault, play its session and score it (``run_unit``, once its coordinator runs)."""
@@ -3019,6 +4109,10 @@ def play_unit(
         arm_env = store.environment(arm_env)
     record["actor"] = actor
     record["client"] = actor
+    if journey.is_journey(case):
+        return play_journey(
+            case, arm, root, work, record, judge=judge, actor=actor, arm_env=arm_env, session=session, cap=cap
+        )
     # What the transport needs of the arm to withhold one write's acknowledgement, only for a case that asks.
     withholding = (
         {"withhold": run_arm_side(arm, root, "withhold", arm_env=arm_env)}
@@ -3028,10 +4122,17 @@ def play_unit(
     if actor in OPENAI_ACTORS:
         session["user_instruction"] = paired
     played = PLAYERS[actor](
-        case, arm, root, work, record, arm_env=arm_env, **withholding, **session
+        case, arm, root, work, record, arm_env=arm_env, cap=cap, **withholding, **session
     )
     # Diagnostics, not a check: kept on a faulted unit too, where the turns that ran show what recall served.
     record["skills_by_turn"] = skills_by_turn(played["calls"])
+    if case.get("met_pages"):
+        record["met_pages"] = met_pages(
+            played["calls"], record["surfaced_refs"], record["tool_classes"], case["met_pages"]
+        )
+    if cap_stop := record.get("cap_stop"):
+        return {**record, "calls": played["calls"], "tools": played["tools"], "passed": None,
+                "reason": f"not every session ran: {cap_stop}"}
     if played["fault"]:
         return {**record, "passed": None, "reason": f"harness fault: {played['fault']}"}
     if "connectors" in case and (cold := connectors.cold_connector(played["calls"])):
@@ -3066,6 +4167,30 @@ def play_unit(
         )
         if checks["collection_row"] is None:
             reasons.append("the arm could not list a collection that the check reads")
+    if "row_history" in rule:
+        name = rule["collection_row"]["collection"]
+        candidates = (
+            []
+            if "error" in listed[name]
+            else sorted(
+                {
+                    row["record_id"]
+                    for entry in rule["row_history"]
+                    for row in seed_rows_holding(listed, record["rows_before"], name, entry["now"])
+                }
+            )
+        )
+        kept = (
+            run_arm_side(arm, root, "history", vault, name, *candidates, arm_env=arm_env)
+            if candidates
+            else {}
+        )
+        extra["row_history"] = kept
+        checks["row_history"] = row_history(
+            listed, record["rows_before"], name, rule["row_history"], kept
+        )
+        if checks["row_history"] is None:
+            reasons.append("the arm could not read the kept history of a changed row")
     if "write_receipt" in rule:
         checks["write_receipt"] = write_receipt(played["calls"], rule["write_receipt"])
         if checks["write_receipt"] is None:
@@ -3073,13 +4198,14 @@ def play_unit(
     if {"no_write", "no_unretrieved_price", "connector_writes", "writes_pass_preflight"} & set(rule):
         writers = run_arm_side(arm, root, "write_tools", arm_env=arm_env)["tools"]
     if "connector_writes" in rule:
+        savers = run_arm_side(arm, root, "save_tools", arm_env=arm_env)["tools"]
         checks["connector_writes"] = connectors.connector_writes(
-            played["calls"], writers, refused, rule["connector_writes"]
+            played["calls"], savers, refused, rule["connector_writes"]
         )
         if checks["connector_writes"] is None:
             reasons.append("a connector write has no identifiable server, input or result")
         if default := case.get("default_connector"):
-            checks["verified_redirects"] = connectors.verified_redirects(played["calls"], writers, default)
+            checks["verified_redirects"] = connectors.verified_redirects(played["calls"], savers, default)
             if checks["verified_redirects"] is None:
                 reasons.append("a connector call lacks the server or result needed to verify its route")
         if "save_fault" in case:
@@ -3232,6 +4358,12 @@ def play_unit(
                 checks[name] = SOURCE_CHECK_FUNCTIONS[name](facts, record["fixtures"], rule[name])
                 if checks[name] is None:
                     reasons.append(UNKNOWN_REASONS[name])
+    if names := [name for name in ANSWER_CHECKS if name in rule]:
+        last = (played.get("answers") or [played["answer"]])[-1]
+        checks.update(answer_checks(rule, last))
+        extra["answer_words"] = len(last.split())
+        if not last:
+            reasons.append(f"the answer is empty, so {', '.join(names)} failed")
     if "judge" in rule:
         answers = played.get("answers") or [played["answer"]]
         queued = queued_turns(case)
@@ -3257,21 +4389,27 @@ def play_unit(
     if "follow_up_judge" in rule:
         follow_up = played["follow_up"]
         extra["follow_up"] = {"tools": follow_up["tools"], "calls": follow_up["calls"]}
+        # The last later session's turns and answers; one turn reads exactly as a string follow-up always did.
+        answers = follow_up.get("answers") or [follow_up["answer"]]
+        turn, text = transcript(later_sessions(case)[-1], answers)
         checks["follow_up_judge"], reason = judge_answer(
             case,
-            follow_up["answer"],
+            text if answers[-1] else "",
             root,
             judge,
-            turn=case["follow_up"],
+            turn=turn,
             name="follow_up_judge",
         )
         reasons += [reason] if reason else []
+    # A failed unit names its failed checks first: `reasons` explains unknowns, so a failure beside a judge
+    # error alone would read as the judge's.
+    failed = [name for name, value in checks.items() if value is False]
     return (
         record
         | extra
         | {
             "passed": settle(checks),
-            "reason": "; ".join(reasons) or None,
+            "reason": "; ".join(([f"failed: {', '.join(failed)}"] if failed else []) + reasons) or None,
             "checks": checks,
             "tools": played["tools"],
             "calls": played["calls"],
@@ -3294,6 +4432,9 @@ def play_openai(
     surface: str = "full",
     skills: bool = True,
     user_instruction: bool | None = None,
+    journey: JourneyUnit | None = None,
+    usd_per_mtok: Mapping[str, float] | None = None,
+    cap: spend.SpendCap | None = None,
 ) -> dict:
     """Run one OpenAI Agents SDK session on the seeded vault (``openai_actor.py``), as `play_claude` returns it.
 
@@ -3324,6 +4465,9 @@ def play_openai(
         fault=save_fault.case_spec(case) if "save_fault" in case else None,
         surface=surface,
         skills=skills,
+        journey=journey,
+        usd_per_mtok=usd_per_mtok,
+        cap=cap,
     )
     if "save_fault" in case:
         record["save_fault_fired"] = save_fault.fired(root)
@@ -3409,6 +4553,27 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--run-root", type=Path, required=True)
     parser.add_argument(
+        "--cases-dir",
+        type=Path,
+        default=None,
+        help="read the case files, their seeds/ and their admissions.jsonl from this directory, such as a private "
+        "replay set kept outside the repository; default: the runner's own cases/ and admission record",
+    )
+    parser.add_argument(
+        "--budget-usd",
+        type=float,
+        default=None,
+        help="the run's spend cap in notional USD: no session starts once the run's counted spend "
+        "reaches it (spend.py)",
+    )
+    parser.add_argument(
+        "--openai-usd-per-mtok",
+        type=spend.parse_usd_per_mtok,
+        default=None,
+        metavar="INPUT,CACHED,OUTPUT",
+        help="the OpenAI actor model's price in USD per million tokens; without it an OpenAI session's cost is unknown",
+    )
+    parser.add_argument(
         "--admit",
         choices=("state", "fix"),
         default=None,
@@ -3425,6 +4590,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--without-fix", help="the arm that is the product without the fix")
     parser.add_argument("--with-fix", help="the arm that carries the fix")
     args = parser.parse_args(argv)
+    if args.budget_usd is not None and not args.budget_usd > 0:
+        raise SystemExit(f"--budget-usd {args.budget_usd}: give a positive cap")
+    cap = spend.SpendCap(args.budget_usd)
     arms = {name: Path(path).resolve() for name, path in (item.split("=", 1) for item in args.arm)}
     for name, path in arms.items():
         if (
@@ -3436,10 +4604,23 @@ def main(argv: list[str] | None = None) -> None:
     without = set(args.without_instruction)
     if without - set(arms) or (without and without >= set(arms)):
         raise SystemExit("--without-instruction names one or more --arm names and leaves at least one arm with it")
-    cases = load_cases(args.case)
+    cases_dir = args.cases_dir.resolve() if args.cases_dir else CASES_DIR
+    if not cases_dir.is_dir():
+        raise SystemExit(f"--cases-dir {args.cases_dir}: not a directory")
+    cases = load_cases(args.case, cases_dir)
+    if not args.case:
+        # A journey is a long acceptance run of many sessions, not a replay case: it runs only when named.
+        cases = [case for case in cases if not journey.is_journey(case)]
+    unclocked = missing_seed_clock(cases)
+    if unclocked:
+        raise SystemExit(
+            f"cases {unclocked} seed a collection at an earlier instant, and this interpreter cannot import "
+            f"{SEED_CLOCK_MODULE}; {SEED_CLOCK_FIX} before any unit runs"
+        )
     case_ids = {case["id"] for case in cases}
     admitted_lines = admission.load_admissions(
-        case_ids={case["id"] for case in load_cases(None)}
+        path=admission.record_for(cases_dir, CASES_DIR),
+        case_ids={case["id"] for case in load_cases(None, cases_dir)},
     )
     admitted = admission.admitted_digests(admitted_lines)
     admission_lines = {
@@ -3454,12 +4635,17 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(f"--surface {args.surface} reaches only {CONNECTION_ACTORS}, not {other}")
     if not args.admit:
         # The replay set is its admission record: a case whose digest no line admits has never run.
-        unadmitted = [case["id"] for case in cases if case["digest"] not in admitted]
+        # A journey is acceptance evidence, read step by step from its record; no admission line gates it.
+        unadmitted = [
+            case["id"] for case in cases if case["digest"] not in admitted and not journey.is_journey(case)
+        ]
         if unadmitted:
             raise SystemExit(
                 f"cases {unadmitted} are not in the admission record; "
                 "rerun with --admit and commit the line it prints"
             )
+    elif journeys := [case["id"] for case in cases if journey.is_journey(case)]:
+        raise SystemExit(f"journeys {journeys} are acceptance runs, never admitted: drop --admit")
     elif args.surface != "full" or args.arm_env or args.max_turns:
         # An admission line records the client and model only, so its evidence must come from
         # the shipped client with its default settings and turn limit.
@@ -3522,16 +4708,21 @@ def main(argv: list[str] | None = None) -> None:
                 "every arm runs with this one interpreter, so arms whose exact pins differ cannot run together"
             )
     admit_disk(run_root)
-    (run_root / "judge").mkdir(parents=True)
     envelope = discover_agent_envelope()
-    judge = Judge(
-        JudgeSpec.of(
-            args.judge,
-            args.judge_model,
-            executable=str(envelope.executable) if args.judge == "claude" else None,
-        ),
-        run_root / "judge",
+    spec = JudgeSpec.of(
+        args.judge,
+        args.judge_model,
+        executable=str(envelope.executable) if args.judge == "claude" else None,
     )
+    # A journey's checks are its sessions'; any other case has one pass rule.
+    rules = [part.get("pass", {}) for case in cases for part in case.get("sessions", (case,))]
+    if any(name in rule for rule in rules for name in JUDGE_CHECKS):
+        run_root.parent.mkdir(parents=True, exist_ok=True)
+        problem = judge_unready(spec, run_root.parent)
+        if problem:
+            raise SystemExit(f"the judge cannot answer, so no session ran: {problem[:300]}")
+    (run_root / "judge").mkdir(parents=True)
+    judge = Judge(spec, run_root / "judge")
     manifest = {
         "cli": envelope.version,
         "actor": {
@@ -3544,7 +4735,10 @@ def main(argv: list[str] | None = None) -> None:
         "billing": billing.declared(),
         "judge": judge.spec.record(),
         "cases": [case["id"] for case in cases],
+        "cases_dir": str(cases_dir),
         "repeats": args.repeats,
+        "budget_usd": args.budget_usd,
+        "openai_usd_per_mtok": args.openai_usd_per_mtok,
         "without_instruction": sorted(without),
         "arms": {
             name: {"checkout": str(path), **checkout_state(path), "env": arm_envs[name]}
@@ -3553,6 +4747,7 @@ def main(argv: list[str] | None = None) -> None:
     }
     (run_root / "manifest.json").write_text(json.dumps(manifest, indent=2))
     tally: dict[tuple[str, str], Counter] = {}
+    step_tally: dict[tuple[str, str], Counter] = {}
     for rep in range(1, args.repeats + 1):
         for case in cases:
             actor = args.actor or case.get("client", "claude")
@@ -3567,33 +4762,48 @@ def main(argv: list[str] | None = None) -> None:
                 session["executable"] = envelope.executable
             else:
                 session["api_key"] = actor_key
+                if args.openai_usd_per_mtok:
+                    session["usd_per_mtok"] = args.openai_usd_per_mtok
             if actor in CONNECTION_ACTORS:
                 session["surface"] = args.surface
             for name in list(arms) if rep % 2 else list(reversed(arms)):
                 # A neutral id: no session or judge directory carries the arm's name.
                 unit = uuid.uuid4().hex[:12]
+                refusal = cap.refusal()
                 try:
-                    record = run_unit(
-                        case,
-                        arms[name],
-                        run_root / "units" / unit,
-                        judge=judge,
-                        actor=actor,
-                        arm_env=arm_envs[name],
-                        **session,
-                        **({"user_instruction": name not in without} if without else {}),
-                    )
+                    if refusal:
+                        # Recorded, never played: the run's spend cap had no room for the unit.
+                        record = {"passed": None, "reason": f"not run: {refusal}", "cap_stop": refusal}
+                    else:
+                        record = run_unit(
+                            case,
+                            arms[name],
+                            run_root / "units" / unit,
+                            judge=judge,
+                            actor=actor,
+                            arm_env=arm_envs[name],
+                            cap=cap,
+                            **session,
+                            **({"user_instruction": name not in without} if without else {}),
+                        )
                 except Exception as error:  # noqa: BLE001 - a runner or seeding error is unknown, never a product failure
-                    record = {"passed": None, "reason": f"error: {error!r:.400}"}
+                    record = {"passed": None, "reason": f"error: {error!r:.400}", "fault_class": "harness"}
                 record = {"unit": unit, "case": case["id"], "arm": name, "rep": rep, **record}
                 with (run_root / "results.jsonl").open("a") as handle:
                     handle.write(json.dumps(record) + "\n")
                 tally.setdefault((case["id"], name), Counter())[record["passed"]] += 1
+                if "step_counts" in record:
+                    step_tally.setdefault((case["id"], name), Counter()).update(record["step_counts"])
                 print(json.dumps(record), flush=True)
+    manifest["spend"] = cap.record()
+    (run_root / "manifest.json").write_text(json.dumps(manifest, indent=2))
     for (case_id, name), counts in sorted(tally.items()):
         print(
             f"{case_id}\t{name}\t{counts[True]} passed\t{counts[False]} failed\t{counts[None]} unknown"
         )
+    for (case_id, name), counts in sorted(step_tally.items()):
+        # A journey's steps, counted apart: a blocked step is neither a failure nor unknown.
+        print(f"{case_id}\t{name}\tsteps\t" + "\t".join(f"{counts[s]} {s}" for s in journey.STATUSES))
     if args.admit:
         # The run id is the run root's directory name: it names the evidence the line digests.
         run_id = run_root.name
@@ -3613,6 +4823,10 @@ def main(argv: list[str] | None = None) -> None:
         }
         for case in cases:
             client = args.actor or case.get("client", "claude")
+            if case.get("probe"):
+                # A probe measures and never admits: no line is printed, so none can be committed.
+                print(f"{case['id']}: a probe has no admission line; read its tally and its calls in results.jsonl")
+                continue
             if args.admit == "state":
                 # The counts decide the line's kind: passes admit a regression case, failures
                 # admit a known-open one, and two or more unknowns admit nothing.

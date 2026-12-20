@@ -794,7 +794,7 @@ def test_a_long_skills_list_keeps_the_goals_in_view_within_the_client_cap(
     # A lower cap stands in for a vault whose real listing is longer than the hook's own skills bound; the agenda
     # stays shown while the skills give way, so the skills must not refill the room it takes.
     monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 3000)
-    monkeypatch.setattr(hook, "_format_agenda_block", lambda block, room: "- agenda: " + "x" * 890)
+    monkeypatch.setattr(hook, "_format_agenda_block", lambda block, room, follow_up_room=0: "- agenda: " + "x" * 890)
 
     started = _session_start(monkeypatch, capsys)
     prompt_context = _prompt(monkeypatch, capsys)
@@ -805,6 +805,23 @@ def test_a_long_skills_list_keeps_the_goals_in_view_within_the_client_cap(
     assert started.index("Depot Ledger") < started.index("skill-000")
     assert started.rstrip().endswith(hook._CONTEXT_CUT_LINE)
     assert "- agenda: " in started
+
+
+def test_codex_context_fits_its_cap_in_bytes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Codex counts bytes: a context that fits in characters, or one with new vocabulary added, was cut in its middle."""
+    skills = {"state": "ready", "items": [
+        {"name": f"skill-{at:03d}", "summary": "倉庫の長い説明。" * 12, "ref": f"exomem://skill/{at}"} for at in range(120)]}
+    delta = {"entries": [{"registry": "entity", "key": "vault.depots", "description": "倉庫の場所。" * 20}]}
+    _serve(monkeypatch, _packet(skills=skills, vocabulary_delta=delta))
+    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 4500)
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "codex")
+
+    context = _session_start(monkeypatch, capsys)
+
+    assert len(context.encode()) <= 4500
+    assert "skill-000" in context and hook._CONTEXT_CUT_LINE in context and "vault.depots" in context
 
 
 def test_blocks_that_alone_pass_the_cap_give_way_before_the_goals(

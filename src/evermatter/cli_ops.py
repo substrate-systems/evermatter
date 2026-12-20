@@ -806,6 +806,15 @@ def coerce(
             kwargs[name] = _coerce_int(value, name)
         elif p.type == "list[str]":
             kwargs[name] = _coerce_list(value, name)
+        elif p.type == "str_or_list":
+            # Keep existing encoded lists and strings, but labels like "true" and "42" are text.
+            if isinstance(value, str) and value.lstrip().startswith(("[", '"')):
+                value = _coerce_json(value, name, cli=cli)
+            if not isinstance(value, str) and not (
+                isinstance(value, list) and all(isinstance(item, str) for item in value)
+            ):
+                raise OpError("BAD_TYPE", f"`{name}` must be a string or a list of strings")
+            kwargs[name] = value
         elif p.type == "dict":
             kwargs[name] = _coerce_dict(value, name)
         elif p.type == "nullable_dict":

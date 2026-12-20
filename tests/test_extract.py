@@ -108,7 +108,6 @@ def test_prewarm_skipped_when_extraction_disabled(monkeypatch: pytest.MonkeyPatc
 
 def test_asr_prewarm_defaults_off_on_apple_silicon(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EVERMATTER_ASR_PREWARM", raising=False)
-    monkeypatch.delenv("EVERMATTER_ENABLE_ASR_PREWARM", raising=False)
     monkeypatch.delenv("EVERMATTER_DISABLE_ASR_PREWARM", raising=False)
     monkeypatch.setattr(extract.sys, "platform", "darwin")
     monkeypatch.setattr(extract.platform, "machine", lambda: "arm64")
@@ -499,6 +498,10 @@ def batched_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, object,
     module.__spec__ = ModuleSpec("faster_whisper", loader=None)  # engine selection asks importlib for it
     module.BatchedInferencePipeline = _Pipeline
     monkeypatch.setitem(sys.modules, "faster_whisper", module)
+    # The stub's transcribe method bypasses forward, where the real pipeline uses these options.
+    vad = types.ModuleType("faster_whisper.vad")
+    vad.VadOptions = lambda: SimpleNamespace(speech_pad_ms=400)
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", vad)
     return calls
 
 
@@ -869,7 +872,9 @@ def test_speaker_verification_uses_resolver_match_metadata_not_label_shape(
         "load_profiles",
         lambda _path, **_kwargs: {"profile": object()},
     )
-    monkeypatch.setattr(voice_embed, "embed_spans", lambda *_a, **_kw: object())
+    monkeypatch.setattr(
+        voice_embed, "embed_clusters", lambda _path, spans: {label: object() for label in spans}
+    )
     monkeypatch.setattr(
         speaker_attribution,
         "attribute_clusters",
@@ -1048,8 +1053,28 @@ def _readiness_record(caplog: pytest.LogCaptureFixture) -> logging.LogRecord:
     return next(r for r in caplog.records if "diarization readiness" in r.getMessage())
 
 
+@pytest.fixture
+def embedder_module(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """Install a stand-in `speechbrain` whose embedder module has the given source, for this process
+    and for the interpreter that the readiness check starts; the import verdict is cleared around the test."""
+    root = tmp_path / "site"
+
+    def install(source: str) -> None:
+        package = root / "speechbrain" / "inference"
+        package.mkdir(parents=True)
+        (root / "speechbrain" / "__init__.py").write_text("", encoding="utf-8")
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        (package / "speaker.py").write_text(source, encoding="utf-8")
+        monkeypatch.syspath_prepend(str(root))
+        monkeypatch.setenv("PYTHONPATH", str(root))
+
+    voice_embed.import_failure.cache_clear()
+    yield install
+    voice_embed.import_failure.cache_clear()
+
+
 def test_readiness_healthy_logs_info_with_profiles(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path, embedder_module
 ) -> None:
     monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     monkeypatch.setenv("HUGGINGFACE_TOKEN", "hf_secret_value_123")
@@ -1059,19 +1084,40 @@ def test_readiness_healthy_logs_info_with_profiles(
         "load_profiles",
         lambda _path, **_kwargs: {"Fixture Speaker": object(), "Maria": object()},
     )
-    monkeypatch.setattr(voice_embed, "installed", lambda: True)
+    embedder_module("class EncoderClassifier:\n    pass\n")
     with caplog.at_level(logging.INFO, logger="evermatter.extract"):
-        extract.log_diarization_readiness(tmp_path)
+        extract.log_diarization_readiness(tmp_path, check_embedder=True)
     rec = _readiness_record(caplog)
     assert rec.levelno == logging.INFO
     msg = rec.getMessage()
     assert "enabled=True" in msg and "sidecar_venv=True" in msg and "hf_token=True" in msg
+    assert "voice_embedder=True" in msg
     assert "profiles=2" in msg and "Fixture Speaker" in msg and "Maria" in msg
     assert "hf_secret_value_123" not in caplog.text  # token presence only, never the value
 
 
+def test_readiness_warns_when_the_installed_embedder_does_not_import(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path, embedder_module
+) -> None:
+    # A torchaudio built for another CUDA version than torch refused to import, so every recording
+    # lost its named speakers while this line, which only looked the package up, said the embedder was there.
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
+    monkeypatch.setenv("HUGGINGFACE_TOKEN", "x")
+    monkeypatch.setattr(extract, "_diarizer_sidecar_python", lambda: Path(sys.executable))
+    monkeypatch.setattr(voice_profiles, "load_profiles", lambda _path, **_kwargs: {"Maria": object()})
+    embedder_module(
+        'raise RuntimeError("Detected that PyTorch and TorchAudio were compiled with different CUDA versions.")\n'
+    )
+    with caplog.at_level(logging.INFO, logger="evermatter.extract"):
+        extract.log_diarization_readiness(tmp_path, check_embedder=True)
+    rec = _readiness_record(caplog)
+    assert rec.levelno == logging.WARNING
+    assert "voice_embedder=False" in rec.getMessage()
+    assert "different CUDA versions" in rec.getMessage()
+
+
 def test_readiness_warns_when_voiceprints_are_enrolled_but_the_embedder_is_missing(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path, embedder_module
 ) -> None:
     # A managed install without the `diarization` extra left every cluster anonymous with
     # nothing in the boot log: the worker named no speakers and no line said why.

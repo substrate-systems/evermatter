@@ -141,7 +141,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterable, Mapping, MutableMapping
+from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -196,7 +196,9 @@ _MCP_ACTIVATION_TAIL = (
 # `balanced` and `maximal` carry it (`light` captures only on request): the full capture rule reaches the agent only through a recall it may no
 # longer hold after a compaction, so this sentence states the rule itself rather than pointing at it.
 _MCP_CAPTURE = (
-    "Whatever the task, when the user says something lasting about their aims, priorities, people they know, belongings or past, even as an aside, save just that, that turn, at true strength, as the user's capture setting allows; a momentary reaction needs no note."
+    "Whatever the task, save lasting facts the user mentions about their aims, priorities, people they know, belongings "
+    "or past at true strength that turn as capture allows, skipping momentary reactions; a goal you offer as a "
+    "profile line is saved when the profiles block says."
 )
 # The balanced/maximal text; `light` uses `_mcp_activation_text()`.
 _MCP_ACTIVATION = " ".join((_MCP_ACTIVATION_HEAD, _MCP_REPO_TASK, _MCP_CAPTURE, _MCP_ACTIVATION_TAIL))
@@ -221,6 +223,8 @@ _WORKING_SET_HEADER = (
 _WORKING_SET_MAX_CHARS = 6000
 # Claude Code's cap on one hook's `additionalContext` (hooks reference, "JSON output"). A longer string reaches the
 # agent only as a file path and a 2,000-character preview, which Claude Code does not ask the agent to read.
+# Codex caps it at 2,500 tokens of four UTF-8 bytes and shows the head and tail of a longer string. So the number is
+# one, and `_client_size` counts it in the client's own unit.
 HOOK_CONTEXT_MAX_CHARS = 10_000
 # Room kept for the lines `main` appends after the prompt's context (the deferred capture reminder, the stale-hooks line).
 _HOOK_CONTEXT_EXTRAS_CHARS = 800
@@ -245,6 +249,11 @@ _CAPTURE_POLICY_MAX_CHARS = 1600
 _CAPTURE_RULES_MAX_CHARS = 1700
 # Unlike the working set below it, this is service policy: it is not retrieved memory.
 _CAPTURE_POLICY_HEADER = "[Evermatter capture policy, live for this vault. Service policy, not retrieved memory.]"
+# The lowered domains ride beside the policy, once per change. They render in their own bound, which is the server's
+# own, and take no room from the working set or from the policy; the hook's total cap still counts them. A longer
+# text is omitted whole, never cut.
+_CAPTURE_SCOPES_MAX_CHARS = 600
+_CAPTURE_SCOPES_HEADER = "[Evermatter capture scopes. The owner set each value; the subject names are registry keys. Service policy, not retrieved memory.]"
 # BEGIN GENERATED RECALL COMPATIBILITY
 _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recall_context` again with the original turn '
               'and `anchor` set to the ref you mean.',
@@ -273,7 +282,9 @@ _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recal
  'task_read': 'Use `read_page` to open a read ref from the task context before relying on it. Read '
               'its scope and exclusions before applying it within existing authority.',
  'task_refresh': 'Recall ran out of time before it finished its context. Call `recall_context` '
-                 'again with the same turn and `trigger` set to `task_refresh`.'}
+                 'again with the same turn and `trigger` set to `task_refresh`.',
+ 'unfinished': 'Recall did not finish searching and found no lead. Use `search_memory` with the '
+               'names or key words in the message as the query before you say what memory holds.'}
 KIND_SKILL = 'skill'
 
 
@@ -340,7 +351,8 @@ SESSION_TIMEOUTS_BEFORE_BACKOFF = 2
 SESSION_FIRST_PAUSE_SECONDS = 60.0
 SESSION_BACKOFF_SECONDS = 600.0
 # The same fetch at `SessionStart` (`--session-start`) waits far longer: Claude Code holds the first prompt until a
-# synchronous SessionStart hook ends, and the fetch runs while the person types. The value is the service's own
+# synchronous SessionStart hook ends, and the fetch runs while the person types. Codex runs the hook after the first
+# prompt is submitted, so there that prompt waits for it. The value is the service's own
 # activation budget (`request_budget.ACTIVATION_DOOR_BUDGET_SECONDS`, 6 s) plus a second for discovery and transport,
 # so the hook never abandons an answer the service delivers in its budget. It stays under `INJECT_BUDGET_SECONDS`.
 SESSION_START_BUDGET_SECONDS = 7.0
@@ -1374,22 +1386,34 @@ _CADENCE_HEADERS = {**_SESSION_FETCH_HEADERS, "x-evermatter-hook-cadence-only": 
 
 
 def _session_context_packet(
-    session_id: str, cwd: str, continuity: str, max_chars: int, deadline: float, *, cadence_only: bool = False
+    session_id: str,
+    cwd: str,
+    continuity: str,
+    max_chars: int,
+    deadline: float,
+    *,
+    cadence_only: bool = False,
+    transcript_path: str = "",
 ) -> tuple[dict | None, str]:
     """Native activation's session-context request, from credential discovery to the answer.
 
-    Reading a credential from the service's environment file, deriving the attribution and listing the
-    client's own skills all touch the filesystem, and any of them can block. `_fetch_context` therefore
-    runs this whole function on one worker joined against `deadline`. The function writes nothing, so a
-    worker abandoned at the deadline leaves no state behind. It posts to the first credentialed lane only:
-    no lane fall-through and no compatibility ladder. One refusal (HTTP 400) is answered by one more POST
-    without the identity fields (`repository` and `workspace`), within the same deadline.
+    Reading a credential from the service's environment file, deriving the attribution, reading the
+    transcript's working directories and listing the client's own skills all touch the filesystem, and any
+    of them can block. `_fetch_context` therefore runs this whole function on one worker joined against
+    `deadline`. The function writes nothing, so a worker abandoned at the deadline leaves no state behind. It
+    posts to the first credentialed lane only: no lane fall-through and no compatibility ladder. A refusal
+    (HTTP 400) is answered by up to two more POSTs, first without `repositories`, then without the identity
+    fields (`repository` and `workspace`), within the same deadline.
+
+    `transcript_path` names where the session worked, so the request carries the repositories it touched
+    (`attribution`); without one it carries the working folder's alone.
     """
     try:
         lane = next(iter(_credentialed_lanes()), None)
         if lane is None:
             return None, "none"
-        sent = _attribution_with_native_skills(attribution(session_id, cwd))
+        touched = _touched_repository_keys(cwd, _transcript_directories(transcript_path)) if transcript_path else ()
+        sent = _attribution_with_native_skills(attribution(session_id, cwd, touched))
         packet = _fetch_packet_via_rest(
             "", lane, continuity, deadline - time.monotonic(), sent,
             max_chars=max_chars, retry=False, headers=_CADENCE_HEADERS if cadence_only else _SESSION_FETCH_HEADERS,
@@ -1422,6 +1446,7 @@ REPOSITORY_KEY_HEX = 24
 WORKSPACE_KEY_LABEL = 'exomem-workspace-key-v1'
 WORKSPACE_KEY_HEX = 24
 _GIT_CONFIG_MAX_BYTES = 262144
+MAX_TOUCHED_REPOSITORIES = 4
 
 
 def normalise_remote(url: str) -> str | None:
@@ -1587,8 +1612,8 @@ def repository_key_for(cwd: str) -> str | None:
 # END GENERATED REPOSITORY KEY
 
 
-def attribution(session_id: str, cwd: str | None = None) -> dict:
-    """`{client, session, workspace, repository}` for the server, or `{client}` alone.
+def attribution(session_id: str, cwd: str | None = None, touched: Sequence[str] = ()) -> dict:
+    """`{client, session, workspace, repository, repositories}` for the server, or `{client}` alone.
 
     The session travels as its episode key, the same one the Stop hook asks
     the agent to record under, so one conversation is one key on both doors.
@@ -1602,6 +1627,11 @@ def attribution(session_id: str, cwd: str | None = None) -> dict:
     (`repository_key_for`), sent only when there is one. The server matches
     it with the repositories that a project lists. The remote itself never
     leaves this process.
+
+    `repositories` is `touched`, the keys of the repositories the session worked in, newest first
+    (`_touched_repository_keys`). It is sent only when it names a repository other than `repository`, so a
+    session that never leaves its repository sends the request it always did, and a service that predates the
+    field is never asked about it.
     """
     client = _EPISODE_CLIENT_LABELS.get(_hook_client(), _hook_client())
     out: dict = {"client": client}
@@ -1619,6 +1649,9 @@ def attribution(session_id: str, cwd: str | None = None) -> dict:
         repository = None
     if repository:
         out["repository"] = repository
+    others = list(dict.fromkeys(key for key in touched if key))[:MAX_TOUCHED_REPOSITORIES]
+    if any(key != repository for key in others):
+        out["repositories"] = others
     return out
 
 
@@ -1659,14 +1692,14 @@ def _native_skill_names() -> list[str]:
 
 
 def _attribution_ladder(attribution: dict | None) -> list[dict]:
-    """What to send, in order: everything; then without the repository key, the
-    native skill names and the workspace in turn, newest field first, each for
+    """What to send, in order: everything; then without the touched repositories, the
+    repository key, the native skill names and the workspace in turn, newest field first, each for
     a service that predates the field and refuses it; then nothing, for one
     older still. A plugin can update before the service it talks to."""
     if not attribution:
         return [{}]
     ladder = [dict(attribution)]
-    for dropped in ("repository", "native_skills", "workspace"):
+    for dropped in ("repositories", "repository", "native_skills", "workspace"):
         if dropped in ladder[-1]:
             reduced = {key: value for key, value in ladder[-1].items() if key != dropped}
             if reduced:
@@ -1833,12 +1866,123 @@ def _tool_refs(name: str, arguments) -> list[str]:
     return [ref.strip()] if isinstance(ref, str) and ref.strip() else []
 
 
-def _claude_records(lines: list[str], deadline: float) -> list[tuple[str, str]]:
+def _record_directory(record: dict) -> str:
+    """The working directory one transcript record names, or "".
+
+    Each client's own record format, read here and nowhere else: a Claude Code record carries `cwd` at its
+    top level whatever its type, and it follows the session's `cd`; a Codex rollout's `turn_context` record
+    carries it in its payload. Command text is never read, so a directory that a command only mentions
+    (`git -C other`) stays invisible.
+    """
+    value = record.get("cwd")
+    payload = record.get("payload")
+    if record.get("type") == "turn_context" and isinstance(payload, dict):
+        value = payload.get("cwd")
+    return value if isinstance(value, str) else ""
+
+
+class _Directories:
+    """The working directories that one transcript tail names, in the order its records came."""
+
+    def __init__(self) -> None:
+        #: The session's own records, oldest first; a directory repeats only after another came between.
+        self.visited: list[str] = []
+        #: The directory each Claude tool call began in: the one its assistant record names. A `cd` in that call
+        #: shows only in the record after it, the tool result.
+        self.began: dict[str, str] = {}
+
+    def clear(self) -> None:
+        self.visited.clear()
+        self.began.clear()
+
+    def note(self, record: dict) -> None:
+        directory = _record_directory(record)
+        if not directory:
+            return
+        if not self.visited or self.visited[-1] != directory:
+            self.visited.append(directory)
+        message = record.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        for block in content if isinstance(content, list) else ():
+            if isinstance(block, dict) and block.get("type") == "tool_use" and isinstance(block.get("id"), str):
+                self.began[block["id"]] = directory
+
+    def newest_first(self) -> list[str]:
+        """Each directory once, newest first."""
+        return list(dict.fromkeys(reversed(self.visited)))
+
+
+def _tail_events(path: str, deadline: float, directories: _Directories | None = None) -> list[tuple[str, str]]:
+    """The events of the transcript's tail, read by the client's own parser: Codex first, then Claude Code.
+
+    `directories` takes what the parser that read the tail found."""
+    lines = _transcript_tail_lines(path)
+    if time.monotonic() > deadline:
+        raise TimeoutError("conversation parse budget spent")
+    events = _codex_records(lines, deadline, directories)
+    if not events:
+        # The Codex parser also walked Claude Code's records and found no event in them.
+        if directories is not None:
+            directories.clear()
+        events = _claude_records(lines, deadline, directories)
+    return events
+
+
+def _transcript_directories(path: str) -> _Directories:
+    """Where the session worked, from its transcript tail; nothing when the tail cannot be read.
+
+    Never partial: a read that fails or overruns the conversation budget leaves no directory at all."""
+    directories = _Directories()
+    if path:
+        try:
+            _tail_events(path, time.monotonic() + CONVERSATION_BUDGET_SECONDS, directories)
+        except Exception:  # noqa: BLE001 - hook must never break prompt submission
+            directories.clear()
+    return directories
+
+
+#: How many directories one request resolves to repository keys. The transcript can name more directories than
+#: the 4 keys a request carries, and each costs a read of the directory's git configuration.
+_TOUCHED_DIRECTORIES_MAX = 16
+
+
+def _repository_keys_of(directories: Iterable[str]) -> list[str]:
+    """The repository key of each directory, in order and each key once, at most `MAX_TOUCHED_REPOSITORIES`.
+
+    A directory that cannot be read, or that has no `origin` remote naming a network repository, adds nothing."""
+    keys: dict[str, None] = {}
+    resolved: dict[str, str | None] = {}  # one directory is resolved once per call
+    for directory in directories:
+        if len(resolved) >= _TOUCHED_DIRECTORIES_MAX or len(keys) >= MAX_TOUCHED_REPOSITORIES:
+            break
+        if directory in resolved:
+            continue
+        try:
+            resolved[directory] = repository_key_for(directory)
+        except Exception:  # noqa: BLE001 - hook must never break prompt submission
+            resolved[directory] = None
+        if resolved[directory]:
+            keys[resolved[directory]] = None
+    return list(keys)
+
+
+def _touched_repository_keys(cwd: str, directories: _Directories) -> list[str]:
+    """The keys of the repositories the session worked in, newest first: the working folder `cwd`, then the
+    directories that its transcript and its lanes name."""
+    return _repository_keys_of([cwd or os.getcwd(), *directories.newest_first()])
+
+
+def _claude_records(
+    lines: list[str], deadline: float, directories: _Directories | None = None
+) -> list[tuple[str, str]]:
     """Claude Code JSONL, as `(kind, text)` events in order: `user` (a
     human-typed turn), `assistant` (a text turn) and `ref`. An unrecognised
     line is skipped. A user turn is ADMITTED, not filtered: an unflagged user
     record whose text blocks pass `_is_typed_text`; anything else, including a
-    shape this hook has never seen, is dropped."""
+    shape this hook has never seen, is dropped.
+
+    `directories` takes the working directory of every record, whatever its type or flags: a tool result
+    carries the directory its command ended in."""
     events: list[tuple[str, str]] = []
     for line in lines:
         if time.monotonic() > deadline:
@@ -1847,6 +1991,8 @@ def _claude_records(lines: list[str], deadline: float) -> list[tuple[str, str]]:
             record = json.loads(line)
         except ValueError:
             continue
+        if directories is not None and isinstance(record, dict):
+            directories.note(record)
         if not isinstance(record, dict) or record.get("type") not in {"user", "assistant"}:
             continue
         message = record.get("message")
@@ -1874,8 +2020,12 @@ def _claude_records(lines: list[str], deadline: float) -> list[tuple[str, str]]:
     return events
 
 
-def _codex_records(lines: list[str], deadline: float) -> list[tuple[str, str]]:
-    """Codex rollout JSONL (`response_item` records), as the same events."""
+def _codex_records(
+    lines: list[str], deadline: float, directories: _Directories | None = None
+) -> list[tuple[str, str]]:
+    """Codex rollout JSONL (`response_item` records), as the same events.
+
+    `directories` takes the working directory of every `turn_context` record."""
     events: list[tuple[str, str]] = []
     for line in lines:
         if time.monotonic() > deadline:
@@ -1884,6 +2034,8 @@ def _codex_records(lines: list[str], deadline: float) -> list[tuple[str, str]]:
             record = json.loads(line)
         except ValueError:
             continue
+        if directories is not None and isinstance(record, dict):
+            directories.note(record)
         payload = record.get("payload") if isinstance(record, dict) else None
         if not isinstance(record, dict) or record.get("type") != "response_item":
             continue
@@ -1916,10 +2068,15 @@ def _cut_at_word(text: str, limit: int) -> str:
     return (head[:space] if space > 0 else head[:limit]).rstrip()
 
 
-def _conversation_from_transcript(path: str, prompt: str) -> dict | None:
+def _conversation_from_transcript(
+    path: str, prompt: str, directories: _Directories | None = None
+) -> dict | None:
     """The bounded conversation for one prompt, from the client's transcript, or
     `None`: no path, an unreadable file, an unrecognised format, a spent budget
     or any error. Never partial, never raises, writes nothing.
+
+    `directories`, when given, takes the working directories that the same read found (`_tail_events`),
+    also when there is no conversation to return, and is emptied when the read fails.
 
     `recent` is the human user turns and each turn's FINAL assistant text,
     oldest first, before the current prompt; `refs` the pages Evermatter read calls
@@ -1929,12 +2086,7 @@ def _conversation_from_transcript(path: str, prompt: str) -> dict | None:
         return None
     deadline = time.monotonic() + CONVERSATION_BUDGET_SECONDS
     try:
-        lines = _transcript_tail_lines(path)
-        if time.monotonic() > deadline:
-            return None
-        events = _codex_records(lines, deadline)
-        if not events:
-            events = _claude_records(lines, deadline)
+        events = _tail_events(path, deadline, directories)
         entries: list[dict] = []
         pending = ""
         refs: list[str] = []
@@ -1973,6 +2125,8 @@ def _conversation_from_transcript(path: str, prompt: str) -> dict | None:
             conversation["refs"] = newest_first
         return conversation
     except Exception:  # noqa: BLE001 - the hook must never break prompt submission
+        if directories is not None:
+            directories.clear()
         return None
 
 
@@ -1980,14 +2134,19 @@ def _conversation_ladder(
     attribution: dict | None, conversation: dict | None
 ) -> list[tuple[dict | None, dict]]:
     """`(conversation, attribution)` pairs to try, in order: everything first;
-    then once without the conversation, for a service that predates it; then the
-    attribution ladder's own reductions. Without a conversation this is exactly
-    `_attribution_ladder`."""
+    then without `repositories`, for a service that predates it (it still reads
+    the conversation, which is older); then once without the conversation, for a
+    service that predates it; then the attribution ladder's own reductions.
+    Without a conversation this is exactly `_attribution_ladder`."""
     ladder = _attribution_ladder(attribution)
     steps: list[tuple[dict | None, dict]] = []
+    skipped = 0
     if conversation:
         steps.append((conversation, ladder[0]))
-    steps.extend((None, extra) for extra in ladder)
+        if "repositories" in ladder[0]:
+            steps.append((conversation, ladder[1]))
+            skipped = 1  # the conversation-less request keeps what the one above dropped
+    steps.extend((None, extra) for extra in ladder[skipped:])
     return steps
 
 
@@ -2011,11 +2170,16 @@ def _parse_packet(payload) -> dict | None:
 _IDENTITY_FIELDS = ("repository", "workspace")
 
 
-def _without_identity(step: tuple[dict | None, dict]) -> list[tuple[dict | None, dict]]:
-    """`step` again without `_IDENTITY_FIELDS`, or nothing when it sent none of them."""
+def _older_service_steps(step: tuple[dict | None, dict]) -> list[tuple[dict | None, dict]]:
+    """`step` again for a service that is behind: first without `repositories`, the newest field, then also
+    without `_IDENTITY_FIELDS`. A step is left out when it would repeat the one before it."""
     sent, extra = step
-    reduced = {key: value for key, value in extra.items() if key not in _IDENTITY_FIELDS}
-    return [(sent, reduced)] if reduced != extra else []
+    steps: list[tuple[dict | None, dict]] = []
+    for dropped in (("repositories",), ("repositories", *_IDENTITY_FIELDS)):
+        reduced = {key: value for key, value in extra.items() if key not in dropped}
+        if reduced != (steps[-1][1] if steps else extra):
+            steps.append((sent, reduced))
+    return steps
 
 
 def _fetch_packet_via_rest(
@@ -2051,10 +2215,12 @@ def _fetch_packet_via_rest(
 
     `retry=False` sends one request, as given, and no ladder step or smaller-cap
     retry. Native activation's session-context fetch runs before every prompt, so
-    it gets a single further request, only when the service answers 400: the same
-    body without the identity fields `repository` and `workspace`, which a service
-    one release behind refuses and every later field it knows. Both requests share
-    `timeout`.
+    it gets at most two further requests, each only when the service answers 400:
+    the same body without `repositories` (a service that predates it still has the
+    working folder's profile), then without the identity fields `repository` and
+    `workspace`, which a service one release behind refuses and every later field
+    it knows. A session that sends no `repositories` makes the one further request
+    it always did. The requests share `timeout`.
 
     `headers` ride on every request as given. The session fetch names itself with one: a header, never a body
     field, so a service that does not know it ignores it instead of refusing the request with a 400.
@@ -2070,7 +2236,7 @@ def _fetch_packet_via_rest(
     started = time.monotonic()
     steps = _conversation_ladder(attribution, conversation)
     if not retry:
-        steps = steps[:1] + _without_identity(steps[0])
+        steps = steps[:1] + _older_service_steps(steps[0])
     for sent, extra in steps:
         if sent:
             body["conversation"] = sent
@@ -2116,9 +2282,9 @@ def _fetch_packet_via_cli(
     A first map response gets one smaller-cap retry within the original timeout.
     Remembered maps start at the reduced cap; failed retries keep honest local truncation.
 
-    Attribution goes as `--client`/`--session`/`--workspace`/`--repository`; an older CLI
+    Attribution goes as `--client`/`--session`/`--workspace`/`--repository`/`--repositories`; an older CLI
     that does not know one exits non-zero, and the rung then runs again with
-    less (`_attribution_ladder`).
+    less (`_attribution_ladder`), `--repositories` first.
     """
     script = shutil.which("evermatter") or shutil.which("exomem") or shutil.which("kb")
     if not script:
@@ -2136,9 +2302,11 @@ def _fetch_packet_via_cli(
             ),
             *(
                 flag
-                for name in ("client", "session", "workspace", "repository")
+                for name in ("client", "session", "workspace", "repository", "repositories")
                 if step.get(name)
-                for flag in (f"--{name}", str(step[name]))
+                # `repositories` is a list, one repeated flag each; an older CLI exits non-zero on the flag.
+                for value in (step[name] if isinstance(step[name], list) else [step[name]])
+                for flag in (f"--{name}", str(value))
             ),
         ]
         for sent, step in _conversation_ladder(attribution, conversation)
@@ -2565,6 +2733,14 @@ def _capture_rules_text(block: object) -> str:
     if isinstance(rules, str) and rules.strip() and len(rules.strip()) <= _CAPTURE_RULES_MAX_CHARS:
         return rules.strip()
     return ""
+
+
+def _capture_scopes_text(block: object) -> str:
+    """The served lowered-domain list under its own header, or `""` when the packet carries none or it is over its bound."""
+    say = block.get("say") if isinstance(block, dict) else None
+    if not isinstance(say, str) or not say.strip() or len(say.strip()) > _CAPTURE_SCOPES_MAX_CHARS:
+        return ""
+    return f"{_CAPTURE_SCOPES_HEADER}\n{say.strip()}"
 
 
 def _owed_vocabulary_delta(packet: dict, session_id: str) -> tuple[dict | None, bool]:
@@ -3109,6 +3285,17 @@ def _subject_records_lines(block: object) -> tuple[list[str], int]:
     return lines, max(0, omitted - sum(entry.get("state") == "omitted" for entry in entries))
 
 
+def _whole_lines_kept(lines: list[str], max_chars: int, marker_room: int) -> int:
+    """How many of ``lines``, from the first, fit whole under ``max_chars`` with ``marker_room`` left for a marker."""
+    kept = used = 0
+    for line in lines:
+        if used + len(line) + (1 if kept else 0) + marker_room > max_chars:
+            break
+        used += len(line) + (1 if kept else 0)
+        kept += 1
+    return kept
+
+
 def _cut_whole_lines(lines: list[str], unlisted: int, max_chars: int, *, leading: int, none_shown) -> str:
     """``lines`` cut to whole lines under ``max_chars``, with a last line counting what none shows.
 
@@ -3116,13 +3303,7 @@ def _cut_whole_lines(lines: list[str], unlisted: int, max_chars: int, *, leading
     the block's own state rather than items. When no whole line fits, ``none_shown`` spells one short line that says
     how many items there are (or "" for none).
     """
-    marker_room = len(f"- … {len(lines) + unlisted} more not shown.") + 1
-    kept, used = [], 0
-    for line in lines:
-        if used + len(line) + (1 if kept else 0) + marker_room > max_chars:
-            break
-        used += len(line) + (1 if kept else 0)
-        kept.append(line)
+    kept = lines[:_whole_lines_kept(lines, max_chars, len(f"- … {len(lines) + unlisted} more not shown.") + 1)]
     if not kept:
         count = none_shown(len(lines) - leading + unlisted)
         return count if count and len(count) <= max_chars else ""
@@ -3146,10 +3327,16 @@ def _format_subject_records_block(block: object, max_chars: int) -> str:
 #: The agenda's share of the render ceiling, one part in this many; it mirrors the server's reserve
 #: (`agenda.RESERVE_SHARE`, pinned by a test) so the hook shows what the server held room for and no more.
 _AGENDA_SHARE = 4
+#: The follow-ups' own room on a busy day, in tenths of the agenda's share; it mirrors `agenda.FOLLOW_UP_TENTHS`.
+_AGENDA_FOLLOW_UP_TENTHS = 7
 #: The agenda block's row parts in their order, and its list of ended titles. This file runs without the package,
 #: so it keeps its own copy of `agenda.PARTS` and `agenda.ENDED`, which a test pins.
 _AGENDA_PARTS = ("today", "waiting", "overdue", "next_days")
 _AGENDA_ENDED = "ended_open"
+#: The part of agreed follow-ups with no date, which `agenda.AGREED_UNDATED` names; the same test pins it.
+_AGENDA_AGREED = "agreed_undated"
+#: What each line of the rendered agenda is, so the cut counts row lines only and names follow-ups apart.
+_AGENDA_HEAD, _AGENDA_PART, _AGENDA_MOVE, _AGENDA_FOLLOW, _AGENDA_DATED = "head", "part", "move", "follow-up", "dated"
 
 
 def _agenda_row_text(row: dict) -> str:
@@ -3159,24 +3346,67 @@ def _agenda_row_text(row: dict) -> str:
     """
     title = json.dumps(str(row.get("title") or ""), ensure_ascii=False)
     place = f" in {json.dumps(str(row['in']), ensure_ascii=False)}" if row.get("in") else ""
-    facts = "; ".join(
-        f"{label} {row[key]}" for key, label in (("state", "state"), ("starts", "starts"), ("ends", "ends"), ("due", "due"))
-        if row.get(key))
-    return f"{title}{place}" + (f" ({facts})" if facts else "") + (f" [{row['id']}]" if row.get("id") else "")
+    facts = [
+        f"{label} {row[key]}" for key, label in (("state", "state"), ("starts", "starts"), ("ends", "ends"), ("due", "due"),
+                                                 ("deferred_until", "was put off until"))
+        if row.get(key)]
+    if row.get("deferral_note"):
+        facts.append(f"their words {json.dumps(str(row['deferral_note']), ensure_ascii=False)}")
+    return (f"{title}{place}" + (f" ({'; '.join(facts)})" if facts else "")
+            + (f" [{row['id']}]" if row.get("id") else ""))
 
 
-def _agenda_tally(block: dict) -> str:
+def _gap_count(found: object) -> int:
+    """A gap's count: the block collapses a gap's names to this count under a short cap."""
+    if isinstance(found, dict):
+        return sum(value for value in found.values() if type(value) is int)
+    if isinstance(found, list):
+        return len(found)
+    return found if type(found) is int else 0
+
+
+_GAP_COLLECTION = "Records collection"
+_AGENDA_MOVE_LABEL = "agenda follow-up rule"
+_AGENDA_MOVE_PREFIX = f"- {_AGENDA_MOVE_LABEL}:"
+
+
+def _follow_up_gaps(part: dict) -> list[tuple[int, str, str, str]]:
+    """What the follow-ups part could not check: (count, noun, phrase, short phrase) for each gap that holds any."""
+    gaps = part["gaps"] if isinstance(part.get("gaps"), dict) else {}
+    records = gaps.get("follow_ups_in_records")
+    return [gap for gap in (
+        (_gap_count(gaps.get("owner_not_declared")), "agreed item", "in plans that do not say whose items they are",
+         "of no declared owner"),
+        (_gap_count(gaps.get("unknown_commitment")), "item", "with an unknown commitment value",
+         "of unknown commitment"),
+        (_gap_count(records.get("collections") if isinstance(records, dict) else records), _GAP_COLLECTION,
+         "keeping follow-ups in rows", "of follow-ups"),
+    ) if gap[0]]
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun if count == 1 else noun + 's'}"
+
+
+def _agenda_tally(block: dict, *, follow_ups: bool = True) -> str:
+    """The counts, follow-ups and their unchecked gaps included: a short ceiling keeps only this line."""
     counts = block["counts"] if isinstance(block.get("counts"), dict) else {}
-    return ", ".join(f"{counts[part]} {part.replace('_', ' ')}" for part in (*_AGENDA_PARTS, _AGENDA_ENDED)
-                     if counts.get(part))
+    tally = [f"{counts[part]} {part.replace('_', ' ')}" for part in (*_AGENDA_PARTS, _AGENDA_ENDED) if counts.get(part)]
+    if not follow_ups:
+        return ", ".join(tally)
+    if type(counts.get(_AGENDA_AGREED)) is int and counts[_AGENDA_AGREED]:
+        tally.append(_plural(counts[_AGENDA_AGREED], "follow-up") + " for you")
+    part = block[_AGENDA_AGREED] if isinstance(block.get(_AGENDA_AGREED), dict) else {}
+    tally += [f"{_plural(found, noun)} {short} not checked" for found, noun, _, short in _follow_up_gaps(part)]
+    return ", ".join(tally)
 
 
-def _agenda_heading(block: dict, *, compact: bool = False) -> str:
+def _agenda_heading(block: dict, *, compact: bool = False, follow_ups: bool = True) -> str:
     if block.get("available") is False:
         if compact:
             return "- agenda: unavailable."
         return _packet_line("agenda (unavailable)", str(block.get("reason") or "it could not be read"), "")
-    tally = _agenda_tally(block)
+    tally = _agenda_tally(block, follow_ups=follow_ups)
     unchecked = block["unchecked"] if isinstance(block.get("unchecked"), dict) else {}
 
     def detail(found: list | int) -> str | int:
@@ -3191,50 +3421,150 @@ def _agenda_heading(block: dict, *, compact: bool = False) -> str:
     return _packet_line("agenda", head + ". File collections unchecked.", "")
 
 
-def _agenda_lines(block: dict) -> tuple[list[str], int]:
-    """The agenda heading, each item on its own line, and the number of items the server did not include."""
-    lines = [_agenda_heading(block)]
+def _agenda_follow_up_header(block: dict, part: dict, *, compact: bool = False) -> str:
+    """The follow-ups' count with the gaps folded in: a hook client skips `recall_context`, so it sees a gap here.
+    In short room the gaps show as a count of items and of collections, with no reason."""
+    counts = block["counts"] if isinstance(block.get("counts"), dict) else {}
+    count = counts.get(_AGENDA_AGREED) if type(counts.get(_AGENDA_AGREED)) is int else 0
+    gaps = _follow_up_gaps(part)
+    if not count and not gaps:
+        return ""
+    if compact:
+        rows = sum(found for found, noun, _, _ in gaps if noun != _GAP_COLLECTION)
+        held = sum(found for found, noun, _, _ in gaps if noun == _GAP_COLLECTION)
+        unchecked = " and ".join(_plural(found, noun) for found, noun in ((rows, "item"), (held, "collection")) if found)
+    else:
+        unchecked = ", ".join(f"{_plural(found, noun)} {text}" for found, noun, text, _ in gaps)
+    return _packet_line("agenda", f"follow-ups for you: {count}" + (
+        f"; not checked: {unchecked}" if gaps else ""), "")
+
+
+def _agenda_lines(block: dict) -> tuple[list[str], list[str], int]:
+    """The agenda's lines, what each line is, and the number of dated items the server did not include.
+
+    The heading leads, then the dated lines, then the follow-ups' header, `move`, the first follow-up, the owner ask
+    and the other follow-ups. The dated lines come first because the session context cuts this text again from the
+    end. `_format_agenda_block` cuts the dated lines and the follow-ups' lines apart.
+    """
+    lines, kinds = [_agenda_heading(block)], [_AGENDA_HEAD]
     if block.get("available") is False:
-        return lines, 0
-    for part in _AGENDA_PARTS:
-        for row in block.get(part) or ():
+        return lines, kinds, 0
+    for name in _AGENDA_PARTS:
+        for row in block.get(name) or ():
             if isinstance(row, dict):
-                lines.append(_packet_line(f"agenda {part.replace('_', ' ')}", _agenda_row_text(row), ""))
+                lines.append(_packet_line(f"agenda {name.replace('_', ' ')}", _agenda_row_text(row), ""))
+                kinds.append(_AGENDA_DATED)
     ended = [str(title) for title in block.get(_AGENDA_ENDED) or ()]
     if ended:
         lines.append(_packet_line("agenda ended but open", "; ".join(json.dumps(title, ensure_ascii=False) for title in ended), ""))
+        kinds.append(_AGENDA_DATED)
+    part = block[_AGENDA_AGREED] if isinstance(block.get(_AGENDA_AGREED), dict) else {}
+    follow_ups = [_packet_line("agenda follow-up", _agenda_row_text(row), "")
+                  for row in part.get("rows") or () if isinstance(row, dict)]
+    header = _agenda_follow_up_header(block, part)
+    if header:
+        lines.append(header)
+        kinds.append(_AGENDA_PART)
+    if follow_ups and part.get("move"):
+        lines.append(_packet_line(_AGENDA_MOVE_LABEL, str(part["move"]), ""))
+        kinds.append(_AGENDA_MOVE)
+    lines += follow_ups[:1]
+    kinds += [_AGENDA_FOLLOW] * len(follow_ups[:1])
+    if part.get("declare"):
+        lines.append(_packet_line("agenda follow-up owners", str(part["declare"]), ""))
+        kinds.append(_AGENDA_PART)
+    lines += follow_ups[1:]
+    kinds += [_AGENDA_FOLLOW] * len(follow_ups[1:])
     cut = block["cut"] if isinstance(block.get("cut"), dict) else {}
-    return lines, cut["rows"] if type(cut.get("rows")) is int else 0
+    return lines, kinds, cut["rows"] if type(cut.get("rows")) is int else 0
 
 
-def _format_agenda_block(block: object, max_chars: int) -> str:
-    """`_agenda_lines` cut to whole lines under ``max_chars``, with a last line counting what none shows.
+def _agenda_not_shown(follow_ups: int, dated: int) -> str:
+    """The row lines a cut dropped, with follow-ups named apart from dated items (or "" for none)."""
+    return " and ".join(
+        f"{count} {noun if count == 1 else noun + 's'}"
+        for count, noun in ((follow_ups, "follow-up"), (dated, "dated item")) if count)
 
-    The server has already cut the block to its reserve; this is the hook's own render ceiling. When no whole line
-    fits, one short line still says the agenda holds items.
+
+def _agenda_in_room(packet: dict, max_chars: int, room: int) -> str:
+    """The packet's agenda at its share of ``max_chars``, with the follow-ups' own share on top, inside ``room``."""
+    share = max_chars // _AGENDA_SHARE
+    limit = min(share, max(room, 0))
+    return _format_agenda_block(packet.get("agenda"), limit, min(share * _AGENDA_FOLLOW_UP_TENTHS // 10, max(room - limit, 0)))
+
+
+def _format_agenda_block(block: object, max_chars: int, follow_up_chars: int = 0) -> str:
+    """`_agenda_lines` cut to whole lines under ``max_chars``, with a last line counting the row lines none shows.
+
+    The heading and the dated lines fit first, as if no follow-up existed. The follow-ups' lines then take the room
+    they leave, and at least ``follow_up_chars`` even past ``max_chars``, as the server's block does.
+
+    The server has already cut the block to its reserve; this is the hook's own render ceiling. `move` goes with the
+    first follow-up, since a rule for rows the reader cannot see is noise. When no whole line fits, one short line
+    still says the agenda holds items.
     """
     if not isinstance(block, dict):
         return ""  # no agenda in the packet: a caller that is not the owner, or an older service
-    lines, unlisted = _agenda_lines(block)
+    lines, kinds, unlisted = _agenda_lines(block)
 
-    def no_rows_shown(items: int) -> str:
-        heading = _agenda_heading(block, compact=True)
-        if items:
-            counted = heading + f" {items} dated {'item' if items == 1 else 'items'} not shown."
-            if len(counted) <= max_chars:
-                return counted
-        if len(heading) <= max_chars:
-            return heading
-        if block.get("available") is False:
-            return "- agenda: unavailable."
-        tally = _agenda_tally(block)
-        if tally:
-            brief = f"- agenda: {tally}. Check incomplete."
-            if len(brief) <= max_chars:
-                return brief
-        return "- agenda: check incomplete."
+    def unseen(kept: list[str]) -> str:
+        return _agenda_not_shown(kinds.count(_AGENDA_FOLLOW) - kept.count(_AGENDA_FOLLOW),
+                                 kinds.count(_AGENDA_DATED) - kept.count(_AGENDA_DATED) + unlisted)
 
-    return _cut_whole_lines(lines, unlisted, max_chars, leading=1, none_shown=no_rows_shown)
+    worst = unseen([])
+
+    def marker(text: str) -> int:
+        return len(f"- … {text} not shown.") + 1 if text else 0
+
+    def fit(dated_marker: int) -> list[tuple[str, str]]:
+        """The heading and dated lines that fit ``max_chars``, then the follow-ups' lines that fit their room."""
+        dated = [number for number, kind in enumerate(kinds) if kind in (_AGENDA_HEAD, _AGENDA_DATED)]
+        dated = dated[:_whole_lines_kept([lines[number] for number in dated], max_chars, dated_marker)]
+        if not dated:
+            return []
+        own = [number for number, kind in enumerate(kinds) if kind not in (_AGENDA_HEAD, _AGENDA_DATED)]
+        left = max(max_chars - sum(len(lines[number]) + 1 for number in dated), follow_up_chars)
+        own = own[:_whole_lines_kept([lines[number] for number in own], left, marker(worst))]
+        return [(lines[number], kinds[number]) for number in sorted([*dated, *own])]
+
+    kept: list[tuple[str, str]] = []
+    on_dates = kinds.count(_AGENDA_DATED) + unlisted
+    if follow_up_chars and on_dates and _AGENDA_PART in kinds:
+        # The part's header counts the follow-ups, so the heading leaves them out: the dated lines then get exactly
+        # the room that they get with no follow-up.
+        whole, lines[0] = lines[0], _agenda_heading(block, follow_ups=False)
+        header = kinds.index(_AGENDA_PART)
+        tries = []
+        for compact in (False, True):
+            lines[header] = _agenda_follow_up_header(block, block[_AGENDA_AGREED], compact=compact)
+            tries.append(fit(marker(_agenda_not_shown(0, on_dates))))
+        # The gaps lose their reasons only when that shows one more line, such as the owner ask.
+        kept = max(tries, key=len)
+        if _AGENDA_PART not in [kind for _, kind in kept]:
+            kept, lines[0] = [], whole
+    # With no header shown, the heading is the only line that counts the follow-ups.
+    kept = kept or fit(marker(worst))
+    if _AGENDA_FOLLOW not in [kind for _, kind in kept]:
+        kept = [(line, kind) for line, kind in kept if kind != _AGENDA_MOVE]
+    if kept:
+        missing = unseen([kind for _, kind in kept])
+        return "\n".join([line for line, _ in kept] + ([f"- … {missing} not shown."] if missing else []))
+    heading = _agenda_heading(block, compact=True)
+    if worst:
+        counted = heading + f" {worst} not shown."
+        if len(counted) <= max_chars:
+            return counted
+    if len(heading) <= max_chars:
+        return heading
+    if block.get("available") is False:
+        return "- agenda: unavailable." if len("- agenda: unavailable.") <= max_chars else ""
+    tally = _agenda_tally(block)
+    if tally:
+        brief = f"- agenda: {tally}. Check incomplete."
+        if len(brief) <= max_chars:
+            return brief
+    last = "- agenda: check incomplete."
+    return last if len(last) <= max_chars else ""
 
 
 def _record_row_text(row: dict) -> str:
@@ -3248,8 +3578,14 @@ def _record_row_text(row: dict) -> str:
     values = ", ".join(
         f"{name}={json.dumps(value, ensure_ascii=False)}"
         for name, value in (row["values"].items() if isinstance(row.get("values"), dict) else ()))
-    changed = f" (changed {row['changed']})" if row.get("changed") else ""
-    return f"{label}: {values}{changed}" if values else f"{label}{changed}"
+    changed = ""
+    if row.get("changed"):
+        # `at_or_before`: the time is the legacy import's, which only bounds the row's last change.
+        bound = "at or before " if row.get("changed_basis") == "at_or_before" else ""
+        changed = f"changed {bound}{row['changed']}"
+    facts = ", ".join(part for part in (f"id {row['id']}" if row.get("id") else "", changed) if part)
+    facts = f" ({facts})" if facts else ""
+    return f"{label}: {values}{facts}" if values else f"{label}{facts}"
 
 
 def _records_lines(block: object) -> tuple[list[str], int]:
@@ -3501,9 +3837,13 @@ def _skill_line(item: dict) -> str:
     longer than it was counted could be dropped here and never offered again. This standalone hook cannot import
     the service, so a parity test keeps the two in step. An item with no kind is a skill.
     """
-    name, summary, ref = (" ".join(str(item.get(key) or "").split()) for key in ("name", "summary", "ref"))
+    name, summary, when, ref = (
+        " ".join(str(item.get(key) or "").split()) for key in ("name", "summary", "when", "ref")
+    )
     kind = "collection" if item.get("kind") == "collection" else "skill"
     text = f"- {kind} {name}: {summary}" if summary else f"- {kind} {name}"
+    if when:
+        text = f"{text} (when: {when})"
     return f"{text} [{ref}]" if ref else text
 
 
@@ -3563,14 +3903,18 @@ def _format_skills_block(block: object) -> str:
     if not isinstance(block, dict):
         return ""
     parts: list[str] = []
-    ready = block.get("state") == "ready"
-    lines = _skill_lines(block.get("items")) if ready else []
-    names = _skill_names_line(block) if ready else ""
+    # A `behind` block lists what the service holds and says that a recent skill write may be missing from it.
+    listed = block.get("state") in ("ready", "behind")
+    lines = _skill_lines(block.get("items")) if listed else []
+    names = _skill_names_line(block) if listed else ""
+    note = " ".join(str(block.get("note") or "").split()) if block.get("state") == "behind" else ""
     if lines or names:
         advice = " ".join(str(block.get("advice") or "").split()) or _SKILLS_FALLBACK_ADVICE
         omitted = block.get("omitted")
         tail = [f"- skills and collections: {omitted} more not listed."] if type(omitted) is int and omitted > 0 else []
         parts.extend([_SKILLS_FRAME + advice, *lines, *([names] if names else []), *tail])
+    if note:
+        parts.append(f"- skills: {note}")
     turn = _skill_lines(block.get("turn_items"))
     if turn:
         parts.extend([_SKILLS_TURN_HEADER, *turn])
@@ -3610,10 +3954,23 @@ def _format_domain_profiles_block(block: object) -> str:
             continue
         label = str(entry.get("label") or entry.get("domain") or "")
         for item in entry.get("lines") or ():
-            text = str(item.get("text") or "")
-            if item.get("review_due"):
-                text += f" (review due {item['review_due']})"
-            lines.append(_packet_line(f"profile {label}", text, str(item.get("ref") or "")))
+            lines.append(item_line(label, item))
+    pieces = [
+        definition_text(item) for item in block.get("category_definitions") or ()
+        if isinstance(item, dict) and item.get("category") and item.get("definition")
+    ]
+    if pieces:
+        lines.append(DEFINITIONS_FRAME + DEFINITIONS_SEPARATOR.join(pieces))
+    # Omission notices have their own room even when profile lines fill the service budget.
+    dropped = block.get("definitions_omitted")
+    if type(dropped) is int and dropped > 0:
+        noun = "definition" if dropped == 1 else "definitions"
+        left_out.append(
+            f"- profile definitions: {dropped} category {noun} not shown. "
+            "Use inspect_memory with operation=schema.inspect. "
+            "In arguments, pass subject=categories and the page's registry_scope. "
+            "If the scope is unknown, leave the meaning unresolved."
+        )
     omitted = block.get("omitted")
     for entry in omitted if isinstance(omitted, list) else ():
         if isinstance(entry, dict) and entry.get("ref"):
@@ -3639,6 +3996,27 @@ def register_line(label: str, keys: Iterable[object], omitted: object) -> str:
     body = "; ".join(f"{name}: {', '.join(found)}" for name, found in groups.items()) or "empty"
     more = f" (+{omitted} more)" if type(omitted) is int and omitted > 0 else ""
     return " ".join(f"- register {label}: {body}{more}".split())
+
+
+DEFINITIONS_FRAME = '- profile definitions: '
+DEFINITIONS_SEPARATOR = '; '
+
+
+def item_line(label: str, item: Mapping[str, Any]) -> str:
+    """One profile line shared by the budget and the standalone hook."""
+    marker = f" (review due {item['review_due']})" if item.get("review_due") else ""
+    keys = item.get("categories")
+    categories = f"[{', '.join(map(str, keys))}] " if isinstance(keys, list) and keys else ""
+    fields = (label, f"{categories}{item.get('text') or ''}{marker}", str(item.get("ref") or ""))
+    kind, body, handle = (" ".join(field.split()) for field in fields)
+    return f"- profile {kind}: {body} [{handle}]" if handle else f"- profile {kind}: {body}"
+
+
+def definition_text(item: Mapping[str, Any]) -> str:
+    """Show which lines use a page-specific definition."""
+    skill = f" (skill {item['skill']})" if item.get("skill") else ""
+    refs = " ".join(f"[{ref}]" for ref in item.get("refs") or ())
+    return " ".join(f"{item['category']}: {item['definition']}{skill} {refs}".split())
 # END GENERATED DOMAIN REGISTER DISPLAY
 
 
@@ -3754,6 +4132,104 @@ def _format_positions_block(block: object) -> str:
     return "\n".join([f"- positions: {about}" if about else "- positions:", *lines, *tail, *([note] if note else [])])
 
 
+_SAY_MAX_CHARS = 240  # read_next_action.MAX_CHARS: the server bounds every move's sentence by it
+
+
+def _next_action_text(packet: dict, room: int) -> str:
+    """The move's sentence, followed by its call when the move carries arguments; "" when that does not fit ``room``.
+
+    A move with arguments tells the agent to run a call "with these args", so its sentence never goes without them.
+    """
+    move = packet.get("next_action") or {}
+    say = str(move.get("say") or "")
+    if not say or len(say) > min(_SAY_MAX_CHARS, room):
+        return ""
+    tool, args = move.get("tool"), move.get("args")
+    if not (tool and isinstance(args, dict) and args):
+        return say
+    call = f"{say} {tool} {json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(',', ':'))}"
+    return call if len(call) <= room else ""
+
+
+#: The most a vault may set for `budgets.standing_rules_max_chars` (`activation_conventions.BUDGET_BOUNDS`, pinned by a
+#: test): the service bounds the block's lines and refs to the vault's value, so this caps only a malformed block.
+_STANDING_RULES_MAX_CHARS = 8000
+
+
+def _rule_line(item: dict) -> str:
+    """One rule in force and the entry it replaced, written exactly as the service's `standing_rules.item_line` counts them."""
+    # nosemgrep: ep-word-set -- the standing-rules block's closed wire fields
+    date, title, text, ref = (" ".join(str(item.get(key) or "").split()) for key in ("date", "title", "text", "ref"))
+    dated = f"{date}, " if date else ""
+    line = f"- rule ({dated}{title}): {text} [{ref}]"
+    replaced = item.get("replaced")
+    if isinstance(replaced, dict) and replaced.get("text"):
+        # nosemgrep: ep-word-set -- the standing-rules block's closed wire fields
+        was_date, was_text, was_ref = (" ".join(str(replaced.get(key) or "").split()) for key in ("date", "text", "ref"))
+        was = f" ({was_date})" if was_date else ""
+        others = replaced.get("more")
+        more = f" (+{others} more)" if isinstance(others, int) and others > 0 else ""
+        line += f"\n  replaced{was}: {was_text} [{was_ref}]{more}"
+    return line
+
+
+def _rules_overflow_line(refs: list[str], omitted: int) -> str:
+    """The line for the rules left out, written exactly as the service's `standing_rules.overflow_line` writes it."""
+    if not refs:
+        return f"- rules not shown: {omitted} more"
+    more = f" (+{omitted} more)" if omitted else ""
+    return f"- rules not shown, read by ref: {', '.join(f'[{ref}]' for ref in refs)}{more}"
+
+
+def _rules_state_line(block: dict) -> str:
+    """The line that says the block is not the whole, so a rule the service did not read never reads as none."""
+    # nosemgrep: ep-word-set -- the standing-rules block's closed states that say the block is not the whole
+    state = block.get("state")
+    if state not in ("partial", "unavailable"):
+        return ""
+    reason = " ".join(str(block.get("reason") or "").split())[:_POSITIONS_REASON_MAX_CHARS]
+    because = f" ({reason})" if reason else ""
+    return f"- rules in force {state}{because}: rules may exist that are not shown; search before you treat one as absent"
+
+
+def _format_standing_rules_block(block: object) -> str:
+    """The rules in force on the turn's leads under the service's framing line; nothing for a block with no rule.
+
+    The header says whether a later change was checked. The refs of the rules that did not fit and a count of the rest
+    follow the lines within the block's own bound, and a partial or unavailable block ends with a line that says so,
+    even when it carries no rule.
+    """
+    # nosemgrep: ep-word-set, ep-word-membership -- the standing-rules block's closed states that render
+    if not isinstance(block, dict) or block.get("state") not in ("ready", "partial", "unavailable"):
+        return ""
+    note = _rules_state_line(block)
+    lines, used = [], 0
+    for item in block.get("items") or ():
+        if not isinstance(item, dict) or not item.get("text"):
+            continue
+        line = _rule_line(item)
+        if used + len(line) + 1 > _STANDING_RULES_MAX_CHARS:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    refs = [" ".join(str(ref).split()) for ref in block.get("overflow_refs") or () if isinstance(ref, str) and ref.strip()]
+    omitted = block.get("omitted") if isinstance(block.get("omitted"), int) and block["omitted"] > 0 else 0
+    shown: list[str] = []
+    for ref in refs:
+        if used + len(_rules_overflow_line([*shown, ref], 0)) + 1 > _STANDING_RULES_MAX_CHARS:
+            break
+        shown.append(ref)
+    unseen = len(refs) - len(shown) + omitted
+    if not lines and not shown and not unseen:
+        return note
+    tail = [_rules_overflow_line(shown, unseen)] if shown or unseen else []
+    # nosemgrep: ep-word-set -- the block's closed supersession values
+    checked = "checked" if block.get("supersession") == "checked" else "unchecked"
+    about = " ".join(str(block.get("about") or "").split())
+    header = f"- rules in force (supersession {checked}):" + (f" {about}" if about else "")
+    return "\n".join([header, *lines, *tail, *([note] if note else [])])
+
+
 def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, last_stance: str = "") -> tuple[str, bool, bool, bool]:
     """Keep reset and standing data before optional routes, with one supplied move last.
 
@@ -3765,13 +4241,15 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     reset = _METHOD_RESET_LINE if methods.get("reset") else ""
     if len(reset) > max_chars:
         return "", False, False, False
-    action = str((packet.get("next_action") or {}).get("say") or "")
-    if not action and (packet.get("turn_slice") or {}).get("state") == "empty":
+    action_room = max_chars - len(reset) - (1 if reset else 0)
+    action = _next_action_text(packet, action_room)
+    if not action and not (packet.get("next_action") or {}).get("say") and (
+            (packet.get("turn_slice") or {}).get("state") == "empty"):
         action = _COMPAT_NEXT_ACTION.get("slice_empty", "")
-    action = action if len(action) <= min(240, max_chars - len(reset) - (1 if reset else 0)) else ""
+        action = action if len(action) <= min(_SAY_MAX_CHARS, action_room) else ""
     room = max_chars - len(action) - (1 if action else 0) - len(reset) - (1 if reset else 0)
     # The agenda is retrieved memory like the map, so its lines come out of the same ceiling, before the map's.
-    agenda_text = _format_agenda_block(packet.get("agenda"), min(max_chars // _AGENDA_SHARE, max(room - 1, 0)))
+    agenda_text = _agenda_in_room(packet, max_chars, room - 1)
     room -= len(agenda_text) + (1 if agenda_text else 0)
     # The service records an upkeep item delivered when it attaches it, so it claims room before the map's floor:
     # a map with no room keeps the old token and arrives on the next prompt, while a dropped item is lost.
@@ -3798,11 +4276,12 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     profiles_text = _format_domain_profiles_block(packet.get("domain_profiles"))
     registers_text = _format_domain_registers_block(packet.get("domain_registers"))
     positions_text = _format_positions_block(packet.get("positions"))
+    rules_text = _format_standing_rules_block(packet.get("standing_rules"))
     # The positions lead, after the fixed protocol reset, as they lead the service's response. Replays of that response
     # on a leading yes/no question opened every first answer with the person's position when its block came first,
-    # and in 1 of 8 when it came last. Do not move it back.
+    # and in 1 of 8 when it came last. Do not move it back. The rules in force follow them, as in the response.
     parts = (
-        reset, positions_text, agenda_text, stance_text, upkeep, skills_text, profiles_text, registers_text, text, task, turn, tally,
+        reset, positions_text, rules_text, agenda_text, stance_text, upkeep, skills_text, profiles_text, registers_text, text, task, turn, tally,
         current, action,
     )
     return "\n".join(part for part in parts if part), complete, stance_complete, shown
@@ -3828,14 +4307,14 @@ def _format_session_context(
     Returns the block, whether the map rendered whole, whether the stance did, and whether the map reached the
     agent in any form. The last decides the token: a token names the map held, and the service then answers it
     `unchanged`, so a changed map must not be acknowledged unseen. Room goes first to an upkeep item, which the
-    service records delivered when it attaches it, then to the owner's agenda (at most a quarter of the ceiling), then
+    service records delivered when it attaches it, then to the owner's agenda (`_agenda_in_room`), then
     to the map. A map with no room keeps the old token and comes back on the next prompt. The stance, the skills and the domain profiles and registers have their own bounds, so none takes this room.
     """
     room = max_chars - len(_SESSION_CONTEXT_HEADER)
     upkeep = "\n".join(_bounded_lines(_upkeep_lines(packet), room, header=""))
     room -= len(upkeep) + (1 if upkeep else 0)
     # The empty-turn packet carries the owner's agenda too; it is the day, so it renders each time, before the map.
-    agenda_text = _format_agenda_block(packet.get("agenda"), min(max_chars // _AGENDA_SHARE, max(room - 1, 0)))
+    agenda_text = _agenda_in_room(packet, max_chars, room - 1)
     room -= len(agenda_text) + (1 if agenda_text else 0)
     block = packet["map"]
     stance = packet.get("stance")
@@ -3855,10 +4334,10 @@ def _format_session_context(
     }
     whole = dict(parts)
     if client_max_chars is not None:
-        budget = client_max_chars - len(_CONTEXT_CUT_LINE) - 1
+        budget = client_max_chars - _client_size(_CONTEXT_CUT_LINE) - 1
 
         def shown(without: str | None = None) -> int:
-            return sum(len(text) + 1 for name, text in (("", _SESSION_CONTEXT_HEADER), *parts.items()) if text and name != without)
+            return sum(_client_size(text) + 1 for name, text in (("", _SESSION_CONTEXT_HEADER), *parts.items()) if text and name != without)
 
         if shown() > client_max_chars:
             parts["skills"] = ""
@@ -3870,6 +4349,8 @@ def _format_session_context(
                         parts["map"], complete = _map_floor(block), False
                     continue
                 parts[name] = _fit_lines(parts[name], budget - shown(without=name) - 1)
+                if name == "agenda":
+                    parts[name] = _without_lone_move(parts[name])
                 if name == "stance" and parts["stance"] != whole["stance"]:
                     stance_complete = False
             parts["skills"] = _fit_lines(whole["skills"], budget - shown() - 1)
@@ -3879,16 +4360,31 @@ def _format_session_context(
     return ("\n".join([_SESSION_CONTEXT_HEADER, *body]) if body else ""), complete, stance_complete, held or bool(parts["map"])
 
 
+def _client_size(text: str) -> int:
+    """The size of `text` in the unit the client caps: UTF-8 bytes on Codex, characters on Claude Code.
+
+    Bytes everywhere would leave a person who writes in a non-Latin script a third of the room on Claude Code.
+    """
+    return len(text.encode("utf-8", "surrogatepass")) if _hook_client() == "codex" else len(text)
+
+
 def _fit_lines(text: str, room: int) -> str:
-    """The whole lines of `text` that fit `room`, in order; `""` when none does."""
+    """The whole lines of `text` that fit `room` in the client's unit, in order; `""` when none does."""
     kept: list[str] = []
     used = 0
     for line in text.split("\n") if text else ():
-        if used + len(line) + 1 > room:
+        size = _client_size(line) + 1
+        if used + size > room:
             break
         kept.append(line)
-        used += len(line) + 1
+        used += size
     return "\n".join(kept)
+
+
+def _without_lone_move(text: str) -> str:
+    """The agenda's text without a closing `move` line: the rows that it rules come after it and were cut."""
+    head, _, last = text.rpartition("\n")
+    return head if last.startswith(_AGENDA_MOVE_PREFIX) else text
 
 
 def _map_status(block: dict) -> str:
@@ -3995,7 +4491,7 @@ def _format_working_set_block(packet: dict, max_chars: int, last_generation: str
     if isinstance(packet.get("map"), dict):
         return _format_map_with_slice(packet, max_chars, last_generation)[0]
     # A packet with no map still carries the owner's agenda, which leads as it does beside a map.
-    agenda_text = _format_agenda_block(packet.get("agenda"), max_chars // _AGENDA_SHARE)
+    agenda_text = _agenda_in_room(packet, max_chars, max_chars)
     rest = _format_without_map(packet, max_chars - (len(agenda_text) + 1 if agenda_text else 0))
     return "\n".join(part for part in (agenda_text, rest) if part)
 
@@ -4011,8 +4507,8 @@ def _format_without_map(packet: dict, max_chars: int) -> str:
         if reason == "unresolved":
             return _format_unresolved_block(packet, max_chars)
         return _bounded_block([*_recent_lines(packet), *_upkeep_lines(packet)], max_chars)
-    action = str((packet.get("next_action") or {}).get("say") or "")
-    if action and len(action) <= 240:
+    action = _next_action_text(packet, max_chars)
+    if action:
         block = _bounded_resolved_block(packet, max_chars - len(action) - 1)
         return "\n".join(part for part in (block, action) if part)
     return _bounded_resolved_block(packet, max_chars)
@@ -4862,6 +5358,60 @@ def _refresh_process(
     return result
 
 
+def _entered_another_repository(data: dict) -> bool:
+    """Did this tool call end in a different repository than it began in?
+
+    The call's directory is the payload's `cwd`. The previous one is where the same call began, from the
+    assistant record that names `tool_use_id`: the tool result's own record may already carry the directory the
+    call's `cd` ended in. A transcript that does not name the call falls back to its last directory. No
+    directory to compare, or a call whose directory has no repository key, is no switch: a run of calls in
+    one repository compares equal and fetches nothing. Codex records name no directory per call, so on Codex
+    this compares with the turn's directory and rarely differs.
+    """
+    cwd = str(data.get("cwd") or "")
+    path = str(data.get("transcript_path") or data.get("transcriptPath") or "")
+    if not cwd or not path:
+        return False
+    directories = _transcript_directories(path)
+    previous = directories.began.get(str(data.get("tool_use_id") or ""))
+    if previous is None and directories.visited:
+        previous = directories.visited[-1]
+    if not previous or previous == cwd:
+        return False
+    now = _repository_keys_of([cwd])
+    return bool(now) and now != _repository_keys_of([previous])
+
+
+def _repository_switch_context(data: dict) -> str:
+    """What the session path serves when a tool call entered another repository, to add to that call's result.
+
+    One fetch, only on a switch, through `_fetch_context` as a prompt makes it: the same continuity token, so a
+    profile the session holds comes back `unchanged` and adds nothing, and the same state writes, once the
+    rendered block reached the agent. Everything the reply carries is shown: a changed map, stance or skills
+    block and the capture policy as well as the new repository's profile. The request names the repositories
+    the session touched, the one just entered first (`attribution`); no key, remote or path is shown. Native
+    activation only; `""` otherwise, and never raises.
+
+    A lane's call fetches nothing. The continuity token belongs to the session, so goals shown to a lane would be
+    marked as held and the main agent would never see them.
+    """
+    try:
+        if (
+            os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE")
+            or data.get("agent_id") is not None
+            or _inject_mode() != _MCP_MODE
+            or _PROMINENCE_PRESETS[_prominence()] is None
+            or not _entered_another_repository(data)
+        ):
+            return ""
+        fetched = _fetch_context(str(data.get("session_id") or ""), data, "", session_only=True)
+        if _PROMINENCE_PRESETS[_prominence()] is None:  # the fetch can store the person's saved `off`
+            return ""
+        return "\n".join(text for text in (fetched.policy_text, fetched.block) if text)
+    except Exception:  # noqa: BLE001 - hook must never break a tool call
+        return ""
+
+
 def _refresh_main(args, data: object, deadline: float) -> bool:
     client, home = _hook_client(), _hook_home()
     if not args.refresh and _inject_mode() != _MCP_MODE:
@@ -4986,17 +5536,18 @@ def _cadence_refresh_due() -> bool:
 
 def _bounded_session_fetch(
     session_id: str, cwd: str, continuity: str, max_chars: int, started: float, timeouts_path, timeouts,
-    *, refresh_off: bool = False, budget: float | None = None,
+    *, refresh_off: bool = False, budget: float | None = None, transcript_path: str = "",
 ) -> tuple[dict | None, str] | None:
     """The session-context request joined against its budget, and its outcome recorded. `None` is a timeout.
 
-    `budget` defaults to the prompt budget; a `None` `timeouts_path` records nothing."""
+    `budget` defaults to the prompt budget; a `None` `timeouts_path` records nothing. `transcript_path` is the
+    session's transcript, read for the repositories the session touched (`_session_context_packet`)."""
     deadline = started + (SESSION_CONTEXT_BUDGET_SECONDS if budget is None else budget)
     request = (session_id, cwd, continuity, max_chars, deadline)
 
     def fetch():
         cadence_only = refresh_off or (timeouts[0] > 0 and _cadence_refresh_due())
-        return _session_context_packet(*request, cadence_only=cadence_only)
+        return _session_context_packet(*request, cadence_only=cadence_only, transcript_path=transcript_path)
 
     gathered = _bounded(fetch, deadline - time.monotonic())
     # A worker can return as the join expires. Neither a late packet nor a socket timeout is an on-time answer.
@@ -5078,6 +5629,7 @@ def _fetch_context(
     started = time.monotonic()
     policy_text = ""
     try:
+        transcript_path = str(data.get("transcript_path") or data.get("transcriptPath") or "")
         timeouts_path, timeouts = None, (0, 0.0)
         session_only = session_only or start_budget is not None
         if session_only and start_budget is None:
@@ -5103,18 +5655,20 @@ def _fetch_context(
             max_chars = _working_set_max_chars() if max_chars is None else max_chars
             gathered = _bounded_session_fetch(
                 session_id, str(data.get("cwd") or ""), continuity, max_chars, started, timeouts_path, timeouts,
-                budget=start_budget,
+                budget=start_budget, transcript_path=transcript_path,
             )
             packet, lane = gathered if gathered is not None else (None, "none")
         else:
+            directories = _Directories()
+            conversation = _conversation_from_transcript(transcript_path, turn, directories)
+            cwd = str(data.get("cwd") or "")
             packet, lane = _gather_packet_with_lane(
                 turn,
                 continuity,
-                _attribution_with_native_skills(attribution(session_id, str(data.get("cwd") or ""))),
-                _conversation_from_transcript(
-                    str(data.get("transcript_path") or data.get("transcriptPath") or ""),
-                    turn,
+                _attribution_with_native_skills(
+                    attribution(session_id, cwd, _touched_repository_keys(cwd, directories))
                 ),
+                conversation,
                 **({"max_chars": max_chars} if max_chars is not None else {}),
             )
         packet_available = isinstance(packet, dict)
@@ -5137,16 +5691,20 @@ def _fetch_context(
         )
         rules_text = _capture_rules_text(packet.get("capture_policy")) if say_text else ""
         policy_text = f"{say_text}\n{rules_text}" if rules_text else say_text
+        # Right after the policy, counted in the hook's total cap below but in no working-set room.
+        if scopes_text := _capture_scopes_text(packet.get("capture_scopes")):
+            policy_text = f"{policy_text}\n{scopes_text}" if policy_text else scopes_text
         acknowledged = True
         if isinstance(packet.get("map"), dict):
             render = _format_session_context if session_only else _format_map_with_slice
             if session_only:
-                # The whole hook context stays within the client's cap: the policy text, this block, and on a prompt
-                # the activation text and the lines `main` appends.
-                tail = 0 if start_budget is not None else len(_mcp_activation_context()) + 2 + _HOOK_CONTEXT_EXTRAS_CHARS
+                # The whole hook context stays within the client's cap: the policy text, this block, the vocabulary
+                # delta appended below, and on a prompt the activation text and the lines `main` appends.
+                tail = 0 if start_budget is not None else _client_size(_mcp_activation_context()) + 2 + _HOOK_CONTEXT_EXTRAS_CHARS
                 block, complete, stance_complete, map_shown = _format_session_context(
                     packet, render_cap, last_generation, last_stance,
-                    client_max_chars=HOOK_CONTEXT_MAX_CHARS - (len(policy_text) + 1 if policy_text else 0) - tail,
+                    client_max_chars=HOOK_CONTEXT_MAX_CHARS - tail
+                    - sum(_client_size(text) + 1 for text in (policy_text, delta_text) if text),
                 )
             else:
                 block, complete, stance_complete, map_shown = render(packet, render_cap, last_generation, last_stance)
@@ -5220,6 +5778,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--session-id")
     parser.add_argument("--actor-id")
     parser.add_argument("--session-start", action="store_true")
+    parser.add_argument("--repository-switch", action="store_true")
     parser.add_argument(
         "--refresh-event",
         choices=tuple(
@@ -5307,6 +5866,12 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
         return 0
 
+    if args.repository_switch:
+        context = _repository_switch_context(data) if isinstance(data, dict) else ""
+        if context:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": context}}))
+        return 0
+
     if (
         args.refresh_event is not None
         and not args.refresh
@@ -5335,8 +5900,8 @@ def main(argv: list[str] | None = None) -> int:
 def _session_start_context(data: dict) -> str:
     """The `additionalContext` a `SessionStart` adds in native activation: the session context, or `""`.
 
-    Claude Code sends the first prompt only once synchronous SessionStart hooks end, so what this returns reaches
-    the agent before that prompt. The fetch is the prompt's session fetch with the session-start budget; the next
+    Claude Code and Codex give the agent the first prompt only once synchronous SessionStart hooks end, so what
+    this returns reaches the agent before that prompt. The fetch is the prompt's session fetch with the session-start budget; the next
     prompt's fetch then holds the stored token and repeats no block (`_fetch_context`).
     """
     if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE") or _inject_mode() != _MCP_MODE:

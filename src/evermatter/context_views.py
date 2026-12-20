@@ -34,7 +34,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -327,6 +327,11 @@ class CallerView:
         )
 
 
+def domains_admitted(vault_root: Path, *, purpose: str | None = None) -> bool:
+    """`CallerView.domains_admitted` for the bound caller, without building the rest of the view."""
+    return _registry_admitted(vault_root, None, purpose, source_taxonomy.DOMAIN_SPEC)
+
+
 def _registry_admitted(
     vault_root: Path, principal: principal_module.RequestPrincipal | None, purpose: str | None,
     spec: registry.RegistrySpec,
@@ -570,16 +575,17 @@ class _World:
 def _world(
     catalogue: context_catalogue.ContextCatalogue, caller: CallerView,
     among: Sequence[context_catalogue.Entry] | None = None, timings: find_types.FindTimings | None = None,
-    *, bounded: bool = False,
+    *, bounded: bool = False, yielding: bool = False,
 ) -> _World:
     """The caller's world over `among`, entries chosen before admission (default: every entry).
 
     `bounded` stops the build at the request's deadline with `working_set.BudgetExhausted` rather than serving
-    a world that lacks entries. Only a caller that has an earlier map to serve instead passes it.
+    a world that lacks entries. Only a caller that has an earlier map to serve instead passes it. `yielding`
+    lets a background build that holds no lock a request waits on pause its catalogue read for a request.
     """
     with find_types.timing_span(timings, "working_set.map_entries"):
         if among is None:
-            among = catalogue.entries()
+            among = catalogue.entries(yielding=yielding)
             # Every entry is decided here, and each read of the view decides them all again.
             egress.reserve_decision_memo(len(among))
         visible = caller.visible
@@ -614,19 +620,34 @@ def _world(
             else {}
         )
     with find_types.timing_span(timings, "working_set.map_world"):
-        return _world_rows(entries, joined)
+        return _world_rows(entries, joined, yielding=yielding)
 
 
-def _world_rows(entries: Sequence[context_catalogue.Entry], joined: Mapping[str, tuple[str, ...]]) -> _World:
-    """The rows of the entries the caller sees, each with the topics it joins."""
+#: Entries one pass of `_world_rows` handles between two yields: pure Python over the whole catalogue.
+_WORLD_YIELD_EVERY = 512
+
+
+def _world_rows(
+    entries: Sequence[context_catalogue.Entry], joined: Mapping[str, tuple[str, ...]], *, yielding: bool = False,
+) -> _World:
+    """The rows of the entries the caller sees, each with the topics it joins.
+
+    `yielding` pauses every `_WORLD_YIELD_EVERY` entries for a request, as `_world` documents.
+    """
+    def pause(position: int) -> None:
+        if yielding and position and not position % _WORLD_YIELD_EVERY:
+            foreground_priority.yield_in_bulk()
+
     # An entry with no activity of its own (a project anchor) takes its project's newest visible page.
     project_activity: dict[str, str] = {}
-    for entry in entries:
+    for position, entry in enumerate(entries):
+        pause(position)
         for key in entry.projects:
             project_activity[key] = _newest(project_activity.get(key, ""), entry.activity)
     heads: dict[str, context_catalogue.Entry] = {}
     served = []
-    for entry in entries:
+    for position, entry in enumerate(entries):
+        pause(position)
         if entry.kind != KIND_THREAD:
             served.append(entry)
             continue
@@ -636,7 +657,8 @@ def _world_rows(entries: Sequence[context_catalogue.Entry], joined: Mapping[str,
     served.extend(heads.values())
     rows: list[Row] = []
     topic_activity: dict[str, str] = {}
-    for entry in served:
+    for position, entry in enumerate(served):
+        pause(position)
         activity = entry.activity
         if not activity:
             for key in entry.projects:
@@ -721,6 +743,7 @@ def _prepare(
         state, catalogue, unlisted = context_catalogue.ensure_unlisted(
             root, freshness_stamp=freshness_stamp, visible=lag_visible,
             registry_visible=caller.projects_admitted, fold=fold,
+            abstains_on_lag=caller.restricted,  # `_usable` answers warming for it while the catalogue lags unlisted
         )
     return _Prepared(root, target, ref, key, registries, caller, state, catalogue, unlisted)
 
@@ -1222,7 +1245,8 @@ def _served_map(
                 # The request cannot afford to build the map, and a partial world would drop entries from it. Hand
                 # the build to the vault's background pass. An earlier build is served `stale` meanwhile; with
                 # none, the request abstains (`unavailable`), as any activation stage that runs out of budget does.
-                _schedule_refresh(prepared.root, caller, purpose, freshness_key, map_chars, family)
+                # With no earlier build, the request abstains until the map exists: build it without waiting.
+                _schedule_refresh(prepared.root, caller, purpose, freshness_key, map_chars, family, cold=held is None)
                 if held is None:
                     raise
                 stale = True
@@ -1253,13 +1277,13 @@ def _served_map(
 
 def _schedule_refresh(
     root: Path, caller: CallerView, purpose: str | None, freshness_key: str, map_chars: int,
-    family: tuple[Any, ...] | None,
+    family: tuple[Any, ...] | None, *, cold: bool = False,
 ) -> None:
     """Hand the owner map's catch-up to the vault's one background pass.
 
-    The catalogue fold and this rebuild are one job in the one slot the vault has for background builds, so
-    a second request while the slot is busy is dropped. That loses nothing: the next request that finds the
-    map out of date schedules it again.
+    The catalogue fold and this rebuild are one job in the one slot the vault has for background builds. A
+    later request replaces a rebuild still pending, so the one that runs carries the newest request's key.
+    `cold` starts it without its gap.
     """
     if family is None:
         return
@@ -1274,7 +1298,7 @@ def _schedule_refresh(
             (time.perf_counter() - started) * 1000.0, (time.thread_time() - cpu) * 1000.0, published,
         )
 
-    working_set_runtime._schedule_build(root, job=refresh, label="owner map")  # noqa: SLF001 - the vault's one build slot
+    working_set_runtime._schedule_build(root, job=refresh, label="owner map", cold=cold)  # noqa: SLF001 - the vault's one build slot
 
 
 def _refresh_owner_map(
@@ -1297,7 +1321,8 @@ def _refresh_owner_map(
         exact = _exact_key(
             prepared, freshness_key, index_generation, activation_conventions.load_conventions(root).conventions_hash
         )
-        world = _world(catalogue, caller)
+        world = _world(catalogue, caller, yielding=True)
+        foreground_priority.yield_in_bulk()  # the build holds no lock a request waits on; `_owner_map` sorts every row next
         foreground_priority.check_cancelled()
         owner = _owner_map(prepared, world, None, index_generation=index_generation, freshness_key=freshness_key)
         # Selecting at the budget that asked reads its states here, so the request that follows reads none.
@@ -1515,8 +1540,9 @@ def activation_packet(
     native_skills: Collection[str] = (), known_skills: str | None = None, known_stance: str | None = None,
     known_profiles: Mapping[str, str] | None = None, turn: str = "", snapshot: Any = None,
     positions: Callable[[CallerView], dict[str, Any]] | None = None,
+    standing_rules: Callable[[CallerView, Mapping[str, Any]], dict[str, Any]] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
-    repository: str | None = None, workspace: str | None = None,
+    repository: str | None = None, workspace: str | None = None, repositories: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Serve the turn-independent map from the published catalogue for this caller.
 
@@ -1545,13 +1571,18 @@ def activation_packet(
     that takes nothing from `max_chars`. `snapshot` is the request's freshness snapshot: the keyword query reads the
     lexical catalogue at its pinned checkpoint, as the turn slice does, and walks no vault. Without one it does not run.
 
-    `repository` is the request's repository key and `workspace` its project name. The domain profiles block touches
-    the domains of the project that lists the repository and of the project the workspace names, beside those the turn
-    selects. Both are read to find that project and appear in no block.
+    `repository` is the request's repository key and `workspace` its project name; `repositories` are the remotes or keys of
+    the repositories the task touched, most recent first. The domain profiles block touches the domains of the projects
+    that list them and of the project the workspace names, beside those the turn selects. All are read to find those
+    projects and appear in no block.
 
     `positions` compiles the recorded-positions block once the task context is served, from the caller view. It
     reads no page that supplies the stance or a domain profile. The block has its own bound and takes nothing from
     `max_chars`.
+
+    `standing_rules` compiles the rules-in-force block from the caller view and the turn slice, right after the
+    slice, inside the hold that keeps task discovery's reserve, so a deadline that cuts discovery still serves it.
+    It has its own bound and takes nothing from `max_chars`. With the slice turned off it is `unavailable`.
     """
     with working_set_runtime.turn_vector_scope():
         if purpose is not None:
@@ -1561,15 +1592,31 @@ def activation_packet(
                     packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
                     native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
                     known_profiles=known_profiles, turn=turn, snapshot=snapshot, positions=positions,
-                    reached=reached, repository=repository, workspace=workspace,
+                    standing_rules=standing_rules, reached=reached, repository=repository, workspace=workspace,
+                    repositories=repositories,
                 )
         return _activation_packet(
             vault_root, max_chars, purpose, generation, timings, turn_leads, known_generation,
             packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
             native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
             known_profiles=known_profiles, turn=turn, snapshot=snapshot, positions=positions,
-            reached=reached, repository=repository, workspace=workspace,
+            standing_rules=standing_rules, reached=reached, repository=repository, workspace=workspace,
+            repositories=repositories,
         )
+
+
+def _skill_rows_behind(root: Path) -> bool:
+    """Whether the catalogue's skill rows may not show a skill write that committed before this request.
+
+    A skill page whose fold failed or waits marks the vault (`context_catalogue.skill_rows_unconfirmed`); in store mode,
+    the request may also have stopped waiting for the derivation of an earlier skill write (`read.request_held_back_file`).
+    Lag on other pages does not count: a `behind` block is never `unchanged`, so it would resend the whole listing.
+    """
+    from .vault_store import read as store_read
+
+    return context_catalogue.skill_rows_unconfirmed(root) or store_read.request_held_back_file(
+        root, vault_skills.SKILL_FILE
+    )
 
 
 def _activation_packet(
@@ -1582,8 +1629,9 @@ def _activation_packet(
     native_skills: Collection[str] = (), known_skills: str | None = None, known_stance: str | None = None,
     known_profiles: Mapping[str, str] | None = None, turn: str = "", snapshot: Any = None,
     positions: Callable[[CallerView], dict[str, Any]] | None = None,
+    standing_rules: Callable[[CallerView, Mapping[str, Any]], dict[str, Any]] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
-    repository: str | None = None, workspace: str | None = None,
+    repository: str | None = None, workspace: str | None = None, repositories: Sequence[str] = (),
 ) -> dict[str, Any]:
     freshness_key = str(generation.get("freshness_key") or "")
     with find_types.timing_span(timings, "working_set.catalogue"):
@@ -1651,6 +1699,9 @@ def _activation_packet(
         # Bind terminal restoration to the public limit; material space already excludes reserved prose.
         packet = working_set.abstained_packet(reason=view.state, max_chars=max_chars if packet_limit is None else packet_limit, generation=metadata)
         if view.state != READY:
+            if view.state == INDEX_WARMING and vault_skills.enabled():
+                # A warming catalogue lists no skill yet: say the listing may be missing some, never that there are none.
+                packet["skills"] = skills_context.behind_block()
             return packet
         assert compiled is not None
         unchanged = known_generation is not None and known_generation == view.generation
@@ -1692,6 +1743,7 @@ def _activation_packet(
                     try:
                         skills_listing = skills_context.compile_listing(
                             root, caller, native=native_skills, known_generation=known_skills, catalogue=catalogue,
+                            behind=_skill_rows_behind(root),
                         )
                     except Exception:  # noqa: BLE001 - optional skills must leave the map, stance and turn context available
                         log.warning("skills unavailable", exc_info=True)
@@ -1708,14 +1760,25 @@ def _activation_packet(
             return cached_leads
 
         slice_block = None
+        standing_block = None
+        from . import standing_rules as standing_rules_block
 
         def prepare_slice():
-            nonlocal slice_block
+            nonlocal slice_block, standing_block
             # Preserve the complete guarded slice; tasks use only its actual remainder.
             slice_block = _turn_slice(
                 prepared, leads_once, world=compiled.world, limit=packet["budget"]["limit_chars"],
                 reserve=reserve, timings=timings,
             )
+            if standing_rules is not None:
+                # Here, inside the hold that keeps discovery's reserve, so a deadline that cuts discovery still serves
+                # the rules on the slice's leads. This runs outside the task context's own fault handling.
+                with find_types.timing_span(timings, "working_set.standing_rules"):
+                    try:
+                        standing_block = standing_rules(prepared.caller, slice_block)
+                    except Exception:  # noqa: BLE001 - optional rules must leave the slice and the recall available
+                        log.warning("standing rules unavailable", exc_info=True)
+                        standing_block = standing_rules_block.unavailable(root, prepared.caller, "failed", turn=turn)
             return frozenset(item["ref"] for item in slice_block["items"]), slice_packet_chars(slice_block)
 
         if task_context is not None:
@@ -1744,7 +1807,7 @@ def _activation_packet(
             with (
                 find_types.timing_span(timings, stage),
                 # The activation's stage gate decides the start; the read only bounds its store waits. A held-back
-                # reserve here would stack on the task context's completion hold.
+                # reserve here would stack on the task context's completion hold, when that hold keeps any time.
                 request_budget.optional_read(stage) as run,
             ):
                 if run and not working_set.budget_exhausted(stage):
@@ -1754,6 +1817,11 @@ def _activation_packet(
                         packet["positions"] = current_positions
                     except Exception:  # noqa: BLE001 - optional positions cannot break recall
                         log.warning("positions unavailable", exc_info=True)
+        if standing_rules is not None:
+            # After `positions`. A slice that never ran was turned off by its operator: unknown, not "no rule".
+            packet["standing_rules"] = standing_block if standing_block is not None else standing_rules_block.unavailable(
+                root, prepared.caller, "slice_off", turn=turn,
+            )
         reading = None
         if domain_profiles.enabled():
             # Compiled after the slice and the task context, which encode the turn when they run; the selection
@@ -1765,39 +1833,55 @@ def _activation_packet(
             with (
                 find_types.timing_span(timings, stage),
                 # The activation's stage gate decides the start; the read only bounds its store waits. A held-back
-                # reserve here would stack on the task context's completion hold.
+                # reserve here would stack on the task context's completion hold, when that hold keeps any time.
                 request_budget.optional_read(stage) as run,
             ):
-                if run and not working_set.budget_exhausted(stage):
+                if run:
                     try:
                         from . import vocabulary_topics
 
-                        subjects = vocabulary_topics.working_subjects(root, repository=repository, workspace=workspace)
-                        with _profile_keyword_basis(root, caller, purpose, snapshot) as lexical:
-                            # One reading serves the profiles and, below, the skills catalogue's overflow order.
-                            selected = domain_profiles.read(
-                                root, caller, turn=turn, turn_vector=working_set_runtime.remembered_turn_vector(turn),
-                                catalogue=catalogue, lexical=lexical,
-                                subject_domains=tuple(dict.fromkeys(
-                                    topic for subject in subjects for topic in subject.topics
-                                )),
-                            )
+                        subjects = vocabulary_topics.working_subjects(
+                            root, repository=repository, workspace=workspace, repositories=repositories,
+                        )
+                        # A spent budget skips only the turn's selection, which reads the turn vector and a keyword
+                        # query. The named repositories' subject profiles are page reads, so a caller that names its
+                        # repository (a merge check calling REST with no turn) still gets them; `selection` stays
+                        # `none`. An empty turn selects nothing, so it never asks: asking records the stage as cut.
+                        selecting = bool(turn.strip()) and not working_set.budget_exhausted(stage)
+                        # With no room to read what the turn touches and no subject to serve, the block stays
+                        # `unavailable`: unknown, not absent. An empty turn touches nothing and reads as `empty`.
+                        if selecting or subjects or not turn.strip():
+                            with (
+                                _profile_keyword_basis(root, caller, purpose, snapshot) if selecting
+                                else nullcontext()
+                            ) as lexical:
+                                # One reading serves the profiles and, below, the skills catalogue's overflow order.
+                                selected = domain_profiles.read(
+                                    root, caller, turn=turn if selecting else "",
+                                    turn_vector=working_set_runtime.remembered_turn_vector(turn) if selecting else None,
+                                    catalogue=catalogue, lexical=lexical,
+                                    subject_domains=tuple(dict.fromkeys(
+                                        topic for subject in subjects for topic in subject.topics
+                                    )),
+                                )
+                                request_budget.checkpoint()
+                                profiles = domain_profiles.compile_block(
+                                    # The real turn: with selection skipped, a turn whose profiles went unread stays
+                                    # `unavailable` rather than reading as `empty`.
+                                    root, caller, turn=turn, catalogue=catalogue,
+                                    known_generations=known_profiles, reading=selected,
+                                    subjects=[
+                                        domain_profiles.Subject(subject.label, subject.how, frozenset(
+                                            vocabulary_resolution.resolve_topics(
+                                                selected.taxonomy, subject.topics,
+                                            ).resolved
+                                        ))
+                                        for subject in subjects
+                                    ],
+                                )
                             request_budget.checkpoint()
-                            profiles = domain_profiles.compile_block(
-                                root, caller, turn=turn, catalogue=catalogue,
-                                known_generations=known_profiles, reading=selected,
-                                subjects=[
-                                    domain_profiles.Subject(subject.label, subject.how, frozenset(
-                                        vocabulary_resolution.resolve_topics(
-                                            selected.taxonomy, subject.topics,
-                                        ).resolved
-                                    ))
-                                    for subject in subjects
-                                ],
-                            )
-                        request_budget.checkpoint()
-                        packet["domain_profiles"] = profiles
-                        reading = selected
+                            packet["domain_profiles"] = profiles
+                            reading = selected
                     except Exception:  # noqa: BLE001 - optional profiles cannot discard the rest of the packet
                         log.warning("domain profiles unavailable", exc_info=True)
         # Recurrence pointers use only the space remaining after the map and leads.

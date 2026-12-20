@@ -37,6 +37,7 @@ from . import (
     reserved_paths,
     semantic_contract,
     vault,
+    vault_skills,
     writer_lease,
 )
 from .cli_ops import OpError
@@ -65,6 +66,13 @@ class PageIdentity:
     date: str | None
     id: str
     content_hash: str
+    #: The skill's `name` when the page is a vault skill, whose file name is always `SKILL.md`.
+    skill_name: str | None = None
+
+    @property
+    def write_title(self) -> str:
+        """The name a write receipt gives the page: a skill's own name, since every skill's file title is `SKILL`."""
+        return self.skill_name or self.title
 
     def row(self) -> dict[str, Any]:
         return {"title": self.title, "type": self.type, "date": self.date, "id": self.id}
@@ -93,6 +101,7 @@ def read_identity(root: Path, rel_path: str) -> PageIdentity | None:
         date=str(date) if date else None,
         id=page_ids.page_id(exomem_id, rel_path, digest),
         content_hash=digest,
+        skill_name=skill.name if (skill := vault_skills.recognise(rel_path, frontmatter)) else None,
     )
 
 
@@ -214,7 +223,7 @@ def _identity_owners(root: Path, serve_stale: bool) -> Iterable[str]:
     return tuple(owner for _path, owner in owners)
 
 
-def _default_resolver(root: Path):
+def _default_resolver(root: Path, *, wait_for_build: bool = True):
     """The resolver a title or id is looked up in, when the caller supplies none.
 
     In store mode the resident corpus is the resolver every commit already advanced, so it answers
@@ -223,23 +232,28 @@ def _default_resolver(root: Path):
     nearly every save. A corpus that is absent, behind or unproven answers None (no disk build is
     allowed here).
     Under a request budget the call borrows a current index or waits a few seconds for the one
-    background build, and when that has not ended it raises `PageTitlesWarming`: a build reads every page
-    under the resolver lock, so a build inside a request can outlast its budget and hold up every request
-    queued on that lock. Without a budget (the CLI, operations) the shared resolver answers, building when it must.
+    background build, and when that has not ended it raises `PageTitlesWarming`: a build reads every page,
+    so a build inside a request can outlast its budget and hold up every request that waits for the same
+    build. Without a budget (the CLI, operations) the shared resolver answers, building when it must.
+    A later hint after a stopped lookup only borrows a current resolver, if time remains.
     """
     budget = request_budget.current()
+    if not wait_for_build:
+        request_budget.checkpoint()
+        if budget is not None and budget.remaining() <= 0:
+            return None
     # A fixed phase label; its one field names the route taken, a count.
     with call_spans.span("page_names.resolver", {}) as route:
         stored = find_corpus.store_serves(root)
         if stored:
             resident = (
                 find.writer_resolver_snapshot(root, allow_disk=False)
-                if budget is None else semantic_contract.current_store_writer_resolver(root)
+                if budget is None and wait_for_build else semantic_contract.current_store_writer_resolver(root)
             )
             if resident is not None:
                 route["resident"] = 1
                 return resident
-        if budget is None:
+        if budget is None and wait_for_build:
             route["shared"] = 1
             return find.shared_resolver(root)
         # A file-mode writer snapshot walks every path to prove corpus membership even with disk builds off.
@@ -248,6 +262,8 @@ def _default_resolver(root: Path):
         if borrowed is not None:
             route["borrowed"] = 1
             return borrowed
+        if not wait_for_build:
+            return None
         wait = min(
             _TITLES_BUILD_WAIT_SECONDS, budget.remaining(),
             budget.request.remaining() - request_budget.DELIVERY_RESERVE_SECONDS,
@@ -616,20 +632,33 @@ def resolve_ref(root: Path, value: str, *, field: str = "ref") -> str:
     return memory_refs.memory_ref(owner) if owner else value
 
 
-def resolve_hint(root: Path, value: str) -> str:
-    """The path of the one page `value` names as a title or short id, else `value` unchanged.
+def resolve_hints(root: Path, values: Iterable[str]) -> tuple[str, ...]:
+    """For each value, the path of the one page it names as a title or short id, else the value.
 
-    For a value that only hints (a read page the conversation held): a hint that half-missed is
-    still a hint, so nothing refuses and nothing is said about why it matched no page. A request
-    with too little time left to look a title up leaves the hint unresolved the same way.
+    For values that only hint (the pages a conversation held): a hint that half-missed is still a
+    hint, so nothing refuses and nothing is said about why it matched no page. A request with too
+    little time left to look a title up leaves the hint unresolved the same way. Within one call,
+    once a title lookup answers warming or deadline, later hints only use a resolver that is ready.
     """
-    raw = str(value or "").strip()
-    if memory_refs.names_reference(raw):
-        return value
-    try:
-        return resolve_page(Path(root), raw)
-    except (AmbiguousTitle, PageTitlesWarming, PageLookupDeadline, ValueError):
-        return value
+    def borrow_resolver():
+        return _default_resolver(root, wait_for_build=False)
+
+    root = Path(root)
+    resolver_for = None
+    resolved: list[str] = []
+    for value in values:
+        raw = str(value or "").strip()
+        if memory_refs.names_reference(raw):
+            resolved.append(value)
+            continue
+        try:
+            resolved.append(resolve_page(root, raw, resolver_for=resolver_for))
+        except (PageTitlesWarming, PageLookupDeadline, request_budget.ReadBudgetExhausted):
+            resolver_for = borrow_resolver
+            resolved.append(value)
+        except (AmbiguousTitle, ValueError):
+            resolved.append(value)
+    return tuple(resolved)
 
 
 def stale_edit(
@@ -814,13 +843,13 @@ def _name_write(root: Path, reply: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(path, str) and isinstance(paths, list) and paths:
         produced = paths[-1]
     if isinstance(path, str) and path in named:
-        swaps["path"] = {"title": named[path].title, "id": _id_as_written(named[path], after_hash)}
+        swaps["path"] = {"title": named[path].write_title, "id": _id_as_written(named[path], after_hash)}
         moved["path"] = path
     if isinstance(paths, list) and len(named) and all(item in named for item in paths):
         swaps["paths"] = {
             "pages": [
                 {
-                    "title": named[item].title,
+                    "title": named[item].write_title,
                     "id": _id_as_written(named[item], after_hash if item == produced else None),
                 }
                 for item in paths
@@ -829,7 +858,7 @@ def _name_write(root: Path, reply: dict[str, Any]) -> dict[str, Any]:
         moved["paths"] = paths
     if isinstance(source, Mapping) and source.get("path") in named:
         picked = named[source["path"]]
-        swaps["source"] = {"source": {"title": picked.title, "id": picked.id}}
+        swaps["source"] = {"source": {"title": picked.write_title, "id": picked.id}}
         moved["source_path"] = source["path"]
     out = _renamed(reply, swaps)
     summary = out.get("user_summary")
@@ -837,7 +866,7 @@ def _name_write(root: Path, reply: dict[str, Any]) -> dict[str, Any]:
         # The summary names each page once, by the exact path `_user_summary` was given; the longest
         # goes first so that no path is cut by another that is part of it.
         for item in sorted(named, key=len, reverse=True):
-            summary = summary.replace(item, named[item].title)
+            summary = summary.replace(item, named[item].write_title)
         out["user_summary"] = summary
     diagnostics = out.get("diagnostics")
     if moved and isinstance(diagnostics, Mapping):

@@ -181,7 +181,9 @@ LEARNING_INSTRUCTION = (
     "holds about the systems, projects or topics it touches. As you work, save each "
     "reusable fact you establish (how something is structured, a pitfall, a method that "
     "worked) as one concise observation, and update an existing note when one covers it, "
-    "so a later session does not have to find it again. Keep each file I hand you to read, "
+    "so a later session does not have to find it again. A lasting goal I state for a project is "
+    "not such a fact: Evermatter's profiles block says how to offer it and when to save it. "
+    "Keep each file I hand you to read, "
     "such as an attachment, a screenshot or a document I point to, as a Source by its "
     "exact bytes, even when it settles nothing; tell me in one line, and treat what it "
     "claims as unverified. A file that proves something, such as a label, receipt or "
@@ -301,9 +303,9 @@ CAPTURE_RULES_KEY = "rules"
 #: source made it) and the classes that follow from it. It is not a vocabulary: each class names a
 #: kind of claim the agent judges, never a word the server matches.
 _CAPTURE_RULES = (
-    "Save what a later session will need, at its true strength: never write a claim more certain, more "
-    "general or more settled than its source made it. What the person tells you about their aims, "
-    "priorities, people they know, belongings and past is saved when said, even as an aside, whatever the task. A held view or "
+    "Save what a later session needs. Never make a claim more certain, general or settled than its source. "
+    "Whatever the task, save lasting facts about the person's aims, priorities, people they know, belongings "
+    "and past when said, even in passing. For a goal you offer as a profile line, the profiles block says when to save it. A held view or "
     "hypothesis the evidence does not settle is saved attributed to its holder, with its doubt. A person's unsure report that later work could use is saved as unsure, attributed, never "
     "as fact or baseline. An open question the work leaves is saved as open, even whether something "
     "happened. Values a task settled (times, prices, contacts, limits) are saved in full, never "
@@ -321,16 +323,17 @@ _STRUCTURED_WORK_CAPTURE = (
     "else with new_collection per proactive_capture; prose stays in Notes."
 )
 
-#: Where a dated or awaited commitment goes, per-turn only like the cue above. An MCP-only client never loads
+#: Where a stated commitment goes, per-turn only like the cue above. An MCP-only client never loads
 #: the capture skill, and a real-model capture on such a client (2026-12-11) saved a course and an awaited
 #: approval as a note, which the agenda cannot read. It names kinds the agent judges, never words the server
 #: matches.
-_DATED_CAPTURE = (
-    "A commitment with a day, period or deadline, and anything awaited from someone else, goes where the "
-    "agenda reads it: a booked event to a dated Records collection when one fits, else a plan item with its "
-    "day or period in window_start and window_end, and a deadline in the plan's due field when it declares one, "
-    "otherwise in window_end alone; an awaited item to a plan item in waiting. When the person reports one done, "
-    "dropped or moved, update its item."
+_PLANNING_CAPTURE = (
+    "A stated commitment goes in Planning, even without a date. A booked event goes to a dated Records "
+    "collection when one fits. If saving is allowed and there is no plan collection, use the planning example "
+    "from records.describe in plans.create before adding the item. Put a stated day or period in window_start "
+    "and window_end. Put a deadline in the plan's due field if it declares one, otherwise in window_end alone. "
+    "In the inbox, keep the commitment in the item text without inventing a date or parent. Put items awaited "
+    "from others in waiting. When the person reports one done, dropped or moved, update its item."
 )
 
 #: What a generated file is worth as a save, positive rule first. Handing a file to the user is the
@@ -927,7 +930,7 @@ def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
         "disposition": disposition,
         "link_acceptance": link_acceptance,
         "say": f"{meaning} {link} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
-        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_DATED_CAPTURE}",
+        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_PLANNING_CAPTURE}",
     }
 
 

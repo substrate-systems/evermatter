@@ -1098,7 +1098,18 @@ def authored_title(frontmatter: Any, body: str) -> str | None:
 
 
 def resolve_display_title(frontmatter: dict[str, Any], body: str, path: Path | str) -> str:
-    """Canonical display-title precedence shared by every read surface."""
+    """Canonical display-title precedence shared by every read surface.
+
+    A frontmatter `title` wins, then a skill page's `name` (`vault_skills.recognise`), then the first H1, then the
+    file stem. Every `SKILL.md` page shares its stem, so without the name a search lists each skill as "SKILL";
+    the name also outranks an H1 so that a link or a read by the skill's name finds its page.
+    """
+    declared = frontmatter.get("title") if isinstance(frontmatter, Mapping) else None
+    if declared is None or not str(declared).strip():
+        from . import vault_skills  # deferred: vault_skills imports this module
+
+        if skill := vault_skills.recognise(Path(path).as_posix(), frontmatter):
+            return skill.name
     title = authored_title(frontmatter, body)
     if title is not None:
         return title
@@ -1257,6 +1268,8 @@ def unique_vault_path(
     date_prefix: str = "",
     name_held: Callable[[str], bool],
     title_held: Callable[[str], bool] | None = None,
+    excluding: str | None = None,
+    folders: dict[Path, Callable[[str], bool]] | None = None,
 ) -> Path:
     """The path for a derived name in a `root` vault, or a rename's safe name: a name no page holds anywhere in the vault.
 
@@ -1267,7 +1280,8 @@ def unique_vault_path(
     title part shrinks first (`fit_filename`). `name_held` says whether a page elsewhere in the vault has
     a file name (`TitleCheck.name_held`). The folder rules of `unique_path` still apply: a file on the
     folder's listing, a name that a live page's lineage claims (`prior_claims`), and `title_held`, which
-    says whether a stem is another live page's title.
+    says whether a stem is another live page's title. `excluding` and `folders` are `unique_path`'s: a
+    page being renamed passes its own vault path, and binds `name_held` to leave that page out as well.
     """
     if not stem.startswith(date_prefix):
         date_prefix = ""
@@ -1280,7 +1294,9 @@ def unique_vault_path(
         name = f"{candidate}{suffix}"
         if (
             not name_held(name)
-            and unique_path(directory, candidate, suffix, vault_root=vault_root).name == name
+            and unique_path(
+                directory, candidate, suffix, vault_root=vault_root, excluding=excluding, folders=folders
+            ).name == name
             and not (title_held is not None and title_held(candidate))
         ):
             return directory / name
@@ -7669,6 +7685,10 @@ def _batch_atomic_write_locked(
 
         with call_spans.span("commit_tail.census"):
             artifact_census.note_created(vault_root, replaced)
+        from . import context_catalogue
+
+        # A recall serves the catalogue's stored rows, so a skill page this batch wrote is folded once the command commits.
+        context_catalogue.fold_written_skills(vault_root, _under_vault(vault_root, replaced))
 
     if fast_receipt is not None:
         if canonical_commit_monotonic is None:  # pragma: no cover - receipt implies a batch
@@ -9551,6 +9571,18 @@ def walk_vault_md_admits(
     from .find_corpus import walk_entry_admits
 
     return walk_entry_admits(vault_root, path, listings, _walk_vault_md_entry)
+
+
+def _under_vault(vault_root: Path, paths: Iterable[Path]) -> list[str]:
+    """The vault-relative spelling of each path under `vault_root`; a path outside it is left out."""
+    root = Path(vault_root)
+    out = []
+    for path in paths:
+        try:
+            out.append(relative_posix(path, root))
+        except ValueError:
+            continue
+    return out
 
 
 def relative_posix(path: Path | str, anchor: Path) -> str:
@@ -11456,9 +11488,13 @@ class WikilinkResolver:
     #: Claims a derivation binds for the state it derives, such as a store commit's own
     #: transaction; resolution reads them instead of the index, and a patch keeps them.
     bound_claims: Any = None
+    #: Whether `_build` parks between pages for a foreground request when it runs in a bulk pass.
+    _yields_to_requests = False
 
-    def __init__(self, vault_root: Path):
+    def __init__(self, vault_root: Path, *, yield_to_requests: bool = False):
+        """Build the maps from the vault; `yield_to_requests` lets a bulk pass park between pages (`_build`)."""
         self.vault_root = vault_root
+        self._yields_to_requests = yield_to_requests
         self.full_paths: set[str] = set()
         self.kb_stripped: set[str] = set()
         # Every bucket is a tuple and every patch replaces a bucket instead of
@@ -11500,7 +11536,7 @@ class WikilinkResolver:
         return resolver
 
     def _build(self) -> None:
-        from . import find_corpus, runtime_resources
+        from . import find_corpus, foreground_priority, runtime_resources
         from .vault_store import ownership, read
 
         root = self.vault_root
@@ -11534,7 +11570,10 @@ class WikilinkResolver:
                 if view is not None
                 else contextlib.nullcontext()
             ):
-                for md, rel, stored in listed:
+                # Opt-in, and not in the shared store helpers: only a caller that holds no lock a request or
+                # writer waits on may park here. Outside a bulk pass `yielding_in_bulk` never parks at all.
+                rows = foreground_priority.yielding_in_bulk(listed) if self._yields_to_requests else listed
+                for md, rel, stored in rows:
                     request_budget.checkpoint()
                     if stored:
                         page = view.page(rel)

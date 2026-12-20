@@ -17,6 +17,7 @@ from . import (
     memory_refs,
     operation_entries,
     query_data,
+    record_currency,
     record_governance,
     record_history,
     record_page,
@@ -73,6 +74,8 @@ def record_memory(
         "discard",
         "import",
         "history",
+        "refresh_source",
+        "deliver_list",
     ],
     collection: str | None = None,
     title: str | None = None,
@@ -121,6 +124,7 @@ def record_memory(
     effective_at: str | None = None,
     corrects: str | None = None,
     timeline: dict[str, Any] | None = None,
+    connection: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Describe, validate, inspect, create, query, append, bulk_upsert, update, retract, revise, rebaseline, discard or import Records.
 
@@ -214,6 +218,11 @@ def record_memory(
         corrects: update only: the `transition_id` of the write whose point this update replaces, as that
             write's reply `timeline` block, a timeline span or the row's history names it. Name the corrected
             values in `changes`, a corrected `effective_at`, or both.
+        connection: refresh_source and deliver_list only: the connected provider (`connected-sources`).
+            refresh_source takes {provider, account?}: the first call names the account and connects the
+            provider's collection, adopting one with the provider's collection title; later calls name the
+            provider alone. deliver_list takes {provider, destination?,
+            description?} with `title` and `rows`, one track per row.
         timeline: query only, store-routed collections only: list one field's spans, each a value with the
             effective times it held from and to, over the rows that `filters` select. Give
             `{"field": ..., "value": {"op": ..., "value": ...}, "at": ...}` or `from` and `to`, and
@@ -293,8 +302,18 @@ def record_memory(
         "effective_at": effective_at,
         "corrects": corrects,
         "timeline": timeline,
+        "connection": connection,
     }
     _validate_arguments(action, values)
+    if action == "refresh_source":
+        from . import source_refresh
+
+        return source_refresh.refresh(vault_root, connection)
+    if action == "deliver_list":
+        from . import list_delivery
+
+        return list_delivery.deliver(vault_root, connection, title, rows)
+    del values["connection"]
     # A leaf takes only the arguments it declares, and these two are the facade's alone.
     del values["new_collection"], values["new_fields"]
     _require_row_guards(action, values)
@@ -448,12 +467,13 @@ def record_memory(
                     manifest,
                     authorize_path=record_governance.full_release_filter(vault_root),
                 )
-            return collection_refs.mark_rows(record_governance.project_query_result(
+            reply = collection_refs.mark_rows(record_governance.project_query_result(
                 result,
                 manifest,
                 output_format=_query_output_format(output_format),
                 agent_history=history,
             ), profile="records")
+            return {**reply, "row_ages": record_currency.UNKNOWN} if record_currency.returned_rows(reply) else reply
         if action == "history":
             assert collection is not None
             return record_history.read(
@@ -1289,6 +1309,10 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
         parts = []
         if surplus:
             parts.append(f"unexpected for {action}: " + ", ".join(sorted(surplus)))
+            if takers := operation_entries.RECORDS.takers_text(action, surplus):
+                parts.append(takers)
+        if action == "describe" and "collection" in surplus:
+            parts.append("describe explains every manifest, and inspect reads one collection")
         if missing:
             parts.append(f"missing for {action}: " + ", ".join(sorted(missing)))
         parts.append(action_argument_contract(action, _ACTION_FIELDS[action], required))

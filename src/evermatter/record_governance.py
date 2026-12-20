@@ -116,6 +116,30 @@ _INSPECTION_VIEW_OPS = query_compat.OPS
 _INSPECTION_INVALID = object()
 
 
+#: Where the first Planning collection goes when a vault has none. A path, not a vocabulary: the agent may
+#: name its own collection, and this is only the ready default it can call without guessing the layout.
+_FIRST_PLANNING_FOLDER = "Planning/Inbox"
+
+
+def _first_planning_collection_route() -> dict[str, Any]:
+    """The one call that makes a vault's first Planning collection, spelled for the serving surface.
+
+    Without it an empty inventory left the agent to guess a manifest path; real-model runs on 2026-12-15 sent
+    `Planning/Tasks`, were refused as outside the vault, and saved a stated commitment as a plain note.
+    """
+    path = managed_join(f"{_FIRST_PLANNING_FOLDER}/_collection.md")
+    describe = capabilities.active_call_text("record_memory", {"action": "describe"})
+    create = capabilities.active_tools_text("plan_memory", "write")
+    return {
+        "state": "no_planning_collection",
+        "say": (
+            f"No plan collection exists yet. To keep a commitment, create one with {create} (plans.create), "
+            f"manifest_path {path!r} and the planning example from {describe} as manifest_text, then add the item."
+        ),
+        "manifest_path": path,
+    }
+
+
 def _inspection_string(value: Any, *, maximum: int, nonempty: bool = True) -> str | None:
     if type(value) is not str:
         return None
@@ -458,6 +482,13 @@ def _inspection_scalar(value: Any) -> bool:
     return value is None or type(value) in (str, int, float, bool)
 
 
+def _inspection_key(value: Any) -> bool:
+    """Whether an unresolved composite value's ``key`` is absent or a bounded mapping of scalars."""
+    return value is None or (
+        isinstance(value, Mapping) and len(value) <= 16
+        and all(type(name) is str and _inspection_scalar(part) for name, part in value.items()))
+
+
 def inspection_references(value: Any) -> list[dict[str, Any]] | None:
     """Bounded declared-reference report entries: scalars and one level of bounded containers."""
     if not isinstance(value, list) or len(value) > 64:
@@ -482,11 +513,12 @@ def inspection_references(value: Any) -> list[dict[str, Any]] | None:
                     if _inspection_scalar(v2):
                         nested[k2] = v2
                     elif isinstance(v2, list) and len(v2) <= 64 and all(
-                        isinstance(v3, Mapping) and set(v3) - {"value", "rows", "reference"} == set()
-                        and all(_inspection_scalar(x) for x in v3.values())
+                        isinstance(v3, Mapping) and set(v3) - {"value", "rows", "reference", "key"} == set()
+                        and all(_inspection_scalar(x) for name, x in v3.items() if name != "key")
+                        and _inspection_key(v3.get("key"))
                         for v3 in v2
                     ):
-                        nested[k2] = [dict(v3) for v3 in v2]
+                        nested[k2] = [{name: dict(x) if name == "key" else x for name, x in v3.items()} for v3 in v2]
                     else:
                         return None
                 normalized[key] = nested
@@ -2165,7 +2197,8 @@ def query_collection_and_links(
                 kwargs["page"] = replace(
                     page, reserve=record_page.wrapper_reserve(),
                     rows_reserve=2 * reserve,
-                    measure=lambda candidate: _released_page_bytes(manifest, annotated(candidate)),
+                    measure=lambda candidate: _released_page_bytes(manifest, annotated(candidate),
+                                                                   stored=writer is not None),
                 )
             try:
                 result = record_formats.query_collection(
@@ -2213,21 +2246,33 @@ LINKS_WITHOUT_PAGE_MAX_BYTES = (
     + _LISTED_TEXT_BYTES + record_formats._MAX_OBSERVED_VALUES - 1)
 
 
-def _released_page_bytes(manifest: collections.CollectionManifest, candidate: record_formats.RecordQueryResult) -> int:
+def _released_page_bytes(manifest: collections.CollectionManifest, candidate: record_formats.RecordQueryResult, *,
+                         stored: bool = True) -> int:
     """The bytes of the MCP result that a flat page `candidate` releases, with the row ids that a reply adds.
 
     It runs the page through the release that the reply takes (the default-deny envelope and the terminal
     scrubber), so the reader's check and the caller's reply count the same bytes.
     """
-    from . import collection_refs
+    from . import collection_refs, record_currency
 
     reply = project_query_result(candidate, manifest, output_format=None)
     if not isinstance(reply.get("rows"), list):
         # A refusal has no row list. Halve the candidate when retrying its prefix.
         return 2 * record_page.BUDGET_BYTES
     marked = collection_refs.mark_rows(reply, profile="records")
+    if not stored:
+        marked = {**marked, "row_ages": record_currency.UNKNOWN}
     cleaned, _blocked = scrubber.scrub_value(marked)
-    return record_page.mcp_bytes(cleaned)
+    # A store row's age goes on after the page is read (`record_currency.mark`): count its widest.
+    return record_page.mcp_bytes(cleaned) + (len(reply["rows"]) * _age_bytes(manifest) if stored else 0)
+
+
+def _age_bytes(manifest: collections.CollectionManifest) -> int:
+    """The most bytes that a row's age adds to one row of ``manifest``'s flat page, a comma per member included."""
+    from . import record_currency
+
+    added = record_currency.widest(manifest.schema.fields)
+    return record_page.copy_cost(added) - record_page.copy_cost({}) + 2 * len(added)
 
 
 def links_without_page(values: Sequence[str]) -> dict[str, Any]:
@@ -2348,9 +2393,10 @@ def _with_readable_columns(
 
     `readable` is the manifest after the caller's field plan, so a withheld field never
     appears in the list. The refusal's own details stay out: it carries only the reason.
-    A child expansion changes which columns a query may name, so it gets no list.
+    A child expansion changes which columns a query may name, so it gets no list. A path through a link names a
+    readable column already, so its refusal gets none either.
     """
-    if query.get("expand_children") or query.get("expand_child") is not None:
+    if query.get("expand_children") or query.get("expand_child") is not None or "link" in error.details:
         return collections.CollectionError(error.code, error.reason)
     names = collections.listed_within(record_formats.query_columns(readable))
     return collections.CollectionError(error.code, f"{error.reason}; readable columns: {names}")
@@ -3106,6 +3152,8 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
         },
         "contract_route": {"tool": describe_route["tool"], "arguments": describe_route["args"]},
     }
+    if semantic_profile == "planning" and not inventory and not unreadable:
+        payload["next_action"] = _first_planning_collection_route()
     if selections:
         writer = bound_writer(root)
         with call_spans.span("records.inventory_evidence"), writer.read_snapshot():

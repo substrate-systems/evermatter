@@ -17,7 +17,7 @@ import time
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable
-from contextlib import nullcontext, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -1204,6 +1204,28 @@ def reference_cases(profile: dict, directory: Path = BENCHMARK) -> tuple[list[di
     return cases, digest
 
 
+def _family_series(profile: dict, cases: list[dict], series: str | None) -> list[dict]:
+    """Reuse the pinned query distribution. Both runs use the same pairs of endpoint units."""
+    for origin in ("authored", "stored"):
+        for mode in ("keyword", "hybrid"):
+            if series == f"dimension_{origin}":
+                return [
+                    case
+                    for method in ("keyword", "hybrid")
+                    for case in _family_series(profile, cases, f"dimension_{origin}_{method}")
+                ]
+            if series == f"dimension_{origin}_{mode}":
+                queries = [case["query"] for case in cases if case["series"] == "dimension_filter"]
+                profile.update(dimension_origin=origin, dimension_queries=queries)
+                return [
+                    {"id": f"{series}-{i:02}", "series": series, "query": query,
+                     "arguments": {"mode": mode, "result_level": "unit",
+                                   "filters": {"unit.dimension": {"$eq": "provenance"}}}}
+                    for i, query in enumerate(queries)
+                ]
+    return cases
+
+
 def _stored_corpus(vault_root: Path, index: Any, rels: list[str], profile: dict) -> dict:
     """Count actual stored rows and check deterministic samples against source truth."""
     import hashlib
@@ -1218,24 +1240,36 @@ def _stored_corpus(vault_root: Path, index: Any, rels: list[str], profile: dict)
     from evermatter.vault_store import mode as store_mode
     from evermatter.vault_store import read as store_read
 
-    borrowed = store_read.lend(vault_root) if store_mode.store_mode_for_reads(vault_root) else None
+    stored = store_mode.store_mode_for_reads(vault_root)
+    borrowed = store_read.lend(vault_root) if stored else None
+    if stored and borrowed is None:
+        raise MeasurementRefused("stored-catalogue-unavailable")
     with closing(borrowed if borrowed is not None else sqlite3.connect(lexstore.lexical_path(vault_root))) as conn:
-        pages = conn.execute("SELECT count(*) FROM pages WHERE in_kb=1 AND is_nav=0").fetchone()[0]
+        page_rows = lexstore.lexical_source(conn, "pages")
+        unit_rows = lexstore.lexical_source(conn, "semantic_units")
+        pages = conn.execute(f"SELECT count(*) FROM {page_rows} WHERE in_kb=1 AND is_nav=0").fetchone()[0]
         units, unit_pages = conn.execute(
-            "SELECT count(*), count(DISTINCT parent_path) FROM semantic_units WHERE in_kb=1"
+            f"SELECT count(*), count(DISTINCT parent_path) FROM {unit_rows} WHERE in_kb=1"
         ).fetchone()
         # Supporting backend pages contribute load, but not generated reference composition.
         reference_paths = json.dumps(rels)
         reference_pages = conn.execute(
-            "SELECT count(*) FROM pages WHERE in_kb=1 AND is_nav=0 "
+            f"SELECT count(*) FROM {page_rows} WHERE in_kb=1 AND is_nav=0 "
             "AND path IN (SELECT value FROM json_each(?))", (reference_paths,),
         ).fetchone()[0]
         reference_units, reference_unit_pages = conn.execute(
-            "SELECT count(*), count(DISTINCT parent_path) FROM semantic_units WHERE in_kb=1 "
+            f"SELECT count(*), count(DISTINCT parent_path) FROM {unit_rows} WHERE in_kb=1 "
             "AND parent_path IN (SELECT value FROM json_each(?))", (reference_paths,),
         ).fetchone()
+        # A migrated vault also owns navigation and log units that the encoder excludes.
+        # Verify each generated occurrence, so an unrelated vector cannot cover a missing one.
+        if stored and index is not None:
+            expected_vectors = Counter(conn.execute(
+                f"SELECT parent_path, unit_ref, unit_source_hash FROM {unit_rows} WHERE in_kb=1 "
+                "AND parent_path IN (SELECT value FROM json_each(?))", (reference_paths,),
+            ))
         for rel in (rels[0], rels[len(rels) // 2], rels[-1]):
-            digest = conn.execute("SELECT content_hash FROM pages WHERE path=?", (rel,)).fetchone()
+            digest = conn.execute(f"SELECT content_hash FROM {page_rows} WHERE path=?", (rel,)).fetchone()
             if digest is None or digest[0] != hashlib.sha256((vault_root / rel).read_bytes()).hexdigest():
                 raise MeasurementRefused("stored-page-source-mismatch")
         # These table names belong to the maintained lexical storage schema.
@@ -1246,6 +1280,13 @@ def _stored_corpus(vault_root: Path, index: Any, rels: list[str], profile: dict)
         with sqlite3.connect(index.path) as conn:
             chunks = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
             vector_units = conn.execute("SELECT count(*) FROM semantic_unit_vectors").fetchone()[0]
+            if stored:
+                actual_vectors = Counter(conn.execute(
+                    "SELECT parent_path, unit_key, unit_source_hash FROM semantic_unit_vectors "
+                    "WHERE parent_path IN (SELECT value FROM json_each(?))", (reference_paths,),
+                ))
+                if actual_vectors != expected_vectors:
+                    raise MeasurementRefused("stored-unit-vector-occurrences-differ")
             for blob, in conn.execute("SELECT vector FROM chunks ORDER BY file_path, chunk_idx LIMIT 3"):
                 vector = np.frombuffer(blob, dtype=np.float32)
                 if not np.isfinite(vector).all() or not np.isclose(np.linalg.norm(vector), 1.0):
@@ -1271,7 +1312,7 @@ def _stored_corpus(vault_root: Path, index: Any, rels: list[str], profile: dict)
     median = statistics.median(sizes)
     if (len(rels) != profile["pages"] or reference_pages != len(rels)
         or reference_pages < REFERENCE["pages_min"] or pages < REFERENCE["pages_min"]
-        or (index is not None and (chunks < REFERENCE["chunks_min"] or vector_units < units))
+        or (index is not None and (chunks < REFERENCE["chunks_min"] or vector_units < (reference_units if stored else units)))
         or units < REFERENCE["units_min"] or reference_units < REFERENCE["units_min"]
         or reference_unit_pages < len(rels) * profile["unit_page_fraction"]
         or vocabulary < profile["vocabulary_min"]
@@ -1435,13 +1476,19 @@ def _worker_sample(ask_memory: Callable[..., Any], request: dict, *, sql_observe
 def worker_main(vault_root: Path) -> int:
     """Persistent JSON-lines worker; never emit product output or raw exceptions."""
     phase = "worker-startup"
+    stack = ExitStack()
     preparation_started = False
     try:
         startup = json.loads(sys.stdin.readline())
         runtime = _runtime_provenance(_boot_args.worker_source, startup)
         preparation_started = True
         with redirect_stdout(sys.stderr):
-            environment = _prepare_worker(vault_root, startup)
+            prepare = None
+            if startup["profile"].get("dimension_origin"):
+                from recall_family_fixture import prepare_store
+
+                prepare = prepare_store(vault_root, startup["profile"], stack)
+            environment = _prepare_worker(vault_root, startup, prepare_vault=prepare)
             from evermatter import command_surface, commands
 
             command = command_surface.resolve_command("ask_memory", commands.PRODUCT_COMMANDS)
@@ -1475,6 +1522,7 @@ def worker_main(vault_root: Path) -> int:
             from evermatter import readiness
 
             readiness.unmanage_runtime()
+        stack.close()
     return 0
 
 
@@ -1517,6 +1565,7 @@ class _Worker:
         except OSError as error:
             raise MeasurementRefused("benchmark-worker-launch-failed", phase="worker-startup") from error
         self.paused = False
+        self.serving_store = bool(profile.get("dimension_origin"))
         try:
             response = self.exchange(startup, phase="worker-startup")
             if not isinstance(response.get("environment"), dict) or not isinstance(response.get("runtime_prefix"), str):
@@ -1553,6 +1602,9 @@ class _Worker:
     def pause(self) -> None:
         import signal
 
+        # Store workers must keep their coordinator and lease renewer running between requests.
+        if self.serving_store:
+            return
         if not self.paused and self.process.poll() is None:
             self.process.send_signal(signal.SIGSTOP)
             # waitpid confirms the stop before the other arm starts its timer.
@@ -1570,6 +1622,18 @@ class _Worker:
         import subprocess
 
         self.resume()
+        if self.serving_store:
+            from recall_family_fixture import JOIN_SECONDS, PUBLISH_SECONDS
+
+            # EOF lets the worker release its writer before the coordinator and vault go away.
+            try:
+                self.process.communicate(timeout=PUBLISH_SECONDS + 2 * JOIN_SECONDS)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.communicate()
+            if self.process.returncode and sys.exc_info()[0] is None:
+                print("Store worker shutdown did not complete cleanly.", file=sys.stderr)
+            return
         if self.process.poll() is None:
             self.process.terminate()
         try:
@@ -1748,11 +1812,13 @@ def paired_run(*, base: Path, tag: str, scratch: Path, profile: dict,
     samples = []
     try:
         python = _prepare_tag_runtime(base, scratch)
-        # Head generates the corpus once from its registry; base reads those bytes.
+        # File workers share one fixture. Each live store owns its own vault and writer lease.
+        # Compare actual stored counts and content digests before taking any samples.
         for arm, source in (("head", ROOT), ("base", base)):
             runtime = ({"python": python, "runtime_prefix": python.parent.parent,
                         "runtime_policy": "frozen-tag-runtime"} if arm == "base" else {})
-            workers[arm] = _Worker(source, scratch / "vault", scratch / arm, cpus, profile, **runtime)
+            vault = scratch / f"{arm}-vault" if profile.get("dimension_origin") else scratch / "vault"
+            workers[arm] = _Worker(source, vault, scratch / arm, cpus, profile, **runtime)
         environments = {arm: worker.environment for arm, worker in workers.items()}
         if environments["head"]["sqlite_version"] not in profile["sqlite_versions"]:
             raise MeasurementRefused("reference-sqlite-unsupported")
@@ -1912,6 +1978,9 @@ def paired_cli(output: Path, *, series: str | None = None, base_tag: str | None 
     try:
         profile = json.loads((BENCHMARK / "profile.json").read_text())
         cases, digest = reference_cases(profile)
+        cases = _family_series(profile, cases, series)
+        if profile.get("dimension_origin") and len({case["series"] for case in cases}) > 1:
+            series = None
         phase = "release-archive"
         if base_tag is None and base_commit is None:
             tag = latest_release_tag(ROOT)

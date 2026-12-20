@@ -135,6 +135,10 @@ _DATED_DATE_TYPES = ("date", "datetime")
 # nosemgrep: ep-word-set -- the item schema's closed field type tokens whose value is one exact string.
 _DATED_STATE_TYPES = ("enum", "string")
 MAX_DATED_CLOSED_STATES = 32
+#: At most this many owner values in `follow_up.vault_owner`, as `closed_states` bounds its values.
+MAX_VAULT_OWNER_VALUES = 32
+#: At most this many characters in each of them: an owner value is a short label, bound into every recall's query.
+MAX_VAULT_OWNER_CHARS = 200
 #: The manifest key that names who acts on a row and until when the owner put it off (`parse_follow_up`).
 FOLLOW_UP_KEY = "follow_up"
 #: A reader serves the owner value as stored, so the owner role takes the same one-string types as `dated.state`.
@@ -348,12 +352,27 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
             "references": {
                 "type": "object",
                 "required": ["collection"],
-                "properties": {"collection": {"type": "string", "format": "uuid"}},
+                "properties": {
+                    "collection": {"type": "string", "format": "uuid"},
+                    "key": {
+                        "type": "object",
+                        "minProperties": 1,
+                        "additionalProperties": {"type": "string"},
+                        "description": (
+                            "Only for a target whose natural key has several fields: maps every natural-key "
+                            "field of the target to a top-level, single-valued field of this collection, as "
+                            "{<target key field>: <this field>}. The field that declares the reference must be "
+                            "one of them. Refused when the target's natural key is one field."
+                        ),
+                    },
+                },
                 "additionalProperties": False,
                 "description": (
                     "Declares that the field's values name rows of the collection with this evermatter_id, "
-                    "matched on that collection's single natural-key field. Allowed on a string field, an "
-                    "array of strings, or a string property of the objects in an array."
+                    "matched on that collection's natural key. With a one-field key, allowed on a string "
+                    "field, an array of strings, or a string property of the objects in an array. With a "
+                    "several-field key, allowed only on a top-level, single-valued string field, and "
+                    "`key` maps each key field of the target to a field of this collection."
                 ),
             },
         },
@@ -568,12 +587,15 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
         },
         FOLLOW_UP_KEY: {
             "keys": list(_FOLLOW_UP_KEYS),
-            "required": ["owner"],
+            "required": ["owner, or vault_owner_default: true, or vault_owner: []"],
             "purpose": (
                 "who acts on a row and until when the owner put it off. owner names a declared string or enum "
                 "field; deferred_until names an optional declared date or datetime field; deferral_note names an "
                 "optional declared string field and needs deferred_until. The agenda census serves these values "
-                "with each row. No collection type supplies a default: each collection declares its own"
+                "with each row. No collection type supplies a default: each collection declares its own. A plan "
+                "may also declare vault_owner, the owner values that name the vault's owner, and "
+                "vault_owner_default: true, which makes a row with no owner value theirs; recall then lists "
+                "their agreed items that have no date. vault_owner: [] says no item of the plan is theirs"
             ),
         },
         SUBJECT_KEY: {
@@ -1080,19 +1102,33 @@ def _follow_up_json_schema() -> dict[str, Any]:
     name = {"type": "string", "minLength": 1, "maxLength": 128}
     return {
         "type": "object",
-        "properties": {"owner": name, "deferred_until": name, "deferral_note": name},
-        "required": ["owner"],
+        "properties": {
+            "owner": name, "deferred_until": name, "deferral_note": name,
+            "vault_owner": {"type": "array", "maxItems": MAX_VAULT_OWNER_VALUES, "uniqueItems": True,
+                            "items": {"type": "string", "minLength": 1, "maxLength": MAX_VAULT_OWNER_CHARS}},
+            "vault_owner_default": {"type": "boolean"},
+        },
+        "anyOf": [
+            {"required": ["owner"]},
+            {"required": ["vault_owner_default"], "properties": {"vault_owner_default": {"const": True}}},
+            {"required": ["vault_owner"], "properties": {"vault_owner": {"maxItems": 0}}},
+        ],
         "additionalProperties": False,
         "description": (
             "Declares who acts on a row and until when the owner put it off. owner names a declared string or "
             "enum field; deferred_until a declared date or datetime field; deferral_note a declared string field, "
-            "and it needs deferred_until."
+            "and it needs deferred_until. A plan alone may declare vault_owner, the owner values that name the "
+            "vault's owner (it needs owner, and [] says no item is theirs), and vault_owner_default: true, which "
+            "makes a row with no owner value theirs. Recall lists their agreed items that have no date. owner is "
+            "required unless vault_owner_default is true or vault_owner is []."
         ),
     }
 
 
 #: `follow_up` keys. The published schema holds them, so the parser and the schema cannot disagree.
 _FOLLOW_UP_KEYS = tuple(_follow_up_json_schema()["properties"])
+# nosemgrep: ep-word-set -- the follow_up keys the published schema fixes that a plan alone declares.
+_VAULT_OWNER_KEYS = ("vault_owner", "vault_owner_default")
 
 
 def _title_lookup_json_schema() -> dict[str, Any]:
@@ -1254,6 +1290,8 @@ class FieldReference:
 
     #: The target's stable collection id, whichever spelling the manifest used.
     collection: str
+    #: A composite target's mapping as written: ``(target key field, field of this row)``, sorted by the target's field.
+    key: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1279,6 +1317,45 @@ class FieldSpec:
 
 
 @dataclass(frozen=True, slots=True)
+class KeyPart:
+    """One entry of a composite reference's mapping: a key field of the target and the field of the row that supplies it."""
+
+    key: str
+    source: str
+    #: The source field's type in this schema, so a changed type is a changed declaration. None when it has no field.
+    type: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceValue:
+    """What one row names through a composite reference: the declaring field's text and each key part it holds.
+
+    A plain ``str`` would compare by text alone, and one shelfmark held in two libraries would collapse
+    in every dict, set and counter that resolution and reports key by value. A single-field reference,
+    and a canonical row ref, stay plain text.
+    """
+
+    text: str
+    #: ``(target key field, the row's text for it or None when it holds none)``, in the declaration's order.
+    parts: tuple[tuple[str, str | None], ...]
+
+    def __str__(self) -> str:
+        return self.text
+
+
+def reference_text(value: str | ReferenceValue) -> str:
+    """The declaring field's text of a reference value, which is what a person typed."""
+    return value.text if isinstance(value, ReferenceValue) else value
+
+
+def reference_sort_key(value: str | ReferenceValue) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """An order for reference values that tells two parts lists apart, since a dataclass has none."""
+    if isinstance(value, ReferenceValue):
+        return value.text, tuple((name, text or "") for name, text in value.parts)
+    return value, ()
+
+
+@dataclass(frozen=True, slots=True)
 class ReferenceDeclaration:
     """One declared reference: where a row holds its values, which collection they name, and how many a row holds."""
 
@@ -1286,6 +1363,8 @@ class ReferenceDeclaration:
     path: tuple[str, ...]
     collection: str
     many: bool
+    #: A composite target's mapping, by target key field; empty for a one-field key.
+    key: tuple[KeyPart, ...] = ()
 
     @property
     def dotted(self) -> str:
@@ -1297,11 +1376,32 @@ class ReferenceDeclaration:
         name, *member = self.path
         return f"item_schema.fields.{name}" + (f".items.properties.{member[0]}" if member else "")
 
-    def values(self, row: Mapping[str, Any]) -> tuple[str, ...]:
-        """The distinct, non-empty text values one row's values hold here, in order of appearance.
+    @property
+    def sources(self) -> tuple[str, ...]:
+        """Every top-level field of a row that a read of this reference depends on, the declaring field first."""
+        return tuple(dict.fromkeys((self.path[0], *(part.source for part in self.key))))
+
+    @property
+    def mapping(self) -> tuple[tuple[str, str], ...]:
+        """Which field of the row supplies each key field, without the types that a revise checks separately."""
+        return tuple((part.key, part.source) for part in self.key)
+
+    def values(self, row: Mapping[str, Any]) -> tuple[str | ReferenceValue, ...]:
+        """The distinct, non-empty values one row's values hold here, in order of appearance.
 
         A null, absent or empty value names no row, and a value repeated in one array counts once.
+        A composite reference gives a `ReferenceValue` that carries every mapped part, or plain
+        text when the declaring field holds a canonical row ref, which names its row by itself.
         """
+        if self.key:
+            head = row.get(self.path[0])
+            if type(head) is not str or not head:
+                return ()
+            if parse_row_ref(head) is not None:
+                return (head,)
+            return (ReferenceValue(head, tuple(
+                (part.key, text if type(text := row.get(part.source)) is str and text else None)
+                for part in self.key)),)
         head = row.get(self.path[0])
         if len(self.path) == 2:
             found = [member.get(self.path[1]) for member in (head if isinstance(head, list) else [])
@@ -1326,6 +1426,9 @@ class LinkDeclaration:
     path: tuple[str, ...]
     relation: str | None = None
     collection: str = LINK_TARGET
+
+    #: A link names pages and maps no key; the index compares this beside a reference's mapping.
+    mapping: tuple[tuple[str, str], ...] = ()
 
     @property
     def dotted(self) -> str:
@@ -1470,11 +1573,15 @@ class FollowUpDeclaration:
     """`follow_up`: which fields of a collection name who acts on a row and until when the owner put it off.
 
     `owner` names a string or enum field; `deferred_until` a date or datetime field; `deferral_note` a string field.
+    A plan's `vault_owner` lists the owner values that name the vault's owner (None: no list, `()`: none of its
+    items is the owner's), and `vault_owner_default` says that a row with no owner value is the owner's.
     """
 
-    owner: str
+    owner: str | None
     deferred_until: str | None = None
     deferral_note: str | None = None
+    vault_owner: tuple[str, ...] | None = None
+    vault_owner_default: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -2274,19 +2381,71 @@ def inferred_item_key(collection_id: str, serialized_natural_key: str) -> str:
     return str(uuid.uuid5(uuid.UUID(normalized), serialized_natural_key))
 
 
-def manifest_natural_key(manifest: CollectionManifest, values: Mapping[str, Any]) -> str:
-    """Serialise `values` under the manifest's own declared natural key.
+def schema_natural_key(schema: ItemSchema, values: Mapping[str, Any]) -> str:
+    """Serialise `values` under a schema's declared natural key.
 
     The read and write paths must agree on identity to the byte, so the
     schema-version / field-order / field-type triple is assembled here once
     instead of at each call site.
     """
     return natural_key_serialization(
-        manifest.schema.version,
-        manifest.schema.natural_key,
+        schema.version,
+        schema.natural_key,
         values,
-        field_types={name: spec.type for name, spec in manifest.schema.fields.items()},
+        field_types={name: spec.type for name, spec in schema.fields.items()},
     )
+
+
+def require_same_representation(current: CollectionManifest, proposed: CollectionManifest) -> None:
+    """Refuse a revision that changes what a collection can never change in place, naming each such property."""
+    changed = [name for name, before, after in (
+        ("id", current.collection_id, proposed.collection_id),
+        ("semantic_profile", current.semantic_profile, proposed.semantic_profile),
+        ("storage", current.storage, proposed.storage),
+        ("schema_version", current.schema.version, proposed.schema.version),
+        ("natural_key", current.schema.natural_key, proposed.schema.natural_key),
+    ) if before != after]
+    if not changed:
+        return
+    # An author who adds a field tends to raise the version too, so the reply gives the number to send back.
+    version = (f"; schema_version stays {current.schema.version} when fields or references change"
+               if "schema_version" in changed else "")
+    raise CollectionError(
+        "IMMUTABLE_COLLECTION_REPRESENTATION",
+        f"a revision cannot change {', '.join(changed)}{version}. Send the same manifest with the current value, "
+        "or create a new collection",
+        {"unchangeable": changed},
+    )
+
+
+def manifest_natural_key(manifest: CollectionManifest, values: Mapping[str, Any]) -> str:
+    """Serialise `values` under the manifest's own declared natural key."""
+    return schema_natural_key(manifest.schema, values)
+
+
+def reference_natural_key(schema: ItemSchema, value: str | ReferenceValue) -> str | None:
+    """The natural-key text that a reference value names in a target with this schema, or None when it can name no row.
+
+    Forward resolution and the inverse index both read it, so the two cannot disagree on which row a
+    value names. A plain value needs a one-field key, a composite value needs a value for every key
+    field, and every key field must be of a type that one text can match. A canonical row ref is no
+    natural key; each caller reads it before it comes here.
+    """
+    key = schema.natural_key
+    if isinstance(value, ReferenceValue):
+        parts = dict(value.parts)
+        if set(parts) != set(key) or None in parts.values():
+            return None
+    elif len(key) == 1:
+        parts = {key[0]: value}
+    else:
+        return None
+    if any((spec := schema.fields.get(name)) is None or spec.type not in REFERENCE_KEY_TYPES for name in key):
+        return None
+    try:
+        return schema_natural_key(schema, parts)
+    except (ValueError, CollectionError):
+        return None
 
 
 def _natural_key_incomplete(manifest: CollectionManifest, values: Mapping[str, Any]) -> bool:
@@ -2684,7 +2843,8 @@ def _manifest_from_frontmatter(
         log.debug("collection %s: dated ignored: %s", collection_id, error.reason)
         dated, dated_refusal = None, error
     try:
-        follow_up, follow_up_refusal = parse_follow_up(frontmatter.get(FOLLOW_UP_KEY), schema, derived=derived), None
+        follow_up, follow_up_refusal = parse_follow_up(frontmatter.get(FOLLOW_UP_KEY), schema, derived=derived,
+                                                       profile=profile), None
     except CollectionError as error:
         # As `dated`: a stored invalid declaration keeps the collection readable with no owner values, and a
         # reader that reports coverage names it; only a create or a revise refuses it.
@@ -3991,24 +4151,37 @@ def _parse_field_spec(value: object, depth: int = 0, at: str = "item_schema.fiel
 
 
 def _parse_field_reference(value: object, at: str) -> FieldReference | None:
-    """Read ``references: {collection: <id>}``; the target is named by its stable id, never by a path."""
+    """Read ``references: {collection: <id>, key: {...}}``; the target is named by its stable id, never by a path.
+
+    ``key`` only has its shape fixed here, so a stored manifest stays readable whatever its target holds;
+    create and revise check it against the target.
+    """
     if value is None:
         return None
     target = None
-    if isinstance(value, Mapping) and set(value) == {"collection"} and type(value["collection"]) is str:
-        target = memory_refs.parse_memory_ref(value["collection"]) or memory_refs.normalize_id(value["collection"])
-    if target is None:
+    key: tuple[tuple[str, str], ...] | None = ()
+    if isinstance(value, Mapping) and "collection" in value and set(value) <= {"collection", "key"}:
+        if type(value["collection"]) is str:
+            target = memory_refs.parse_memory_ref(value["collection"]) or memory_refs.normalize_id(value["collection"])
+        if "key" in value:
+            raw = value["key"]
+            key = tuple(sorted(raw.items())) if isinstance(raw, Mapping) and raw and all(
+                type(name) is str and name and type(source) is str and source
+                for name, source in raw.items()) else None
+    if target is None or key is None:
         raise CollectionError(
             "INVALID_FIELD_REFERENCE",
-            "references must be a mapping with exactly one key, collection, holding the target collection's evermatter_id",
+            "references must be a mapping with the key collection, holding the target collection's evermatter_id, "
+            "and optionally the key key, mapping each key field of the target to a field of this collection",
             {
                 "field": f"{at}.references",
                 "received": value,
-                "expected": "{collection: <evermatter_id of the target collection>}",
+                "expected": "{collection: <evermatter_id of the target collection>} or, for a target whose natural "
+                            "key has several fields, {collection: <evermatter_id>, key: {<target key field>: <field>}}",
                 "example": "references: {collection: 15dd81cd-9ae2-488c-bd9e-14771d86343e}",
             },
         )
-    return FieldReference(target)
+    return FieldReference(target, key)
 
 
 #: The natural-key field types whose values one text value can match, which fixes what a reference may target.
@@ -4036,7 +4209,9 @@ def _reference_slots(name: str, spec: FieldSpec) -> Iterable[tuple[tuple[str, ..
 def declared_references(schema: ItemSchema) -> tuple[ReferenceDeclaration, ...]:
     """Every reference a schema declares, in field order."""
     return tuple(
-        ReferenceDeclaration(path, carrier.references.collection, many)
+        ReferenceDeclaration(path, carrier.references.collection, many, tuple(
+            KeyPart(target, source, schema.fields[source].type if source in schema.fields else None)
+            for target, source in carrier.references.key))
         for name, spec in schema.fields.items()
         for path, carrier, many in _reference_slots(name, spec)
         if carrier.references is not None
@@ -4079,6 +4254,20 @@ def _require_reference_positions(name: str, spec: FieldSpec) -> None:
     def visit(node: FieldSpec, at: str) -> None:
         if node.references is not None:
             path = slots.get(id(node))
+            if node.references.key and (path is None or len(path) != 1 or node.type != "string"):
+                raise CollectionError(
+                    "INVALID_FIELD_REFERENCE",
+                    "a reference with a key goes on a top-level string field that holds one value; an array, "
+                    "or a property of the objects in an array, cannot map several fields of one row",
+                    {
+                        "field": f"{at}.references.key",
+                        "received": node.type if path is None else f"the name {'.'.join(path)!r}",
+                        "expected": "a top-level string field",
+                        "example": "item_mark: {type: string, references: {collection: "
+                                   "15dd81cd-9ae2-488c-bd9e-14771d86343e, key: {library: lending_library, "
+                                   "shelfmark: item_mark}}}",
+                    },
+                )
             if path is None or any("." in part for part in path):
                 raise CollectionError(
                     "INVALID_FIELD_REFERENCE",
@@ -4263,7 +4452,8 @@ def _dated_field(value: object, key: str, schema: ItemSchema, kinds: tuple[str, 
     return value
 
 
-def parse_follow_up(value: object, schema: ItemSchema, *, derived: bool = False) -> FollowUpDeclaration | None:
+def parse_follow_up(value: object, schema: ItemSchema, *, derived: bool = False,
+                    profile: str = "records") -> FollowUpDeclaration | None:
     """Parse `follow_up` against the collection's own fields; every name it holds must be declared and of its kind.
 
     Nothing here knows a field name or a value: the declaration names the fields, and the schema types them.
@@ -4293,11 +4483,40 @@ def parse_follow_up(value: object, schema: ItemSchema, *, derived: bool = False)
             {"field": FOLLOW_UP_KEY, "received": "derived: true", "expected": "a collection whose rows live in the store",
              "example": "remove the follow_up declaration"},
         )
+    refuse = functools.partial(_dated_error, example=example, declaration=FOLLOW_UP_KEY, code=code)
+    declared = [key for key in _VAULT_OWNER_KEYS if value.get(key) is not None]
+    if declared and profile != "planning":
+        raise refuse(declared[0], "is declared by a plan only: keep the owner's follow-up in a plan item, and "
+                     "remove it here", value[declared[0]], "semantic_profile: planning")
+    default = value.get("vault_owner_default", False)
+    if type(default) is not bool:
+        raise refuse("vault_owner_default", "must be true or false", default, "a boolean")
+    listed = value.get("vault_owner")
+    if listed is not None and (not isinstance(listed, list) or len(listed) > MAX_VAULT_OWNER_VALUES
+                               or not all(type(item) is str and 0 < len(item) <= MAX_VAULT_OWNER_CHARS
+                                          for item in listed)):
+        raise refuse("vault_owner", f"must be a list of at most {MAX_VAULT_OWNER_VALUES} owner values, each of 1 "
+                     f"to {MAX_VAULT_OWNER_CHARS} characters",
+                     listed, "a list of values of the owner field")
+    if listed == [] and default:
+        raise refuse("vault_owner_default", "contradicts vault_owner: []: one says no item is the owner's, the "
+                     "other that unowned items are; keep one", default, "vault_owner: [] or vault_owner_default")
     role = functools.partial(_dated_field, schema=schema, example=example, declaration=FOLLOW_UP_KEY, code=code)
-    if value.get("owner") is None:
-        raise _dated_error("owner", "is required: name the field that holds who acts on a row", None,
-                           "a declared string or enum field", example, declaration=FOLLOW_UP_KEY, code=code)
-    owner = role(value["owner"], "owner", kinds=_FOLLOW_UP_OWNER_TYPES)
+    if value.get("owner") is None and not default and listed != []:
+        raise refuse("owner", "is required: name the field that holds who acts on a row, or set "
+                     "vault_owner_default: true in a plan whose rows with no owner are the vault owner's", None,
+                     "a declared string or enum field, or vault_owner_default: true")
+    owner = role(value["owner"], "owner", kinds=_FOLLOW_UP_OWNER_TYPES) if value.get("owner") is not None else None
+    if listed and owner is None:
+        raise refuse("vault_owner", "needs follow_up.owner: name the field whose values it lists", listed,
+                     "follow_up.owner naming a declared string or enum field")
+    choices = schema.fields[owner].enum if owner is not None else ()
+    unknown_values = [item for item in listed or () if choices and item not in choices]
+    if unknown_values:
+        raise refuse("vault_owner", f"lists {unknown_values[0]}, which is not a choice of {owner}",
+                     unknown_values[0], f"values of {owner}: {', '.join(map(str, choices))}")
+    if listed is not None and len(set(listed)) != len(listed):
+        raise refuse("vault_owner", "names a value twice; list each value once", listed, "distinct values")
     until = (role(value["deferred_until"], "deferred_until", kinds=_DATED_DATE_TYPES)
              if value.get("deferred_until") is not None else None)
     note = (role(value["deferral_note"], "deferral_note", kinds=_FOLLOW_UP_NOTE_TYPES)
@@ -4306,7 +4525,7 @@ def parse_follow_up(value: object, schema: ItemSchema, *, derived: bool = False)
         raise _dated_error("deferral_note", "needs follow_up.deferred_until: a note with no date says nothing about "
                            "when to come back", note, "follow_up.deferred_until naming a declared date or datetime "
                            "field", example, declaration=FOLLOW_UP_KEY, code=code)
-    return FollowUpDeclaration(owner, until, note)
+    return FollowUpDeclaration(owner, until, note, tuple(listed) if listed is not None else None, default)
 
 
 def parse_dated(value: object, schema: ItemSchema, *, derived: bool = False) -> DatedDeclaration | None:

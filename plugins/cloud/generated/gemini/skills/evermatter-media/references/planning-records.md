@@ -39,7 +39,17 @@ Raw Records items do not appear in search.
    declared fields.
 4. For recall, return the matching rows. For an authorized correction, call
    `edit_record(collection=..., record=<row id>, changes={...}, why=...)`. Copy the row `id` that `query_records`
-   returned into `record`.
+   returned into `record`; a record key or a label is not a row id.
+
+Each row under a reply's `rows`, a `latest` row and each row of recall's `records` block carry `changed`, when the
+row last changed, for a store collection. No other reply shows an age: not an exact-title match, `subject_records`, a
+SQL result or a timeline. When such a row has a `record_ref` or `ref`, query it by that key to see its age:
+`filters=[{"column": "record_id", "op": "eq", "value": <key>}]`. `changed_basis: "at_or_before"` marks
+an imported row whose time is only an upper bound. For a collection kept in files and for a derived collection, the
+reply's `row_ages` says once that ages are unknown. `date_passed` lists each date field whose value passed since the
+row last changed. It is a fact about the row, not an outcome: say the date passed and was not confirmed since, never
+that something renewed or ended. No write is needed to clear it; revise the row only when a newer note or the person
+shows what happened.
 
 A flat structured `query_records` page holds at most 32 KiB. When it carries `continuation`, send the same query again with
 `more=<continuation>` until it is empty. A plain browse leaves out a collection's long-text columns and reports how many
@@ -48,21 +58,20 @@ one reply arrives as a `fragment` with an empty `rows`: join the `text` of the f
 the JSON. The row is its `row` member. Exports, saved views, aggregates, datasets, keyed row-and-body reads and typed
 queries keep their own reply formats and bounds.
 
-**A question that spans collections or computes.** For a join, a computed value, a window or a set operation,
-send one read-only SQL statement with no collection:
-`query_records(options={"query": {"version": 1, "sql": "SELECT ..."}})`. Each collection you can read is a table
-named by its title and by `ref:<collection id>`. `{"version": 1, "describe": {}}` in place of `sql` lists the
-tables and the rules, and
-`inspect_memory(operation="schema.inspect", arguments={"subject": "query-engine", "name": "sql"})` holds the
-whole contract. Keep the JSON grammar for paged listing, saved views and telling a null from a missing field:
-SQL reads both as NULL. Supported personal Linux installs enable SQL by default. Cloud and Hosted require
-an explicit opt-in. The machine's owner can disable SQL with `{"collections": {"sql_queries": false}}`.
-If SQL returns `QUERY_UNAVAILABLE`, use the JSON grammar and explain any part it cannot answer.
-On platforms without verified memory and file size limits, including Windows and macOS, one SQL statement can
-exhaust the service's memory.
-A result holds only the rows you may read, and it cannot show whether others exist. Never tell the user that nothing
-was withheld, and never offer a readable row as the one they asked about. When they ask for an entry that does not
-appear, say that it is not available to you.
+**A question that spans collections or computes.** Follow a declared link first: a field that declares `references`
+names a row of another collection. `query_records(collection=..., options={"query": {"version": 1, "select":
+["title", "run.run_key"], "related": ["run"], "where": {"field": "run.run_key", "op": "eq", "value": "r-1"}}})`
+filters through it and brings the linked row along; a plain `filters` entry does not follow a link. Use SQL for what
+links cannot answer: no declared link, a computed value, a window or a set operation. Send one read-only statement
+with no collection: `query_records(options={"query": {"version": 1, "sql": "SELECT ..."}})`. Each collection you can
+read is a table named by its title and by `ref:<collection id>`; `{"version": 1, "describe": {}}` in place of `sql`
+lists them and the rules. Keep the JSON grammar for paged listing, saved views and telling a null from a missing
+field: SQL reads both as NULL. SQL is on for supported personal Linux installs and opt-in elsewhere
+(`collections.sql_queries`). If SQL returns `QUERY_UNAVAILABLE`, use the JSON grammar
+and explain what it cannot answer. On Windows and macOS one statement can exhaust the service's memory. A result
+holds only the rows you may read and cannot show whether others exist: never tell the user that nothing was withheld
+or offer a readable row as the one they asked about, and when an entry they ask for does not appear, say it is not
+available to you.
 
 An empty ordinary search does not establish that no matching Record exists. If inspection or a query refuses,
 report that unavailable boundary, not absence. The server checks the row version and the collection state, and a
@@ -96,7 +105,7 @@ collection contract before you choose fields. A Records outcome alone never chan
 completion or a horizon change from elapsed time: a stated outcome is evidence, and the clock is not.
 
 **Dates the agenda reads.** `recall_context` carries the owner's agenda: what is dated today, what is waiting on
-someone, what is overdue, and what comes in the next seven days. A vault that keeps its plans and records in files
+someone, what is overdue, what comes in the next seven days, and up to three agreed follow-ups with no date. A vault that keeps its plans and records in files
 has no agenda: read them with `query_plan_items` and `query_records`. The agenda reads three kinds of date field:
 
 - A plan's `window_start` and `window_end` (a single day sets both) and its deadline. A deadline goes in the plan's
@@ -111,12 +120,46 @@ has no agenda: read them with `query_plan_items` and `query_records`. The agenda
   a plan item in `waiting`, and it shows whatever its date.
 
 **Who follows up a row.** A plan or Records collection may declare `follow_up` in its manifest, beside `dated`.
-`owner` names the `string` or `enum` field that says who acts on a row; it is required. `deferred_until` names a
+`owner` names the `string` or `enum` field that says who acts on a row. `deferred_until` names a
 `date` or `datetime` field that says until when the row is put off. `deferral_note` names a `string` field that
 says why, and needs `deferred_until`. For example: `follow_up: {owner: assignee, deferred_until: snooze_until}`.
 A derived collection declares none, and no collection type supplies one. Add it with `plans.revise` or
 `records.revise`; the revise rewrites no row. A create or revise that names a missing field, a `link` field or a
 field of the wrong type is refused, naming what to change.
+
+**Agreed follow-ups.** The agenda part `agreed_undated` holds the owner's agreed plan items that have no date from
+today on and are not put off. A plan says whose items are the owner's with two `follow_up` keys:
+
+- `vault_owner` lists the owner values that name the vault owner, for example
+  `follow_up: {owner: assignee, vault_owner: [me]}`. Each value is a choice of the owner field.
+- `vault_owner_default: true` counts an item with no owner value as the owner's. It needs no `owner` field.
+- `vault_owner: []` says that the plan holds none of the owner's follow-ups. It needs no `owner` field either.
+
+A plan that declares none of these keys lists no follow-ups: the agenda counts its agreed items under
+`gaps.owner_not_declared`, and the part's `declare` line asks you to settle it. Ask the person once, never in a
+crisis turn or an autonomous or agent-only session, which of those plans hold their own items and which owner values
+mean them. Then revise each plan's `follow_up`: `vault_owner` for those values, `vault_owner_default: true` for items
+with no owner value, or `vault_owner: []` for a plan that holds none of theirs. Never decide it for them. Records collections take neither key. Keep a follow-up in a plan item, not in a Records
+row. When you save an agreed item in a plan that has an owner field, set the owner value, so that the plan's list
+or default can place the item. An owner value matches the plan's list exactly, so "Me" is not "me": prefer an
+`enum` owner field, and write the value as the list spells it.
+
+Raise the served follow-ups once in a conversation with the person, whatever the first topic is. Never raise them in
+a crisis turn, or in an autonomous or agent-only session. When the person says "not now" and names no date or period, stop the
+reminders for that conversation and write nothing. When the person asks you to stop the reminders, ask whether the
+item is done, dropped, or put off to a date or period. When they name neither, or it is unclear which they chose, write nothing,
+not even a far-off placeholder date, and say that the item may come up in a later conversation. Record what the
+person decides:
+
+- Done or dropped: set a status of the `done` or `dropped` class (shipped: `completed` or `cancelled`).
+- Put off to a date or a period: write the date, or the period's first day, to the plan's `deferred_until` field, and
+  the person's words to its `deferral_note` field when the plan declares one. "Next month" is the first of that month.
+- Put off, in a plan with no `deferred_until`: write the plan's start field alone. That is `dated.starts` when the
+  plan declares it, else `window_start` when the plan declares no `dated.ends`. Set no end, even for a single day:
+  with an end, the item would sit in `ended_open` after that day.
+- No start field, or the product refuses the write: tell the person, and write nothing.
+
+Never invent a date. A date or period comes from the person.
 
 Update the item or row in the turn where the person says they did, dropped or moved it. When the agenda lists
 overdue or ended items, ask once per conversation whether they happened. The date prompts the question and the
@@ -133,6 +176,9 @@ guards, and never replay an obsolete intent blindly.
 - Write plans: `manage_memory` with `plans.create`, `plans.revise` or `plans.rebaseline`.
 - Write Records: `records.create`, `records.revise`, `records.rebaseline`, `records.retract`, `records.discard`,
   `records.bulk_upsert` and `records.import`.
+- Connected sources: `records.refresh_source` saves a source's new items into its collection, and
+  `records.deliver_list` hands a list to a destination and returns its link. `read_instructions` on each names
+  the providers this service offers.
 - `plans.rebaseline` and `records.rebaseline` take the exact inspect-reported codes as `acknowledged_gap_codes`.
 - Renaming, retyping or removing a field, a merge, a deletion and a migration of a collection are confirmed
   `revise` or `rebaseline` calls.
@@ -364,9 +410,12 @@ time, or a collection is still indexing: say so the same way.
 A turn that reaches a Records collection also carries a `records` block. Each entry names the `collection`, how the
 turn `reached_by` it, and a `summary` sentence to repeat as it stands: how many rows, of how many, in what order, read
 at what time, and the call that reads them again. A `ready` or `partial` entry holds the newest rows, newest first,
-with their key, plain values and, for a collection ordered by last change, when each row changed. A `partial` entry
-has no total: say so. A row shows the fields the caller may read, not its links, and a count of rows or fields left
-out. Treat the rows as true as of the read time. An entry with state `header`, `unavailable`, `omitted` or `no_room`
+with their key, plain values and `changed`, when the row last changed. A row carries its `id` only when the owner
+reads it on a connection that no connector limits; to edit another row, take its `id` from `query_records` first. A
+dataset row has no `id` anywhere: it cannot be edited. A `partial` entry has no total: say so. When rows were cut,
+`next_action` names the `query_records` call that returns them: run it before you answer about the whole collection.
+A row shows the fields the caller may read, not its links, and a count of rows or fields left out. Treat the rows as
+true as of the read time. An entry with state `header`, `unavailable`, `omitted` or `no_room`
 holds no rows: its `summary` says why and gives the `query_records` call that reads the collection. Run that call
 before you say what the person has, and report a total that is not given as unknown, never as zero. A collection
 reached only loosely, such as a partial or ambiguous match, always has a header.

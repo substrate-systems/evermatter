@@ -9,12 +9,14 @@
 
 - [x] 2.1 Register the Claude `SessionStart` entry (no matcher, `--session-start`, `timeout` 10) in native activation mode, told apart from the other retrieve entries by its flag, and removed by an install of another mode.
 - [x] 2.2 Report the entry in the hook check.
+- [x] 2.3 Register, report and remove the same entry for Codex, with installer tests and a user note. Count the context cap in UTF-8 bytes on Codex.
 
 ## 3. Proof
 
 - [x] 3.1 Hook tests: delivery with the policy first and the stored token, no repeated block on the first prompt, a slow service, `off` and the disable switch, no lane.
-- [ ] 3.2 Codex: test on the real Codex client whether a `SessionStart` hook's context reaches the first prompt, and record the result in the design.
-- [x] 3.3 Installer tests: one entry after two installs, the check passing, removal on another mode, no Codex entry.
+- [x] 3.2 Codex: test on the real Codex client whether a `SessionStart` hook's context reaches the first prompt, and record the result in the design.
+- [x] 3.3 Installer tests: one entry after two installs, the check passing, removal on another mode.
 - [x] 3.4 End to end on interactive Claude Code with the built hook and a running service, at start and after `/compact`: the first answer names a goal line from the project's profile.
 - [x] 3.5 Add a user note under `user-notes/`.
 - [ ] 3.6 After the release, run the before-and-after measurement in the design and record the result.
+- [x] 3.7 Codex, real client: a first prompt waits for a session-start hook that takes seconds, the first answer names a goal line from the project's profile, and the context arrives whole. The installed client waited for the hook, logged the full block before the first prompt, and quoted both checked profile lines in its first answer.

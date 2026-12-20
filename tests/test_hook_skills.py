@@ -44,6 +44,15 @@ def test_a_block_with_nothing_new_to_say_renders_no_skills(state):
     assert "skills" not in _render({"map": MAP, "skills": _skills(state)})
 
 
+def test_a_behind_block_still_lists_its_skills_and_says_they_may_be_out_of_date():
+    """A listing the service cannot confirm is still the owner's skills; dropping it would hide every skill."""
+    items = _skills()["items"]
+    text = _render({"map": MAP, "skills": {**_skills("behind"), "items": items, "note": "This list may be behind."}})
+
+    assert "alpha" in text and "zeta" in text
+    assert "This list may be behind." in text
+
+
 def test_the_services_advice_frames_the_listing_and_an_older_service_gets_the_fallback():
     """One text says how to use the catalogue: the service's own advice, naming the read tool it serves."""
     advised = _render({"map": MAP, "skills": _skills(advice="Open a covering item with read_memory(path='<ref>').")})
@@ -112,14 +121,17 @@ def test_a_collection_is_listed_under_its_kind_beside_the_skills():
     assert "skills and collections" in hook._SKILLS_FRAME
 
 
-@pytest.mark.parametrize(("kind", "summary"), [
-    ("skill", "Use when reviewing a pull request."), ("skill", ""), ("collection", "Observations of depot stock."), ("collection", ""),
+@pytest.mark.parametrize(("kind", "summary", "when"), [
+    ("skill", "Use when reviewing a pull request.", ""), ("skill", "", ""), ("collection", "Observations of depot stock.", ""),
+    ("collection", "", ""), ("skill", "Reviews a pull request.", "The person asks for a review before merging."),
 ])
-def test_the_hook_spends_exactly_what_the_service_counted_for_each_item(kind, summary):
+def test_the_hook_spends_exactly_what_the_service_counted_for_each_item(kind, summary, when):
     """The service marks every admitted item delivered; a hook line longer than its count drops an item for good."""
     from evermatter import vault_skills
 
     item = {"kind": kind, "name": "review", "summary": summary, "ref": "exomem://memory/00000000-0000-0000-0000-000000000001"}
+    if when:
+        item["when"] = when
 
     assert hook._skill_line(item) == vault_skills.item_line(item)
 

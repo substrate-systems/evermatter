@@ -1289,7 +1289,9 @@ def test_real_activation_exhaustion_and_useful_partial_have_distinct_rows(
 
     entry = _drive("activate_context", {"turn": turn}, expired_dispatch)
     assert entry["abstained"] is True
-    assert entry["diagnostics"]["request_budget"]["skipped"] == ["working_set.freshness"]
+    assert entry["diagnostics"]["request_budget"]["skipped"] == [
+        "working_set.freshness", "activation.vocabulary_delta",
+    ]
     real_compile = working_set.compile_packet
 
     def expired_compile(*args, **kwargs):
@@ -1301,7 +1303,9 @@ def test_real_activation_exhaustion_and_useful_partial_have_distinct_rows(
         patch.setattr(working_set, "compile_packet", expired_compile)
         compiler = _drive("activate_context", {"turn": turn}, dispatch)
     assert compiler["abstained"] is True
-    assert compiler["diagnostics"]["request_budget"]["skipped"] == ["working_set.semantic"]
+    assert compiler["diagnostics"]["request_budget"]["skipped"] == [
+        "working_set.semantic", "activation.vocabulary_delta",
+    ]
 
     def partial_leaf(_vault, **_kwargs):
         from evermatter import recall_summary

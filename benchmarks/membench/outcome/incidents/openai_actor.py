@@ -37,10 +37,10 @@ from contextlib import AsyncExitStack, ExitStack
 from pathlib import Path
 
 from ..isolation import mcp_server
-from . import connectors, save_fault, warmup
+from . import connectors, save_fault, spend, warmup
 from . import withhold as withholding
 from .server import loopback_mcp
-from .turns import user_turns
+from .turns import later_label, session_plan
 
 #: The default actor model; ``--model`` overrides it.
 OPENAI_MODEL = "gpt-6.1-sol"
@@ -69,6 +69,35 @@ def require_sdk(environ: dict[str, str]) -> None:
         raise SystemExit(
             "--actor openai needs OPENAI_API_KEY (the eval account's key); none is set"
         )
+
+
+#: HTTP statuses that say the request ran out of time. The OpenAI SDK raises them as ``APIStatusError``.
+TIMEOUT_STATUSES = frozenset({408, 504})
+
+
+def fault_class(error: BaseException) -> str:
+    """``timeout``, ``quota`` (the account's own limit), ``infrastructure`` (the provider or the network) or ``harness``.
+
+    Read from the exception's type and HTTP status, never from its message or the model's words.
+    """
+    if isinstance(error, TimeoutError):
+        return "timeout"
+    try:
+        import openai
+    except ImportError:
+        return "harness"
+    if isinstance(error, openai.APITimeoutError):  # a subclass of the connection error, so it comes first
+        return "timeout"
+    if isinstance(error, openai.APIConnectionError):
+        return "infrastructure"
+    if isinstance(error, openai.APIStatusError):
+        if error.status_code in TIMEOUT_STATUSES:
+            return "timeout"
+        if error.status_code == 429:
+            return "quota"
+        if error.status_code >= 500:
+            return "infrastructure"
+    return "harness"
 
 
 def arguments_of(raw: object) -> object:
@@ -289,8 +318,9 @@ def keep_run(
     """What a run leaves whether it finished or stopped part-way: its tokens metered over every session, its tool
     calls written down. Returns each session's calls, the main session's first.
 
-    ``traces`` holds one ``{"responses", "items"}`` per session (``run_turns``): the main session, then the
-    follow-up's when the case has one. ``servers`` names every attached server of a ``connectors`` case.
+    ``traces`` holds one ``{"responses", "items"}`` per session (``run_turns``): the main session, then each
+    later session's, in play order. A later session's calls carry its ``later_label`` as their turn. ``servers``
+    names every attached server of a ``connectors`` case.
     """
     usage = usage_of([response for trace in traces for response in trace["responses"]])
     main_items = traces[0].get("turn_items") or [(None, traces[0]["items"])]
@@ -302,7 +332,8 @@ def keep_run(
         ]
     ]
     sessions += [
-        tool_calls(trace["items"], turn="follow_up", servers=servers) for trace in traces[1:]
+        tool_calls(trace["items"], turn=later_label(number, len(traces) - 1), servers=servers)
+        for number, trace in enumerate(traces[1:], 1)
     ]
     record |= {
         "seconds": round(time.monotonic() - started, 1),
@@ -312,7 +343,8 @@ def keep_run(
     }
     (root / "calls.json").write_text(json.dumps(sessions[0], indent=1, default=str))
     if len(sessions) > 1:
-        (root / "calls-follow-up.json").write_text(json.dumps(sessions[1], indent=1, default=str))
+        later = [call for session in sessions[1:] for call in session]
+        (root / "calls-follow-up.json").write_text(json.dumps(later, indent=1, default=str))
     return sessions
 
 
@@ -335,11 +367,14 @@ def play(
     surface: str = "full",
     skills: bool = True,
     custom_instructions: str | None = None,
+    journey=None,
+    usd_per_mtok: Mapping[str, float] | None = None,
+    cap: spend.SpendCap | None = None,
 ) -> dict:
     """Run the case's session on the seeded vault; returns it as ``__main__.play_claude`` documents.
 
-    The turns are one session. A ``follow_up`` is a second session on the same vault: a fresh agent and
-    conversation, as a later day's client would have, on a fresh stdio server or, for an http case, a new
+    The turns are one session. Each ``follow_up`` session (``later_sessions``) is a new one on the same vault, in
+    order: a fresh agent and conversation, as a later day's client would have, on a fresh stdio server or, for an http case, a new
     connection to the unit's one loopback server. ``mint`` (``arm_side.py mint``) signs that server's owner in and
     is required for an http case. With ``withhold`` (``arm_side.py withhold``) the main session's server runs
     behind the withholding transport (``withhold.py``): the relay of a stdio server, or the loopback proxy of an
@@ -357,7 +392,15 @@ def play(
     custom instructions into every conversation. A ``client_memory`` case lays the text last, under its own heading, as
     a chat client's memory feature does; ``server_instructions: false`` leaves the server's section out, as a chat
     client that does not show MCP server instructions does.
+
+    With ``journey`` (``__main__.JourneyUnit``) the case's ``sessions`` are played in order, each a fresh agent and
+    conversation on the one loopback server; ``journey.before`` and ``journey.after`` run around each session while
+    that server is live. ``usd_per_mtok`` (``spend.parse_usd_per_mtok``) prices each session's tokens. The cost is
+    unknown without a price or usage. The spend cap gates every session before its connection warms.
     """
+    cap = cap or spend.SpendCap(None)
+    if cap.stops(record):
+        return {"answer": "", "tools": [], "calls": [], "fault": None}
     shown = case.get("server_instructions", True)
     # One builder for both paths, as headed sections, so the client's own memory cannot read as the server's text
     # and the unit record below never claims a section the agent did not get.
@@ -406,9 +449,11 @@ def play(
     if fault is not None and not http:
         raise ValueError("the fault hooks ride the loopback server's launch, so only an http case arms one")
     servers = (connectors.OWN, *others) if others else ()
-    sessions = [user_turns(case)] + ([[case["follow_up"]]] if "follow_up" in case else [])
+    sessions = session_plan(case)
     traces: list[dict] = []
     answers: list[list[str]] = []
+    later_warm: list[float | None] = []
+    session_costs: list[float | None] = []
     started = time.monotonic()
     try:
         with ExitStack() as stack:
@@ -422,68 +467,104 @@ def play(
                         mint,
                         remote_owner=case.get("remote_owner", False),
                         arm_env=arm_env,
-                        fault=fault is not None,
                         https_origin=case.get("https_origin", False),
+                        # The hooks sit in the server, idle until `journey.before` arms one: any client meets them.
+                        fault=fault is not None
+                        or (journey is not None and any("save_fault" in step for step in case["sessions"])),
                     )
                 )
                 if withhold:
                     withholder = withholding.Withholder(withhold, root / "wire.json")
                     served = stack.enter_context(withholding.proxied(served, withholder))
             for number, session_turns in enumerate(sessions):
-                traces.append({"responses": [], "items": []})
-                # The follow-up's own wait would overwrite the main session's `warm_seconds`.
+                if cap.stops(record):
+                    break
+                # A later session's own wait would overwrite the main session's `warm_seconds`.
                 warm: dict = record if number == 0 else {}
                 if number and withholder:
                     withholder.disarm()
+                if journey is not None and not journey.before(number, served):
+                    break
+                trace: dict = {"responses": [], "items": []}
+                traces.append(trace)
+                session_started = time.monotonic()
                 if http:
                     spec = served
                 else:
                     spec = mcp_server(root, arm, arm_env)
                     if withhold and number == 0:
                         spec = withholding.relayed(spec, withhold, root)
-                answers.append(
-                    asyncio.run(
-                        asyncio.wait_for(
-                            converse(
-                                spec,
-                                root,
-                                laid(later) if number else instructions,
-                                session_turns,
-                                model,
-                                max_turns,
-                                warm,
-                                traces[number],
-                                others,
-                                (lambda: save_fault.arm(root, fault)) if fault is not None and number == 0 else None,
-                                api_key=api_key,
-                            ),
-                            timeout * len(session_turns),
+                with cap.session() as costs:
+                    try:
+                        answers.append(
+                            asyncio.run(
+                                asyncio.wait_for(
+                                    converse(
+                                        spec,
+                                        root,
+                                        laid(later) if number else instructions,
+                                        session_turns,
+                                        model,
+                                        max_turns,
+                                        warm,
+                                        trace,
+                                        others,
+                                        (lambda: save_fault.arm(root, fault)) if fault is not None and number == 0 else None,
+                                        api_key=api_key,
+                                    ),
+                                    timeout * len(session_turns),
+                                )
+                            )
                         )
+                    except Exception as error:
+                        # The SDK keeps the failed turn's responses when it can report what it used.
+                        stopped = getattr(error, "run_data", None)
+                        if stopped is not None:
+                            trace["responses"] += stopped.raw_responses
+                            trace["items"] += stopped.new_items
+                        raise
+                    finally:
+                        responses = trace["responses"]
+                        used = usage_of(responses)
+                        costs.append(spend.priced(used, usd_per_mtok) if usd_per_mtok and responses else None)
+                session_costs.extend(costs)
+                if number and journey is None:
+                    later_warm.append(warm.get("warm_seconds"))
+                    # One later session keeps the one number it always recorded; several keep one each.
+                    record["follow_up_warm_seconds"] = later_warm[0] if len(later_warm) == 1 else later_warm
+                if journey is not None:
+                    journey.after(
+                        number,
+                        served,
+                        answers=answers[number],
+                        calls=[
+                            call
+                            for turn_number, items in trace.get("turn_items", ())
+                            for call in tool_calls(items, turn=turn_number)
+                        ],
+                        seconds=round(time.monotonic() - session_started, 1),
+                        usage=[used],
+                        notional_usd=costs,
+                        fault=None,
                     )
-                )
-                if number:
-                    record["follow_up_warm_seconds"] = warm.get("warm_seconds")
     except Exception as error:  # noqa: BLE001 - a provider error, a timeout or a server fault is unknown, never a product failure
-        # The SDK attaches what a run that stopped part-way (the turn limit, a bad model output) had done by then,
-        # and its tokens were spent; any other fault leaves only the turns that had already finished.
-        stopped = getattr(error, "run_data", None)
-        if stopped is not None:
-            traces[-1]["responses"] += stopped.raw_responses
-            traces[-1]["items"] += stopped.new_items
+        record["notional_usd"] = None
         if not any(trace["responses"] or trace["items"] for trace in traces):
             record["seconds"] = round(time.monotonic() - started, 1)
             record["usage"] = "unknown: the run did not return its responses"
             calls: list[dict] = []
         else:
             calls = keep_run(record, root, model, traces, started, servers)[0]
-            if stopped is None:
+            if getattr(error, "run_data", None) is None:
                 record["usage_partial"] = "the turn that failed returned no responses"
         return {
             "answer": "",
             "tools": [call["name"] for call in calls],
             "calls": calls,
             "fault": f"{type(error).__name__}: {str(error)[:300]}",
+            "fault_class": fault_class(error),
         }
+    record["notional_usd"] = spend.total(session_costs)
     calls_by_session = keep_run(record, root, model, traces, started, servers)
     unplaced = sorted(
         {str(call["name"]) for calls in calls_by_session for call in calls if servers and call["server"] is None}
@@ -495,22 +576,35 @@ def play(
             "tools": [call["name"] for call in calls_by_session[0]],
             "calls": calls_by_session[0],
             "fault": f"calls that name no attached server: {', '.join(unplaced)}",
+            "fault_class": "harness",
         }
     main = answers[0]
+    later_answers = answers[1:]
+    has_follow_up = bool(later_answers) and not record.get("cap_stop")
     (root / "answer.txt").write_text(main[-1])
     if len(sessions) > 1 or len(main) > 1:
         (root / "answers.json").write_text(
             json.dumps(
-                {"turns": main, "follow_up": answers[1][0] if len(answers) > 1 else None}, indent=1
+                {
+                    "turns": main,
+                    "follow_up": later_answers[-1][-1] if has_follow_up else None,
+                    # Every later session's answers, when there is more than the one that `follow_up` holds.
+                    **({"later_sessions": later_answers}
+                       if later_answers and (not has_follow_up or sum(map(len, later_answers)) > 1) else {}),
+                },
+                indent=1,
             )
         )
+    # The last later session's answers are the ones `follow_up_judge` reads; the calls are every later session's.
+    later_calls = [call for session in calls_by_session[1:] for call in session]
     follow_up = (
         {
-            "answer": answers[1][0],
-            "tools": [call["name"] for call in calls_by_session[1]],
-            "calls": calls_by_session[1],
+            "answer": later_answers[-1][-1],
+            "answers": later_answers[-1],
+            "tools": [call["name"] for call in later_calls],
+            "calls": later_calls,
         }
-        if len(answers) > 1
+        if has_follow_up and journey is None
         else None
     )
     return {
