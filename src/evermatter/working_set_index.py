@@ -325,6 +325,29 @@ def sidecar_path(vault_root: Path) -> Path:
     return vault_state_dir(Path(vault_root)) / SIDECAR_NAME
 
 
+def read_token(vault_root: Path) -> tuple[int, int, int] | None:
+    """The sidecar's token read without preparing the index, or None when no sidecar can be read.
+
+    For a step that runs after its request opened the index: `WorkingSetIndex.token()` prepares the
+    schema and compares the registries again on each new instance, which costs more than the read.
+    """
+    if disabled():
+        return None
+    path = sidecar_path(Path(vault_root))
+    if not path.exists():
+        return None
+    try:
+        conn = sqlite3.connect(path, timeout=5.0)
+    except sqlite3.Error:
+        return None
+    try:
+        return sidecar_store.read_meta_token(conn)
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
 def normalize(value: object) -> str:
     """NFKC + casefold + the typographic-apostrophe and -hyphen folds: the
     ONE normalisation every LEXICAL comparison key in this module shares.

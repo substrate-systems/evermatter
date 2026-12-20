@@ -268,7 +268,7 @@ def test_resolution_visits_count_against_the_row_budget(world, monkeypatch):
 
 def test_the_byte_cap_truncates_and_mints_a_continuation(world, monkeypatch):
     """A page that cannot fit must say so and still offer a resumable cursor."""
-    monkeypatch.setattr(reference_rows, "MAX_RESULT_BYTES", 4400)
+    monkeypatch.setattr(reference_rows, "MAX_RESULT_BYTES", 5000)
     first = run(world, {"select": ["title"], "related": ["site"], "page": {"limit": 50},
                         "order_by": [{"field": "title"}]})
     assert first["truncated"] and first["truncation_reason"] == "bytes" and first["next_cursor"]
@@ -330,6 +330,18 @@ def test_source_only_predicates_match_the_sql_path(world, where):
     expanded = run(world, {"select": ["title"], "where": where, "related": ["site"],
                            "order_by": [{"field": "title"}]})
     assert [item["title"] for item in plain["rows"]] == [item["title"] for item in expanded["rows"]]
+
+
+def test_every_row_page_that_follows_a_reference_says_when_its_rows_last_changed(world):
+    """The failure this catches: a stale row reading as current only because the query named a referenced field."""
+    path = run(world, {"select": ["title", "site.name"], "related": ["site"]})
+    totals = run(world, {"where": {"field": "site.name", "op": "eq", "value": "North field"},
+                         "aggregates": {"total": {"op": "sum", "field": "hours"}}})
+    plain = {row["title"]: row["changed"] for row in run(world, {"select": ["title"]})["rows"]}
+    assert {row["title"]: row["changed"] for row in path["rows"]} == plain
+    assert [row["changed"] for row in totals["rows"]] == [plain["day one"]]
+    related = next(row for row in path["rows"] if row["title"] == "day one")["related"]["site"]["row"]
+    assert "changed" not in related
 
 
 def test_a_filtered_reduction_totals_exactly_the_combined_rows(world):
@@ -454,6 +466,8 @@ def test_a_planning_query_reaches_a_records_target_through_a_path(store):
         result = route.run(store, CID, {"version": 1, "select": ["title", "site.name"]},
                            facade_profile="planning")
     assert result["rows"][0]["site.name"] == "North field"
+    # The agenda reads a plan's dates; a typed Planning query carries no row age, as the flat one does not.
+    assert "changed" not in result["rows"][0] and "row_ages" not in result
 
 
 def test_a_reference_never_changes_planning_state(store):

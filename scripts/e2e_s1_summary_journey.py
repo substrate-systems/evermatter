@@ -1881,6 +1881,8 @@ STORAGE_IDENTITY = frozenset({
     "timeline_indexes",
     # A row's `id` ends with its item version, so it differs between the two modes as `item_version` does.
     "id",
+    # The store knows when each row last changed; a file collection says once that it does not.
+    "changed", "changed_basis", "date_passed", "row_ages",
 })
 #: Bound for the service's background view work (an item's view file, the start census adopting an edit).
 EDIT_BACK_WINDOW = 30.0

@@ -63,7 +63,7 @@ def test_each_structured_signal_maps_to_its_status(record, kept, exit_code, expe
 @pytest.mark.parametrize("fault_class", ["infrastructure", "quota"])
 def test_a_journey_ends_at_the_first_session_the_provider_did_not_serve(fault_class) -> None:
     # Fails if a long outage is retried in every session until the play's time limit, which reads as a product that hangs.
-    unit = SimpleNamespace(steps=[step("a", "unknown", fault_class)], cap=spend.SpendCap(None))
+    unit = SimpleNamespace(steps=[step("a", "unknown", fault_class)])
 
     assert JourneyUnit.before(unit, 1, None) is False
 

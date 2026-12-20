@@ -1340,6 +1340,26 @@ class MediaWorker:
                 next_action=_FAILED_ACTION,
             )
             return self._publication_outcome(committed, FAILED, error)
+        if (
+            reprocessing
+            and result.diarization_error is not None
+            and prior_extraction.replacement(claimed_content, media_type=job.media_type) == prior_extraction.REFUSE
+        ):
+            # Labels were asked for and the diarizer gave none: a transcript without them must not
+            # replace one that has them. The job fails with the reason and the sidecar stays as it is.
+            error = f"{extract.DiarizationUnavailable.__name__}: {result.diarization_error}"
+            log.warning("reprocess of %s kept its labelled transcript: %s", job.binary_path.name, result.diarization_error)
+            committed = self._commit_processing_failure(
+                job,
+                expected_sidecar=expected_sidecar,
+                expected_evidence_version=expected_evidence_version,
+                expected_binary=expected_binary,
+                state=FAILED,
+                error=error,
+                next_action=media_jobs.LABELS_KEPT_ACTION,
+                retryable=False,
+            )
+            return self._publication_outcome(committed, FAILED, error)
         text = _within_result_limit(result.sidecar_text, job.sidecar_path.name)
         result.capture = capture_metadata.with_name_date(
             self._vault_root, result.capture, job.media_type, capture_metadata.given_name(parse_frontmatter(claimed_content)[0], job.binary_path.name)

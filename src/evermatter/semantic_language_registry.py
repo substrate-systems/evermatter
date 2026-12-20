@@ -350,6 +350,9 @@ class SemanticLanguageRegistry:
     _label_cache: dict[str, tuple[dict[str, LabelDefinition], dict[str, str]]] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
+    # `beside_headings_digest`, once per instance: every activation index open compares it, several
+    # times a request. Only a new instance holds a changed registry, so the memo cannot outlive one.
+    _digest_cache: list[str] = field(default_factory=list, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         for name in (
@@ -1354,8 +1357,12 @@ def beside_headings_digest(registry: SemanticLanguageRegistry) -> str:
     Two registries with the same digest differ in heading data alone, so a store derived only from
     categories (`working_set_index`) stays valid across them.
     """
+    if registry._digest_cache:
+        return registry._digest_cache[0]
     encoded = json.dumps(_plain(_beside_headings(registry)), sort_keys=True, ensure_ascii=False)
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    registry._digest_cache[:] = [digest]
+    return digest
 
 
 def _plain(value: Any) -> Any:

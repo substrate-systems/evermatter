@@ -47,7 +47,6 @@ import math
 import os
 import re
 import secrets
-import sqlite3
 import threading
 import time
 from collections import OrderedDict
@@ -68,7 +67,6 @@ from . import (
     lifecycle_statuses,
     procedure_approval,
     request_budget,
-    sidecar_store,
     view_lag,
     working_set,
     working_set_conversation,
@@ -537,21 +535,8 @@ def identity_for(vault_root: Path) -> str:
     paid for that once this request. This is one read-only query against a file
     that must already exist.
     """
-    if working_set_index.disabled():
-        return ""
-    path = working_set_index.sidecar_path(Path(vault_root))
-    if not path.exists():
-        return ""
-    try:
-        conn = sqlite3.connect(path, timeout=5.0)
-    except sqlite3.Error:
-        return ""
-    try:
-        return index_identity_from_token(sidecar_store.read_meta_token(conn))
-    except sqlite3.Error:
-        return ""
-    finally:
-        conn.close()
+    token = working_set_index.read_token(Path(vault_root))
+    return "" if token is None else index_identity_from_token(token)
 
 
 def held_session_generation(block: Mapping[str, Any] | None) -> str | None:
