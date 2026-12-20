@@ -211,13 +211,22 @@ def _wait_for_state(vault: Path, ref: str, state: str) -> dict:
     raise AssertionError(f"{ref} never reached {state}: last read {view}")
 
 
-def _failed_and_drained(vault: Path, ref: str) -> dict:
-    """Wait for `ref` to fail and for the drainer to count it done: a save sent sooner would queue behind it."""
-    view = _wait_for_state(vault, ref, "failed")
-    deadline = time.monotonic() + _LAND_SECONDS
-    while write_intake.drainer_for(vault).has_backlog():
-        assert time.monotonic() < deadline, f"the drainer never counted {ref} done"
+def _wait_for_drainer_recount(vault: Path, *, deadline: float | None = None) -> None:
+    """A resend queues behind a failed save until the drainer recounts its open saves."""
+    deadline = time.monotonic() + _LAND_SECONDS if deadline is None else deadline
+    while True:
+        drainer = write_intake.drainer_for(vault)
+        assert drainer is not None, "the running drainer disappeared before the recount"
+        if not drainer.has_backlog():
+            return
+        assert time.monotonic() < deadline, "the drainer still counted an open save"
         time.sleep(0.05)
+
+
+def _failed_and_drained(vault: Path, ref: str) -> dict:
+    """Wait for the failed state and the drainer's recount before sending another save."""
+    view = _wait_for_state(vault, ref, "failed")
+    _wait_for_drainer_recount(vault)
     return view
 
 

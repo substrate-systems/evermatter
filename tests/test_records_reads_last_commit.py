@@ -892,15 +892,14 @@ def test_a_restricted_read_whose_policy_check_the_governance_store_lock_outlasts
     assert ended < query_runtime.wall_backstop_ms() / 1000 + 0.75, "the read waited past its own deadline"
 
 
-def test_a_read_that_spent_its_deadline_elsewhere_stops_waiting_for_the_governance_store_lock_at_it(service, monkeypatch):
+def test_a_read_that_spent_its_deadline_elsewhere_stops_waiting_for_the_governance_store_lock_at_it(tmp_path):
     """SQLite bounds each lock wait on its own. A read connection opened early in its deadline still stops waiting at
     that deadline, not one whole wait later. The store runs on the default journal, as where WAL is unavailable: there
     an idle reader holds no lock, so a write can take the lock between two of its statements."""
     from evermatter.governance import store as governance_store
 
-    root = service.root
-    # A views tick's own policy read would set the store back to WAL.
-    monkeypatch.setattr(runtime._server(root), "_views_tick", lambda: 3600.0)
+    # A running service can reopen the sidecar in WAL mode while the test changes its journal.
+    root = tmp_path
     governance_store.open_connection(root).close()
     with closing(sqlite3.connect(governance_store.sidecar_path(root), isolation_level=None)) as switch:
         assert switch.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
