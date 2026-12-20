@@ -82,7 +82,9 @@ _DATE_TYPES = frozenset({"date", "datetime"})
 class Row(NamedTuple):
     """One row as served: its natural key or its record ref, its last write time, its readable values in order.
 
-    ``id`` is the row id that `query_records` returns and `edit_record` accepts. ``basis`` is `row_ages.AT_OR_BEFORE`
+    ``id`` is the row id that `query_records` returns and `edit_record` accepts. Only a caller who may edit the row
+    whole gets one: the owner reading a store row whole, or an unrestricted caller reading a versioned file row; else
+    None, and a dataset row has none. ``basis`` is `row_ages.AT_OR_BEFORE`
     when ``changed`` only bounds the last change from above (a legacy row), else None. ``key_values`` holds the key's
     parts by field, so a date that only the key shows gets its date-passed note; a row shown by its ref holds none.
     """
@@ -196,20 +198,24 @@ def _shows_ages(session, lookup) -> bool:
 
 
 def _aged(session, lookup, rows: list[Row], row_ids, *, whole: bool) -> tuple[Row, ...]:
-    """``rows`` with their row ids and, for a reader of whole rows, when each last changed (one statement)."""
-    collection_id = lookup.collection_id
-    ages = row_ages.by_row_id(session.connection, collection_id, row_ids)
-    # A non-owner's row id names the version of the values released to it, as its flat query does.
-    released = None if lookup.plan.owner else session.released_versions(collection_id, row_ids)
+    """``rows`` with, for a reader of whole rows, when each last changed, and for the owner among them its edit id.
+
+    One statement reads the ages; a caller who does not read whole rows gets neither, so it is not run for one.
+    """
+    if not whole:
+        return tuple(rows)
+    ages = row_ages.by_row_id(session.connection, lookup.collection_id, row_ids)
+    # Owner-only: an id names the whole-row version an edit binds. Another reader's id would name a version that
+    # moves on an edit it cannot see, or one it cannot edit with, so it gets none and queries before it edits.
+    editable = lookup.plan.owner
     out = []
     for row, row_id in zip(rows, row_ids, strict=True):
         age = ages.get(row_id)
         if age is None:
             out.append(row)
             continue
-        version = age.version if released is None else released.get(row_id)
-        out.append(row._replace(id=page_ids.part_id(age.item_key, version) if version else None,
-                                changed=age.changed if whole else None, basis=age.basis if whole else None))
+        out.append(row._replace(id=page_ids.part_id(age.item_key, age.version) if editable else None,
+                                changed=age.changed, basis=age.basis))
     return tuple(out)
 
 
@@ -340,6 +346,8 @@ def read_file(vault_root: Path, path: str, *, rows: int, scan_rows: int, seconds
     ``seconds``, so a large directory of item files is never opened.
     """
     from . import record_governance
+    from .governance import egress
+    from .governance.principal import effective_principal
 
     title = ""
     try:
@@ -370,12 +378,15 @@ def read_file(vault_root: Path, path: str, *, rows: int, scan_rows: int, seconds
     natural = manifest.schema.natural_key
     key_parts = () if any(_is_link(manifest.schema.fields[name]) for name in natural) else tuple(natural)
     shown, fields_left = _shown(manifest, None, key_parts)
+    # Unrestricted callers only: a file row's version hashes its stored bytes, so a restricted caller's id would move
+    # on an edit it cannot see. A dataset row carries no version, so `row_id` gives it no id.
+    editable = not egress.caller_restricted(vault_root, principal=effective_principal())
     served = []
     for record in result.rows:
         # A part the caller may not read is absent from the row, so the key is shown only when every part is there.
         parts = key_parts if all(record.get(name) is not None for name in key_parts) else ()
         served.append(_row(manifest.collection_id, record, parts, shown, False)._replace(
-            id=collection_refs.row_id("records", record)))
+            id=collection_refs.row_id("records", record) if editable else None))
     return Read(READY, title, order=order, rows=tuple(served), total=int(result.total_matched),
                 fields_left=fields_left, ages=AGES_UNKNOWN,
                 dates=record_currency.date_fields(manifest.schema.fields), select=(*key_parts, *shown))

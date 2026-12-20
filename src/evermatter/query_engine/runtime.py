@@ -680,22 +680,6 @@ class ReadSession:
     def vault_root(self) -> Path:
         return self._root
 
-    def released_versions(self, collection_id: str, row_ids) -> dict[int, str]:
-        """The version a non-owner's row id names for each row: the public version of its released values.
-
-        It is the version the flat query and `edit_record` bind for this caller (`governance.field_rows`).
-        """
-        ids = list(row_ids)
-        if not ids:
-            return {}
-        cursor = self.connection.execute(
-            "SELECT row_id,collection_id,item_key,encoding,values_json FROM items "
-            f"WHERE collection_id=? AND row_id IN ({','.join('?' for _ in ids)})", (collection_id, *ids))
-        names = [column[0] for column in cursor.description]
-        rows = [dict(zip(names, row, strict=True)) for row in cursor]
-        rows, _ = self._authorization.field_rows(collection_id, rows, "", check=self.check)
-        return {row["row_id"]: row["public_version"] for row in rows if "public_version" in row}
-
     def lookup_values(self, collection_id: str, row_id: int, fields) -> dict:
         """The named top-level values of one row of a collection admitted for lookup, under its field plan."""
         found = self._lookups.get(collection_id)

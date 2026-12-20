@@ -11,8 +11,9 @@ task-context collection method and a link from an Entity page the turn resolved 
 `records_max_collections` of them. Every other route is weak (a lexical partial, an ambiguous, carried or named
 match, a related lead, a skills-block turn item, a link from any other lead): the entry is a header and the call,
 with no rows. A collection that matched only the similarity band never reaches the packet, so it has no entry.
-Every entry says how it was reached. Each served row carries its row id and, for a reader of whole rows, when it
-last changed (`changed`); the entry sentence names the rows whose `date` passed since (`record_currency`).
+Every entry says how it was reached. A served row carries, for a reader of whole rows, when it last changed
+(`changed`), and an edit id only for a caller who may edit it whole (`records_rows.Row`); the entry sentence names
+the rows whose `date` passed since (`record_currency`).
 
 The block shares one reader slot and one wall-clock deadline with the other store reads of the request
 (`runtime.SharedSnapshot`, opened by `open_reads`), and leaves one reader slot free for the agent's own query. It
