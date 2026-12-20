@@ -45,10 +45,11 @@ Each row under a reply's `rows`, a `latest` row and each row of recall's `record
 row last changed, for a store collection. No other reply shows an age: not an exact-title match, `subject_records`, a
 SQL result or a timeline. When such a row has a `record_ref` or `ref`, query it by that key to see its age:
 `filters=[{"column": "record_id", "op": "eq", "value": <key>}]`. `changed_basis: "at_or_before"` marks
-an imported row whose time is only an upper bound. For a collection kept in files, the reply's `row_ages` says once
-that ages are unknown. `date_passed` lists each date field whose value passed since the row last changed. It is a
-fact about the row, not an outcome: say the date passed and was not confirmed since, never that something renewed or
-ended. No write is needed to clear it; revise the row only when a newer note or the person shows what happened.
+an imported row whose time is only an upper bound. For a collection kept in files or filled only by imports, the
+reply's `row_ages` says once that ages are unknown. `date_passed` lists each date field whose value passed since the
+row last changed. It is a fact about the row, not an outcome: say the date passed and was not confirmed since, never
+that something renewed or ended. No write is needed to clear it; revise the row only when a newer note or the person
+shows what happened.
 
 A flat structured `query_records` page holds at most 32 KiB. When it carries `continuation`, send the same query again with
 `more=<continuation>` until it is empty. A plain browse leaves out a collection's long-text columns and reports how many
@@ -375,11 +376,12 @@ time, or a collection is still indexing: say so the same way.
 A turn that reaches a Records collection also carries a `records` block. Each entry names the `collection`, how the
 turn `reached_by` it, and a `summary` sentence to repeat as it stands: how many rows, of how many, in what order, read
 at what time, and the call that reads them again. A `ready` or `partial` entry holds the newest rows, newest first,
-with their key, plain values and `changed`, when the row last changed. A row carries its `id` only when you may edit
-it whole; to edit a row without one, take its `id` from `query_records` first. A `partial` entry has no total: say
-so. When rows were cut, `next_action` names the `query_records` call that returns them: run it before you answer
-about the whole collection. A row shows the fields the caller may read, not its links, and a count of rows or fields left
-out. Treat the rows as true as of the read time. An entry with state `header`, `unavailable`, `omitted` or `no_room`
+with their key, plain values and `changed`, when the row last changed. A row carries its `id` only when the owner
+reads it on a connection that no connector limits; to edit another row, take its `id` from `query_records` first. A
+dataset row has no `id` anywhere: it cannot be edited. A `partial` entry has no total: say so. When rows were cut,
+`next_action` names the `query_records` call that returns them: run it before you answer about the whole collection.
+A row shows the fields the caller may read, not its links, and a count of rows or fields left out. Treat the rows as
+true as of the read time. An entry with state `header`, `unavailable`, `omitted` or `no_room`
 holds no rows: its `summary` says why and gives the `query_records` call that reads the collection. Run that call
 before you say what the person has, and report a total that is not given as unknown, never as zero. A collection
 reached only loosely, such as a partial or ambiguous match, always has a header.
