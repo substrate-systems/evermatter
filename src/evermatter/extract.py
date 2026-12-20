@@ -143,6 +143,9 @@ class ExtractResult:
     # True when the speech engine heard no speech at all: there was nothing to label, so the missing
     # `+diarized` marker does not say that diarization is unavailable.
     no_speech: bool = False
+    # Why speaker labels that were asked for are missing from `text`, such as the diarizer's own error.
+    # None when the text carries them, when none were asked for and when no speech was heard.
+    diarization_error: str | None = None
 
     @property
     def sidecar_text(self) -> str:
@@ -200,6 +203,10 @@ class TimestampRenderingUnavailable(Exception):
     """ASR succeeded but the required canonical timestamp rendering did not."""
 
 
+class DiarizationUnavailable(Exception):
+    """The diarizer gave no speaker turns; the message says why, for the job that asked for labels."""
+
+
 class MediaMemoryExhausted(MemoryError):
     """A native engine could not allocate memory, such as under the media child's limit."""
 
@@ -220,6 +227,8 @@ class EngineDisabled(Exception):
 class _ResolvedSpeakerLabels:
     labels: dict[str, str]
     profile_matched: bool
+    #: Why no cluster could be compared with the enrolled profiles; None when the comparison ran.
+    unavailable: str | None = None
 
 
 # ---------------- public API ----------------
@@ -1011,14 +1020,16 @@ def get_transcriber() -> TranscriptionBackend:
     return FasterWhisperBackend()
 
 
-def log_diarization_readiness(vault_root: Path | None = None) -> None:
+def log_diarization_readiness(vault_root: Path | None = None, *, check_embedder: bool = False) -> None:
     """One boot-time log line saying whether diarization can actually run.
 
     Diarization soft-fails by design (a broken stack degrades to plain transcripts), so
     without this line a missing sidecar venv / HF token / profile store is invisible in
     the output. WARNING when the flag is on but a prerequisite is missing, else INFO.
-    Token presence is reported as a boolean — the value never enters the log. Never
-    raises (same contract as `prewarm`).
+    Token presence is reported as a boolean — the value never enters the log. With
+    `check_embedder` and profiles enrolled, it imports the voice embedder in a throwaway
+    interpreter (`voice_embed.import_failure`), which takes seconds. Never raises (same
+    contract as `prewarm`).
     """
     try:
         from . import voice_embed, voice_profiles
@@ -1035,20 +1046,29 @@ def log_diarization_readiness(vault_root: Path | None = None) -> None:
                 )
             )
         # The voice embedder is the `diarization` extra's `speechbrain`; without it every
-        # cluster stays anonymous even with voiceprints enrolled, and `voice_embed` only
-        # logs that once per call, so name the gap here at boot.
-        voice_embedder = voice_embed.installed()
+        # recording records attribution as unavailable even with voiceprints enrolled, so name
+        # the gap here at boot. Only an actual import proves it: an installed speechbrain whose
+        # torchaudio was built for another CUDA version than torch fails at import. The import
+        # check costs a throwaway interpreter, so it runs only when the embedder is needed.
+        embedder_failure: str | None = None
+        voice_embedder: bool | str
+        if enabled and names and (check_embedder or not voice_embed.installed()):
+            # Starts no interpreter when speechbrain is absent.
+            embedder_failure = voice_embed.import_failure()
+            voice_embedder = embedder_failure is None
+        else:
+            voice_embedder = "unchecked" if voice_embed.installed() else False
         line = (
             f"diarization readiness: enabled={enabled} sidecar_venv={sidecar_venv} "
             f"hf_token={hf_token} voice_embedder={voice_embedder} profiles={len(names)}"
         )
         if names:
             line += f" ({', '.join(names)})"
-        if enabled and names and not voice_embedder:
-            line += "; named attribution disabled: install the 'diarization' extra"
+        if embedder_failure is not None:
+            line += f"; named attribution disabled: the voice embedder does not import: {embedder_failure}"
         level = (
             logging.WARNING
-            if enabled and (not (sidecar_venv and hf_token) or (names and not voice_embedder))
+            if enabled and (not (sidecar_venv and hf_token) or embedder_failure is not None)
             else logging.INFO
         )
         log.log(level, "%s", line)
@@ -1155,6 +1175,7 @@ def _transcribe(
     seg_list = list(segments)  # materialize once: diarization needs per-segment timing
     asr = _asr_facts(report, choice, seg_list)
     diarize = _diarize_enabled() if diarize is None else diarize
+    unlabelled: str | None = None  # why the labels asked for are missing
 
     # The deterministic clustering model adds labels such as `[Speaker A]: …`.
     # If it is unavailable or fails, publish the transcript without speaker labels.
@@ -1170,11 +1191,16 @@ def _transcribe(
                 )
             else:
                 labeled = _diarize(path, seg_list, vault_root=vault_root)
-        except Exception:  # noqa: BLE001 — diarization must never break extraction
+        except DiarizationUnavailable as exc:  # `_run_diarization` logged it
+            labeled, unlabelled = None, str(exc)
+        except Exception as exc:  # noqa: BLE001 — diarization must never break extraction
             log.warning(
                 "diarization failed for %s; using plain transcript", path.name, exc_info=True
             )
-            labeled = None
+            labeled, unlabelled = None, f"{type(exc).__name__}: {exc}"
+        else:
+            if labeled is None:
+                unlabelled = "the diarizer found no speaker turns"
         if labeled is not None:
             if len(labeled) == 3:
                 text, speakers, speaker_verification = labeled
@@ -1194,6 +1220,7 @@ def _transcribe(
                     "timed diarized rendering unavailable for %s; using timed plain transcript",
                     path.name,
                 )
+                unlabelled = "the labelled transcript could not be rendered with times"
             else:
                 return ExtractResult(
                     text=text,
@@ -1238,6 +1265,7 @@ def _transcribe(
                     engine=f"{engine}+timed",
                     speaker_verification="unavailable" if diarize else None,
                     asr=asr,
+                    diarization_error=unlabelled,
                 )
             if timestamps:
                 raise TimestampRenderingUnavailable(
@@ -1260,6 +1288,7 @@ def _transcribe(
         speaker_verification="unavailable" if diarize else None,
         asr=asr,
         no_speech=not seg_list,
+        diarization_error=unlabelled if seg_list else None,
     )
 
 
@@ -1285,6 +1314,8 @@ def _diarize_track(path: Path, track: Track, sample_rate: int) -> list[tuple[flo
             audio = Path(scratch) / "track.wav"
             speech_tracks.export_wav(path, track, audio, sample_rate)
             return _run_diarization(audio)
+    except DiarizationUnavailable:
+        return None  # `_run_diarization` logged why
     except Exception:  # noqa: BLE001 - diarisation must never break extraction (Soft-Fail Degradation)
         log.warning("diarization failed for track %s of %s; its turns keep the track name", track.key, path.name, exc_info=True)
         return None
@@ -1511,21 +1542,15 @@ def _diarizer_timeout(path: Path) -> float:
     return max(900.0, duration * 6.0)
 
 
-def _is_nvidia_wheel_bin(p: str) -> bool:
-    """True for a `…/nvidia/<pkg>/bin` dir — the cu12 wheel bins `_ensure_cuda_dll_path` prepends."""
-    q = p.replace("\\", "/").lower().rstrip("/")
-    return "/nvidia/" in q and q.endswith("/bin")
-
-
 def _diarizer_child_env() -> dict[str, str]:
     """Env for the sidecar subprocess.
 
-    Merge the parent env (a Windows child needs SystemRoot/PATH) and quiet HF. Device policy from
-    `EVERMATTER_DIARIZE_DEVICE` (cpu | cuda | auto, default auto): `cpu` forces CUDA off; otherwise the
-    GPU stays visible but the main venv's cu12 nvidia wheel bin dirs are stripped from PATH so they
-    can't shadow the sidecar's bundled cu130 CUDA/cuDNN (the CLIP/cuDNN shadow class of bug).
+    Merge the parent env (a Windows child needs SystemRoot/PATH) and quiet HF. The sidecar runs its own
+    torch with its own CUDA and cuDNN, so no `PATH` or `LD_LIBRARY_PATH` entry of this environment's
+    packages reaches it (`asr_runtime.other_environment_child_env`). Device policy from
+    `EVERMATTER_DIARIZE_DEVICE` (cpu | cuda | auto, default auto): `cpu` forces CUDA off.
     """
-    env = {**os.environ, "HF_HUB_DISABLE_PROGRESS_BARS": "1"}
+    env = {**asr_runtime.other_environment_child_env(), "HF_HUB_DISABLE_PROGRESS_BARS": "1"}
     pref = os.environ.get("EVERMATTER_DIARIZE_DEVICE")
     if pref is None or not pref.strip():
         # No explicit override → follow the compute mode: CPU unless performance, so a
@@ -1538,20 +1563,18 @@ def _diarizer_child_env() -> dict[str, str]:
         pref = pref.strip().lower()
     if pref == "cpu":
         env["CUDA_VISIBLE_DEVICES"] = ""
-        return env
-    cleaned = [p for p in env.get("PATH", "").split(os.pathsep) if not _is_nvidia_wheel_bin(p)]
-    env["PATH"] = os.pathsep.join(cleaned)
     return env
 
 
-def _run_diarization(path: Path) -> list[tuple[float, float, str]] | None:
-    """Run diarization in the isolated CPU-torch sidecar subprocess → `[(start, end, raw_label), …]`.
+def _run_diarization(path: Path) -> list[tuple[float, float, str]]:
+    """Run diarization in the isolated sidecar subprocess → `[(start, end, raw_label), …]`.
 
-    Soft-fail: returns None on ANY failure (sidecar venv absent, spawn error, nonzero exit, timeout,
-    or unparseable output) so `_transcribe` falls back to the plain transcript. Never raises. The
-    subprocess inherits this process's env — so `HUGGINGFACE_TOKEN` / `EVERMATTER_DIARIZE_MODEL` flow
-    through — with CUDA forced off and HF progress bars silenced. The result crosses the boundary as
-    a JSON out-file (not stdout, which pyannote/lightning/tqdm can pollute).
+    Soft-fail: on ANY failure (sidecar venv absent, spawn error, nonzero exit, timeout, or
+    unparseable output) it logs and raises `DiarizationUnavailable` with the reason, so
+    `_transcribe` falls back to the plain transcript and a job that asked for labels can say why.
+    The subprocess inherits this process's env — so `HUGGINGFACE_TOKEN` / `EVERMATTER_DIARIZE_MODEL`
+    flow through — less this environment's own library paths, with HF progress bars silenced. The
+    result crosses the boundary as a JSON out-file (not stdout, which pyannote/lightning/tqdm can pollute).
     """
     py = _diarizer_sidecar_python()
     if py is None:
@@ -1559,7 +1582,7 @@ def _run_diarization(path: Path) -> list[tuple[float, float, str]] | None:
             "EVERMATTER_DIARIZE is set but the diarizer sidecar venv is not provisioned "
             "(scripts/setup-diarizer.ps1); using plain transcript"
         )
-        return None
+        raise DiarizationUnavailable("the diarizer sidecar is not installed")
     out_fd, out_name = tempfile.mkstemp(prefix="kb_diar_", suffix=".json")
     os.close(out_fd)
     out_path = Path(out_name)
@@ -1574,29 +1597,29 @@ def _run_diarization(path: Path) -> list[tuple[float, float, str]] | None:
                 timeout=_diarizer_timeout(path),
                 env=_diarizer_child_env(),
             )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             log.warning("diarizer sidecar timed out for %s; using plain transcript", path.name)
-            return None
-        except Exception:  # noqa: BLE001 — spawn failure must soft-fail, not crash extraction
+            raise DiarizationUnavailable(f"the diarizer sidecar timed out after {exc.timeout:.0f} s") from exc
+        except Exception as exc:  # noqa: BLE001 — spawn failure must soft-fail, not crash extraction
             log.warning(
                 "diarizer sidecar spawn failed for %s; using plain transcript",
                 path.name,
                 exc_info=True,
             )
-            return None
+            raise DiarizationUnavailable(f"the diarizer sidecar did not start: {type(exc).__name__}: {exc}") from exc
         if proc.returncode != 0:
             tail = ((proc.stderr or "").strip().splitlines() or [""])[-1]
             log.warning("diarizer sidecar exited %s for %s: %s", proc.returncode, path.name, tail)
-            return None
+            raise DiarizationUnavailable(f"the diarizer sidecar exited {proc.returncode}: {tail}")
         try:
             turns = json.loads(out_path.read_text(encoding="utf-8"))["turns"]
             return [(float(t["start"]), float(t["end"]), str(t["label"])) for t in turns]
-        except Exception:  # noqa: BLE001 — missing/garbled output must soft-fail to plain ASR
+        except Exception as exc:  # noqa: BLE001 — missing/garbled output must soft-fail to plain ASR
             log.warning(
                 "diarizer sidecar produced no parseable turns for %s; using plain transcript",
                 path.name,
             )
-            return None
+            raise DiarizationUnavailable("the diarizer sidecar wrote no readable speaker turns") from exc
     finally:
         try:
             out_path.unlink()
@@ -1610,12 +1633,14 @@ def _resolve_named_labels(
     """Resolve raw diarization labels → enrolled speaker names, or None to stay anonymous.
 
     Optional named-attribution layer over the anonymous turns (default-OFF, soft-fail). When
-    ≥1 voice profile is enrolled AND voice embedding is available, each raw cluster's spans are
-    ECAPA-embedded into a centroid and matched against the profiles by cosine
-    (`speaker_attribution.attribute_clusters`). Returns labels plus explicit match provenance:
-    a matched cluster gets the profile name and the rest get stable `Speaker A/B…` (by first
-    onset). Returns None — falling through to today's anonymous output — when there are no
-    profiles, the embedder is unavailable, or anything fails. Never raises.
+    ≥1 voice profile is enrolled, each raw cluster's spans are ECAPA-embedded into a centroid and
+    matched against the profiles by cosine (`speaker_attribution.attribute_clusters`). Returns
+    labels plus explicit match provenance: a matched cluster gets the profile name and the rest
+    get stable `Speaker A/B…` (by first onset). Returns None — today's anonymous output — when
+    there are no profiles or a cluster has no span long enough to embed. When the embedder
+    cannot load, read the audio or embed, or anything else fails, returns no labels with the
+    reason in `unavailable`: nothing was compared, so the result must not read as anonymous.
+    Never raises.
     """
     try:
         from . import vault, voice_embed, voice_profiles
@@ -1636,24 +1661,23 @@ def _resolve_named_labels(
             spans_by_label.setdefault(raw, []).append((t_start, t_end))
             first_onset[raw] = min(first_onset.get(raw, float("inf")), t_start)
 
-        # NOTE: embeds per cluster (each call decodes the file once). A load-once
-        # embed_clusters() is a tracked follow-up — acceptable here since diarization is
-        # opt-in and runs off the request path in the async media worker.
-        centroids: dict[str, object] = {}
-        for raw, spans in spans_by_label.items():
-            vec = voice_embed.embed_spans(path, spans)
-            if vec is None:
-                return None  # embed soft-fail → wholly anonymous (never partially name)
-            centroids[raw] = vec
+        try:
+            centroids = voice_embed.embed_clusters(path, spans_by_label)
+        except voice_embed.EmbedderUnavailable as exc:
+            log.warning("speaker attribution unavailable for %s: %s", path.name, exc, exc_info=True)
+            return _ResolvedSpeakerLabels(labels={}, profile_matched=False, unavailable=str(exc))
+        if any(vec is None for vec in centroids.values()):
+            return None  # a cluster too short to embed → wholly anonymous (never partially name)
 
         attributions = attribute_clusters(centroids, first_onset, profiles)
         return _ResolvedSpeakerLabels(
             labels={raw: attr.label for raw, attr in attributions.items()},
             profile_matched=any(attr.matched_profile is not None for attr in attributions.values()),
         )
-    except Exception:  # noqa: BLE001 — attribution must never break extraction
-        log.warning("named speaker attribution failed; using anonymous diarization", exc_info=True)
-        return None
+    except Exception as exc:  # noqa: BLE001 — attribution must never break extraction
+        # Nothing was compared, so anonymous would claim that no profile matched.
+        log.warning("speaker attribution unavailable for %s", path.name, exc_info=True)
+        return _ResolvedSpeakerLabels(labels={}, profile_matched=False, unavailable=type(exc).__name__)
 
 
 def _diarize(
@@ -1671,8 +1695,9 @@ def _diarize(
     (`_resolve_named_labels`), matched clusters render with the enrolled name instead; everything
     else (no profiles / soft-fail) is byte-identical to the anonymous output. Returns
     `(labeled_text, speakers, speaker_verification)` where `speakers` is the structured turn
-    list and verification comes from resolver provenance, or None on soft-fail (no diarization
-    output / no segments) so the caller uses the plain transcript.
+    list and verification comes from resolver provenance, or None when the diarizer found no turns
+    or there are no segments, so the caller uses the plain transcript. Raises
+    `DiarizationUnavailable` when the diarizer cannot run.
     """
     turns = _run_diarization(path)
     if not turns or not seg_list:
@@ -1681,8 +1706,13 @@ def _diarize(
     # Optional named layer: raw cluster label → enrolled name (or None → stay anonymous).
     resolved = _resolve_named_labels(path, turns, vault_root=vault_root)
     if isinstance(resolved, _ResolvedSpeakerLabels):
-        resolved_labels = resolved.labels
-        verification = "profile-matched" if resolved.profile_matched else "anonymous"
+        # Unavailable keeps the anonymous labels in the text: the turns are still real.
+        resolved_labels = resolved.labels or None
+        verification = (
+            "unavailable"
+            if resolved.unavailable is not None
+            else "profile-matched" if resolved.profile_matched else "anonymous"
+        )
     else:
         # Compatibility for monkeypatched/private callers that return the historical
         # mapping. A non-empty resolver result explicitly means the named layer ran.

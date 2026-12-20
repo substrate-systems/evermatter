@@ -97,6 +97,9 @@ The active agent SHALL decide whether new evidence or a task transition warrants
 and supply bounded task focus. Hooks SHALL NOT infer semantic need from tool-name lists,
 word lists, regular expressions or response wording.
 Tool-only clients SHALL retain agent-requested refresh with best-effort initiation.
+The client owns the per-turn refresh count, cumulative work budget and deduplication.
+Without lifecycle events it can enforce these three bounds only on a best-effort basis.
+The service SHALL retain its per-request budget without storing a per-turn counter or deduplication state.
 
 The client SHALL deduplicate checkpoints within bounded existing conversation state using
 human-turn identity, task revision and inspected source versions.

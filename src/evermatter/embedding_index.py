@@ -341,6 +341,8 @@ UNIT_PATH_LOG = sidecar_store.PathChangeLog(
 # idle process rejoining a busy vault, where one clean reload is the simpler
 # answer.
 CATCHUP_MAX_PATHS = 32
+# Unit vectors move in bounded blocks of their own, so their parent bound is its own to tune.
+UNIT_CATCHUP_MAX_PATHS = 32
 CATCHUP_MAX_GENERATIONS = 64
 # Rounds in which the background catch-up carries the matrix over the writes
 # that committed during the previous round. A round reads only the changed
@@ -685,6 +687,17 @@ class _UnitCache(NamedTuple):
 _UNIT_COLUMNS = (
     "unit_key, parent_path, parent_generation, parent_source_hash, parser_version, vector"
 )
+
+
+def _catchup_delta(
+    conn: sqlite3.Connection, log: sidecar_store.PathChangeLog, cached, epoch: int, generation: int,
+    instance: int, *, max_paths: int,
+) -> list[str] | None:
+    """`sidecar_store.catchup_paths` under the one generation bound, which chunk and unit deltas share."""
+    return sidecar_store.catchup_paths(
+        conn, log, cached, epoch, generation, instance,
+        max_generations=CATCHUP_MAX_GENERATIONS, max_paths=max_paths,
+    )
 
 
 def _unit_block(rows: Iterable[tuple], count: int, width: int) -> _UnitBlock:
@@ -2475,6 +2488,10 @@ class EmbeddingIndex:
             return [], np.zeros((0, self.dim), dtype=np.float32)
         return served.metadata, served.matrix
 
+    def _loader_owner(self) -> tuple[str, str]:
+        """The owner key of this index's matrix load pass, which `_all_vector_snapshot` joins."""
+        return ("embedding-matrix", str(self.path))
+
     def _all_vector_snapshot(self) -> _EmbCache | None:
         """Keep the scored cache's proof attached to its copy-on-write arrays."""
         if not self.path.exists():
@@ -2500,7 +2517,7 @@ class EmbeddingIndex:
             if loading is not None and may_wait:
                 # Wait off the lock for the load already running, never a second one.
                 # The load yields to requests, and this one must not count as one.
-                with foreground_priority.awaiting_bulk():
+                with foreground_priority.awaiting_bulk(owner=self._loader_owner()):
                     loading.join()
             with self._lock:
                 served = self._serve_or_catch_up_locked(policy_identity)
@@ -2875,7 +2892,7 @@ class EmbeddingIndex:
                 return
             before = self._cache
             # Off `self._lock`: the read yields to a request in flight, which waits on no lock this holds.
-            with foreground_priority.bulk():
+            with foreground_priority.bulk(owner=self._loader_owner()):
                 waited_before = foreground_priority.pass_waited()
                 loaded = self._load_all_rows(admit_passage=True) if passage else self._load_all_rows()
                 waited = foreground_priority.pass_waited() - waited_before
@@ -2985,10 +3002,7 @@ class EmbeddingIndex:
         token = sidecar_store.read_meta_token(conn)
         if recall_space.read_identity(conn, tables=_VECTOR_TABLES) != c.space:
             return None
-        changed = sidecar_store.catchup_paths(
-            conn, CHUNK_PATH_LOG, c, *token,
-            max_generations=CATCHUP_MAX_GENERATIONS, max_paths=CATCHUP_MAX_PATHS,
-        )
+        changed = _catchup_delta(conn, CHUNK_PATH_LOG, c, *token, max_paths=CATCHUP_MAX_PATHS)
         return None if changed is None else (token, changed)
 
     def _catch_up_cache(self, c: _EmbCache, fields: dict[str, int]) -> _EmbCache | None:
@@ -4185,10 +4199,8 @@ class EmbeddingIndex:
         epoch, _chunk_generation, instance, generation = token
         if cached is None or cached.width != width:
             return None
-        # Both path logs bound the same number of changed files. Unit vectors move in bounded blocks.
-        return sidecar_store.catchup_paths(
-            conn, UNIT_PATH_LOG, cached, epoch, generation, instance,
-            max_generations=CATCHUP_MAX_GENERATIONS, max_paths=CATCHUP_MAX_PATHS,
+        return _catchup_delta(
+            conn, UNIT_PATH_LOG, cached, epoch, generation, instance, max_paths=UNIT_CATCHUP_MAX_PATHS
         )
 
     def _read_unit_blocks(self, cursor: sqlite3.Cursor, width: int) -> Iterator[_UnitBlock]:

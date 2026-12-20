@@ -1081,6 +1081,7 @@ def dispatch(
                 else:
                     include_history = args.pop("include_agent_history", False)
                     from .. import record_page
+                    from . import row_ages
                     from .history import agent_history
 
                     detail = args.pop("detail", None)
@@ -1104,6 +1105,7 @@ def dispatch(
                     from .. import collection_refs
 
                     projected = collection_refs.mark_rows(projected, profile="records")
+                    projected = row_ages.mark_reply(vault_root, writer, manifest, projected)
                     projected = writer._operation.query_metadata_evidence(projected, writer, manifest, result)
                 if key is not None and projected.get("rows"):
                     projected = {**projected, **writer.row_body(manifest.collection_id, key)}

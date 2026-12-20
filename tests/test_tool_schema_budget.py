@@ -179,10 +179,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # ceiling and the total round up to the next 10 bytes; with skill-lifecycle the merged wire is 41,267 bytes.
 # `memory_settings.domain`, which resets one domain's saving value, and the `why` text that now covers a domain change
 # added 90 B on 2026-12-17 (scope-capture-to-the-subject); the merged wire is 41,357 bytes.
+# `recall_context.repositories`, the repositories a task works in so that each one's project serves its goals, added
+# 156 B on 2026-12-17 (serve-the-profiles-of-the-work).
 # `add_observation.category` and `edit_note.category` take one category or a list of them, primary first, and an
 # edit that omits it keeps the unit's categories (type-units-with-several-categories D8). Round the total and the
-# add_observation ceiling up to the next 10 bytes.
-TOTAL_BUDGET = 41_550
+# add_observation ceiling up to the next 10 bytes. The merged wire is 41,706 bytes.
+TOTAL_BUDGET = 41_710
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -225,7 +227,8 @@ TOOL_CEILINGS: dict[str, int] = {
     "query_records": 1380,
     "read_instructions": 780,
     "read_page": 800,
-    "recall_context": 3050,
+    # `repositories` took it to 3,206 B on 2026-12-17 (serve-the-profiles-of-the-work).
+    "recall_context": 3250,
     # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
     # it refuses took it to 1,627 B on 2026-12-09.

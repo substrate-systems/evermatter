@@ -7,9 +7,12 @@ never parses a note itself.
     python arm_side.py seed VAULT WORK [--no-instruction] [--level LEVEL]  # note JSON, list of notes or null on stdin; places WORK/CLAUDE.md for LEVEL unless told not to; prints the probe of each
     python arm_side.py seed_sources VAULT WORK  # list of Sources on stdin; captures each; prints the receipts
     python arm_side.py seed_collections VAULT   # list of collections on stdin; creates each; prints the pages written
+    python arm_side.py seed_plans VAULT         # list of plans on stdin; creates each Planning collection and its items; prints them
+    python arm_side.py break_plan_values VAULT  # makes the vault's Planning status registry unreadable
     python arm_side.py prominence LEVEL         # sets the capture prominence; prints the level the arm then resolves
     python arm_side.py domain_capture VAULT     # {domain: value} on stdin; sets each domain's saving value as the owner would; prints what the arm then resolves
     python arm_side.py records VAULT PATH...    # prints the rows of each Records collection, by knowledge-base path
+    python arm_side.py history VAULT PATH KEY... # prints each row's kept history in the collection at PATH, by row key
     python arm_side.py collections VAULT        # prints every collection of the vault with its schema, rows (a plan's with classes) and automatic flag
     python arm_side.py instructions             # prints the text the arm's server hands every client
     python arm_side.py write_tools              # prints the names of the tools the arm's surface classes as writes
@@ -30,6 +33,7 @@ never parses a note itself.
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import io
 import json
@@ -39,13 +43,18 @@ import re
 import shutil
 import sys
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
 #: Seconds a process that serves the unit's collection store waits for the store to be admitted.
 STORE_ADMISSION_SECONDS = 120
+#: The product's status for a refusal that its caller should retry (``OpError.details``): a row written while the
+#: create before it still publishes, say.
+RETRYABLE = "retryable"
+#: Seconds a seed retries such a write, and the store's mutation wait while the seed hands the store back.
+STORE_SEED_SECONDS = 120
 
 
 def probe(vault: Path, relative: str) -> dict:
@@ -209,21 +218,63 @@ def manifest_method(vault: Path, path: str) -> str | None:
     return structured_collections.load_manifest(vault, vault / path).capture_method
 
 
+@contextmanager
+def seed_clock(instant: str | None):
+    """Run the block with this process's clocks at ``instant`` and moving on from it; with no instant, the real clock.
+
+    time-machine moves ``time.time`` and ``datetime.now`` for every thread of this process, so each stamp a write
+    takes (a commit time, a history version) is the instant or later, in write order, and every clock the arm reads
+    agrees. It leaves ``time.monotonic`` alone, so deadlines and waits keep their real length. It is no project
+    dependency: the runner refuses a case that declares an instant before any unit when it is missing
+    (``__main__.missing_seed_clock``).
+    """
+    if instant is None:
+        yield
+        return
+    import time_machine
+
+    # A whole collection under one travel, never one row: the history orders a row's versions by commit time.
+    with time_machine.travel(dt.datetime.fromisoformat(instant), tick=True):
+        yield
+
+
 def seed_collections(vault: Path, collections: list[dict]) -> list[dict]:
     """Create each Records collection as the arm's own records command does, with its method page and rows.
 
-    A collection is ``{manifest_path, manifest, body?, rows?, method_page?}``. ``manifest_path`` is relative to
+    A collection is ``{manifest_path, manifest, body?, rows?, method_page?, seeded_at?}``. ``manifest_path`` is relative to
     the knowledge base. ``manifest`` is the manifest's frontmatter (the arm's own serializer writes it) or its
     whole text. A method page is ``{title, note_type, content, revisions?, link?}``: it is written before the
     manifest, which then declares ``capture.method`` as the page's ``link`` form (``ref`` by default), so the
     link resolves by construction. An arm that does not parse ``capture`` (``parses_capture``) gets the same page
     as a note and a manifest without the block, and reports ``capture_supported: false``. Each revision replaces the page's body through the arm's edit command, so
-    its current version is the last one. A refused write raises: a case whose seed is missing would measure
+    its current version is the last one. ``seeded_at`` (an ISO instant with its offset) writes the whole collection,
+    its method page included, at that earlier instant (``seed_clock``). A refused write raises: a case whose seed is missing would measure
     nothing. The arm's own due-state heal then runs, as the maintenance job of a vault that has held its
     collections for a while would have run it: the write path routes by that projection.
+
+    A unit with a lease coordinator (``has_store``) writes through the dispatcher that the arm's tools use, while this
+    process serves the store: a collection whose manifest declares the store's strategy keeps its rows in the store.
     """
-    from evermatter import commands, due_state
+    from evermatter import due_state
     from evermatter.governance.principal import owner_principal, request_scope
+
+    why = "seeded by the incident harness"
+    capture_supported, written = parses_capture(), []
+    if has_store():
+        # The handback publishes every collection the seed made within the product's 5 s mutation wait; a loaded host
+        # overruns it, and a handback that runs out fences the unit's next process until the lease's time to live.
+        os.environ.setdefault("EVERMATTER_MUTATION_TIMEOUT", str(STORE_SEED_SECONDS))
+    with served_store(), request_scope(owner_principal(surface="mcp")):
+        for spec in collections:
+            with seed_clock(spec.get("seeded_at")):
+                written.append(_seed_collection(vault, spec, why, capture_supported))
+    due_state.reconcile(vault)
+    return written
+
+
+def _seed_collection(vault: Path, spec: dict, why: str, capture_supported: bool) -> dict:
+    """One collection of ``seed_collections``: its method page, its manifest and its rows; what it wrote."""
+    from evermatter import commands
     from evermatter.vault import (
         content_hash,
         kb_root,
@@ -231,73 +282,183 @@ def seed_collections(vault: Path, collections: list[dict]) -> list[dict]:
         serialize_frontmatter,
     )
 
-    why = "seeded by the incident harness"
-    capture_supported, written = parses_capture(), []
-    with request_scope(owner_principal(surface="mcp")):
-        for spec in collections:
-            page = spec.get("method_page")
-            if page:
-                note = commands.op_note(
-                    vault, title=page["title"], note_type=page["note_type"], content=page["content"]
-                )
-                for body in page.get("revisions", ()):
-                    # The arm's edit is guarded twice: by the hash of the page as it now stands, and by a
-                    # reviewed relation outcome that a preview of the same edit issues.
-                    edit = {
-                        "why": why,
-                        "new_body": body,
-                        "expected_hash": content_hash(
-                            (vault / note["path"]).read_text(encoding="utf-8")
-                        ),
-                    }
-                    preview = commands.op_edit(vault, note["path"], validate_only=True, **edit)
-                    commands.op_edit(
-                        vault,
-                        note["path"],
-                        transition_token=preview["semantic"]["transition_token"],
-                        relation_disposition="reviewed_none",
-                        relation_review_hash=preview["semantic"]["relation_review_hash"],
-                        relation_review_reason="The harness revises the method's wording only.",
-                        **edit,
-                    )
-            manifest = spec["manifest"]
-            if page and capture_supported:
-                manifest = {
-                    **manifest,
-                    "capture": {
-                        "method": method_link(
-                            vault, note["path"], page["title"], page.get("link", "ref")
-                        )
-                    },
-                }
-            if not isinstance(manifest, str):
-                manifest = render_frontmatter_document(
-                    serialize_frontmatter(manifest), spec.get("body", ""), blank_line=True
-                )
-            path = (kb_root(vault) / spec["manifest_path"]).relative_to(vault).as_posix()
-            created = commands.op_record_memory(
-                vault, action="create", manifest_path=path, manifest_text=manifest, why=why
+    page = spec.get("method_page")
+    if page:
+        note = commands.op_note(
+            vault, title=page["title"], note_type=page["note_type"], content=page["content"]
+        )
+        for body in page.get("revisions", ()):
+            # The arm's edit is guarded twice: by the hash of the page as it now stands, and by a
+            # reviewed relation outcome that a preview of the same edit issues.
+            edit = {
+                "why": why,
+                "new_body": body,
+                "expected_hash": content_hash((vault / note["path"]).read_text(encoding="utf-8")),
+            }
+            preview = commands.op_edit(vault, note["path"], validate_only=True, **edit)
+            commands.op_edit(
+                vault,
+                note["path"],
+                transition_token=preview["semantic"]["transition_token"],
+                relation_disposition="reviewed_none",
+                relation_review_hash=preview["semantic"]["relation_review_hash"],
+                relation_review_reason="The harness revises the method's wording only.",
+                **edit,
             )
-            for item in spec.get("rows", ()):
-                created = commands.op_record_memory(
-                    vault, action="append", collection=path, item=item, why=why
+    manifest = spec["manifest"]
+    if page and capture_supported:
+        manifest = {
+            **manifest,
+            "capture": {
+                "method": method_link(vault, note["path"], page["title"], page.get("link", "ref"))
+            },
+        }
+    if not isinstance(manifest, str):
+        manifest = render_frontmatter_document(
+            serialize_frontmatter(manifest), spec.get("body", ""), blank_line=True
+        )
+    path = (kb_root(vault) / spec["manifest_path"]).relative_to(vault).as_posix()
+    retried(lambda: record_memory(vault, action="create", manifest_path=path, manifest_text=manifest, why=why))
+    for item in spec.get("rows", ()):
+        appended = retried(lambda item=item: record_memory(vault, action="append", collection=path, item=item, why=why))
+        if appended.get("error") or appended.get("operation") != "append":
+            raise RuntimeError(f"seeding a row of {path!r} failed: {json.dumps(appended)[:300]}")
+    return {
+        "path": path,
+        "method_page": note["path"] if page else None,
+        "method_declared": manifest_method(vault, path) if page and capture_supported else None,
+        "capture_supported": capture_supported,
+    }
+
+
+def retried(write: Callable[[], dict]) -> dict:
+    """One seed write, made again while the arm refuses it as retryable, as a client that reads the refusal would.
+
+    A store row written right after its collection's create is refused until the create has published; the refusal
+    commits nothing, so the same write is safe to repeat.
+    """
+    deadline = time.monotonic() + STORE_SEED_SECONDS
+    while True:
+        try:
+            return write()
+        except Exception as error:  # noqa: BLE001 - the arm's OpError, read by its documented status only
+            if (getattr(error, "details", None) or {}).get("status") != RETRYABLE or time.monotonic() > deadline:
+                raise
+        time.sleep(0.5)
+
+
+def parses_vault_owner() -> bool:
+    """Whether the arm's own ``follow_up`` declaration reads ``vault_owner`` and ``vault_owner_default``.
+
+    An arm from before they shipped refuses the manifest that names them, so a plan is seeded without them and
+    the unit records ``vault_owner_supported: false``: the arm then has no agenda part to read them with.
+    """
+    from evermatter import structured_collections
+
+    return hasattr(structured_collections.FollowUpDeclaration, "vault_owner")
+
+
+def plan_memory(vault: Path, **arguments) -> dict:
+    """The arm's ``plan_memory`` command, through the dispatcher that its tools use (a plan lives in the store)."""
+    from evermatter import commands, writer_lease
+
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "plan_memory")
+    return writer_lease.invoke_command(command, vault, **arguments)
+
+
+def resolve_days(value):
+    """``value`` with each ``{"days_from_today": N}`` replaced by the UTC day N days from now, as an ISO date.
+
+    A case cannot hold a calendar date: it would pass the day it was written and rot after. The vault has no time
+    zone set, so the arm's agenda reads the day in UTC as well.
+    """
+    if isinstance(value, dict) and set(value) == {"days_from_today"}:
+        return (dt.datetime.now(dt.UTC).date() + dt.timedelta(days=value["days_from_today"])).isoformat()
+    if isinstance(value, dict):
+        return {key: resolve_days(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [resolve_days(item) for item in value]
+    return value
+
+
+def seed_plans(vault: Path, plans: list[dict]) -> list[dict]:
+    """Create each Planning collection as the arm's own ``plan_memory`` command does, then add its items.
+
+    A plan is ``{title, fields?, dated?, follow_up?, items?}``. The manifest is the arm's own serializer's output:
+    ``fields`` are the item fields beyond ``title`` (the arm's scaffold adds the Planning core fields),
+    ``dated`` and ``follow_up`` are the manifest's blocks of those names, and ``items`` are item mappings,
+    each date a ``{"days_from_today": N}`` value or an ISO date. An arm that does not parse ``vault_owner``
+    (``parses_vault_owner``) is seeded without it and without ``vault_owner_default``; a ``follow_up`` left
+    with neither ``owner`` nor a default is left out. A refused write raises: a seed that is missing would
+    measure nothing. Plans live in the store, so this runs in a unit that has one, after it is enrolled.
+    """
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.vault import (
+        kb_root,
+        render_frontmatter_document,
+        serialize_frontmatter,
+    )
+
+    if not has_store():
+        raise RuntimeError("plans are read from the collection store: seed them in a unit with a store")
+    why, supported, written = "seeded by the incident harness", parses_vault_owner(), []
+    with served_store(), request_scope(owner_principal(surface="mcp")):
+        for spec in plans:
+            follow_up = dict(spec.get("follow_up") or {})
+            if not supported:
+                follow_up.pop("vault_owner", None)
+                follow_up.pop("vault_owner_default", None)
+                follow_up = follow_up if follow_up.get("owner") else {}
+            manifest = {
+                "type": "collection",
+                "title": spec["title"],
+                "semantic_profile": "planning",
+                "collection_version": 1,
+                "schema_version": 1,
+                "lifecycle": "active",
+                **({"follow_up": follow_up} if follow_up else {}),
+                **({"dated": spec["dated"]} if spec.get("dated") else {}),
+                "storage": {"strategy": "sqlite", "source": "Items", "format_version": 1},
+                "item_schema": {
+                    "natural_key": ["title"],
+                    "fields": {"title": {"type": "string", "required": True}, **spec.get("fields", {})},
+                },
+            }
+            path = (kb_root(vault) / "Planning" / spec["title"] / "_collection.md").relative_to(vault).as_posix()
+            writes = [
+                plan_memory(
+                    vault,
+                    action="create",
+                    manifest_path=path,
+                    manifest_text=render_frontmatter_document(serialize_frontmatter(manifest), "", blank_line=True),
+                    why=why,
                 )
-                if created.get("error") or created.get("operation") != "append":
-                    raise RuntimeError(
-                        f"seeding a row of {path!r} failed: {json.dumps(created)[:300]}"
-                    )
-            written.append(
-                {
-                    "path": path,
-                    "method_page": note["path"] if page else None,
-                    "method_declared": manifest_method(vault, path)
-                    if page and capture_supported
-                    else None,
-                    "capture_supported": capture_supported,
-                }
-            )
-    due_state.reconcile(vault)
+            ]
+            for item in spec.get("items", ()):
+                writes.append(plan_memory(vault, action="add", collection=path, item=resolve_days(item), why=why))
+            # A write's receipt names no outcome that holds across arms, so the plan itself says what it holds.
+            held = plan_memory(vault, action="query", collection=path, limit=500)
+            titles = sorted(row.get("title") for row in held.get("rows") or ())
+            if any(done.get("error") for done in writes) or titles != sorted(item["title"] for item in spec.get("items", ())):
+                raise RuntimeError(
+                    f"seeding the plan {spec['title']!r} failed: {json.dumps([*writes, held], default=str)[:600]}"
+                )
+            written.append({"path": path, "vault_owner_supported": supported, "follow_up": follow_up or None})
     return written
+
+
+def break_plan_values(vault: Path) -> dict:
+    """Make the vault's Planning status registry unreadable, so the agenda cannot classify a plan's statuses.
+
+    The vault overlay is where a vault adds its own statuses; written after the seed, because a write checks
+    against the registry. The arm's agenda then names each plan as unchecked and counts nothing for it.
+    """
+    from evermatter import planning_values
+
+    path = planning_values.registry_path(vault)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"entries: [")
+    return {"broken": path.relative_to(vault).as_posix()}
 
 
 def build_indexes(vault: Path) -> dict:
@@ -306,16 +467,19 @@ def build_indexes(vault: Path) -> dict:
     The link graph, the working-set index, the context catalogue and the lexical store. The service builds
     them as its watcher sees pages change; a vault seeded a moment ago has none, and a turn on it would
     read ``partial`` for as long as the server runs, because the graph lane has nothing to read.
+
+    On a store unit the build serves the store, as the service does, or the store's collections stay unread.
     """
     import time
 
     from evermatter import context_catalogue, epistemic_graph, lexstore, working_set_index
 
     started = time.perf_counter()
-    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
-    working_set_index.WorkingSetIndex(vault).rebuild()
-    context_catalogue.ContextCatalogue(vault).rebuild()
-    lexstore.ensure_fresh(vault)
+    with served_store():
+        epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+        working_set_index.WorkingSetIndex(vault).rebuild()
+        context_catalogue.ContextCatalogue(vault).rebuild()
+        lexstore.ensure_fresh(vault)
     return {"seconds": round(time.perf_counter() - started, 2)}
 
 
@@ -565,6 +729,27 @@ def records(vault: Path, collections: list[str]) -> dict:
     return listed
 
 
+def history(vault: Path, collection: str, keys: list[str]) -> dict:
+    """Each row's kept corrections, as the arm's own records ``history`` action returns them, by row key.
+
+    A row whose history the arm cannot read (an arm without the action, or a refusal) reports ``error``.
+    """
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.vault import kb_root
+
+    path = (kb_root(vault) / collection).relative_to(vault).as_posix()
+    kept = {}
+    with served_store(), request_scope(owner_principal(surface="mcp")):
+        for key in keys:
+            try:
+                answer = record_memory(vault, action="history", collection=path, item_key=key, limit=50)
+            except Exception as error:  # noqa: BLE001 - an unreadable history is unknown, never empty
+                answer = {"error": f"{type(error).__name__}: {error}"[:300]}
+            revisions = answer.get("revisions")
+            kept[key] = {"revisions": revisions} if isinstance(revisions, list) else {"error": json.dumps(answer)[:300]}
+    return kept
+
+
 def collections(vault: Path) -> dict:
     """Every collection the vault holds, as the arm's own discovery reads it, with its rows and whether the arm says it
     was created automatically.
@@ -636,7 +821,33 @@ def collections(vault: Path) -> dict:
     return {"collections": described}
 
 
-def lay_seed_dir(seed: Path, kb_root: Path, skip: Collection[Path] = ()) -> None:
+#: A run-relative date in a seed page: ``{{run_day}}`` or ``{{run_day-N}}``, N whole days before the run day.
+#: The runner writes the ISO date in its place, so an authored ``created``/``updated`` keeps its age on any run day
+#: (a fixed date ages out of the product's observation lookback, and an admitted case would change result).
+RUN_DAY_TOKEN = re.compile(r"\{\{run_day(?:-(\d{1,4}))?\}\}")
+#: Any token that starts like one: a misspelled token would leave the page undated, and the case would seed nothing.
+RUN_DAY_OPENING = "{{run_day"
+
+
+def place_run_days(text: str, run_day: dt.date) -> str:
+    """``text`` with each run-day token replaced by its ISO date; a malformed token raises."""
+
+    def day(found: re.Match[str]) -> str:
+        return (run_day - dt.timedelta(days=int(found.group(1) or 0))).isoformat()
+
+    placed = RUN_DAY_TOKEN.sub(day, text)
+    if RUN_DAY_OPENING in placed:
+        near = placed[placed.index(RUN_DAY_OPENING) :][:30]
+        raise ValueError(f"a seed page holds a malformed run-day token near {near!r}")
+    return placed
+
+
+def lay_seed_dir(
+    seed: Path,
+    kb_root: Path,
+    skip: Collection[Path] = (),
+    run_day: dt.date | None = None,
+) -> None:
     """Copy one seed directory's pages into the knowledge base, over what it holds.
 
     The one copier the session-close seed worker shares: a later directory's file replaces an
@@ -644,13 +855,27 @@ def lay_seed_dir(seed: Path, kb_root: Path, skip: Collection[Path] = ()) -> None
     git keeps no empty folder, and an arm that queries the collection needs the directory its
     ``storage.source`` names. ``skip`` names files of ``seed`` to leave out, with the item
     directory of a skipped manifest: the caller creates those through the arm's own commands.
+    A Markdown page's run-day tokens (``RUN_DAY_TOKEN``) become dates counted back from ``run_day``,
+    today in UTC by default, the clock the arm's own date checks read.
     """
     left_out = set(skip)
+    today = run_day or dt.datetime.now(dt.UTC).date()
+
+    def lay(source: str, target: str) -> str:
+        if not source.endswith(".md"):
+            return shutil.copy2(source, target)
+        text = Path(source).read_text(encoding="utf-8")
+        if RUN_DAY_OPENING not in text:
+            return shutil.copy2(source, target)
+        Path(target).write_text(place_run_days(text, today), encoding="utf-8")
+        return target
+
     shutil.copytree(
         seed,
         kb_root,
         dirs_exist_ok=True,
         ignore=lambda folder, names: [name for name in names if Path(folder, name) in left_out],
+        copy_function=lay,
     )
     for manifest in seed.rglob("*_collection.md"):
         if manifest in left_out:
@@ -1109,6 +1334,10 @@ if __name__ == "__main__":
         result = seed_sources(Path(args[0]), Path(args[1]), json.load(sys.stdin))
     elif command == "seed_collections":
         result = seed_collections(Path(args[0]), json.load(sys.stdin))
+    elif command == "seed_plans":
+        result = seed_plans(Path(args[0]), json.load(sys.stdin))
+    elif command == "break_plan_values":
+        result = break_plan_values(Path(args[0]))
     elif command == "build_indexes":
         result = build_indexes(Path(args[0]))
     elif command == "prepare_intake":
@@ -1123,6 +1352,8 @@ if __name__ == "__main__":
         result = domain_capture(Path(args[0]), json.load(sys.stdin))
     elif command == "records":
         result = records(Path(args[0]), args[1:])
+    elif command == "history":
+        result = history(Path(args[0]), args[1], args[2:])
     elif command == "collections":
         result = collections(Path(args[0]))
     elif command == "instructions":

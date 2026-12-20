@@ -1639,7 +1639,7 @@ The audit SHALL register a `recurring_outcomes` category whose findings come onl
 
 ### Requirement: A page's projects are read item by item
 
-The ownership review family and governance page membership SHALL read a page's `project` and `projects` values item by item when a value is a list, tuple or set, at any depth. A mapping, a boolean or another false value SHALL name no project. A release decision SHALL never use page-admission facts derived with an earlier reading.
+Ownership review SHALL use the project membership rule in `governance-kernel` to determine which projects a page names.
 
 #### Scenario: A page lists one project
 

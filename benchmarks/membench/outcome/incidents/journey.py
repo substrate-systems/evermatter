@@ -16,7 +16,8 @@ A session's ``pass`` names checks that read the vault, the server and the sessio
 of an answer:
 
 - ``pages``, ``opened``, ``turn_tools``, ``no_write``: the incident checks, scoped to the session (its turns are
-  numbered from 1, and ``pages`` compares the vault as the session found it with the vault as it left it). An
+  numbered from 1). A journey’s ``no_write`` takes true for all turns or a list of turn numbers.
+  ``pages`` compares the vault as the session found it with the vault as it left it. An
   ``opened`` page counts only when it is a file of a recognised skill (its ``SKILL.md`` or a file in its folder).
 - ``skill_registered``: ``[{name, present}]``; whether a page the arm's own ``vault_skills.recognise`` accepts carries
   that skill name after the session (``arm_side.py skills``).
@@ -55,6 +56,10 @@ of an answer:
   condition is ``{field, op, value}`` (``*`` reads every declared field, as ``collection_row`` does) or ``{field,
   class}``, the class that the arm's Planning registry gives the row's value, so a closed item is ``done`` whatever
   its status is called.
+- ``plan_state``: the whole test vault's Planning rows by exact fixture title. Each value gives the status class,
+  offset in days of a single-day window, and whether the row awaits another person.
+- ``served_agenda``: every open title by part in the actor's first recall on turn one, before later tool use.
+- ``plan_history``: the first history result on the named turn shows a revision from the named class for a stored item.
 - ``page_count``: ``[{folder | type, text_contains?, class?, equals | min | max}]``; the content pages the entry
   selects number within the bounds. ``class`` is a lifecycle class as the arm's status registry gives it
   (``arm_side.py pages``), so "a live page holds X" is ``class: live`` with ``min: 1``.
@@ -93,6 +98,9 @@ JOURNEY_CHECKS = (
     "page_contains",
     "judge",
     "original_bytes",
+    "plan_state",
+    "served_agenda",
+    "plan_history",
     "record_rows",
     "page_count",
 )
@@ -706,6 +714,8 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault, vali
     ``validate_conditions`` the runner's validator of ``{field, op, value}`` conditions, given the case, a name and
     the list.
     """
+    from evermatter import agenda, planning_values
+
     case_id = case.get("id", "?")
 
     def refuse(problem: str) -> None:
@@ -769,11 +779,39 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault, vali
             refuse(f"{where}: `files` is a non-empty list of distinct file names from the case file's `library`")
         # A file is handed over in its session and checked there or later; a check before it was handed is never met.
         handed = {name for earlier in sessions[:step] for name in earlier.get("files") or ()}
+        if "plan_state" in rule:
+            state = rule["plan_state"]
+            if not isinstance(state, dict) or any(
+                not title or not isinstance(row, list) or len(row) != 3 or not isinstance(row[0], str)
+                or row[0] not in planning_values.CLASSES
+                or type(row[1]) is not int or type(row[2]) is not bool for title, row in state.items()
+            ):
+                refuse(f"{where}: plan_state maps titles to [status class, day offset, awaits]")
+        if "plan_history" in rule:
+            entry = rule["plan_history"]
+            if (not isinstance(entry, dict) or set(entry) != {"title", "turn", "from"}
+                    or not isinstance(entry["title"], str) or entry["title"] not in rule.get("plan_state", {})
+                    or not isinstance(entry["from"], str) or entry["from"] not in planning_values.CLASSES
+                    or type(entry["turn"]) is not int
+                    or not 1 <= entry["turn"] <= len(turns)):
+                refuse(f"{where}: plan_history needs a plan_state title, a turn and a prior class")
+        if "served_agenda" in rule:
+            parts = rule["served_agenda"]
+            if not isinstance(parts, dict) or any(
+                part not in agenda.PARTS or not isinstance(titles, list)
+                or any(not isinstance(title, str) or not title for title in titles)
+                for part, titles in parts.items()
+            ):
+                refuse(f"{where}: served_agenda maps agenda parts to fixture titles")
         validate_state_checks(rule, handed, set(given or ()), case, where, refuse, validate_conditions)
         if "invocation" in session and not isinstance(session["invocation"], str):
             refuse(f"{where}: `invocation` is a string")
-        if "no_write" in rule and rule["no_write"] is not True:
-            refuse(f"{where}: `no_write` is true")
+        quiet = rule.get("no_write", True)
+        if quiet is not True and (
+            not isinstance(quiet, list) or not quiet
+            or any(type(turn) is not int or not 1 <= turn <= len(turns) for turn in quiet)
+        ):
+            refuse(f"{where}: `no_write` takes true or a list of turns")
         one = {
             "id": f"{case_id}/{session['id']}",
             "turns": turns,

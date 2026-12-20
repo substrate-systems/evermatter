@@ -39,6 +39,7 @@ from test_vault_store_write_path import commits_since
 from evermatter import (
     commands,
     epistemic_graph,
+    foreground_priority,
     lexstore,
     note_types,
     semantic_index,
@@ -959,6 +960,7 @@ def test_a_request_sent_during_a_registry_batch_is_taken_within_the_slice_not_af
         runtime=SimpleNamespace(path=connection.store_path(stored), reader_pool=lambda: None),
         _idle_released=lambda: False,
         _registry_yield_since=None,
+        _owner=foreground_priority.store_thread_owner(stored),
         _requests=deque(),
         # No lease handoff and no writer at the vault boundary: only the store thread's queue wants it.
         manager=SimpleNamespace(_store_handoff=False,
@@ -1616,6 +1618,7 @@ def served_store(tmp_path, monkeypatch):
         runtime=runtime.CollectionStoreRuntime(root, manager, authority_check=lambda: True),
         _idle_released=lambda: False,
         _registry_yield_since=None,
+        _owner=foreground_priority.store_thread_owner(root),
         manager=manager,
         _requests=deque(),
     )

@@ -20,7 +20,6 @@ TOP_LEVEL_DIAGNOSTICS = frozenset(
         "diagnostics",
         "generation",
         "initiator",
-        "intent_resolution",
         "lag",
         "missing",
         "pointers",
@@ -239,6 +238,17 @@ class TestLimits:
         recall_summary.attach(packet)
         assert packet["limits"] == ["Memory ran out of time, so part of it was not searched."]
 
+    def test_no_page_leads_do_not_displace_a_query_for_the_missing_rows(self):
+        query = {"state": "records_query", "tool": "query_records", "args": {"collection": "Depot stock"}}
+        packet = _packet(
+            task_context={}, turn_slice={}, positions={}, request_budget={"applied": True, "seconds": 6.0},
+            next_action=dict(query, say="Query the rest of the stock."),
+        )
+        recall_summary.attach(packet)
+        assert "search_memory" in packet["user_summary"]
+        assert packet["next_action"]["tool"] == "query_records"
+        assert packet["next_action"]["args"] == query["args"]
+
     @pytest.mark.parametrize("stage_list", ["skipped", "truncated"])
     def test_vocabulary_notice_cut_alone_does_not_limit_search(self, stage_list):
         baseline = _packet()
@@ -370,6 +380,25 @@ class TestLimits:
             "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: "
             "check query_records before saying what the person has, bought or planned."
         )
+
+    def test_a_collection_served_whole_is_not_called_partly_read(self):
+        """The agent that was told otherwise re-read every page about rows it already held."""
+        whole = {"state": "ready", "collection": {"title": "Purchases", "ref": "c1"}, "truncated": False, "rows": []}
+        cases = {
+            "whole": ([whole], True),
+            "cut": ([whole, {**whole, "collection": {"title": "Loans", "ref": "c2"}, "truncated": True}], False),
+            "values left out": ([{**whole, "left_out": {"rows": 0, "fields": 2}}], False),
+        }
+        for name, (entries, says_whole) in cases.items():
+            packet = _packet(
+                missing=[{"role": "map", "reason": "lane_truncated"}],
+                skills={"state": "ready", "items": [], "names": {"collection": ["Purchases"]}},
+                records={"state": "ready", "entries": entries},
+            )
+            recall_summary.attach(packet)
+            last = packet["limits"][-1]
+            assert ("every row of Purchases" in last) is says_whole, name
+            assert "query_records" in last, name
 
     def test_cap_keeps_a_records_sentence(self):
         packet = _packet(

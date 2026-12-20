@@ -21,6 +21,7 @@ from ..vault_store import (
     rederive,
     relayout_rows,
     scope_pass,
+    sensitivity_lineage,
     write,
 )
 from . import (
@@ -168,6 +169,8 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending) -> Non
         audit = journal.read_audit(view, pending)
         collection = audit.get("collection_authority")
         destinations = [row.new_path for row in journal.placed_rows(view, pending)]
+        if reverted := audit.get("reverts"):
+            destinations.extend(journal.committed_audit(view, reverted).get("retired", {}))
     if disk_entries.capture(root, pending.target, pending.source, names=pending.disk.keys()) != pending.disk:
         raise OpError("RELAYOUT_DISK_CHANGED", "Restore the recorded disk entries before deriving the relayout.")
     with layout.relayout_recovery(root):
@@ -185,9 +188,13 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending) -> Non
         drained = derivation.drain(root, writer)
         while rederive.settle(root, writer) == rederive.ADVANCED:
             pass
-        retry = scope_pass.Retry()
-        while scope_pass.settle(root, writer, retry) == rederive.ADVANCED:
+        # Class scopes read the lineage at the new paths. Their pass cannot settle while that lineage is owed.
+        while sensitivity_lineage.settle(root, writer) == rederive.ADVANCED:
             pass
+        retry = scope_pass.Retry()
+        # A completed sweep can still owe a retry for rows it observed before the lineage settled.
+        while scope_pass.pending(writer.connection, root, retry) == rederive.READY:
+            scope_pass.settle(root, writer, retry)
         with read.snapshot(root) as view:
             queued = view.connection.execute("SELECT path FROM store_derivation_queue ORDER BY path LIMIT 1").fetchone()
             if queued is not None:
@@ -195,6 +202,7 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending) -> Non
             walks = name_mention_pass.figures(view.connection, derivation.ATTEMPTS)
             if drained.stopped or drained.failed or walks != (0, 0) or (
                 rederive.pending(view.connection, root) != rederive.IDLE
+                or sensitivity_lineage.pending(view.connection, root) == rederive.READY
                 or scope_pass.pending(view.connection, root, retry) != rederive.IDLE
             ):
                 raise OpError("RELAYOUT_DERIVATION_PENDING", "Finish the pending derivation before serving the relayout.")
@@ -213,7 +221,7 @@ def build(
     prefix = kbdir.managed_join("", layout=draft.current)
     pages = list(view.pages(prefix))
     binaries = list(view.binaries(prefix))
-    missing = ({page.path for page in pages} | {binary.path for binary in binaries}) - draft.moved.keys()
+    missing = ({page.path for page in pages} | {binary.path for binary in binaries}) - draft.moved.keys() - set(draft.retired)
     if missing:
         raise OpError("RELAYOUT_UNMAPPABLE", f"The plan has no destination for {min(missing)}.")
 
@@ -229,7 +237,7 @@ def build(
     pointers: dict[str, list[PointerEdit]] = defaultdict(list)
     for edit in draft.pointers.edits:
         pointers[edit.page].append(edit)
-    bodies = view.bodies({*links, *pointers, old_history})
+    bodies = view.bodies({*links, *pointers, old_history, *draft.retired})
     planned_records[old_history] = relayout_record.with_relayout(
         bodies.get(old_history), operation,
         (
@@ -247,8 +255,16 @@ def build(
     scalar_positions = {}
     history = {} if draft.reverts is None else journal.committed_audit(view, draft.reverts)
     expectations: dict[str, write.Expect] = {}
+    deletes: list[write.PageDelete] = []
+    retired: dict[str, dict[str, str]] = {}
     for page in pages:
         current = page.path
+        if current in draft.retired:
+            # The audit keeps the page's exact bytes, which the revert writes back and the verify compares.
+            expectations[current] = write.Expect(revision=page.revision, sha256=page.sha256)
+            deletes.append(write.PageDelete(current))
+            retired[current] = journal.keep_page(page.sha256, bodies[current])
+            continue
         destination = draft.moved[current]
         body = planned_records.pop(current, None)
         if current in links or current in pointers:
@@ -257,7 +273,7 @@ def build(
             body, inverse = repoint.prepare(current, old, links=links[current], pointers=pointers[current], restore=restore)
             inverses[current] = [asdict(edit) for edit in inverse]
             if links[current]:
-                link_images[current] = reverse_links.capture(body, [edit.start for edit in links[current]], inverse)
+                link_images[current] = reverse_links.capture_links(body, links[current], inverse)
             if pointers[current]:
                 scalar_positions[current] = repoint.scalar_positions(body, inverse)
             if body != old and vault.in_append_only_tree(current, layout=draft.current):
@@ -274,6 +290,9 @@ def build(
         destination = f"{new_schema}/{Path(current).name}"
         expectations[destination] = write.Expect(absent=True)
         puts.append(write.PagePut(destination, body))
+    for path, body in journal.kept_pages(history, draft.restored).items():
+        expectations[path] = write.Expect(absent=True)
+        puts.append(write.PagePut(path, body))
 
     binary_moves = []
     for binary in binaries:
@@ -309,6 +328,7 @@ def build(
         "reverts": draft.reverts,
         "restored_from": {page: prior for page, prior in draft.restored_from.items() if pointers.get(page)},
         "part_moves": parts,
+        "retired": retired,
         "governed_pointer_writes": [pointer_write.record_document(proof, record_id) for proof, record_id in proofs],
     }
     destination = kbdir.Managed(draft.target, unmanaged)
@@ -387,7 +407,7 @@ def build(
             raise OpError("RELAYOUT_COLLECTION_LINK_PENDING", f"Resolve the collection-owned link edit in {edit.page} before relayout.")
     return Prepared(
         write.StoreChange(
-            write.Origin.GOVERNED, reason, puts=tuple(puts), moves=tuple(moves),
+            write.Origin.GOVERNED, reason, puts=tuple(puts), moves=tuple(moves), deletes=tuple(deletes),
             binary_moves=tuple(binary_moves), expect=expectations,
             refresh=(
                 *(draft.moved[path] for path in file_manifests),
@@ -399,7 +419,10 @@ def build(
                 *manifest_origins,
             ),
         ),
-        write.LayoutTransfer(source_layout, destination, view.revision, draft.moved, collection_transfer),
+        write.LayoutTransfer(
+            source_layout, destination, view.revision, draft.moved, collection_transfer,
+            rederive_for_class_scopes=bool(draft.disclosure and draft.disclosure.class_scopes),
+        ),
         tuple(proof for proof, _ in proofs),
     )
 

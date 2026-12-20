@@ -285,6 +285,7 @@ def derive_paths(
     dependency_revisions: Mapping[str, int] | None = None,
     dependency_limit: int = 32,
     name_walk_step: bool = True,
+    give_way: Callable[[], None] | None = None,
 ) -> ResolverDelta:
     """Derive the rows of the paths that a drain batch names into ``tx``, and return its resolver delta.
 
@@ -304,6 +305,10 @@ def derive_paths(
     ``name_walk_step`` runs the first step of the name walks that the batch's Entities started. A
     retried intent leaves it to the store thread, where a page that keeps failing holds back only
     its own walk and never the Entity's own rows.
+
+    ``give_way``, when given, runs between two pages of the batch and waits for a request in flight
+    (`foreground_priority.give_way`). Only a batch whose transaction holds no lock that another thread
+    waits on may give one: the transaction stays open while it waits.
     """
     return _Derivation(
         tx,
@@ -320,6 +325,7 @@ def derive_paths(
         dependency_revisions=dependency_revisions,
         dependency_limit=dependency_limit,
         name_walk_step=name_walk_step,
+        give_way=give_way,
     ).run()
 
 
@@ -350,16 +356,17 @@ def rederive_pages(
 
 def resume_dependencies(
     tx: Connection, root: Path, before: tuple, cursor: dependency_pass.DependencyPass, *, limit: int,
-    reserve_graph: ReserveGraph | None = None,
+    reserve_graph: ReserveGraph | None = None, give_way: Callable[[], None] | None = None,
 ) -> bool:
     return _Derivation(
         tx, root, written=[], removed=[], refreshed=[], existing=frozenset(),
-        before=before, dependency_limit=limit, reserve_graph=reserve_graph,
+        before=before, dependency_limit=limit, reserve_graph=reserve_graph, give_way=give_way,
     ).resume_dependencies(cursor)
 
 
 def resume_name_mentions(
     tx: Connection, root: Path, before: tuple, keys: list[str], reached: dict[str, tuple[int, str]],
+    give_way: Callable[[], None] | None = None,
 ) -> None:
     """Re-derive one bounded step of the pages that the Entity name walks of ``keys`` move.
 
@@ -367,7 +374,7 @@ def resume_name_mentions(
     step that fails knows how far it went (``name_mention_pass.record_failure``).
     """
     _Derivation(
-        tx, root, written=[], removed=[], refreshed=[], existing=frozenset(), before=before,
+        tx, root, written=[], removed=[], refreshed=[], existing=frozenset(), before=before, give_way=give_way,
     ).resume_name_mentions(keys, reached)
 
 
@@ -391,8 +398,10 @@ class _Derivation:
         dependency_limit: int = 32,
         include_relationships: bool = True,
         name_walk_step: bool = True,
+        give_way: Callable[[], None] | None = None,
     ) -> None:
         self.tx, self.root, self.existing = tx, root, existing
+        self.give_way = give_way or (lambda: None)
         self.before_triple = before
         self.carried_catalogue = catalogue
         self.prepared_lexical = dict(prepared_lexical or {})
@@ -461,6 +470,7 @@ class _Derivation:
         # The row reads the page's effective classes as this transaction has just derived them.
         with sensitivity_lineage.reading(self.tx):
             for rel, raw, page in rows:
+                self.give_way()
                 scope_sets.replace_row(self.tx, self.root, rel, raw, page, self._scope_basis)
 
     def _write_lineage(self) -> None:
@@ -473,7 +483,7 @@ class _Derivation:
             found = self.source(rel)
             return None if found is None else found[0]
 
-        sensitivity_lineage.derive_pages(self.tx, self.root, paths, source)
+        sensitivity_lineage.derive_pages(self.tx, self.root, paths, source, give_way=self.give_way)
 
     def relayout(self) -> object:
         """The relayout record as this transaction sees it, read once per commit."""
@@ -612,7 +622,9 @@ class _Derivation:
         self._write_graph_batch(dependents, graph, charge=linking, require_live=True)
         if self.stamp_unit_links:
             epistemic_graph.stamp_unit_links_generation(self.tx)
+        self.give_way()
         self._write_lineage()
+        self.give_way()
         self._write_scope_sets()
         return replace(delta, pending_dependencies=frozenset(self.pending_dependencies),
                        name_lookup_work=self.name_lookup_work)
@@ -714,6 +726,7 @@ class _Derivation:
                 self._replace_scope_set(rel, None, None)
         derived: dict[str, tuple[str | None, bool]] = {}
         for rel in (*self.written, *self.refreshed):
+            self.give_way()
             found = self.source(rel)
             lexstore.delete_page_rows(self.tx, rel, projections=self.projections)
             if found is None:
@@ -808,6 +821,7 @@ class _Derivation:
                 batch = [rel for rel in batch if not owned[rel] or rel in held]
             pages = []
             for rel in batch:
+                self.give_way()
                 page = self._graph_page(rel)
                 targets = epistemic_graph.fragment_dependency_targets(
                     self.root, graph.resolver, page.dependencies, source_path=rel,
@@ -817,6 +831,7 @@ class _Derivation:
                 epistemic_graph._page_rel(canonical) for _, _, targets in pages for canonical, _ in targets
             })
             for rel, page, targets in pages:
+                self.give_way()
                 self._write_graph(rel, page, graph, targets=targets, charge=rel in charge)
 
     def _write_graph(
@@ -991,6 +1006,7 @@ class _Derivation:
         remaining = self.dependency_limit
         metered_dependents: set[str] = set()
         for target in sorted(chunked | stored_only, key=lambda path: (self.dependency_revisions[path], path)):
+            self.give_way()  # the discovery reads linkers per target page
             keys = (
                 epistemic_graph._dependency_changed_keys(self._paths_and_priors({target}), *resolvers)
                 if target not in stored_only else set()

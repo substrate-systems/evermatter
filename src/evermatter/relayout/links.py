@@ -13,7 +13,7 @@ scanned singly: a body is read, scanned and dropped.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -55,6 +55,8 @@ class LinkEdit:
     `region` is `body` or `frontmatter`. `start` locates the first inner character in the page.
     `full_path` says the new text is a full vault path because no shorter text is unique.
     `recorded` says `new` is the exact text an audit recorded for this place, already written for its quoting.
+    `unlinks` says the edit turns the whole link, brackets included, into plain text: `old` and `new` are then
+    the link's whole text and `start` locates its first bracket, so the revert can find the plain text again.
     """
 
     page: str
@@ -66,6 +68,7 @@ class LinkEdit:
     attachment: bool = False
     target_path: str | None = None
     recorded: bool = False
+    unlinks: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +131,7 @@ class LinkCounts:
     ambiguous: int = 0
     folder: int = 0
     to_retired_collection_paths: int = 0
+    to_retired_pages: int = 0
     full_path_forms: int = 0
     edit_pages: int = 0
     append_only_edit_pages: int = 0
@@ -145,6 +149,9 @@ class LinkScan:
     ambiguous: list[LinkNote] = field(default_factory=list)
     folder: list[LinkNote] = field(default_factory=list)
     retired_collection: list[LinkNote] = field(default_factory=list)
+    #: Links to a page that the relayout removes, which the plan cannot turn into text: one in frontmatter or
+    #: in a page with another owner.
+    retired_unlinkable: list[LinkNote] = field(default_factory=list)
     outside: list[OutsideLink] = field(default_factory=list)
     outside_pages_scanned: int = 0
     failures: list[LinkMiss] = field(default_factory=list)
@@ -186,7 +193,8 @@ class LinkRewriter:
     after the move. The resolver answers for today's Markdown files. `retired` is not consulted,
     because it asks the collection store, which a plan never opens: a link that resolves to no
     page and names a path inside a collection layer is counted as a link to a retired collection
-    path instead of an unresolved link.
+    path instead of an unresolved link. `removed` holds the pages that the relayout deletes: a link
+    to one becomes the text it showed.
     """
 
     def __init__(
@@ -200,7 +208,9 @@ class LinkRewriter:
         attachments_after: obsidian_links.Index,
         *,
         source: kbdir.Managed,
+        removed: Collection[str] = frozenset(),
     ) -> None:
+        self._removed = removed
         self._resolver = resolver
         self._vault_root = vault_root
         self._source = source
@@ -299,9 +309,13 @@ class LinkRewriter:
         return found, carried
 
     def scan_managed(
-        self, scan: LinkScan, page: str, data: bytes, restore: RecordedLinks | None = None, *, preserve_valid: bool = False,
+        self, scan: LinkScan, page: str, data: bytes, restore: RecordedLinks | None = None, *,
+        preserve_valid: bool = False, unlinks: bool = True,
     ) -> None:
-        """Count and plan the links of a page inside the managed root."""
+        """Count and plan the links of a page inside the managed root.
+
+        `unlinks` says the page's own writer may turn a link to a removed page into text.
+        """
         from ..record_formats import FrontmatterSpliceError, frontmatter_string_spans
         from .facts import INGESTED_INTO
 
@@ -346,6 +360,14 @@ class LinkRewriter:
             actions, unresolved = restore.edits(data, text, {start: inner for _, inner, start in live})
             if unresolved:
                 scan.unrestored[page] = unresolved
+            if restore.unlinked:
+                relinks, lost = restore.relinks(data, text)
+                counts.edits += len(relinks)
+                scan.edits.extend(
+                    LinkEdit(page, "body", edit.old, edit.new, edit.start, recorded=True) for edit in relinks
+                )
+                if lost:
+                    scan.unrestored[page] = (*scan.unrestored.get(page, ()), *lost)
         for region, inner, start in live:
             counts.links += 1
             if start in actions and actions[start] is None:
@@ -354,7 +376,8 @@ class LinkRewriter:
                 self._plan_link(
                     scan, page, region, read.get(start, inner), start,
                     restore=actions.get(start), preserve_valid=preserve_valid, written=inner,
-                    quoting=quoting.get(start, ""),
+                    quoting=quoting.get(start, ""), unlinks=unlinks,
+                    embedded=region == "body" and text[max(start - len(_OPEN) - 1, 0):start - len(_OPEN)] == "!",
                 )
         if counts.edits > before:
             counts.edit_pages += 1
@@ -363,11 +386,12 @@ class LinkRewriter:
     def _plan_link(
         self, scan: LinkScan, page: str, region: str, inner: str, start: int, *,
         restore: str | None = None, preserve_valid: bool = False, written: str | None = None, quoting: str = "",
+        unlinks: bool = True, embedded: bool = False,
     ) -> None:
         """Plan one link. `inner` is what the link reads as; `written` is its text in the page, when that differs.
 
         `quoting` is the quote that opens the frontmatter value holding the link: a recorded text is written for
-        that quoting, so it is checked by what it reads as.
+        that quoting, so it is checked by what it reads as. `embedded` marks a body link written as an embed (`![[`).
         """
         written = inner if written is None else written
         counts = scan.counts
@@ -389,6 +413,19 @@ class LinkRewriter:
         elif target.outcome is Outcome.FOLDER:
             counts.folder += 1
             scan.folder.append(note)
+        elif target.path in self._removed:
+            counts.to_retired_pages += 1
+            if region == "body" and unlinks:
+                # The whole link goes, so that the revert finds its text again from the span's own bytes. An embed's
+                # `!` goes with it, or the page would show a stray `!` before the text.
+                bang = "!" if embedded else ""
+                counts.edits += 1
+                scan.edits.append(LinkEdit(
+                    page, region, f"{bang}{_OPEN}{written}{_CLOSE}", obsidian_links.link_label(inner),
+                    start - len(_OPEN) - len(bang), target_path=target.path, unlinks=True,
+                ))
+            else:
+                scan.retired_unlinkable.append(note)
         else:
             path = target.path or ""
             new_path = self._moved.get(path, path)
@@ -441,6 +478,9 @@ class LinkRewriter:
         scan.outside_pages_scanned += 1
         for inner, _, _carrier in self._entries(text, body=False)[0]:
             target = self.target(inner)
+            if target.outcome is Outcome.RESOLVED and target.path in self._removed:
+                scan.outside.append(OutsideLink(page, inner, target.path or "", None, True))
+                continue
             if target.outcome is not Outcome.RESOLVED or target.path not in self._moved:
                 continue
             new_path = self._moved[target.path or ""]

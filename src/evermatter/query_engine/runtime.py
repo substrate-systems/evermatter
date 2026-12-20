@@ -402,6 +402,8 @@ class ReadSession:
         self._admitted = {}
         self._lookups = {}
         self._field_plans = {}
+        # Per admitted collection: whether the caller's field plan reads every field of the full manifest.
+        self._every_field = {}
         self._queries = {}
         self._cursors = set()
         self._estimated_visits = 0
@@ -660,6 +662,24 @@ class ReadSession:
             return self._deadline.remaining_record_visits(self.limits.max_row_visits)
         return max(0, self.limits.max_row_visits - self._estimated_visits)
 
+    def reads_every_field(self, collection_id: str) -> bool:
+        """Whether the caller's field plan for an admitted collection withholds no field of its full manifest."""
+        return self._every_field.get(collection_id, False)
+
+    def full_fields(self, collection_id: str):
+        """The declared fields of an admitted collection whose field plan withholds none; None otherwise."""
+        plan = self._field_plans.get(collection_id)
+        return plan.manifest.schema.fields if plan is not None and self.reads_every_field(collection_id) else None
+
+    def holds_records(self, collection_id: str) -> bool:
+        """Whether an admitted collection is a Records one; Planning collections share the query engine."""
+        plan = self._field_plans.get(collection_id)
+        return plan is not None and plan.manifest.semantic_profile == "records"
+
+    @property
+    def vault_root(self) -> Path:
+        return self._root
+
     def lookup_values(self, collection_id: str, row_id: int, fields) -> dict:
         """The named top-level values of one row of a collection admitted for lookup, under its field plan."""
         found = self._lookups.get(collection_id)
@@ -697,6 +717,7 @@ class ReadSession:
                     raise QueryError("COLLECTION_NOT_FOUND")
                 plan = operation.field_plan(manifest)
                 self._field_plans[collection_id] = plan
+                self._every_field[collection_id] = plan.holds_every_field(manifest)
                 manifest = plan.manifest
                 # An admitted manifest proves uniformity only without any
                 # row-varying policy, grant, exclusion or session context, or

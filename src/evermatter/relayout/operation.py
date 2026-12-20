@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from pathlib import Path
-from tempfile import gettempdir
 
-from .. import layout
+from .. import layout, state_paths
 from ..cli_ops import OpError
 from ..collection_store import admission, chain, custody, owner, replica
 from ..vault_store import availability, mode, read
@@ -112,8 +111,11 @@ def verify_route(root: Path, backup: Path) -> dict:
     if active.layout is not move.target:
         raise OpError("RELAYOUT_LAYOUT_CHANGED", "Restore the layout record written by the committed relayout.")
     summary = verify.verify_bytes(root, backup.expanduser(), move)
+    # The fresh derivation is a copy of the vault's derived rows: it stays in the vault's private state folder,
+    # like the store migration's, and not in a shared temp folder that may be RAM-backed.
+    work = state_paths.ensure_vault_state_dir(root)
     derived = verify.compare_derivation(
-        root, move, Path(gettempdir()), expected_revision=summary["store_revision"], expected_collection_head=collection_head,
+        root, move, work, expected_revision=summary["store_revision"], expected_collection_head=collection_head,
     )
     if derived.differences:
         raise OpError(

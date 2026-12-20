@@ -165,6 +165,30 @@ def test_an_entity_page_of_a_private_type_edits_its_kind_fields_against_its_own_
     assert (vault / page).read_bytes() == before
 
 
+def test_an_entity_page_of_two_projects_keeps_its_private_entity_type_in_the_kind_check(private_instances, vault):
+    """Catches the entity-page check reading one home project: a page that lists the private project
+    beside another has no single home, so it was checked against the public instance and failed."""
+    from evermatter import commands, link
+    from evermatter.governance.principal import request_scope
+
+    with request_scope(private_instances("full")):
+        inspected = commands.op_schema_memory(vault, "inspect", subject="entity-types", registry_scope=SCOPE)
+        commands.op_schema_memory(
+            vault, "save", subject="entity-types", registry_scope=SCOPE,
+            expected_hash=inspected["content_hash"], why="Register a private entity type.",
+            proposal={"upsert": {"venue": {
+                "label": "Venue", "guidance": "A recurring meeting place.", "parent": "concept",
+                "attributes": {"folder": "Private Venues", "optional_frontmatter": ["project"]},
+            }}},
+        )
+        for projects in (["private-project"], ["private-project", "shared-project"]):
+            checked = link.check_entity_page(
+                vault, {"type": "entity", "entity_type": "venue", "projects": projects},
+                name="Tidal Ledger", exclude_path=None,
+            )
+            assert checked.definition.id == "venue", projects
+
+
 def test_private_relation_alias_records_the_canonical_promoted_edge(private_instances, vault):
     from evermatter import commands, review_state
     from evermatter.governance.principal import request_scope

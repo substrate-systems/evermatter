@@ -1765,7 +1765,7 @@ def aggregate(
             exists[target] = page_exists(target, vault_root, resolver)
         return exists[target]
 
-    for page in evidence_rows:
+    for page in foreground_priority.yielding_in_bulk(evidence_rows):
         evidence_by_path[page.path] = page
         if grammar is not None:
             self_identities = _self_identities(page.title, page.path)
@@ -1795,7 +1795,7 @@ def aggregate(
 
     candidates: list[Candidate] = []
     all_identities = set(mentions) | set(ordinary)
-    for identity in sorted(all_identities):
+    for identity in foreground_priority.yielding_in_bulk(sorted(all_identities)):
         by_page = mentions.get(identity, {})
         legacy_qualifies = len(by_page) >= WIKILINK_SPREAD_MIN_PAGES
         if legacy_qualifies and any(

@@ -14,7 +14,7 @@ import functools
 import os
 import sqlite3
 import threading
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -665,16 +665,30 @@ def _step_names(
 _NAMES = kept.Kept(_build_names, _step_names)
 
 
-def page_name_paths(vault_root: Path, view: StoreSnapshot, name: str) -> Iterable[str]:
-    """Stored Markdown paths with the given name key, independent of their projections."""
+def _names_indexed(view: StoreSnapshot) -> bool:
     if "indexed_names" not in view.memo:
         view.memo["indexed_names"] = path_keys.indexed_names(view.connection)
-    if not view.memo["indexed_names"]:
+    return view.memo["indexed_names"]
+
+
+def page_name_paths(vault_root: Path, view: StoreSnapshot, name: str) -> Iterable[str]:
+    """Stored Markdown paths with the given name key, independent of their projections."""
+    if not _names_indexed(view):
         # A store opened by an earlier release may have no persisted name keys yet.
         return _NAMES.at(vault_root, view).get(name, ())
     return tuple(path for (path,) in view.connection.execute(
         "SELECT path FROM store_path_keys WHERE name_key = ? ORDER BY path", (name,),
     ))
+
+
+def page_names(vault_root: Path, view: StoreSnapshot) -> Mapping[str, Collection[str]]:
+    """Every stored Markdown path by name key, in one read, for a caller that asks about many names."""
+    if not _names_indexed(view):
+        return _NAMES.at(vault_root, view)
+    names: dict[str, list[str]] = {}
+    for key, path in view.connection.execute("SELECT name_key, path FROM store_path_keys ORDER BY path"):
+        names.setdefault(key, []).append(path)
+    return names
 
 
 @dataclass(frozen=True, slots=True)
@@ -1551,7 +1565,7 @@ def _caught_up(root: Path, scope: ExitStack, catch_up: bool) -> tuple[StoreSnaps
     seconds = derivation.READ_WAIT_SECONDS if budget is None else min(
         derivation.READ_WAIT_SECONDS, derivation.READ_WAIT_BUDGET_SHARE * budget.remaining()
     )
-    caught_up = derivation.caught_up(held_back, seconds, may_progress=lambda: runtime.drains(root))
+    caught_up = derivation.caught_up(held_back, seconds, may_progress=lambda: runtime.drains(root), root=root)
     view = scope.enter_context(snapshot(root))
     return view, not caught_up and derivation.holds_back(view.connection, target)
 
@@ -2161,7 +2175,8 @@ def sidecar_cut(vault_root: Path, floor: str, *, purpose: str | None = None) -> 
 
 
 def cut_admitted(
-    vault_root: Path, cut: PageCut, paths: Iterable[str], check: Callable[[str], bool],
+    vault_root: Path, cut: PageCut, paths: Iterable[str], check: Callable[[str], bool], *,
+    unit_parents: bool = False,
 ) -> set[str]:
     """The paths of `paths` that `cut` admits, and those that the store holds no page at and `check` admits.
 
@@ -2174,7 +2189,19 @@ def cut_admitted(
     if rest:
         with snapshot(vault_root) as view:
             owned = view.held_pages(rest)
-        admitted.update(path for path in rest - owned if check(path))
+            unowned = rest - owned
+            if unit_parents and unowned:
+                import json
+
+                from ..lexstore import lexical_source
+
+                # File admission may parse the whole page. Only indexed unit parents can supply this lane.
+                table = lexical_source(view.connection, "semantic_units")
+                unowned = {row[0] for row in view.connection.execute(
+                    f"SELECT DISTINCT parent_path FROM {table} WHERE parent_path IN "
+                    "(SELECT value FROM json_each(?))", (json.dumps(sorted(unowned)),),
+                )}
+        admitted.update(path for path in unowned if check(path))
     return admitted
 
 

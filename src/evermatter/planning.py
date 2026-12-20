@@ -62,9 +62,10 @@ TRIAGE_FIELDS = frozenset({"kind", "status", "priority", "commitment", "horizon"
 WINDOW_START = "window_start"
 WINDOW_END = "window_end"
 WINDOW_FIELDS = (WINDOW_START, WINDOW_END)
-#: The fields that every plan item carries and the agenda reads: its status and its title.
+#: The fields that every plan item carries and the agenda reads: its status, its title and its commitment.
 STATUS_FIELD = "status"
 TITLE_FIELD = "title"
+COMMITMENT_FIELD = "commitment"
 _OPTIONAL = frozenset(
     {
         "health",

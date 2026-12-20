@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,7 +21,8 @@ from ..cli_ops import OpError
 from ..find_corpus import EntryKind, entry_kind, is_sync_conflict_copy
 from ..vault_store import mode, ownership, read
 from . import journal
-from .facts import PageFact, read_fact
+from .facts import FrontmatterUnread, PageFact, read_fact
+from .sampled import SAMPLE_LIMIT
 
 SKIPPED_CONFLICT_COPY = "conflict_copy"
 SKIPPED_UNREADABLE = "unreadable"
@@ -59,6 +60,19 @@ class OutsideEntry:
     files: int = 0
     markdown: list[str] = field(default_factory=list)
     attachments: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class Facts:
+    """The facts of every Markdown page, by path, with the pages whose bytes could not be read.
+
+    `managed` holds the pages below the managed root and `outside` the pages that sit outside it.
+    """
+
+    managed: dict[str, PageFact]
+    outside: dict[str, PageFact]
+    unreadable: list[str]
+    unreadable_outside: list[str]
 
 
 @dataclass(slots=True)
@@ -142,28 +156,51 @@ class Inventory:
             else:
                 yield rel, self._read_disk(rel)
 
-    def page_facts(self) -> tuple[dict[str, PageFact], list[str]]:
-        """The planner's first pass over managed Markdown; store-owned bytes come from this snapshot."""
-        facts = {}
+    def read_facts(self) -> Facts:
+        """The planner's first pass over every Markdown page, managed or outside; store-owned bytes come from this snapshot.
+
+        One refusal counts unreadable frontmatter and names a bounded sample.
+        """
+        total = 0
+        sample: list[str] = []
+
+        def malformed(fault: FrontmatterUnread) -> None:
+            nonlocal total
+            total += 1
+            if len(sample) < SAMPLE_LIMIT:
+                # Keep only this diagnostic. The exception holds the page bytes through its traceback.
+                sample.append(f"{fault.path} ({fault.reason})")
+
+        managed, unreadable = self._facts_of([item.path for item in self.managed if item.markdown], malformed)
+        outside, unreadable_outside = self._facts_of(
+            [path for entry in self.outside.values() for path in entry.markdown], malformed,
+        )
+        if total:
+            shown = "; ".join(sample)
+            more = f"; and {total - len(sample)} more" if total > len(sample) else ""
+            raise OpError(
+                "RELAYOUT_FRONTMATTER",
+                f"Pages whose frontmatter does not read ({total}): {shown}{more}."
+                " Fix each, then run relayout --plan again.",
+            )
+        return Facts(managed, outside, unreadable, unreadable_outside)
+
+    def _facts_of(
+        self, paths: list[str], malformed: Callable[[FrontmatterUnread], None],
+    ) -> tuple[dict[str, PageFact], list[str]]:
+        facts: dict[str, PageFact] = {}
         unreadable = []
-        for path, data in self.read_all(item.path for item in self.managed if item.markdown):
+        for path, data in self.read_all(paths):
             if data is None:
                 unreadable.append(path)
-            facts[path] = read_fact(path, data)
+            try:
+                facts[path] = read_fact(path, data)
+            except FrontmatterUnread as fault:
+                malformed(fault)
         return facts, unreadable
 
     def outside_files(self) -> tuple[str, ...]:
         return tuple(path for entry in self.outside.values() for path in (*entry.markdown, *entry.attachments))
-
-    def outside_facts(self) -> tuple[dict[str, PageFact], list[str]]:
-        facts = {}
-        unreadable = []
-        pages = (path for entry in self.outside.values() for path in entry.markdown)
-        for path, data in self.read_all(pages):
-            if data is None:
-                unreadable.append(path)
-            facts[path] = read_fact(path, data)
-        return facts, unreadable
 
 
 def _scan(directory: Path) -> list[os.DirEntry[str]] | None:
