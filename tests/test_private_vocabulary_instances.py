@@ -11,7 +11,9 @@ from test_connector_boundary import INBOX, SCOPE
 from test_connector_boundary import configured_boundary as configured_boundary
 
 from evermatter import entity_types, registry_history
+from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.governance.principal import library_scope
+from evermatter.vault import PathGuardError
 from evermatter.vocabulary import registry
 from evermatter.vocabulary.registry import content_hash
 
@@ -79,13 +81,26 @@ def test_create_entity_names_types_only_for_a_caller_who_can_read_the_registry(p
     assert direct.value.message == queued.message == "create-entity requires entity_type."
 
 
-def test_create_entity_keeps_its_missing_field_refusal_when_the_overlay_is_unreadable(vault):
+@pytest.mark.parametrize("lookup_error", [
+    None,
+    PathGuardError("PATH_OUTSIDE_VAULT", "Overlay refused"),
+    CollectionStoreError("COLLECTION_STORE_BUSY", "Overlay read failed"),
+], ids=["invalid-text", "path-guard", "store-unavailable"])
+def test_create_entity_keeps_its_missing_field_refusal_when_the_overlay_is_unreadable(
+    vault, monkeypatch, lookup_error,
+):
     from evermatter import commands
     from evermatter.cli_ops import OpError
 
-    overlay = entity_types.extension_registry_path(vault)
-    overlay.parent.mkdir(parents=True, exist_ok=True)
-    overlay.write_bytes(b"\xff")
+    if lookup_error is None:
+        overlay = entity_types.extension_registry_path(vault)
+        overlay.parent.mkdir(parents=True, exist_ok=True)
+        overlay.write_bytes(b"\xff")
+    else:
+        def unreadable(*_args, **_kwargs):
+            raise lookup_error
+
+        monkeypatch.setattr(registry, "load", unreadable)
     arguments = {"operation": "create-entity", "name": "Sample hall", "summary": "A meeting place."}
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "connect_memory")
 

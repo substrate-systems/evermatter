@@ -152,12 +152,13 @@ After the owner signs in, the page shows the agent's reason once, cut at 1,000 c
 
 - the title, or "Untitled save";
 - the command;
-- what failed: the refusal message that the row records, or "No reason recorded"; for a confirmed-cleanup save, first the line "Saved; a follow-up step failed.";
-- "A later save of the same target landed." when the row has `superseded_at`, or has `later_save_at` on a store that has the column, and "No later save of the same target is recorded." otherwise;
+- the refusal message that the row records, or "No reason recorded";
+- "Follow-up" with "Failed after saving" for a confirmed-cleanup save;
+- "Later save of the same target" with "Saved" when the row has `superseded_at` or `later_save_at`, "None recorded" when the row has neither, or "Unknown" when the row is gone;
 - the kept input, folded and cut at 4 KiB, or "Input not kept";
 - for a member that will not be removed, why: changed after this link was made, no longer covered by this link, no longer open, or already removed.
 
-A cut input says "Input shortened. Ask your assistant to prepare this save alone to see all of it." The page cannot hold a separate link per member: a link exists only after a prepare names the row, and a second prepare would take the row out of this link. The title, command and refusal message are each cut at 512 B. The button reads "Remove N saves", where N counts the members that will be removed. Every stored and agent-written value is escaped as text, as the single page does.
+The page labels a cut input "Stored arguments (shortened)". A shortened entry eligible for removal tells the person to ask the assistant to prepare the save alone. A second prepare would take the row out of this link. The title, command and refusal message are each cut at 512 B. The button reads "Remove N saves", where N counts the members that will be removed. The page escapes each stored and agent-written value as text.
 
 This changes decision 12 of `keep-every-write-attempt` for shared links only: the shared page does not read each target's current state. The single page keeps that read.
 
@@ -195,7 +196,9 @@ A successful prepare replies:
 
 - `user_summary`: "Prepared: one link for N failed saves. Nothing is removed until the person confirms it." The agent can repeat this as is.
 - `for_the_person`: "Your assistant asks you to remove N failed saves. A later save of the same target landed for M of them. K of them saved, but a follow-up step failed. Open this link, check each one and confirm: <link> It works once, for 24 hours, and replaces any earlier link for these saves." The second sentence is left out when M is 0, and the third when K is 0.
-- `prepared`: the decision, the link, the expiry, and for each save its reference, title and whether a later save landed.
+- `prepared`: the decision, the link, the expiry, and for each save its reference, title when admitted, and whether a later save landed.
+
+The receipt reach check can admit preparation while the stored title stays private. Single and shared preparation use the ordinary receipt read's stored-details admission before reading titles. When it admits titles, preparation marks the reply for the final receipt release check. That check applies to successful replies and to refusals that can name an unknown save. The fresh owner sign-in still authorises the confirmation page's details.
 
 M and each save's later-save flag read `superseded_at`, and `later_save_at` only on a store that has the table `intake_later_counts`, as the notice does.
 
