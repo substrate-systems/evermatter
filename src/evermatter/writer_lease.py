@@ -10128,6 +10128,8 @@ class LeaseManager:
         ``release=False`` is the synchronous portability-export flush: the same
         quiescence and publication, keeping the lease and returning the flushed head.
         """
+        from . import foreground_priority
+
         runtime = self._collection_store
         if not runtime.reporting_ready(token):
             if release and self.config.enabled and runtime.releases_without_head(token):
@@ -10151,19 +10153,22 @@ class LeaseManager:
         try:
             # No boundary or manager lock is held while borrowers unwind.
             self._renew_collection_store(token)
-            while True:
-                if (time.monotonic() >= deadline or (cancelled is not None and cancelled())):
-                    return False
-                with self._store_condition:
-                    # A step that keeps the lease does not wait for the release pins of snapshot reads.
-                    if (not self._store_borrowers and not (release and self._store_release_pins)
-                            and not self._active_mutations and not self._active_authority_guards):
-                        # The same critical section as the pin count, so a read pins before the move or
-                        # finds it set. A held store thread keeps the flag clear: its borrow is waited on above.
-                        self._store_lease_moving = release
-                        break
-                    self._store_condition.wait(min(0.05, max(0, deadline - time.monotonic())))
-                self._renew_collection_store(token, due_only=True)
+            # The store thread's checkout is a borrow that a derivation turn parked at a yield still holds,
+            # so this wait runs inside `awaiting_bulk()`, which releases that turn.
+            with foreground_priority.awaiting_bulk():
+                while True:
+                    if (time.monotonic() >= deadline or (cancelled is not None and cancelled())):
+                        return False
+                    with self._store_condition:
+                        # A step that keeps the lease does not wait for the release pins of snapshot reads.
+                        if (not self._store_borrowers and not (release and self._store_release_pins)
+                                and not self._active_mutations and not self._active_authority_guards):
+                            # The same critical section as the pin count, so a read pins before the move or
+                            # finds it set. A held store thread keeps the flag clear: its borrow is waited on above.
+                            self._store_lease_moving = release
+                            break
+                        self._store_condition.wait(min(0.05, max(0, deadline - time.monotonic())))
+                    self._renew_collection_store(token, due_only=True)
             mutation = self._mutation_coordinator_for(runtime.root)
             boundary_deadline = min(deadline, time.monotonic() + self._mutation_timeout_seconds)
             with ExitStack() as boundary:
@@ -11715,7 +11720,11 @@ def _continuing_call_outcome(func):
                 and isinstance(injected[0], (str, os.PathLike))
             ):
                 try:
-                    kept = curation_module.progress_is_kept(Path(injected[0]), command.name, kwargs)
+                    from .domain_packs import operations as pack_operations
+
+                    kept = pack_operations.continues_when_repeated(command.name, kwargs) or curation_module.progress_is_kept(
+                        Path(injected[0]), command.name, kwargs
+                    )
                 except Exception:  # noqa: BLE001 - this text never replaces the pending outcome it annotates
                     kept = False
                 if kept:

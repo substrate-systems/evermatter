@@ -2087,6 +2087,7 @@ def test_stored_dimension_resolves_an_unreturned_author_without_parsing_its_page
     record_testsuite_property("stored_dimension_family_phase_parsed_pages", len(family_parsed))
     assert prepared > 0
     assert set(family_parsed) <= {target}
+    assert set(parsed) <= {target}
 
 
 def test_dimension_preparation_reuses_facts_only_inside_the_same_live_snapshot(stored, writer):  # noqa: F811
@@ -4109,3 +4110,41 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
     # The workflow sets this; a local profile run reads the verdicts from the report instead.
     if os.environ.get("EVERMATTER_ADMISSION_DRILL_ASSERT_BUDGETS") == "1":
         assert_store_load_budgets(report["budgets"])
+
+
+def test_dimension_membership_follows_both_stored_unit_endpoints_across_a_warm_edit(
+    served, writer, encoder,  # noqa: F811
+):
+    """A relationship-only commit changes both eligible sets without changing either Markdown page."""
+    from evermatter.vault_store import relationships
+
+    paths = [f"Knowledge Base/Notes/{title}.md" for title in ("Bearing", "Compass")]
+    puts = tuple(write.PagePut(path, (
+        f"# Route {index}\n\n## Claim\n- id: point\n\nBeacon route {index}.\n\n"
+        "## Claim\n- id: noise\n\nBeacon beacon beacon.\n"
+    ).encode()) for index, path in enumerate(paths))
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Record the route.", puts=puts))
+    catch_up(served)
+    selected = {"unit.dimension": {"$eq": "provenance"}}
+
+    def query(mode, filters):
+        with library_scope():
+            result = commands.op_ask_memory(
+                served, query="beacon", scope="kb-only", mode=mode, result_level="unit",
+                filters=filters, limit=2, graph=False,
+            )
+        return {(hit["parent_path"], hit["unit_ref"].split("#")[-1]) for hit in result["hits"]}
+
+    assert not query("keyword", selected)
+    vaults.batch_atomic_write(
+        (), vault_root=served, _relationship_change=relationships.Change(
+            actor="owner",
+            identities=tuple(relationships.UnitIdentity(f"point-{i}", path, "point") for i, path in enumerate(paths)),
+            added=(relationships.Relationship("route-edge", "point-0", "derived_from", "point-1"),),
+            reason="Attribute the route to its evidence.",
+        ),
+    )
+    catch_up(served)
+    for search_mode in ("keyword", "hybrid", "vector"):
+        assert query(search_mode, selected) == {(path, "point") for path in paths}
+        assert query(search_mode, {"$not": selected}) == {(path, "noise") for path in paths}

@@ -2393,7 +2393,7 @@ def within_request_budget() -> Iterator[None]:
         return
     try:
         with request_budget.leaving(request_budget.ACTIVATION_STAGE_RESERVE_SECONDS):
-            with request_budget.checking(request_budget.ReadCheckpoint(request_budget.current())):
+            with request_budget.checking_budget(request_budget.current()):
                 yield
     except request_budget.ReadBudgetExhausted:
         budget.note_truncated("working_set.collection_manifests")

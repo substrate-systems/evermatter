@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -12,7 +13,14 @@ from test_latency_gate import _seed_freshness_live
 from test_observe_memory import _write_page
 from test_origin_bindings import _write
 
-from evermatter import cli_ops, commands, origin_bindings, provenance, readiness, working_set_runtime
+from evermatter import (
+    cli_ops,
+    commands,
+    origin_bindings,
+    provenance,
+    readiness,
+    working_set_runtime,
+)
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 READER = RequestPrincipal(audience_id="client-a", surface="mcp")
@@ -106,6 +114,42 @@ def test_a_write_refused_for_a_stale_lookup_schedules_the_build_and_then_commits
 
     assert "Retry the same write" in refusal["remediation"]
     assert cli_ops.http_status_for(refusal["code"]) == 503
+    assert (vault / written["path"]).is_file()
+
+
+def test_a_refused_write_is_not_held_for_the_background_gap_after_a_recent_build(
+    configured_boundary,
+    vault: Path,
+    monkeypatch,
+) -> None:
+    """A refused writer waits for the lookup's build, so that build must not wait out the gap between builds."""
+    _, authenticate = configured_boundary
+    binding = _seed(vault)
+    _seed_freshness_live(vault)
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "60")
+    try:
+        # The recall builds in the background, so the next build of the index follows a recent one.
+        _stamp(vault)
+        working_set_runtime.join_builds(vault)
+        with request_scope(authenticate("full")):
+            _unrelated_edit(vault)
+            assert _refusal(lambda: _remember(vault, binding))["code"] == "ORIGIN_INPUT_LOOKUP_STALE"
+            # A quarter of the gap: the retry must commit long before the gap ends.
+            deadline = time.monotonic() + 15
+            while True:
+                try:
+                    written = _remember(vault, binding)
+                    break
+                except Exception:
+                    if time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.1)
+    finally:
+        working_set_runtime.stop_builds(vault)
+        working_set_runtime.join_builds(vault)
+        working_set_runtime.reset_caches_for_tests()
+
     assert (vault / written["path"]).is_file()
 
 

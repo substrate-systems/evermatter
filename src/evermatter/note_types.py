@@ -58,6 +58,8 @@ PARTITIONS = frozenset({"project", "domain", "medium", "none"})
 STEMS = frozenset({"slug", "dated", "started"})
 #: The parent folder that a compiled area sits in under the `nested` layout.
 NOTES_FOLDER = "Notes"
+#: The `nested` layout's generated hub page, below the managed root.
+NOTES_HUB_PAGE = f"{NOTES_FOLDER}/index.md"
 # nosemgrep: ep-word-set -- The typed writer renders these project shapes; a pack entry picks one.
 PROJECT_FIELDS = frozenset({"single", "list"})
 #: The typed arguments the writer renders, each at the position code fixes: `lead` after `updated`,

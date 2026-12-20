@@ -1454,6 +1454,10 @@ def commit_edit(
         log.exception("partial write during edit(); some files may be updated")
         warnings.append(f"partial write — reconcile on desktop: {e}")
         raise
+    finally:
+        # A refused or failed edit shows the stages it reached. The ledger gets them whatever the
+        # envelope flag says; see `MutationTimings.emit_call_spans`.
+        timings.emit_call_spans()
     warnings.extend(committed.receipt_warnings())
 
     # Suggestions are measurements, never dispositions. They run only after
@@ -1473,9 +1477,6 @@ def commit_edit(
             log.debug(
                 "corpus-aware contradiction check failed (non-fatal): %s", error
             )
-    # The ledger gets the stages whatever the envelope flag says; see
-    # `MutationTimings.emit_call_spans`.
-    timings.emit_call_spans()
     return CommitEditResult(
         warnings,
         committed.as_dict(),

@@ -1268,6 +1268,8 @@ def unique_vault_path(
     date_prefix: str = "",
     name_held: Callable[[str], bool],
     title_held: Callable[[str], bool] | None = None,
+    excluding: str | None = None,
+    folders: dict[Path, Callable[[str], bool]] | None = None,
 ) -> Path:
     """The path for a derived name in a `root` vault, or a rename's safe name: a name no page holds anywhere in the vault.
 
@@ -1278,7 +1280,8 @@ def unique_vault_path(
     title part shrinks first (`fit_filename`). `name_held` says whether a page elsewhere in the vault has
     a file name (`TitleCheck.name_held`). The folder rules of `unique_path` still apply: a file on the
     folder's listing, a name that a live page's lineage claims (`prior_claims`), and `title_held`, which
-    says whether a stem is another live page's title.
+    says whether a stem is another live page's title. `excluding` and `folders` are `unique_path`'s: a
+    page being renamed passes its own vault path, and binds `name_held` to leave that page out as well.
     """
     if not stem.startswith(date_prefix):
         date_prefix = ""
@@ -1291,7 +1294,9 @@ def unique_vault_path(
         name = f"{candidate}{suffix}"
         if (
             not name_held(name)
-            and unique_path(directory, candidate, suffix, vault_root=vault_root).name == name
+            and unique_path(
+                directory, candidate, suffix, vault_root=vault_root, excluding=excluding, folders=folders
+            ).name == name
             and not (title_held is not None and title_held(candidate))
         ):
             return directory / name
@@ -11483,9 +11488,13 @@ class WikilinkResolver:
     #: Claims a derivation binds for the state it derives, such as a store commit's own
     #: transaction; resolution reads them instead of the index, and a patch keeps them.
     bound_claims: Any = None
+    #: Whether `_build` parks between pages for a foreground request when it runs in a bulk pass.
+    _yields_to_requests = False
 
-    def __init__(self, vault_root: Path):
+    def __init__(self, vault_root: Path, *, yield_to_requests: bool = False):
+        """Build the maps from the vault; `yield_to_requests` lets a bulk pass park between pages (`_build`)."""
         self.vault_root = vault_root
+        self._yields_to_requests = yield_to_requests
         self.full_paths: set[str] = set()
         self.kb_stripped: set[str] = set()
         # Every bucket is a tuple and every patch replaces a bucket instead of
@@ -11527,7 +11536,7 @@ class WikilinkResolver:
         return resolver
 
     def _build(self) -> None:
-        from . import find_corpus, runtime_resources
+        from . import find_corpus, foreground_priority, runtime_resources
         from .vault_store import ownership, read
 
         root = self.vault_root
@@ -11561,7 +11570,10 @@ class WikilinkResolver:
                 if view is not None
                 else contextlib.nullcontext()
             ):
-                for md, rel, stored in listed:
+                # Opt-in, and not in the shared store helpers: only a caller that holds no lock a request or
+                # writer waits on may park here. Outside a bulk pass `yielding_in_bulk` never parks at all.
+                rows = foreground_priority.yielding_in_bulk(listed) if self._yields_to_requests else listed
+                for md, rel, stored in rows:
                     request_budget.checkpoint()
                     if stored:
                         page = view.page(rel)

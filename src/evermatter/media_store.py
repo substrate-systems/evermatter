@@ -1149,6 +1149,9 @@ def bound_originals(
     for sidecar in iter_kb_files(root, subtree=subtree):
         if sidecar.suffix.lower() != ".md":
             continue
+        # One read and parse per page, over every page of the vault: a request waits here, between two
+        # pages, where this generator holds nothing. A caller's own guard stops the wait (`_holds_a_boundary`).
+        foreground_priority.yield_in_bulk()
         snapshot = _page_binding(vault, sidecar, archive=archive, selects=selects, unconfirmed=unconfirmed)
         if snapshot is not None:
             yield snapshot

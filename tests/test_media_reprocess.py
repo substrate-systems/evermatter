@@ -33,7 +33,7 @@ def _isolated_runtime(tmp_path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     monkeypatch.delenv(extract.ASR_LANGUAGE_ENV, raising=False)
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
-    monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda *_args, **_kwargs: None)
 
 
 class _Engine:

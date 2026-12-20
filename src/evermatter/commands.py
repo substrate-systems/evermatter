@@ -18627,7 +18627,7 @@ def _added_relation_refusal(
     if marker is None:
         return None
     try:
-        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+        with request_budget_module.checking_budget(budget):
             preview(vault_root, arguments)
     except request_budget_module.ReadBudgetExhausted:
         return None
@@ -18796,7 +18796,7 @@ def _generic_line_refusal(
     if marker is None:
         return None
     try:
-        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+        with request_budget_module.checking_budget(budget):
             refusal = check(vault_root, arguments, lines)
     except request_budget_module.ReadBudgetExhausted:
         return None
@@ -18936,7 +18936,7 @@ def _unreviewed_profile_observation_refusal(
     name = None if names_file else _bare_name(raw)
     refusal = None
     try:
-        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+        with request_budget_module.checking_budget(budget):
             resolver = None if names_file else find_module.writer_resolver_snapshot(vault_root, allow_disk=False)
             if resolver is None and not names_file:
                 return None
@@ -18992,7 +18992,7 @@ def _taken_evidence_name_refusal(vault_root: Path, arguments: Mapping[str, Any],
     arguments = _arguments_with_defaults(op_preserve_evidence, arguments)
     scope, category, filename = arguments["scope"], arguments["category"], arguments["filename"]
     try:
-        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+        with request_budget_module.checking_budget(budget):
             text = _evidence_text(
                 vault_root, scope=scope, category=category, filename=filename, content=arguments["content"],
                 description=arguments["description"], raw_protection=arguments["raw_protection"],
@@ -19107,7 +19107,7 @@ def _unknown_target_page_refusal(
     near: list[tuple[str, str]] = []
     scanned_all = True
     try:
-        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+        with request_budget_module.checking_budget(budget):
             resolver = find_module.writer_resolver_snapshot(vault_root, allow_disk=False)
             if resolver is None:
                 return None

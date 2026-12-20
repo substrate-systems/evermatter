@@ -4288,7 +4288,7 @@ def _released_parents(
     cut = store_read.page_cut(vault_root, "released_pages")
     if cut is None:
         return snapshot._published_admitted_paths(scope, keep, parents)
-    return store_read.cut_admitted(vault_root, cut, parents, keep)
+    return store_read.cut_admitted(vault_root, cut, parents, keep, unit_parents=True)
 
 
 def _find_semantic_units(
@@ -9863,9 +9863,15 @@ _RECALL_RESOLVER_CHECKPOINTS: dict[Path, freshness.RecallFreshnessCheckpoint] = 
 #: `_RESOLVER_LOCK`.  Tokens are never reset: clearing a cache cannot make an
 #: old builder's captured generation current again.
 _RECALL_RESOLVER_GENERATIONS: dict[Path, int] = {}
+#: The same revocation for the broad resolver: every write to `_RESOLVER_CACHE` moves it, so a build that
+#: started before a newer publish, patch or eviction never overwrites what that write left.
+_RESOLVER_GENERATIONS: dict[Path, int] = {}
+#: Vaults with a broad-resolver build running outside `_RESOLVER_LOCK`; guarded by that lock, so a cache miss
+#: and the claim to build for it are one step.
+_QUERY_RESOLVER_BUILDS: dict[Path, threading.Event] = {}
 _RESOLVER_LOCK = threading.Lock()
-#: The longest the store thread waits for `_RESOLVER_LOCK` in its commit hook: longer than a reader's
-#: short hold, far shorter than a whole-vault build.
+#: The longest the store thread waits for `_RESOLVER_LOCK` in its commit hook: longer than the short holds that
+#: publish, fork or patch a resolver. No whole-vault build holds the lock.
 _STORE_HOOK_RESOLVER_WAIT_SECONDS = 0.05
 
 #: Vaults with a projected-resolver build already running.
@@ -9996,7 +10002,9 @@ def _schedule_query_resolver_rebuild(
         # A cache that predates the watcher can match its digest but lacks its checkpoint.
         watched = find_corpus.file_events_serve(root, "vault")
         started = time.monotonic()
-        resolver = _get_query_resolver(root, require_checkpoint=require_checkpoint or watched)
+        resolver = _get_query_resolver(
+            root, require_checkpoint=require_checkpoint or watched, yield_to_requests=True,
+        )
         if resolver is None:
             log.info("title index build ended without a usable checkpoint")
         return started, watched, resolver
@@ -10153,12 +10161,68 @@ def await_recall_resolver_warm(timeout: float = 30.0) -> bool:
 
 
 def _evict_resolver(root: Path) -> None:
+    """Drop the broad resolver of `root`, and revoke any build of it in flight. Call under `_RESOLVER_LOCK`."""
+    _RESOLVER_GENERATIONS[root] = _RESOLVER_GENERATIONS.get(root, 0) + 1
     _RESOLVER_CACHE.pop(root, None)
     _RESOLVER_CHECKPOINTS.pop(root, None)
 
 
+def _publish_query_resolver(
+    root: Path, key: tuple, resolver, checkpoint: freshness.FreshnessCheckpoint | None,
+) -> None:
+    """Make `resolver` the broad resolver of `root` at freshness `key`. Call under `_RESOLVER_LOCK`."""
+    _RESOLVER_GENERATIONS[root] = _RESOLVER_GENERATIONS.get(root, 0) + 1
+    _RESOLVER_CACHE[root] = (key, resolver)
+    if checkpoint is not None:
+        _RESOLVER_CHECKPOINTS[root] = checkpoint
+    else:
+        _RESOLVER_CHECKPOINTS.pop(root, None)
+
+
+def _cached_query_resolver(
+    root: Path, key: tuple, checkpoint: freshness.FreshnessCheckpoint | None, *, certified: bool,
+):
+    """The cached broad resolver of `root` when it serves freshness `key`, else None. Call under `_RESOLVER_LOCK`.
+
+    With `certified`, a resolver serves only when it was built or advanced at `checkpoint`: a matching disk
+    digest alone cannot say when it was built.
+    """
+    cached = _RESOLVER_CACHE.get(root)
+    if cached and cached[0] == key and (not certified or _RESOLVER_CHECKPOINTS.get(root) == checkpoint):
+        return cached[1]
+    return None
+
+
+def _join_query_resolver_build(building: threading.Event, *, bound_wait: bool) -> None:
+    """Wait for another thread's broad build to end; with `bound_wait`, within the request's read allowance."""
+    check = request_budget.current_checkpoint() if bound_wait else None
+    if check is not None:
+        check()
+    # The builder may be the warm-up's bulk pass, which would otherwise park for this very waiter.
+    with foreground_priority.awaiting_bulk():
+        ended = building.wait(None if check is None else check.remaining())
+    if not ended:
+        raise request_budget.ReadBudgetExhausted()
+
+
+def _await_query_resolver_build(root: Path, seconds: float | None) -> bool:
+    """Wait at most `seconds` (None: no bound) for the broad build of `root` in flight; whether none still runs."""
+    # A presence read without the lock, which a bounded peek cannot wait for: a claim missed here is one that
+    # began after this look, and an event taken as its build ends is already set.
+    building = _QUERY_RESOLVER_BUILDS.get(root)
+    if building is None:
+        return True
+    with foreground_priority.awaiting_bulk():
+        return building.wait(seconds)
+
+
 def _get_query_resolver(
-    vault_root: Path, freshness: tuple | None = None, *, require_checkpoint: bool = False, bound_wait: bool = False,
+    vault_root: Path,
+    freshness: tuple | None = None,
+    *,
+    require_checkpoint: bool = False,
+    bound_wait: bool = False,
+    yield_to_requests: bool = False,
 ):
     """Per-process WikilinkResolver cache, invalidated when the vault changes.
 
@@ -10168,11 +10232,18 @@ def _get_query_resolver(
     (from the request's FreshnessSnapshot) to skip the walk; None computes it
     here for out-of-request callers.
 
-    A double-checked lock serializes the whole-vault build, so the background
-    warm thread and a racing request build the resolver once, not twice. In
-    store mode each concurrent miss also takes the resident corpus's copy of
-    the maps outside that lock; the first to take the lock stores its copy and
-    the others find it cached. Once built,
+    One build runs per vault at a time, outside `_RESOLVER_LOCK`: a caller that
+    misses while a build runs waits for it (within its allowance under
+    `bound_wait`) and then looks again, so the background warm thread and a
+    racing request build the resolver once, not twice. The lock is held only to
+    look, claim the build and publish its result, so a reader's fork and the
+    store thread's commit hook never wait behind the whole vault. A build
+    publishes only when no other write reached the cache since it began
+    (`_RESOLVER_GENERATIONS`), then applies the saves the registry took in
+    meanwhile before its claim ends (`_patch_broad_resolver`). In store mode each concurrent miss also takes the
+    resident corpus's copy of the maps, which needs no build. `yield_to_requests`
+    lets a build in a bulk pass park between pages for a foreground request; a
+    request's own build never parks. Once built,
     the file watcher keeps it warm across vault edits via
     `on_resolver_files_changed` (incremental patch), so a single note change no
     longer forces a full-vault re-read + YAML reparse on the next graph-lane
@@ -10211,22 +10282,52 @@ def _get_query_resolver(
             from . import semantic_contract
 
             resident = semantic_contract.current_store_writer_resolver(root)
-        with request_budget.locked(_RESOLVER_LOCK) if bound_wait else _RESOLVER_LOCK:
-            cached = _RESOLVER_CACHE.get(root)
-            if require_checkpoint and checkpoint is None and not store_keyed:
-                return None
-            if (cached and cached[0] == freshness
-                    and (not require_checkpoint or store_keyed
-                         or _RESOLVER_CHECKPOINTS.get(root) == checkpoint)):
-                return cached[1]
-            # A matching disk digest alone cannot certify when the resolver was built.
-            # Rebuild against the observed checkpoint instead of stamping old entries.
-            resolver = resident if resident is not None else WikilinkResolver(root)
-            _RESOLVER_CACHE[root] = (freshness, resolver)
-            if checkpoint is not None:
-                _RESOLVER_CHECKPOINTS[root] = checkpoint
-            else:
-                _RESOLVER_CHECKPOINTS.pop(root, None)
+        # A matching disk digest alone cannot certify when the resolver was built.
+        # Rebuild against the observed checkpoint instead of stamping old entries.
+        certified = require_checkpoint and not store_keyed
+        while True:
+            with request_budget.locked(_RESOLVER_LOCK) if bound_wait else _RESOLVER_LOCK:
+                if certified and checkpoint is None:
+                    return None
+                served = _cached_query_resolver(root, freshness, checkpoint, certified=certified)
+                if served is not None:
+                    return served
+                if resident is not None:
+                    _publish_query_resolver(root, freshness, resident, checkpoint)
+                    return resident
+                building = _QUERY_RESOLVER_BUILDS.get(root)
+                if building is None:
+                    building = _QUERY_RESOLVER_BUILDS[root] = threading.Event()
+                    generation = _RESOLVER_GENERATIONS.setdefault(root, 0)
+                    break
+            # Its result may carry another key; the next look then claims a build of this one.
+            _join_query_resolver_build(building, bound_wait=bound_wait)
+        resolver = None
+        published = False
+        try:
+            resolver = WikilinkResolver(root, yield_to_requests=yield_to_requests)
+            with _RESOLVER_LOCK:
+                if _RESOLVER_GENERATIONS.get(root) == generation:
+                    _publish_query_resolver(root, freshness, resolver, checkpoint)
+                    published = True
+                else:
+                    # A newer write reached the cache during the build: keep it, and hand this caller that
+                    # resolver when it serves the same key, or else this build, which matches its snapshot.
+                    newer = _cached_query_resolver(root, freshness, checkpoint, certified=certified)
+                    if newer is not None:
+                        resolver = newer
+            if published and checkpoint is not None:
+                moved = freshness_module.generation(root, "vault")
+                if moved is not None and moved != checkpoint.generation:
+                    # The build published at the checkpoint it read before it walked, and the watcher patches only a
+                    # published resolver: a save it saw during the build is applied here, still under the claim, so
+                    # a caller at the newer key waits for this patch instead of building the whole vault again.
+                    _patch_broad_resolver(root, (freshness, resolver))
+        finally:
+            # The claim ends only after the publish and its patch, so no waiter wakes to a claim released before the result.
+            with _RESOLVER_LOCK:
+                _QUERY_RESOLVER_BUILDS.pop(root, None)
+            building.set()
         return resolver
 
 
@@ -10336,9 +10437,8 @@ def writer_resolver_is_resident(vault_root: Path) -> bool:
 
     A store-mode snapshot reads the resident corpus and builds from no disk, so only the corpus matters there
     (`semantic_contract.corpus_is_resident`). A file-mode snapshot forks the shared resolver when it is current,
-    and otherwise proves the corpus by walking every Markdown path. This reads presence only and takes no lock,
-    because a build holds `_RESOLVER_LOCK` for the whole vault; a resolver that has since gone stale costs the
-    caller's budget, which bounds the walk.
+    and otherwise proves the corpus by walking every Markdown path. This reads presence only and takes no lock:
+    a resolver that has since gone stale costs the caller's budget, which bounds the walk.
     """
     root = Path(vault_root)
     return find_corpus.store_serves(root) or _RESOLVER_CACHE.get(root) is not None
@@ -10353,7 +10453,7 @@ def borrow_preview_resolver(vault_root: Path, *, schedule_rebuild: bool = True):
     if live is None:
         # A busy registry says nothing. A cold or uncertified cache still needs its build, which takes the
         # checkpoint with a blocking read and builds nothing while changes are pending; a certified one
-        # is retried. Presence reads only: a build holds the resolver lock for the whole vault.
+        # is retried. Presence reads only, without the resolver lock.
         if schedule_rebuild and (_RESOLVER_CACHE.get(root) is None or _RESOLVER_CHECKPOINTS.get(root) is None):
             _schedule_query_resolver_rebuild(root, require_checkpoint=True)
         return None
@@ -10472,7 +10572,7 @@ def recall_resolver_snapshot(
             site="resolver_checkpoint_absent",
             status="temporarily_unavailable",
         )
-    with _RESOLVER_LOCK:
+    with request_budget.locked(_RESOLVER_LOCK):
         generation = _RECALL_RESOLVER_GENERATIONS.setdefault(root, 0)
         cached = _RECALL_RESOLVER_CACHE.get(root)
         if (
@@ -10523,7 +10623,7 @@ def recall_resolver_snapshot(
                     waited_ms=int((time.monotonic() - waited_started) * 1000),
                 )
             break
-        with _RESOLVER_LOCK:
+        with request_budget.locked(_RESOLVER_LOCK):
             cached = _RECALL_RESOLVER_CACHE.get(root)
             if (
                 cached and cached[0] == identity and (
@@ -10569,7 +10669,7 @@ def recall_resolver_snapshot(
                 if page is not None:
                     entries.append((page.rel_path, page.title))
         resolver = WikilinkResolver.from_entries(root, entries)
-        with _RESOLVER_LOCK:
+        with request_budget.locked(_RESOLVER_LOCK):
             # The supplied freshness key names this immutable resolver snapshot.
             # A later caller with changed disk/policy identity cannot reuse it;
             # graph rebuild performs its stronger direct before/after proof
@@ -10710,12 +10810,10 @@ def prime_resolver_from_entries(
         if cached and cached[0] == current_freshness:
             return cached[1]
         resolver = WikilinkResolver.from_entries(root, entries)
-        _RESOLVER_CACHE[root] = (current_freshness, resolver)
         checkpoint = freshness_module.consumer_checkpoint(root, "vault")
-        if checkpoint.triple == current_freshness:
-            _RESOLVER_CHECKPOINTS[root] = checkpoint
-        else:
-            _RESOLVER_CHECKPOINTS.pop(root, None)
+        _publish_query_resolver(
+            root, current_freshness, resolver, checkpoint if checkpoint.triple == current_freshness else None,
+        )
         return resolver
 
 
@@ -10792,18 +10890,21 @@ def _writer_resolver_snapshot(
     # disk build (on 2026-11-01, 9 of 11 disk builds were this race). A
     # caller-supplied key names one exact state, so it gets one attempt.
     attempts = 2 if freshness_key is None else 1
-    # Under a request budget, a short hold by another cache peek still serves the cache; a whole-vault build
-    # holds the lock for far longer, and the store or corpus route below answers without waiting behind it.
-    # Without a budget the writer waits: in file mode its next route is a disk build, a second whole-vault
-    # resolver beside the one that holds the lock.
-    peek_seconds = _WRITER_RESOLVER_PEEK_SECONDS if request_budget.current() is not None else -1
+    # Under a request budget, a broad build that ends or a short hold by another cache peek within the peek still
+    # serves the cache; a whole-vault build runs far longer, and the store or corpus route below answers without
+    # waiting for it. Without a budget the writer waits for that build: in file mode its next route is a disk
+    # build, a second whole-vault resolver beside the one in flight.
+    peek_seconds = _WRITER_RESOLVER_PEEK_SECONDS if request_budget.current() is not None else None
     # A fixed phase label; its one field names the route taken, a count.
     with call_spans.span("writer.resolver_snapshot", {}) as measured:
         for _attempt in range(attempts):
             current_freshness = (
                 freshness_key if freshness_key is not None else FreshnessSnapshot(root).vault()
             )
-            if _RESOLVER_LOCK.acquire(timeout=peek_seconds):
+            peek_ends = None if peek_seconds is None else time.monotonic() + peek_seconds
+            if not _await_query_resolver_build(root, peek_seconds):
+                measured["build_busy"] = 1
+            elif _RESOLVER_LOCK.acquire(timeout=-1 if peek_ends is None else max(0.0, peek_ends - time.monotonic())):
                 try:
                     cached = _RESOLVER_CACHE.get(root)
                     if cached and cached[0] == current_freshness:
@@ -10915,8 +11016,7 @@ def _patch_broad_resolver(
             if _RESOLVER_CACHE.get(root) != cached or _RESOLVER_CHECKPOINTS.get(root) != checkpoint:
                 return
             resolver.on_entries_changed(entries, deleted_rels)
-            _RESOLVER_CACHE[root] = (delta.to.triple, resolver)
-            _RESOLVER_CHECKPOINTS[root] = delta.to
+            _publish_query_resolver(root, delta.to.triple, resolver, delta.to)
     except Exception:  # noqa: BLE001 - a partial resolver must never publish.
         with _RESOLVER_LOCK:
             if _RESOLVER_CACHE.get(root) == cached:
@@ -11150,10 +11250,10 @@ def _advance_recall_resolver(
     indexed = [(rel, title) for rel, title in entries if indexable is None or indexable(rel)]
     withheld = [rel for rel, _title in entries if indexable is not None and not indexable(rel)]
     touched = [*(rel for rel, _title in entries), *deleted]
-    # Wait only briefly: a whole-vault resolver build holds this lock for the length of the build, and the
-    # store thread runs this hook, so the save and every save queued behind it would wait too. A reader's
-    # short hold (a fork of the cached resolver) ends within the wait; skipping then would leave the next
-    # reader a whole-vault rebuild. A resolver left at `before` fails its checkpoint at its next reader.
+    # Wait only briefly: the store thread runs this hook, so the save and every save queued behind it would
+    # wait too. No build reads the vault under this lock; a hold to fork, publish or patch a resolver in memory
+    # ends within the wait, and skipping then would leave the next reader a whole-vault rebuild. A resolver
+    # left at `before` fails its checkpoint at its next reader.
     if not _RESOLVER_LOCK.acquire(timeout=_STORE_HOOK_RESOLVER_WAIT_SECONDS):
         log.debug("recall resolver left for its next reader: another thread holds the resolver lock")
         return
@@ -11253,6 +11353,8 @@ def unload_ram_caches(
         resolver_entries = len(_RESOLVER_CACHE)
         _RESOLVER_CACHE.clear()
         _RESOLVER_CHECKPOINTS.clear()
+        for root in _RESOLVER_GENERATIONS:
+            _RESOLVER_GENERATIONS[root] += 1
         if not keep_recall_resolver:
             resolver_entries += len(_RECALL_RESOLVER_CACHE)
             _RECALL_RESOLVER_CACHE.clear()

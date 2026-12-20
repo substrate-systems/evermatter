@@ -610,8 +610,7 @@ def _one_log_parse(function: Callable[..., AuditReport]) -> Callable[..., AuditR
         token = request_budget.set_current(budget)
         try:
             with usage.read_scope(), request_budget.leaving(request_budget.DELIVERY_RESERVE_SECONDS):
-                check = request_budget.ReadCheckpoint(request_budget.current()) if budget is not None else None
-                with request_budget.checking(check):
+                with request_budget.checking_budget(request_budget.current()):
                     return function(*args, **kwargs)
         finally:
             request_budget.reset_current(token)

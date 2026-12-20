@@ -703,6 +703,13 @@ def checking(check: ReadCheckpoint | None) -> Iterator[None]:
 
 
 @contextmanager
+def checking_budget(budget: RequestBudget) -> Iterator[None]:
+    """Read checks that stop the block when `budget` ends: a fresh checkpoint over it, ignoring any bound one."""
+    with checking(ReadCheckpoint(budget)):
+        yield
+
+
+@contextmanager
 def optional_read(stage: str, *, reserve: float = 0.0) -> Iterator[bool]:
     """Keep the caller's reserve through an optional read, including its store waits.
 
