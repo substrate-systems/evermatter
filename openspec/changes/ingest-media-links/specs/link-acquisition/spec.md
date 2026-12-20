@@ -235,6 +235,10 @@ After a `media-text` read that returned the video's details, the service SHALL r
 - **WHEN** a discussion save must retry after the owner changed a Source's sensitivity
 - **THEN** the Evidence write checks the Source's current restrictions before filing
 
+#### Scenario: An address has more Sources than the write can check
+- **WHEN** the current catalogue has more candidates than the guarded write can check
+- **THEN** the discussion is kept for the owner without opening the candidate pages under the write guard
+
 ### Requirement: A comments job repeats no finished step
 
 The job SHALL keep the comments it read until it has filed them. A restart SHALL continue from the last completed step. One address SHALL have at most one open comments job. A repeat save SHALL reuse a readable discussion. It SHALL attach a replacement for a missing or damaged dataset it filed using the Source revision it checked. It SHALL preserve a newer owner edit.

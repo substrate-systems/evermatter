@@ -288,6 +288,30 @@ def test_discussion_checks_current_source_restrictions_inside_the_write_guard(sa
     assert refused and raw_protection.marked(discussion) and "financial" in fields["sensitivity"]
 
 
+def test_too_many_sources_keep_a_discussion_private_without_reading_candidates_under_the_guard(saves, monkeypatch):
+    for title in ("First notes on tides", "Second notes on tides"):
+        saved = saves.save(title=title, content=title, source_kind="video", document_form="full-text")
+        assert saved["is_error"] is False
+    _until(lambda: saves.by_url()["count"] == 2)
+
+    readable_page = duplicates.readable_page
+    guarded_reads: list[str] = []
+
+    def observe_candidate(root, path):
+        if writer_lease.active_manager().holds_mutation_boundary(root):
+            guarded_reads.append(path)
+        return readable_page(root, path)
+
+    monkeypatch.setattr(link_comments, "_MAX_SOURCES", 1)
+    monkeypatch.setattr(duplicates, "readable_page", observe_candidate)
+
+    assert saves.save()["outcome"] == "already_saved"
+    saves.discussion()
+
+    assert raw_protection.marked(saves.parts()["comments"]["page"])
+    assert not guarded_reads
+
+
 @pytest.mark.parametrize("availability", ["unlisted", None])
 def test_a_video_without_captions_that_is_not_public_files_nothing_that_another_caller_can_read(saves, video, availability):
     """A citation record is not owner-only, so the site's words stay out of it, and the comments go to an owner-only page."""

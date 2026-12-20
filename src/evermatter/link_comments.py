@@ -256,8 +256,9 @@ class _Job:
         """The address's Sources as the owner sees them, or None while the index cannot answer."""
         with self._owner():
             found, available = duplicates.sources_by_url(
-                self.vault_root, self.canonical, limit=_MAX_SOURCES, include_protected=True)
-        if not available or (require_complete and found is not None and found.count > len(found.sources)):
+                self.vault_root, self.canonical, limit=_MAX_SOURCES, include_protected=True,
+                require_complete=require_complete)
+        if not available:
             return None
         return {hit.path: hit.payload.frontmatter for hit in found.sources} if found else {}
 
