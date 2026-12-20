@@ -10154,8 +10154,8 @@ class LeaseManager:
             # No boundary or manager lock is held while borrowers unwind.
             self._renew_collection_store(token)
             # The store thread's checkout is a borrow that a derivation turn parked at a yield still holds,
-            # so this wait runs inside `awaiting_bulk()`, which releases that turn.
-            with foreground_priority.awaiting_bulk():
+            # so this wait runs inside `awaiting_bulk()`, which releases the store thread's passes.
+            with foreground_priority.awaiting_bulk(owner=foreground_priority.store_thread_owner(runtime.root)):
                 while True:
                     if (time.monotonic() >= deadline or (cancelled is not None and cancelled())):
                         return False

@@ -10084,6 +10084,14 @@ def schedule_store_corpus_warm(vault_root: Path, *, stop: threading.Event) -> bo
     ) is not None
 
 
+def _warm_owner(root: Path) -> tuple[str, Path]:
+    """The owner key of the warm-up passes of ``root`` (`_schedule_resolver_warm`), which a request that waits on one names.
+
+    Resolved, because the warms' own tables and their waiters hold the root in different forms.
+    """
+    return ("resolver-warm", Path(root).resolve())
+
+
 def _schedule_resolver_warm(
     root: Path,
     inflight: dict[Path, Future],
@@ -10108,7 +10116,7 @@ def _schedule_resolver_warm(
     def _run() -> None:
         value = None
         try:
-            with foreground_priority.bulk(stop=stop):
+            with foreground_priority.bulk(stop=stop, owner=_warm_owner(key)):
                 value = build(key)
         except foreground_priority.BulkCancelled:
             return
@@ -10193,13 +10201,13 @@ def _cached_query_resolver(
     return None
 
 
-def _join_query_resolver_build(building: threading.Event, *, bound_wait: bool) -> None:
+def _join_query_resolver_build(root: Path, building: threading.Event, *, bound_wait: bool) -> None:
     """Wait for another thread's broad build to end; with `bound_wait`, within the request's read allowance."""
     check = request_budget.current_checkpoint() if bound_wait else None
     if check is not None:
         check()
     # The builder may be the warm-up's bulk pass, which would otherwise park for this very waiter.
-    with foreground_priority.awaiting_bulk():
+    with foreground_priority.awaiting_bulk(owner=_warm_owner(root)):
         ended = building.wait(None if check is None else check.remaining())
     if not ended:
         raise request_budget.ReadBudgetExhausted()
@@ -10212,7 +10220,7 @@ def _await_query_resolver_build(root: Path, seconds: float | None) -> bool:
     building = _QUERY_RESOLVER_BUILDS.get(root)
     if building is None:
         return True
-    with foreground_priority.awaiting_bulk():
+    with foreground_priority.awaiting_bulk(owner=_warm_owner(root)):
         return building.wait(seconds)
 
 
@@ -10301,7 +10309,7 @@ def _get_query_resolver(
                     generation = _RESOLVER_GENERATIONS.setdefault(root, 0)
                     break
             # Its result may carry another key; the next look then claims a build of this one.
-            _join_query_resolver_build(building, bound_wait=bound_wait)
+            _join_query_resolver_build(root, building, bound_wait=bound_wait)
         resolver = None
         published = False
         try:
@@ -10390,7 +10398,7 @@ def await_query_resolver_build(vault_root: Path, seconds: float):
         if build is None:
             return None
         # The worker would otherwise park for the foreground request waiting on it.
-        with foreground_priority.awaiting_bulk():
+        with foreground_priority.awaiting_bulk(owner=_warm_owner(root)):
             try:
                 result = build.result(timeout=max(0.0, deadline - time.monotonic()))
             except TimeoutError:
@@ -10424,7 +10432,7 @@ def await_store_title_resolver(vault_root: Path, seconds: float):
         with _RECALL_REBUILD_LOCK:
             warm = _STORE_CORPUS_WARMS.get(root)
     if warm is not None:
-        with foreground_priority.awaiting_bulk():
+        with foreground_priority.awaiting_bulk(owner=_warm_owner(root)):
             try:
                 warm.result(timeout=seconds)
             except TimeoutError:

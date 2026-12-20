@@ -164,6 +164,43 @@ def test_an_independent_pass_yields_while_requests_wait_on_other_work() -> None:
         worker.join(5)
 
 
+def test_a_keyed_wait_releases_only_the_awaited_pass_beside_another_request() -> None:
+    """A request that waits on one owner lets that owner's pass run; a pass of another owner stays parked.
+
+    Two requests are in flight: one waits on owner "a" and one only runs. An unkeyed wait would free
+    every pass, so a pass of owner "b" would stop waiting for the second request.
+    """
+    waiter_in, runner_in, finish = threading.Event(), threading.Event(), threading.Event()
+
+    def waiter() -> None:
+        with foreground_priority.foreground(), foreground_priority.awaiting_bulk(owner="a"):
+            waiter_in.set()
+            finish.wait(10)
+
+    def runner() -> None:
+        with foreground_priority.foreground():
+            runner_in.set()
+            finish.wait(10)
+
+    threads = [threading.Thread(target=waiter), threading.Thread(target=runner)]
+    for thread in threads:
+        thread.start()
+    try:
+        assert waiter_in.wait(5) and runner_in.wait(5)
+        with foreground_priority.bulk(owner="a"):
+            assert foreground_priority.yield_to_foreground(max_wait=0.3) == 0.0, "the awaited owner's pass must run"
+        with foreground_priority.bulk(owner="b"):
+            assert foreground_priority.yield_to_foreground(max_wait=0.3) >= 0.25, "another owner's pass must park"
+        with foreground_priority.bulk():
+            assert foreground_priority.yield_to_foreground(max_wait=0.3) >= 0.25, "an unowned pass must park"
+        # A keyed wait leaves bulk work not free for the schedulers that ask about every pass.
+        assert foreground_priority.bulk_free_since() is None
+    finally:
+        finish.set()
+        for thread in threads:
+            thread.join(5)
+
+
 def test_a_request_never_waits_on_itself() -> None:
     """Bulk work run inline by a foreground request must not stall that request."""
     with foreground_priority.foreground():

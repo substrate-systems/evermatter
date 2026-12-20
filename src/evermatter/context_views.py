@@ -620,19 +620,34 @@ def _world(
             else {}
         )
     with find_types.timing_span(timings, "working_set.map_world"):
-        return _world_rows(entries, joined)
+        return _world_rows(entries, joined, yielding=yielding)
 
 
-def _world_rows(entries: Sequence[context_catalogue.Entry], joined: Mapping[str, tuple[str, ...]]) -> _World:
-    """The rows of the entries the caller sees, each with the topics it joins."""
+#: Entries one pass of `_world_rows` handles between two yields: pure Python over the whole catalogue.
+_WORLD_YIELD_EVERY = 512
+
+
+def _world_rows(
+    entries: Sequence[context_catalogue.Entry], joined: Mapping[str, tuple[str, ...]], *, yielding: bool = False,
+) -> _World:
+    """The rows of the entries the caller sees, each with the topics it joins.
+
+    `yielding` pauses every `_WORLD_YIELD_EVERY` entries for a request, as `_world` documents.
+    """
+    def pause(position: int) -> None:
+        if yielding and position and not position % _WORLD_YIELD_EVERY:
+            foreground_priority.yield_in_bulk()
+
     # An entry with no activity of its own (a project anchor) takes its project's newest visible page.
     project_activity: dict[str, str] = {}
-    for entry in entries:
+    for position, entry in enumerate(entries):
+        pause(position)
         for key in entry.projects:
             project_activity[key] = _newest(project_activity.get(key, ""), entry.activity)
     heads: dict[str, context_catalogue.Entry] = {}
     served = []
-    for entry in entries:
+    for position, entry in enumerate(entries):
+        pause(position)
         if entry.kind != KIND_THREAD:
             served.append(entry)
             continue
@@ -642,7 +657,8 @@ def _world_rows(entries: Sequence[context_catalogue.Entry], joined: Mapping[str,
     served.extend(heads.values())
     rows: list[Row] = []
     topic_activity: dict[str, str] = {}
-    for entry in served:
+    for position, entry in enumerate(served):
+        pause(position)
         activity = entry.activity
         if not activity:
             for key in entry.projects:
@@ -1306,6 +1322,7 @@ def _refresh_owner_map(
             prepared, freshness_key, index_generation, activation_conventions.load_conventions(root).conventions_hash
         )
         world = _world(catalogue, caller, yielding=True)
+        foreground_priority.yield_in_bulk()  # the build holds no lock a request waits on; `_owner_map` sorts every row next
         foreground_priority.check_cancelled()
         owner = _owner_map(prepared, world, None, index_generation=index_generation, freshness_key=freshness_key)
         # Selecting at the budget that asked reads its states here, so the request that follows reads none.
