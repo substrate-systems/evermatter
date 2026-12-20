@@ -23,10 +23,10 @@ transcription when the model is unavailable.
 from __future__ import annotations
 
 import codecs
+import contextvars
 import functools
 import html
 import io
-import itertools
 import json
 import logging
 import os
@@ -54,7 +54,9 @@ from . import (
 )
 from .asr_facts import (
     DECODING_BATCHED,
+    DECODING_OUT_OF_MEMORY,
     DECODING_SEQUENTIAL,
+    DECODING_TOKEN_CHECK,
     LANGUAGE_CONFIGURED,
     LANGUAGE_DETECTED,
     LANGUAGE_MODE_MULTILINGUAL,
@@ -352,6 +354,21 @@ def dependencies_present(media_type: str | None) -> bool:
 # ---------------- engines (lazy singletons, soft-imported) ----------------
 
 _WHISPER = None  # faster-whisper WhisperModel singleton
+#: The free GPU memory, in MiB, that the probe read before `_WHISPER` was loaded; None on the CPU or unread.
+_WHISPER_FREE_MIB: int | None = None
+#: How the media child runs the current job's speech stages after it ran out of GPU memory
+#: (`asr_runtime.after_out_of_memory`); None runs them as the policy says.
+_SPEECH_POSTURE: contextvars.ContextVar[str | None] = contextvars.ContextVar("speech_posture", default=None)
+
+
+@contextmanager
+def speech_posture(posture: str | None):
+    """Run the speech stages inside the block under `posture` (`asr_runtime.UNBATCHED` or `ON_CPU`)."""
+    token = _SPEECH_POSTURE.set(posture)
+    try:
+        yield
+    finally:
+        _SPEECH_POSTURE.reset(token)
 _CUDA_DLL_PATH_DONE = False
 
 
@@ -416,17 +433,27 @@ def _device() -> str:
 _WHISPER_LOCK = threading.Lock()
 
 
+def held_free_mib() -> int | None:
+    """What the probe read before this process loaded the GPU speech model it holds; None without one."""
+    return _WHISPER_FREE_MIB if _WHISPER is not None else None
+
+
 def _get_whisper():
-    global _WHISPER
+    global _WHISPER, _WHISPER_FREE_MIB
+    on_cpu = _SPEECH_POSTURE.get() == asr_runtime.ON_CPU
     with runtime_resources.model_execution():
-        if _WHISPER is not None:
+        if _WHISPER is not None and not (on_cpu and _runs_on_cuda(_WHISPER)):
             return _WHISPER
         # Serialize the load so a prewarm thread and a real job can't double-load the model
         # (two ~3 GB WhisperModels briefly in VRAM). Double-checked: skip the lock once warm.
         with _WHISPER_LOCK:
-            if _WHISPER is not None:
+            if _WHISPER is not None and not (on_cpu and _runs_on_cuda(_WHISPER)):
                 return _WHISPER
+            # A job moved to the CPU replaces a GPU model; the media child ends after that job.
+            _WHISPER = _WHISPER_FREE_MIB = None
             selection = asr_runtime.select_asr_runtime()
+            if on_cpu:
+                selection = asr_runtime.on_cpu(selection)
             _ensure_cuda_dll_path()
             try:
                 from faster_whisper import WhisperModel
@@ -451,6 +478,7 @@ def _get_whisper():
             try:
                 try:
                     _WHISPER = load(selection)
+                    _WHISPER_FREE_MIB = selection.probe.free_mib if selection.device == "cuda" else None
                 except Exception as exc:
                     cpu = asr_runtime.cpu_selection_after_cuda_oom(selection, exc)
                     if cpu is None:
@@ -593,14 +621,8 @@ def _runs_on_cuda(model) -> bool:
     return getattr(getattr(model, "model", None), "device", None) == "cuda"
 
 
-def _primed(segments: Iterable):
-    """The same segments, with the first one already decoded; an error in the first batch surfaces here."""
-    iterator = iter(segments)
-    try:
-        first = next(iterator)
-    except StopIteration:
-        return iter(())
-    return itertools.chain((first,), iterator)
+class _TokenCheckFailed(RuntimeError):
+    """The batched pipeline's tokens do not show where the model left a window open, so it cannot read on."""
 
 
 def _resuming_pipeline(model, max_passes: int):
@@ -645,7 +667,7 @@ def _resuming_pipeline(model, max_passes: int):
                     # is the only sign of an open window that its public methods give.
                     kept = [token for line in found for token in line["tokens"]]
                     if kept != answer["tokens"][: len(kept)]:
-                        raise RuntimeError("faster-whisper changed its tokens, so an open window cannot be told from a closed one")
+                        raise _TokenCheckFailed("faster-whisper changed its tokens, so an open window cannot be told from a closed one")
                     if len(kept) == len(answer["tokens"]) or end - stop <= padding:
                         continue
                     if reread == max_passes - 1 or stop <= start:
@@ -687,12 +709,15 @@ def _start_decoding(
     multilingual: bool,
     clips: list[tuple[float, float]] | None = None,
     hotwords: str | None = None,
+    unbatched: bool = False,
 ):
-    """Begin one decode under the policy: `(segments, info, decoding path)`.
+    """Run one decode under the policy: `(segments, info, decoding path, decoding reason)`.
 
-    The path is batched windows on CUDA and one window after another on CPU. A GPU too small for
-    the batch size runs out of memory on the first batch; the file then decodes sequentially, so a
-    smaller card still transcribes. An error after the first segment is the job's to report.
+    The path is batched windows on CUDA and one window after another on CPU. A job that ran a media
+    child out of GPU memory decodes `unbatched` (reason `out-of-memory`); this process never falls back
+    after a failed allocation, since its device context is suspect. When the batched tokens fail the
+    check that reading on needs, the decode runs again sequentially (reason `token-check`), because the
+    plain batched pipeline would drop the rest of each open window.
 
     The batched pipeline ignores `condition_on_previous_text` and `hallucination_silence_threshold`,
     so its options (`batched` in media_models.json) leave both out.
@@ -704,7 +729,8 @@ def _start_decoding(
     one it was before the terms existed.
     """
     hint = {} if hotwords is None else {"hotwords": hotwords}
-    if _runs_on_cuda(model):
+    reason = DECODING_OUT_OF_MEMORY if unbatched else None
+    if _runs_on_cuda(model) and not unbatched:
         batched = policy["batched"]
         options = {**batched["options"], **hint}
         if clips is not None:
@@ -717,14 +743,12 @@ def _start_decoding(
                 batch_size=batched["batch_size"],
                 **options,
             )
-            return _primed(segments), info, DECODING_BATCHED
-        except Exception as error:  # noqa: BLE001 - only a CUDA out-of-memory error falls back; the rest re-raises
-            if not asr_runtime.is_cuda_out_of_memory(error):
-                raise
-            log.warning(
-                "batched decoding ran out of GPU memory at batch size %s; decoding this file sequentially",
-                batched["batch_size"],
-            )
+            # Read whole here: the check can fail in any batch, and a fallback after lines were handed on would
+            # write them twice. Every caller holds the whole transcript anyway.
+            return list(segments), info, DECODING_BATCHED, None
+        except _TokenCheckFailed as error:
+            log.warning("%s; decoding this file sequentially", error)
+            reason = DECODING_TOKEN_CHECK
     options = {**policy["options"], **hint}
     # The library needs word timestamps to apply the hallucination guard, so the two go together.
     if options.get("hallucination_silence_threshold") is not None:
@@ -732,7 +756,7 @@ def _start_decoding(
     if clips is not None:  # the sequential decoder takes the clips as one flat list of starts and ends
         options.update(vad_filter=False, clip_timestamps=[second for clip in clips for second in clip])
     segments, info = model.transcribe(audio, language=language, multilingual=multilingual, **options)
-    return segments, info, DECODING_SEQUENTIAL
+    return segments, info, DECODING_SEQUENTIAL, reason
 
 
 def _speech_windows(audio, rate: int, window_seconds: float) -> list[tuple[int, int]]:
@@ -764,7 +788,6 @@ def _window_probabilities(
     Each window is padded to the engine's window, encoded in a batch and scored in one call per batch.
     The model scores every language it knows and the probabilities are not rescaled: the window keeps what
     the model gave the set's languages, so a window of noise gives them all a low share.
-    A batch that runs out of GPU memory is read again one window at a time.
     """
     import numpy as np
 
@@ -782,14 +805,7 @@ def _window_probabilities(
 
     probabilities: list[dict[str, float]] = []
     for first in range(0, len(windows), batch_size):
-        part = windows[first : first + batch_size]
-        try:
-            probabilities += read(part)
-        except Exception as error:  # noqa: BLE001 - only a CUDA out-of-memory error falls back; the rest re-raises
-            if not asr_runtime.is_cuda_out_of_memory(error):
-                raise
-            log.warning("language detection ran out of GPU memory at %s windows; detecting them one at a time", len(part))
-            probabilities += [read([window])[0] for window in part]
+        probabilities += read(windows[first : first + batch_size])
     return probabilities
 
 
@@ -804,13 +820,15 @@ class _SetDecoding:
     speech_seconds: float | None
     duration_seconds: float | None
     decoding: str
+    #: Why a GPU decode ran sequentially (`DECODING_REASONS`); None where it did not or a CPU decoded.
+    decoding_reason: str | None
     #: The rule that chose the opening language (`language_runs.RULES`) and how many windows voted.
     rule: str = language_runs.RULE_NONE
     voting_windows: int = 0
 
 
 def _decode_in_set(
-    model, policy: dict, audio, languages: tuple[str, ...], *, hotwords: str | None = None
+    model, policy: dict, audio, languages: tuple[str, ...], *, hotwords: str | None = None, unbatched: bool = False
 ) -> _SetDecoding:
     """Read a recording that declares two or more languages, decoding each long stretch in its own.
 
@@ -818,7 +836,8 @@ def _decode_in_set(
     long enough to vote are detected; when none is, every window is, and the recording takes the set's
     most likely language. A recording that never switches decodes whole on today's path, forced to its
     language. A recording that switches decodes per run: each language's runs go in as clips with that
-    language forced. The seconds per language come from the windows on both paths.
+    language forced. The seconds per language come from the windows on both paths. A job that ran a media
+    child out of GPU memory detects `unbatched`, with the CPU's detection batch, and decodes unbatched.
     """
     from . import media_models
 
@@ -826,7 +845,7 @@ def _decode_in_set(
     rate = media_models.model_spec("speech")["sample_rate"]
     duration = len(audio) / rate
     spans = _speech_windows(audio, rate, rule["window_seconds"])
-    batch = rule["detection_batch"] if _runs_on_cuda(model) else rule["detection_batch_cpu"]
+    batch = rule["detection_batch"] if _runs_on_cuda(model) and not unbatched else rule["detection_batch_cpu"]
     voting = [span for span in spans if (span[1] - span[0]) / rate >= rule["min_vote_seconds"]]
     # A window too short to vote is never read, so it costs no detection; with no voting window, all are read.
     detected = voting or spans
@@ -839,25 +858,31 @@ def _decode_in_set(
     if assignment.switched:
         lines: list = []
         paths: set[str] = set()
+        reasons: set[str] = set()
         for language in assignment.languages:
             clips = [(run.start, run.end) for run in assignment.runs if run.language == language]
-            segments, _info, path = _start_decoding(
-                model, policy, audio, language=language, multilingual=False, clips=clips, hotwords=hotwords
+            segments, _info, path, reason = _start_decoding(
+                model, policy, audio, language=language, multilingual=False, clips=clips, hotwords=hotwords,
+                unbatched=unbatched,
             )
             lines.extend(segments)
             paths.add(path)
+            reasons.update(() if reason is None else (reason,))
         lines.sort(key=lambda segment: (segment.start, segment.end))
         return _SetDecoding(
             lines, max(seconds, key=lambda code: seconds[code]), seconds, speech, duration,
-            DECODING_BATCHED if paths == {DECODING_BATCHED} else DECODING_SEQUENTIAL, **decided,
+            DECODING_BATCHED if paths == {DECODING_BATCHED} else DECODING_SEQUENTIAL,
+            # At most one reason: an unbatched job gives every language `out-of-memory`, and only a batched
+            # decode can fail the token check.
+            next(iter(reasons), None), **decided,
         )
     # One language: today's decode, forced to it. With no speech window at all, the set's first language is
     # forced, so the engine never reads the file as a language outside the set.
     language = assignment.language or languages[0]
-    segments, _info, path = _start_decoding(
-        model, policy, audio, language=language, multilingual=False, hotwords=hotwords
+    segments, _info, path, reason = _start_decoding(
+        model, policy, audio, language=language, multilingual=False, hotwords=hotwords, unbatched=unbatched
     )
-    return _SetDecoding(segments, language, seconds, speech, duration, path, **decided)
+    return _SetDecoding(segments, language, seconds, speech, duration, path, reason, **decided)
 
 
 class FasterWhisperBackend:
@@ -880,6 +905,8 @@ class FasterWhisperBackend:
         # steering the next. The audio is decoded here so that decode is shared.
         def guarded_segments():
             with runtime_resources.model_execution():
+                model = None
+                unbatched = _SPEECH_POSTURE.get() is not None
                 try:
                     from . import media_models
 
@@ -894,28 +921,36 @@ class FasterWhisperBackend:
                         report.terms, report.terms_used, report.terms_dropped = hint.state, hint.used, hint.dropped
                         report.terms_fingerprint = hint.fingerprint
                     if languages:
-                        decoded = _decode_in_set(model, policy, audio, languages, hotwords=hint.hotwords)
+                        decoded = _decode_in_set(
+                            model, policy, audio, languages, hotwords=hint.hotwords, unbatched=unbatched
+                        )
                         segments = decoded.segments
                         if report is not None:
                             report.language, report.languages = decoded.language, decoded.languages
                             report.speech_seconds, report.duration_seconds = decoded.speech_seconds, decoded.duration_seconds
-                            report.decoding = decoded.decoding
+                            report.decoding, report.decoding_reason = decoded.decoding, decoded.decoding_reason
                             report.language_rule, report.voting_windows = decoded.rule, decoded.voting_windows
                     else:
-                        segments, info, decoding = _start_decoding(
+                        segments, info, decoding, reason = _start_decoding(
                             model, policy, audio, language=language, multilingual=multilingual,
-                            hotwords=hint.hotwords,
+                            hotwords=hint.hotwords, unbatched=unbatched,
                         )
                         if report is not None:
                             report.language = getattr(info, "language", None)
                             report.language_probability = _seconds(getattr(info, "language_probability", None))
                             report.speech_seconds = _seconds(getattr(info, "duration_after_vad", None))
                             report.duration_seconds = _seconds(getattr(info, "duration", None))
-                            report.decoding = decoding
+                            report.decoding, report.decoding_reason = decoding, reason
                     if report is not None:
                         report.policy = policy["revision"]
                     yield from segments
                 except Exception as exc:
+                    # Before the runtime check: cuBLAS reports a failed allocation as a CUDA runtime failure, which
+                    # would block the job. A failed load never gets here with a model; `_get_whisper` handles it.
+                    if model is not None and _runs_on_cuda(model) and asr_runtime.is_cuda_out_of_memory(exc):
+                        raise asr_runtime.ASROutOfMemory(
+                            f"the speech stage ran out of GPU memory: {exc}", free_mib=_WHISPER_FREE_MIB
+                        ) from exc
                     typed = asr_runtime.as_compute_runtime_error(exc)
                     if typed is not None:
                         raise typed from exc

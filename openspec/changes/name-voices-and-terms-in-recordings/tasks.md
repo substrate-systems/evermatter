@@ -44,7 +44,7 @@
 ## 7. Speech-stage defects
 
 - [ ] 7.1 On a CUDA out-of-memory error in any batched GPU stage, pin the job to sequential decoding and `detection_batch_cpu` and end the child with the new protocol status. On a second such exit of the same job, move an automatic job to the CPU, and keep a job on a pinned CUDA device waiting as for a busy GPU, with `gpu_wait` showing the out-of-memory reason. Keep the free GPU memory that the probe read before the failed attempt loaded its model, and start a child for the job only when the probe reads more than that plus `EVERMATTER_GPU_MIN_FREE_GB`. Reproduce on a GPU with a batch size above its memory, in the decode and in language detection. Failure it catches: the fallback crashes on a broken device context, an automatic job requeues without end, or a pinned job waits without a visible reason or retries into the same failure.
-- [ ] 7.2 Decode sequentially when the token check fails, and record `asr_decoding_reason: token-check`. Test with a tokenizer whose tokens differ. Failure it catches: a faster-whisper update makes the check raise and fails every batched transcription.
+- [x] 7.2 Decode sequentially when the token check fails, and record `asr_decoding_reason: token-check`. Test with a tokenizer whose tokens differ. Failure it catches: a faster-whisper update makes the check raise and fails every batched transcription.
 
 ## 8. Proof and ship
 

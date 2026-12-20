@@ -718,6 +718,10 @@ class MediaJob:
     preview_finish_error: str | None = None
     # Why the row's declaration of tracks cannot be read; the worker fails this job with it, and the queue goes on.
     tracks_unreadable: str | None = None
+    #: How many media children this job's speech stage ended with a CUDA out-of-memory error, and the free GPU
+    #: memory, in MiB, that the probe read before the last of them loaded its model (`asr_runtime.after_out_of_memory`).
+    gpu_oom_exits: int = 0
+    gpu_oom_free_mib: int | None = None
 
 
 def _tracks_text(tracks: tuple[speech_tracks.Track, ...] | None) -> str | None:
@@ -1167,6 +1171,7 @@ class MediaJobStore:
                 self._migrate_reprocess(conn)
                 self._migrate_extraction_preferences(conn)
                 self._migrate_match_stage(conn)
+                self._migrate_gpu_out_of_memory(conn)
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS media_job_results (
@@ -1413,6 +1418,14 @@ class MediaJobStore:
         columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
         if "do_match" not in columns:
             conn.execute("ALTER TABLE jobs ADD COLUMN do_match INTEGER NOT NULL DEFAULT 0")
+
+    @staticmethod
+    def _migrate_gpu_out_of_memory(conn: sqlite3.Connection) -> None:
+        columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+        if "gpu_oom_exits" not in columns:
+            conn.execute("ALTER TABLE jobs ADD COLUMN gpu_oom_exits INTEGER NOT NULL DEFAULT 0")
+        if "gpu_oom_free_mib" not in columns:
+            conn.execute("ALTER TABLE jobs ADD COLUMN gpu_oom_free_mib INTEGER")
 
     @staticmethod
     def _migrate_extraction_preferences(conn: sqlite3.Connection) -> None:
@@ -1844,6 +1857,7 @@ class MediaJobStore:
                         state = 'pending', ocr_generation = ocr_generation + 1, last_error = NULL,
                         blocked_reason = NULL, blocked_context = NULL, memory_stops = 0,
                         memory_soft_stops = 0, timeout_stops = 0, crash_stops = 0, crash_release = NULL,
+                        gpu_oom_exits = 0, gpu_oom_free_mib = NULL,
                         updated_at = ?
                     WHERE id = ?
                     """,
@@ -2049,6 +2063,26 @@ class MediaJobStore:
                 return changed == 1
         finally:
             conn.close()
+
+    def record_out_of_memory(self, job: MediaJob, free_mib: int | None, *, free_hydration_slot: bool) -> int | None:
+        """Return a claimed job whose speech stage ran out of GPU memory to pending, pinned for its next child (D13).
+
+        It counts no attempt. The count of such exits goes up by one, and `free_mib` replaces the stored reading.
+        Returns the new count, or None when the claim is no longer this job's. `free_hydration_slot` is `defer`'s.
+        """
+        if job.id is None:
+            return None
+        with contextlib.closing(self._connect()) as conn, conn:
+            changed = conn.execute(
+                "UPDATE jobs SET state = 'pending', attempts = MAX(0, attempts - 1), last_error = NULL, "
+                "gpu_oom_exits = gpu_oom_exits + 1, gpu_oom_free_mib = ?, updated_at = ?"
+                + (", hydrated = 0" if free_hydration_slot else "")
+                + " WHERE id = ? AND state = 'running' AND claim_revision = ?",
+                (free_mib, time.time(), job.id, job.claim_revision),
+            ).rowcount
+            if changed != 1:
+                return None
+            return int(conn.execute("SELECT gpu_oom_exits FROM jobs WHERE id = ?", (job.id,)).fetchone()[0])
 
     def return_for_retry(
         self, job: MediaJob, reason: str | None = None, *, preview_finish_error: str | None = None,
@@ -3608,6 +3642,8 @@ class MediaJobStore:
             preview_sha256=row["preview_sha256"] if "preview_sha256" in row.keys() else None,
             preview_receipt_id=row["preview_receipt_id"] if "preview_receipt_id" in row.keys() else None,
             preview_finish_error=row["preview_finish_error"] if "preview_finish_error" in row.keys() else None,
+            gpu_oom_exits=int(row["gpu_oom_exits"]) if "gpu_oom_exits" in row.keys() else 0,
+            gpu_oom_free_mib=row["gpu_oom_free_mib"] if "gpu_oom_free_mib" in row.keys() else None,
         )
 
     def _row_to_result(self, row: Any) -> MediaJobResult | None:

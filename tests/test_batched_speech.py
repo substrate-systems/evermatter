@@ -215,3 +215,35 @@ def test_the_vault_s_speech_terms_reach_every_read_whole_and_the_sidecar_counts_
     asr = result.asr
     assert (asr.terms, asr.terms_used, asr.terms_dropped) == ("applied", 10, 2)
     assert asr.terms_fingerprint == speech_terms.fingerprint(listed[:10])
+
+
+def test_tokens_that_fail_the_check_for_reading_on_decode_the_file_sequentially_and_say_why(
+    decode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a faster-whisper release that changes its lines' tokens, which would fail every batched transcription."""
+    from faster_whisper import transcribe as library
+
+    split = library.WhisperModel._split_segments_by_timestamps
+
+    def text_tokens_only(self, *args, **options):
+        # A release whose lines keep only their text tokens: the timestamps that the check compares are gone.
+        lines, seek, single_ending = split(self, *args, **options)
+        begin = options["tokenizer"].timestamp_begin
+        return [{**line, "tokens": [token for token in line["tokens"] if token < begin]} for line in lines], seek, single_ending
+
+    sequential: list[dict] = []
+
+    def transcribe(self, audio, **options):  # the library's sequential decoder, which the planted model cannot drive
+        sequential.append(options)
+        info = SimpleNamespace(language=options["language"], duration=12.0, duration_after_vad=12.0)
+        return iter([SimpleNamespace(text=" Good morning.", start=0.0, end=4.0)]), info
+
+    monkeypatch.setattr(library.WhisperModel, "_split_segments_by_timestamps", text_tokens_only)
+    monkeypatch.setattr(library.WhisperModel, "transcribe", transcribe)
+
+    result, model = decode([(0, 12)], [Said(0, 4, "Good morning.")])
+
+    assert len(model.prompts) == 1  # the batched read ran, and its tokens failed the check
+    assert [options["language"] for options in sequential] == ["en"]
+    assert result.text.splitlines() == ["[0:00] Good morning."]
+    assert (result.asr.decoding, result.asr.decoding_reason) == ("sequential", "token-check")

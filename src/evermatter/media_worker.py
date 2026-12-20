@@ -172,6 +172,9 @@ _SLOT_TOO_SMALL_EXIT_CODE = 80
 #: The child found the GPU busy for the speech engine and left only speech work pending. The
 #: jobs are still pending: nothing is blocked, and the supervisor starts the next child later.
 _GPU_BUSY_EXIT_CODE = 81
+#: The child's speech stage ran out of GPU memory after its model loaded. The child pinned the job for a
+#: fresh child (`MediaJobStore.record_out_of_memory`) and ends, because its device context is suspect.
+_OUT_OF_MEMORY_EXIT_CODE = 82
 #: The exit statuses of the parent-child protocol above. A child that exits with one decided
 #: what happens to its job itself; any other non-zero status ends the job as a crash does.
 _PROTOCOL_EXIT_CODES = frozenset({
@@ -182,6 +185,7 @@ _PROTOCOL_EXIT_CODES = frozenset({
     _AUTHORITY_UNAVAILABLE_EXIT_CODE,
     _SLOT_TOO_SMALL_EXIT_CODE,
     _GPU_BUSY_EXIT_CODE,
+    _OUT_OF_MEMORY_EXIT_CODE,
 })
 #: The POSIX signals that ask a process to end: a service manager's stop, an operator's kill,
 #: a closed terminal. A child that dies by one was told to stop, which says nothing about its
@@ -1310,7 +1314,7 @@ class MediaWorker:
                 retryable=False,
             )
             return self._publication_outcome(committed, FAILED, error)
-        except (runtime_resources.ModelBusyError, asr_runtime.ASRGpuBusy):
+        except (runtime_resources.ModelBusyError, asr_runtime.ASRGpuBusy, asr_runtime.ASROutOfMemory):
             raise
         except MemoryError:
             raise  # a memory stop returns the job to pending; never an artifact failure
@@ -2151,7 +2155,7 @@ class MediaWorker:
             return transcript_links.compare_before_transcription(
                 self._vault_root, self._rel(job.sidecar_path), original
             )
-        except (runtime_resources.ModelBusyError, asr_runtime.ASRGpuBusy, MemoryError):
+        except (runtime_resources.ModelBusyError, asr_runtime.ASRGpuBusy, asr_runtime.ASROutOfMemory, MemoryError):
             raise
         except Exception as error:  # noqa: BLE001 - logged as D7 says; the recording is still transcribed
             transcript_links.log_failure(log, error, "transcript comparison failed for %s; transcribing", job.binary_path.name)
@@ -2972,6 +2976,9 @@ class MediaWorker:
                                 "media child found no writer authority; retrying after %.1fs",
                                 delay,
                             )
+                        elif returncode == _OUT_OF_MEMORY_EXIT_CODE:
+                            delay = 0.5  # the child pinned its job; a fresh device context runs it now
+                            log.info("media child ran out of GPU memory; a fresh child runs its job unbatched")
                         elif returncode == _GPU_BUSY_EXIT_CODE:
                             delay = _GPU_BUSY_RECHECK_SECONDS
                             gpu_hold = gpu_wait_recorded = True
@@ -4210,7 +4217,13 @@ def run_child(
                 return _GPU_BUSY_EXIT_CODE
             idle_signature = None
             last_work = _clock()
+            posture = None
             try:
+                if job.do_ocr and media_engines.engine_for(job.media_type) == media_engines.SPEECH:
+                    # Raises ASRGpuBusy while a job pinned to an explicit GPU waits for more room than it had.
+                    posture = asr_runtime.after_out_of_memory(
+                        job.gpu_oom_exits, job.gpu_oom_free_mib, extract.held_free_mib()
+                    )
                 if config is not None:
                     media_brakes.apply_hard_limit(budget_of(job), config)
                 try:
@@ -4218,7 +4231,8 @@ def run_child(
                         deadline = None if config is None else last_work + config.job_timeout_seconds
                         outcome = worker._process_preview(job, store, deadline=deadline)
                     else:
-                        outcome = worker._process(job)
+                        with extract.speech_posture(posture):
+                            outcome = worker._process(job)
                 finally:
                     if config is not None:
                         media_brakes.lift_hard_limit()
@@ -4262,6 +4276,18 @@ def run_child(
                 store.note_gpu_wait(str(exc))
                 log.info("media worker: deferred %s while the GPU is busy: %s", job.binary_path, exc)
                 continue  # it ran nothing, so no fresh child is needed before the next job
+            except asr_runtime.ASROutOfMemory as exc:
+                assert job.id is not None
+                waits = asr_runtime.waits_after_out_of_memory(job.gpu_oom_exits + 1)
+                exits = store.record_out_of_memory(job, exc.free_mib, free_hydration_slot=waits)
+                log.warning(
+                    "media worker: %s ran out of GPU memory (exit %s of this job); a fresh child takes it: %s",
+                    job.binary_path.name, exits, exc,
+                )
+                if waits:
+                    store.note_gpu_wait(asr_runtime.out_of_memory_wait(exc.free_mib))
+                    return _GPU_BUSY_EXIT_CODE
+                return _OUT_OF_MEMORY_EXIT_CODE
             except OpError as exc:
                 assert job.id is not None
                 if exc.code in _TRANSIENT_OPERATION_CODES:
@@ -4305,8 +4331,8 @@ def run_child(
                     # Durable result custody now belongs to the long-lived parent.
                     # In particular, do not run later CLIP/re-embed stages or
                     # complete this claim in the disposable process.
-                    if brakes:
-                        return 0  # one job per child under the brakes
+                    if brakes or posture == asr_runtime.ON_CPU:
+                        return 0  # one job per child under the brakes, and after a job moved to the CPU
                     continue
                 if outcome.state == _PREVIEW_SETTLEMENT:
                     # Known outcomes settle outside the failure handler. Only an unknown result needs receipt recovery.
@@ -4367,9 +4393,10 @@ def run_child(
                 else:
                     store.complete(job)
             _evict(vault_root)
-            if brakes:
+            if brakes or posture == asr_runtime.ON_CPU:
                 # One job per child: the next starts fresh, with no growth from this
-                # one, and the supervisor's watchdog times exactly one job.
+                # one, and the supervisor's watchdog times exactly one job. A job moved
+                # to the CPU left the speech model there; the next child loads it on the GPU.
                 return 0
         log.info("media worker: parent exited; child stopping")
         return 0
