@@ -262,7 +262,8 @@ def test_a_remainder_in_two_plans_names_each_plan_with_its_count(vault):
 
 def test_follow_ups_never_cost_a_dated_row_and_keep_more_exact(vault):
     """Follow-ups that pushed out today's items hid the day itself, `more` that drifted from the count would make
-    the agent claim items that do not exist, and a count without `move` let a crisis answer bring up the person's plans."""
+    the agent claim items that do not exist, and a count without `move` let a crisis answer bring up the person's plans.
+    The whole rule beside no row pushed a small reply past its limit, so a count alone carries the short rule."""
     import copy
 
     root, writer = vault
@@ -282,7 +283,7 @@ def test_follow_ups_never_cost_a_dated_row_and_keep_more_exact(vault):
         found = block.get(agenda.AGREED_UNDATED, {})
         rows = len(found.get("rows", ()))
         assert block.get("today") == alone.get("today") and block.get("cut") == alone.get("cut"), cap
-        assert found.get("more", 0) == 3 - rows and "move" in found
+        assert found.get("more", 0) == 3 - rows and found.get("move") == (agenda.MOVE if rows else agenda.MOVE_ALONE)
         # Only the counts may pass the two rooms.
         assert not rows or agenda.size(block) <= max(cap, agenda.size(alone) + cap * agenda.FOLLOW_UP_TENTHS // 10), cap
         beside_a_cut_day = beside_a_cut_day or bool(rows and alone.get("cut"))

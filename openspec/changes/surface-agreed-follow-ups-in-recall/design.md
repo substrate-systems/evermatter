@@ -280,16 +280,18 @@ follow-up, its rule and the ask for one plan fit that room. A block with three r
 about 1,200 characters, so it shows whole on a quiet day, and `declare` then costs rows.
 
 The agenda can so take up to 2,550 of the default 6,000 characters, 42.5% of the reply, and the turn's own material
-gets the rest. It passes the old quarter once the dated rows take more than about 430 characters, which two or three
+gets the rest. It passes the old quarter once the dated rows take more than about 450 characters, which two or three
 rows do, and the part holds a follow-up or an ask. Until a person answers the ask, it alone can spend that room. The
 answer ends it.
 
 In short room the part cuts in this order: the names in its lists, its third and second rows, `read` (with
 `read_with`), `declare`, then its first row. The counts, `more` and `put_off` ride past the cap, and `more` always
-equals the count minus the rows served. `move` rides past the cap with them: it stays when the first row goes. A real-
-model replay found the cost of the earlier rule, `move` only while a row shows. At a 3,000-character recall the part
-shrank to `more` and `put_off`, the summary still named the follow-ups, and crisis answers told the person their week
-could wait. With the row and `move`, the case passed.
+equals the count minus the rows served. `move` rides past the cap with them, in a short form when the first row goes:
+"Never raise these in a crisis turn or an autonomous or agent-only session." The whole rule beside no row pushed a
+reply at the smallest budget past its own limit, and a count that the agent cannot name needs only the turns where it
+must stay silent. A real- model replay found the cost of the earlier rule, `move` only while a row shows. At a
+3,000-character recall the part shrank to `more` and `put_off`, the summary still named the follow-ups, and crisis
+answers told the person their week could wait. With the row and `move`, the case passed.
 
 A hook client's text is cut in three places:
 
@@ -475,7 +477,7 @@ above states the plans. A review names scale and C4 (vocabulary fixed in code): 
   measures how often this happens.
 - **A hook heading counts follow-ups without the rule.** The hook keeps `move` only beside a follow-up row, because
   its follow-up room is fixed and the rule takes about 430 characters of it. When no row fits, its heading still
-  counts the follow-ups. Recall's block carries `move` in that state; the hook does not, and no replay covers it.
+  counts the follow-ups. Recall's block carries the short `move` in that state; the hook does not, and no replay covers it.
 - **The agent-only-session rule is unproven.** The `move` and `declare` lines and the guidance state it. For
   `declare` a misread costs most: an agent-only session that follows the line would write an owner declaration
   into a plan's manifest without the person. Case 7's unattended-job variant approximates it with a prompt that says so; a true agent-only session stays

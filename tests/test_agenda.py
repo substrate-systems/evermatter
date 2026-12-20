@@ -434,6 +434,22 @@ def test_the_smallest_budget_still_carries_the_counts_within_the_agendas_quarter
     assert packet["agenda"]["counts"]["today"] == 5 and packet["agenda"]["cut"]["rows"] == 5
 
 
+@pytest.mark.parametrize("dated", [{"window_start": "2026-12-11"}, {"window_start": "2026-12-13"}],
+                         ids=["today", "next days"])
+def test_a_reply_with_agreed_follow_ups_stays_within_its_own_limit(vault, dated):
+    """The follow-up rule rode past every cap whole, and a reply at the smallest budget came back larger than asked."""
+    root, writer = vault
+    follow_work(writer)
+    for number in range(1, 4):
+        item(writer, CID, number, f"Agreed errand {number}", who="me", **AGREED)
+    for number in range(4, 10):
+        item(writer, CID, number, f"Dated errand {number}", who="me", **dated, **AGREED)
+    for max_chars in (500, 600, 700, 1000, 1500, 3000):
+        packet = recall(root, turn="What do I have on today?", max_chars=max_chars)
+        assert packet["budget"]["used_chars"] <= max_chars, (max_chars, packet["budget"])
+        assert packet["agenda"]["agreed_undated"]["move"], max_chars
+
+
 def test_an_owner_whose_connector_has_a_ceiling_is_told_the_agenda_is_unavailable(vault, monkeypatch):
     """A silent absence would read as an empty day; the owner must hear that this connection cannot see the plans."""
     from evermatter.governance import connector_boundary

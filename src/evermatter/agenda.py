@@ -65,12 +65,15 @@ AGREED_UNDATED = "agreed_undated"
 AGREED_ROWS = 3
 #: Open plan items that no other part holds. Only the census read (`read`'s `census_cap`) counts them.
 OPEN = "open"
-#: What the part tells the agent to do with its rows; it rides only while a row shows.
+#: What the part tells the agent to do with its rows, beside a row that shows.
 MOVE = ("Raise these once per conversation, never in a crisis turn or an autonomous or agent-only session. Record "
         "their choice: done, dropped, or put off to a date or period they name, in the fields the plan's follow_up "
         "names for deferred_until and deferral_note (their words), else its start field. Asked to stop reminders, "
         "ask which of the three. If they say not now, name no date, or are unclear, write nothing, not even a "
         "placeholder date.")
+#: The rule that rides with the count when no row shows. The whole rule beside no row pushed a small reply past its
+#: own limit, and a count the agent cannot name needs only the turns where it must stay silent.
+MOVE_ALONE = "Never raise these in a crisis turn or an autonomous or agent-only session."
 #: At most this many plan titles name themselves in `declare`; the rest are counted.
 DECLARE_TITLES = 5
 
@@ -919,10 +922,12 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
             part["gaps"] = gaps
         if reading.unanswered and part_shown["declare"]:
             part["declare"] = declare_line(sorted(reading.unanswered))
-        # The rule rides with any count of the part, as the counts do: a count without it read as leave to mention the
+        # A rule rides with any count of the part, as the counts do: a count without one read as leave to mention the
         # items, and a crisis answer then told the person their week could wait.
-        if agreed or more:
+        if agreed:
             part["move"] = MOVE
+        elif more:
+            part["move"] = MOVE_ALONE
         return part
 
     def cut_rows() -> dict[str, Any]:
