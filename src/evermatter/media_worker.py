@@ -793,6 +793,40 @@ class MediaWorker:
                 daemon=True,
             )
             self._readiness_thread.start()
+            threading.Thread(
+                target=owner_local_thread(self._sweep_voices), name="exomem-voice-sweep", daemon=True
+            ).start()
+
+    def _sweep_voices(self) -> None:
+        """Drop each voice profile's link to a removed page and the voice prints that expired or lost their
+        recording; a failure waits for the next start."""
+        from . import speaker_links, voice_prints
+
+        try:
+            speaker_links.drop_gone(self._vault_root)
+            voice_prints.sweep(self._vault_root)
+        except Exception:  # noqa: BLE001 - housekeeping must never stop the worker
+            log.warning("voice sweep failed; it runs again at the next start", exc_info=True)
+
+    def _record_voice_prints(self, job: _Job, found: list[dict] | None) -> None:
+        """Store the published recording's voice prints; None, from a run that compared no voice, keeps the old ones."""
+        if found is None:
+            return
+        from . import memory_refs, voice_prints
+
+        try:
+            content, _guard = read_guarded_text(self._vault_root, job.sidecar_path)
+            identity = memory_refs.read_identity(parse_frontmatter(content)[0]).id
+            if identity is None:
+                log.warning("voice prints: %s has no memory id; its prints are not stored", job.sidecar_path.name)
+                return
+            voice_prints.record(
+                self._vault_root,
+                memory_refs.memory_ref(identity),
+                [voice_prints.Candidate.from_payload(item) for item in found],
+            )
+        except Exception:  # noqa: BLE001 - a print is never worth a published transcript
+            log.warning("voice prints: storing the prints of %s failed", job.sidecar_path.name, exc_info=True)
 
     def enqueue(
         self,
@@ -1400,6 +1434,7 @@ class MediaWorker:
                     capture=result.capture,
                     replaces=replaces,
                     supplied=supplied,
+                    voice_prints=result.voice_prints,
                 )
             except preserve.PreserveError as exc:
                 if exc.code != "AMBIGUOUS_SIDECAR_BOUNDARY":
@@ -1985,6 +2020,7 @@ class MediaWorker:
         capture: CaptureFacts | None = None,
         replaces: str | None = None,
         supplied: transcript_links.Supplied | None = None,
+        voice_prints: list[dict] | None = None,
     ) -> bool:
         if self._store is not None:
             payload: dict[str, object] = {
@@ -2005,6 +2041,8 @@ class MediaWorker:
                 payload["replaces"] = replaces
             if supplied is not None:
                 payload["supplied"] = supplied.payload()
+            if voice_prints is not None:
+                payload["voice_prints"] = voice_prints
             return self._store.record_result(
                 job,
                 kind="extraction",
@@ -2078,6 +2116,7 @@ class MediaWorker:
         self._retire_surplus_parts(surplus)
         # The transcript is published: a multitrack recording's track records are no longer needed to resume.
         self._discard_speech_progress(job)
+        self._record_voice_prints(job, voice_prints)
         return True
 
     def _extraction_writes(
@@ -3746,6 +3785,7 @@ class MediaWorker:
             )
             if item.result.kind == "extraction":
                 self._discard_speech_progress(item.result.job)
+                self._record_voice_prints(item.result.job, item.result.payload.get("voice_prints"))
             ended.append(item.result)
         return ended
 

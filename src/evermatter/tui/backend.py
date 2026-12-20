@@ -562,8 +562,12 @@ class EvermatterBackend:
             raise BackendError(error.code, str(error)) from error
         return {"label": sample.label, "spans": len(sample.spans), "lines": list(sample.lines)}
 
-    def voice_enroll(self, recording: str, label: str, name: str) -> dict:
-        """Keep the voice behind `label` as the profile `name`; the caller has shown the sample and been told yes."""
+    def voice_enroll(self, recording: str, label: str, name: str, person: str | None = None) -> dict:
+        """Keep the voice behind `label` as the profile `name`; the caller has shown the sample and been told yes.
+
+        `person` names the person page the voice belongs to; a page whose type is no person is refused
+        before the audio is read.
+        """
         from .. import enroll_speaker
 
         root = self._vault_for_voice()
@@ -571,11 +575,41 @@ class EvermatterBackend:
             text, recorded = enroll_speaker.local_page(root, recording)
             kept = enroll_speaker.enroll_from_recording(
                 text, recorded, label, name,
-                original=enroll_speaker.local_original(root, recording), confirm=lambda _sample: True, vault_root=root,
+                original=enroll_speaker.local_original(root, recording), confirm=lambda _sample: True,
+                person=person, vault_root=root,
             )
         except enroll_speaker.EnrollmentError as error:
             raise BackendError(error.code, str(error)) from error
-        return {"name": name, "samples": kept["samples"]}
+        return {"name": name, "samples": kept["samples"], "person": person if kept.get("entity") else None}
+
+    def voice_print_sample(self, voice: str) -> dict:
+        """The lines a recurring voice speaks in the recordings that hold it, so the owner can confirm whose it is."""
+        from .. import enroll_speaker, voice_prints
+
+        root = self._vault_for_voice()
+        try:
+            sample = enroll_speaker.voice_sample(voice, root)
+        except enroll_speaker.EnrollmentError as error:
+            raise BackendError(error.code, str(error)) from error
+        found = voice_prints.voice(root, voice)
+        return {
+            "label": voice, "spans": len(sample.spans), "lines": list(sample.lines),
+            "recordings": len(found.recordings) if found is not None else 0,
+        }
+
+    def voice_keep(self, voice: str, name: str, person: str | None = None) -> dict:
+        """Keep the recurring voice as the profile `name` and rename it in its recordings; the owner has said yes."""
+        from .. import enroll_speaker
+
+        root = self._vault_for_voice()
+        try:
+            kept = enroll_speaker.keep_voice(voice, name, confirm=lambda _sample: True, person=person, vault_root=root)
+        except enroll_speaker.EnrollmentError as error:
+            raise BackendError(error.code, str(error)) from error
+        return {
+            "name": name, "samples": kept["samples"], "person": person if kept.get("entity") else None,
+            "relabelled": len(kept["relabelled"]), "not_relabelled": kept["not_relabelled"],
+        }
 
     def packs_state(self, cursor: str | None = None) -> dict:
         from .. import knowledge_packs

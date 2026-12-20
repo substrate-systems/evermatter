@@ -130,7 +130,7 @@ def timed_spans(text: str) -> list[tuple[float, float, str]]:
     ]
 
 
-def _shared_time(
+def shared_time(
     spans: list[tuple[float, float, str]], named: list[tuple[float, float, str]]
 ) -> dict[str, float]:
     """For each label of `spans`, its seconds inside `named`: one sweep over both start-ordered, disjoint lists."""
@@ -179,7 +179,7 @@ def carry(
 
     overlaps: list[tuple[float, str, str]] = []
     for name, old_spans in old_by_name.items():
-        shared = _shared_time(new_spans, old_spans)
+        shared = shared_time(new_spans, old_spans)
         overlaps += [(seconds, label, name) for label, seconds in shared.items() if seconds * 2 > speech[label]]
     labels: dict[str, str] = {}
     taken: set[str] = set()

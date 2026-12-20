@@ -31,12 +31,12 @@ from . import (
     extraction_parts,
     media_store,
     reserved_paths,
+    speaker_links,
     speaker_names,
     voice_embed,
     voice_profiles,
 )
 from .vault import parse_frontmatter, resolve_vault
-from .voice_profiles import DEFAULT_THRESHOLD
 
 # Single span covering the entire sample: voice_embed.embed_spans clamps the end to the audio's
 # true length, so this embeds the whole file without a separate duration probe.
@@ -63,14 +63,18 @@ def enroll_speaker(
     name: str,
     *,
     is_self: bool = False,
-    threshold: float = DEFAULT_THRESHOLD,
+    threshold: float | None = None,
+    person: str | None = None,
     vault_root: Path | None = None,
 ) -> dict[str, Any]:
     """Embed `audio_path` into a voiceprint and persist/extend the `name` profile.
 
+    `person` names the person page to link (`link_person`); it is checked before the audio is read.
     Raises `EnrollmentError` when the sample can't be embedded (no `speechbrain`/model, or
     undecodable audio). Returns the stored record.
     """
+    root = vault_root or resolve_vault()
+    ref = _person_ref(root, person)
     path = Path(audio_path).expanduser()
     if not path.is_file():
         raise EnrollmentError(f"audio sample not found: {path}")
@@ -80,15 +84,39 @@ def enroll_speaker(
             f"could not compute a voiceprint for {path.name} — is the [diarization] extra "
             f"(speechbrain) installed and the audio readable?"
         )
-    root = vault_root or resolve_vault()
+    return _save(root, name, centroid, threshold=threshold, is_self=is_self, ref=ref)
+
+
+def _person_ref(root: Path, person: str | None) -> str | None:
+    if person is None:
+        return None
+    try:
+        return speaker_links.person_ref(root, person)
+    except speaker_links.LinkRefused as error:
+        raise EnrollmentError(str(error), error.code) from error
+
+
+def _save(
+    root: Path, name: str, centroid: Any, *, threshold: float | None, is_self: bool, ref: str | None,
+) -> dict[str, Any]:
     return voice_profiles.save_profile(
-        voice_profiles.voice_profiles_path(root),
-        name,
-        centroid,
-        threshold=threshold,
-        is_self=is_self,
-        vault_root=root,
+        voice_profiles.voice_profiles_path(root), name, centroid,
+        threshold=threshold, is_self=is_self, entity=ref, vault_root=root,
     )
+
+
+def link_person(name: str, person: str | None, vault_root: Path | None = None) -> str | None:
+    """Link the existing profile `name` to the person page `person`, or remove its link with None.
+
+    Returns the stored ref. Raises `EnrollmentError` when the page is not a person or no profile has the name.
+    """
+    root = vault_root or resolve_vault()
+    ref = _person_ref(root, person)
+    try:
+        speaker_links.set_link(root, name, ref)
+    except speaker_links.LinkRefused as error:
+        raise EnrollmentError(str(error), error.code) from error
+    return ref
 
 
 @dataclass(frozen=True)
@@ -204,17 +232,21 @@ def enroll_from_recording(
     original: Original,
     confirm: Callable[[Sample], bool],
     is_self: bool = False,
-    threshold: float = DEFAULT_THRESHOLD,
+    threshold: float | None = None,
+    person: str | None = None,
     vault_root: Path | None = None,
 ) -> dict[str, Any] | None:
     """Keep the voice behind `label` as the profile `name`; None when the owner does not confirm.
 
     The audio is read, and a voiceprint computed, only after `confirm` returns true for the sample
-    lines. The original must match the SHA-256 that the Source records.
+    lines. The original must match the SHA-256 that the Source records. `person` names the person
+    page to link; it is checked before the owner is asked.
     """
     problem = speaker_names.name_problem(name)
     if problem is not None:
         raise EnrollmentError(problem, "SPEAKER_NAME_INVALID")
+    root = vault_root or resolve_vault()
+    ref = _person_ref(root, person)
     sample = sample_of(page_text, label)
     if not confirm(sample):
         return None
@@ -224,18 +256,112 @@ def enroll_from_recording(
         centroid = voice_embed.embed_spans(audio, list(sample.spans))
     if centroid is None:
         raise EnrollmentError(f"could not compute a voiceprint for {label!r}: is the [diarization] extra installed?", "ENROLL_EMBED_FAILED")
+    return _save(root, name, centroid, threshold=threshold, is_self=is_self, ref=ref)
+
+
+def voice_sample(voice_id: str, vault_root: Path | None = None) -> Sample:
+    """The recurring voice `voice_id` as the owner reads it before keeping it: a few of its lines in each recording."""
+    from . import voice_print_review, voice_prints
+
     root = vault_root or resolve_vault()
-    return voice_profiles.save_profile(
-        voice_profiles.voice_profiles_path(root), name, centroid, threshold=threshold, is_self=is_self, vault_root=root
+    voice = voice_prints.voice(root, voice_id)
+    if voice is None:
+        raise EnrollmentError(f"no stored voice has the id {voice_id!r}; take it from the review item", "VOICE_NOT_FOUND")
+    lines = tuple(
+        f"{recording.path}: {line}" for recording in voice_print_review.heard_in(root, voice) for line in recording.lines
     )
+    return Sample(voice_id, tuple(span for item in voice.prints for span in item.turns), lines[:SAMPLE_LINES])
+
+
+def keep_voice(
+    voice_id: str,
+    name: str,
+    *,
+    confirm: Callable[[Sample], bool],
+    is_self: bool = False,
+    threshold: float | None = None,
+    person: str | None = None,
+    vault_root: Path | None = None,
+) -> dict[str, Any] | None:
+    """Keep the recurring voice `voice_id` as the profile `name`; None when the owner does not confirm.
+
+    A new name enrols a profile from the voice's centroid; an existing profile's name adds it as `save_profile`
+    joins a sample. Each recording that holds the voice then shows `name` through the speaker-name path, with page
+    history, and the voice's prints leave the store. No audio is read: the prints already hold the voiceprint.
+    The reply's `relabelled` lists the recordings renamed and `not_relabelled` each one that was not, with why.
+    """
+    from . import voice_prints
+
+    problem = speaker_names.name_problem(name)
+    if problem is not None:
+        raise EnrollmentError(problem, "SPEAKER_NAME_INVALID")
+    root = vault_root or resolve_vault()
+    ref = _person_ref(root, person)
+    sample = voice_sample(voice_id, root)
+    if not confirm(sample):
+        return None
+    voice = voice_prints.voice(root, voice_id)
+    if voice is None:
+        raise EnrollmentError(f"the voice {voice_id!r} left the store while you were asked", "VOICE_NOT_FOUND")
+    record = _save(root, name, voice.centroid, threshold=threshold, is_self=is_self, ref=ref)
+    relabelled, missed = _relabel(root, voice, name)
+    voice_prints.forget(root, voice_id)
+    return {**record, "relabelled": relabelled, "not_relabelled": missed}
+
+
+def _relabel(root: Path, voice: Any, name: str) -> tuple[list[str], list[dict[str, str]]]:
+    """Rename, in each recording of `voice`, the label whose lines cover most of its print's speech to `name`."""
+    from . import memory_refs, product_invoke
+    from .cli_ops import OpError
+    from .vault import read_guarded_text
+
+    relabelled: list[str] = []
+    missed: list[dict[str, str]] = []
+    for item in voice.prints:
+        try:
+            path = memory_refs.resolve_identifier_read_only(root, item.source_ref)
+            content, _guard = read_guarded_text(root, root / path)
+            text = extraction_parts.whole_text(root, root / path, content)
+        except (memory_refs.ReferenceError, OSError, UnicodeError, ValueError) as error:
+            missed.append({"recording": item.source_ref, "reason": f"the recording could not be read: {error}"})
+            continue
+        label = _label_of(text, item.turns)
+        if label is None:
+            missed.append({"recording": path, "reason": "no speaker label holds most of the voice's turns"})
+            continue
+        if label == name:
+            relabelled.append(path)
+            continue
+        try:
+            product_invoke.invoke_product(
+                "process_media", {"operation": "rename-speakers", "path": path, "renames": {label: name}}, vault_root=root,
+            )
+        except (OpError, ValueError, RuntimeError) as error:
+            missed.append({"recording": path, "reason": str(error)})
+            continue
+        relabelled.append(path)
+    return relabelled, missed
+
+
+def _label_of(text: str, turns: tuple[tuple[float, float], ...]) -> str | None:
+    """The label whose timed lines share the most time with `turns`, when that is more than half of their speech."""
+    shared = speaker_names.shared_time(speaker_names.timed_spans(text), [(start, end, "") for start, end in sorted(turns)])
+    if not shared:
+        return None
+    label, seconds = max(shared.items(), key=lambda item: item[1])
+    return label if 2 * seconds > sum(end - start for start, end in turns) else None
 
 
 def list_speakers(vault_root: Path | None = None) -> list[dict[str, Any]]:
-    """Enrolled-profile summaries (no centroid), sorted by name."""
+    """Enrolled-profile summaries (no centroid), sorted by name, after links to removed pages are dropped."""
     root = vault_root or resolve_vault()
-    return voice_profiles.list_profiles(
-        voice_profiles.voice_profiles_path(root), vault_root=root
-    )
+    speaker_links.drop_gone(root)
+    profiles = voice_profiles.list_profiles(voice_profiles.voice_profiles_path(root), vault_root=root)
+    for profile in profiles:
+        page = speaker_links.linked_page(root, profile["entity"]) if profile["entity"] else None
+        # A link whose page this read cannot open shows its ref, never nothing.
+        profile["person"] = page.title if page is not None else profile["entity"]
+    return profiles
 
 
 def remove_speaker(name: str, vault_root: Path | None = None) -> bool:

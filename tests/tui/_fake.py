@@ -289,9 +289,17 @@ class FakeBackend:
         self._gate("voice_sample", recording=recording, label=label)
         return {"label": label, "spans": 2, "lines": [f"[0:00] [{label}]: Welcome back to the show."]}
 
-    def voice_enroll(self, recording: str, label: str, name: str) -> dict:
-        self._gate("voice_enroll", recording=recording, label=label, name=name)
-        return {"name": name, "samples": 1}
+    def voice_enroll(self, recording: str, label: str, name: str, person: str | None = None) -> dict:
+        self._gate("voice_enroll", recording=recording, label=label, name=name, person=person)
+        return {"name": name, "samples": 1, "person": person}
+
+    def voice_print_sample(self, voice: str) -> dict:
+        self._gate("voice_print_sample", voice=voice)
+        return {"label": voice, "spans": 3, "recordings": 2, "lines": ["talk.md: [0:04] [Speaker B]: Thanks for having me."]}
+
+    def voice_keep(self, voice: str, name: str, person: str | None = None) -> dict:
+        self._gate("voice_keep", voice=voice, name=name, person=person)
+        return {"name": name, "samples": 1, "person": person, "relabelled": 2, "not_relabelled": []}
 
     def doctor_report(self) -> dict:
         self._gate("doctor_report")

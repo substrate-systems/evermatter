@@ -8377,6 +8377,9 @@ _METADATA_ONLY_COMMANDS: frozenset[str] = frozenset(
         # Owner-only face operations: the leaf refuses every caller without unrestricted
         # content authority before it reads anything, so no path it names is withheld from its caller.
         "manage_faces",
+        # Owner-only answers about a recurring voice: the leaf refuses every caller without unrestricted content
+        # authority before it changes anything, and its reply names no page.
+        "manage_voice_prints",
         # Owner-only pack operations: the leaf refuses every caller without unrestricted content authority before it reads anything.
         "manage_packs",
         "process_media",
@@ -8525,6 +8528,9 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "set": "mutation",
         "name": "mutation",
         "delete": "mutation",
+    },
+    ("manage_voice_prints", "action"): {
+        "answer": "mutation",
     },
     ("manage_packs", "action"): {
         "list": "structure",

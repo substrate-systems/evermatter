@@ -148,6 +148,9 @@ class ExtractResult:
     # Why speaker labels that were asked for are missing from `text`, such as the diarizer's own error.
     # None when the text carries them, when none were asked for and when no speech was heard.
     diarization_error: str | None = None
+    # The voice prints this recording stores, as `voice_prints.Candidate` payloads: a list, maybe empty, when
+    # prints are on and the recording was diarized; None when no print was considered, which keeps its old prints.
+    voice_prints: list[dict] | None = None
 
     @property
     def sidecar_text(self) -> str:
@@ -231,6 +234,8 @@ class _ResolvedSpeakerLabels:
     profile_matched: bool
     #: Why no cluster could be compared with the enrolled profiles; None when the comparison ran.
     unavailable: str | None = None
+    #: Names of single turns of clusters that stayed anonymous, by index into the diarization turns.
+    turn_labels: dict[int, str] = field(default_factory=dict)
 
 
 # ---------------- public API ----------------
@@ -928,6 +933,30 @@ class FasterWhisperBackend:
 
         return guarded_segments(), f"faster-whisper:{WHISPER_MODEL}"
 
+    def decode_parts(self, path: Path, parts: list[tuple[float, float, str | None, str | None]]) -> list[str]:
+        """Decode each `(start, end, track, language)` part of `path` alone as a clip: one text per part.
+
+        The parts are lines split at a speaker change; each decodes sequentially in its line's language, so a
+        short clip never needs a batch. A part of a named track gives no text, so its line stays whole: only
+        the first audio stream's lines are split.
+        """
+        from . import media_models
+
+        policy = media_models.model_spec("speech")["faster_whisper"]
+        texts: list[str] = []
+        with runtime_resources.model_execution():
+            model = _get_whisper()
+            audio = _decode_audio_float32(path)
+            for start, end, track, language in parts:
+                if track is not None:
+                    texts.append("")
+                    continue
+                segments, _info, _path, _reason = _start_decoding(
+                    model, policy, audio, language=language, multilingual=False, clips=[(start, end)], unbatched=True,
+                )
+                texts.append(" ".join(seg.text.strip() for seg in segments if seg.text.strip()))
+        return texts
+
     def prewarm(self) -> None:
         _get_whisper()
 
@@ -1220,13 +1249,16 @@ def _transcribe(
         # requirement says a diarization failure MUST NOT break extraction, and inner
         # guards can't cover everything (a mid-run source change once escaped via an
         # unguarded import). Any exception here degrades to the plain transcript.
+        # `found` is set only when the diarizer compared voices: a recording whose voices were not compared keeps
+        # its old prints.
+        prints: dict | None = {} if _prints_wanted(vault_root) else None
         try:
             if timestamps:
                 labeled = _diarize(
-                    path, seg_list, vault_root=vault_root, timestamps=True
+                    path, seg_list, vault_root=vault_root, timestamps=True, asr=asr, prints=prints
                 )
             else:
-                labeled = _diarize(path, seg_list, vault_root=vault_root)
+                labeled = _diarize(path, seg_list, vault_root=vault_root, asr=asr, prints=prints)
         except DiarizationUnavailable as exc:  # `_run_diarization` logged it
             labeled, unlabelled = None, str(exc)
         except Exception as exc:  # noqa: BLE001 — diarization must never break extraction
@@ -1265,6 +1297,7 @@ def _transcribe(
                     speakers=speakers,
                     speaker_verification=speaker_verification,
                     asr=asr,
+                    voice_prints=(prints or {}).get("found"),
                 )
 
     # Timed rendering (EVERMATTER_SEMANTIC_SEGMENTS, default OFF): one line per ASR
@@ -1664,7 +1697,7 @@ def _run_diarization(path: Path) -> list[tuple[float, float, str]]:
 
 
 def _resolve_named_labels(
-    path: Path, turns: list[tuple[float, float, str]], vault_root: Path | None = None
+    path: Path, turns: list[tuple[float, float, str]], vault_root: Path | None = None, prints: dict | None = None
 ) -> _ResolvedSpeakerLabels | None:
     """Resolve raw diarization labels → enrolled speaker names, or None to stay anonymous.
 
@@ -1676,11 +1709,12 @@ def _resolve_named_labels(
     there are no profiles or a cluster has no span long enough to embed. When the embedder
     cannot load, read the audio or embed, or anything else fails, returns no labels with the
     reason in `unavailable`: nothing was compared, so the result must not read as anonymous.
-    Never raises.
+    Never raises. `prints`, when given, receives under "found" the `voice_prints.Candidate` payloads of
+    the speakers that no profile claims, also when nobody is enrolled; it stays empty when no voice was compared.
     """
     try:
-        from . import vault, voice_embed, voice_profiles
-        from .speaker_attribution import attribute_clusters
+        from . import speaker_policy, vault, voice_embed, voice_prints, voice_profiles
+        from .speaker_attribution import attribute_clusters, match_turns
 
         # Prefer the caller's vault (worker/backfill know it); env resolution is the
         # fallback for callers that don't — a CLI run with only --vault would otherwise
@@ -1688,8 +1722,8 @@ def _resolve_named_labels(
         resolved_vault = vault_root if vault_root is not None else vault.resolve_vault()
         store_path = voice_profiles.voice_profiles_path(resolved_vault)
         profiles = voice_profiles.load_profiles(store_path, vault_root=resolved_vault)
-        if not profiles:
-            return None  # nobody enrolled → anonymous, no embedding model loaded
+        if not profiles and prints is None:
+            return None  # nobody enrolled and no print wanted → anonymous, no embedding model loaded
 
         spans_by_label: dict[str, list[tuple[float, float]]] = {}
         first_onset: dict[str, float] = {}
@@ -1698,22 +1732,78 @@ def _resolve_named_labels(
             first_onset[raw] = min(first_onset.get(raw, float("inf")), t_start)
 
         try:
-            centroids = voice_embed.embed_clusters(path, spans_by_label)
+            # One model load and one decode for every cluster and turn: a turn's vector is its span's.
+            span_vectors = voice_embed.embed_turns(path, spans_by_label)
         except voice_embed.EmbedderUnavailable as exc:
             log.warning("speaker attribution unavailable for %s: %s", path.name, exc, exc_info=True)
             return _ResolvedSpeakerLabels(labels={}, profile_matched=False, unavailable=str(exc))
+        centroids = {raw: voice_embed.cluster_mean(vectors) for raw, vectors in span_vectors.items()}
+        policy = speaker_policy.current()
+        position = {raw: 0 for raw in span_vectors}
+        timed_vectors = []
+        for t_start, t_end, raw in turns:
+            timed_vectors.append((t_start, t_end, raw, span_vectors[raw][position[raw]]))
+            position[raw] += 1
+        vectors = [vector for *_span, vector in timed_vectors]
+
+        def keep_prints(speaker_of, claimed, named) -> None:
+            if prints is not None:
+                found = voice_prints.candidates(
+                    turns, vectors, speaker_of=speaker_of, claimed=claimed, named_turns=named, policy=policy,
+                )
+                prints["found"] = [candidate.payload() for candidate in found]
+
         if any(vec is None for vec in centroids.values()):
+            keep_prints({}, (), ())
             return None  # a cluster too short to embed → wholly anonymous (never partially name)
 
-        attributions = attribute_clusters(centroids, first_onset, profiles)
+        attributions = attribute_clusters(centroids, first_onset, profiles, policy=policy)
+        named_turns = match_turns(timed_vectors, attributions, profiles, policy=policy) if profiles else {}
+        keep_prints(
+            {raw: attr.label for raw, attr in attributions.items()},
+            {attr.label for attr in attributions.values() if attr.matched_profile is not None},
+            named_turns,
+        )
+        if not profiles:
+            return None  # nobody enrolled: the transcript stays anonymous, byte for byte
         return _ResolvedSpeakerLabels(
             labels={raw: attr.label for raw, attr in attributions.items()},
-            profile_matched=any(attr.matched_profile is not None for attr in attributions.values()),
+            profile_matched=bool(named_turns)
+            or any(attr.matched_profile is not None for attr in attributions.values()),
+            turn_labels={index: attr.label for index, attr in named_turns.items()},
         )
     except Exception as exc:  # noqa: BLE001 — attribution must never break extraction
         # Nothing was compared, so anonymous would claim that no profile matched.
         log.warning("speaker attribution unavailable for %s", path.name, exc_info=True)
         return _ResolvedSpeakerLabels(labels={}, profile_matched=False, unavailable=type(exc).__name__)
+
+
+def _prints_wanted(vault_root: Path | None) -> bool:
+    """Whether this recording's unnamed voices are stored as prints; any failure to tell means no."""
+    try:
+        from . import vault, voice_prints
+
+        return voice_prints.wanted(vault_root if vault_root is not None else vault.resolve_vault())
+    except Exception:  # noqa: BLE001 - a store that cannot be read stores nothing
+        log.warning("voice prints: could not read whether prints are on; storing none", exc_info=True)
+        return False
+
+
+def _part_decoder(path: Path):
+    """Decode parts of `path` alone with the speech engine, or None when the engine cannot decode a part."""
+    backend = get_transcriber()
+    decode = getattr(backend, "decode_parts", None)
+    if decode is None:
+        return None
+
+    def parts(wanted: list[tuple[float, float, str | None, str | None]]) -> list[str] | None:
+        try:
+            return decode(path, wanted)
+        except Exception:  # noqa: BLE001 - a failed part decode leaves its lines whole
+            log.warning("decoding line parts failed for %s; the lines stay whole", path.name, exc_info=True)
+            return None
+
+    return parts
 
 
 def _diarize(
@@ -1722,8 +1812,12 @@ def _diarize(
     vault_root: Path | None = None,
     *,
     timestamps: bool = False,
+    asr: AsrFacts | None = None,
+    prints: dict | None = None,
 ) -> tuple[str, list[dict], str] | None:
     """Label ASR segments with speakers and render `[Speaker A]: …` (or `[<name>]: …`) turns.
+
+    `prints`, when given, receives under "found" the voice prints of the speakers that no profile names.
 
     Maps each whisper segment to the diarization speaker whose turn overlaps it most, relabels
     raw `SPEAKER_00/01/…` to first-appearance `Speaker A/B/…`, and merges consecutive
@@ -1740,10 +1834,12 @@ def _diarize(
         return None
 
     # Optional named layer: raw cluster label → enrolled name (or None → stay anonymous).
-    resolved = _resolve_named_labels(path, turns, vault_root=vault_root)
+    resolved = _resolve_named_labels(path, turns, vault_root=vault_root, prints=prints)
+    turn_labels: dict[int, str] = {}
     if isinstance(resolved, _ResolvedSpeakerLabels):
         # Unavailable keeps the anonymous labels in the text: the turns are still real.
-        resolved_labels = resolved.labels or None
+        resolved_labels = dict(resolved.labels) or None
+        turn_labels = resolved.turn_labels
         verification = (
             "unavailable"
             if resolved.unavailable is not None
@@ -1756,12 +1852,31 @@ def _diarize(
         verification = "profile-matched" if resolved else "anonymous"
 
     # Assignment, label naming and rendering live in one function, shared with attached results.
-    from .speaker_assignment import Turn, label_transcript
+    from . import speaker_policy
+    from .speaker_assignment import Turn, label_transcript, split_lines
 
-    labelled = label_transcript(
+    names = dict(resolved_labels or {})
+    labelled_turns = []
+    for index, (t_start, t_end, raw) in enumerate(turns):
+        # A named turn of an anonymous cluster keeps its own key, so only that turn takes the name.
+        key = f"{raw}#turn{index}" if index in turn_labels else raw
+        if index in turn_labels:
+            names[key] = turn_labels[index]
+        labelled_turns.append(Turn(t_start, t_end, key))
+    splits = split_lines(
         seg_list,
-        [Turn(t_start, t_end, raw) for t_start, t_end, raw in turns],
-        resolved_labels=resolved_labels,
+        labelled_turns,
+        speaker_of=lambda turn: names.get(turn.label, turn.label),
+        min_split_seconds=speaker_policy.current().min_split_seconds,
+        decode_parts=_part_decoder(path),
+        language=asr.language if asr is not None else None,
+    )
+    if asr is not None:
+        asr.lines_split, asr.lines_left_whole = splits.split, splits.left_whole
+    labelled = label_transcript(
+        splits.segments,
+        labelled_turns,
+        resolved_labels=names or None,
         timed=timestamps or _semantic_segments_enabled(),
         require_timed=timestamps,
         description=path.name,

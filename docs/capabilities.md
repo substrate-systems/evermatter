@@ -59,6 +59,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | manage_faces | Direct inputs | manage_faces |
 | manage_memory_file | Direct inputs | manage_memory_file |
 | manage_packs | Direct inputs | manage_packs |
+| manage_voice_prints | Direct inputs | manage_voice_prints |
 | memory_settings | Direct inputs | memory_settings |
 | observe_memory | Direct inputs | observe_memory |
 | plan_memory | Direct inputs | plan_memory |
@@ -128,6 +129,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | govern_memory | 2 | MCP, REST, CLI | write | yes | operation | - | operation*, session_action, documents, selector_paths, intent, ttl_seconds, target_ceiling, duration, proposal_id, scope, grant_id, scope_ids, audience, ceiling, token, authorization_session, purpose, duration_seconds, rule_ids, path, paths, backfill_action, companion_input, vocabulary_request_id, raw_release, response_detail | Manage opt-in confidential access policy. |
 | approve_procedure | 1 | MCP, REST, CLI | write | no | - | - | action*, ref, expected_version, response_detail | Approve, revoke or quarantine the owner's approval of a procedure page. |
 | manage_faces | 1 | MCP, REST, CLI | write | no | - | - | action*, state, thresholds, page, limit, cursor, group, person, face, name, clear, response_detail | Read or change the owner's face search: status, on or off, thresholds, names, delete. |
+| manage_voice_prints | 1 | MCP, REST, CLI | write | no | - | - | action*, voice, answer, name, response_detail | Relay the owner's answer about a recurring unknown voice: not now, ignore or forget. |
 | manage_packs | 1 | MCP, REST, CLI | write | no | - | - | action*, cursor, source, resolutions, plan_id, pack, selection, accept, to, response_detail | List, preview, install, upgrade, disable, enable or export a domain pack: collections, skills and vocabulary that the vault then owns. |
 | read_agenda | 1 | REST | read | no | - | read_agenda | - | Read the whole agenda of the owner's store collections in one reply, for a script. |
 | manage_memory_file | 2 | MCP, REST, CLI | write | yes | - | create_file, list_directory, move_file, delete, append_to_file, list_trash, recover_from_trash | operation, path, content, frontmatter, overwrite, allow_curated, kind, parents, recursive, include_hidden, old_path, new_path, source_kind, domain, artifact_path, reason, update_wikilinks, confirm, force_orphan, force_superseded, expected_dead_inbound, trash_path, restore_path, date, validate_only, draft_id, draft_hash, draft_token, semantic_transition_token, relation_disposition, relation_review_hash, relation_review_reason, promotion_reason, preview_digest, preview_run_id, cursor, sensitivity, revert_record, expected_hash, fields, response_detail | Manage files when typed tools do not fit. |

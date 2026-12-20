@@ -112,6 +112,9 @@ DEFAULT_ATTENTION_CATEGORIES: tuple[str, ...] = (
     # After the page-level backlogs: one item for the whole vault, however many pages drift,
     # so it cannot flood the queue it joins.
     "name_drift",
+    # Raised only from the owner's opted-in voice prints, one item per recurring voice; a vault with prints off
+    # never sees it.
+    audit_module.RECURRING_UNKNOWN_VOICE,
 )
 # Registered — selectable via `categories` — but deliberately NOT default,
 # because these read old fields that a long-lived vault can already hold a large
@@ -1226,17 +1229,23 @@ def _resolve_item_by_ref(
 
 
 def held_pack_item(vault_root: Path, finding: AuditFinding, *, today=None) -> AttentionItem:
+    item = item_for_finding(vault_root, finding, today=today)
+    if item is None:
+        raise ValueError("REVIEW_ITEM_NOT_FOUND: no current held part for this review item")
+    return item
+
+
+def item_for_finding(vault_root: Path, finding: AuditFinding, *, today=None) -> AttentionItem | None:
+    """The review item of one finding, with its id and review state, without a whole-vault pass; None when hidden."""
     now = dt.datetime.now(dt.UTC)
     payload = _review_state_payload(vault_root)
-    categories = {HOLD_REVIEW_CATEGORY}
+    categories = {finding.category}
     excluded, annotations = _excluded_families(payload, requested=categories, state="all")
     report = _apply_review_state(
         vault_root, _rank(_reviewable(vault_root, [finding], excluded=excluded, now=now), categories=categories, limit=1),
         state="all", limit=1, today=today or now.date(), payload=payload, annotations=annotations, record_surfacing=False,
     )
-    if not report.items:
-        raise ValueError("REVIEW_ITEM_NOT_FOUND: no current held part for this review item")
-    return report.items[0]
+    return report.items[0] if report.items else None
 
 
 def _quiet_offers(

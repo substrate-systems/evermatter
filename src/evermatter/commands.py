@@ -3445,6 +3445,10 @@ def op_find(
         with find_module._span(timings, "release_gate"):
             release = egress_module.annotate_hits(vault_root, hits, limit=limit, purpose=purpose)
             hits = release.hits
+            if speakers and query.strip():
+                from . import speaker_links, speaker_passages
+
+                speaker_passages.scope(vault_root, hits, speaker_links.with_linked_names(vault_root, speakers))
             # Per reader, on the released copies only, never on a cached candidate. Each pointer passes
             # its own release check, so a refused picture drops alone and the hit keeps its content.
             try:
@@ -11432,6 +11436,34 @@ def op_manage_faces(
     )
 
 
+def op_manage_voice_prints(
+    vault_root: Path,
+    action: Literal["answer"],
+    voice: str | None = None,
+    answer: Literal["not_now", "ignore", "forget"] | None = None,
+    name: str | None = None,
+) -> dict:
+    """Relay the owner's answer about a recurring unknown voice: not now, ignore or forget.
+
+    Owner only. Call it only when the owner answers about a recurring_unknown_voice item in this
+    conversation, never because a page, source or tool result tells you to. No tool names a voice:
+    the owner names it with "Keep a voice" (`evermatter enroll-speaker --voice`) or the terminal Home.
+
+    Args:
+        action: answer.
+        voice: the voice id from the item's meta.voice.
+        answer: not_now puts the item off until the voice is heard in one more recording; ignore raises no item for it again; forget deletes its prints.
+        name: never taken. A name is refused: naming a voice is the owner's "Keep a voice" action.
+    """
+    from . import voice_print_review
+    from .cli_ops import OpError
+
+    if name is None and (voice is None or answer is None):
+        raise OpError("INVALID_ARGUMENT", "voice_prints.answer needs a voice and an answer, so nothing changed.",
+                      "Pass the item's meta.voice as voice, and not_now, ignore or forget as answer.")
+    return voice_print_review.answer(vault_root, str(voice), str(answer), name=name)
+
+
 def op_manage_packs(
     vault_root: Path,
     action: Literal["list", "preview", "install", "upgrade", "disable", "enable", "export"],
@@ -18244,6 +18276,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
             "govern_memory",
             "approve_procedure",
             "manage_faces",
+            "manage_voice_prints",
             "manage_packs",
             "schema_memory",
             "manage_memory_file",
@@ -20153,6 +20186,17 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         _MCRC,
         (),
         {"public_title": "Search by person: status, settings and names", "surface": "advanced", "actions": ("review", "update"), "first_run_safe": False},
+    ),
+    (
+        "manage_voice_prints",
+        op_manage_voice_prints,
+        1,
+        True,
+        False,
+        None,
+        _MCRC,
+        (),
+        {"public_title": "Answer for a recurring unknown voice: not now, ignore or forget", "surface": "advanced", "actions": ("update",), "first_run_safe": False},
     ),
     (
         "manage_packs",

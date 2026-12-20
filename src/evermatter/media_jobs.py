@@ -428,6 +428,14 @@ def _validated_result_payload(kind: str, payload: object) -> dict[str, object] |
                     if len(clean_speakers) > 64:
                         return None
             result["speakers"] = clean_speakers
+        found = payload.get("voice_prints")
+        if found is not None:
+            from . import voice_prints
+
+            checked_prints = voice_prints.checked_payload(found)
+            if checked_prints is None:
+                return None
+            result["voice_prints"] = checked_prints
         return result
     if kind == "offload":
         return {}  # the parent offloads the original itself; the claim's identity says which bytes
