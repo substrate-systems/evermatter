@@ -279,6 +279,44 @@ def test_a_managed_save_advances_the_activation_index_from_the_followers_paths(
     assert index.freshness_stamp() == working_set_runtime.name_lookup_stamp(read.recall_checkpoint(root, "kb"))
 
 
+
+def test_a_save_during_the_index_pass_leaves_one_rerun_at_the_newest_stamp(
+    model_vault, writer, monkeypatch,  # noqa: F811
+):
+    """A save that publishes while the slot runs the index pass must not be lost, and must not queue one pass each."""
+    from evermatter import working_set_index, working_set_runtime
+
+    root = model_vault
+    working_set_index.WorkingSetIndex(root).rebuild()
+    settled(root)
+    monkeypatch.setattr(working_set_runtime, "_managed", lambda: True)
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "0.5")
+    warm = working_set_runtime._warm_index
+    entered, release, stamps = threading.Event(), threading.Event(), []
+
+    def held_first(vault_root, stamp, stop):
+        stamps.append(stamp)
+        if len(stamps) == 1:
+            entered.set()
+            assert release.wait(30)
+        return warm(vault_root, stamp, stop)
+
+    monkeypatch.setattr(working_set_runtime, "_warm_index", held_first)
+    state = crm._vault(root)
+    state.idle.clear()
+    put(writer, GAMMA, page("Gamma"))
+    assert entered.wait(30)
+    state.idle.clear()
+    put(writer, DELTA, page("Delta"))
+    assert state.idle.wait(30)
+    release.set()
+    working_set_runtime.join_builds(root)
+
+    newest = working_set_runtime.name_lookup_stamp(read.recall_checkpoint(root, "kb"))
+    assert len(stamps) == 2 and stamps[-1] == newest
+    assert working_set_index.WorkingSetIndex(root).freshness_stamp() == newest
+
+
 def live_rows_with_stamp(model):
     return {path: model.page(path) for path in model.ids if model.page_id(path) is not None}
 
