@@ -143,13 +143,21 @@ NetBird address stays private:
   cluster entry;
 - `tls-server-name: kubernetes`, a name in the K3s serving certificate by
   default, because the NetBird address is not;
-- `proxy-url: socks5://127.0.0.1:21080`, the workstation's NetBird listener.
-  TLS runs end to end through it, so the listener never sees the token.
+- the route for the workstation class in the reader registry. A user-space
+  client needs its registered loopback SOCKS5 listener as `proxy-url`.
+  A native client uses the NetBird interface and omits `proxy-url`.
+  Both routes verify the server certificate.
 
 The NetBird account policy admits TCP 6443 only from the administrator group to
 the server, and UFW on the server admits 6443 only on `wt0` (the K3s role's
 `Evermatter K3s API over NetBird` rule). Do not expose the API publicly or turn
 off certificate checks to make the steps below pass.
+
+Check all effective policies and memberships for the server, including
+overlapping groups. Verify that the public address refuses or drops TCP 6443.
+Where available, repeat the negative probe from an authorised non-administrator peer.
+Use the read command from the workstation check. On a native route, run
+the following checks in a shell without `HTTPS_PROXY` or `https_proxy`.
 
 1. Let the workstation tooling install the kubeconfig with mode `600`, owned by the workstation user; other users cannot read it.
 2. Set `READER_KUBECONFIG` to the installed file's path, then select it; routine commands then use the reader, not `~/.kube/config`.
@@ -199,6 +207,8 @@ create pods
 CHECKS
 )
 ```
+
+4. In a cell namespace, check `get` and `create` with `auth can-i` on `pods --subresource=exec`. Expect `no` for each.
 
 Keep the admin kubeconfig on the node, owned by root with mode `600`.
 Full Helm changes and CSR approval remain admin actions; the reader cannot do either.

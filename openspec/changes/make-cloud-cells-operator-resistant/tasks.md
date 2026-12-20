@@ -44,9 +44,10 @@ These tasks stay open until their named live evidence exists.
     - a contract test that every rule admitting 6443 names an interface or a source;
     - the UFW rule on `wt0` in the K3s role;
     - the NetBird group and policy for TCP 6443 in the substrate-infra administration root;
-    - the workstation registry row and its loopback proxy, in the workstation reader tooling, maintained outside this repository.
+    - the workstation registry row and its native or loopback SOCKS5 route, in the workstation reader tooling maintained outside this repository.
 
     Evidence: on the pinned K3s, the rehearsed issue block yields a token that reads pods and logs through `tls-server-name: kubernetes`, and is denied Secrets, exec and writes; after its Secret is deleted, new requests fail within 15 seconds. Live, from each administrator workstation: the installed reader lists pods in every namespace, and is denied Secrets and a server-side dry-run delete. A TCP probe of the node's public address on 6443 does not connect, and the applied NetBird policy names only the administrator group as its source.
+    Live evidence also needs these checks. Authorisation denies both get and create on pods/exec in a cell namespace. Every effective NetBird policy and group membership for that server is checked, and only the administrator group may initiate TCP 6443 connections. Where an authorised non-administrator peer is available, it cannot connect.
 - [ ] 4.4 Make node SSH accept only presence-checked `-sk` keys, or certificates that certify one. Issue break-glass only inside such a session. Evidence: a login without the authenticator is refused, and a break-glass issue from a non-admin session fails.
 - [ ] 4.5 Inventory every admin-tier credential with its permissions and its side of the D6 boundary:
   - operator and recovery credentials (SSH keys, the operator's provider API token, Terraform state and backend credentials, snapshot restore credentials, escrowed server token and CA material, the escrow identity);

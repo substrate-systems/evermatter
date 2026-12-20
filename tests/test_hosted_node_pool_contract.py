@@ -1580,6 +1580,37 @@ def test_the_api_rule_uses_the_netbird_interface_that_the_base_role_admits_ssh_o
     assert _yaml(K3S_ROLE / "defaults/main.yml")["k3s_api_netbird_interface"] == base["base_netbird_interface"]
 
 
+@pytest.mark.parametrize(
+    "interface,accepted",
+    [("wt0", True), ("   ", False), ("wt0\n", False)],
+)
+def test_netbird_api_rule_requires_a_literal_interface(
+    tmp_path: Path, interface: str, accepted: bool
+) -> None:
+    if ANSIBLE_PLAYBOOK is None:
+        pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
+    check = next(
+        task["ansible.builtin.assert"]
+        for task in _yaml(K3S_ROLE / "tasks/firewall.yml")
+        if task["name"] == "Require a NetBird interface for the K3s API rule"
+    )
+    play = tmp_path / "netbird-interface.yml"
+    playbook = [{
+        "hosts": "localhost",
+        "gather_facts": False,
+        "vars": {"k3s_api_netbird_interface": interface},
+        "tasks": [{"ansible.builtin.assert": check}],
+    }]
+    play.write_text(yaml.safe_dump(playbook), encoding="utf-8")
+    result = subprocess.run(
+        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL,
+    )
+    assert (result.returncode == 0) == accepted, result.stdout + result.stderr
+    if not accepted:
+        assert check["fail_msg"] in result.stdout, result.stdout + result.stderr
+
+
 # --- Ansible: removal --------------------------------------------------------
 
 
