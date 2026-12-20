@@ -27,6 +27,7 @@ import logging
 import os
 import threading
 import time
+from bisect import bisect_left
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from dataclasses import dataclass, field, replace
@@ -35,7 +36,7 @@ from typing import Any, NamedTuple
 
 from rpds import HashTrieMap, HashTrieSet
 
-from . import change_journal
+from . import catalogue_statistics, change_journal
 from .governance.principal import owner_local_thread
 
 log = logging.getLogger(__name__)
@@ -219,6 +220,7 @@ class Model:
     id_epoch: object = field(default_factory=object, compare=False, repr=False)
     declarations: HashTrieMap = field(default_factory=HashTrieMap, repr=False)
     ownership_paths: HashTrieMap = field(default_factory=HashTrieMap, repr=False)
+    corpus: catalogue_statistics.Corpus | None = field(default=None, repr=False)
 
     def page_id(self, path: str) -> int | None:
         """The page's ID while it is live in this generation, else None."""
@@ -492,6 +494,19 @@ class Record(NamedTuple):
 _LOCAL = Record()
 
 
+class _Ranked(NamedTuple):
+    """The counts include these live IDs. They never decide admission on a later request."""
+
+    counts: catalogue_statistics.Counts
+    live: frozenset[int]
+
+    def update(self, model: Model, scope: str, *, remove=(), add=()) -> catalogue_statistics.Counts:
+        corpus = model.corpus
+        removed = (model.pages.get(i).path for i in remove)
+        added = (model.pages.get(i).path for i in add)
+        return self.counts.changed(remove=corpus.scoped(removed, scope), add=corpus.scoped(added, scope))
+
+
 @dataclass(frozen=True, slots=True)
 class _Selection:
     """The admitted IDs and IDs that still need a decision for a candidate source."""
@@ -500,12 +515,26 @@ class _Selection:
     pending: HashTrieSet
     source: tuple[str, ...] | None = None
     identity: object = field(default_factory=object)
+    # A key may serve several lanes. Only the scopes that asked for ranking maintain counts.
+    counts: dict[str, _Ranked] = field(default_factory=dict, compare=False)
+
+    def resolved(self, model: Model, kept: HashTrieMap, pending: HashTrieSet) -> _Selection:
+        if kept is self.kept:
+            return replace(self, pending=pending)
+        counts = {}
+        if model.corpus is not None and self.counts:
+            entered = {i for i in self.pending if i in kept}
+            for scope, base in self.counts.copy().items():
+                added = entered - base.live
+                updated = base.update(model, scope, add=added) if added else base.counts
+                counts[scope] = _Ranked(updated, base.live - entered)
+        return _Selection(kept, pending, self.source, counts=counts)
 
 
 class AdmittedSet(Set[str]):
     """A request's admitted IDs, with live verdicts applied only to this handle."""
 
-    __slots__ = ("model", "admission_key", "_kept", "_table", "key")
+    __slots__ = ("model", "admission_key", "_kept", "_table", "_selection", "key")
 
     def __init__(
         self, model: Model, key: tuple, selection: _Selection, live: dict[int, Any], table: Verdicts,
@@ -513,6 +542,7 @@ class AdmittedSet(Set[str]):
         self.model = model
         self.admission_key = key
         self._table = table
+        self._selection = selection
         self._kept = selection.kept.update(live.items()) if live else selection.kept
         # A live page can change membership without moving the generation. The cache key holds no model or proof.
         self.key = (selection.identity, frozenset(live))
@@ -533,6 +563,24 @@ class AdmittedSet(Set[str]):
 
     def page_ids(self) -> Iterable[int]:
         return self._kept.keys()
+
+    def statistics(self, scope: str) -> Any:
+        """Adjust the counts for this request's independently decided live pages."""
+        corpus = self.model.corpus
+        if corpus is None:
+            return None
+        counts = self._selection.counts
+        live = self.key[1]
+        base = counts.get(scope)
+        if base is None:
+            updated = corpus.admitted(self, scope)
+        elif base.live != live:
+            updated = base.update(self.model, scope, remove=base.live - live, add=live - base.live)
+        else:
+            return base.counts.statistics()
+        # Concurrent requests can replace this hint. The figures and the IDs they include travel together.
+        counts[scope] = _Ranked(updated, live)
+        return updated.statistics()
 
     def entry(self, path: str) -> Any:
         entries = self._kept.get(self.model.page_id(path))
@@ -656,7 +704,7 @@ class Verdicts:
         for path in record.paths:
             self.dependants = _without_id(self.dependants, path, page_id)
 
-    def carried(self, changed_ids: Iterable[int], changed: Iterable[str], moved: frozenset[str]) -> Verdicts:
+    def carried(self, model: Model, changed_ids: Iterable[int], changed: Iterable[str], moved: frozenset[str]) -> Verdicts:
         """This table at the next generation: every verdict kept except those that the commit may change.
 
         It drops the changed pages, the pages whose verdicts read a changed path, the pages whose records name a
@@ -681,12 +729,18 @@ class Verdicts:
             following.states = following.states.discard(page_id)
             following.entries = following.entries.discard(page_id)
             following._unindex(page_id)
-        if selection is not None and selection.source is None:
+        if selection is not None:
             kept, pending = selection.kept, selection.pending
+            removed = {i for i in dropped if i in kept}
             for page_id in dropped:
                 kept = kept.discard(page_id)
                 pending = pending.insert(page_id)
-            following.selection = _Selection(kept, pending)
+            counts = selection.counts.copy()
+            for scope, base in counts.items():
+                affected = removed | (dropped & base.live)
+                if affected:
+                    counts[scope] = _Ranked(base.update(model, scope, remove=affected), base.live - dropped)
+            following.selection = _Selection(kept, pending, selection.source, counts=counts)
         return following
 
 
@@ -695,7 +749,7 @@ def _carried(model: Model, ids: HashTrieMap, changed: frozenset[str], moved: fro
     with model.verdicts_lock:
         tables = tuple(model.verdicts.items())
     changed_ids = [found for path in changed if (found := ids.get(path)) is not None]
-    return {key: table.carried(changed_ids, changed, moved) for key, table in tables}
+    return {key: table.carried(model, changed_ids, changed, moved) for key, table in tables}
 
 
 def _table(model: Model, key: tuple) -> Verdicts:
@@ -1007,9 +1061,7 @@ def task_entries(
                         kept = kept.insert(page_id, entries)
                     with table.lock:
                         table._index(page_id, record)
-    selection = _Selection(
-        kept, pending, identity=selection.identity if kept is selection.kept else object(),
-    )
+    selection = selection.resolved(model, kept, pending)
     with table.lock:
         table.selection = selection
     vault = _vault(vault_root)
@@ -1024,21 +1076,30 @@ def _joined(first: Record | None, second: Record | None) -> Record | None:
 
 def admitted_handle(
     vault_root: Path, keyed_request: tuple[Model, tuple], leg: Any, scope: str, candidates: tuple[str, ...],
+    projection_key: tuple,
 ) -> AdmittedSet | None:
     """Admit the lexical recall projection without walking it again at this generation."""
     from .collection_store import connection
     from .published_admission import deciding
 
     model, key = keyed_request
-    slot = ("recall", scope, *key)
+    slot = ("recall", scope, projection_key, *key)
     table = _table(model, slot)
     selection = table.selection
-    if selection is None or selection.source is not candidates:
+    if selection is None:
         ids = [model.page_id(path) for path in candidates]
         if None in ids:
             _vault(vault_root).count(GENERATION_MISMATCH)
             return None
         selection = _Selection(HashTrieMap(), HashTrieSet(ids), candidates)
+    elif selection.source is not candidates or selection.pending:
+        # Access and scope are in the key. Only journaled paths can enter or leave this ordered projection.
+        def candidate(page_id: int) -> bool:
+            page = model.pages.get(page_id)
+            index = bisect_left(candidates, page.path)
+            return page.live and index < len(candidates) and candidates[index] == page.path
+
+        selection = replace(selection, source=candidates, pending=HashTrieSet(i for i in selection.pending if candidate(i)))
     if not selection.pending:
         with table.lock:
             table.selection = selection
@@ -1054,16 +1115,17 @@ def admitted_handle(
         leg_table = None if part == ALL else _table(model, ("leg", part, key[-1]))
         for path, allowed in verdicts.items():
             page_id = paths[path]
-            state = ADMITTED if leg_table is None else leg_table.kept(page_id)[0]
+            state, record = (ADMITTED, _LOCAL) if leg_table is None else leg_table.kept(page_id)
             if state == UNDECIDED:
                 pending = pending.insert(page_id)
                 if allowed:
                     live[page_id] = True
-            elif allowed:
-                kept = kept.insert(page_id, True)
-    selection = _Selection(
-        kept, pending, candidates, selection.identity if kept is selection.kept else object(),
-    )
+            else:
+                if allowed:
+                    kept = kept.insert(page_id, True)
+                with table.lock:
+                    table._index(page_id, record)
+    selection = selection.resolved(model, kept, pending)
     with table.lock:
         table.selection = selection
     vault = _vault(vault_root)
@@ -1307,7 +1369,10 @@ def _advance(vault: _Vault) -> None:
             for path, found in _grouped(rows.rows).items():
                 entries = entries.insert(path, found)
         revisions = {row[0]: row for row in ownership.declaration_revisions(view.connection, moved)} if moved else {}
-        _publish(vault, _patched(vault.root, model, now, changed, moved, lexical_rows, held, entries, revisions))
+        following = _patched(vault.root, model, now, changed, moved, lexical_rows, held, entries, revisions)
+        if model.corpus is not None:
+            following = replace(following, corpus=model.corpus.patched(view.connection, changed))
+        _publish(vault, following)
     if vault.model is not None and vault.model.compaction_due():
         _compact(vault, vault.model)
 
@@ -1554,6 +1619,7 @@ def _bulk_load(vault: _Vault, view: Any, values: tuple[tuple[str, str], int, cha
                 HashTrieMap({path: index for index, path in enumerate(paths)}), pages,
                 HashTrieMap(entries), 0, frozenset(paths), frozenset(), _bytes(paths, entries),
                 declarations=declarations, ownership_paths=ownership_paths,
+                corpus=catalogue_statistics.Corpus.load(view.connection),
             ))
     finally:
         with vault.lock:

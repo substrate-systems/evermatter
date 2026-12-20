@@ -4338,7 +4338,7 @@ CATALOGUE_RANKING_CONTRACT_VIOLATION = "catalogue_ranking_withheld_row"
 
 @dataclass(frozen=True, slots=True)
 class _AdmittedStatisticsEntry:
-    fingerprint: bytes
+    fingerprint: bytes | None
     statistics: Any
     representatives: Mapping[int, str] | None = None
     occurrences: Mapping[str, tuple[tuple[int, str, str], ...]] | None = None
@@ -4836,6 +4836,7 @@ class _AdmittedRecallRows:
     emitted_parents: Mapping[str, str | None]
     carry_candidates: tuple[str, ...]
     outside_carry: tuple[str, ...]
+    projection_key: tuple
     #: Whether the live access policy withheld a row of the scope that the snapshot still holds
     #: (store mode, until a pass re-derives the rows after a policy change).
     withheld: bool = False
@@ -13748,6 +13749,14 @@ class LexicalStore:
             cached = self._kept_statistics(_PAGE_STATISTICS, key)
             if cached is not None:
                 return cached, generation
+            if handle is not None and handle.model.corpus is not None and (
+                handle.model.generation.lexical == _journal_position(conn)
+            ):
+                from .bm25 import CorpusPostings
+
+                postings = CorpusPostings({}, catalogue=(handle.model.ids, handle.model.corpus.documents))
+                entry = _AdmittedStatisticsEntry(None, handle.statistics(scope), postings=postings)
+                return self._keep_statistics(_PAGE_STATISTICS, key, entry, lambda held, _: held == key), generation
             if ordered is None:
                 ordered = sorted(admitted_paths)
             col = "in_vault" if scope == "vault" else "in_kb"
@@ -13845,7 +13854,7 @@ class LexicalStore:
             # The request's generation and key, or None (counted by reason in status) when today's path serves.
             keyed = catalogue_read_model.keyed(self.vault_root, (leg,))
             served = None if keyed is None else catalogue_read_model.admitted_handle(
-                self.vault_root, keyed, leg, scope, candidates,
+                self.vault_root, keyed, leg, scope, candidates, rows.projection_key,
             )
             parity = catalogue_read_model.mode() == catalogue_read_model.PARITY
             admission = admission_of(context.visible) if served is None or parity else None
@@ -13883,6 +13892,7 @@ class LexicalStore:
                     if outside_key is not None:
                         outside = catalogue_read_model.admitted_handle(
                             self.vault_root, outside_key, context.visible, f"outside:{scope}", rows.outside_carry,
+                            rows.projection_key,
                         )
                 finding_holds = (
                     len(outside) == len(rows.outside_carry) if outside is not None
@@ -15826,7 +15836,7 @@ class LexicalStore:
         withholds those rows, and its fingerprint keys the cache, so no reader of these rows (the
         recall projection, the resolver, a request's admitted set) serves one in that window.
         """
-        indexable = None
+        indexable = fingerprint = None
         key = (scope, *snapshot)
         if self._reads_store():
             from . import access
@@ -15847,7 +15857,9 @@ class LexicalStore:
                     other = "kb" if scope == "vault" else "vault"
                     with call_spans.span("lexical.resolver_entries", {}) as measured:
                         # One state at the snapshot fills this scope and the other one: a request reads both.
-                        fetched = self._catalogue_rows(conn, snapshot).pages
+                        catalogue = self._catalogue_rows(conn, snapshot)
+                        fetched = catalogue.pages
+                        projection_key = (catalogue.context, fingerprint)
                         filled = {}
                         for name, in_scope_of in (
                             ("vault", operator.attrgetter("in_vault")), ("kb", operator.attrgetter("in_kb")),
@@ -15866,7 +15878,7 @@ class LexicalStore:
                             filled[name] = _AdmittedRecallRows(
                                 tuple(entries), frozenset(path for path, _title in entries),
                                 MappingProxyType(parents), tuple(candidates), tuple(outside),
-                                withheld,
+                                projection_key, withheld,
                             )
                         rows = filled["vault" if scope == "vault" else "kb"]
                         measured["rows"] = len(rows.entries)

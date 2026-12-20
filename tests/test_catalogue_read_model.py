@@ -905,3 +905,50 @@ def test_live_keys_past_the_bound_drop_the_least_recently_read(store_served, mon
     first, second, third = (crm._table(model, ("leg", ("probe", index), ())) for index in range(3))
     assert first not in model.verdicts.values() and {second, third} <= set(model.verdicts.values())
     assert len(model.verdicts) == 2
+
+
+def test_a_page_edit_updates_only_its_terms_and_keeps_the_admitted_ranking(store_served, monkeypatch):
+    from evermatter import bm25, catalogue_statistics, lexstore
+    from evermatter.governance import egress
+
+    root = store_served
+    store = lexstore.get_store(root)
+    tokens = bm25.tokenize("ferry harbour ferry lighthouse tide", query=True)
+
+    def ranking():
+        with request_scope(owner_principal()), read.request_snapshot(root), store._query_connection() as conn:
+            visible = egress.release_walk_filter(root)
+            context = lexstore.RequestQueryContext(root, visible, None, caller_release=True)
+            admitted = store._request_admitted_paths(conn, context)
+            assert isinstance(admitted, crm.AdmittedSet)
+            assert GAMMA in admitted
+            actual = store._bm25_query(conn, tokens, 20, "kb", admitted_paths=admitted)
+            expected = store._bm25_query(conn, tokens, 20, "kb", admitted_paths=set(admitted))
+            assert actual and [path for path, _ in actual] == [path for path, _ in expected]
+            assert [score for _, score in actual] == pytest.approx(
+                [score for _, score in expected], rel=1e-9, abs=1e-15,
+            )
+            return admitted, actual
+
+    store_commit(root, puts=(write.PagePut(GAMMA, page("Gamma")),))
+    settled(root)
+    first, before = ranking()
+    old = first.statistics("kb")
+    counted = []
+    change = catalogue_statistics.Counts.changed
+
+    def observe(self, *, remove=(), add=()):
+        remove, add = tuple(remove), tuple(add)
+        counted.extend((*remove, *add))
+        return change(self, remove=remove, add=add)
+
+    monkeypatch.setattr(catalogue_statistics.Counts, "changed", observe)
+    ranking()
+    assert not counted
+    store_commit(root, puts=(write.PagePut(GAMMA, page("Gamma", "A lighthouse tracks the tide, tide, tide.")),))
+    settled(root)
+    second, after = ranking()
+    assert before != after
+    assert first.statistics("kb") == old
+    assert first.model.corpus.documents[GAMMA] != second.model.corpus.documents[GAMMA]
+    assert set(counted) == {handle.model.corpus.documents[GAMMA] for handle in (first, second)}

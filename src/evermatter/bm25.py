@@ -57,6 +57,8 @@ from . import freshness, recall_policy, text_scripts
 if TYPE_CHECKING:
     import numpy as np
 
+    from .catalogue_statistics import Document
+
     WordPosting = tuple[int, int] | np.ndarray
     _PostingBuilder = tuple[int, int] | dict[int, int]
 
@@ -424,8 +426,8 @@ class CorpusStatistics:
 
     It keeps only what scoring a candidate needs, so a retained copy costs one
     vocabulary-sized mapping rather than every document's term counts. The idf
-    floor's average sums in the library's first-seen order of the words, so every
-    score matches it exactly; the document frequencies are only looked up.
+    floor sums in the library's first-seen order unless the caller supplies
+    the sum from a frequency histogram.
     """
 
     pages: int
@@ -449,15 +451,14 @@ class CorpusStatistics:
 
     @classmethod
     def from_counts(
-        cls, pages: int, length: int, frequency: dict[str, int], terms_sum: float | None = None
+        cls, pages: int, length: int, frequency: Mapping[str, int], terms_sum: float | None = None
     ) -> CorpusStatistics:
         """The figures of a corpus of `pages` documents with `length` tokens in all.
 
         The idf floor averages `idf_term` over the words in the order `of` gives, which is the first-seen
         order of the words over the documents sorted by path; another order gives a different last bit.
         Without `terms_sum`, `frequency` holds each word's document count in that order. A caller that
-        keeps the terms in that order passes their `idf_sum` as `terms_sum`, and `frequency` is then only
-        looked up.
+        provides `terms_sum` chooses the summation order. The catalogue read model sums by frequency bin.
         """
         if terms_sum is None:
             terms_sum = idf_sum(idf_terms(pages, frequency.values()))
@@ -600,9 +601,12 @@ class CorpusPostings:
         self,
         lengths: Mapping[str, int],
         page_terms: Mapping[str, tuple[Sequence[str], Sequence[int]]] | None = None,
+        *,
+        catalogue: tuple[Mapping[str, int], Mapping[str, Document]] | None = None,
     ) -> None:
         import numpy as np
 
+        self._catalogue = catalogue
         # Dense ids are local to this admitted snapshot and sort in path order for ties.
         self._paths = sorted(lengths)
         self._lengths = np.fromiter((lengths[path] for path in self._paths), dtype=np.intp, count=len(lengths))
@@ -715,6 +719,13 @@ class CorpusPostings:
         """Score unique admitted MATCH paths, with the scalar scorer's order of operations."""
         if not paths or not query_tokens or not statistics.average_length or k <= 0:
             return []
+        if self._catalogue is not None:
+            # Catalogue IDs survive edits and are not in path order. Apply the scalar scorer's path tie break.
+            return statistics.score_counts(
+                self._candidate_counts(paths, postings), query_tokens, k, min_matched_terms=min_matched_terms,
+                term_units=term_units, corroboration_tokens=corroboration_tokens,
+                corroboration_groups=corroboration_groups,
+            )
         import numpy as np
 
         # On a handful of pages, batch the term arithmetic instead of dispatching
@@ -803,6 +814,8 @@ class CorpusPostings:
 
     def _slot(self, path: str) -> int:
         """The corpus ID of `path`; refuses a path outside the corpus rather than crediting its neighbour."""
+        if self._catalogue is not None:
+            return self._catalogue[0][path]
         page = bisect_left(self._paths, path)
         if page == len(self._paths) or self._paths[page] != path:
             raise LookupError(f"{path!r} is not in this corpus")
@@ -827,8 +840,13 @@ class CorpusPostings:
                     index = bisect_left(ids, page)
                     if index < len(ids) and ids[index] == page:
                         counts[word] = int(posting[index, 1])
-        for page, counts in rows.items():
-            yield self._paths[page], int(self._lengths[page]), counts
+        if self._catalogue is not None:
+            ids, documents = self._catalogue
+            for path in paths:
+                yield path, documents[path].length, rows[ids[path]]
+        else:
+            for page, counts in rows.items():
+                yield self._paths[page], int(self._lengths[page]), counts
 
 
 def _score_few_candidates(
