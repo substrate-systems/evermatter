@@ -181,6 +181,7 @@ _TEXT_SUFFIXES = frozenset(
         # host path, so they are scanned as the text they are rather than
         # waved through as an opaque binary format.
         ".raw",
+        ".rs",
         ".rst",
         ".rego",
         ".service",
