@@ -43,13 +43,13 @@ The schedule lives in host-local state, not in the manifest, so an older release
 
 ### D3: A refresh keeps only what is new or changed
 
-The refresh maps each fetched item with the importer's own row mapping, so the mapping lives in one place. It reads the stored rows for the fetched window on the cursor index, a page at a time, and compares mapped fields. It keeps an item whose key is not stored, or whose mapped fields differ. The Evidence file holds only kept items. When nothing is kept, the refresh writes nothing to the vault.
+The refresh maps each fetched item with the importer's own row mapping, so the mapping lives in one place. It reads the stored rows for the fetched window on the cursor index, a page at a time, and compares mapped fields. It keeps an item whose key is not stored, or whose mapped fields differ. The Evidence file holds only kept items. When nothing is kept, the refresh writes nothing to the vault except duplicate marks (D6).
 
 The refresh remembers the provider digest of each item the importer skipped, in host-local state capped at 10,000 digests, so an invalid listen inside the overlap is kept once, not every hour.
 
 ### D4: Run state and coverage come from host-local state and the store
 
-Run state is per connection and host-local, like the filer's records. Each refresh updates it: the last attempt, outcome and error code, the last success, the fetched, kept, inserted, updated and skipped counts, and the provider's count and oldest item. The cumulative skipped count adds the importer's skip tallies from refreshes and from export imports. Nothing here is written to the vault, so a quiet hour writes nothing.
+Run state is per connection and host-local, like the filer's records. Each refresh updates it: the last attempt, outcome and error code, the last success, the fetched, kept, inserted, updated and skipped counts, and the provider's count and oldest item. The cumulative skipped count adds the importer's skip tallies from refreshes and from export imports. Nothing here is written to the vault, so a quiet hour writes nothing there unless a duplicate sweep still has plays to mark (D6).
 
 The refresh reads `/listen-count` before it fetches. A listen that arrives during the fetch is then fetched but not counted, which can only lower `missing_at_least`.
 
@@ -82,7 +82,7 @@ Two submission paths can report one listen, such as a player that scrobbles to L
 - In each matched pair, the row with the smaller natural key stays counted. The other gets `play_counted: false` and `duplicate_of`.
 - A row without a `submission_client` is never marked. A row without `play_counted` counts as a play, so stored rows need no rewrite.
 
-The step writes the two fields through the ordinary keyed writes: one point read of the row's version and one guarded update per marked row, so its writes grow with the number of duplicate pairs. The step never queries by key or binds a row id: on a history over 100,000 rows both walk the collection and stop at the query cost limit. Each mark is a whole governed write, so a history with many duplicates takes many refreshes to sweep. A scheduled run spends up to ten seconds marking. A refresh that a person or agent waits on marks for at most half a second, so its reply stays prompt while the schedule does the bulk. Its range reads walk the stored history once per export import. The scale check measures a sweep over 100,000 plays with invented two-app duplicates. It deletes nothing and matches no word list. The window is pack data; changing it takes a release.
+The step writes the two fields through the ordinary keyed writes: one point read of the row's version and one guarded update per marked row, so its writes grow with the number of duplicate pairs. The step never queries by key or binds a row id: on a history of 100,000 rows or more, both walk the collection and stop at the query cost limit. Each mark is a whole governed write, so a history with many duplicates takes many refreshes to sweep, and each refresh that marks writes to the vault even when no listen is new. A scheduled run marks for up to ten seconds. A refresh that a person or agent waits on starts no mark after half a second, so its reply stays prompt. Sweeping a whole export therefore needs the schedule; without it, each refresh marks only a few pairs. Until the sweep finishes, coverage shows `unmarked_duplicates_from` and a read's note says that some plays from then on still count twice. Its range reads walk the stored history once per export import. The scale check measures a sweep over 100,000 plays with invented two-app duplicates. It deletes nothing and matches no word list. The window is pack data; changing it takes a release.
 
 ### D7: Plays carry identifiers; the library joins at query time
 
@@ -99,7 +99,7 @@ The questions and what serves them:
 - **Neglected albums**: the week rollup by artist and release, comparing lifetime plays with the recent weeks.
 - **Eras**: the week rollup by artist over the whole history.
 
-Last played and top N in a window must each answer within one second at 100,000 rows under a uniform vault release. Neglected albums and eras read every group of a week rollup over the whole history, across many rollup pages, so the scale check measures and reports them without a pass bar. Their fix, larger rollup pages or year buckets, is store-wide and outside this change. Under a vault release that is not uniform, the store walks rows and skips rollups for every query. That is old debt; the scale check measures it and reports the result.
+Last played and top N in a window must each answer within one second at 100,000 rows under a uniform vault release. Neglected albums and eras read every group of a week rollup over the whole history, across many rollup pages, so the scale check measures and reports them without a pass bar. Their fix, larger rollup pages or year buckets, is store-wide and outside this change. Under a vault release that is not uniform, the store walks rows and skips rollups for every query, and at 100,000 rows each of the four questions is refused with a timeout. That is old debt; the scale check reports it.
 
 A new collection gets the indexes and rollups through its follow-up revise. An existing connected collection gets them through one additive revise on its next refresh.
 
@@ -109,7 +109,7 @@ The store limits only items-mode collections, to 100,000 rows. A connected colle
 
 ## Risks
 
-- **Growth.** Each hour with new listens adds one small Evidence file and one import job. The scale check counts files, jobs and bytes over hourly cycles.
+- **Growth.** Each hour with new listens adds one small Evidence file and one import job. Each hour with a commit, a sweep's marks included, also republishes the store's copy in the vault, which writes far more than the rows themselves. The scale check counts files, jobs and bytes over hourly cycles.
 - **Duplicate window.** A real repeat from a second path inside the window is marked as a duplicate.
 - **Export shape.** The preset follows the layout that the provider's export code writes; a later change to that layout needs a preset change.
 - **Provider's oldest listen skipped.** When the provider's oldest listen is one the importer skipped, `older_history_missing` stays true and points at an export that cannot fix it. Coverage shows the skipped count beside it.

@@ -12,7 +12,7 @@ The person needs four things:
 ## What Changes
 
 - A person turns on a schedule for a connected source with `records.refresh_source` and `schedule: {every}`. The personal service's HTTP process then refreshes that source in the background while the person stays the vault's owner; a stdio server runs no schedule and says so. `schedule: off` turns it off.
-- A refresh keeps and imports only the items that are not stored yet, or whose mapped fields changed. A quiet hour writes nothing to the vault, and an hour with one new listen writes one row.
+- A refresh keeps and imports only the items that are not stored yet, or whose mapped fields changed. A quiet hour writes nothing to the vault unless a duplicate sweep still has plays to mark, and an hour with one new listen writes one row.
 - The service keeps each connection's run state itself. Every refresh reply that is not a refusal, and the first page of `query_records` on a connected collection, return a `coverage` block: last success and its age, the newest and oldest stored listens, the provider's count, a lower bound on missing listens, missing older history, the schedule and the rows used, with a one-sentence note on a read when the history is stale or has a gap. An unknown value stays visibly unknown.
 - A ListenBrainz export ZIP that the person uploads imports into the same collection through a shipped preset. The service stores no token and never pages backwards through the API.
 - A listen that two submission clients reported gets `play_counted: false` and `duplicate_of` on one of the two rows. No row is deleted.

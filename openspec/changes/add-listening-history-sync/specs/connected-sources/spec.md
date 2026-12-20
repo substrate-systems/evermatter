@@ -18,7 +18,7 @@ When at least one fetched item is new (its key is not stored) or changed (the im
 
 ### Requirement: A refresh writes nothing when nothing is new
 
-When no fetched item is new or changed, the refresh SHALL preserve nothing, import nothing, write nothing to the vault and answer `up_to_date`. A refresh SHALL wait a bounded time for the import it started. When that import is still running, the refresh SHALL answer `importing` with the import's continuation, which the import's status mode reads.
+When no fetched item is new or changed, the refresh SHALL preserve nothing, import nothing and answer `up_to_date`. It SHALL write nothing to the vault except the marks of a duplicate sweep that still has plays to mark. A refresh SHALL wait a bounded time for the import it started. When that import is still running, the refresh SHALL answer `importing` with the import's continuation, which the import's status mode reads.
 
 #### Scenario: Nothing is new
 - **WHEN** an agent refreshes twice and no listen arrived between the calls
@@ -193,7 +193,7 @@ An overdue schedule SHALL run once after a restart. Scheduled runs SHALL yield t
 Each refresh, scheduled or asked for, SHALL update the connection's run state in host-local state: the last attempt and its outcome and error code, the last success, the fetched, kept, inserted, updated and skipped counts, the cumulative skipped count, and the provider's count and oldest item. The run state SHALL NOT be written to the vault.
 
 #### Scenario: A quiet hour leaves the vault unchanged
-- **WHEN** a scheduled run finds nothing new
+- **WHEN** a scheduled run finds nothing new and no duplicate sweep waits
 - **THEN** the vault is unchanged and coverage shows the new last success
 
 ### Requirement: Replies state coverage honestly
@@ -210,11 +210,15 @@ Every refresh reply that is not a refusal, and the first page of a `query_record
 
 ### Requirement: A read says when its history is stale or incomplete
 
-On a `query_records` read, `coverage.note` SHALL say in one sentence when the collection is stale or has a gap, and how to fill it.
+On a `query_records` read, `coverage.note` SHALL say in one sentence when the collection is stale or has a gap, and how to fill it. While a duplicate sweep still has plays to mark, coverage SHALL show `unmarked_duplicates_from`, and the note SHALL say that some plays from then on still count twice in totals.
 
 #### Scenario: A read of a gapped history
 - **WHEN** an agent reads a connected collection whose provider counts more listens than it stores
 - **THEN** `coverage.note` names the missing count and the export import that fills it
+
+#### Scenario: A read while the duplicate sweep waits
+- **WHEN** an agent reads a connected collection whose duplicate sweep has not reached every stored play
+- **THEN** coverage shows `unmarked_duplicates_from`, and `coverage.note` says that some plays from then on still count twice
 
 ### Requirement: Coverage reports a gap and names its fix
 
