@@ -50,7 +50,9 @@ _LIMIT_STALE = "Recent changes may not be searchable yet."
 _LIMIT_COLLECTIONS_REACHED = "Records were not searched. <names> may hold rows for this; read them with query_records before relying on this answer."
 _LIMIT_PLANNING_REACHED = "Planning items were not read for <names>."
 _LIMIT_PLANNING_ROUTE = " Use <tool> if the answer depends on current plans."
-_LIMIT_PLANNING_AGENDA = "The agenda shows only the dated and waiting items of <names>."
+_LIMIT_PLANNING_AGENDA = (
+    "The agenda shows only the dated and waiting items of <names>, and up to three agreed follow-ups with no date."
+)
 _LIMIT_INCOMPLETE_RECORDS = "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: check query_records before saying what the person has, bought or planned."
 _LIMIT_COLLECTIONS_UNAVAILABLE = "The list of Records collections could not be loaded; query_records lists them."
 _LIMIT_RULES_OFF = "Rules in force were not checked: that check is turned off on this server."
@@ -388,8 +390,8 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
         _served_collections(packet),
     )
     planning_items = [item for item in slice_items if item.get("collection_profile") == "planning"]
-    # The agenda reads only a plan's dated, waiting and ended items, so a plan it covered keeps a route to the rest,
-    # in words that do not call the items it listed unread.
+    # The agenda serves only a plan's dated, waiting and ended items and three agreed follow-ups, so a plan it
+    # covered keeps a route to the rest, in words that do not call the items it listed unread.
     read_by_agenda = _agenda_plans(packet)
 
     planning_tool = next((item["collection_read_tool"] for item in planning_items if item.get("collection_read_tool")), "")
