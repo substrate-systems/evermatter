@@ -267,12 +267,14 @@ def linked_collections(vault_root: Path, leads: Sequence[Mapping[str, Any]], *,
 def _linked(root: Path, leads: Sequence[Mapping[str, Any]], reads) -> list[tuple[str, str]]:
     from . import context_views, find_corpus, find_results, obsidian_links, provenance
     from .page_citations import RECALL_HITS
-    from .working_set_index import MAX_LINKS_PER_ANCHOR, WorkingSetIndex, normalize, published_collection_manifests
+    from .working_set_index import (
+        MAX_LINKS_PER_ANCHOR, WorkingSetIndex, normalize, published_collection_manifests, records_manifests,
+    )
 
     index = WorkingSetIndex(root)
     token = index.token()
     published = published_collection_manifests(root, token[1], token=token)
-    if not published:
+    if published == ():
         return []
     caller = context_views.CallerView.current(root)
     leads = leads[:RECALL_HITS]
@@ -313,6 +315,9 @@ def _linked(root: Path, leads: Sequence[Mapping[str, Any]], reads) -> list[tuple
     if not unresolved:
         return []
 
+    # A new process can read an existing index before it has the generation's manifests in memory.
+    if published is None:
+        published = records_manifests(root, token[1], token=token)
     keys = {normalize(text) for text in unresolved}
     path_keys = {obsidian_links.vault_name_key(obsidian_links.without_suffix(text)) for text in unresolved}
     candidates = []

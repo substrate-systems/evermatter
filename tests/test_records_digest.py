@@ -963,7 +963,8 @@ def test_a_link_from_the_entity_the_turn_resolved_serves_rows_and_one_from_anoth
     note = {"kind": "page", "ref": f"exomem://memory/{ledgers.METHOD}", "path": METHOD_PAGE, "match": "partial",
             "title": "Keeping the tab"}
     with store_call(build):  # the server's bound store, which lists the collections it owns
-        working_set_index.WorkingSetIndex(build.root).rebuild()
+        # A fresh process sees the saved index before it has the manifests in memory.
+        working_set_index.reset_collection_manifests_for_tests()
         from_entity = records_digest.linked_collections(build.root, [entity])
         from_note = records_digest.linked_collections(build.root, [note])
     assert from_entity == [(LEDGER_PATH, ledgers.MARA_REF)]
