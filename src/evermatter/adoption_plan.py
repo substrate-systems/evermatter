@@ -34,6 +34,7 @@ from . import (
     import_stage,
     layout,
     markdown_regions,
+    memory_refs,
     note_types,
     originals,
     reserved_paths,
@@ -1073,8 +1074,10 @@ def plan_note(
     # A page of a taken name takes the collision number that the leaf adds, so a retry keeps the vault's
     # style. The plan freezes the number, and the leaf applies it, so a plan lands where it was made.
     try:
+        # The identity the note will carry, minted now so a restricted caller's name can take its suffix.
+        identity = memory_refs.new_id()
         title_check = title_occupancy.TitleCheck(
-            root, None, title=title, resolver=destinations.page_index
+            root, None, title=title, identity=identity, resolver=destinations.page_index
         )
     except InvalidSlugError as error:
         return {"code": "WRITE_REFUSED", "reason": f"the note target is unavailable: {error}"}
@@ -1099,6 +1102,9 @@ def plan_note(
     note["target_path"] = target
     if number > 1:
         note["name_number"] = number
+    # Only a name that took the suffix depends on the identity; the apply writes this one so they agree.
+    if title_check.restricted_name_suffix:
+        note["identity"] = identity
     return note
 
 

@@ -593,7 +593,7 @@ def _draft_arguments(
     find_module.shared_resolver(root).add_pending(source_path.removesuffix(".md"))
 
     note = planned["note"]
-    return {
+    arguments: dict[str, Any] = {
         "content": note_body(planned, text, root),
         "note_type": note["note_type"],
         "title": note["title"],
@@ -608,6 +608,10 @@ def _draft_arguments(
         "_verbatim_body": True,
         "_path_date": date_iso,
     }
+    # The identity that the plan's name took its suffix from; a plan that records none leaves the leaf to mint one.
+    if note.get("identity"):
+        arguments["draft_id"] = note["identity"]
+    return arguments
 
 
 def _validate_draft(root: Path, planned: Mapping[str, Any], arguments: dict[str, Any]) -> Any:
@@ -629,6 +633,19 @@ def _validate_draft(root: Path, planned: Mapping[str, Any], arguments: dict[str,
             f"the note leaf now places this note at {preflight.destination}; re-plan this import",
         )
     return preflight
+
+
+def _committing(arguments: Mapping[str, Any], preflight: Any) -> dict[str, Any]:
+    """The validated draft's arguments bound to its draft: the leaf's commit call repeats them with the draft.
+
+    `arguments` may already carry the plan's `draft_id`; the preflight returns that same value.
+    """
+    return {
+        **arguments,
+        "draft_id": preflight.draft_id,
+        "draft_hash": preflight.draft_hash,
+        "draft_token": preflight.draft_token,
+    }
 
 
 def create_draft_note(
@@ -655,11 +672,7 @@ def create_draft_note(
         root, planned, text, source_path=source_path, collection=collection, date_iso=date_iso
     )
     preflight = _validate_draft(root, planned, arguments)
-    return note_module.note(
-        root, **arguments,
-        draft_id=preflight.draft_id, draft_hash=preflight.draft_hash,
-        draft_token=preflight.draft_token,
-    )
+    return note_module.note(root, **_committing(arguments, preflight))
 
 
 @dataclass(frozen=True)
@@ -721,9 +734,7 @@ def create_draft_notes(
             )
             preflight = _validate_draft(root, item.planned, arguments)
             prepared[index] = note_module.note(
-                root, **arguments,
-                draft_id=preflight.draft_id, draft_hash=preflight.draft_hash,
-                draft_token=preflight.draft_token,
+                root, **_committing(arguments, preflight),
                 _return_prepared=True, _defer_navigation=True,
             )
         except Exception as error:  # noqa: BLE001 - a refused note is this note's outcome

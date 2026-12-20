@@ -375,6 +375,7 @@ class LayoutTransfer:
     revision: int
     paths: Mapping[str, str]
     collections: Transfer | None = None
+    rederive_for_class_scopes: bool = False
 
 
 class StoreConflict(OpError):
@@ -1173,8 +1174,8 @@ def commit(
                 audit.intents[base.path] = ("delete", None)
         if change.anchor_landings:
             unit_anchors.land(tx, change.anchor_landings)
-        if settle:
-            # The overlay job settles the rows that the registries under ``_Schema`` derive.
+        if settle or (layout_transfer is not None and layout_transfer.rederive_for_class_scopes):
+            # Class scopes need proven lineage at each new path, even when the moved page's bytes stayed the same.
             rederive.record_overlay_change(tx, revision)
         page_paths = change.page_paths
         if layout_transfer is not None:
