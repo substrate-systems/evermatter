@@ -77,7 +77,7 @@ _GOVERNED_ARGUMENT_KEYS = (*_RICH_ONLY_ARGUMENT_KEYS, *_DATE_ARGUMENT_KEYS)
 # nosemgrep: ep-word-set -- this command's own argument names, fixed by its tool schema
 _REQUEST_ARGUMENTS = (
     "category", "content", "kind", "tags", "context", "relations",
-    "verdict", "check_by", "as_of", "until", "id",
+    "verdict", "check_by", "as_of", "until", "observed_at", "observed_at_precision", "id",
 )
 #: The operations that relocate a unit and edit none:
 #: they take a destination and the home unit.
@@ -133,7 +133,7 @@ _RELOCATION_FORBIDDEN = (
 #: delete bytes it does not understand.
 _OWNED_METADATA_KEYS: frozenset[str] = frozenset(
     {"category", "id", "tags", "context", "relations"}
-) | frozenset(_GOVERNED_ARGUMENT_KEYS)
+) | frozenset(_GOVERNED_ARGUMENT_KEYS) | {"observed_at_precision"}
 
 
 @dataclass(slots=True)
@@ -193,6 +193,8 @@ def observe_memory(
     check_by: str | None = None,
     as_of: str | None = None,
     until: str | None = None,
+    observed_at: str | None = None,
+    observed_at_precision: str | None = None,
     id: str | None = None,
     unit_ref: str | None = None,
     unit: str | None = None,
@@ -224,7 +226,9 @@ def observe_memory(
             "transition_token": transition_token,
             "category": category, "content": content, "kind": kind, "tags": tags,
             "context": context, "relations": relations, "verdict": verdict, "check_by": check_by,
-            "as_of": as_of, "until": until, "id": id, "relation_disposition": relation_disposition,
+            "as_of": as_of, "until": until, "observed_at": observed_at,
+            "observed_at_precision": observed_at_precision, "id": id,
+            "relation_disposition": relation_disposition,
             "relation_review_hash": relation_review_hash,
             "relation_review_reason": relation_review_reason,
             "target_fingerprints": target_fingerprints,
@@ -249,6 +253,7 @@ def observe_memory(
         category=category, content=content, kind=kind, tags=tags, context=context,
         relations=relations,
         verdict=verdict, check_by=check_by, as_of=as_of, until=until, id=id,
+        observed_at=observed_at, observed_at_precision=observed_at_precision,
         expected_hash=expected_hash, expected_fingerprint=expected_fingerprint,
     )
     proposal_mode = _proposal_mode(op, unit_ref=unit_ref, unit=unit)
@@ -493,6 +498,7 @@ def observe_memory(
             normalized_check_by = None
             normalized_as_of = _canonical_date(as_of, "as_of") if as_of else None
             normalized_until = None
+            observation, precision = _observation_date(observed_at, observed_at_precision)
             preserved_metadata: tuple[tuple[str, str], ...] = ()
             target_anchor = _generated_anchor(
                 selected_kind,
@@ -512,7 +518,7 @@ def observe_memory(
                 context=normalized_context,
                 relations=normalized_relations,
                 anchor=target_anchor,
-                as_of=normalized_as_of,
+                as_of=normalized_as_of, observed_at=observation, observed_at_precision=precision,
             )
             after_body = semantic_units.apply_splices(body, resolved.edits)
             after_body = _append_rich(after_body, rendered)
@@ -548,6 +554,8 @@ def observe_memory(
                 stored_arguments = tuple(edge for edge in stored_arguments if edge not in authored)
                 normalized_as_of = resolved.unit.as_of
                 normalized_until = resolved.unit.until
+                observation = resolved.unit.observed_at
+                precision = resolved.unit.observed_at_precision
                 preserved_metadata = _preserved_metadata(resolved.unit)
                 target_anchor = resolved.anchor
                 rendered = _render_unit(
@@ -562,6 +570,7 @@ def observe_memory(
                     check_by=normalized_check_by,
                     as_of=normalized_as_of,
                     until=normalized_until,
+                    observed_at=observation, observed_at_precision=precision,
                     preserved=preserved_metadata,
                     heading_level=resolved.unit.level or 2,
                 )
@@ -609,6 +618,7 @@ def observe_memory(
                 normalized_relations = unit_edges.add_unit_edges((), added_relations)
                 normalized_as_of = None
                 normalized_until = None
+                observation, precision = None, None
                 preserved_metadata = ()
                 target_anchor = resolved.anchor
                 rendered = _render_unit(
@@ -695,8 +705,11 @@ def observe_memory(
             until, base_unit, key="until",
             normalize=lambda value: _canonical_date(value, "until"),
         )
+        observation, precision = _observation_date(observed_at, observed_at_precision, base_unit)
         _require_date_order(normalized_as_of, normalized_until)
-        dated_fields = _governed_names(as_of=normalized_as_of, until=normalized_until)
+        dated_fields = _governed_names(
+            as_of=normalized_as_of, until=normalized_until, observed_at=observation,
+        )
         if (
             kind is None
             and selected_kind in semantic_kinds.compact_kinds()
@@ -718,7 +731,7 @@ def observe_memory(
         if normalized_relations and not explicit_rich_kind and not store_edges:
             sent_metadata = _governed_names(
                 verdict=normalized_verdict, check_by=normalized_check_by,
-                as_of=normalized_as_of, until=normalized_until,
+                as_of=normalized_as_of, until=normalized_until, observed_at=observation,
             )
             if (sent_metadata and selected_kind in compact_kinds
                     and (base_unit is None or base_unit.form != "rich")):
@@ -803,7 +816,7 @@ def observe_memory(
             verdict=normalized_verdict,
             check_by=normalized_check_by,
             as_of=normalized_as_of,
-            until=normalized_until,
+            until=normalized_until, observed_at=observation,
         )
         if selected_kind in compact_kinds and (governed_passed or preserved_metadata):
             if base_unit is None or base_unit.form != "rich":
@@ -837,7 +850,7 @@ def observe_memory(
                 )
                 + (
                     ""
-                    if any(str(value or "").strip() for value in (as_of, until))
+                    if any(str(value or "").strip() for value in (as_of, until, observed_at))
                     # A date in this call is there to be kept, so converting the unit is no exit.
                     else " Or, to convert this unit to compact form, clear each governed field "
                     "by passing an empty string and remove any remaining "
@@ -882,6 +895,7 @@ def observe_memory(
                 tags=normalized_tags, context=normalized_context, relations=normalized_relations,
                 anchor=target_anchor, verdict=normalized_verdict, check_by=normalized_check_by,
                 as_of=normalized_as_of, until=normalized_until, preserved=preserved_metadata,
+                observed_at=observation, observed_at_precision=precision,
                 heading_level=heading_level,
             )
 
@@ -971,6 +985,8 @@ def observe_memory(
         "check_by": normalized_check_by,
         "as_of": normalized_as_of,
         "until": normalized_until,
+        "observed_at": observation,
+        "observed_at_precision": precision,
         "preserved": preserved_metadata,
     }
     if origin_block is not None:
@@ -1413,6 +1429,7 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
             **({"categories": list(unit.resolved_categories)} if len(unit.categories) > 1 else {}),
             "text": unit.content,
             "as_of": None,
+            **({"occurred_at": unit.occurred_at} if unit.occurred_at else {}),
             **date_precision.stated(unit),
             "supersedes": supersedes.get(unit_id(unit), []),
             "superseded_by": superseded_by.get(unit_id(unit), []),
@@ -2044,6 +2061,8 @@ def _unchanged_unit(unit: semantic_units.SemanticUnit, expected: Mapping[str, An
         and unit.check_by == expected["check_by"]
         and unit.as_of == expected["as_of"]
         and unit.until == expected["until"]
+        and unit.observed_at == expected["observed_at"]
+        and unit.observed_at_precision == expected["observed_at_precision"]
         and _preserved_metadata(unit) == expected["preserved"]
     )
 
@@ -2299,6 +2318,8 @@ def _require_edit_request(
     check_by: str | None,
     as_of: str | None,
     until: str | None,
+    observed_at: str | None = None,
+    observed_at_precision: str | None = None,
     id: str | None,
     expected_hash: str | None,
     expected_fingerprint: str | None,
@@ -2361,7 +2382,10 @@ def _require_edit_request(
             )
         if any(
             value is not None
-            for value in (category, content, tags, context, as_of, until, id)
+            for value in (
+                category, content, tags, context, as_of, until,
+                observed_at, observed_at_precision, id,
+            )
         ):
             raise ObserveMemoryError(
                 "INVALID_OBSERVE_INPUT",
@@ -2377,7 +2401,8 @@ def _require_edit_request(
         )
     proposal_mode = _proposal_mode(op, unit_ref=unit_ref, unit=unit)
     date_edit = (
-        proposal_mode == "update" and content is None and (as_of is not None or until is not None)
+        proposal_mode == "update" and content is None
+        and any(value is not None for value in (as_of, until, observed_at))
     )
     if (
         (op in {"update", "remove"} or date_edit) and unit is None
@@ -2405,6 +2430,8 @@ def _require_edit_request(
             check_by,
             as_of,
             until,
+            observed_at,
+            observed_at_precision,
             id,
         )
     ):
@@ -2483,6 +2510,8 @@ def argument_refusal(
                 category=arguments.get("category"), tags=arguments.get("tags"),
                 context=arguments.get("context"), relations=arguments.get("relations"),
                 as_of=arguments.get("as_of"), until=arguments.get("until"),
+                observed_at=arguments.get("observed_at"),
+                observed_at_precision=arguments.get("observed_at_precision"),
                 check_by=arguments.get("check_by"),
             )
     except (ObserveMemoryError, OpError) as error:
@@ -2495,6 +2524,8 @@ def argument_refusal(
         kind=arguments.get("kind"), unit=arguments.get("unit"), unit_ref=arguments.get("unit_ref"),
         verdict=arguments.get("verdict"), check_by=arguments.get("check_by"),
         as_of=arguments.get("as_of"),
+        observed_at=arguments.get("observed_at"),
+        observed_at_precision=arguments.get("observed_at_precision"),
         until=arguments.get("until"), tags=arguments.get("tags"), context=arguments.get("context"),
         relations=arguments.get("relations"), validate_only=bool(arguments.get("validate_only")),
     )
@@ -2541,6 +2572,8 @@ def refusal_before_page(
     check_by: str | None,
     as_of: str | None,
     until: str | None,
+    observed_at: str | None = None,
+    observed_at_precision: str | None = None,
     tags: list[str] | None,
     context: str | None,
     relations: list[dict[str, Any]] | None,
@@ -2570,7 +2603,8 @@ def refusal_before_page(
         return None
     passed = _compact_names_passed({
         "operation": op, "kind": kind,
-        **dict(zip(_GOVERNED_ARGUMENT_KEYS, (verdict, check_by, as_of, until), strict=True)),
+        "verdict": verdict, "check_by": check_by,
+        "as_of": as_of, "until": until, "observed_at": observed_at,
     })
     if not passed:
         return None
@@ -2582,6 +2616,7 @@ def refusal_before_page(
         _canonical_arguments(
             category=category, tags=tags, context=context, relations=relations,
             as_of=as_of, until=until, check_by=check_by,
+            observed_at=observed_at, observed_at_precision=observed_at_precision,
         )
     except (ObserveMemoryError, ValueError):
         return None  # an invalid argument or date order wins, as `observe_memory` checks them first
@@ -2618,6 +2653,8 @@ def _canonical_arguments(
     relations: list[dict[str, Any]] | None,
     as_of: str | None,
     until: str | None,
+    observed_at: str | None = None,
+    observed_at_precision: str | None = None,
     check_by: str | None,
 ) -> tuple[str, tuple[str, ...], str | None, dict[str, str]]:
     """The arguments `observe_memory` canonicalises before it renders, checked in its order.
@@ -2635,9 +2672,41 @@ def _canonical_arguments(
         for key, value in (("check_by", check_by), ("as_of", as_of), ("until", until))
         if value is not None and str(value).strip()
     }
+    when, _ = _observation_date(observed_at, observed_at_precision)
+    if when is not None:
+        dates["observed_at"] = when
     _require_date_order(dates.get("as_of"), dates.get("until"))
     _canonical_relations(relations or [])
     return canonical_category, canonical_tags, canonical_context, dates
+
+
+def _observation_date(
+    supplied: str | None, precision: str | None, current: semantic_units.SemanticUnit | None = None,
+) -> tuple[str | None, str | None]:
+    """An omitted observation keeps both rows. A replacement gets its own precision."""
+    when = _resolve_governed_value(
+        supplied, current, key="observed_at",
+        normalize=lambda value: _canonical_date(value, "observed_at"),
+    )
+    if precision is None:
+        kept = current if supplied is None else None
+        return when, kept.observed_at_precision if kept is not None else None
+    if not supplied or when is None:
+        raise ObserveMemoryError(
+            "INVALID_SEMANTIC_DATE", "observed_at_precision needs observed_at.",
+        )
+    value = semantic_units.precision_value("observed_at", precision)
+    if value is None:
+        raise ObserveMemoryError(
+            "INVALID_SEMANTIC_DATE",
+            f"Use {', '.join(date_precision.keys_for('observed_at'))} for observed_at_precision.",
+        )
+    expected = date_precision.expected_date("observed_at", when, value)
+    if expected is not None and expected.isoformat() != when:
+        raise ObserveMemoryError(
+            "INVALID_SEMANTIC_DATE", f"Use observed_at {expected} for {value}.",
+        )
+    return when, value
 
 
 def _require_date_order(as_of: str | None, until: str | None) -> None:
@@ -3149,6 +3218,8 @@ def _render_unit(
     check_by: str | None = None,
     as_of: str | None = None,
     until: str | None = None,
+    observed_at: str | None = None,
+    observed_at_precision: str | None = None,
     preserved: tuple[tuple[str, str], ...] = (),
     heading_level: int = 2,
 ) -> str:
@@ -3184,6 +3255,10 @@ def _render_unit(
         metadata.append(f"- as_of: {as_of}")
     if until is not None:
         metadata.append(f"- until: {until}")
+    if observed_at is not None:
+        metadata.append(f"- observed_at: {observed_at}")
+    if observed_at_precision is not None:
+        metadata.append(f"- observed_at_precision: {observed_at_precision}")
     # Rows this command does not own, re-emitted in their authored order.
     metadata.extend(_metadata_row(key, value) for key, value in preserved)
     return f"{'#' * heading_level} {heading}\n" + "\n".join(metadata) + f"\n\n{clean_content}"
@@ -3468,6 +3543,8 @@ def _assert_round_trip(
     check_by: str | None = None,
     as_of: str | None = None,
     until: str | None = None,
+    observed_at: str | None = None,
+    observed_at_precision: str | None = None,
     preserved: tuple[tuple[str, str], ...] = (),
 ) -> None:
     relation_values = tuple((item.kind, item.target) for item in unit.relations)
@@ -3514,6 +3591,9 @@ def _assert_round_trip(
             **({"check_by": check_by} if check_by is not None else {}),
             **({"as_of": as_of} if as_of is not None else {}),
             **({"until": until} if until is not None else {}),
+            **({"observed_at": observed_at} if observed_at is not None else {}),
+            **({"observed_at_precision": observed_at_precision}
+               if observed_at_precision is not None else {}),
             **dict(preserved),
         }
         matches = (
@@ -3523,6 +3603,8 @@ def _assert_round_trip(
             and unit.check_by == check_by
             and unit.as_of == as_of
             and unit.until == until
+            and unit.observed_at == observed_at
+            and unit.observed_at_precision == observed_at_precision
         )
     if not matches:
         raise ObserveMemoryError(

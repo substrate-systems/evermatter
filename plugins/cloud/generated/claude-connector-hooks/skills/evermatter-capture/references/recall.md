@@ -82,6 +82,22 @@ An omitted lead does not show that the vault lacks the answer.
 - When the user gives an identity that recall could not resolve, follow
   [entity resolution](writing.md#entity-resolution).
 
+## Dates and decisions
+
+Use the exact page title or reference. For either date, omit `part`.
+To check when the author edited the page and why, read `part="history"` separately.
+
+- For today's evidence about a past day, call `read_page(page=..., valid_at="2026-03-01")`.
+  An interval can cover that day even when the author refuted the claim. Check the verdict and lifecycle.
+- For the interpretation the store recorded, call `read_page(page=..., known_at="2026-03-01")`.
+  The cutoff includes the whole UTC day. A transaction timestamp cannot prove when someone saw the text.
+  If history is unavailable, say so. A current note cannot fill the gap.
+- For a choice, call `read_page(page=..., part="trajectory")`. Quote the stated reason if there is one.
+  Keep open options separate from decisions. The steps follow page order. Only dated starts establish chronology.
+
+For more units on a date or trajectory, pass `next_after` as `options.relationship_after`.
+Keep missing dates and incomplete reads explicit.
+
 ## Semantic units
 
 Unit recall returns an exact unit id. `read_page(page="<page>", part="units")` lists the ids of one

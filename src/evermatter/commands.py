@@ -1754,6 +1754,7 @@ def op_bootstrap(
                 "the claim. A due date, not an expiry: nothing is removed, decayed, or "
                 "downranked when it passes; it becomes findable as overdue."
             ),
+            "observed_at": "Date of the observation. Use the first day of a month or year.",
             "as_of": "ISO calendar date (YYYY-MM-DD) dating the unit's view.",
             "until": (
                 "Last current date (YYYY-MM-DD); activation marks it expired afterward "
@@ -1761,9 +1762,10 @@ def op_bootstrap(
             ),
             # The accepted values come from the shipped pack, so this line never drifts from it.
             "date_precision": (
-                "`as_of_precision`/`until_precision`: how much of the date is known. "
+                "`as_of_precision`, `until_precision`, `observed_at_precision`: how much of the date is known. "
                 f"as_of: {', '.join(date_precision_module.keys_for('as_of'))}; "
                 f"until: {', '.join(date_precision_module.keys_for('until'))}; "
+                f"observed_at: {', '.join(date_precision_module.keys_for('observed_at'))}; "
                 f"default {date_precision_module.default().key}. "
                 "A month or year end expires from the period's first day; on_or_before from until."
             ),
@@ -9548,6 +9550,8 @@ def read_memory_stored(
     offset: int | None = None,
     units: bool = False,
     known_at: str | None = None,
+    valid_at: str | None = None,
+    trajectory: bool = False,
     about: bool = False,
     brief: bool = False,
     relationship_limit: int | None = None,
@@ -9575,6 +9579,8 @@ def read_memory_stored(
         continuation: Next-page token of a view, or of a page's `cited_by` (the reply then holds only the next citations).
         follow_corrections: False reads the historical Source; unit reads stay exact.
         offset: Start, in characters, of a window of a long Source's extracted text; follow `window.next_offset`.
+        valid_at: Check intervals on a date against current evidence. Keep assessments separate.
+        trajectory: Follow decisions, alternatives and constraints on one page.
         known_at: Read the interpretation recorded by a UTC day or second. Requires retained store history.
         about: List observations about this page. Use relationship_limit and relationship_after to page them.
         units: List the page's observation units with the id each edit takes; `unavailable` when the principal sees a released view.
@@ -9590,18 +9596,27 @@ def read_memory_stored(
     from .vault_store import read as store_read
 
     relationships_requested = relationship_limit is not None or relationship_after is not None
-    if known_at is not None:
-        from . import compiled_history
+    if known_at is not None or valid_at is not None or trajectory:
+        from . import compiled_history, temporal_read
 
         if (
-            about or unit_ref is not None or units or brief or continuation is not None or include_history
+            sum((known_at is not None, valid_at is not None, trajectory)) != 1
+            or about or unit_ref is not None or units or brief or continuation is not None or include_history
             or frontmatter_only or links or include_raw or offset is not None or expand_embeds
-            or history_limit is not None or history_continuation is not None or relationships_requested
+            or history_limit is not None or history_continuation is not None
+            or (known_at is not None and relationships_requested)
             or pending_write_refs is not None or for_edit or context_views_module.in_view_namespace(path)
         ):
-            raise ValueError("INVALID_VIEW_READ_OPTIONS: use known_at alone to read a recorded page")
+            raise ValueError(
+                "INVALID_VIEW_READ_OPTIONS: use known_at alone for the recorded page, valid_at alone for "
+                "current evidence on a date, or trajectory alone for decisions."
+            )
         with principal_module.declared_purpose_scope(purpose):
-            return compiled_history.recorded(vault_root, path=path, known_at=known_at)
+            if known_at is not None:
+                return compiled_history.recorded(vault_root, path=path, known_at=known_at)
+            return temporal_read.read_page(
+                vault_root, path=path, valid_at=valid_at, limit=relationship_limit, after=relationship_after,
+            )
     if about and (unit_ref is not None or units or brief or continuation is not None
                   or context_views_module.in_view_namespace(path)):
         raise ValueError("INVALID_VIEW_READ_OPTIONS: about needs a page and uses relationship_after to continue")
@@ -9778,7 +9793,7 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
     options = inspect.signature(read_memory_stored).bind(vault_root, *args, **kwargs).arguments
     path = options["path"]
     # A recorded interpretation must not pick up present-day citations, skills or link titles.
-    if options.get("known_at") is not None:
+    if options.get("known_at") is not None or options.get("valid_at") is not None or options.get("trajectory"):
         return read_memory_stored(vault_root, *args, **kwargs)
     if context_refs.parse_ref(path, NAMESPACE) is not None:
         return {"canonical_read": "not_requested"}
@@ -10269,6 +10284,8 @@ def op_observe_memory(
     check_by: str | None = None,
     as_of: str | None = None,
     until: str | None = None,
+    observed_at: str | None = None,
+    observed_at_precision: str | None = None,
     id: str | None = None,
     unit_ref: str | None = None,
     unit: str | None = None,
@@ -10300,6 +10317,8 @@ def op_observe_memory(
         check_by: Rich ISO revisit date; '' clears.
         as_of: Rich ISO start date; with no kind, saves in a dated block; '' clears.
         until: Rich ISO last valid date; with no kind, saves in a dated block; '' clears.
+        observed_at: Date someone observed this. Use the first day for a month or year. '' clears.
+        observed_at_precision: How much of observed_at is known. Defaults to a day.
         id: Parent-unique anchor; derived on add if omitted.
         unit_ref: Exact home unit ref for embed or move, update or remove, or an existing-unit preview.
             For insert, the new unit goes after this reference or at the end of its default section when omitted.
@@ -10327,7 +10346,8 @@ def op_observe_memory(
 
     refusal = observe_memory_module.argument_refusal({
         "operation": operation, "category": category, "content": content, "kind": kind, "tags": tags, "context": context,
-        "relations": relations, "verdict": verdict, "check_by": check_by, "as_of": as_of, "until": until, "id": id,
+        "relations": relations, "verdict": verdict, "check_by": check_by, "as_of": as_of, "until": until,
+        "observed_at": observed_at, "observed_at_precision": observed_at_precision, "id": id,
         "unit": unit, "unit_ref": unit_ref, "span": span, "expected_hash": expected_hash,
         "expected_fingerprint": expected_fingerprint, "transition_token": transition_token,
         "relation_disposition": relation_disposition, "relation_review_hash": relation_review_hash,
@@ -10364,6 +10384,7 @@ def op_observe_memory(
         check_by=check_by,
         as_of=as_of,
         until=until,
+        observed_at=observed_at, observed_at_precision=observed_at_precision,
         tags=tags,
         context=context,
         relations=relations,
@@ -10408,6 +10429,7 @@ def op_observe_memory(
             check_by=check_by,
             as_of=as_of,
             until=until,
+            observed_at=observed_at, observed_at_precision=observed_at_precision,
             id=id,
             unit_ref=unit_ref,
             unit=unit,

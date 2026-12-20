@@ -17,7 +17,7 @@ from typing import Any
 
 from . import date_precision, note_types, semantic_kinds, semantic_language_registry
 
-AUTHORING_CONTRACT_VERSION = 14
+AUTHORING_CONTRACT_VERSION = 15
 AUTHORING_CONTRACT_ID = "exomem.semantic-authoring"
 
 #: What the compact bootstrap core serves about page status. It leaves out the migration note for a
@@ -306,6 +306,8 @@ def build_semantic_authoring_contract() -> SemanticAuthoringContract:
             f"- as_of_precision: <{'|'.join(date_precision.keys_for('as_of'))}>",
             "- until: <ISO last valid date>",
             f"- until_precision: <{'|'.join(date_precision.keys_for('until'))}>",
+            "- observed_at: <ISO observation date>",
+            f"- observed_at_precision: <{'|'.join(date_precision.keys_for('observed_at'))}>",
         ],
         "accepted_metadata_order": "flexible while rows remain leading",
         "canonical_metadata_order": [
@@ -318,11 +320,13 @@ def build_semantic_authoring_contract() -> SemanticAuthoringContract:
             "check_by",
             "as_of",
             "until",
+            "observed_at",
+            "observed_at_precision",
         ],
         "metadata_rule": (
             "Metadata rows are optional and leading; the canonical writer emits category, "
-            "id, tags, context, relations, verdict, check_by, as_of and until; category defaults to the governed kind "
-            "when omitted."
+            "id, tags, context, relations, verdict, check_by, as_of, until, observed_at and observed_at_precision. "
+            "Category defaults to the governed kind when omitted."
         ),
         "correction_rule": (
             "Inspect affected claims and evidence. Distinguish attributed accounts from "

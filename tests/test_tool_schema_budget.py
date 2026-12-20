@@ -184,11 +184,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # add_observation ceiling up to the next 10 bytes.
 # The two observation writers list the shipped category keys. An edit accepts an inclusive end date,
 # and read_page offers the observations about a subject. Round their measured schemas up to ten bytes.
-TOTAL_BUDGET = 42_480
+# The page reader separates recorded and effective dates. Both writers take the observation date and precision.
+TOTAL_BUDGET = 43_060
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
-    "add_observation": 2480,
+    "add_observation": 2670,
     "add_plan_item": 680,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
@@ -199,7 +200,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "download_files": 550,
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24
     # (add-unit-level-supersession).
-    "edit_note": 4210,
+    "edit_note": 4410,
     "edit_plan_item": 780,
     "edit_record": 1040,
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
@@ -226,7 +227,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # 2026-11-25 (legacy arguments on a derived collection).
     "query_records": 1380,
     "read_instructions": 780,
-    "read_page": 830,
+    "read_page": 1020,
     "recall_context": 3050,
     # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs

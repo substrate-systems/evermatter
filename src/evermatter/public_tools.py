@@ -23,6 +23,7 @@ from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Fie
 from pydantic_core import PydanticCustomError
 
 from . import prominence, semantic_language_registry, serving_vault, vault_skills
+from . import date_precision
 from .context_refs import parse_ref
 from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS
 from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX, UPLOAD_EXCLUDED_FIELDS
@@ -399,8 +400,9 @@ def _search(wire: dict[str, Any], ctx: Context) -> Translated:
 class ReadPage(Wire):
     # The tool description names what `page` takes; a second copy here would cost the ceiling twice.
     page: str
-    known_at: str | None = Field(default=None, description="What was recorded by this UTC day or second.")
-    part: Literal["text", "history", "units", "about", "brief"] | None = Field(
+    valid_at: str | None = Field(default=None, description="Current evidence for this date. Omit part.")
+    known_at: str | None = Field(default=None, description="This page by UTC day or second. Omit part.")
+    part: Literal["text", "history", "units", "about", "brief", "trajectory"] | None = Field(
         default=None, description="Use units for edit IDs, about for observations concerning this page.",
     )
     more: str | None = Field(default=None, description="Continuation token.")
@@ -415,6 +417,7 @@ def _read_page_leaf(wire: Mapping[str, Any]) -> dict[str, Any]:
     """The leaf fields of read_page, each None when the wire call leaves it out."""
     return {
         "path": wire.get("page"), "continuation": wire.get("more"), "known_at": wire.get("known_at"),
+        "valid_at": wire.get("valid_at"), "trajectory": True if wire.get("part") == "trajectory" else None,
         "include_history": True if wire.get("part") == "history" else None,
         "units": True if wire.get("part") == "units" else None,
         "about": True if wire.get("part") == "about" else None,
@@ -427,11 +430,14 @@ def _spell_read(arguments: Mapping[str, Any]) -> dict[str, Any]:
     handled = set(_read_page_leaf({}))
     wire = _given({
         "page": arguments.get("path"), "more": arguments.get("continuation"), "known_at": arguments.get("known_at"),
+        "valid_at": arguments.get("valid_at"),
     })
     if arguments.get("include_history"):
         wire["part"] = "history"
     elif arguments.get("units"):
         wire["part"] = "units"
+    elif arguments.get("trajectory"):
+        wire["part"] = "trajectory"
     elif arguments.get("about"):
         wire["part"] = "about"
     elif arguments.get("brief"):
@@ -525,7 +531,14 @@ _CATEGORY_HELP = (
 )
 
 
-class AddObservation(Wire):
+class _ObservationDate(Wire):
+    observed_at: str | None = Field(default=None, description="Date witnessed. Use the first day for a month or year.")
+    observed_at_precision: str | None = Field(
+        default=None, description=f"How much is known. {', '.join(date_precision.keys_for('observed_at'))}.",
+    )
+
+
+class AddObservation(_ObservationDate):
     note: Page
     category: str | list[str] = Field(description=_CATEGORY_HELP)
     text: str = Field(description=f"The observation, on one line. {LINK_NAMED_IDENTITIES_GUIDANCE}")
@@ -555,6 +568,7 @@ def _add_observation(wire: dict[str, Any], ctx: Context) -> Translated:
         "tags": wire.get("tags"), "context": wire.get("context"),
         "relations": _links([link for link in links]) if links else None,
         "kind": wire.get("kind"), "verdict": wire.get("verdict"), "id": wire.get("anchor"),
+        **{key: wire.get(key) for key in _ObservationDate.model_fields},
         "as_of": wire.get("as_of"), "until": wire.get("until"), "check_by": wire.get("check_by"),
         "response_detail": wire.get("detail"), **_unlinked(wire), **_edit_review(wire),
     })
@@ -589,9 +603,9 @@ _EDIT_ACTION_FIELDS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {  # no
     "set_tags": (frozenset({"tags"}), ("tags",)),
     "set_fields": (frozenset({"fields"}), ("fields",)),
     "fill_row": (frozenset({"row", "take", "overwrite"}), ("row", "take")),
-    "edit_observation": (frozenset({"observation", "expected_revision", "category", "text", "tags", "context", "links", "kind", "as_of", "until", "verdict"}), ("observation",)),
+    "edit_observation": (frozenset({"observation", "expected_revision", "category", "text", "tags", "context", "links", "kind", "as_of", "until", "verdict", *_ObservationDate.model_fields}), ("observation",)),
     "remove_observation": (frozenset({"observation", "expected_revision"}), ("observation",)),
-    "supersede_observation": (frozenset({"unit", "span", "text", "category", "kind", "as_of", "tags", "context", "links"}), ("text",)),
+    "supersede_observation": (frozenset({"unit", "span", "text", "category", "kind", "as_of", "tags", "context", "links", *_ObservationDate.model_fields}), ("text",)),
     "assess_observation": (frozenset({"unit", "span", "verdict", "check_by", "links", "kind"}), ()),
     "link_observation": (frozenset({"unit", "span", "links", "kind"}), ("links",)),
     "revert": (frozenset({"revision", "retire_units"}), ("revision",)),
@@ -599,7 +613,7 @@ _EDIT_ACTION_FIELDS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {  # no
 _EDIT_SHARED = frozenset({"note", "why", "action", "unlinked_reason", "review", "preview", "detail"})
 
 
-class EditNote(Wire):
+class EditNote(_ObservationDate):
     note: Page = Field(description="Page title; the page id for replace_body.")
     why: str
     action: Literal[*_EDIT_ACTION_FIELDS]
@@ -684,6 +698,7 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
                 "context": wire.get("context"), "relations": _links(wire.get("links")),
                 "kind": wire.get("kind"), "as_of": wire.get("as_of"), "verdict": wire.get("verdict"),
                 "until": wire.get("until"),
+                **{key: wire.get(key) for key in _ObservationDate.model_fields},
                 "expected_revision": wire.get("expected_revision"),
             }),
             **_given(_unlinked(wire)), **_edit_review(wire), **guard, **detail,
@@ -710,6 +725,7 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
                 "unit": wire.get("unit"), "span": wire.get("span"),
                 "content": wire.get("text"), "category": wire.get("category"),
                 "kind": wire.get("kind"), "as_of": wire.get("as_of"),
+                **{key: wire.get(key) for key in _ObservationDate.model_fields},
                 "tags": wire.get("tags"), "context": wire.get("context"),
                 "verdict": wire.get("verdict"), "check_by": wire.get("check_by"),
                 "relations": _links(wire.get("links")),
@@ -810,6 +826,7 @@ def _spell_edit(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
 
 #: The observe_memory fields a claim action spells, leaf name to wire name.
 _CLAIM_INVERSE = {
+    **{key: key for key in _ObservationDate.model_fields},
     "path": "note", "reason": "why", "unit": "unit", "span": "span", "content": "text",
     "category": "category", "kind": "kind", "as_of": "as_of", "tags": "tags", "context": "context",
     "verdict": "verdict", "check_by": "check_by", "transition_token": "review", "response_detail": "detail",

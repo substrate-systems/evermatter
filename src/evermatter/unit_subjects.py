@@ -100,7 +100,7 @@ def _land(root, name, resolver, aliases):
     return canonical.removesuffix(".md") + ".md"
 
 
-def _pages(view, paths, caller, basis, reasons):
+def admitted_units(view, paths, caller, basis, reasons, *, pages=None):
     """Select and release complete pages before computing any unit's currency."""
     root = view.vault_root
     if read.request_memo(root) is not None:
@@ -123,6 +123,8 @@ def _pages(view, paths, caller, basis, reasons):
             reasons.add("selected definitions unavailable")
             continue
         states[path] = state
+    if pages is not None:
+        pages.update(states)
     owned = read.serves_many(root, states)
     stored = semantic_index.bind_stored_unit_refs(root, {
         path: (state.parent_source_hash, state.document) for path, state in states.items() if owned[path]
@@ -160,16 +162,18 @@ def _pages(view, paths, caller, basis, reasons):
                if verdict == egress.UNIT_KEPT and (item.path, item.ref) not in carriers}
     currency = _currency(items, visible, basis, caller, reasons)
     selected = {}
-    for path, ref in visible:
-        unit = units[path, ref]
+    for (path, ref), unit in units.items():
+        if (path, ref) not in visible:
+            continue
         occurrence = semantic_units.occurrence_key(unit.form, unit.span, unit.source_hash)
         key = graph.unit_node_key(path, occurrence, unit.form)
-        selected[path, key] = {
+        entry = {
             "unit_ref": ref, "parent": path, "text": unit.content,
             "categories": list(unit.resolved_categories), **date_precision.stated(unit),
             **({"occurred_at": unit.occurred_at} if unit.occurred_at else {}),
             **currency.get((path, ref), {}),
         }
+        selected[path, key] = unit, entry
     return selected
 
 
@@ -369,8 +373,8 @@ def _lookup(root, subject, caller, conn, limit, after, answer):
         # After a full page, hydrate only the next witness needed for the continuation.
         while batch := list(islice(keys, min(limit, limit + 1 - len(entries)))):
             paths = list(dict.fromkeys(source for source, _ in batch))
-            pages = _pages(view, paths, caller, basis, reasons)
-            selected = {pair: pages[pair] for pair in batch if pair in pages}
+            pages = admitted_units(view, paths, caller, basis, reasons)
+            selected = {pair: pages[pair][1] for pair in batch if pair in pages}
             _evidence(view, selected, path, names, resolver, reasons)
             for pair, entry in selected.items():
                 if not entry.get("origins"):
@@ -396,6 +400,14 @@ def _lookup(root, subject, caller, conn, limit, after, answer):
     return answer
 
 
+def validate_window(limit: int, after: _Pair | None) -> None:
+    if type(limit) is not int or not 1 <= limit <= _PAGE:
+        raise ValueError(f"INVALID_LIMIT: use a page size between 1 and {_PAGE}")
+    if after is not None and (not isinstance(after, (tuple, list)) or len(after) != 2
+                              or not all(isinstance(part, str) for part in after)):
+        raise ValueError("INVALID_RELATIONSHIP_CURSOR: use next_after from the previous page")
+
+
 def units_concerning(
     root: Path, subject: str | Mapping[str, Any], *, caller: context_views.CallerView,
     limit: int = _PAGE, after: _Pair | None = None,
@@ -406,11 +418,7 @@ def units_concerning(
     # A store filters every walk, even when the owner can list exact unit references.
     if egress.caller_restricted(root, purpose=caller.purpose):
         return observe_memory.restricted_listing()
-    if type(limit) is not int or not 1 <= limit <= _PAGE:
-        raise ValueError(f"INVALID_LIMIT: use a page size between 1 and {_PAGE}")
-    if after is not None and (not isinstance(after, (tuple, list)) or len(after) != 2
-                              or not all(isinstance(part, str) for part in after)):
-        raise ValueError("INVALID_RELATIONSHIP_CURSOR: use next_after from the previous page")
+    validate_window(limit, after)
     answer = {"status": "available", "units": [],
               "diagnostics": {"vault_mode": "store" if mode.store_mode_for_reads(root) else "file"}}
     try:

@@ -623,7 +623,7 @@ def recorded(root: Path, *, path: str, known_at: str) -> dict[str, Any]:
     cutoff = _audit_second(known_at)
     base = {
         "known_at": known_at, "coverage": "unverified", "time_basis": "transaction_audit",
-        "limitation": "The store dates a write inside its transaction. This cannot prove visibility at the cutoff.",
+        "limitation": "This page only. A transaction timestamp cannot prove visibility at the cutoff.",
     }
     unavailable = {**base, "status": "unavailable"}
     cap = _scan_cap(record_history.PAGE_MAX)
@@ -631,7 +631,7 @@ def recorded(root: Path, *, path: str, known_at: str) -> dict[str, Any]:
         if not store_mode.store_mode_for_reads(root) or egress.caller_restricted(root):
             return unavailable
         with store_read.request_snapshot(root, holder="recorded"), store_read.snapshot(root) as view:
-            current = commands.read_memory_stored(root, path=path)
+            current = commands.read_memory_stored(root, path=path, follow_corrections=False)
             if not isinstance(current.get("content_hash"), str):
                 return unavailable
             path = current["path"]

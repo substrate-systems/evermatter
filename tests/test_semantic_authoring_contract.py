@@ -46,8 +46,8 @@ COMPILED_DESTINATIONS = {
     "research-note": "Notes/Research",
 }
 EXPECTED_NORMATIVE_IDENTITY = (
-    14,
-    "sha256:29d952d7c1de0a37f7e45d73865e96ea17dbb7f0cff66871e267a09756d02a80",
+    15,
+    "sha256:4751efd7a539fb6b92b02cfe5a3645085976bea0f8de7baa1055f0e1c515b8bd",
 )
 
 
@@ -55,7 +55,6 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
     contract = semantic_authoring.build_semantic_authoring_contract().as_dict()
 
     assert contract["contract_id"] == "exomem.semantic-authoring"
-    assert contract["version"] == 14
     assert (contract["version"], contract["content_digest"]) == (
         EXPECTED_NORMATIVE_IDENTITY
     )
@@ -166,6 +165,8 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
             "- as_of_precision: <day|month|year>",
             "- until: <ISO last valid date>",
             "- until_precision: <day|month|year|on_or_before>",
+            "- observed_at: <ISO observation date>",
+            "- observed_at_precision: <day|month|year>",
         ],
         "accepted_metadata_order": "flexible while rows remain leading",
         "canonical_metadata_order": [
@@ -178,11 +179,13 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
             "check_by",
             "as_of",
             "until",
+            "observed_at",
+            "observed_at_precision",
         ],
         "metadata_rule": (
             "Metadata rows are optional and leading; the canonical writer emits category, "
-            "id, tags, context, relations, verdict, check_by, as_of and until; category defaults to the governed kind "
-            "when omitted."
+            "id, tags, context, relations, verdict, check_by, as_of, until, observed_at and observed_at_precision. "
+            "Category defaults to the governed kind when omitted."
         ),
         "body_rule": (
             "After optional leading metadata, add a blank line and a substantive Markdown body."
@@ -644,6 +647,8 @@ def test_rich_contract_matches_canonical_writer_metadata_order_and_parser() -> N
         "check_by",
         "as_of",
         "until",
+        "observed_at",
+        "observed_at_precision",
     )
 
     document = semantic_units.parse_semantic_units(rendered, path="synthetic.md")

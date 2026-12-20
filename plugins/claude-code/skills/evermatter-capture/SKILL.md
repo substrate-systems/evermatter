@@ -68,6 +68,15 @@ If a confirmed change has no known last day, describe it with `edit_note(action=
 For a correction, use that same action and explain what was wrong. Give the corrected `as_of` when known.
 Keep the earlier belief readable. A replacement alone does not mean the earlier statement was wrong.
 
+Use `observed_at` for the day someone witnessed an event. Keep the event date and the effective date separate.
+For a known month or year, use its first day and set `observed_at_precision` to that precision.
+
+### When a choice is open
+
+Link options to an open question with `considers`. Keep the question out of standing decisions.
+Once the user chooses, record a decision with their reasons and a `resolves` link to the question.
+Link evidence with `cites` and constraints with `depends_on`. Never infer a reason from a date.
+
 ## Output contract
 Report the `user_summary` of each write in one line, in plain words; name a collection the way recall cites a page. The words Planning, Records, collection, schema and natural key never lead the report. If nothing durable was saved, say why.
 

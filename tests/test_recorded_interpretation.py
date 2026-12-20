@@ -9,7 +9,7 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_rederive import project, store_writer
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import commands, compiled_history, record_history, registry_history, semantic_index
+from evermatter import commands, compiled_history, record_history, registry_history, semantic_index, semantic_units
 from evermatter.collection_store import preview, runtime
 from evermatter.governance.principal import library_scope
 from evermatter.vault_store import derivation, read, write
@@ -151,7 +151,7 @@ def test_a_non_utc_cutoff_cannot_silently_change_the_day(tmp_path, cutoff):
         _known(tmp_path, cutoff)
 
 
-def test_mcp_historical_read_excludes_current_content_and_citations(stored, monkeypatch):  # noqa: F811
+def seed_late_correction(stored, monkeypatch):  # noqa: F811
     with store_writer(stored) as handle, monkeypatch.context() as clock:
         clock.setattr(write, "timestamp", lambda: EARLY)
         write.commit(handle, put(PAGE, FIRST.encode()))
@@ -165,8 +165,111 @@ def test_mcp_historical_read_excludes_current_content_and_citations(stored, monk
         project(handle, stored)
         derivation.drain(stored, handle)
 
+
+def test_mcp_historical_read_excludes_current_content_and_citations(stored, monkeypatch):  # noqa: F811
+    seed_late_correction(stored, monkeypatch)
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
-    reply = _tool(_build(monkeypatch), "read_page", {"page": PAGE, "known_at": "2026-04-30"})
+    service = _build(monkeypatch)
+    reply = _tool(service, "read_page", {"page": PAGE, "known_at": "2026-04-30"})
     assert reply.get("source") == FIRST, reply
     assert "Later correction." not in str(reply)
+    effective = _tool(service, "read_page", {"page": PAGE, "valid_at": "2026-04-30"})
+    assert effective.get("status") == "available", effective
+    assert effective["parent_ref"] == reply["parent_ref"]
+    anonymous, corrected = effective["units"]
+    assert anonymous["interval"] == "indeterminate"
+    assert corrected["interval"] == "applicable" and corrected["text"] == "Later correction."
     runtime.flush_for_export(stored)
+
+
+def test_store_only_alternative_inherits_its_own_dates_without_a_chosen_outcome(served, writer):  # noqa: F811
+    from test_vault_store_migration import BETA
+
+    from evermatter import vault as pages
+    from evermatter.vault_store import relationships
+
+    choice = b"# Alpha\n\n## Open question\n- category: question\n- id: route\n\nWhich route?\n"
+    option = b"# Beta\n\n## Claim\n- id: west\n- category: fact\n- as_of: 2026-03-01\n\nUse the west gate.\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Describe the crossing.",
+        puts=(write.PagePut(ALPHA, choice), write.PagePut(BETA, option)),
+    ))
+    pages.batch_atomic_write(
+        (), vault_root=served,
+        _relationship_change=relationships.Change(
+            actor="owner",
+            identities=(relationships.UnitIdentity("question-id", ALPHA, "route"),
+                        relationships.UnitIdentity("option-id", BETA, "west")),
+            added=(relationships.Relationship("alternative", "option-id", "considered_by", "question-id"),),
+            reason="Name an alternative.",
+        ),
+    )
+    project(writer, served)
+    derivation.drain(served, writer)
+    result = commands.op_read_memory(served, path=ALPHA, trajectory=True)
+    assert result.get("status") == "available", result
+    [question] = result["steps"]
+    assert question["outcomes"] == [] and "decision_text" not in question
+    [alternative] = question["alternatives"]
+    assert alternative["text"] == "Use the west gate."
+    current = commands.op_read_memory(served, path=BETA, valid_at="2026-02-01")
+    [link] = current["units"][0]["relationships"]
+    assert link["interval"] == "outside" and link["as_of"] == "2026-03-01"
+
+
+def test_reversal_separates_the_requested_day_from_the_store_cutoff(served, writer, monkeypatch):  # noqa: F811
+    from datetime import timedelta
+
+    from membench import oracle
+    from membench.templates import t01_temporal_reversal as reversal
+    from membench.templates.base import BuildContext
+
+    case = BuildContext(reversal.TEMPLATE_ID, 0, 20261218)
+    reversal.build(case)
+    old, new = case.graph.claims
+    start = old.status_timeline[0].valid_from
+    change = new.status_timeline[0].valid_from
+    first = _page_source(f"## Claim\n- category: fact\n- id: host\n- as_of: {start}\n\n{old.object.value}")
+    monkeypatch.setattr(write, "timestamp", lambda: f"{start}T01:00:00Z")
+    write.commit(writer, put(PAGE, first.encode()))
+    monkeypatch.setattr(write, "timestamp", lambda: f"{change}T01:00:00Z")
+
+    def record(action, why, **fields):
+        first_unit = commands.op_read_memory(served, path=PAGE, units=True)["units"][0]
+        kwargs = dict(path=PAGE, unit=first_unit["id"], reason=why, **fields)
+        preview = commands.op_observe_memory(
+            served, **kwargs, operation="validate" if action == "update" else action,
+            validate_only=action != "update",
+        )["semantic"]
+        commands.op_observe_memory(
+            served, operation=action, **kwargs, transition_token=preview["transition_token"],
+            relation_disposition="reviewed_none", relation_review_hash=preview["transition_hash"],
+            relation_review_reason="The change relates only to the same page.",
+        )
+
+    record("update", "Close the previous period.", until=str(change - timedelta(days=1)))
+    record(
+        "supersede", "The hosting provider changed.",
+        content=new.object.value, category="fact", kind="claim", as_of=str(change),
+    )
+    project(writer, served)
+    derivation.drain(served, writer)
+
+    def expected(world, known):
+        [active] = [claim for claim in (old, new) if oracle.truth_at(
+            claim, oracle.world_cutoff(world), knowledge_week=known,
+        ).is_active]
+        return active.object.value
+
+    # Vary knowledge at one world day. Inspect the retained bytes without following today's links.
+    for known in (4, 9):
+        image = _known(served, str(oracle.world_cutoff(known)))
+        assert image["status"] == "available", image
+        units = semantic_units.parse_semantic_units(image["source"], path=PAGE).units
+        assert units[-1].content == expected(8, known)
+
+    # Now hold the current interpretation fixed and vary the world day.
+    for world in (3, 8):
+        result = commands.op_read_memory(served, path=PAGE, valid_at=str(oracle.world_cutoff(world)))
+        assert result["status"] == "available", result
+        assert [row["text"] for row in result["units"] if row["interval"] == "applicable"] == [expected(world, 9)]

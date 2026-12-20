@@ -3,6 +3,14 @@
     "description": "Add one line (an observation) to an existing note. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
+        "observed_at": {
+          "type": "string",
+          "description": "Date witnessed. Use the first day for a month or year."
+        },
+        "observed_at_precision": {
+          "type": "string",
+          "description": "How much is known. day, month, year."
+        },
         "note": {
           "description": "Page title or id.",
           "type": "string"
@@ -436,6 +444,14 @@
     "description": "Change a note with one action. To change a conclusion, supersede it so the old one stays readable: supersede_observation, or supersede_note for a whole note. Fields by action: replace_text takes old_text, new_text, replace_all or edits; replace_section takes heading, new_text, position and create_missing; replace_body takes note (the page id from a fresh read_page) and body; set_tags takes tags; set_fields takes fields; fill_row takes row, take and overwrite; edit_observation and remove_observation take observation; supersede_observation, assess_observation and link_observation take unit or span. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
+        "observed_at": {
+          "type": "string",
+          "description": "Date witnessed. Use the first day for a month or year."
+        },
+        "observed_at_precision": {
+          "type": "string",
+          "description": "How much is known. day, month, year."
+        },
         "note": {
           "description": "Page title; the page id for replace_body.",
           "type": "string"
@@ -1255,13 +1271,22 @@
         "page": {
           "type": "string"
         },
+        "valid_at": {
+          "type": "string",
+          "description": "Current evidence for this date. Omit part."
+        },
+        "known_at": {
+          "type": "string",
+          "description": "This page by UTC day or second. Omit part."
+        },
         "part": {
           "enum": [
             "text",
             "history",
             "units",
             "about",
-            "brief"
+            "brief",
+            "trajectory"
           ],
           "type": "string",
           "description": "Use units for edit IDs, about for observations concerning this page."
