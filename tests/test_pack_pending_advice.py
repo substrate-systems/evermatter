@@ -7,7 +7,7 @@ import threading
 import pytest
 from test_collection_store_service import call, service  # noqa: F401
 
-from evermatter import request_budget
+from evermatter import curation, request_budget
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import runtime
 from evermatter.domain_packs import operations
@@ -19,16 +19,18 @@ WINDOW_SECONDS = 1.0
     ("arguments", "continues"),
     [
         ({"action": "install", "source": {"zip": "pack.zip"}, "plan_id": "a" * 32}, True),
+        ({"action": "upgrade", "source": {"zip": "pack.zip"}, "plan_id": "a" * 32}, False),
         ({"action": "disable", "pack": "reading-list"}, False),
     ],
-    ids=["a-confirmed-install", "a-disable"],
+    ids=["a-confirmed-install", "a-confirmed-upgrade", "a-disable"],
 )
 def test_a_pack_call_that_outruns_its_caller_says_whether_the_same_call_goes_on(
     service, monkeypatch: pytest.MonkeyPatch, arguments: dict, continues: bool  # noqa: F811
 ) -> None:
     """Failure caught: the caller of an install whose answer was lost was told to reconcile or to present a replay
-    identity that it cannot present, so it did not simply repeat the call that finishes what is left. A call that
-    does not continue keeps the replay-identity advice."""
+    identity that it cannot present, so it did not simply repeat the call that finishes what is left. An upgrade
+    does not continue: its finished repeat is refused as not a higher version. A call that does not continue keeps
+    the replay-identity advice."""
     release, finished = threading.Event(), threading.Event()
     root, routed = service.root, runtime.route_with_proof
 
@@ -55,7 +57,8 @@ def test_a_pack_call_that_outruns_its_caller_says_whether_the_same_call_goes_on(
         release.set()
 
     assert pending.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
-    remediation = pending.value.as_public_dict()["remediation"]
-    assert ("same call" in remediation) is continues
-    assert ("original replay identity" in remediation) is not continues
+    # The fate and retryable fields are the structured answer; the remediation text is what the caller reads.
+    details = pending.value.details
+    assert (details.get("fate") == curation.CONTINUES_WHEN_REPEATED_FATE) is continues
+    assert (pending.value.remediation == curation.CONTINUES_WHEN_REPEATED_REMEDIATION) is continues
     assert finished.wait(10), "the store thread did not finish the accepted call"
