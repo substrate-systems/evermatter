@@ -328,8 +328,12 @@ def read_page(
             caller = context_views.CallerView.current(root)
             # An owner gets the same NOT_FOUND as a plain read, never a history gap for a typo.
             current = commands.read_memory_stored(root, path=path, follow_corrections=False)
+            # The plain read above already showed this caller the page exists.
             if not caller.sees(current["path"]):
-                return {"status": "unavailable"}
+                return _unanswered(
+                    "unavailable", "outside_view",
+                    "This page is outside the active view; read it without valid_at or trajectory.",
+                )
             if not current.get("content_hash"):
                 return _unanswered("unavailable", "not_a_note", "valid_at and trajectory read notes only; read this file without them.")
             index = graph.EpistemicGraphIndex(root)

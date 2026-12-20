@@ -84,7 +84,7 @@ def test_cutoff_tracks_committed_audit_not_effective_or_preview_time(served, wri
         # Even a readable first image cannot leap over a withheld transition.
         withheld = _known(served, EARLY)
         # The same answer as a version that was never kept: no hint that one was withheld.
-        assert withheld["status"] == "unavailable" and withheld["diagnostics"]["reason"] == "no_retained_version"
+        assert withheld["status"] == "unavailable" and withheld["diagnostics"]["reason"] == "no_servable_version"
         assert "Intermediate." not in str(withheld) and "source" not in withheld
         assert _known(served, EARLY)["status"] == "unavailable"
 
@@ -96,7 +96,21 @@ def test_cutoff_tracks_committed_audit_not_effective_or_preview_time(served, wri
     write.commit(writer, put(leaf, image))
     missing = _known(served, EARLY)
     assert missing["status"] == "unavailable" and "source" not in missing
-    assert missing["diagnostics"]["reason"] == "no_retained_version"
+    assert missing["diagnostics"]["reason"] == "no_servable_version"
+
+
+def test_an_owner_refused_by_the_scrubber_is_told_so_not_that_nothing_was_kept(served, writer, monkeypatch):  # noqa: F811
+    # The credential scrubber refuses every caller, owners included, so this answer cannot stay bare.
+    monkeypatch.setattr(write, "timestamp", lambda: EARLY)
+    write.commit(writer, put(PAGE, FIRST.replace("Original.", "Key AKIAIOSFODNN7EXAMPLE.").encode()))
+    current = _known(served, EARLY)
+    assert current["status"] == "unavailable" and current["diagnostics"]["reason"] == "text_withheld"
+    assert current["next_action"] and "AKIA" not in str(current)
+    monkeypatch.setattr(write, "timestamp", lambda: LATE)
+    _correct(served, "Rotated.")
+    earlier = _known(served, EARLY)
+    assert earlier["diagnostics"]["reason"] == "no_servable_version" and "kept no" not in earlier["next_action"]
+    assert "AKIA" not in str(earlier)
 
 
 def test_reuse_and_an_import_without_a_retained_image_break_the_chain(served, writer, monkeypatch):  # noqa: F811

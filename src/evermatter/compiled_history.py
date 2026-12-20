@@ -695,15 +695,23 @@ def recorded(root: Path, *, path: str, known_at: str) -> dict[str, Any]:
                 if prior is None:
                     if status == "incomplete":
                         return unanswered(*capped)
+                    # Not kept and refused by the scrubber end the same way here, so claim neither.
                     return unanswered(
-                        "unavailable", "no_retained_version",
-                        "Memory kept no copy of the page as it was then; say the earlier version is unknown.",
+                        "unavailable", "no_servable_version",
+                        "Memory cannot return the page as it was then; say the earlier version is unknown.",
                     )
                 source = prior
             else:
                 _admit_markdown(root, path, source)
-                if not retained_inputs.exact_text_visible(root, source, local_page=path):
-                    return {**base, "status": "unavailable"}
+                # The credential scrubber refuses owners too, so this answer needs a reason.
+                verdict = retained_inputs.exact_text_verdict(root, source, local_page=path)
+                if verdict == egress.TEXT_LOOKUP_STALE:
+                    return unanswered(*behind)
+                if verdict != egress.TEXT_RELEASED:
+                    return unanswered(
+                        "unavailable", "text_withheld",
+                        "Memory holds this version but will not return its text; say it cannot be shown.",
+                    )
             revision, at, _ = chain[-1]
             # A day's cutoff is its last UTC second. Until then later writes that day can still land.
             still_open = cutoff > temporal_module.stamp(temporal_module.now())
