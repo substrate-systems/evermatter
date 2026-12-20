@@ -822,7 +822,8 @@ def drain(
     with _UNADVANCED_LOCK:
         _OWED.pop(root, None)
     # A store-thread turn (a deadline, not a stop) waits for a request in flight between two pages of a batch,
-    # one budget for the whole turn. A request's own drain runs as foreground work and never waits.
+    # one budget for the whole turn. Only a thread inside `foreground()`, as a request's own drain is, never waits;
+    # a write from `background_job()` gives way too.
     waits = foreground_priority.PassBudget() if deadline is not None and not stopping else None
     with scope(root):
         _advance(root, writer)

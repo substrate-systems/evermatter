@@ -721,12 +721,7 @@ class LocalRuntimeActivation:
 
     def _start_media_worker(self, vault_root: Path) -> None:
         self._media_worker_absence_proven = bool(os.environ.get(media_engines.RUNTIME_DISABLE_ENV))
-        # The shutdown ends the start-up reconcile's waits and the reconcile itself between two files.
-        try:
-            with foreground_priority.cancellable(self._shutdown):
-                self.media_worker = _start_media_worker(vault_root)
-        except foreground_priority.BulkCancelled:
-            return  # the runtime is shutting down: no worker starts
+        self.media_worker = _start_media_worker(vault_root, stop=self._shutdown)
         if self.media_worker is not None:
             from . import face_scan
 
@@ -1529,8 +1524,12 @@ def _start_compute_runtime(
     auto_quiet.start_if_enabled()
 
 
-def _start_media_worker(vault_root: Path) -> Any | None:
-    """Start the optional off-request media extraction worker."""
+def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None) -> Any | None:
+    """Start the optional off-request media extraction worker.
+
+    ``stop`` is the runtime's shutdown. It ends the start-up reconcile's waits and the reconcile between
+    two files, and nothing else: the worker, once started, is returned on every path.
+    """
     from . import media_store
 
     try:
@@ -1590,7 +1589,7 @@ def _start_media_worker(vault_root: Path) -> Any | None:
 
         # A bulk pass: its yields park for a recall in flight, which they do not outside `bulk()`. A
         # stretch that holds a mutation guard never parks (`foreground_priority._holds_a_boundary`).
-        with foreground_priority.bulk():
+        with foreground_priority.bulk(stop=stop):
             media_processing.reconcile_all_media(
                 vault_root,
                 limit=media_processing.DEFAULT_RECONCILE_LIMIT,

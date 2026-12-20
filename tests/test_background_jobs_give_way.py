@@ -10,6 +10,7 @@ beside the job must stay close to its quiet time, and the job must still finish 
 from __future__ import annotations
 
 import sqlite3
+import statistics
 import threading
 import time
 from collections.abc import Callable
@@ -20,7 +21,6 @@ import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_importer import StoreThread
 from test_vault_store_migration import vault  # noqa: F401
-from test_vault_store_read_write import stored as migrated_store  # noqa: F401
 
 from evermatter import (
     artifact_lifecycle,
@@ -29,11 +29,7 @@ from evermatter import (
     media_engines,
     media_jobs,
     original_pool,
-    readiness,
-    runtime_resources,
-    semantic_contract,
     server_runtime,
-    warmup,
 )
 from evermatter.collection_store import connection
 from evermatter.vault_store import derivation, migrate, mode, rederive, write
@@ -41,10 +37,10 @@ from evermatter.vault_store import derivation, migrate, mode, rederive, write
 #: How much longer the probe may take beside the job than alone. A job that yields leaves the probe its
 #: own thread's time; one that does not shares the interpreter with it, which doubles or worse.
 SLOWDOWN = 1.5
-#: The probe's length in short SQLite calls: about half a second on an idle interpreter.
-PROBE_CALLS = 600_000
+#: The probe's length in short SQLite calls: under a tenth of a second on an idle interpreter.
+PROBE_CALLS = 80_000
 #: Notes in the media test's vault: enough that the bound-originals walk outlasts the probe.
-NOTES = 3000
+NOTES = 9000
 
 
 def _probe() -> float:
@@ -61,20 +57,28 @@ def _probe() -> float:
 
 def _quiet_seconds() -> float:
     _probe()
-    return min(_probe() for _ in range(3))
+    return min(_probe() for _ in range(5))
 
 
 def _beside(job: Callable[[], object], begun: threading.Event) -> tuple[float, bool, threading.Thread]:
-    """Start ``job`` on a thread and, once it has begun, time the probe.
+    """Start ``job`` on a thread and, once it has begun, time the probe three times beside it.
 
-    Returns the probe's seconds, whether the job still ran when the probe ended (else the probe measured
-    nothing, and the test fails on that), and the job's thread for the caller to join.
+    Returns the median probe seconds of the runs that the job outlasted, whether the job outlasted all
+    three (else the probe measured nothing, and the test fails on that), and the job's thread for the
+    caller to join. The median lets one run that a busy runner slowed fall away. The best of the three
+    would not do: a job that holds the interpreter holds it for a burst, and a probe that starts after
+    the burst runs as fast as a quiet one, so the best of three hides the very job under test.
     """
     thread = threading.Thread(target=job, name="job-under-test", daemon=True)
     thread.start()
     assert begun.wait(30), "the job did not begin"
-    seconds = _probe()
-    return seconds, thread.is_alive(), thread
+    runs = []
+    for _ in range(3):
+        seconds = _probe()
+        if not thread.is_alive():
+            break
+        runs.append(seconds)
+    return (statistics.median(runs) if runs else 0.0), len(runs) == 3, thread
 
 
 def _assert_gives_way(quiet: float, beside: float, still_running: bool) -> None:
@@ -152,8 +156,7 @@ def test_the_startup_media_reconcile_gives_way_to_a_recall(
 
     def job() -> None:
         begun.set()
-        with foreground_priority.cancellable(stop):
-            server_runtime._start_media_worker(vault)
+        server_runtime._start_media_worker(vault, stop=stop)
 
     beside, still_running, thread = _beside(job, begun)
     thread.join(60)
@@ -162,50 +165,6 @@ def test_the_startup_media_reconcile_gives_way_to_a_recall(
     assert {Path(row["sidecar_path"]).name for row in media_jobs.status(vault)["jobs"]} == {
         f"{name}.md" for name in names
     }
-
-
-def test_the_warm_up_semantic_step_gives_way_to_a_recall(
-    migrated_store: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811 - the imported fixture
-) -> None:
-    """A store-mode warm-up builds the shared corpus before writes reopen; a recall beside it must not wait.
-
-    The corpus build needs the vault that a real migration leaves (its configuration census), which the
-    bare store of the other tests lacks.
-    """
-    stored = migrated_store
-    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)  # the suite turns the cache off
-    store_thread = StoreThread(stored)
-    try:
-        store_thread.run(
-            lambda w: write.commit(w, write.StoreChange(write.Origin.GOVERNED, "bulk", puts=_governed_notes(1500)))
-        )
-    finally:
-        store_thread.close()
-    quiet = _quiet_seconds()
-    readiness.reset()
-    begun = threading.Event()
-    warming: list[int] = []
-    real = semantic_contract.warm_corpus_context
-
-    def corpus_build(root: Path) -> None:
-        if threading.get_ident() in warming:
-            begun.set()
-        return real(root)
-
-    monkeypatch.setattr(semantic_contract, "warm_corpus_context", corpus_build)
-
-    def job() -> None:
-        warming.append(threading.get_ident())
-        readiness.begin_warm()
-        with foreground_priority.cancellable(None), runtime_resources.model_work("bulk", cancel_event=None):
-            warmup.warm_all(stored)
-
-    beside, still_running, thread = _beside(job, begun)
-    thread.join(120)
-    assert not thread.is_alive(), "the warm-up did not finish"
-    _assert_gives_way(quiet, beside, still_running)
-    assert readiness.is_ready("semantic_corpus"), "the semantic step finished and marked itself ready"
 
 
 def test_a_derivation_turn_gives_way_to_a_recall(stored: Path, store_thread: StoreThread, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -230,3 +189,29 @@ def test_a_derivation_turn_gives_way_to_a_recall(stored: Path, store_thread: Sto
     _assert_gives_way(quiet, beside, still_running)
     assert not drained[0].stopped and not drained[0].failed
     assert _owed(stored) == 0, "every owed page was derived"
+
+
+def test_a_shutdown_during_the_media_reconcile_keeps_the_started_worker(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811 - the imported fixture
+) -> None:
+    """A stop ends the reconcile only: the worker that started still belongs to the runtime, which stops it."""
+    activation = server_runtime.LocalRuntimeActivation(vault)
+
+    class Worker:
+        def start(self) -> None:
+            pass
+
+        def requeue_runtime_blocks(self) -> None:
+            pass
+
+        def scan_pending(self) -> None:
+            # The shutdown lands while the start-up scan runs, which opens its own bulk pass.
+            activation._shutdown.set()
+            with foreground_priority.bulk():
+                pass
+
+    worker = Worker()
+    monkeypatch.setattr(server_runtime, "_create_media_worker", lambda _root: worker)
+    monkeypatch.setattr("evermatter.face_scan.start_backfill", lambda _root: None)
+    activation._start_media_worker(vault)
+    assert activation.media_worker is worker

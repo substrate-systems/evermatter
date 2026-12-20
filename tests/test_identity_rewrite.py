@@ -242,7 +242,7 @@ def test_the_rollback_skips_and_lists_a_note_edited_since_the_rewrite(door, vaul
     from evermatter import server_runtime
 
     # Startup can update the sidecar's media state after the rewrite, making it another edited page.
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault_root: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault_root, **_kw: None)
     notes = _Vault(vault)
     _session(door, lambda client: _preview_then_apply(client, REWRITE))
     edit = "\nAn edit after the rewrite.\n"
