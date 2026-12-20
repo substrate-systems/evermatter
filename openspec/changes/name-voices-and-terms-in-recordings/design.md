@@ -49,7 +49,7 @@ A profile holds one or more centroids, each with its sample count. A profile's s
 
 A new sample joins the profile's nearest centroid when it clears `print_join` and beats the runner-up by `print_margin`. Otherwise it becomes a new centroid of the profile. Each centroid comes from an owner's act, so the count grows only with those acts, and no cap is needed.
 
-The store keeps writing `centroid`, set to the centroid with the most samples, beside `centroids`. A rollback to a retained release then still matches each profile by that centroid. An enrolment made on an older release rewrites the profile with `centroid` only, so it drops the extra centroids and the person link.
+The store keeps writing `centroid`, set to the centroid with the most samples, and `samples`, set to that centroid's count, beside `centroids`. A rollback to a retained release then still matches each profile by that centroid and folds a new sample into it with the right weight. An enrolment made on an older release rewrites the profile with `centroid` and `samples` only, so it drops the extra centroids and the person link.
 
 ### D4. Thresholds are one data record
 
@@ -59,7 +59,7 @@ A print joins a voice's centroid, not another print, with a margin over the runn
 
 Calibration runs on the AMI Meeting Corpus, whose meeting series repeat the same speakers on headset and distant channels. Values are picked on its train and dev meetings and confirmed once on its held-out test meetings. The run covers one enrolled profile and several. It includes profiles that hold a headset centroid and a distant centroid, and it counts wrong names among the other distant speakers.
 
-The lowest-value rule sets the naming thresholds only: the floor, margin, confident delta, relative gap and `turn_threshold`. Each is the lowest value that names no more wrong speakers on the train and dev meetings than today's cluster rule. `print_join` and `print_margin` follow the same rule, with false joins counted as wrong names. The minimum durations come from the same run, as the shortest spans that keep that rate. The merge threshold keeps its value. `recurring_after`, `single_recording_days`, `ignored_prints_max` and `named_share` are product choices that the record states with their reasons; calibration does not set them. The default changes (D6) only after this calibration.
+The lowest-value rule sets the naming thresholds only: the floor, margin, confident delta, relative gap and `turn_threshold`. Each is the lowest value that names no more wrong speakers on the train and dev meetings than today's cluster rule. `print_join` and `print_margin` follow the same rule, with false joins counted as wrong names. The minimum durations come from the same run, as the shortest spans that keep that rate. The merge threshold keeps its value. `recurring_after`, `single_recording_days`, `ignored_prints_max` and `named_share` are product choices that the record states with their reasons; calibration does not set them. The default changes (D6) only after this calibration passes. If the held-out test meetings name more wrong speakers than today's rule, today's values stay and the default does not change. The PR records the result either way.
 
 ### D5. One model load per recording
 
@@ -67,19 +67,21 @@ The stage decodes the audio once and loads the voice-embedding model once per re
 
 ### D6. The default follows the diarizer's device
 
-With `EVERMATTER_DIARIZE` unset or empty, diarisation runs when the sidecar is installed and the diarizer's device resolves to CUDA on a usable GPU. The decision is the one that launches the diarizer: `EVERMATTER_DIARIZE_DEVICE` when set, else CUDA only when the compute mode opts in to bulk GPU work and the GPU is usable. In every other case, unset means off, so the default never diarises on a CPU. A truthy value turns diarisation on for any device, and a falsy value turns it off. A request's `diarize` wins over both.
+With `EVERMATTER_DIARIZE` unset or empty, diarisation runs when the sidecar is installed and the diarizer's device resolves to CUDA on a usable GPU. One function resolves the device, for this default and for the diarizer's launch: `EVERMATTER_DIARIZE_DEVICE` when set, else CUDA only when the compute mode opts in to bulk GPU work and the GPU is usable. `auto` resolves to CUDA when a usable GPU exists and to the CPU otherwise. The default also needs a usable GPU under `cuda`. This decision adds the usable-GPU check that `_diarizer_child_env` lacks today: there `cuda` and `auto` keep the GPU visible without one. In every other case, unset means off, so the default never diarises on a CPU. A truthy value turns diarisation on for any device, and a falsy value turns it off. A request's `diarize` wins over both.
 
 Why the device: on the CPU the diarizer holds the single media worker for a large share of each recording's length, which delays every other media job. On the GPU the hold is short. The rule is fixed now, from the earlier measurement, not after a new one.
 
 A supplied timed transcript wins over the default and over the operator's switch. Only a request's `diarize: true` makes the recording transcribed and diarised instead. The operator's switch is a host-wide setting, not a statement about one recording. A host with the switch on therefore stops transcribing and diarising recordings that arrive with matching subtitles, and the user note says so.
 
-The installer and the upgrade build the sidecar only where the effective setting can diarise: the switch is truthy, on any install profile as today, or it is unset, the install profile includes diarisation, and the diarizer's device resolves to a usable CUDA GPU. A lock change on such a host builds the new sidecar. Every other host skips a stack of several gigabytes that it would not use. When diarisation is on and the sidecar is not built, the readiness line and `doctor` name the build command.
+The installer and the upgrade build the sidecar only where the effective setting can diarise: the switch is truthy, on any install profile as today, or it is unset, the install profile includes diarisation, and the diarizer's device resolves to a usable CUDA GPU. A lock change on such a host builds the new sidecar. Every other host skips a stack of several gigabytes that it would not use.
+
+The readiness line, at each worker start, and `doctor` evaluate the same build rule at runtime, through the same function. When the rule holds and no sidecar exists for the active lock, they warn and name the build command. Today the readiness line reports an unset switch at INFO, so this case would pass unnoticed. The rule can come to hold after the install: the GPU becomes usable, or the owner sets a bulk-GPU mode or `EVERMATTER_DIARIZE_DEVICE=cuda`. A host that can diarise therefore never loses diarisation silently, and the next upgrade builds the sidecar.
 
 ### D7. Voice prints are the owner's opt-in
 
 The owner turns prints on with `evermatter voice-prints on`, at a terminal. The command shows a disclosure and asks for a typed confirmation, as `evermatter faces on` does, and records `consent_at`. The disclosure says what is stored, where, how long, how it is deleted, and that the other people's consent is not the owner's to give. The command refuses without a terminal, and no flag takes the confirmation. `evermatter voice-prints off` stops new prints and deletes every stored print, with counts. A print has no use while prints are off, and the store holds only strangers' templates.
 
-While prints are on, each cluster that no profile claims, with at least `min_print_seconds` of speech, is stored as a print unless D2's share rule stops it. A print holds its centroid, the Source ref, the cluster's turn spans and up to three sample line spans. It joins a voice by D4 and never joins a voice that already holds a print of the same recording.
+While prints are on, each cluster that no profile claims is stored as a print unless D2's share rule stops it. Its unnamed turns, from which the print is computed, must hold at least `min_print_seconds` of speech; the cluster's total does not count. A print holds its centroid, the Source ref, the cluster's turn spans and up to three sample line spans. It joins a voice by D4 and never joins a voice that already holds a print of the same recording.
 
 The store is a SQLite database in the account's private state directory with `PRAGMA secure_delete=ON`. Its registry family declares `rebuildable=True`, so backups leave it out. Its entry in the state-file registry of `remove-saved-source` is `clear`, keyed by Source ref, and removing a recording's Source deletes that recording's prints at once.
 
@@ -123,7 +125,7 @@ While a restore waits for its slot, the estimate comes from the bytes that every
 
 ### D13. The speech-stage defects
 
-- **Out of memory.** A CUDA out-of-memory error in any batched GPU stage, the decode or language detection, ends the media child with a new exit status of the parent-child protocol. Before it exits, the child pins the job to unbatched stages in the job store, as each protocol status decides its own job's fate: sequential decoding, and language detection with `detection_batch_cpu`. No attempt is counted. The next child runs the job from a fresh device context. A second protocol exit for the same job takes today's rule: an explicit CUDA request defers as for a busy GPU, and automatic mode moves the job to the CPU. Every out-of-memory path thus ends within two attempts.
+- **Out of memory.** A CUDA out-of-memory error in any batched GPU stage, the decode or language detection, ends the media child with a new exit status of the parent-child protocol. Before it exits, the child pins the job to unbatched stages in the job store, as each protocol status decides its own job's fate: sequential decoding, and language detection with `detection_batch_cpu`. No attempt is counted. The next child runs the job from a fresh device context. A second protocol exit for the same job takes today's rule. Automatic mode moves the job to the CPU, so on an automatic device the out-of-memory loop ends within two attempts. An explicitly pinned CUDA device defers the job under today's busy-GPU back-off, the existing contract for explicit devices, and the job may run again when memory frees. Meanwhile the job stays pending, the media status carries `gpu_wait` with the out-of-memory reason, and `doctor` warns that speech jobs wait for the GPU. A pinned job thus waits visibly.
 - **Token check.** Today a failed token check raises, and the transcription fails. The stage instead decodes the file sequentially, because the plain batched pipeline would drop the rest of each open window. The sidecar records `asr_decoding: sequential` with `asr_decoding_reason: token-check`. The out-of-memory path records `out-of-memory` in the same field.
 
 ## Deferred
@@ -143,7 +145,7 @@ While a restore waits for its slot, the estimate comes from the bytes that every
 
 ## Risks / Trade-offs
 
-- **Per-turn wrong names.** A short turn gives a noisy embedding. Mitigation: `min_turn_seconds`, the margin, and a calibration that admits no more wrong names than today's rule, confirmed on held-out meetings.
+- **Per-turn wrong names.** A short turn gives a noisy embedding. Mitigation: `min_turn_seconds`, the margin, and a calibration that admits no more wrong names than today's rule, confirmed on held-out meetings. A failed confirmation keeps today's values and the default.
 - **Clip decoding changes a line's words.** A part decoded alone loses its context. Mitigation: only crossing lines are split, a part without text leaves the line whole, and the sidecar counts both outcomes.
 - **False recurrence.** Two similar voices can join one voice. Mitigation: the centroid join with a margin, no join within one recording, the item's sample lines from each recording, and "forget this voice".
 - **Voice prints of other people.** Mitigation: the owner's opt-in after a disclosure, no backups, retention, the sweep, deletion with the recording, and `off` deletes everything.
@@ -152,7 +154,7 @@ While a restore waits for its slot, the estimate comes from the bytes that every
 
 ## Migration
 
-- Each existing profile's single centroid becomes its first centroid, with its sample count, and `centroid` stays written (D3). A stored threshold equal to the former code default is dropped, so the calibrated floor applies. Any other stored value stays as the owner's override.
+- Each existing profile's single centroid becomes its first centroid, with its sample count, and `centroid` and `samples` stay written (D3). A stored threshold equal to the former code default is dropped, so the calibrated floor applies. Any other stored value stays as the owner's override.
 - A profile write that follows a failed read of an existing store file refuses, so the migration cannot overwrite the store with a partial copy. A missing file is an empty store, not a failed read.
 - The voice-print store and the throughput file start empty. No page is migrated.
 

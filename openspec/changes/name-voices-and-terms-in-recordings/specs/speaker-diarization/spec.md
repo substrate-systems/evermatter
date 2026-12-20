@@ -54,7 +54,7 @@ With `EVERMATTER_DIARIZE` unset or empty, diarization SHALL run where its sideca
 
 #### Scenario: A usable CUDA GPU with the variable unset
 
-- **WHEN** `EVERMATTER_DIARIZE` is unset, the sidecar is installed, and the diarizer's device resolves to CUDA on a usable GPU, by `EVERMATTER_DIARIZE_DEVICE` or by the compute mode
+- **WHEN** `EVERMATTER_DIARIZE` is unset, the sidecar is installed, and the diarizer's device resolves to CUDA on a usable GPU, by `EVERMATTER_DIARIZE_DEVICE` (`cuda`, or `auto` with a usable GPU) or by the compute mode
 - **THEN** the recording is diarized and its clusters are matched against enrolled profiles
 
 #### Scenario: A CPU device with the variable unset
@@ -87,10 +87,11 @@ With `EVERMATTER_DIARIZE` unset or empty, diarization SHALL run where its sideca
 
 - **WHEN** the diarization sidecar is not installed and the request does not set `diarize`
 - **THEN** extraction emits the plain transcript
+- **AND** where the build rule of `multimodal-job-runtime` holds, readiness and `doctor` warn with the build command
 
 ### Requirement: Local Voice-Profile Store
 
-Voice profiles SHALL be persisted in a single local JSON store beside the embedding sidecar, NOT under the vault's note trees, NOT a queryable markdown sidecar, and never indexed by `find`. Each profile SHALL record its name, one or more 192-dim ECAPA centroids each with its sample count, `centroid` as the one with most samples, an optional threshold override, an `is_self` flag and an optional `entity`. A write after a failed read of an existing store file SHALL be refused.
+Voice profiles SHALL be persisted in a single local JSON store beside the embedding sidecar, NOT under the vault's note trees, NOT a queryable markdown sidecar, and never indexed by `find`. Each profile SHALL record its name, one or more 192-dim ECAPA centroids each with its sample count, `centroid` and `samples` from the one with most samples, an optional threshold override, an `is_self` flag and an optional `entity`. A write after a failed read of an existing store file SHALL be refused.
 
 #### Scenario: Profile persisted outside vault content
 
@@ -124,6 +125,7 @@ Voice profiles SHALL be persisted in a single local JSON store beside the embedd
 
 - **WHEN** a retained older release reads a profile that holds several centroids
 - **THEN** it matches the profile by `centroid`
+- **AND** it folds a new sample into `centroid` weighted by `samples`, the primary centroid's count
 - **AND** an enrolment that it writes drops the extra centroids and the `entity` link
 
 ### Requirement: Speaker-Scoped Search
@@ -202,7 +204,7 @@ Voice prints of unknown voices SHALL stay off until the owner runs `evermatter v
 
 ### Requirement: Unmatched Voices Are Kept As Local Voice Prints
 
-While prints are on, each cluster that no profile claims, with at least `min_print_seconds` of speech and named turns below `named_share` of it, SHALL be stored as a print of its unnamed turns: centroid, Source ref, turn spans and up to three sample line spans. A print SHALL join the voice whose centroid is most similar when it clears `print_join` and beats the runner-up by `print_margin`, and never a voice that holds a print of the same recording. Otherwise it SHALL start a voice.
+While prints are on, each cluster that no profile claims, with named turns below `named_share` of its speech and unnamed turns of at least `min_print_seconds`, SHALL be stored as a print of those turns: centroid, Source ref, turn spans and up to three sample line spans. A print SHALL join the most similar voice centroid when it clears `print_join` and beats the runner-up by `print_margin`, never a voice holding a print of the same recording; otherwise it SHALL start a voice.
 
 #### Scenario: A voice heard in one recording
 
@@ -211,7 +213,7 @@ While prints are on, each cluster that no profile claims, with at least `min_pri
 
 #### Scenario: A short cluster
 
-- **WHEN** an unmatched cluster holds less speech than `min_print_seconds`
+- **WHEN** the unnamed turns of an unmatched cluster hold less speech than `min_print_seconds`, whatever the cluster's total
 - **THEN** no print is stored for it
 
 #### Scenario: A cluster with a named turn

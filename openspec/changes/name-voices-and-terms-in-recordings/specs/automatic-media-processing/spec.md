@@ -30,7 +30,7 @@ A vault SHALL hold its speech terms in the `speech-terms` registry, which ships 
 
 ### Requirement: GPU Speech Decoding Runs Batched With Timestamped Lines
 
-On CUDA the speech stage SHALL decode batched with the batch size and options in `media_models.json`, with segment timestamps so each line covers a citable span; on CPU, sequentially. A CUDA out-of-memory error in any batched stage SHALL pin the job to sequential decoding and CPU-sized language detection and end the media child with its protocol status; a second one SHALL defer the job or run it on CPU. The sidecar SHALL record the policy revision, `asr_decoding`, and `asr_decoding_reason`.
+On CUDA the speech stage SHALL decode batched with `media_models.json`'s batch size and options, with segment timestamps so each line is a citable span; on CPU, sequentially. A CUDA out-of-memory error in any batched stage SHALL pin the job to unbatched stages and end the media child with its protocol status. A second one SHALL run an automatic job on CPU and defer a pinned CUDA job as a visible GPU wait. The sidecar SHALL record the policy revision, `asr_decoding`, and `asr_decoding_reason`.
 
 #### Scenario: A GPU run decodes batched
 
@@ -60,8 +60,9 @@ On CUDA the speech stage SHALL decode batched with the batch size and options in
 #### Scenario: The sequential decode also runs out of memory
 
 - **WHEN** the pinned job raises a CUDA out-of-memory error again, in decoding or in language detection
-- **THEN** an explicit CUDA request defers the job as for a busy GPU
-- **AND** automatic mode runs the job on the CPU, so no job runs out of memory a third time
+- **THEN** automatic mode runs the job on the CPU, so its out-of-memory loop ends within two attempts
+- **AND** an explicitly pinned CUDA device defers the job under the busy-GPU back-off, and the job may run again when memory frees
+- **AND** meanwhile the job stays pending, the media status carries `gpu_wait` with the out-of-memory reason, and `doctor` warns that speech jobs wait for the GPU
 
 ### Requirement: Batched Decoding Reads On Where The Model Leaves A Window Open
 

@@ -7,7 +7,7 @@
 
 ### Requirement: The diarization sidecar is built only where diarization can run
 
-The installer and the upgrade SHALL build the diarization sidecar only where `EVERMATTER_DIARIZE` is truthy, or where it is unset, the install profile includes diarization and the diarizer's device resolves to a usable CUDA GPU. When diarization is on and the sidecar is not built, readiness and `doctor` SHALL name the build command. A host without it SHALL process OCR, ASR, CLIP, PDF, and Office without diarization. Whether diarization runs SHALL follow `speaker-diarization`.
+The installer and the upgrade SHALL build the diarization sidecar only where `EVERMATTER_DIARIZE` is truthy, or is unset with the diarization install profile and the diarizer's device on a usable CUDA GPU. Readiness and `doctor` SHALL evaluate this rule at runtime and, when it holds and the active lock has no sidecar, warn with the build command. A host without it SHALL process OCR, ASR, CLIP, PDF, and Office without diarization. Whether diarization runs SHALL follow `speaker-diarization`.
 
 #### Scenario: Standard profile without advanced enrichments
 
@@ -32,5 +32,12 @@ The installer and the upgrade SHALL build the diarization sidecar only where `EV
 
 #### Scenario: Diarization is on but the sidecar is missing
 
-- **WHEN** `EVERMATTER_DIARIZE` is truthy and the sidecar is not built
-- **THEN** the readiness line and `doctor` name the command that builds it
+- **WHEN** `EVERMATTER_DIARIZE` is truthy and the active lock has no sidecar
+- **THEN** the readiness line and `doctor` warn, not at INFO, and name the command that builds it
+
+#### Scenario: A host comes to diarize by default after the install
+
+- **WHEN** `EVERMATTER_DIARIZE` is unset, the install profile includes diarization, and the active lock has no sidecar
+- **AND** the diarizer's device now resolves to a usable CUDA GPU, because the GPU became usable or the owner set a bulk-GPU mode or `EVERMATTER_DIARIZE_DEVICE=cuda`
+- **THEN** the readiness line at the next worker start and `doctor` warn, not at INFO, and name the command that builds the sidecar
+- **AND** the next upgrade builds it
