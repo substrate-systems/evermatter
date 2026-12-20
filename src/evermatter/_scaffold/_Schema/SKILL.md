@@ -139,9 +139,9 @@ the structured error. For warming, busy, pending, or
 and unchanged payload; wait/reconcile/retry only as instructed, never with a new
 identity after an uncertain commit.
 
-Relay user_summary with the vault name. Give codes, ids, hashes, retries and
-sync state only if asked. Name blockers. Working on Evermatter does not make an
-unrelated conversation diagnostic.
+Relay user_summary with the vault name. Name blockers and unfinished or uncertain saves.
+Follow reporting_detail when present. Give technical details when the person asks or chooses technical reporting.
+Working on Evermatter does not make an unrelated conversation diagnostic.
 
 `recall_context` also returns `task_context`: source-bound leads and reusable methods.
 Read a lead before treating it as a fact or an ongoing commitment.

@@ -2854,15 +2854,21 @@ def play_claude(
     )
     turns, *later = session_plan(case)
     queued = queued_turns(case)
-    # One turn runs unpersisted, as it always has. Several are one session that each turn resumes by its id,
-    # and so is a queued turn, whose transcript tells whether the message was taken mid-turn.
-    main_session = str(uuid.uuid4()) if queued else session_id_for(turns)
+    # Several turns are one session that each turn resumes by its id, and so is a queued turn, whose transcript tells
+    # whether the message was taken mid-turn. Stop hooks need a transcript even for a single turn; the credits
+    # launcher owns persistence in its runs, so there one turn runs unpersisted.
+    persist_hook_turn = record["hooks"] and not billing.launches()
+
+    def session_for(session_turns: list[str]) -> str | None:
+        return str(uuid.uuid4()) if persist_hook_turn else session_id_for(session_turns)
+
+    main_session = str(uuid.uuid4()) if queued else session_for(turns)
     sessions = [(turns, main_session, env)]
     for number, later_turns in enumerate(later, 1):
         # A new session on the same vault, from the hook's initial state: nothing of an earlier session's
         # cooldowns reaches it, as on a later day.
         home = f"session-{number + 1}" if journey else later_name(number, len(later))
-        sessions.append((later_turns, session_id_for(later_turns), {**env, **hook_env(root, session=home)}))
+        sessions.append((later_turns, session_for(later_turns), {**env, **hook_env(root, session=home)}))
     results: list[list[dict]] = []
     withholder = Withholder(withhold, root / "wire.json") if withhold else None
     with (

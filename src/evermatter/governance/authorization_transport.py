@@ -1170,7 +1170,7 @@ def _rewrite_payload(result: ToolResult, rewrite: Callable[[Any], Any]) -> ToolR
     if updated is payload:
         return result
     return ToolResult(
-        content=[block.model_copy(update={"text": json.dumps(updated, ensure_ascii=False)})],
+        content=[block.model_copy(update={"text": json.dumps(updated, ensure_ascii=False, separators=(",", ":"))})],
         structured_content={**structured, "result": updated} if wrapped else updated,
         meta=result.meta,
     )

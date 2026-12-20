@@ -14,7 +14,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
-from . import mode, time_zone_setting
+from . import mode, reporting_detail, time_zone_setting
 from .cli_ops import OpError
 
 #: The closed set of involvement levels and the one plain sentence each means.
@@ -82,7 +82,9 @@ _FOLLOWS: dict[str, str] = {  # nosemgrep: ep-word-dict -- closed envelope prove
 }
 
 #: The setting names `change` and `reset` accept.
-SETTING_NAMES: tuple[str, ...] = ("involvement", "notices", *_ENVELOPE_SETTINGS, time_zone_setting.SETTING)
+SETTING_NAMES: tuple[str, ...] = (
+    "involvement", "notices", *_ENVELOPE_SETTINGS, time_zone_setting.SETTING, reporting_detail.SETTING,
+)
 
 #: The change that sets the classes of the names that the owner's lineage view lists under the same key
 #: (`sensitivity_lineage.assess_retired`). It acts on store data and has no default, so `reset` does not take it.
@@ -139,6 +141,7 @@ def _fingerprint(vault_root: Path) -> str:
         "involvement": {name: levels[name]["level"] for name in CONTEXTS},
         "notices": notices,
         time_zone_setting.SETTING: time_zone_setting.current(vault_root).name,
+        reporting_detail.SETTING: reporting_detail.current(vault_root),
     }
     for name, (klass, _meaning) in _ENVELOPE_SETTINGS.items():
         values[name] = classes[klass]["disposition"]
@@ -276,7 +279,17 @@ def _domain_change(vault_root: Path, value: object) -> tuple[str, str]:
         raise OpError(
             "DOMAIN_DEPRECATED",
             f"{key} is deprecated, so nothing changed"
-            + (f"; set the value on {entry.replaced_by} instead." if entry.replaced_by else "."),
+            + (
+                f"; set the value on {entry.replaced_by} instead."
+                if entry.replaced_by
+                else "; set the value on a current domain or change the vault-wide value instead."
+            ),
+        )
+    if not capture_scopes.readable(vault_root):
+        # Unread, the values above this domain are unknown, so the set could neither be checked nor promised to apply.
+        raise OpError(
+            "DOMAIN_SETTING_REFUSED",
+            f"the domain settings could not be read, so nothing changed on {key}. {capture_scopes.REPAIR}",
         )
     wide = capture_scopes.vault_wide()
     above = capture_scopes.inherited(vault_root, key)
@@ -463,6 +476,15 @@ def _settings_view(vault_root: Path, applied: str) -> list[dict[str, Any]]:
             "applies": "every context",
         }
     )
+    reporting = reporting_detail.current(vault_root)
+    view.append({
+        "name": reporting_detail.SETTING,
+        "value": reporting.value,
+        "meaning": reporting_detail.CHOICES[reporting.value],
+        "choices": dict(reporting_detail.CHOICES),
+        "state": reporting.origin,
+        "applies": "every context",
+    })
     return view
 
 
@@ -751,6 +773,8 @@ def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None,
                     )
         elif name == time_zone_setting.SETTING:
             time_zone_setting.validate(value)
+        elif name == reporting_detail.SETTING:
+            reporting_detail.validate(value)
         elif name == DOMAIN_SETTING and isinstance(value, dict):
             _domain_change(vault_root, value)
         elif name in _ENVELOPE_SETTINGS:
@@ -790,6 +814,8 @@ def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None,
                     ) from error
         elif name == time_zone_setting.SETTING:
             time_zone_setting.set_zone(vault_root, value)
+        elif name == reporting_detail.SETTING:
+            reporting_detail.set_value(vault_root, value)
         else:
             klass, _meanings = _ENVELOPE_SETTINGS[name]
             try:
@@ -894,7 +920,7 @@ def _apply_reset(
                     "resetting involvement returns a context to its default; "
                     "say which context with `context`.",
                 )
-        elif name not in ("notices", time_zone_setting.SETTING, *_ENVELOPE_SETTINGS):
+        elif name not in ("notices", time_zone_setting.SETTING, reporting_detail.SETTING, *_ENVELOPE_SETTINGS):
             raise OpError(
                 "INVALID_SETTINGS_ARGUMENTS",
                 f"unknown setting {name!r}. Settings are {list(SETTING_NAMES)}.",
@@ -926,6 +952,8 @@ def _apply_reset(
                         ) from error
         elif name == time_zone_setting.SETTING:
             time_zone_setting.reset(vault_root)
+        elif name == reporting_detail.SETTING:
+            reporting_detail.reset(vault_root)
         else:
             klass, _meanings = _ENVELOPE_SETTINGS[name]
             try:
@@ -1121,8 +1149,13 @@ def _prior_values(vault_root: Path, applied: str) -> dict[str, Any]:
         )
     except Exception:  # noqa: BLE001
         notices = {}
-    prior = {"involvement": level, "notices": notices,
-             time_zone_setting.SETTING: time_zone_setting.current(vault_root).name}
+    reporting = reporting_detail.current(vault_root)
+    prior = {
+        "involvement": level,
+        "notices": notices,
+        time_zone_setting.SETTING: time_zone_setting.current(vault_root).name,
+        reporting_detail.SETTING: UNREAD if reporting.origin == "unreadable" else reporting.value,
+    }
     for name, (klass, _meanings) in _ENVELOPE_SETTINGS.items():
         prior[name] = (classes.get(klass) or {}).get("disposition")
     return prior
@@ -1155,11 +1188,14 @@ def _current_values_text(vault_root: Path) -> str:
     notices = review_state.disposition_map(review_state.ReviewStateStore(vault_root).load())
     quiet = ", ".join(f"{family} is {value}" for family, value in sorted(notices.items()))
     domains = _domain_values_view(vault_root)
+    reporting = reporting_detail.current(vault_root)
     parts = [
         f"involvement is {level} in {applied}",
         f"saving without asking is {classes['proactive_capture']['disposition']}",
         f"link suggestions are {classes['link_acceptance']['disposition']}",
         f"structure suggestions are {classes['structural_suggestions']['disposition']}",
+        "reporting detail could not be read, so plain language applies"
+        if reporting.origin == "unreadable" else f"reporting detail is {reporting.value}",
     ]
     if isinstance(domains, str):
         parts.append(f"saving without asking by domain {domains}")

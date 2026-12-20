@@ -6,7 +6,15 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from evermatter import capabilities, commands, schema, server, source_closure, write_intake
+from evermatter import (
+    capabilities,
+    commands,
+    schema,
+    server,
+    source_closure,
+    write_intake,
+    write_intake_kept,
+)
 from evermatter.__main__ import main as cli_main
 from evermatter.governance import principal as principal_module
 
@@ -71,8 +79,9 @@ def _shared_block(error: dict) -> dict:
     differ per door; the block they share is what is left once the kept fields are set aside.
     """
     shared = dict(error)
-    assert shared.pop("fate").startswith(f"Your input is kept as {write_intake.REF_PREFIX}")
-    assert shared.pop("kept")["redeem"]
+    assert shared.pop("fate") == write_intake_kept.INPUT_KEPT
+    held = shared.pop("kept")
+    assert held["redeem"] and held["ref"].startswith(write_intake.REF_PREFIX)
     assert shared.pop("kept_diagnostics")["kept_state"] == "kept"
     return shared
 

@@ -199,8 +199,8 @@ MEDIA_REQUEUE_OPERATIONS = frozenset({"retry", "reprocess"})
 #: `canonical_loop` and by the shipped SKILL.md; `tests/test_plain_write_outcomes.py`
 #: keeps both copies equal to this one.
 NARRATION_RULE = (
-    "Relay user_summary with the vault name. Give codes, ids, hashes, retries and sync state "
-    "only if asked. Name blockers."
+    "Relay user_summary with the vault name. Name blockers and unfinished or uncertain saves. "
+    "Follow reporting_detail when present. Give technical details when the person asks or chooses technical reporting."
 )
 
 #: Keys a client may branch on. Everything else in a response is advisory.

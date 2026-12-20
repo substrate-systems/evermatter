@@ -61,11 +61,15 @@ _DETAILS_BYTES = 512
 _INPUT_BYTES = 4096
 #: The next step of a save whose outcome is not known and whose target cannot have changed after it: one read, then
 #: the `landed` settlement or the same call again (OpenSpec settle-unknown-save-outcomes, decision 7). Each entry is
-#: (sentence, whether it settles the row); a save that no row kept leaves the settling sentences out.
+#: (sentence, whether it settles the row); a save that no row kept leaves the settling sentences out. A read that lacks
+#: the change leaves the save not confirmed, never failed. The step does not claim
+#: that the repeat cannot add the change twice: a repeat of an append or a create that carries no pin does (decision 1).
 NEXT_STEP = (
     ("Read {title} once.", False),
     ("If it holds this save, settle it as landed with {call}.", True),
-    ("If it does not, send the same call again, unchanged.", False),
+    # Agents that found nothing led with "not saved", which turns an unknown outcome into a failed one.
+    ("If the read does not show this save, tell the person it is not confirmed yet, not that it failed or was not "
+     "saved; send the same call again, unchanged.", False),
 )
 #: The last step of a kept save that a redeem left unknown. Redeem refuses that row until the person confirms it as not
 #: landed (decision 12), so "send the same call again" would be refused.

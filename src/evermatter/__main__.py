@@ -4417,6 +4417,9 @@ def _install_hook_main(argv: list[str]) -> int:
             for row in report["clients"]:
                 if row["success"]:
                     result = row["result"]
+                    if result.get("plugin_hooks"):
+                        print(result["plugin_hooks"]["outcome"])
+                        continue
                     destination = result["settings"] or "print-only output"
                     print(f"Installed hooks for {row['client']} into {destination}.")
                     print_alternates(result)
@@ -4449,6 +4452,9 @@ def _install_hook_main(argv: list[str]) -> int:
         print(json.dumps(report))
         return 0
 
+    if report.get("plugin_hooks"):
+        print(report["plugin_hooks"]["outcome"])
+        return 0
     client_label = "Codex" if report["client"] == "codex" else "Claude Code"
     print(f"Installed the KB hook scripts for {client_label}:")
     for item in report["installed"]:
@@ -5980,6 +5986,7 @@ def _core_op_main(argv: list[str], *, local_transfer_transport=None) -> int:
         if args.token_file or args.port:
             parser.error("--token-file and --port apply only to --operation cancel")
 
+    root = principal = None
     try:
         raw = _collect_raw_args(cmd, args, parser)
         if local_cancellation:
@@ -6035,7 +6042,12 @@ def _core_op_main(argv: list[str], *, local_transfer_transport=None) -> int:
     except (cli_ops.OpError, ValueError, TypeError, RuntimeError) as e:
         err = cli_ops.error_dict(e)
         if as_json:
-            print(json.dumps(cli_ops.envelope(False, error=err), default=str))
+            from . import reporting_detail
+
+            reply = cli_ops.envelope(False, error=err)
+            if root is not None and principal is not None:
+                reply = reporting_detail.with_guidance(reply, reporting_detail.guidance(root, caller=principal))
+            print(json.dumps(reply, default=str))
         else:
             print(f"Error [{err['code']}]: {err['message']}", file=sys.stderr)
             # Where a refused save's input is kept, and its reference; without it a person cannot find the save.
@@ -6050,7 +6062,12 @@ def _core_op_main(argv: list[str], *, local_transfer_transport=None) -> int:
         writer_lease.hand_back_after_command()
 
     if as_json:
-        print(json.dumps(cli_ops.envelope(True, data=result), ensure_ascii=False, default=str))
+        from . import reporting_detail
+
+        reply = cli_ops.envelope(True, data=result)
+        if reporting_detail.is_outcome(result):
+            reply = reporting_detail.with_guidance(reply, reporting_detail.guidance(root, caller=principal))
+        print(json.dumps(reply, ensure_ascii=False, default=str))
     else:
         _print_human(result, op=cmd.name)
     return 1 if isinstance(result, dict) and result.get("strict_failed") else 0

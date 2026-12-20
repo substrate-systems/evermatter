@@ -5839,7 +5839,7 @@ def test_busy_public_adds_refuse_undeclared_values_without_queueing(service, mon
     from fastmcp import Client
     from test_write_intake import _mcp_server
 
-    from evermatter import write_intake
+    from evermatter import write_intake, write_intake_kept
 
     schema_path = Path("Knowledge Base/_Schema")
     shutil.copytree(FIXTURE_VAULT / schema_path, service.root / schema_path, dirs_exist_ok=True)
@@ -5877,7 +5877,8 @@ def test_busy_public_adds_refuse_undeclared_values_without_queueing(service, mon
                 ):
                     error = reply.structured_content["error"]
                     assert error["code"] == code
-                    assert f"Your input is kept as {write_intake.REF_PREFIX}" in error["message"]
+                    assert write_intake_kept.INPUT_KEPT in error["message"]
+                    assert error["kept"]["ref"].startswith(write_intake.REF_PREFIX)
 
                 control = await client.call_tool("add_record", {
                     "collection": INCIDENT_LOG, "why": "record an incident",
