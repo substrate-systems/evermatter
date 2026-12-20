@@ -25,11 +25,19 @@ Arm `W` SHALL use arm `S`'s surface and environment. The build identifier SHALL 
 - **THEN** verification refuses the input before the arm serves cases
 
 ### Requirement: The builder works blind to cases
-The builder SHALL choose subjects through read-only tools and return them under a structured response schema. It SHALL write through `create_note` with a registered compiled note type. The build SHALL use the suite's billing declaration and explicit budget. It SHALL run outside repositories, with no case files, impact data, outcome-suite environment variables or built-in tools in the actor session.
+The builder SHALL choose subjects through read-only tools and return them under a structured response schema. It SHALL write through `create_note` with a registered compiled note type. It SHALL run outside repositories, with no case files, impact data, inherited session identifiers, outcome-suite environment variables or built-in tools in the builder process.
 
 #### Scenario: Building from a configuration that names sealed cases
 - **WHEN** the configuration names an input and a separate sealed case file
-- **THEN** the builder uses the input without opening the case file or passing its name to the actor
+- **THEN** the builder uses the input without opening the case file or passing its name to the builder process
+
+### Requirement: The builder accounts for every pass
+Subject-page preparation SHALL require an explicit subscription for the builder alone. Case actor and judge billing rules remain unchanged. Before each pass, the builder SHALL reserve its full allowance or refuse launch if the build budget cannot cover it. After each pass, it SHALL check the CLI's subscription estimate against both limits. It SHALL record missing or invalid estimates as unknown and keep the reservation separate from measured usage.
+
+#### Scenario: The builder cannot verify a pass or the final turn exceeds its budget
+- **WHEN** a pass fails, lacks verified cost or exceeds the pass or build budget
+- **THEN** the builder records the reported estimate or retains the whole pass reservation when the estimate is unknown
+- **AND** the builder starts no further pass and publishes no build
 
 ### Requirement: Subject-page checks use the prepared copy after convergence
 The harness SHALL compare the converged vault with the prepared copy. It SHALL refuse changes to existing serving files, including schema configuration, and unaccounted additions. Governed writes MAY update indexes, logs and the Records replica. Their bytes SHALL remain in the golden digest.

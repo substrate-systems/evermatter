@@ -263,7 +263,8 @@ def add(top: argparse.ArgumentParser) -> None:
     )
     held_out(p_run)
     p_build = sub.add_parser(
-        "build-pages", help="build arm W's subject pages once as a reusable frozen input"
+        "build-pages",
+        help=f"build arm W's frozen subject pages with {billing.ENV_VAR}=subscription",
     )
     p_build.add_argument("--inputs", default="snapshot", help="the configuration's inputs entry")
     p_build.add_argument("--subjects", type=_positive, default=pages.BuildSettings().subjects)
@@ -271,10 +272,16 @@ def add(top: argparse.ArgumentParser) -> None:
         "--subjects-per-pass", type=_positive, default=pages.BuildSettings().subjects_per_pass
     )
     p_build.add_argument(
-        "--budget-usd-per-pass", type=float, default=pages.BuildSettings().budget_usd_per_pass
+        "--budget-usd-per-pass",
+        type=float,
+        default=pages.BuildSettings().budget_usd_per_pass,
+        help="notional subscription budget per pass. The CLI checks between turns.",
     )
     p_build.add_argument(
-        "--total-budget-usd", type=float, required=True, help="cap for the full build"
+        "--total-budget-usd",
+        type=float,
+        required=True,
+        help="notional budget for the build. An overrun stops publication.",
     )
     p_build.add_argument("--model", default=ACTOR_MODEL)
     p_build.add_argument("--effort", default=ACTOR_EFFORT)

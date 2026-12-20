@@ -6,6 +6,8 @@ Arm `W` measures answer quality on multi-note development cases with agent-writt
 
 - Build the subject pages once from a disposable copy of arm `S`'s frozen inputs. Record the source digests and bind the build record and golden copy to one digest.
 - Choose subjects using vault signals and read-only tools. Let the builder add registered compiled pages through `create_note` with no built-in tools or case access.
+- Require an explicit subscription for the builder. The credits launcher cannot confirm its final ledger write or isolate all session identifiers.
+- Reserve each pass allowance before launch. Check the reported subscription estimate after each pass. Keep the receipt and stop before publication if a turn exceeds its budget.
 - Compare existing serving files with the prepared copy after convergence. Let governed writes maintain their generated indexes, logs and store replica. Cap a page at the total bytes of the existing notes it links.
 - Remove over-cap pages through the owner-side store route, using only paths from committed `create_note` receipts. Refuse publication if more than a quarter of those pages exceed the cap.
 - Use one clean product revision for the build and every comparison draw. Once the family is released, pair complete single-arm development draws as instrument evidence. Sealed decision runs keep their separate receipt gate.

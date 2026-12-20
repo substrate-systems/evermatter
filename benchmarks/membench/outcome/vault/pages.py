@@ -20,7 +20,6 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from epistemic.journeys.f27_replay import SESSION_VARIABLES
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from recall_parity.reach import ReachError, snapshot_digest
 
@@ -48,8 +47,8 @@ BUILDER_ENV = (
     "LC_ALL",
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
     "CLAUDE_CONFIG_DIR",
+    OAUTH_TOKEN_VARIABLE,
 )
-LAUNCHER_STATE_ENV = ("XDG_CONFIG_HOME", "XDG_STATE_HOME")
 
 
 class BuildError(RuntimeError):
@@ -88,27 +87,10 @@ def build_digest(record: dict) -> str:
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
 
-def builder_session_env(*, subscription: bool) -> dict[str, str]:
-    floor, stripped = run.claude_env()
-    actor = {key: floor[key] for key in BUILDER_ENV if key in floor}
-    if subscription:
-        if OAUTH_TOKEN_VARIABLE in floor:
-            actor[OAUTH_TOKEN_VARIABLE] = floor[OAUTH_TOKEN_VARIABLE]
-        return actor
-
-    # Session handles and state roots are launcher policy inputs. The launcher owns its model child's scrub.
-    context = {**floor, **billing.claude_session_env({key: os.environ[key] for key in stripped})}
-    launcher = {
-        key: value
-        for key, value in context.items()
-        if {"OUTCOME", "CASE"}.isdisjoint(key.upper().split("_"))
-        and (
-            key in LAUNCHER_STATE_ENV
-            or key in SESSION_VARIABLES
-            or key.endswith(("_SESSION_ID", "_THREAD_ID"))
-        )
-    }
-    return {**actor, **launcher}
+def builder_session_env() -> dict[str, str]:
+    """Keep the selected subscription and exclude all parent session handles and fixture paths."""
+    floor, _ = run.claude_env()
+    return {key: floor[key] for key in BUILDER_ENV if key in floor}
 
 
 async def builder_tools(config: dict) -> dict[str, list[str]]:
@@ -347,7 +329,6 @@ def _pass_record(
 ) -> dict:
     """One builder session through the same CLI construction as a measured case session."""
     choosing = kind == "choose"
-    subscription = run.subscription_declared()
     reserved = settings.budget_usd_per_pass
     if not budget.admits(reserved):
         raise BuildError(f"the build's total budget refuses subject pages pass {number}")
@@ -361,7 +342,7 @@ def _pass_record(
     disallowed = tools["disallowed"] + (additive if choosing else [])
     argv = [
         *run.session_prefix(
-            subscription=subscription,
+            subscription=True,
             model=model,
             budget_usd=reserved,
             reason=f"subject pages pass {number}",
@@ -392,7 +373,7 @@ def _pass_record(
         mcp_config.write_text(json.dumps({"mcpServers": {SERVER: config}}), encoding="utf-8")
         session = run.ClaudeSession(
             argv,
-            builder_session_env(subscription=subscription),
+            builder_session_env(),
             cwd,
             transcript,
             model=model,
@@ -421,7 +402,11 @@ def _pass_record(
             failure = f"session exited with status {status}"
         elif log.results != 1 or len(results) != 1:
             failure = "session needs exactly one terminal result to verify spend"
-        elif log.init is None or log.harness_faults:
+        elif (
+            not log.init
+            or billing.of_key_source(log.init.get("apiKeySource")) != "subscription"
+            or log.harness_faults
+        ):
             failure = "session did not verify its launch and billing context"
         else:
             amount = results[0]["total_cost_usd"]
@@ -430,13 +415,15 @@ def _pass_record(
             else:
                 cost = amount
 
-    # The terminal result supports a local debit. The launcher exposes no structured ledger-write status.
+    # The CLI checks its limit between turns, so even the final result can exceed the reservation.
     debit = reserved if cost is None else cost
     budget.spent_usd += debit
     paths = []
     possible = {*allowed, "StructuredOutput"} if choosing else set(allowed)
     if failure is None:
-        if log.faults:
+        if debit > reserved or not budget.admits(0):
+            failure = "reported cost exceeded the pass or build budget"
+        elif log.faults:
             failure = "session reported a terminal error"
         elif log.permission_denials or any(name not in possible for name in log.tool_uses):
             failure = "session used a tool outside its surface"
@@ -455,7 +442,6 @@ def _pass_record(
         "created": paths,
         "cost_usd": cost,
         "spend_verified": cost is not None,
-        "ledger_verified": None,
         "budget_debit_usd": debit,
         "budget_usd": reserved,
         "exit_status": status,
@@ -524,7 +510,7 @@ def build_pages(
     run.check_usd("--total-budget-usd", total_budget_usd)
     run.check_usd("--budget-usd-per-pass", settings.budget_usd_per_pass)
     if not run.subscription_declared():
-        billing.declare_credit_launcher()
+        raise BuildError(f"set {billing.ENV_VAR}=subscription to build subject pages")
     root = run.refuse_unsafe_out_dir(pages_root())
     source = suite.frozen_identity(inputs)
     peak_gib = state.preparation_disk_gib(inputs)

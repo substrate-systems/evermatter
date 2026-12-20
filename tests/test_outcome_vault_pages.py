@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from membench.outcome import workspace
+from membench.outcome import billing, workspace
 from membench.outcome.vault import __main__ as vault_main
 from membench.outcome.vault import compare, pages, report, run, state, suite
 from recall_parity.reach import snapshot_digest
@@ -173,7 +173,7 @@ def _build_harness(monkeypatch, *, over_cap=1, mutate=None, create=True):
     monkeypatch.setattr(run, "loopback_mcp", loopback)
     monkeypatch.setattr(run, "_mint", lambda *_: None)
     monkeypatch.setattr(run, "ClaudeSession", BuilderSession)
-    monkeypatch.setattr(run, "subscription_declared", lambda: True)
+    monkeypatch.setenv(billing.ENV_VAR, "subscription")
     monkeypatch.setattr(workspace, "admit_disk", lambda *_: None)
     monkeypatch.setattr(
         run.record,
@@ -721,59 +721,78 @@ def test_comparison_report_names_served_cases_a_budget_stop_left_unplayed(tmp_pa
     assert report.build(run_dir, {})["arms"]["S"]["never_played"] == ["c0", "c1"]
 
 
-def test_builder_cost_boundary_preserves_only_launcher_policy_and_login(tmp_path, monkeypatch):
-    from membench.outcome import billing
+@pytest.mark.parametrize("declaration", [None, "credits"])
+def test_builder_never_starts_on_implicit_or_credit_billing(tmp_path, monkeypatch, declaration):
+    sessions, _ = _build_harness(monkeypatch)
+    if declaration is None:
+        monkeypatch.delenv(billing.ENV_VAR, raising=False)
+    else:
+        monkeypatch.setenv(billing.ENV_VAR, declaration)
+    with pytest.raises(pages.BuildError, match="=subscription"):
+        pages.build_pages(
+            _inputs(tmp_path),
+            ARM_ENV,
+            pages.BuildSettings(),
+            model="builder",
+            effort="high",
+            total_budget_usd=6,
+        )
+    assert not sessions
 
+
+def test_builder_preserves_its_login_without_parent_session_handles(tmp_path, monkeypatch):
     login = str(tmp_path / "login")
-    ledger = str(tmp_path / "ledger")
-    variables = {
-        "CLAUDE_CONFIG_DIR": login,
-        "XDG_STATE_HOME": ledger,
-        "SAMPLE_CLIENT_SESSION_ID": "sample-client-session",
-        "CLAUDE_CODE_SESSION_ID": "sample-parent-session",
-        "CODEX_THREAD_ID": "sample-thread",
-        "EVERMATTER_OUTCOME_CASE_SESSION_ID": "sample-fixture",
-        "OTHER_OUTCOME_SESSION_ID": "sample-other-outcome",
-        "OTHER_CASE_SESSION_ID": "sample-other-case",
-        "EXOMEM_OUTCOME_CONFIG": "sample-config",
-        "ANTHROPIC_API_KEY": "sample-provider-key",
-        "CLAUDE_CODE_OAUTH_TOKEN": "sample-subscription-token",
-        "CLAUDE_CODE_MESSAGING_TOKEN": "sample-messaging-token",
-        "ARBITRARY_VARIABLE": "sample-unrelated",
-    }
-    for key, value in variables.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.setenv(billing.ENV_VAR, "credits")
-    monkeypatch.setenv(billing.CREDIT_AUTH_ENV_VAR, "launcher")
-
-    launcher = pages.builder_session_env(subscription=False)
-    for name in (
-        "CLAUDE_CONFIG_DIR",
-        "XDG_STATE_HOME",
-        "SAMPLE_CLIENT_SESSION_ID",
+    monkeypatch.setenv(billing.ENV_VAR, "subscription")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", login)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sample-subscription-token")
+    for key in (
+        "EXAMPLE_SESSION_ID",
         "CLAUDE_CODE_SESSION_ID",
         "CODEX_THREAD_ID",
+        "EXAMPLE_CASE_SESSION_ID",
+        "EXOMEM_OUTCOME_CONFIG",
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
     ):
-        assert launcher[name] == variables[name]
-    assert set(launcher.values()).isdisjoint(
-        {
-            "sample-fixture",
-            "sample-other-outcome",
-            "sample-other-case",
-            "sample-config",
-            "sample-provider-key",
-            "sample-subscription-token",
-            "sample-messaging-token",
-            "sample-unrelated",
-        }
-    )
-
-    monkeypatch.setenv(billing.ENV_VAR, "subscription")
-    direct = pages.builder_session_env(subscription=True)
+        monkeypatch.setenv(key, "private-parent")
+    direct = pages.builder_session_env()
     assert direct["CLAUDE_CONFIG_DIR"] == login
     assert direct["CLAUDE_CODE_OAUTH_TOKEN"] == "sample-subscription-token"
-    assert "XDG_STATE_HOME" not in direct and "SAMPLE_CLIENT_SESSION_ID" not in direct
-    assert "CLAUDE_CODE_SESSION_ID" not in direct and "CODEX_THREAD_ID" not in direct
+    assert "private-parent" not in direct.values()
+
+
+@pytest.mark.parametrize(("overrun_pass", "total"), [(1, 2.0), (2, 0.6)])
+def test_overrun_keeps_the_actual_cost_without_publishing(
+    tmp_path, monkeypatch, overrun_pass, total
+):
+    monkeypatch.setattr(workspace, "RUN_ROOT", tmp_path / "out")
+    sessions, _ = _build_harness(monkeypatch)
+
+    class OverrunSession(run.ClaudeSession):
+        def send(self, prompt, log, timeout):
+            result = super().send(prompt, log, timeout)
+            if len(sessions) == overrun_pass:
+                events = [json.loads(line) for line in self.transcript.read_text().splitlines()]
+                events[-1]["total_cost_usd"] = 0.6
+                _transcript(self.transcript, events)
+            return result
+
+    monkeypatch.setattr(run, "ClaudeSession", OverrunSession)
+    with pytest.raises(pages.BuildError, match="exceeded"):
+        pages.build_pages(
+            _inputs(tmp_path),
+            ARM_ENV,
+            pages.BuildSettings(4, 4, 0.5),
+            model="builder",
+            effort="high",
+            total_budget_usd=total,
+        )
+    assert len(sessions) == overrun_pass
+    (staged,) = (tmp_path / "out" / "pages").iterdir()
+    assert not (staged / "build.json").exists()
+    refusal = json.loads((staged / "build-refused.json").read_text())
+    assert refusal["budget_committed_usd"] == pytest.approx(0.6 if overrun_pass == 1 else 0.7)
+    assert refusal["sessions"][-1]["cost_usd"] == 0.6
 
 
 @pytest.mark.parametrize(
@@ -834,7 +853,6 @@ def test_builder_refuses_unaccounted_spend_and_keeps_failed_pass(
     assert failed["status"] == "failed"
     assert failed["cost_usd"] is None
     assert failed["spend_verified"] is False
-    assert failed["ledger_verified"] is None
     assert failed["budget_debit_usd"] == 0.5
     assert json.loads((staged / "sessions" / "pass-1" / "session.json").read_text()) == failed
 
@@ -867,7 +885,6 @@ def test_builder_debits_verified_cost_at_full_precision(tmp_path, monkeypatch, c
         receipt = json.loads((built / "build.json").read_text())
         assert receipt["total_cost_usd"] == 0.1
     assert receipt["sessions"][0]["spend_verified"] is True
-    assert receipt["sessions"][0]["ledger_verified"] is None
     assert receipt["sessions"][0]["cost_usd"] == cost
 
 
