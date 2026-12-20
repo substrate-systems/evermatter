@@ -1299,8 +1299,12 @@ def _page_input(path: str, body: bytes) -> tuple[Mapping[str, Any] | None, str |
 def derive_pages(
     tx: sqlite3.Connection, root: Path, paths: Iterable[str], source: Callable[[str], bytes | None], *,
     rules: ClaimRules | None = None, held: frozenset[str] | None = None,
+    give_way: Callable[[], None] | None = None,
 ) -> None:
     """The page step: derive the lineage of each page at `paths` from `source`, after the graph rows.
+
+    `give_way`, when given, runs before each page's source read and each page's derivation. The caller
+    holds no lock a request waits on besides the open transaction its own yields already accept.
 
     A page that `source` no longer holds is removed. A new page that the audit trail says was moved from a
     removed page in the same batch takes over that page's item, so a move keeps its rows. The step clears
@@ -1314,7 +1318,11 @@ def derive_pages(
     held = held if held is not None else frozenset(sensitivity_classes.held_keys(root))
     batch = _Batch(tx)
     wanted = list(dict.fromkeys(paths))
-    bodies = {path: source(path) for path in wanted}
+    bodies: dict[str, bytes | None] = {}
+    for path in wanted:
+        if give_way is not None:
+            give_way()
+        bodies[path] = source(path)
     gone = [path for path, body in bodies.items() if body is None]
     existing = dict(tx.execute(
         "SELECT key, retired FROM sensitivity_items WHERE key IN (SELECT value FROM json_each(?))",
@@ -1334,6 +1342,8 @@ def derive_pages(
     for path, body in bodies.items():
         if body is None:
             continue
+        if give_way is not None:
+            give_way()
         _derive_page(batch, rules, held, path, body)
     tx.execute(
         f"DELETE FROM {OWED} WHERE key IN (SELECT value FROM json_each(?))", (json.dumps(wanted),),

@@ -1437,6 +1437,9 @@ class Importer:
             if rel in report.unjudged:
                 continue
             self._check_unowned(rel, disk, content_hash, report)
+        # The walk below starts with one more read of every stored page and then lists the vault's tree.
+        # Neither holds a lock a request waits on, and the loop above yields only before an item.
+        foreground_priority.yield_in_bulk()
         started = time.monotonic()
         # One read of the pages that the store holds decides the whole walk; without it, each stored
         # page that the walk reaches opens a store reader of its own.

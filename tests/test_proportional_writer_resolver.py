@@ -121,7 +121,7 @@ def test_unwatched_readers_waiting_on_the_same_title_build_both_get_the_page(
 
     # Both reads have joined by the time the worker starts checking the vault.
     monkeypatch.setattr(foreground_priority, "bulk", lambda **kw: together(bulk, **kw))
-    monkeypatch.setattr(foreground_priority, "awaiting_bulk", lambda: together(awaiting))
+    monkeypatch.setattr(foreground_priority, "awaiting_bulk", lambda **kw: together(awaiting, **kw))
 
     def read(title):
         with request_budget.bound_to(None):

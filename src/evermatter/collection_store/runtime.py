@@ -27,7 +27,7 @@ from contextlib import (
     nullcontext,
     suppress,
 )
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 from typing import NamedTuple
 
@@ -106,8 +106,10 @@ class _LeaseLockWaits:
     lock that a short call holds. A free lock is always taken.
     """
 
-    def __init__(self, seconds):
+    def __init__(self, seconds, owner=None):
         self.left = seconds
+        # The store thread's passes, which a derivation turn parked at a yield holds a borrow for.
+        self.owner = owner
 
     @contextmanager
     def holding(self, lock):
@@ -117,7 +119,7 @@ class _LeaseLockWaits:
         own = check is None or self.left < check.remaining()
         limit = self.left if own else check.remaining()
         start = time.monotonic()
-        with foreground_priority.awaiting_bulk():
+        with foreground_priority.awaiting_bulk(owner=self.owner):
             acquired = lock.acquire(timeout=max(0.0, limit))
         self.left -= time.monotonic() - start
         if not acquired:
@@ -1289,6 +1291,10 @@ VIEW_SLICE_SECONDS = 0.05
 FOREGROUND_GRACE_SECONDS = 0.02
 #: Under continuous demand a tick with work due still runs every 2 s, so due edit-back keeps bounded turns.
 MAINTENANCE_DEFER_SECONDS = 2.0
+#: Ticks whose turn after a request is one bounded step that holds no boundary across requests
+#: (`StoreServer._turn_after_request`).
+# nosemgrep: ep-word-set -- the names of this module's own tick table (`StoreServer._ticks`), a closed code set.
+_BOUNDED_TURN_TICKS = frozenset({"import", "derived"})
 #: The longest a registry re-derive batch stands aside for saves that wait in the write intake: a pass of 1,000
 #: batches still ends in about 85 minutes on a vault that never stops saving.
 REGISTRY_YIELD_SECONDS = 5.0
@@ -2280,6 +2286,8 @@ class StoreServer:
         self._wal_recorded = None  # when the status record last said frames wait past the limit, else None
         self._wal_seen: object = None  # the writer handle whose stored record seeded ``_wal_recorded``
         self._derived_pass = None  # the running rebuild's bulk pass budget, across its steps
+        # The key of this thread's bulk passes: a request that waits on the store thread releases them alone.
+        self._owner = foreground_priority.store_thread_owner(self.root)
         self._derived_retry = DERIVED_RETRY_SECONDS
         self._views_after = None  # where the current pass over pending views continues
         self._views_passes = 0  # completed passes since the last maintenance wake
@@ -2600,8 +2608,8 @@ class StoreServer:
         # a request waiting to be taken waits on it, so it releases the pass (``_derived_tick``).
         refusal = None
         withdrawn = False
-        with foreground_priority.foreground(), foreground_priority.awaiting_bulk(), self._condition, \
-                call_spans.span("store.queue_wait"):
+        with foreground_priority.foreground(), foreground_priority.awaiting_bulk(owner=self._owner), \
+                self._condition, call_spans.span("store.queue_wait"):
             while not request.taken:
                 if withdraw_when is not None and not self._closed and withdraw_when():
                     # Only the empty admission unit passes this. Untaken, it never ran, so
@@ -2655,8 +2663,8 @@ class StoreServer:
         if starting:
             completion_deadline = checkpoint.budget.deadline
         # The worker owns accepted work's priority; a waiting caller must not park its bulk dependencies.
-        waiting = (foreground_priority.awaiting_bulk if foreground_priority._holds_a_boundary()
-                   else foreground_priority.outside_foreground)
+        waiting = (partial(foreground_priority.awaiting_bulk, owner=self._owner)
+                   if foreground_priority._holds_a_boundary() else foreground_priority.outside_foreground)
         with waiting(), call_spans.span("store.serve"):
             completed = request.done.wait(max(0.0, completion_deadline - time.monotonic()))
             if not completed and accepted_unit:
@@ -2764,7 +2772,7 @@ class StoreServer:
                 entry = time.monotonic()
                 initial_checkpoint = request_budget.current_checkpoint()
                 acceptance = self._deadlines(entry, initial_checkpoint)[2]
-                lock_waits = _LeaseLockWaits(acceptance - entry)
+                lock_waits = _LeaseLockWaits(acceptance - entry, self._owner)
                 if (queue and slot and (records_query or not borrow)
                         and reader_gate.current() is None
                         and threading.current_thread() is not self.thread
@@ -3855,7 +3863,8 @@ class StoreServer:
             while not self._stopping():
                 # Routing demand can precede queue insertion; yield outside every checkout before checking the queue.
                 # The wait ends where the most overdue tick starves, so the starvation bound holds under demand.
-                foreground_priority.yield_to_foreground(max_wait=self._yield_allowance(time.monotonic()))
+                foreground_priority.yield_to_foreground(
+                    max_wait=self._yield_allowance(time.monotonic()), owner=self._owner)
                 now = time.monotonic()
                 if self.runtime is None and now >= self._retry_at:
                     self._open()
@@ -4265,11 +4274,17 @@ class StoreServer:
         copy covers the create, and takes the vault boundary only to cut over (design D4). Any other create's
         resume, and a served import's finish, can hold the boundary up to its copy deadline, so that turn ends
         after its head read and they wait for a gap (``_create_tick``). Every tick but views waits out a lease
-        handoff here, as at the gate (``_tick_may_start``). Any other tick still waits for an empty queue.
+        handoff here, as at the gate (``_tick_may_start``). The import and derived-rows ticks may too: a
+        turn of either is bounded by ``derived_rows.STEP_SECONDS`` and one batch, and it takes only a store
+        checkout, never a boundary hold across several requests. Without it a queue that never empties kept
+        both waiting as long as requests came, so their starvation bound ended nothing. Any other tick
+        still waits for an empty queue.
         """
         if name == "views":
             return True  # its turn here never asked about a handoff
-        return not self.manager._store_handoff and name == "create" and self.pending_create is not None
+        if self.manager._store_handoff:
+            return False
+        return name in _BOUNDED_TURN_TICKS or (name == "create" and self.pending_create is not None)
 
     def _tick_may_start(self, name, now):
         """Whether the gate admits a due tick: foreground work has been quiet, or the tick starved.
@@ -4883,7 +4898,7 @@ class StoreServer:
                 # another request runs (``foreground_priority``), holding no boundary and no store
                 # checkout, so a handoff or a publication never waits on it. A store request ends
                 # the wait (``call``), and the step then ends after one batch (``_aside``).
-                foreground_priority.give_way(rebuild)
+                foreground_priority.give_way(rebuild, owner=self._owner)
             with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
                 outcome = derived_rows.step(self.root, writer, aside=self._aside)
                 self._derived_handle = writer.handle
@@ -5134,12 +5149,12 @@ class StoreServer:
         A derived rebuild step and a views tick's run of edit-back windows both ask it. It is
         true when a store request is queued, a lease handoff drains the store's borrowers, a writer
         waits for the boundary, or another request runs. The
-        waiter count is checked on its own: a request that awaits bulk work releases every pass,
-        so ``foreground_elsewhere`` is then false, however many writers wait.
+        waiter count is checked on its own: a request that awaits bulk work releases the passes it
+        waits on, so ``foreground_elsewhere`` is then false, however many writers wait.
         """
         return (bool(self._requests) or self.manager._store_handoff
                 or self.manager._mutation_coordinator_for(self.root).waiter_count() > 0
-                or foreground_priority.foreground_elsewhere())
+                or foreground_priority.foreground_elsewhere(owner=self._owner))
 
     def _write(self, method, *args, **kwargs):
         """Run one of a views tick's store writes on live placement and policy, not the tick's read scope.
