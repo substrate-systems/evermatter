@@ -16,20 +16,119 @@ class _Field:
     keys: tuple[str, ...]
     kind: str
     fold: str | None = None
+    #: SQL that holds where the field's value is unknown, such as a reference that did not resolve: a leaf
+    #: on the field is then NULL, so ``all``, ``any`` and ``not`` stay three-valued as SQL's own logic is.
+    unknown: str | None = None
+
+
+class Predicates:
+    """Compile a row-query predicate over native operand columns into SQL with bound parameters.
+
+    ``columns(field, fold)`` returns a field's operand columns as a `_Field`; ``params`` receives each bound
+    value in statement order. A text operator leaves ``residual`` set: its UDF must be registered by the caller.
+    """
+
+    def __init__(self, columns, *, instant, identity, params: list):
+        self.columns, self.instant, self.identity, self.params = columns, instant, identity, params
+        self.residual = False
+        self._cuts = {}
+
+    def uuid_cuts(self, value):
+        if value not in self._cuts:
+            self._cuts[value] = native_identity.uuid_cuts(value)
+        return self._cuts[value]
+
+    def bind(self, value):
+        self.params.append(value)
+        return "?"
+
+    def key(self, value, field, *, exact):
+        value = typed_sql._relative(value, field.kind, self.instant)
+        identity = self.identity
+        if field.tag is None:
+            try:
+                return None, (native_identity.encode(value, identity),)
+            except (ValueError, UnicodeError) as error:
+                if identity == native_identity.UUID16 or (identity == native_identity.ORDERED and exact):
+                    return None, None  # no stored key spells this literal, so an equality matches nothing
+                if identity == native_identity.ORDERED:
+                    raise QueryError("QUERY_VALUE_INVALID",
+                                     "a key range bound must be the exact spelling of an ordered item key") from error
+                raise ScalarValueError("identity literal must be valid UTF-8") from error
+        tag, band, payload = native_operands.scalar_operand(value, field.kind, field.fold)
+        if tag < 2:
+            raise ScalarValueError("ordinary comparisons require a non-null value")
+        return tag, (band, payload)
+
+    def identity_range(self, value, operator):
+        lower, upper = self.uuid_cuts(value)
+        cut = lower if operator in (">=", "<") else upper
+        if operator in (">", ">="):
+            return "0" if cut == 1 << 128 else "1" if cut == 0 else "p.item_key>=" + self.bind(cut.to_bytes(16, "big"))
+        return "0" if cut == 0 else "1" if cut == 1 << 128 else "p.item_key<" + self.bind(cut.to_bytes(16, "big"))
+
+    def comparison(self, value, field, operator):
+        if field.tag is None and self.identity == native_identity.UUID16 and operator != "=":
+            return self.identity_range(value, operator)
+        tag, values = self.key(value, field, exact=operator == "=")
+        if values is None:
+            return "0"
+        prefix = "" if field.tag is None else field.tag + "=" + self.bind(tag) + " AND "
+        expression = _tuple_sql(field.keys) + operator + _tuple_sql(tuple(self.bind(value) for value in values))
+        return "(" + prefix + expression + ")"
+
+    def __call__(self, node):
+        if node is None:
+            return "1"
+        if node.op in ("all", "any"):
+            parts = [self(child) for child in node.children]
+            return "(" + (" AND " if node.op == "all" else " OR ").join(parts) + ")" if parts else ("1" if node.op == "all" else "0")
+        if node.op == "not":
+            return "(NOT " + self(node.children[0]) + ")"
+        field = self.columns(node.field, typed_sql.fold_of(node))
+        leaf = self._leaf(node, field)
+        return leaf if field.unknown is None else f"(CASE WHEN {field.unknown} THEN NULL ELSE {leaf} END)"
+
+    def _leaf(self, node, field):
+        present = field.rank + "=0"
+        payload = field.keys[-1]
+        if node.op in ("is_null", "is_missing", "is_not_null"):  # nosemgrep: ep-word-membership -- The query schema fixes these null operators.
+            return f"({field.rank}={ {'is_null': 1, 'is_missing': 2, 'is_not_null': 0}[node.op]})"
+        if node.op in ("exists", "missing"):
+            empty = "p.item_key=X''" if field.tag is None else f"({field.tag} IN ({STRING_TAG},{LINK_TAG}) AND {payload}='')"
+            exists = f"({present} AND NOT ({empty}))"
+            return exists if node.op == "exists" else "(NOT " + exists + ")"
+        if node.op in ("contains", "icontains", "startswith"):  # nosemgrep: ep-word-membership -- The query schema fixes these text operators.
+            self.residual = True
+            function = "exomem_typed_identity_text" if field.tag is None else "exomem_typed_text"
+            encoded = payload if field.tag is None else f"hex(CAST({payload} AS BLOB))"
+            return f"({present} AND {function}({self.bind(node.op)},{encoded},{self.bind(node.value)}))"
+        if node.op in ("eq", ir.FOLDED_EQ, "ne", "gt", "gte", "lt", "lte"):  # nosemgrep: ep-word-membership -- The query schema fixes these comparison operators.
+            operator = {"eq": "=", ir.FOLDED_EQ: "=", "ne": "=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[node.op]
+            expression = self.comparison(node.value, field, operator)
+            if node.op == "ne":
+                expression = "NOT " + expression
+        elif node.op in ("in", "nin"):
+            expression = "(" + " OR ".join(self.comparison(value, field, "=") for value in node.value) + ")" if node.value else "0"
+            if node.op == "nin":
+                expression = "NOT " + expression
+        elif node.op == "between":
+            expression = (self.comparison(node.value.lower, field, ">=" if node.value.include_lower else ">") + " AND "
+                          + self.comparison(node.value.upper, field, "<=" if node.value.include_upper else "<"))
+        else:
+            raise QueryError("QUERY_UNSUPPORTED", "unsupported typed row predicate")
+        return f"({present} AND {expression})"
+
+
+def _tuple_sql(values):
+    return "(" + ",".join(values) + ")" if len(values) > 1 else values[0]
 
 
 def compile_rows(query, projection, *, as_of, after):
     instant = typed_sql._validate_shape(query, projection, as_of, after)
     params, dependencies = [], dict.fromkeys(field.path for field in query.select.fields)
     scalars = {(scalar.field, scalar.fold): scalar for scalar in projection.scalars}
-    residual = False
     identity = projection.layout.identity
-    cuts = {}
-
-    def uuid_cuts(value):
-        if value not in cuts:
-            cuts[value] = native_identity.uuid_cuts(value)
-        return cuts[value]
 
     def columns(field, fold=None):
         dependencies[field.path] = None
@@ -47,85 +146,8 @@ def compile_rows(query, projection, *, as_of, after):
         return _Field("p." + projection.rank_column(field.path, fold), "p." + tag,
                       ("p." + projection.band_column(field.path, fold), "p." + key), scalar.kind, fold)
 
-    def bind(value):
-        params.append(value)
-        return "?"
-
-    def tuple_sql(values):
-        return "(" + ",".join(values) + ")" if len(values) > 1 else values[0]
-
-    def key(value, field, *, exact):
-        value = typed_sql._relative(value, field.kind, instant)
-        if field.tag is None:
-            try:
-                return None, (native_identity.encode(value, identity),)
-            except (ValueError, UnicodeError) as error:
-                if identity == native_identity.UUID16 or (identity == native_identity.ORDERED and exact):
-                    return None, None  # no stored key spells this literal, so an equality matches nothing
-                if identity == native_identity.ORDERED:
-                    raise QueryError("QUERY_VALUE_INVALID",
-                                     "a key range bound must be the exact spelling of an ordered item key") from error
-                raise ScalarValueError("identity literal must be valid UTF-8") from error
-        tag, band, payload = native_operands.scalar_operand(value, field.kind, field.fold)
-        if tag < 2:
-            raise ScalarValueError("ordinary comparisons require a non-null value")
-        return tag, (band, payload)
-
-    def identity_range(value, operator):
-        lower, upper = uuid_cuts(value)
-        cut = lower if operator in (">=", "<") else upper
-        if operator in (">", ">="):
-            return "0" if cut == 1 << 128 else "1" if cut == 0 else "p.item_key>=" + bind(cut.to_bytes(16, "big"))
-        return "0" if cut == 0 else "1" if cut == 1 << 128 else "p.item_key<" + bind(cut.to_bytes(16, "big"))
-
-    def comparison(value, field, operator):
-        if field.tag is None and identity == native_identity.UUID16 and operator != "=":
-            return identity_range(value, operator)
-        tag, values = key(value, field, exact=operator == "=")
-        if values is None:
-            return "0"
-        prefix = "" if field.tag is None else field.tag + "=" + bind(tag) + " AND "
-        expression = tuple_sql(field.keys) + operator + tuple_sql(tuple(bind(value) for value in values))
-        return "(" + prefix + expression + ")"
-
-    def predicate(node):
-        nonlocal residual
-        if node is None:
-            return "1"
-        if node.op in ("all", "any"):
-            parts = [predicate(child) for child in node.children]
-            return "(" + (" AND " if node.op == "all" else " OR ").join(parts) + ")" if parts else ("1" if node.op == "all" else "0")
-        if node.op == "not":
-            return "(NOT " + predicate(node.children[0]) + ")"
-        field = columns(node.field, typed_sql.fold_of(node))
-        present = field.rank + "=0"
-        payload = field.keys[-1]
-        if node.op in ("is_null", "is_missing", "is_not_null"):  # nosemgrep: ep-word-membership -- The query schema fixes these null operators.
-            return f"({field.rank}={ {'is_null': 1, 'is_missing': 2, 'is_not_null': 0}[node.op]})"
-        if node.op in ("exists", "missing"):
-            empty = "p.item_key=X''" if field.tag is None else f"({field.tag} IN ({STRING_TAG},{LINK_TAG}) AND {payload}='')"
-            exists = f"({present} AND NOT ({empty}))"
-            return exists if node.op == "exists" else "(NOT " + exists + ")"
-        if node.op in ("contains", "icontains", "startswith"):  # nosemgrep: ep-word-membership -- The query schema fixes these text operators.
-            residual = True
-            function = "exomem_typed_identity_text" if field.tag is None else "exomem_typed_text"
-            encoded = payload if field.tag is None else f"hex(CAST({payload} AS BLOB))"
-            return f"({present} AND {function}({bind(node.op)},{encoded},{bind(node.value)}))"
-        if node.op in ("eq", ir.FOLDED_EQ, "ne", "gt", "gte", "lt", "lte"):  # nosemgrep: ep-word-membership -- The query schema fixes these comparison operators.
-            operator = {"eq": "=", ir.FOLDED_EQ: "=", "ne": "=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[node.op]
-            expression = comparison(node.value, field, operator)
-            if node.op == "ne":
-                expression = "NOT " + expression
-        elif node.op in ("in", "nin"):
-            expression = "(" + " OR ".join(comparison(value, field, "=") for value in node.value) + ")" if node.value else "0"
-            if node.op == "nin":
-                expression = "NOT " + expression
-        elif node.op == "between":
-            expression = (comparison(node.value.lower, field, ">=" if node.value.include_lower else ">") + " AND "
-                          + comparison(node.value.upper, field, "<=" if node.value.include_upper else "<"))
-        else:
-            raise QueryError("QUERY_UNSUPPORTED", "unsupported typed row predicate")
-        return f"({present} AND {expression})"
+    compiler = Predicates(columns, instant=instant, identity=identity, params=params)
+    bind, key, uuid_cuts = compiler.bind, compiler.key, compiler.uuid_cuts
 
     blocks = []
     for order in query.order_by.keys:
@@ -140,7 +162,8 @@ def compile_rows(query, projection, *, as_of, after):
                              or (type(value) is float and not math.isfinite(value)) for value in after)):
         raise QueryError("QUERY_VALUE_INVALID", "continuation does not match the scalar order")
     index, page_bound = typed_sql._index_proof(query, projection)
-    where = predicate(query.where)
+    where = compiler(query.where)
+    residual = compiler.residual
     seeks = None
     if page_bound and not residual:
         fixed, ranges, empty = {}, {}, False
