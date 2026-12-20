@@ -48,6 +48,37 @@ def private_instances(configured_boundary, vault):
     return authenticate
 
 
+def test_create_entity_names_types_only_for_a_caller_who_can_read_the_registry(private_instances, vault):
+    from evermatter import commands
+    from evermatter.cli_ops import OpError
+    from evermatter.governance.principal import request_scope
+
+    arguments = {"operation": "create-entity", "name": "Sample hall",
+                 "summary": "A meeting place.", "registry_scope": SCOPE}
+    command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "connect_memory")
+    with request_scope(private_instances("full")):
+        inspected = commands.op_schema_memory(vault, "inspect", subject="entity-types", registry_scope=SCOPE)
+        saved = commands.op_schema_memory(
+            vault, "save", subject="entity-types", registry_scope=SCOPE,
+            expected_hash=inspected["content_hash"], why="Register a private type.",
+            proposal={"upsert": {"venue": {"label": "Venue", "guidance": "A meeting place.",
+                                          "parent": "concept", "attributes": {"folder": "Venues"}}}},
+        )
+        assert saved["valid"]
+        allowed = commands.refusal_before_queueing(command, vault, arguments)
+        assert isinstance(allowed, OpError) and "venue" in allowed.message
+
+    with request_scope(private_instances("limited")):
+        assert not commands.op_schema_memory(vault, "inspect", subject="entity-types", registry_scope=SCOPE)["available"]
+        with pytest.raises(OpError) as direct:
+            commands.op_connect_memory(vault, **arguments)
+        queued = commands.refusal_before_queueing(command, vault, arguments)
+
+    assert isinstance(queued, OpError)
+    assert direct.value.code == queued.code == "MISSING_ARGUMENT"
+    assert direct.value.message == queued.message == "create-entity requires entity_type."
+
+
 def test_an_entity_page_of_a_private_type_edits_its_kind_fields_against_its_own_registry(private_instances, vault):
     """Catches the kind refusal reading the public entity types: a page of a private type is then
     refused its own entity type, and an unknown `type` is told the private type does not exist."""

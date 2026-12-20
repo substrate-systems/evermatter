@@ -186,7 +186,7 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
     try:
         with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
             named = write_intake_redeem.reaches(conn, intake_id, caller)
-            row = _row(conn, intake_id, queued=decision == DISMISS) if named else None
+            row = _row(conn, intake_id, queued=decision == DISMISS, details=caller.details) if named else None
             if row is None:
                 raise write_intake.reference_unavailable(caller.started_at, lookup=False)
             _check_open(row, decision)
@@ -263,7 +263,7 @@ def prepare_dismissals(
     no_access = f"{unavailable.message}. {unavailable.remediation}"
     try:
         with write_intake._write(root) as conn:  # noqa: SLF001
-            rows = _dismissal_rows(conn, ids)
+            rows = _dismissal_rows(conn, ids, details=caller.details)
             exact = write_intake_access.exact_lookup_matches_many(conn, rows, caller.current, caller.scopes)
             for intake_id in ids:
                 ref = named[(True, intake_id)]
@@ -396,15 +396,15 @@ def preview(vault_root: Path, link: str, *, details: bool) -> dict[str, Any]:
     }
 
 
-def _dismissal_rows(conn: Any, ids: list[str], *, preview: bool = False) -> dict[str, Any]:
-    """Read the named rows in one indexed lookup, with bounded input only after sign-in."""
+def _dismissal_rows(conn: Any, ids: list[str], *, preview: bool = False, details: bool = True) -> dict[str, Any]:
+    """Read the named rows in one indexed lookup. Only the owner preview needs the bounded input."""
     from . import write_intake, write_intake_kept
 
-    titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
+    titled = details and write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
     title = "(SELECT title FROM intake_titles WHERE intake_titles.seq = intake.seq)" if titled else "NULL"
     marked = write_intake._has_table(conn, write_intake_kept.LATER_COUNTS)  # noqa: SLF001
     later = "superseded_at IS NOT NULL" + (" OR later_save_at IS NOT NULL" if marked else "")
-    details = (
+    preview_columns = (
         ", substr(CAST(command AS BLOB), 1, :details) AS command, "
         "substr(CAST(CASE WHEN json_valid(error) THEN json_extract(error, '$.message') END AS BLOB), "
         "1, :details) AS message, "
@@ -414,7 +414,7 @@ def _dismissal_rows(conn: Any, ids: list[str], *, preview: bool = False) -> dict
         f"SELECT id, principal, kept_custody, commit_reached, prepared_decision, "
         f"{write_intake_kept.unknown_columns(conn)} "
         f"substr(CAST({title} AS BLOB), 1, :details) AS title, "
-        f"({later}) AS later, {_VERSION_COLUMNS}{details} "
+        f"({later}) AS later, {_VERSION_COLUMNS}{preview_columns} "
         "FROM intake WHERE id IN (SELECT value FROM json_each(:ids))",
         {"ids": json.dumps(ids), "details": _DETAILS_BYTES, "input": _INPUT_BYTES + 1},
     )
@@ -668,7 +668,7 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
             write_intake_kept._add_late_columns(conn)  # noqa: SLF001
             if not write_intake_redeem.reaches(conn, intake_id, caller):
                 raise write_intake.reference_unavailable(caller.started_at, lookup=False)
-            row = _row(conn, intake_id, settled=True)
+            row = _row(conn, intake_id, settled=True, details=caller.details)
             if row is None:
                 raise write_intake.reference_unavailable(caller.started_at, lookup=False)
             # A claim or sweep may already have settled the receipt before the first read.
@@ -739,11 +739,11 @@ def _not_read_first(ref: str, title: Any) -> dict[str, Any]:
 
 
 def _row(conn: Any, intake_id: str, *, preview: bool = False, queued: bool = True,
-         settled: bool = False, unfiltered: bool = False) -> Any:
+         settled: bool = False, unfiltered: bool = False, details: bool = True) -> Any:
     """Read a kept row and any failed or settled queued row that the caller handles."""
     from . import write_intake, write_intake_access, write_intake_kept
 
-    titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
+    titled = details and write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
     title = (
         "(SELECT title FROM intake_titles WHERE intake_titles.seq = intake.seq)"
         if titled

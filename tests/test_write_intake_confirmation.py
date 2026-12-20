@@ -244,7 +244,7 @@ def test_a_stale_expiry_marker_without_a_file_link_leaves_confirmation_valid(vau
 
 
 def test_shared_form_bounds_and_escapes_contents_and_requires_the_owner(vault, browser):
-    first, follow_up, last = _failed_saves(vault, 3)
+    first, follow_up, without_input, closed = _failed_saves(vault, 4)
     title = "<script>title()</script>"
     why = "<script>why()</script>"
     argument = "<script>input()</script>" + "é" * (512 * 1024) + "beyond cut"
@@ -258,11 +258,16 @@ def test_shared_form_bounds_and_escapes_contents_and_requires_the_owner(vault, b
                      (write_intake_access.CONFIRMED_CLEANUP, json.dumps({"message": "Follow-up detail."}),
                       follow_up.removeprefix(write_intake.REF_PREFIX)))
         conn.execute("UPDATE intake SET arguments = NULL WHERE id = ?",
-                     (last.removeprefix(write_intake.REF_PREFIX),))
+                     (without_input.removeprefix(write_intake.REF_PREFIX),))
+        conn.execute("UPDATE intake SET arguments = ? WHERE id = ?",
+                     (json.dumps({"content": "x" * 8192}), closed.removeprefix(write_intake.REF_PREFIX)))
     single = _prepare(vault, follow_up, "dismiss")
     assert "remove the follow-up warning" in single["for_the_person"]
     assert "which saved" in single["for_the_person"]
-    prepared = _prepare_dismissals(vault, [first, follow_up, last], why=why)
+    prepared = _prepare_dismissals(vault, [first, follow_up, without_input, closed], why=why)
+    with write_intake._write(vault) as conn:
+        conn.execute("UPDATE intake SET state = ? WHERE id = ?",
+                     (write_intake.APPLIED, closed.removeprefix(write_intake.REF_PREFIX)))
 
     state = _begin(browser, prepared)
     login = _preview(browser, state)
@@ -271,8 +276,10 @@ def test_shared_form_bounds_and_escapes_contents_and_requires_the_owner(vault, b
 
     assert "Remove 3 saves" in login.text
     assert "1 of them saved, but a follow-up step failed." in prepared["for_the_person"]
-    assert login.text.index("Saved; a follow-up step failed.") < login.text.index("Follow-up detail.")
-    assert "Input shortened. Ask your assistant to prepare this save alone to see all of it." in login.text
+    assert "Failed after saving" in login.text and "Follow-up detail." in login.text
+    assert "No longer open" in login.text
+    assert login.text.count("Stored arguments (shortened)") == 2
+    assert login.text.count("Ask your assistant to prepare this save alone to see all of it.") == 1
     assert "Input not kept" in login.text
     assert "beyond cut" not in login.text
     assert 4000 < login.text.count("é") * 2 <= 4096
@@ -288,7 +295,7 @@ def test_shared_form_bounds_and_escapes_contents_and_requires_the_owner(vault, b
     completed = browser.post(CONFIRM_PATH, data=form.fields)
 
     assert completed.status_code == 200 and "Removed 3 saves." in completed.text
-    assert _intake_rows(vault) == {}
+    assert list(_intake_rows(vault)) == [closed]
     assert browser.post(CONFIRM_PATH, data=form.fields).status_code == 403
 
 

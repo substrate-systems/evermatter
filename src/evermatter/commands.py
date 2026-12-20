@@ -18823,12 +18823,21 @@ def _entity_required_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> 
     named = ", ".join(missing)
     message = f"create-entity requires {named}."
     if "entity_type" in missing:
-        instance = link_module.entity_instance(
-            vault_root, project=arguments.get("project"), tags=arguments.get("tags"),
-            registry_scope=arguments.get("registry_scope"),
-        )
-        active = entity_types_module.load_entity_types(vault_root, registry_scope=instance).active_ids
-        message += " The active entity types are " + ", ".join(active) + "."
+        from .vocabulary import instances, registry
+        from .vocabulary.contract import admission_refusal
+
+        try:
+            scope = link_module.entity_instance(
+                vault_root, project=arguments.get("project"), tags=arguments.get("tags"),
+                registry_scope=arguments.get("registry_scope"),
+            )
+            selected = instances.select(vault_root, entity_types_module.SPEC, scope)
+            if admission_refusal(vault_root, selected) is None:
+                active = registry.load(selected, vault_root).typed.active_ids
+                message += " The active entity types are " + ", ".join(active) + "."
+        except registry.RegistryError:
+            # An unavailable instance still permits a refusal naming the missing fields.
+            pass
     from .cli_ops import OpError
 
     return OpError("MISSING_ARGUMENT", message, remediation=f"Add {named} and call again.")

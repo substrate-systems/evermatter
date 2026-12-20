@@ -365,12 +365,14 @@ class Access:
     """The caller's reach over kept rows, checked once before the store is read.
 
     `reach` is the key range of the client registration whose saves the notice names to the caller, or None.
+    `details` admits stored display text. A caller can reach its own row without that admission.
     """
 
     started_at: float
     scopes: Any
     current: Any
     reach: tuple[str, str] | None
+    details: bool
 
 
 def access(vault_root: Path, principal: Any) -> Access:
@@ -385,14 +387,14 @@ def access(vault_root: Path, principal: Any) -> Access:
             write_intake_access.release_state(principal, exact=True), write=True,
         )
     # Before the store opens: the stored-details check can reach the issuer and the policy.
-    reach = write_intake._registration_reach(  # noqa: SLF001
-        principal, write_intake._stored_details_admitted(Path(vault_root), principal),  # noqa: SLF001
-    )
+    details = write_intake._stored_details_admitted(Path(vault_root), principal)  # noqa: SLF001
+    reach = write_intake._registration_reach(principal, details)  # noqa: SLF001
     return Access(
         started_at,
         write_intake._read_scope(principal),  # noqa: SLF001
         write_intake.principal_record(principal) if principal is not None else None,
         reach,
+        details,
     )
 
 

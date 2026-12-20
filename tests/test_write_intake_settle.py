@@ -36,6 +36,7 @@ from evermatter import (
 )
 from evermatter import write_intake_kept as kept
 from evermatter.cli_ops import OpError
+from evermatter.governance import connector_boundary
 from evermatter.governance.principal import local_owner_principal, request_scope
 
 _SERVICE = "https://memory.example.test"
@@ -695,6 +696,34 @@ def test_a_shared_refusal_lists_each_failure_without_overwriting_an_earlier_link
     assert "Pass a kept save's ref" in errors["review-item"]
     assert _intake_rows(vault) == before
     assert write_intake_settle.preview(vault, _link(first), details=False) == {}
+
+
+def test_a_restricted_login_can_prepare_its_saves_without_learning_their_titles(vault, signed_logins, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    sender = _login("login-a")
+    first, second = _failed_saves(vault, 2, who=sender)
+    unknown = _keep_as(vault, sender, "Unconfirmed field notes", unknown=True)
+    restriction = connector_boundary.Snapshot(
+        revision="fixture", default_denied_scope_ids=frozenset({"private-scope"}), clients=(), capture_paths=(),
+    )
+    monkeypatch.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: restriction)
+
+    with request_scope(sender):
+        receipt = write_intake.read(vault, ref=unknown, principal=sender)
+        assert "Unconfirmed field notes" not in json.dumps(receipt)
+        single = write_intake_settle.prepare_dismissals(vault, [first], "The person reviewed the save.")
+        shared = write_intake_settle.prepare_dismissals(vault, [first, second], "The person reviewed the saves.")
+        with pytest.raises(OpError, match="1 of the 2 saves") as refused:
+            write_intake_settle.prepare_dismissals(vault, [first, unknown], "The person reviewed the saves.")
+
+    assert single["prepared"]["ref"] == first and "Sample save 1" not in json.dumps(single)
+    assert [save["ref"] for save in shared["prepared"]["saves"]] == [first, second]
+    assert all(save["title"] is None for save in shared["prepared"]["saves"])
+    assert "Unconfirmed field notes" not in json.dumps(refused.value.details)
+    link = _link(shared)
+    assert write_intake_settle.preview(vault, link, details=False) == {}
+    preview = write_intake_settle.preview(vault, link, details=True)
+    assert [save["title"] for save in preview["saves"]] == ["Sample save 1", "Sample save 2"]
 
 
 def test_shared_preparation_checks_legacy_aliases_in_one_lookup(vault, signed_logins, monkeypatch):

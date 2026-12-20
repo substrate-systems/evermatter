@@ -83,17 +83,18 @@ def review_form(review: dict[str, Any], txn_id: str, csrf_token: str) -> HTMLRes
     return _page(action, content, status_code=200)
 
 
-def _stored_arguments(arguments: str | None, *, shortened: bool = False) -> str:
+def _stored_arguments(arguments: str | None, *, shortened: bool = False, can_prepare: bool = False) -> str:
     if arguments is None:
         return "<p>Input not kept</p>"
-    clipped = (
-        "<p>Input shortened. Ask your assistant to prepare this save alone to see all of it.</p>"
-        if shortened else ""
+    label = "Stored arguments (shortened)" if shortened else "Stored arguments"
+    action = (
+        "<p>Ask your assistant to prepare this save alone to see all of it.</p>"
+        if shortened and can_prepare else ""
     )
     return (
-        '<details><summary>Stored arguments</summary>'
+        f'<details><summary>{label}</summary>'
         f'<pre style="white-space: pre-wrap; overflow-wrap: anywhere">{escape(arguments)}</pre>'
-        f'{clipped}</details>'
+        f'{action}</details>'
     )
 
 
@@ -114,25 +115,24 @@ def _dismissal_form(review: dict[str, Any], txn_id: str, csrf_token: str) -> HTM
         if save["later_save"] is None:
             title += f' ({escape(save["ref"])})'
         command = escape(save["command"] or "Unknown")
-        later = (
-            "A later save of the same target landed." if save["later_save"]
-            else "No later save of the same target is recorded." if save["later_save"] is False
-            else "Later save unknown."
-        )
-        follow_up = "<p>Saved; a follow-up step failed.</p>" if save["follow_up_failed"] else ""
+        later_save = save["later_save"]
+        later = "Unknown" if later_save is None else ("Saved" if later_save else "None recorded")
+        follow_up = "<dt>Follow-up</dt><dd>Failed after saving</dd>" if save["follow_up_failed"] else ""
         reason = escape(save["message"] or "No reason recorded")
-        status = f'<p>{escape(save["reason"])}</p>' if save["reason"] else ""
+        can_prepare = save["reason"] is None
+        status = f'<dt>Status</dt><dd>{escape(save["reason"])}</dd>' if not can_prepare else ""
+        stored = _stored_arguments(save["arguments"], shortened=save["shortened"], can_prepare=can_prepare)
         entries.append(f"""
           <li>
             <h2>{title}</h2>
-            {follow_up}
             <dl>
               <dt>Command</dt><dd>{command}</dd>
+              <dt>Later save of the same target</dt><dd>{later}</dd>
+              {follow_up}
               <dt>Refusal</dt><dd>{reason}</dd>
+              {status}
             </dl>
-            <p>{later}</p>
-            {_stored_arguments(save["arguments"], shortened=save["shortened"])}
-            {status}
+            {stored}
           </li>
         """)
     count = sum(save["reason"] is None for save in review["saves"])
