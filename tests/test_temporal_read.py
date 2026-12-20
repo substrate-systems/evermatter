@@ -274,11 +274,17 @@ The ferry runs.
 
 The berth opened.
 
-## Action
-- id: book
+## Constraint
+- id: limit
 - as_of: 2026-03-01
 
-Book the crossing.
+The limit is two trips.
+
+## Record
+- category: fact
+- as_of: 2026-03-01
+
+The quay reopened.
 
 ## Open question
 - id: route
@@ -293,16 +299,24 @@ Which crossing?
 
 Use the northern crossing.""")
     _write(root, "Knowledge Base/Notes/north.md", "type: insight", "# North")
-    _write(root, "Knowledge Base/Notes/south.md", "type: insight", "# South\n\n## History\n\nThe old ferry.")
+    # A bad date on a linked page is not a unit this read selects, so it must not mark the answer partial.
+    south = "# South\n\n## History\n\nThe old ferry.\n\n## Claim\n- id: bad\n- as_of: 2026-02-30\n\nA berth."
+    _write(root, "Knowledge Base/Notes/south.md", "type: insight", south)
     _publish(EpistemicGraphIndex(root))
 
     dated = call("read_page", {"page": "Harbour", "valid_at": "2026-04-01"})
     assert dated["status"] == "incomplete" and dated["next_action"], dated
     assert any("authoring errors" in reason for reason in dated["reasons"])
+    assert any(reason.endswith(f"on {NOTE}; part=units lists them") for reason in dated["reasons"])
     intervals = {unit["text"]: unit["interval"] for unit in dated["units"]}
-    assert intervals["The ferry runs."] == "applicable"
-    assert intervals["Book the crossing."] == "not_an_assertion"
-    steps = call("read_page", {"page": "Harbour", "part": "trajectory"})["steps"]
+    # A dated fact from add_observation is written as a Record, the kind with the dated_default trait.
+    assert intervals["The ferry runs."] == intervals["The limit is two trips."] == "applicable"
+    assert intervals["The quay reopened."] == "applicable"
+    assert intervals["Which crossing?"] == intervals["Use the northern crossing."] == "not_an_assertion"
+
+    trajectory = call("read_page", {"page": "Harbour", "part": "trajectory"})
+    assert not any("south.md" in reason for reason in trajectory.get("reasons", ())), trajectory
+    steps = trajectory["steps"]
     question, choice = steps
     assert question["alternatives"] == [{"relation": "considers", "target": "unresolved"}]
     assert "Ghost Route" not in str(steps)
@@ -322,3 +336,4 @@ def test_an_owner_gets_not_found_for_a_typo_and_a_reason_for_a_real_gap(tmp_path
     gap = call("read_page", {"page": "Harbour", "known_at": "2026-04-01"})
     assert gap["status"] == "unavailable" and gap["diagnostics"]["reason"] == "no_store_history"
     assert "part=history" in gap["next_action"]
+

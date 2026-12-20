@@ -630,6 +630,7 @@ def _recorded_image(
 def recorded(root: Path, *, path: str, known_at: str) -> dict[str, Any]:
     """Select one interpretation in the current path life, without resolving links against today's pages."""
     from . import commands, find
+    from . import temporal as temporal_module
     from .cli_ops import OpError
     from .collection_store.connection import CollectionStoreError, CollectionStoreUnavailable
     from .governance import egress
@@ -704,14 +705,16 @@ def recorded(root: Path, *, path: str, known_at: str) -> dict[str, Any]:
                 if not retained_inputs.exact_text_visible(root, source, local_page=path):
                     return {**base, "status": "unavailable"}
             revision, at, _ = chain[-1]
+            # A day's cutoff is its last UTC second. Until then later writes that day can still land.
+            still_open = cutoff > temporal_module.stamp(temporal_module.now())
             return {
-                **base, "status": "available", "revision": revision, "recorded_at": at,
+                **base, **({"cutoff_open": True} if still_open else {}), "status": "available", "revision": revision, "recorded_at": at,
                 "parent_ref": parent_ref, "source": egress.prose_for_caller(root, source, owner_path=path),
             }
     except _PlainReadError as missing:
         raise missing.error from None
     except request_budget.ReadBudgetExhausted:
-        return unanswered(*capped)
+        return unanswered("incomplete", "read_budget_exhausted", "The read ran out of time; retry once, then say it is unknown.")
     except find.RetrievalIndexWarming:
         raise
     except (

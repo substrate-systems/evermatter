@@ -55,7 +55,7 @@ def _facts(unit, evidence, day, *, asserts=True):
     if unit.context:
         facts["context"] = unit.context
     if day is not None:
-        # Only an assertion says something held. An action, question or decision has no truth interval.
+        # A question or a decision has no truth interval.
         facts["interval"] = (date_precision.interval_at(day, facts, lifecycle=facts.get("lifecycle"))
                              if asserts else "not_an_assertion")
     return facts
@@ -225,7 +225,7 @@ def _project(view, current, caller, day, limit, after):
     reasons: set[str] = set()
     basis = lifecycle_statuses.Basis(view.vault_root)
     pages = {}
-    units = unit_subjects.admitted_units(view, [path], caller, basis, reasons, pages=pages)
+    units = unit_subjects.admitted_units(view, [path], caller, basis, reasons, pages=pages, report_unreadable=[path])
     if path not in pages or pages[path].parent_source_hash != current["content_hash"]:
         return {"status": "incomplete", "reasons": ["page interpretation unavailable"]}
     identity = memory_refs.read_identity(current["frontmatter"]).id
@@ -259,9 +259,9 @@ def _project(view, current, caller, day, limit, after):
             answer["relationships"] = _relationships({}, links[graph.file_node_key(path)])
         for pair in batch:
             unit, evidence = units[pair]
-            # A rich unit's kind says whether it asserts. A compact line's meaning sits in categories that carry no such trait.
-            asserts = unit.form == "compact" or view.language_for(path).unit_has(unit, "assertion")
-            facts = _facts(unit, evidence, day, asserts=asserts)
+            # Only a question or a recorded choice is declared to assert nothing. Facts and constraints
+            # written as other kinds (a dated Record, a Constraint) still say what held.
+            facts = _facts(unit, evidence, day, asserts=not _steps_from(view, unit, path))
             edges = links[pair[1]]
             if timeline:
                 entry = _step(view, unit, facts, edges)

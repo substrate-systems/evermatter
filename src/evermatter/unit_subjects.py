@@ -100,8 +100,12 @@ def _land(root, name, resolver, aliases):
     return canonical.removesuffix(".md") + ".md"
 
 
-def admitted_units(view, paths, caller, basis, reasons, *, pages=None):
-    """Select and release complete pages before computing any unit's currency."""
+def admitted_units(view, paths, caller, basis, reasons, *, pages=None, report_unreadable=()):
+    """Select and release complete pages before computing any unit's currency.
+
+    `report_unreadable` names the pages whose every unit the read serves. Only there does a
+    visible unit with authoring errors make the answer incomplete; elsewhere it was never selected.
+    """
     root = view.vault_root
     if read.request_memo(root) is not None:
         view.admit(paths)
@@ -165,8 +169,8 @@ def admitted_units(view, paths, caller, basis, reasons, *, pages=None):
     )
     visible = {(item.path, item.ref) for item, verdict in zip(items, verdicts, strict=True)
                if verdict == egress.UNIT_KEPT and (item.path, item.ref) not in carriers}
-    if visible & unreadable:
-        reasons.add("units with authoring errors left out; part=units lists them")
+    for path in sorted({path for path, _ in visible & unreadable} & set(report_unreadable)):
+        reasons.add(f"units with authoring errors left out on {path}; part=units lists them")
     currency = _currency([item for item in items if (item.path, item.ref) not in unreadable],
                          visible, basis, caller, reasons)
     selected = {}

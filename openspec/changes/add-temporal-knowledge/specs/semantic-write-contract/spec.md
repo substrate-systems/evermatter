@@ -43,15 +43,15 @@
 - **THEN** the reader refuses with an error that asks for a day up to today
 - **AND** an open-ended assertion never reads as applicable on a future day
 
-#### Scenario: Only assertions get an interval
+#### Scenario: Questions and decisions get no interval
 
-- **WHEN** a page holds an action, a question or a decision section whose kind the registry does not mark as an assertion
+- **WHEN** a page holds a question or a decision, which the registry marks as asking or choosing rather than asserting
 - **THEN** the reader lists it with the interval `not_an_assertion`
-- **AND** a compact observation line keeps its interval
+- **AND** a dated fact or constraint keeps its interval, whatever kind carries it
 
 #### Scenario: Nothing the caller may see is dropped silently
 
-- **WHEN** a visible unit has authoring errors, or an authored link names a page that does not resolve
+- **WHEN** a visible unit of the requested page has authoring errors, or an authored link names a page that does not resolve
 - **THEN** the reader reports the answer as incomplete with a reason, or lists the link with `target: unresolved` and no name
 - **AND** a withheld unit or page stays absent without a count
 
