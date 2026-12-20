@@ -845,14 +845,17 @@ def test_last_change_order_does_not_shadow_a_declared_field(store, monkeypatch, 
 @pytest.mark.parametrize("indexes", [BY_DAY, ""], ids=["by date", "by last change"])
 def test_an_oversized_first_row_is_unavailable_in_query_and_recall(store, monkeypatch, corpus_cache_on, indexes):
     """The failure this catches: a shortened recall preview whose original query row cannot fit on any page."""
-    build = world(store, monkeypatch, indexes=indexes, rows=())
-    ledgers.add(build, "r1", None, 1, "settled", "2026-11-20", "x" * runtime.MAX_RESULT_BYTES)
+    build = world(store, monkeypatch, indexes=indexes, rows=(), fields=ledgers.FIELDS + "    detail: {type: string}\n")
+    text = "x" * (runtime.MAX_RESULT_BYTES // 2 - 1024)
+    with request_scope(owner_principal()):
+        build.append_record(LEDGER, item={"label": "r1", "day": "2026-11-20", "note": text, "detail": text},
+                            item_key=ledgers.key("r1"), why="record")
     ledgers._ready(build, LEDGER)
     packet, _ = served(build.root, packet_of(lead()))
     entry = tab(packet)
     assert entry["state"] == "unavailable" and "rows" not in entry
     assert "Request fewer columns" in entry["summary"]
-    query = {"version": 1, "select": ["label", "note"],
+    query = {"version": 1, "select": ["label", "note", "detail"],
              "order_by": [{"field": "day", "direction": "desc"}] if indexes else "last_change"}
     with store_call(build):
         with pytest.raises(runtime.QueryError, match="QUERY_RESULT_TOO_LARGE") as oversized:
@@ -960,6 +963,7 @@ def test_a_link_from_the_entity_the_turn_resolved_serves_rows_and_one_from_anoth
     note = {"kind": "page", "ref": f"exomem://memory/{ledgers.METHOD}", "path": METHOD_PAGE, "match": "partial",
             "title": "Keeping the tab"}
     with store_call(build):  # the server's bound store, which lists the collections it owns
+        working_set_index.WorkingSetIndex(build.root).rebuild()
         from_entity = records_digest.linked_collections(build.root, [entity])
         from_note = records_digest.linked_collections(build.root, [note])
     assert from_entity == [(LEDGER_PATH, ledgers.MARA_REF)]
@@ -991,6 +995,48 @@ def test_a_link_to_a_collection_the_caller_may_not_read_is_never_named(store, mo
     assert linked(_external()) == linked(owner_principal()) == [LEDGER_PATH, LEDGER_PATH]
     write_scope(build.root, paths="Records/Tab/**")
     assert linked(_external()) == [] and linked(owner_principal()) == [LEDGER_PATH, LEDGER_PATH]
+
+
+def test_a_link_to_a_file_collection_with_a_withheld_source_yields_no_reach(vault):
+    """The failure this catches: a readable manifest becoming a weak header or a strong cut for a hidden source."""
+    depot(vault)
+    ledgers.person(vault, "Mara Quillon", ledgers.MARA)
+    page = vault / MARA_PAGE
+    page.write_text(page.read_text() + "\nSee [[Depot stock]].\n")
+    _built(vault).close()
+    entity = {"kind": "page", "ref": ledgers.MARA_REF, "path": MARA_PAGE, "match": "resolved", "anchor_kind": "entity"}
+    withhold_from_external(vault, "Records/Depot Stock/Items*")
+    with request_scope(owner_principal()):
+        assert records_digest.linked_collections(vault, [entity]) == [(DEPOT_PATH, ledgers.MARA_REF)]
+    with request_scope(_external()):
+        for match in ("resolved", "partial"):
+            lead_item = {**entity, "match": match}
+            links = records_digest.linked_collections(vault, [lead_item])
+            assert links == []
+            packet = digest(vault, packet_of(lead_item), principal=_external(), linked=links)
+            assert "records" not in packet
+
+
+def test_a_visible_page_name_blocks_the_collection_fallback_even_when_ambiguous(vault):
+    """The failure this catches: reading a collection from a wikilink to another page, or counting withheld matches."""
+    depot(vault)
+    ledgers.person(vault, "Mara Quillon", ledgers.MARA)
+    page = vault / MARA_PAGE
+    page.write_text(page.read_text() + "\nSee [[Depot stock]].\n")
+    notes = vault / "Knowledge Base" / "Notes"
+    notes.mkdir(parents=True, exist_ok=True)
+    for label in ("A", "B"):
+        (notes / f"Copy {label}.md").write_text(f"---\naliases: [Depot stock]\n---\n\n# Copy {label}\n\nFiled.")
+    _built(vault).close()
+    entity = {"kind": "page", "ref": ledgers.MARA_REF, "path": MARA_PAGE}
+    write_rule(vault, ceiling=0)
+    with request_scope(_external()):
+        write_scope(vault, paths="Notes/Copy A*")
+        assert records_digest.linked_collections(vault, [entity]) == []
+        write_scope(vault, paths="Notes/Copy*")
+        assert records_digest.linked_collections(vault, [entity]) == [(DEPOT_PATH, ledgers.MARA_REF)]
+    with request_scope(owner_principal()):
+        assert records_digest.linked_collections(vault, [entity]) == []
 
 
 @contextmanager
