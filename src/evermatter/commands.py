@@ -8031,10 +8031,7 @@ def op_activate_context(
                         with principal_module.declared_purpose_scope(purpose):
                             bounded = replace(
                                 bounded,
-                                refs=tuple(
-                                    page_names_module.resolve_hint(vault_root, ref)
-                                    for ref in bounded.refs
-                                ),
+                                refs=page_names_module.resolve_hints(vault_root, bounded.refs),
                             )
                     # The dispatcher runs this as a foreground request, ahead of in-process
                     # bulk passes (`writer_lease._foreground_priority_request`).
@@ -8183,7 +8180,7 @@ def op_activate_context(
                         # Vocabulary added since this conversation was last told, once per admitted
                         # digest change and counted inside the packet's own `limit_chars`.
                         if carry_notices:
-                            with activation_span("activation.vocabulary_delta"):
+                            with activation_span(vocabulary_delta_module.STAGE):
                                 vocabulary_delta_module.for_packet(
                                     vault_root, packet, session=session, after_release=deliveries,
                                 )
@@ -8217,8 +8214,8 @@ def op_activate_context(
 
                         if store_preview.pages_unavailable(vault_root):
                             packet["generation"]["collection_store"] = activation_result_module.UNAVAILABLE
-                    # Served packets include optional omissions; abstentions retain their own cause.
-                    if packet.get("abstained") is False:
+                    # Preserve the abstention's cause while recording any later omissions on budget-caused packets.
+                    if packet.get("abstained") is False or "request_budget" in packet:
                         active_budget = request_budget_module.current()
                         block = active_budget.as_response_block() if active_budget is not None else None
                         if block is not None:
@@ -10233,7 +10230,7 @@ def op_observe_memory(
     vault_root: Path,
     path: str,
     operation: str = "add",
-    category: str | None = None,
+    category: str | list[str] | None = None,
     content: str | None = None,
     kind: str | None = None,
     tags: list[str] | None = None,

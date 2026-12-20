@@ -24,12 +24,12 @@ A filter operand for `page.project` SHALL be read by the trim rule that reads th
 
 ### Requirement: A project filter refuses only while the membership rule is behind
 
-A project-filtered search on a store-mode vault SHALL refuse as warming only while the stored page admission generation is older than the current one.
+A project-filtered search on a store-mode vault SHALL refuse as warming only while the stored page admission generation differs from the current one.
 A parser pass alone SHALL leave it answering through the pass, with the same caveat as any other search.
 
 #### Scenario: A refresh stops between matching pages
 
-- **WHEN** a project-only search runs while the stored admission generation is older, with matching pages on both sides of the cursor
+- **WHEN** a project-only search runs while the stored admission generation differs from the current one, with matching pages on both sides of the cursor
 - **THEN** the search refuses as warming and returns no partial answer
 - **AND** after the refresh the same search returns both pages
 

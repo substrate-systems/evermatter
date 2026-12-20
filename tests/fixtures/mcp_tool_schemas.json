@@ -8,8 +8,18 @@
           "type": "string"
         },
         "category": {
-          "description": "Observation category, such as decision or finding.",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "description": "Observation category, such as decision or finding. A list, primary first, files it under each."
         },
         "text": {
           "description": "The observation, on one line. Wikilink each person or thing the text names that could have an Entity page, even with no page yet; if the text is about one with no page, resolve it and create its Entity, as capture allows.",
@@ -562,7 +572,18 @@
           "description": "The date the claim started holding."
         },
         "category": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "description": "Omit to keep the categories."
         },
         "text": {
           "type": "string"

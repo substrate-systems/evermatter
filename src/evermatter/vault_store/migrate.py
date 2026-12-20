@@ -347,10 +347,12 @@ def _graph_sidecar_differences(
         return ()
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as sidecar:
         tables = _graph_row_tables(staged)
-        # An older file-mode sidecar has no unit-link projection. Stage that table
+        # An older file-mode sidecar has no unit-link or unit-category projection. Stage those tables
         # from the fresh derivation and compare the graph rows the old sidecar holds.
-        if "graph_unit_links" not in schema_objects(sidecar):
-            tables.remove("graph_unit_links")
+        present = schema_objects(sidecar)
+        for optional in ("graph_unit_links", epistemic_graph.UNIT_CATEGORIES):
+            if optional not in present and optional in tables:
+                tables.remove(optional)
         return verify.compare_tables(sidecar, expected, only=tables).differences
 
 

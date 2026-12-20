@@ -875,6 +875,23 @@ def derived_registry(conn: Connection):
     return view.memo[key]
 
 
+def has_unit_categories(conn: Connection, table: str) -> bool:
+    """The owner stamp covers both tables. During a pass the DDL can precede the stamp."""
+    from .. import epistemic_graph
+    from . import rederive
+
+    registry = derived_registry(conn)
+    if registry is None:
+        # File graphs require schema 19 at open. Older lexical catalogues can still serve.
+        if table == epistemic_graph.UNIT_CATEGORIES:
+            return True
+    elif (registry.owner_schema_version or 0) >= rederive.UNIT_CATEGORIES_OWNER_VERSION:
+        return True
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone() is not None
+
+
 def parser_pass_serving(conn: Connection) -> bool:
     """Whether this request answers from a snapshot whose registry pass has not recorded the running parser.
 

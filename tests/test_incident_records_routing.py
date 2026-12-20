@@ -22,6 +22,7 @@ from evermatter import (
     memory_refs,
     prominence,
     records_disposition,
+    semantic_units,
     semantic_writes,
     vocabulary_fold,
 )
@@ -366,7 +367,7 @@ def test_write_path_routing_sees_type_category_and_project(
     state = SimpleNamespace(
         title="Panel froze on load",
         frontmatter={"type": "failure", "project": "widget-app", "tags": ["ui"]},
-        document=SimpleNamespace(units=(SimpleNamespace(tags=(), category="failure"),)),
+        document=semantic_units.parse_semantic_units("- [risk, failure] Panel froze on load."),
     )
     monkeypatch.setattr(due_state, "routing_targets", lambda *_a, **_k: [incidents])
 
@@ -375,7 +376,7 @@ def test_write_path_routing_sees_type_category_and_project(
 
     assert facets == {
         "type": ["failure"],
-        "category": ["failure"],
+        "category": ["risk", "failure"],
         "project": ["widget-app"],
         "tags": ["ui"],
     }
@@ -541,7 +542,7 @@ def _routed_state(tmp_path: Path, *, title: str = "Widget panel froze on load 7"
             "tags": ["widget-app", "failure"],
             "created": "2026-09-27",
         },
-        document=SimpleNamespace(units=(SimpleNamespace(tags=(), category="failure"),)),
+        document=semantic_units.parse_semantic_units("- [failure] Panel froze on load."),
     )
 
 
@@ -1317,7 +1318,7 @@ def test_facet_values_are_predicates_not_coverage_terms() -> None:
     state = SimpleNamespace(
         title="Panel froze",
         frontmatter={"type": "failure", "project": "widget-app", "category": "ux", "tags": ["ui"]},
-        document=SimpleNamespace(units=(SimpleNamespace(tags=("render",), category="failure"),)),
+        document=semantic_units.parse_semantic_units("- [failure] Panel froze. #render"),
     )
 
     assert semantic_writes._records_routing_terms(state) == ["Panel froze", "ui", "render"]
