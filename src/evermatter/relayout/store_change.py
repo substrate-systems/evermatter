@@ -21,6 +21,7 @@ from ..vault_store import (
     rederive,
     relayout_rows,
     scope_pass,
+    sensitivity_lineage,
     write,
 )
 from . import (
@@ -187,9 +188,13 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending) -> Non
         drained = derivation.drain(root, writer)
         while rederive.settle(root, writer) == rederive.ADVANCED:
             pass
-        retry = scope_pass.Retry()
-        while scope_pass.settle(root, writer, retry) == rederive.ADVANCED:
+        # Class scopes read the lineage at the new paths. Their pass cannot settle while that lineage is owed.
+        while sensitivity_lineage.settle(root, writer) == rederive.ADVANCED:
             pass
+        retry = scope_pass.Retry()
+        # A completed sweep can still owe a retry for rows it observed before the lineage settled.
+        while scope_pass.pending(writer.connection, root, retry) == rederive.READY:
+            scope_pass.settle(root, writer, retry)
         with read.snapshot(root) as view:
             queued = view.connection.execute("SELECT path FROM store_derivation_queue ORDER BY path LIMIT 1").fetchone()
             if queued is not None:
@@ -197,6 +202,7 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending) -> Non
             walks = name_mention_pass.figures(view.connection, derivation.ATTEMPTS)
             if drained.stopped or drained.failed or walks != (0, 0) or (
                 rederive.pending(view.connection, root) != rederive.IDLE
+                or sensitivity_lineage.pending(view.connection, root) == rederive.READY
                 or scope_pass.pending(view.connection, root, retry) != rederive.IDLE
             ):
                 raise OpError("RELAYOUT_DERIVATION_PENDING", "Finish the pending derivation before serving the relayout.")
@@ -413,7 +419,10 @@ def build(
                 *manifest_origins,
             ),
         ),
-        write.LayoutTransfer(source_layout, destination, view.revision, draft.moved, collection_transfer),
+        write.LayoutTransfer(
+            source_layout, destination, view.revision, draft.moved, collection_transfer,
+            rederive_for_class_scopes=bool(draft.disclosure and draft.disclosure.class_scopes),
+        ),
         tuple(proof for proof, _ in proofs),
     )
 

@@ -508,6 +508,7 @@ Content outside the old wrapper SHALL stay at its path and stay unmanaged: Exome
 - **WHEN** a `nested` vault has sensitivity class scopes
 - **THEN** the plan moves its Notes hub to `Notes index.md` at the root
 - **AND** the moved hub keeps its identity and inbound links
+- **AND** restricted reads still omit hand-written text and frontmatter from the listing
 
 #### Scenario: An unregistered Notes folder keeps its path
 - **WHEN** a relayout plans a page in `Notes/Scratch/` and no compiled type has the area `Scratch`

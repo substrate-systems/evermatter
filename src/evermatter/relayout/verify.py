@@ -245,7 +245,9 @@ def compare_derivation(
         # Another verification may have a derivation open, so this run owns only its own directory.
         with TemporaryDirectory(dir=work, prefix=DERIVATION_PREFIX) as temporary:
             expected = Path(temporary) / "expected.sqlite3"
-            store_verify.derive_expected(root, expected)
+            with read.request_snapshot(root):
+                _, policy, _ = disclosure.read_policy(root)
+                store_verify.derive_expected(root, expected)
             conn, _ = connection._open_read_only(connection.store_path(root), connection.BUSY_TIMEOUT_MS)
             with closing(conn):
                 conn.execute("ATTACH DATABASE ? AS expected", (f"{expected.as_uri()}?mode=ro",))
@@ -254,4 +256,4 @@ def compare_derivation(
                 if (stamp is None or stamp[1] != revision
                         or (expected_collection_head is not None and chain.recorded_head(conn) != expected_collection_head)):
                     raise OpError("RELAYOUT_STORE_CHANGED", "Rerun verification against the current store revision.")
-                return store_verify.compare_attached(conn)
+                return store_verify.compare_attached(conn, scope_lineage=bool(policy and policy.class_scope_ids))

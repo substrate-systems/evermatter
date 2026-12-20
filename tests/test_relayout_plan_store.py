@@ -1072,6 +1072,59 @@ def test_the_relayout_removes_the_notes_hub_and_the_revert_brings_it_and_its_lin
     assert json.loads(capsys.readouterr().out)["status"] == "verified"
 
 
+def test_a_relaid_notes_hub_still_filters_its_owner_text_for_restricted_readers(
+    stored, tmp_path, monkeypatch, capsys,  # noqa: F811
+):
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    restrict_external(stored, 'sensitivity: ["health"]')
+    hub = f"{KB}/Notes/index.md"
+    moved = "Notes index.md"
+    paragraph = "The owner's handwritten navigation."
+    frontmatter = "The owner's private heading"
+    hub_body = (
+        f"---\nexomem_id: 00000000-0000-4000-8000-000000000927\n"
+        f"editor_heading: {frontmatter}\n---\n\n# Notes\n\n{paragraph}\n"
+    ).encode()
+    hidden = f"{KB}/Notes/Withheld entry.md"
+    backup = tmp_path / "layout.sqlite3"
+
+    def prepare(_session, _token, owner):
+        settle_generated_collection(stored, owner)
+        write.commit(owner, write.StoreChange(
+            write.Origin.GOVERNED, "Add a listing and a restricted note",
+            puts=(write.PagePut(hub, hub_body), write.PagePut(hidden, b"---\nsensitivity: [health]\n---\n\nWithheld.\n")),
+        ))
+        assert not projector.drain(stored, owner)
+        assert not derivation.drain(stored, owner).failed
+        return {"status": "ready"}
+
+    assert admission.store_mode_route(stored, "relayout", prepare)["status"] == "ready"
+    with read.snapshot(stored) as snapshot, closing(sqlite3.connect(backup)) as saved:
+        snapshot.connection.backup(saved)
+
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+
+    def check_listing(path, hidden_path):
+        with library_scope():
+            assert paragraph in writer_lease.invoke_command(read_memory, stored, path=path)["body"]
+        with request_scope(EXTERNAL):
+            page = writer_lease.invoke_command(read_memory, stored, path=path, include_raw=True)
+            with pytest.raises(ValueError, match="^NOT_FOUND:"):
+                writer_lease.invoke_command(read_memory, stored, path=hidden_path)
+        assert paragraph not in page["body"]
+        assert paragraph not in (page.get("content") or "")
+        assert frontmatter not in str(page.get("frontmatter"))
+
+    check_listing(hub, hidden)
+    capsys.readouterr()
+    flags = ["store-mode", "relayout", "--vault", str(stored), "--backup", str(backup)]
+    assert cli.main([*flags, "--apply", "--why", "Move the Notes index with its classification"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "relayout_complete"
+    check_listing(moved, "Withheld entry.md")
+    assert cli.main([*flags, "--verify"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "verified"
+
+
 @pytest.mark.timeout(140)
 def test_relayout_cli_reverts_a_pending_forward_move(stored, tmp_path, monkeypatch, capsys):  # noqa: F811
     monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)

@@ -11,6 +11,7 @@ The caller batches them with the source file into a single atomic write.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -43,6 +44,7 @@ from .vault import (
     read_guarded_text,
     render_wikilink_target,
     render_wikilinks_for_vault,
+    vault_name_key,
 )
 
 log = logging.getLogger(__name__)
@@ -1723,13 +1725,34 @@ _SCAFFOLD_LISTINGS = {
 def generated_listing_kind(vault_root: Path, rel_path: str) -> str | None:
     """Which generated listing ``rel_path`` is (`log`, `top`, `sources`, `notes`, `entities`), or None.
 
-    The Notes hub exists only below a compiled parent (`nested`); in `root` the compiled areas sit at the managed root.
+    A relaid-out Notes hub keeps its listing behaviour at its new path.
     """
     compiled_parent = note_types.compiled_parent()
     kinds = {managed_join(page): kind for kind, page in _SCAFFOLD_LISTINGS.items() if kind != "notes"}
     if compiled_parent:
         kinds[managed_join("/".join((*compiled_parent, "index.md")))] = "notes"
+    elif rel_path == note_types.ROOT_NOTES_HUB_PAGE and _is_relaid_notes_hub(vault_root, rel_path):
+        return "notes"
     return kinds.get(rel_path)
+
+
+def _is_relaid_notes_hub(vault_root: Path, path: str) -> bool:
+    """Distinguish the moved listing from an ordinary note with the same name."""
+    from . import memory_refs, relayout_record
+    from .vault_store import read
+
+    lineage = relayout_record.load(vault_root)
+    if not lineage:
+        return False
+    try:
+        meta = read.owned_meta(vault_root, path)
+    except FileNotFoundError:
+        return False
+    if meta is None:
+        return False
+    identity = memory_refs.read_identity(json.loads(meta.frontmatter_json) if meta.frontmatter_json else None)
+    nested_hub = kbdir.managed_join(note_types.NOTES_HUB_PAGE, layout=kbdir.Layout.NESTED)
+    return any(vault_name_key(prior) == vault_name_key(nested_hub) for prior in lineage.claims(identity.id, (path,)))
 
 
 def released_listing(

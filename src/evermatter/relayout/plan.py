@@ -420,7 +420,7 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
             if hubs and policy is not None and policy.class_scope_ids:
                 # The stored lineage follows a move. An absent hub has no live class proof when it is restored.
                 placements = [
-                    replace(placement, new_dir="", stem=note_types.ROOT_NOTES_HUB_STEM)
+                    replace(placement, new_dir="", stem=PurePosixPath(note_types.ROOT_NOTES_HUB_PAGE).stem)
                     if placement.current_path in hubs else placement for placement in placements
                 ]
             else:
