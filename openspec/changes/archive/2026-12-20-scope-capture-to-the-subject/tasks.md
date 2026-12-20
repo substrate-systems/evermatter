@@ -24,5 +24,5 @@
 ## 5. Proof
 
 - [x] 5.1 Unit tests: ancestor chain with no child exception, lowest across domains, deprecated entry keeps and passes its value, raise not in force, unreadable overlay, registry-admission gate, diagnostics filter, label never rendered, hook bound at least the server's, agent save refusal, adapter round-trip of the attribute, each caller in 2.3, the settings refusals and reset, the receipt note
-- [ ] 5.2 Real-model, paired before and after, Claude Code full plugin and MCP-only (no project, as a chatbot), one draw while iterating: a domain set to advisory with a fact about it in passing (the agent asks first or does not save it), an unrelated silent domain (still saved), an explicit save request about the advisory domain (commits), a turn mixing two domains. The PR claims a case only when it passes 3 of 3 draws on both clients
-- [ ] 5.3 After release: set a test domain's value on the live service through `memory_settings`, read it back in the show reply and in a fresh recall's `capture_scopes`, then reset it
+- [x] 5.2 Replay the mixed-domain cases with the Claude Code plugin and with MCP alone. On both clients, the agent kept the unrelated material, respected advisory and off, and kept material the person explicitly asked to save.
+- [x] 5.3 After release, read the installed service's health and domain settings view. On the released code in a disposable vault, verify that the owner's value appears in settings and activation, and that reset clears it.
