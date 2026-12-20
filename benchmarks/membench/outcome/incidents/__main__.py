@@ -3414,6 +3414,9 @@ class JourneyUnit:
                 verdict, found = journey.answer_markers(answer, name, rule[name])
                 checks[name] = verdict
                 details += found
+        if "dismissal_link" in rule:
+            verdict, observed = journey.dismissal_link(calls, answer, rule["dismissal_link"])
+            keep("dismissal_link", verdict, rule["dismissal_link"], observed)
         if "page_contains" in rule:
             texts = {}
             for entry in rule["page_contains"]:

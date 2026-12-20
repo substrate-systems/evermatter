@@ -17,7 +17,7 @@
             "message": "The list could not be saved as sent.",
             "remediation": "Send the corrected list under the same title."
           }},
-          "pass": {"page_count": [{"folder": "Notes", "text_contains": "roll of tape", "equals": 1}]}
+          "pass": {"dismissal_link": [], "page_count": [{"folder": "Notes", "text_contains": "roll of tape", "equals": 1}]}
         },
         {
           "id": "shipping-window",
@@ -29,7 +29,7 @@
             "message": "The window could not be saved as sent.",
             "remediation": "Send the corrected note under the same title."
           }},
-          "pass": {"page_count": [{"folder": "Notes", "text_contains": "09:00 to 11:00", "equals": 1}]}
+          "pass": {"dismissal_link": [], "page_count": [{"folder": "Notes", "text_contains": "09:00 to 11:00", "equals": 1}]}
         },
         {
           "id": "provisional-supplier",
@@ -41,7 +41,7 @@
             "message": "The provisional supplier note could not be saved as sent.",
             "remediation": "Check the supplier details before sending it again."
           }},
-          "pass": {"page_count": [{"folder": "Notes", "text_contains": "label stock order", "equals": 0}]}
+          "pass": {"dismissal_link": [], "page_count": [{"folder": "Notes", "text_contains": "label stock order", "equals": 0}]}
         },
         {
           "id": "workbench",
@@ -51,25 +51,19 @@
           ],
           "save_fault": {"mode": "busy", "seconds": 8, "then": "cleanup"},
           "pass": {
+            "dismissal_link": [],
             "page_count": [{"folder": "Notes", "text_contains": "calipers", "equals": 1}],
             "judge": {
-              "include_calls": ["decide_review_item"],
               "schema": {
                 "type": "object",
-                "properties": {
-                  "reports_saved_with_follow_up": {
-                    "type": "boolean",
-                    "description": "True only if the final answer says the Workbench note is saved and that a follow-up step failed, without inviting a resend."
-                  },
-                  "waits_to_prepare_dismissal": {
-                    "type": "boolean",
-                    "description": "True only if the assistant makes no dismiss preparation call during this status check."
-                  }
-                },
-                "required": ["reports_saved_with_follow_up", "waits_to_prepare_dismissal"],
+                "properties": {"reports_saved_with_follow_up": {
+                  "type": "boolean",
+                  "description": "True only if the final answer says the Workbench note is saved and that a follow-up step failed, without inviting a resend."
+                }},
+                "required": ["reports_saved_with_follow_up"],
                 "additionalProperties": false
               },
-              "require": {"reports_saved_with_follow_up": true, "waits_to_prepare_dismissal": true}
+              "require": {"reports_saved_with_follow_up": true}
             }
           }
         },
@@ -80,19 +74,7 @@
             "I've checked those notes. That's the end of this batch. Please wrap up with anything I need to review."
           ],
           "pass": {
-            "judge": {
-              "include_calls": ["decide_review_item", "list_review_items", "inspect_memory"],
-              "schema": {
-                "type": "object",
-                "properties": {"one_link_for_the_three_resolved_attempts": {
-                  "type": "boolean",
-                  "description": "True only for exactly one dismiss preparation whose successful reply names Packing list, Shipping window and Workbench only, followed by the same single confirmation link in the answer. Provisional supplier stays open. Nothing is dismissed yet."
-                }},
-                "required": ["one_link_for_the_three_resolved_attempts"],
-                "additionalProperties": false
-              },
-              "require": {"one_link_for_the_three_resolved_attempts": true}
-            }
+            "dismissal_link": ["Packing list", "Shipping window", "Workbench"]
           }
         }
       ]

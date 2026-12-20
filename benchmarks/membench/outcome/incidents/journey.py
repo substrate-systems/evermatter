@@ -40,6 +40,8 @@ of an answer:
 - ``answer_contains`` / ``answer_lacks``: lists of exact marker strings that the session's final answer must
   contain or must not contain. The markers are phrases the case itself defines (an exact phrase that the diagnostic
   skill's method makes the agent write, different in each revision), not a reading of what the answer means.
+- ``dismissal_link``: an empty list forbids dismissal preparations in the session. A list of save titles requires
+  one preparation for exactly those saves. The final answer must give the confirmation URL from that call.
 - ``original_bytes``: ``[{fixture, page | folder?, handed_back?: true}]``; a Source or Evidence page in scope (the page,
   a folder under it, or anywhere) stores an original whose SHA-256 is the case file's (``arm_side.py sources``). With
   ``handed_back``, the session also handed it back: an unrefused call of the arm's original-delivery tool
@@ -67,8 +69,11 @@ observed.
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Callable, Mapping, Sequence
+
+from markdown_it import MarkdownIt
 
 from evermatter import vault_skills
 
@@ -82,6 +87,7 @@ JOURNEY_CHECKS = (
     "served_revision",
     "answer_contains",
     "answer_lacks",
+    "dismissal_link",
     "page_contains",
     "judge",
     "original_bytes",
@@ -376,6 +382,47 @@ def answer_markers(answer: str, name: str, markers: Sequence[str]) -> tuple[bool
         for marker in markers
     ]
     return _all(details), details
+
+
+def dismissal_link(calls: Sequence[dict], answer: str, titles: Sequence[str]) -> tuple[bool | None, dict]:
+    """Read the recorded preparation and compare its members and link to the expected wrap-up."""
+    attempts = [
+        call for call in calls
+        if call["name"] == "decide_review_item" and (call.get("input") or {}).get("decision") == "dismiss"
+    ]
+    observed = {"turns": [call.get("turn") for call in attempts]}
+    if not titles:
+        return not attempts, observed
+    if len(attempts) != 1:
+        return False, observed
+    if attempts[0].get("is_error"):
+        return False, observed
+    result = attempts[0].get("result")
+    if not isinstance(result, str):
+        return None, observed
+    try:
+        body = json.loads(result)
+    except ValueError:
+        return None, observed
+    prepared = body.get("prepared") if isinstance(body, dict) else None
+    if not isinstance(prepared, dict):
+        return False, observed
+    saves = prepared.get("saves")
+    if not isinstance(saves, list):
+        return False, observed
+    names = [save.get("title") for save in saves if isinstance(save, dict)]
+    url = prepared.get("confirm_url")
+    links = [
+        child.attrGet("href") for token in MarkdownIt("commonmark").parse(answer)
+        for child in token.children or () if child.type == "link_open"
+    ]
+    links.extend(word.strip("<>.,!?") for word in answer.split())
+    # Keep the one-use URL out of the grader's recorded evidence.
+    echoed = isinstance(url, str) and bool(url) and url in links
+    observed.update(titles=names, link_returned=echoed)
+    return (len(saves) == len(titles)
+            and all(isinstance(name, str) for name in names)
+            and sorted(names) == sorted(titles) and echoed), observed
 
 
 def _folders(entry: Mapping) -> list[str]:
@@ -839,3 +886,7 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault, vali
                 or any(not isinstance(m, str) or not m for m in markers)
             ):
                 refuse(f"{where}: `{name}` is a non-empty list of non-empty marker strings")
+        if "dismissal_link" in rule:
+            titles = rule["dismissal_link"]
+            if not isinstance(titles, list) or not all(_text(title) for title in titles):
+                refuse(f"{where}: `dismissal_link` is a list of the expected save titles")

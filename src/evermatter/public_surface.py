@@ -27,7 +27,7 @@ from typing import Any
 from . import operation_entries, wire_refusal
 from .operation_entries import Effect, Rendering
 from .public_tools import TOOLS, Context, Refusal, WireTool
-from .write_intake_settle import DISMISSAL_GATHER, SETTLE_CALL
+from .write_intake_settle import SETTLE_CALL, dismissal_help
 
 #: The tools that keep their grouped command's own spelling and arguments: the recall contract
 #: and the two Cloud transfer tools. They are listed as the command registry publishes them.
@@ -669,11 +669,7 @@ _FILE_GUIDE = (
     "the person it is saved. "
 )
 #: Teaching that read_instructions adds to a topic whose use takes more than its arguments show.
-_GUIDES = {
-    "upload_files": f"{_FILE_GUIDE}{_IMPORT_GUIDE}",
-    "imports.file": _IMPORT_GUIDE,
-    SETTLE_CALL: DISMISSAL_GATHER,
-}
+_GUIDES = {"upload_files": f"{_FILE_GUIDE}{_IMPORT_GUIDE}", "imports.file": _IMPORT_GUIDE}
 
 
 def _curation_examples() -> list[dict[str, Any]]:
@@ -797,9 +793,10 @@ def help_for(topic: str | None, commands: Sequence[Any], *, vault_root: Path | N
         arguments = tool_schema(tool)["properties"]
         if topic in ("add_plan_item", "edit_plan_item"):
             _plan_argument_help(topic, arguments, vault_root)
+        guide = dismissal_help() if topic == SETTLE_CALL else _GUIDES.get(topic)
         return {"tool": topic, "arguments": arguments,
                 **({"example": dict(tool.example)} if tool.example else {}),
-                **({"guide": _GUIDES[topic]} if topic in _GUIDES else {})}
+                **({"guide": guide} if guide else {})}
     passthrough = next((command for command in commands
                         if PASSTHROUGH_COMMANDS.get(command.name) == topic and topic in listed), None)
     if passthrough is not None:

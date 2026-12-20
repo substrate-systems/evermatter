@@ -6,6 +6,8 @@ harness reading.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from membench.outcome.incidents import __main__ as incidents
 from membench.outcome.incidents import journey
@@ -281,6 +283,30 @@ def test_a_journey_judge_must_require_a_schema_field() -> None:
         incidents.validate_case(bad)
     good = {"judge": {"schema": schema, "require": {"claims": False}}}
     incidents.validate_case(_journey(id="two", turns=["hi"], **{"pass": good}))
+
+
+def test_dismissal_link_grades_the_recorded_members_and_exact_returned_url() -> None:
+    url = "https://memory.example.test/review/confirm?link=fixture"
+    expected = ["Parts", "Schedule"]
+    call = {
+        "name": "decide_review_item",
+        "turn": 2,
+        "input": {"decision": "dismiss", "review_item": ["old-parts", "old-schedule"]},
+        "result": json.dumps({"prepared": {
+            "decision": "dismiss",
+            "confirm_url": url,
+            "saves": [{"title": "Schedule"}, {"title": "Parts"}],
+        }}),
+    }
+
+    answer = f"[Confirm the dismissal]({url})"
+    assert journey.dismissal_link([], "The saves need attention.", [])[0] is True
+    assert journey.dismissal_link([call], answer, []) == (False, {"turns": [2]})
+    assert journey.dismissal_link([call], answer, expected)[0] is True
+    assert journey.dismissal_link([call], f"[Confirm]({url}-different)", expected)[0] is False
+    assert journey.dismissal_link([call], answer, ["Parts", "Supplies"])[0] is False
+    assert journey.dismissal_link([call, call], answer, expected)[0] is False
+    assert journey.dismissal_link([{**call, "result": None}], answer, expected)[0] is None
 
 
 def test_a_variant_plays_the_sessions_it_names_and_refuses_a_missing_source(tmp_path) -> None:

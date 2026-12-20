@@ -29,6 +29,8 @@ from test_write_no_loss import _command, _mcp, _mcp_call
 from evermatter import (
     auth_sessions,
     cloud_cell,
+    commands,
+    public_surface,
     write_intake,
     write_intake_access,
     write_intake_redeem,
@@ -557,6 +559,8 @@ def test_one_tool_call_prepares_five_saves_and_one_confirmation_clears_the_notic
     assert notice.count(write_intake_settle.DISMISSAL_OFFER) == 5
     assert "5 saves failed" in notice
     mcp = _mcp(monkeypatch)
+    help_reply = _mcp_call(mcp, "read_instructions", {"topic": "decide_review_item"})
+    assert help_reply["guide"] == write_intake_settle.DISMISSAL_GATHER
 
     reply = _mcp_call(mcp, "decide_review_item",
                       {"review_item": refs, "decision": "dismiss", "why": "The corrections are saved."})
@@ -842,8 +846,10 @@ def test_cloud_refuses_a_shared_dismissal(vault, monkeypatch):
     refs = _failed_saves(vault, 2)
     monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda: True)
 
-    with pytest.raises(OpError, match="KEPT_DECISION_UNAVAILABLE"):
+    with pytest.raises(OpError, match="KEPT_DECISION_UNAVAILABLE") as refused:
         _prepare_dismissals(vault, refs)
+    help_reply = public_surface.help_for("decide_review_item", commands.PRODUCT_COMMANDS)
+    assert help_reply["guide"] == refused.value.message
     assert all(row["prepared_decision"] is None for row in _intake_rows(vault).values())
 
 
@@ -858,6 +864,8 @@ def test_effect_checked_command_is_printed_only_for_the_confirmed_cleanup(vault,
 
     reply = _prepare_dismissals(vault, [first, follow_up, second])
 
+    help_reply = public_surface.help_for("decide_review_item", commands.PRODUCT_COMMANDS)
+    assert "commands they can run on the machine that serves Evermatter" in help_reply["guide"]
     assert reply["prepared"]["commands"] == [
         f"evermatter intake dismiss {first} {second}",
         f"evermatter intake dismiss {follow_up} --effect-checked",

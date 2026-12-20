@@ -47,13 +47,15 @@ _VERSION_COLUMNS = (
 SETTLE_CALL = "decide_review_item"
 DISMISSAL_OFFER = "It stays listed until the person dismisses it."
 DISMISSAL_GATHER = (
-    "Prepare one confirmation link only at task wrap-up or when the person asks to dismiss failed saves. "
-    "If the person only asks what saved, report the status and wait to prepare the link. "
+    "Prepare one dismissal only at task wrap-up or when the person asks to dismiss failed saves. "
+    "If the person only asks what saved, report the status and wait to prepare the dismissal. "
     f"Call {SETTLE_CALL}(decision='dismiss', review_item=['<save ref>', ...], why='<reason>'). "
     "Use the refs of saves replaced by a landed correction, saves the person dropped, "
     "and saved writes whose follow-up failure you reported. Keep saves that still need correction open. "
-    "This call only prepares the link. Give the person the link so they can confirm the dismissal."
+    "This call only prepares the dismissal. Give the person the returned confirmation link or the commands "
+    "they can run on the machine that serves Evermatter."
 )
+_CONFIRMATION_UNAVAILABLE = "This memory cannot settle or dismiss a save yet."
 _DISMISS_LIMIT = 20
 _DETAILS_BYTES = 512
 _INPUT_BYTES = 4096
@@ -151,6 +153,13 @@ def input_not_kept(targeted: bool) -> str:
     return "Input not kept. Send the save again once; this entry stays until the owner removes it."
 
 
+def dismissal_help() -> str:
+    """The guidance matches the confirmation capability of the serving vault."""
+    from . import write_intake_kept
+
+    return DISMISSAL_GATHER if write_intake_kept.person_parts_on() else _CONFIRMATION_UNAVAILABLE
+
+
 def require_confirmation_available(ref: str | None = None) -> None:
     """Keep every decision path disabled while Cloud lacks a gateway confirmation assertion."""
     from . import write_intake_kept
@@ -158,7 +167,7 @@ def require_confirmation_available(ref: str | None = None) -> None:
     if not write_intake_kept.person_parts_on():
         raise OpError(
             "KEPT_DECISION_UNAVAILABLE",
-            "This memory cannot settle or dismiss a save yet.",
+            _CONFIRMATION_UNAVAILABLE,
             "Nothing more is needed from you.",
             details={"committed": False, **({"ref": ref} if ref else {})},
         )
