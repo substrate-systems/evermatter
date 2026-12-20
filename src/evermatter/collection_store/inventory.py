@@ -127,17 +127,11 @@ def position(cursor):
 
 def count_items(conn, collection_id: str, limit: int | None) -> int:
     """The collection's stored rows, counted up to `limit`, or all of them for None. The writer's ceiling check and
-    `item_count` both read it."""
+    `rows_and_limit` both read it."""
     if limit is None:
         return conn.execute("SELECT COUNT(*) FROM items WHERE collection_id=?", (collection_id,)).fetchone()[0]
     return conn.execute("SELECT COUNT(*) FROM (SELECT 1 FROM items WHERE collection_id=? LIMIT ?)",
                         (collection_id, limit)).fetchone()[0]
-
-
-def item_count(root, collection_id: str, limit: int) -> int:
-    """The collection's stored rows on a reader snapshot, so a caller learns its room without a query over every row."""
-    with connection.reader_snapshot(connection.store_path(root)) as conn:
-        return count_items(conn, collection_id, limit)
 
 
 def rows_and_limit(root, collection_id: str) -> tuple[int, int | None]:

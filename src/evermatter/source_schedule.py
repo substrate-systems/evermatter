@@ -135,7 +135,13 @@ def turn_on(vault_root: Path, provider: str, every: int, principal: Mapping[str,
         "owner": owner_digest(), "next_due": time.time() + every, "failures": 0, "running": None,
         "turned_on_at": source_runs.now(),
     }
-    source_runs.write(Path(vault_root), provider, KIND, record)
+    def replace(saved: dict[str, Any]) -> None:
+        saved.clear()
+        saved.update(record)
+
+    # Under the run-state lock: a worker's `_change` reads, edits and writes the record, and would write back the
+    # schedule this call replaces.
+    source_runs.update(Path(vault_root), provider, KIND, replace)
     return status(vault_root, provider)
 
 
@@ -158,7 +164,9 @@ def status(vault_root: Path, provider: str) -> dict[str, Any]:
         due, now = record.get("next_due"), time.time()
         if not isinstance(due, (int, float)):
             shown["next_run"] = "unknown"
-        elif record.get("running") is None and now - float(due) > TICK_SECONDS + QUIET_WAIT_SECONDS:
+        # A running mark a whole cadence old is a run that died with its process, not one under way.
+        elif ((record.get("running") is None or now - float(due) > every)
+              and now - float(due) > TICK_SECONDS + QUIET_WAIT_SECONDS):
             # No worker took the run: the schedule names when it fell due instead of claiming one runs now.
             shown.update(next_run=_iso(float(due)), overdue=True)
         else:

@@ -744,6 +744,33 @@ def test_only_the_first_page_of_a_query_read_computes_coverage(service, origin, 
     assert later["coverage"] == source_refresh.ON_FIRST_PAGE and len(later["rows"]) == 1
 
 
+def test_coverage_withholds_row_counts_from_a_reader_who_cannot_see_every_row(service, origin, silent):
+    from test_governance_egress import write_rule, write_scope
+
+    from evermatter.collection_store import connection
+
+    origin.listens = [listen(T0 + 60 * n, f"w{n}") for n in range(3)]
+    created = refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+    query = {"version": 1, "select": ["listened_at"], "page": {"limit": 100}}
+    whole = call(service.root, "record_memory", action="query", collection=created["collection"], query=query)
+    collection_id = whole["source"]["ref"]
+    with connection.open_reader(connection.store_path(service.root)) as reader:
+        key = reader.execute("SELECT item_key FROM items WHERE collection_id=? ORDER BY item_key LIMIT 1",
+                             (collection_id,)).fetchone()[0]
+    write_scope(service.root, paths="Unrelated/**")
+    scope = service.root / "Knowledge Base" / "_Governance" / "scopes" / "patterns.yaml"
+    scope.write_text(scope.read_text() + f"refs: [exomem://record/{collection_id}/{key}]\n")
+    write_rule(service.root, ceiling=0, audience="owner")
+
+    ruled = call(service.root, "record_memory", action="query", collection=created["collection"], query=query)
+
+    assert whole["coverage"]["stored"] == 3
+    # The count would tell the reader that a row it cannot see exists.
+    assert len(ruled["rows"]) == 2
+    assert ruled["coverage"]["stored"] == ruled["coverage"]["rows_used"] == "withheld"
+    assert ruled["coverage"]["missing_at_least"] in ("withheld", "unknown") or "missing_at_least" not in ruled["coverage"]
+
+
 def test_a_different_account_is_refused_and_nothing_is_fetched(service, origin, silent):
     # Even an empty account saves its connection, which the next refresh must respect.
     first = refresh(service.root, provider="listenbrainz", account=ACCOUNT)

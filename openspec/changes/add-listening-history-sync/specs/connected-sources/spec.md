@@ -208,6 +208,14 @@ Every refresh reply that is not a refusal, and the first page of a `query_record
 - **WHEN** an agent reads a connected collection a page at a time
 - **THEN** the first page carries coverage, and each page read with a cursor computes none and says that the first page has it
 
+### Requirement: Coverage withholds counts that a reader cannot see
+
+Coverage SHALL give `stored`, `rows_used` and `missing_at_least` only to a caller who sees every row of the collection, decided from the policy without visiting a row. Any other caller SHALL get `withheld` in their place.
+
+#### Scenario: A rule hides one play from the reader
+- **WHEN** a policy rule hides one of three stored plays from the caller, and the caller reads the collection
+- **THEN** the read returns two rows, and `stored` and `rows_used` are `withheld`
+
 ### Requirement: A read says when its history is stale or incomplete
 
 On a `query_records` read, `coverage.note` SHALL open with one sentence that says whether a count from the collection may be too low, because it is stale or has a gap, or too high, because some plays may count twice. The note SHALL then say how each resolves.
@@ -262,7 +270,7 @@ Each refresh SHALL mark plays that two submission clients reported for one liste
 
 ### Requirement: Duplicate marking keeps every row
 
-In each matched pair, the row with the smaller natural key SHALL stay counted, and the other SHALL get `play_counted: false` and `duplicate_of`. A row without a submission client SHALL never be marked. A row without `play_counted` SHALL count as a play, so a count of plays SHALL count the rows whose `play_counted` is not `false`; the service never writes `true`. The service SHALL delete no row.
+In each matched pair, the row with the smaller natural key SHALL stay counted, and the other SHALL get `play_counted: false` and `duplicate_of`. A row without a submission client SHALL never be marked. A row without `play_counted` SHALL count as a play; the service never writes `true`. Coverage SHALL carry `count_plays`, which tells an agent to group by `play_counted` and leave out its `false` group, because a where filter on the field drops the rows without it. The service SHALL delete no row.
 
 #### Scenario: Stored rows need no rewrite
 - **WHEN** a collection holds rows from before this change, with no `play_counted` field

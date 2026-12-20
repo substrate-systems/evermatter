@@ -3178,7 +3178,12 @@ def _json(value: Any) -> str:
 
 
 def _stamp() -> str:
-    return dt.datetime.now(dt.UTC).isoformat()
+    return stamp_at(time.time())
+
+
+def stamp_at(seconds: float) -> str:
+    """A job's `created_at` and `updated_at` for the instant `seconds`, in the order that `saved_import_jobs` compares."""
+    return dt.datetime.fromtimestamp(seconds, dt.UTC).isoformat()
 
 
 def _preparation_token(value: Any) -> bytes | None:

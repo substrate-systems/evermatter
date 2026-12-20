@@ -223,6 +223,11 @@ def test_a_schedule_that_no_process_ran_shows_when_it_fell_due(service, origin, 
     shown = source_schedule.status(service.root, PROVIDER)
 
     assert shown["overdue"] is True and shown["next_run"] < source_runs.now(), shown
+    # A process that died mid-run leaves its running mark; a cadence later it no longer hides that the run is late.
+    died = time.time() - 2 * 3600
+    source_runs.update(service.root, PROVIDER, source_schedule.KIND,
+                       lambda saved: saved.update(next_due=died, running=died))
+    assert source_schedule.status(service.root, PROVIDER)["overdue"] is True
 
 
 def test_a_cadence_below_the_least_is_refused_before_anything_is_sent(service, origin, silent):
@@ -457,6 +462,13 @@ def test_two_apps_reporting_one_play_are_marked_once_and_a_repeat_stays_a_play(s
     expected = {"seed": (None, None), "a1": (None, None), "b1": (False, "a1"), "a2": (None, None),
                 "n1": (None, None), "b2": (None, None)}
     assert marks(service.root, created["collection"]) == expected
+    # Counted as coverage tells an agent to count: six rows, one of them b1 reported again.
+    grouped = call(service.root, "record_memory", action="query", collection=created["collection"], query={
+        "version": 1, "group_by": [{"field": "play_counted"}], "aggregates": {"plays": {"op": "count"}}})
+    assert "group by play_counted" in grouped["coverage"]["count_plays"].lower()
+    assert sum(group["plays"] for group in grouped["groups"] if group.get("play_counted") is not False) == 5
+    # With no export, the job read still moves on: from the start of time it would walk every job on each refresh.
+    assert source_runs.run_state(service.root, PROVIDER)["exports"]["since"] > "2000"
     again = refresh(service.root, provider=PROVIDER)  # the overlap fetches b2 again, unchanged
     assert again["outcome"] == "up_to_date" and again["saved_to_vault"] is False, again
     assert marks(service.root, created["collection"]) == expected

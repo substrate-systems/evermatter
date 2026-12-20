@@ -61,7 +61,10 @@ The `coverage` block is computed when a reply is built:
 - `missing_at_least`: the provider's count less the stored rows and the cumulative skipped items, shown only when above zero;
 - `older_history_missing`: the oldest stored item is later than the provider's oldest;
 - `schedule`: the cadence and next run, or `paused` with its reason;
-- `row_limit`, which is null for a connected collection (D9), and `rows_used`.
+- `row_limit`, which is null for a connected collection (D9), and `rows_used`;
+- `count_plays`, for a provider with duplicate fields: group by `play_counted` and leave out its `false` group. A where filter on the field compares SQL null, so it drops the unmarked rows, which are plays.
+
+`stored`, `rows_used` and `missing_at_least` move with rows that the caller may not see. Coverage gives them only to a caller who sees every row, decided from the policy in one decision per collection, and shows `withheld` to any other. The vault-wide check that other aggregates use walks the vault, which a first page cannot afford.
 
 Coverage reads the newest and the oldest stored item as one row each: on the cursor index, and on an index with the cursor field oldest first, which the refresh also adds. Without it, every reply would walk the whole collection to find the oldest item. A `query_records` read computes coverage on its first page only. A page read with a cursor says that the first page has it, so a read of many pages pays for coverage once.
 
@@ -70,6 +73,8 @@ Coverage reads the newest and the oldest stored item as one row each: on the cur
 ### D5: Older history arrives through the provider's export
 
 The person downloads their ListenBrainz export ZIP and uploads it to the vault. The shipped pack adds an import preset that reads the ZIP's monthly listen files into the connected collection with the refresh's mapping and natural key. The archive-members import flow does the reading. Path order is not time order, because the export does not pad month numbers, and order does not matter: the collection has no row limit (D9). The natural key absorbs any overlap with refreshed rows. The service stores no token.
+
+Each refresh reads the export imports started since its last read, because an import calls nothing back when it stops. With no export open, the next read starts at the later of the newest job read and one day before this read. Every refresh starts an import job of its own, so a read from the last export job would walk more jobs each hour. The day covers a job stamped before a read but committed after it.
 
 This change ships no preset for another provider's export. A Last.fm-only user keeps the current route: ListenBrainz's own Last.fm importer. A direct Last.fm connection is deferred.
 

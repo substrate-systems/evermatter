@@ -345,6 +345,31 @@ def _rows_and_limit(vault_root: Path, collection_id: str, served: bool = True) -
     return _served(vault_root, work) if served else work()
 
 
+def _whole_release(vault_root: Path, collection_id: str, served: bool = True) -> bool:
+    """Whether the caller sees every row of the collection, decided from the policy without visiting a row.
+
+    A stored-row count moves with rows that the caller may not see, so coverage gives it only to a caller that sees
+    them all, as `egress.owner_only_aggregate` does for a whole-vault count; that check walks the vault, this one is
+    one decision per collection. Without a bound store nothing proves it, and the count is withheld.
+    """
+    from .collection_store import preview
+    from .governance import egress
+
+    def work() -> bool:
+        writer = preview.bound_writer(vault_root)
+        if writer is None:
+            return False
+        try:
+            with writer.read_snapshot():
+                operation = writer._operation
+                return egress.unrestricted_content_access(vault_root, operation.who) and (
+                    operation.uniform_release() or operation.summary_uniform(collection_id))
+        except structured_collections.CollectionError:
+            return False
+
+    return _served(vault_root, work) if served else work()
+
+
 def _at(item: Any, path: str) -> Any:
     for part in path.split("."):
         item = item.get(part) if isinstance(item, Mapping) else None
@@ -1147,6 +1172,9 @@ ASKED_MARK_SECONDS = 0.5
 MARK_STEP_SECONDS = 7 * 86_400
 #: The most export import jobs one refresh reads; the next refresh reads on from the oldest unread.
 EXPORT_JOBS = 64
+#: How long before a read a job's row may have been stamped yet not committed: a read moves its start no later than
+#: this, and the jobs it reads again are in `done`.
+EXPORT_COMMIT_MARGIN_SECONDS = 86_400
 
 
 def _widen(run: _Run, lower: Any, upper: Any) -> None:
@@ -1170,6 +1198,7 @@ def _settle_exports(vault_root: Path, row: connected_sources.Provider, run: _Run
         return
     read = run.exports if isinstance(run.exports, Mapping) else {}
     done = {name: at for name, at in (read.get("done") or {}).items() if isinstance(at, str)}
+    floor = importer.stamp_at(time.time() - EXPORT_COMMIT_MARGIN_SECONDS)
     try:
         jobs = _served(vault_root, lambda: importer.saved_import_jobs(
             vault_root, collection_id, row.export_spec["name"], since=read.get("since"), limit=EXPORT_JOBS))
@@ -1195,8 +1224,12 @@ def _settle_exports(vault_root: Path, row: connected_sources.Provider, run: _Run
             continue
         _widen(run, oldest, newest)
         done[job["continuation"]] = job["created_at"]
-    # The next read starts at the oldest job still able to add rows, else at the newest read, which stays in `done`.
-    since = min(open_since, default=max((job["created_at"] for job in jobs), default=read.get("since")))
+    # The next read starts at the oldest job still able to add rows. Else it starts at the newest job read, which stays
+    # in `done`, or at the margin when that is later: every refresh adds a job, and a read from the newest export job
+    # would walk each one since. A full page reads on from its newest job instead, so no job is passed unread.
+    newest = max((job["created_at"] for job in jobs), default=read.get("since"))
+    since = min(open_since) if open_since else newest if len(jobs) >= EXPORT_JOBS else max(
+        (at for at in (newest, floor) if isinstance(at, str)), default=None)
     run.exports = {"since": since, "done": {name: at for name, at in done.items() if since is None or at >= since}}
 
 
@@ -1513,6 +1546,8 @@ def _reply(outcome: str, sentence: str, connected: _Connected, fetched: _Fetched
 
 #: A coverage value that no source states. Never 0: a zero would claim a count.
 UNKNOWN = "unknown"
+#: A count that moves with rows the caller may not see (`_whole_release`), in place of the number.
+WITHHELD = "withheld"
 
 
 def _iso(seconds: float) -> str:
@@ -1536,6 +1571,7 @@ def _edge(vault_root: Path, collection_id: str, row: connected_sources.Provider,
         return _served(vault_root, work) if served else work()
 
     field = row.cursor.field
+    # Unlike `_newest`, no future-skew filter: coverage reports what is stored, and only the cursor must not jump ahead.
     try:
         rows = run({"select": [field], "order_by": [{"field": field, "direction": direction}],
                     "page": {"limit": 1}}).get("rows") or [{}]
@@ -1567,6 +1603,8 @@ def coverage(vault_root: Path, row: connected_sources.Provider, collection_id: s
     now = time.time()
     room = _known(lambda: _rows_and_limit(vault_root, collection_id, served))
     stored, limit = (UNKNOWN, UNKNOWN) if room == UNKNOWN else room
+    if type(stored) is int and _known(lambda: _whole_release(vault_root, collection_id, served)) is not True:
+        stored = WITHHELD
     newest = _known(lambda: _edge(vault_root, collection_id, row, "desc", served))
     oldest = _known(lambda: _edge(vault_root, collection_id, row, "asc", served))
     last = state.get("last_success")
@@ -1596,6 +1634,7 @@ def coverage(vault_root: Path, row: connected_sources.Provider, collection_id: s
         "provider_count": count if count is not None else UNKNOWN,
         "provider_count_read_at": state.get("provider_count_read_at") or UNKNOWN,
         "schedule": source_schedule.status(vault_root, row.key),
+        **({"count_plays": _count_rule(row.duplicates)} if row.duplicates is not None else {}),
         # Where the duplicate sweep still waits, shown only while it does: totals count those pairs twice until then.
         **({"unmarked_duplicates_from": _iso(sweep["from"])} if isinstance(sweep := state.get("sweep"), Mapping)
            and isinstance(sweep.get("from"), int) else {}),
@@ -1606,7 +1645,9 @@ def coverage(vault_root: Path, row: connected_sources.Provider, collection_id: s
     # The last attempt's outcome and error code, so a refused run (such as one stopped by the row limit) shows here.
     block["last_attempt"] = ({name: attempt.get(name) for name in ("attempted_at", "outcome", "error")}
                              if isinstance(attempt, Mapping) else UNKNOWN)
-    if count is None or type(stored) is not int or skipped is None:
+    if stored == WITHHELD:
+        block["missing_at_least"] = WITHHELD
+    elif count is None or type(stored) is not int or skipped is None:
         block["missing_at_least"] = UNKNOWN
     elif count - stored - skipped > 0:
         # Only above zero: the collection may hold rows that the provider does not count, so a lower figure proves
@@ -1617,6 +1658,13 @@ def coverage(vault_root: Path, row: connected_sources.Provider, collection_id: s
     else:
         block["older_history_missing"] = oldest is None or oldest > provider_oldest
     return block
+
+
+def _count_rule(spec: connected_sources.Duplicates) -> str:
+    """How to count plays so that a play two apps reported counts once."""
+    # A where filter on the field compares SQL NULL: `ne false` drops every row that lacks it, and those are plays.
+    return (f"Group by {spec.counted} beside the other groups and add up every group except {spec.counted} false: a "
+            f"row without {spec.counted} is a play. A where filter on {spec.counted} leaves out the rows without it.")
 
 
 def _gap(row: connected_sources.Provider, block: Mapping[str, Any]) -> str:
@@ -1780,7 +1828,9 @@ def contract() -> dict[str, Any]:
                     "could hold (since skipped_since, shown when any were), missing_at_least when the provider "
                     "counts more, older_history_missing, the schedule, unmarked_duplicates_from while the duplicate "
                     "sweep has plays left to mark, and rows_used against row_limit, which is "
-                    "null when the collection has no row limit. A value with no source is unknown, never 0",
+                    "null when the collection has no row limit, and count_plays where two apps can report one play. "
+                    "A value with no source is unknown, never 0; stored, rows_used and missing_at_least are withheld "
+                    "from a caller who cannot see every row",
         "more_available": "true when the call stopped before the newest items: refresh again",
         "export": "a provider with export_mapping fills older history from its export file: preserve the zip with "
                   "preserve_artifacts archive=members, then start records.import on the connected collection with "
@@ -1790,7 +1840,8 @@ def contract() -> dict[str, Any]:
                   "unmarked_duplicates_from until every one is marked",
         "duplicates": "for a provider with duplicate_fields, an item that two apps both reported is kept as two "
                       "rows: the second gets its counted field false and its of field set to the item_key of the "
-                      "row that counts. Count items where the counted field is not false; a row without it counts",
+                      "row that counts. coverage.count_plays says how to count plays: group by the counted field and leave "
+                      "out its false group, since a where filter on it drops the rows without it, which are plays",
         "never": [
             "stores a password or token: the account is a public username",
             "pages backwards to fill older history: the provider's export file fills it",
