@@ -962,7 +962,7 @@ When a stage's series file carries an `origin` envelope, filing SHALL write onto
 
 ### Requirement: An Import Apply Ends Its Call For A Waiting Interactive Write
 
-`adoption_studio(action="apply")` and `import_memory` apply SHALL end their call between chunks when an interactive writer waits for the vault mutation boundary and the call has committed at least one chunk. The reply SHALL carry `progress`, the `continuation` of the next chunk and `stop_reason: interactive_write_waiting`. The call SHALL NOT release the boundary in the middle of a chunk or of a call, and a run SHALL NOT take a lease. A call that has committed no chunk SHALL commit its first chunk before it checks, so every call progresses. A call that stops for another reason SHALL NOT carry this `stop_reason`. A call passing the returned cursor SHALL commit only the remaining items, each once, as for a request-budget stop.
+`adoption_studio(action="apply")` and `import_memory` apply SHALL end their call between chunks when an interactive writer waits for the vault mutation boundary and the call has committed at least one chunk. The reply SHALL carry `progress`, the `continuation` of the next chunk and `stop_reason: interactive_write_waiting`. The call SHALL NOT release the boundary in the middle of a chunk or of a call, and a run SHALL NOT take a lease. The preparatory Source read MAY yield before any chunk commits. Once the chunk loop starts, a waiting writer SHALL NOT interrupt the first chunk. A call that stops for another reason SHALL NOT carry this `stop_reason`. A call passing the returned cursor SHALL commit only the remaining items, each once, as for a request-budget stop.
 
 #### Scenario: An agent write arrives during an apply
 
@@ -1051,10 +1051,10 @@ When a stage's series file carries an `origin` envelope, filing SHALL write onto
 - **THEN** the call stops starting items before its hold reaches the long-holder limit of the mutation lock
 - **AND** the reply carries no `stop_reason: interactive_write_waiting`
 
-#### Scenario: The cell's filer lets a waiting writer in before it calls again
+#### Scenario: The cell's filer waits for a writer between calls
 
-- **WHEN** a call of the cell's import filer ends and an interactive writer, in this process or another, waits for the boundary
-- **THEN** the filer's next call does not start until that writer has committed, within the foreground-priority cap
+- **WHEN** the filer would immediately continue a working stage and an interactive writer in this or another process waits for the boundary
+- **THEN** the filer waits while any interactive writer waits, subject to the foreground-priority cap and the progress share of the pass
 - **AND** the filer's own wait for the boundary does not count as an interactive writer's, so an agent's `file` call or the owner's write does not end early for it
 
 ### Requirement: Each Call Of An Import Step Moves Its Page On
@@ -1068,11 +1068,11 @@ An item loop of `plan`, of the removal of staged copies in `finish`, and of the 
 
 ### Requirement: A Finish That Removed Staged Copies Leaves Its Checks To The Next Call
 
-`finish` SHALL run its recall check, coverage, residual and manifest only in a call that removed no staged copy. A call that removed copies SHALL end with `stop_reason: finish_check_next_call` and the run in its phase, and the next call SHALL run the checks.
+`finish` SHALL run its recall check, coverage, residual and manifest only in a call that removed no staged copy. If a writer or the budget interrupts removals, the next call SHALL resume them. A call that removes copies and completes the removal pass SHALL keep the phase and return `stop_reason: finish_check_next_call`. The next call SHALL run the checks.
 
 #### Scenario: The removals and the checks take two calls
 
-- **WHEN** a `finish` call removes the staged copies of a page
+- **WHEN** a `finish` call removes the last staged copies and completes the removal pass
 - **THEN** it returns `stop_reason: finish_check_next_call` and no recall check
 - **AND** the next `finish` call runs the checks with the hold's whole room and completes the run
 
