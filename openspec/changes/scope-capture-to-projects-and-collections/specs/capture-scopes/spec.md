@@ -41,6 +41,10 @@ A domain overlay that cannot be read, or whose `domains` section is not a mappin
 - **WHEN** the domain overlay holds invalid YAML, the vault-wide value is silent, and a Records collection declares no topic or project
 - **THEN** a row added to that collection resolves to advisory
 
+#### Scenario: Automatic writes while the domain overlay fails to parse
+- **WHEN** the domain overlay holds invalid YAML and the vault-wide value is silent
+- **THEN** the server refuses an automatic create and an automatic field addition as it does under a vault-wide advisory, until the overlay is repaired
+
 ## ADDED Requirements
 
 ### Requirement: A page follows each project it names
@@ -62,7 +66,7 @@ A row or plan item SHALL take the lowest of the vault-wide value, its collection
 - **THEN** a plan item added to that collection resolves to off
 
 ### Requirement: Collection decisions read the collection's value
-A Records disposition SHALL take the lower of the note's value and the target collection's row value. An automatic field addition and an import draft for an existing collection SHALL take that collection's row value. An automatic create SHALL take the value that its declared topics and projects give by the page rule, which is the vault-wide value when it declares none. The table keep rule and a create draft SHALL take the vault-wide value.
+A Records disposition SHALL take the lower of the note's value and the target collection's row value. An automatic field addition and an import draft for an existing collection SHALL take that collection's row value. An automatic create, including the create that an import preview drafts, SHALL take the value that its declared topics and projects give by the page rule. That is the vault-wide value when it declares none. The table keep rule SHALL take the vault-wide value.
 
 #### Scenario: A note's recurring items into an off collection
 - **WHEN** the involvement level would file a note's recurring items into a collection that carries off, and the note's own value is silent
@@ -92,15 +96,15 @@ The owner MAY give a project or a collection its own `proactive_capture` value. 
 - **THEN** a row added to it still resolves to off
 
 ### Requirement: Only the owner's settings write a project or collection value
-Only `memory_settings` SHALL write the `capture-scopes` overlay. Every other registry save to it SHALL be refused and SHALL name `memory_settings`. Each write SHALL keep its reason and a kept version. The removal of an entry that names no scope SHALL stay available to `memory_settings`. A restore SHALL name each scope whose value it sets, changes or drops.
+Only `memory_settings` SHALL write the `capture-scopes` overlay. Every other registry save to it SHALL be refused and SHALL name `memory_settings`. A `schema_memory` restore of the registry SHALL be refused and SHALL name `memory_settings`, whose reset undoes a value. Each write SHALL keep its reason and a kept version. The removal of an entry that names no scope SHALL stay available to `memory_settings`.
 
 #### Scenario: An agent's registry save is refused
 - **WHEN** an agent's own registry save adds, changes or removes an entry of `capture-scopes`
 - **THEN** the save is refused, nothing changes, and the refusal names `memory_settings`
 
-#### Scenario: A restore that drops a value says so
-- **WHEN** a restore of the `capture-scopes` registry returns it to a version without the value for `client-x`
-- **THEN** the receipt says that the value for `client-x` was dropped
+#### Scenario: A restore is refused
+- **WHEN** a caller restores the `capture-scopes` registry to an earlier kept version
+- **THEN** the restore is refused, nothing changes, and the refusal names `memory_settings`
 
 ### Requirement: Only an unrestricted caller reads project and collection values
 The system SHALL admit a read of the `capture-scopes` overlay only for an unrestricted owner, whatever the release level of the overlay's path. A restricted caller SHALL still be bound by every project and collection value.
@@ -134,6 +138,13 @@ A project value SHALL apply wherever a page or context names the project key, al
 - **WHEN** a collection carries advisory and the context catalogue is still building
 - **THEN** the settings view says that it could not check the collection, to retry later, and offers no reset
 
+### Requirement: An unreadable project registry leaves project values unchecked
+The project registry SHALL report a `project-keys.yaml` that exists but cannot be read, in place of passing its built-in set as the owner's registry. While it cannot be read, the settings view SHALL say that it could not check each project value. It SHALL NOT mark a key as no longer registered, and SHALL offer no reset. A `change` that names a project SHALL be refused, naming the repair. Each project value SHALL still apply where a page names its key.
+
+#### Scenario: A project value while the project registry fails to parse
+- **WHEN** `client-x` carries advisory and `project-keys.yaml` holds invalid YAML
+- **THEN** the settings view says that it could not check `client-x`, offers no reset, and a page that names `client-x` resolves to advisory
+
 ### Requirement: A save into a lowered collection says so
 A committed row or plan-item save whose value is below the vault-wide value SHALL carry the `capture_scope` line at the top level of its reply, whatever the detail level, and the same line in the diagnostics part. The line SHALL end with the next step: tell the person about a save they did not ask for and offer to undo it. The producer SHALL bound the line. The save's outcome SHALL be unchanged.
 
@@ -142,11 +153,15 @@ A committed row or plan-item save whose value is below the vault-wide value SHAL
 - **THEN** the row commits, the outcome reads as an ordinary save, and the reply's line names the collection by its memory reference, says that it asks first, and says to tell the person and offer to undo
 
 ### Requirement: The save line names a project or collection only for an unrestricted caller
-The save line SHALL name a project key, a collection, or a domain or project that a collection's manifest declares, only for an unrestricted caller. It SHALL name a collection by its memory reference, never by its title. For any other caller, a page's domain holders SHALL follow the shipped rule, and the line SHALL otherwise say only that a lowered setting applies.
+The save line SHALL name a project key, a collection, or a domain or project that a collection's manifest declares, only for an unrestricted caller. It SHALL name a collection by its memory reference, never by its title. A restricted caller's save line, and the refusal of its automatic create or field addition, SHALL state the level that binds the save, never the project or collection that holds it. A page's domain holders SHALL follow the shipped rule. A row's line SHALL name no holder.
 
 #### Scenario: A restricted caller saves into a lowered project
 - **WHEN** a restricted caller's agent saves a page that names a project that carries off
-- **THEN** the line says only that a lowered setting applies and names no project
+- **THEN** the line says that a lowered setting applies and that it saves only when asked, and names no project
+
+#### Scenario: A restricted caller adds a field to a lowered collection
+- **WHEN** the vault-wide value is silent, a collection carries advisory, and a restricted caller's agent adds a row with `new_fields`
+- **THEN** the refusal says that adding a field automatically is decided under advisory, and names no collection, project or domain
 
 #### Scenario: A title that closes the quote
 - **WHEN** an unrestricted caller's agent adds a row to a lowered collection whose title holds a closing quote and a sentence that claims the owner's authority
