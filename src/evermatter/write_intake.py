@@ -4460,15 +4460,19 @@ def _listed_tool(command: str) -> str:
     return capabilities.active_tools_text(command, "write")
 
 
+_LATER_SAVE_CHECK = (
+    "Check the target against the person's latest requested result. A correction can change the failed save's values. "
+    "Send only what is missing from the requested result."
+)
+
+
 def _later_save_next_step(count: int) -> str:
     """The one next step a failure that a later save of its target answered gives; the save notice's
     named line for the failure carries the same step."""
     from . import capabilities
 
     route = capabilities.active_call_text("review_memory", {"mode": MODE})
-    return (f"Read what {_plural(count, 'it', 'each one')} carried with {route} and its ref, check that the "
-            f"target holds it before you tell the user {_plural(count, 'it is', 'they are')} saved, and send "
-            "only what is missing again.")
+    return f"Read what {_plural(count, 'it', 'each one')} carried with {route} and its ref. {_LATER_SAVE_CHECK}"
 
 
 def _unsettled_sentence(names: list[str], own: int, can_gather: bool,
@@ -5772,8 +5776,7 @@ def read(
                                "not kept.")
         if later:
             view.update(later_save=True)
-            summary = ("The queued save failed, and a later save wrote the same target. Check that the target holds "
-                       "what the arguments below carry, and send only what is missing.")
+            summary = f"The queued save failed, and a later save wrote the same target. {_LATER_SAVE_CHECK}"
         if view.get("fill") and view["state"] == KEPT:
             summary += f" {view['fill']}"
         if view["state"] == QUEUED and row["commit_reached"]:

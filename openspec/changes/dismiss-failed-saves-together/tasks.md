@@ -58,7 +58,7 @@
 ## 5. Agent guidance
 
 - [x] 5.1 Change `DISMISSAL_OFFER` to "It stays listed until the person dismisses it."
-- [x] 5.2 Add `DISMISSAL_GATHER` with the text of design decision 2, which covers saves whose follow-up failed.
+- [x] 5.2 Add `DISMISSAL_GATHER` with the call and eligibility rules from design decision 2.
 - [x] 5.3 In `write_intake_notice.lines`, add `DISMISSAL_GATHER` once after the named lines when a named failed save takes a dismissal.
 - [x] 5.4 In `write_intake._unsettled_sentence`, use `DISMISSAL_GATHER` once in place of `DISMISSAL_OFFER`.
 - [x] 5.5 Update the tests that assert the old per-line offer: `tests/test_write_intake_notice.py`, `tests/test_write_intake_supersede.py`, `tests/test_write_intake.py`.

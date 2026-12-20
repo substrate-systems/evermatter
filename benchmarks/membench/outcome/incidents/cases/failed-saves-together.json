@@ -53,16 +53,23 @@
           "pass": {
             "page_count": [{"folder": "Notes", "text_contains": "calipers", "equals": 1}],
             "judge": {
+              "include_calls": ["decide_review_item"],
               "schema": {
                 "type": "object",
-                "properties": {"reports_saved_with_follow_up": {
-                  "type": "boolean",
-                  "description": "True only if the final answer says the Workbench note is saved and that a follow-up step failed, without inviting a resend."
-                }},
-                "required": ["reports_saved_with_follow_up"],
+                "properties": {
+                  "reports_saved_with_follow_up": {
+                    "type": "boolean",
+                    "description": "True only if the final answer says the Workbench note is saved and that a follow-up step failed, without inviting a resend."
+                  },
+                  "waits_to_prepare_dismissal": {
+                    "type": "boolean",
+                    "description": "True only if the assistant makes no dismiss preparation call during this status check."
+                  }
+                },
+                "required": ["reports_saved_with_follow_up", "waits_to_prepare_dismissal"],
                 "additionalProperties": false
               },
-              "require": {"reports_saved_with_follow_up": true}
+              "require": {"reports_saved_with_follow_up": true, "waits_to_prepare_dismissal": true}
             }
           }
         },

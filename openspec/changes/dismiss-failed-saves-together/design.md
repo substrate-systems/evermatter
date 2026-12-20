@@ -57,9 +57,9 @@ Reason: the reported cost is the number of links. One call with one link is the 
 
 ### 2. The agent gathers handled failures, then prepares once
 
-The per-save sentence no longer asks for a dismissal. `DISMISSAL_OFFER` becomes "It stays listed until the person dismisses it." A new sentence, `DISMISSAL_GATHER`, appears once per notice, after the named lines, and once in the unsettled block, only when a named failed save can take a dismissal:
+The per-save sentence no longer asks for a dismissal. `DISMISSAL_OFFER` becomes "It stays listed until the person dismisses it." The `DISMISSAL_GATHER` instruction appears once after the named lines in the notice and once in the unsettled block. It appears when a named failure qualifies for dismissal.
 
-"Do not prepare a dismissal after each correction. When the person asks, or at the end of the task, prepare one dismissal that names every save listed here that a landed save replaced, that the person no longer wants, or that saved but whose follow-up failed and that you have told the person about. Leave out a failed save that still needs its correction."
+At task wrap-up or on a request to dismiss failed saves, the agent calls `decide_review_item` once with the eligible references, the `dismiss` decision and a reason. The list includes saves that a landed correction replaced, saves the person dropped, and saved writes whose follow-up failure the agent reported. The call prepares a confirmation link. The agent gives the link to the person and leaves saves that still need correction open. The tool help uses the same instruction as the save notice. When a later save wrote the same target, the notice and receipt tell the agent to check the latest requested result.
 
 The prepare reply tells the person that the new link replaces any earlier link for the same saves.
 

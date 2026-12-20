@@ -43,18 +43,20 @@ _VERSION_COLUMNS = (
 )
 
 
+#: The review tool name is the same on every surface.
+SETTLE_CALL = "decide_review_item"
 DISMISSAL_OFFER = "It stays listed until the person dismisses it."
 DISMISSAL_GATHER = (
-    "Do not prepare a dismissal after each correction. When the person asks, or at the end of the task, "
-    "prepare one dismissal that names every save listed here that a landed save replaced, that the person "
-    "no longer wants, or that saved but whose follow-up failed and that you have told the person about. "
-    "Leave out a failed save that still needs its correction."
+    "Prepare one confirmation link only at task wrap-up or when the person asks to dismiss failed saves. "
+    "If the person only asks what saved, report the status and wait to prepare the link. "
+    f"Call {SETTLE_CALL}(decision='dismiss', review_item=['<save ref>', ...], why='<reason>'). "
+    "Use the refs of saves replaced by a landed correction, saves the person dropped, "
+    "and saved writes whose follow-up failure you reported. Keep saves that still need correction open. "
+    "This call only prepares the link. Give the person the link so they can confirm the dismissal."
 )
 _DISMISS_LIMIT = 20
 _DETAILS_BYTES = 512
 _INPUT_BYTES = 4096
-#: The settlement call that the agent's steps name: the review tool's own name, which every surface shows.
-SETTLE_CALL = "decide_review_item"
 #: The next step of a save whose outcome is not known and whose target cannot have changed after it: one read, then
 #: the `landed` settlement or the same call again (OpenSpec settle-unknown-save-outcomes, decision 7). Each entry is
 #: (sentence, whether it settles the row); a save that no row kept leaves the settling sentences out.

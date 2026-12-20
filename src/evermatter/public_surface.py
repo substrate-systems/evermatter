@@ -27,6 +27,7 @@ from typing import Any
 from . import operation_entries, wire_refusal
 from .operation_entries import Effect, Rendering
 from .public_tools import TOOLS, Context, Refusal, WireTool
+from .write_intake_settle import DISMISSAL_GATHER, SETTLE_CALL
 
 #: The tools that keep their grouped command's own spelling and arguments: the recall contract
 #: and the two Cloud transfer tools. They are listed as the command registry publishes them.
@@ -668,7 +669,11 @@ _FILE_GUIDE = (
     "the person it is saved. "
 )
 #: Teaching that read_instructions adds to a topic whose use takes more than its arguments show.
-_GUIDES = {"upload_files": f"{_FILE_GUIDE}{_IMPORT_GUIDE}", "imports.file": _IMPORT_GUIDE}
+_GUIDES = {
+    "upload_files": f"{_FILE_GUIDE}{_IMPORT_GUIDE}",
+    "imports.file": _IMPORT_GUIDE,
+    SETTLE_CALL: DISMISSAL_GATHER,
+}
 
 
 def _curation_examples() -> list[dict[str, Any]]:
