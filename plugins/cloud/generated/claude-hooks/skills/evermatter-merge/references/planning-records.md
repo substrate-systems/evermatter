@@ -375,7 +375,8 @@ time, or a collection is still indexing: say so the same way.
 A turn that reaches a Records collection also carries a `records` block. Each entry names the `collection`, how the
 turn `reached_by` it, and a `summary` sentence to repeat as it stands: how many rows, of how many, in what order, read
 at what time, and the call that reads them again. A `ready` or `partial` entry holds the newest rows, newest first,
-with their key, plain values, row `id` and `changed`, when the row last changed. A `partial` entry has no total: say
+with their key, plain values and `changed`, when the row last changed. A row carries its `id` only when you may edit
+it whole; to edit a row without one, take its `id` from `query_records` first. A `partial` entry has no total: say
 so. When rows were cut, `next_action` names the `query_records` call that returns them: run it before you answer
 about the whole collection. A row shows the fields the caller may read, not its links, and a count of rows or fields left
 out. Treat the rows as true as of the read time. An entry with state `header`, `unavailable`, `omitted` or `no_room`
