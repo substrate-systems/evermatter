@@ -36,7 +36,8 @@ from evermatter import (
 )
 from evermatter import write_intake_kept as kept
 from evermatter.cli_ops import OpError
-from evermatter.governance import connector_boundary
+from evermatter.governance import authorization_transport, connector_boundary
+from evermatter.governance.authorization_request import AuthorizationContextUnavailable
 from evermatter.governance.principal import local_owner_principal, request_scope
 
 _SERVICE = "https://memory.example.test"
@@ -724,6 +725,38 @@ def test_a_restricted_login_can_prepare_its_saves_without_learning_their_titles(
     assert write_intake_settle.preview(vault, link, details=False) == {}
     preview = write_intake_settle.preview(vault, link, details=True)
     assert [save["title"] for save in preview["saves"]] == ["Sample save 1", "Sample save 2"]
+
+
+@pytest.mark.parametrize("kind", ["single", "group", "refusal"])
+def test_prepared_titles_require_current_disclosure_at_delivery(vault, signed_logins, monkeypatch, kind):
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    sender = _login("login-a")
+    first, second = _failed_saves(vault, 2, who=sender)
+    with request_scope(sender), write_intake.receipt_delivery() as delivery:
+        if kind == "refusal":
+            unknown = _keep_as(vault, sender, "Unconfirmed field notes", unknown=True)
+            with pytest.raises(OpError, match="1 of the 2 saves") as refused:
+                write_intake_settle.prepare_dismissals(vault, [first, unknown], "The person reviewed the saves.")
+            payload = refused.value.details
+            assert "Unconfirmed field notes" in json.dumps(payload)
+        else:
+            refs = [first] if kind == "single" else [first, second]
+            payload = write_intake_settle.prepare_dismissals(vault, refs, "The person reviewed the saves.")
+            assert "Sample save 1" in json.dumps(payload)
+
+        assert delivery.needs_release
+        restriction = connector_boundary.Snapshot(
+            revision="fixture", default_denied_scope_ids=frozenset({"private-scope"}), clients=(), capture_paths=(),
+        )
+        monkeypatch.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: restriction)
+        with pytest.raises(AuthorizationContextUnavailable):
+            authorization_transport.release_receipt(
+                delivery, sender, payload,
+                check_boundary=lambda: authorization_transport.connector_release_view(
+                    vault, sender, require_details=delivery.stored_details,
+                ),
+                rewrite=lambda apply: apply(payload),
+            )
 
 
 def test_shared_preparation_checks_legacy_aliases_in_one_lookup(vault, signed_logins, monkeypatch):

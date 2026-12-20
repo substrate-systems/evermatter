@@ -182,6 +182,9 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
     require_confirmation_available(write_intake.ref_for(intake_id))
     principal = current_principal()
     caller = write_intake_redeem.access(Path(vault_root), principal)
+    if caller.details:
+        # A title in the reply needs the stored-details check again at delivery.
+        write_intake.require_receipt_release(principal)
     base = _service_base()
     try:
         with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
@@ -253,7 +256,11 @@ def prepare_dismissals(
     _check_arguments(DISMISS, outcome, why)
     require_confirmation_available()
     root = Path(vault_root)
-    caller = write_intake_redeem.access(root, current_principal())
+    principal = current_principal()
+    caller = write_intake_redeem.access(root, principal)
+    if caller.details:
+        # The unknown-outcome refusal can carry a title too.
+        write_intake.require_receipt_release(principal)
     base = _service_base()
     invalid = {
         ref: "Pass a kept save's ref from the reply that kept it."

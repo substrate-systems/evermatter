@@ -79,6 +79,26 @@ def test_create_entity_names_types_only_for_a_caller_who_can_read_the_registry(p
     assert direct.value.message == queued.message == "create-entity requires entity_type."
 
 
+def test_create_entity_keeps_its_missing_field_refusal_when_the_overlay_is_unreadable(vault):
+    from evermatter import commands
+    from evermatter.cli_ops import OpError
+
+    overlay = entity_types.extension_registry_path(vault)
+    overlay.parent.mkdir(parents=True, exist_ok=True)
+    overlay.write_bytes(b"\xff")
+    arguments = {"operation": "create-entity", "name": "Sample hall", "summary": "A meeting place."}
+    command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "connect_memory")
+
+    with library_scope():
+        with pytest.raises(OpError) as direct:
+            commands.op_connect_memory(vault, **arguments)
+        queued = commands.refusal_before_queueing(command, vault, arguments)
+
+    assert isinstance(queued, OpError)
+    assert direct.value.code == queued.code == "MISSING_ARGUMENT"
+    assert direct.value.message == queued.message == "create-entity requires entity_type."
+
+
 def test_an_entity_page_of_a_private_type_edits_its_kind_fields_against_its_own_registry(private_instances, vault):
     """Catches the kind refusal reading the public entity types: a page of a private type is then
     refused its own entity type, and an unknown `type` is told the private type does not exist."""

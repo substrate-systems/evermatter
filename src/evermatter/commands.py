@@ -18835,7 +18835,7 @@ def _entity_required_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> 
             if admission_refusal(vault_root, selected) is None:
                 active = registry.load(selected, vault_root).typed.active_ids
                 message += " The active entity types are " + ", ".join(active) + "."
-        except registry.RegistryError:
+        except (registry.RegistryError, OSError, UnicodeError):
             # An unavailable instance still permits a refusal naming the missing fields.
             pass
     from .cli_ops import OpError
