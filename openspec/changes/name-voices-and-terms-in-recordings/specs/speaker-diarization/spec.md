@@ -1,13 +1,8 @@
-## RENAMED Requirements
-
-- FROM: `### Requirement: Default-Off and Anonymous Fallback`
-- TO: `### Requirement: Diarization Default And Anonymous Fallback`
-
 ## MODIFIED Requirements
 
 ### Requirement: Named-Speaker Attribution via Voice Profiles
 
-When diarization runs and a profile is enrolled, the system SHALL embed a recording's clusters and turns in one model load and match each against all profile centroids by cosine, a profile scoring its best one. A cluster SHALL take a name only when it clears the speaker policy's floor, margin and standout rules; each turn of a cluster left anonymous SHALL then be matched by the turn rules. Rendering SHALL follow `EVERMATTER_SEMANTIC_SEGMENTS`; `speakers` SHALL keep the merged-turn shape.
+When diarization runs and a profile is enrolled, the system SHALL embed a recording's clusters and turns in one model load and score each profile by its best centroid's cosine. A cluster SHALL take a name only when it clears the speaker policy's floor, margin and standout rules. A turn of a cluster left anonymous SHALL be matched by the turn rules only while the policy holds their values. Rendering SHALL follow `EVERMATTER_SEMANTIC_SEGMENTS`; `speakers` SHALL keep the merged-turn shape.
 
 #### Scenario: Enrolled speaker is named in the transcript
 
@@ -43,51 +38,35 @@ When diarization runs and a profile is enrolled, the system SHALL embed a record
 - **THEN** that turn renders as `[Fixture Speaker]: …`
 - **AND** the cluster's other turns keep its anonymous label
 
+#### Scenario: Turn rules without values
+
+- **WHEN** the speaker policy holds no `turn_threshold` or no `min_turn_seconds`
+- **THEN** no turn is matched, and today's cluster rule alone names speakers
+
 #### Scenario: One load per recording
 
 - **WHEN** a recording has several clusters and anonymous turns to embed
 - **THEN** the audio is decoded once and the voice-embedding model is loaded once for that recording
 
-### Requirement: Diarization Default And Anonymous Fallback
+### Requirement: Default-Off and Anonymous Fallback
 
-With `EVERMATTER_DIARIZE` unset or empty, diarization SHALL run where its sidecar is installed and the diarizer's device resolves to CUDA on a usable GPU, never by default on a CPU. `0`, `false`, `no` and `off`, trimmed and in any case, SHALL turn it off; any other value SHALL turn it on. A request's `diarize` SHALL win over both. A host without the sidecar SHALL produce the plain transcript. With no profile enrolled and voice prints off, diarization SHALL emit anonymous labels.
-
-#### Scenario: A usable CUDA GPU with the variable unset
-
-- **WHEN** `EVERMATTER_DIARIZE` is unset, the sidecar is installed, and the diarizer's device resolves to CUDA on a usable GPU, by `EVERMATTER_DIARIZE_DEVICE` (`cuda`, or `auto` with a usable GPU) or by the compute mode
-- **THEN** the recording is diarized and its clusters are matched against enrolled profiles
-
-#### Scenario: A CPU device with the variable unset
-
-- **WHEN** `EVERMATTER_DIARIZE` is unset and the diarizer's device resolves to the CPU, or the GPU is not usable
-- **THEN** extraction emits the plain transcript with no diarization and no profile lookup
+The capability SHALL change no behavior unless `EVERMATTER_DIARIZE` is set truthy. The values `""`, `0`, `false`, `no`, and `off` (case-insensitive, after trimming whitespace) SHALL be treated as unset. With diarization disabled, the system SHALL produce the plain transcript. Enabled with zero enrolled profiles and voice prints off, it SHALL produce today's anonymous diarization, with lines split at speaker changes, and load no voice-embedding model.
 
 #### Scenario: No profiles enrolled
 
-- **WHEN** diarization runs, no voice profile is enrolled and voice prints are off
-- **THEN** it emits anonymous `[Speaker A]: …` turns
+- **WHEN** `EVERMATTER_DIARIZE` is set, no voice profile is enrolled and voice prints are off
+- **THEN** diarization runs as today, emitting anonymous `[Speaker A]: …` turns, with lines split at speaker changes
 - **AND** no voice-embedding model is loaded
 
 #### Scenario: Diarization disabled
 
-- **WHEN** the request sets `diarize: false`
+- **WHEN** `EVERMATTER_DIARIZE` is unset
 - **THEN** extraction emits the plain transcript with no diarization and no profile lookup
 
 #### Scenario: Falsy value counts as unset
 
-- **WHEN** `EVERMATTER_DIARIZE` is set to an empty or whitespace-only value
+- **WHEN** `EVERMATTER_DIARIZE` is set to `0`, `false`, `no`, `off`, or `""` (any case)
 - **THEN** extraction behaves exactly as if the variable were unset
-
-#### Scenario: An off value on a CUDA GPU
-
-- **WHEN** `EVERMATTER_DIARIZE` is `0`, `false`, `no` or `off` (any case) and the diarizer's device resolves to a usable CUDA GPU
-- **THEN** extraction emits the plain transcript with no diarization and no profile lookup
-
-#### Scenario: No sidecar
-
-- **WHEN** the diarization sidecar is not installed and the request does not set `diarize`
-- **THEN** extraction emits the plain transcript
-- **AND** where the build rule of `multimodal-job-runtime` holds, readiness and `doctor` warn with the build command
 
 ### Requirement: Local Voice-Profile Store
 
@@ -104,6 +83,11 @@ Voice profiles SHALL be persisted in a single local JSON store beside the embedd
 - **WHEN** the same name is enrolled from an additional sample that clears `print_join` and `print_margin` against one of its centroids
 - **THEN** that centroid becomes the running average over its samples
 - **AND** that centroid's `samples` count reflects the number of samples it holds
+
+#### Scenario: Join values absent
+
+- **WHEN** the speaker policy holds no `print_join` or no `print_margin`, and a profile gets another sample
+- **THEN** the sample folds into the primary centroid as today, and the profile keeps one centroid
 
 #### Scenario: A sample from another microphone
 
@@ -152,12 +136,17 @@ The system SHALL support filtering `find` results by speaker: a `speakers` filte
 
 ### Requirement: Speaker Thresholds Are One Policy Record
 
-Every speaker threshold SHALL be read from the speaker policy in `media_models.json`, which carries a source line for its values: the matching floor, margin, confident delta, relative gap, merge threshold, turn, split and print rules, named share, recurrence count, retention and ignored-print cap. An `EVERMATTER_VOICE_*` override SHALL win over the record, and a profile's stored threshold SHALL win for that profile. No speaker threshold SHALL be a constant in code.
+Every speaker threshold SHALL be read from the speaker policy in `media_models.json`, which carries a source line for its values, and none SHALL be a constant in code. An `EVERMATTER_VOICE_*` override SHALL win over the record, and a profile's stored threshold for that profile. A naming rule whose values the record lacks SHALL stay off. The turn and join values SHALL enter the record only after a calibration passes its held-out confirmation.
 
 #### Scenario: A threshold from the policy record
 
 - **WHEN** no override is set and the speaker policy changes its floor
 - **THEN** matching uses the new floor for every profile without a stored threshold
+
+#### Scenario: A calibration that fails its confirmation
+
+- **WHEN** the held-out meetings name more wrong speakers than today's cluster rule
+- **THEN** the record holds no turn or join values, its other values stay as today, and today's cluster rule alone names speakers
 
 #### Scenario: An environment override
 
@@ -204,7 +193,7 @@ Voice prints of unknown voices SHALL stay off until the owner runs `evermatter v
 
 ### Requirement: Unmatched Voices Are Kept As Local Voice Prints
 
-While prints are on, each cluster that no profile claims, with named turns below `named_share` of its speech and unnamed turns of at least `min_print_seconds`, SHALL be stored as a print of those turns: centroid, Source ref, turn spans and up to three sample line spans. A print SHALL join the most similar voice centroid when it clears `print_join` and beats the runner-up by `print_margin`, never a voice holding a print of the same recording; otherwise it SHALL start a voice.
+While prints are on, each unclaimed cluster, with named turns below `named_share` of its speech and unnamed turns of at least `min_print_seconds`, SHALL be stored as a print of those turns, with its Source ref, turn spans and up to three sample lines. A print SHALL join the most similar voice centroid when it clears `print_join` and beats the runner-up by `print_margin`, never one holding a print of the same recording. Otherwise, or while those values are absent, it SHALL start a voice.
 
 #### Scenario: A voice heard in one recording
 
@@ -225,6 +214,11 @@ While prints are on, each cluster that no profile claims, with named turns below
 
 - **WHEN** a cluster stays anonymous and its named turns hold less than `named_share` of its speech
 - **THEN** its print is computed from its unnamed turns only
+
+#### Scenario: Print join values absent
+
+- **WHEN** the speaker policy holds no `print_join` or no `print_margin`
+- **THEN** each print starts its own voice, no voice spans two recordings, and no recurring-voice item is raised
 
 #### Scenario: Two clusters of one recording
 
