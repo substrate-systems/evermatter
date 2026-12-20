@@ -98,7 +98,7 @@ def test_an_unconfirmed_save_reply_keeps_its_queued_write_ref_out_of_its_text_an
     assert reply["kept"]["ref"].startswith(write_intake.REF_PREFIX)
     assert write_intake.REF_PREFIX not in reply["message"] and "queued-write" not in reply["message"]
     # One read that lacks the change leaves the save not confirmed, and "kept" says what the held copy is for.
-    assert "it is not confirmed, not failed" in reply["message"]
+    assert "tell the person it is not confirmed yet, not that it failed" in reply["message"]
     assert "does not retry it on its own" in reply["message"]
 
 

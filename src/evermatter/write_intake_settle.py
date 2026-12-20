@@ -57,8 +57,9 @@ SETTLE_CALL = "decide_review_item"
 NEXT_STEP = (
     ("Read {title} once.", False),
     ("If it holds this save, settle it as landed with {call}.", True),
-    ("If the read does not show this save, it is not confirmed, not failed: send the same call again, unchanged.",
-     False),
+    # Agents that found nothing led with "not saved", which turns an unknown outcome into a failed one.
+    ("If the read does not show this save, tell the person it is not confirmed yet, not that it failed or was not "
+     "saved; send the same call again, unchanged.", False),
 )
 #: The last step of a kept save that a redeem left unknown. Redeem refuses that row until the person confirms it as not
 #: landed (decision 12), so "send the same call again" would be refused.
