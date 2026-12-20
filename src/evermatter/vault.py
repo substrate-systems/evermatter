@@ -11483,9 +11483,13 @@ class WikilinkResolver:
     #: Claims a derivation binds for the state it derives, such as a store commit's own
     #: transaction; resolution reads them instead of the index, and a patch keeps them.
     bound_claims: Any = None
+    #: Whether `_build` parks between pages for a foreground request when it runs in a bulk pass.
+    _yields_to_requests = False
 
-    def __init__(self, vault_root: Path):
+    def __init__(self, vault_root: Path, *, yield_to_requests: bool = False):
+        """Build the maps from the vault; `yield_to_requests` lets a bulk pass park between pages (`_build`)."""
         self.vault_root = vault_root
+        self._yields_to_requests = yield_to_requests
         self.full_paths: set[str] = set()
         self.kb_stripped: set[str] = set()
         # Every bucket is a tuple and every patch replaces a bucket instead of
@@ -11527,7 +11531,7 @@ class WikilinkResolver:
         return resolver
 
     def _build(self) -> None:
-        from . import find_corpus, runtime_resources
+        from . import find_corpus, foreground_priority, runtime_resources
         from .vault_store import ownership, read
 
         root = self.vault_root
@@ -11561,7 +11565,10 @@ class WikilinkResolver:
                 if view is not None
                 else contextlib.nullcontext()
             ):
-                for md, rel, stored in listed:
+                # Opt-in, and not in the shared store helpers: only a caller that holds no lock a request or
+                # writer waits on may park here. Outside a bulk pass `yielding_in_bulk` never parks at all.
+                rows = foreground_priority.yielding_in_bulk(listed) if self._yields_to_requests else listed
+                for md, rel, stored in rows:
                     request_budget.checkpoint()
                     if stored:
                         page = view.page(rel)

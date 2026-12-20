@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.253.0](https://github.com/substrate-systems/evermatter/compare/v0.252.2...v0.253.0) (2026-12-20)
+
+
+### What's new
+
+- **Memory lookups finish sooner**
+
+  Your assistant spends less time looking up your memories\.
+
+- **An observation can belong to several kinds**
+
+  Your assistant can find one note under several categories and see which lines are goals\, though searches may miss some results while large libraries update\.
+
+- **Less waiting for memory**
+
+  When you mention several pages in a conversation\, your assistant now waits only once for Evermatter to finish indexing their titles\.
+
+
+### Features
+
+* **units:** find one observation under several categories ([#4300](https://github.com/substrate-systems/evermatter/issues/4300)) ([1ecae41](https://github.com/substrate-systems/evermatter/commit/1ecae419aa375f9c5e34ebe76dd6e4fa4b683fa7))
+
+
+### Bug Fixes
+
+* **recall:** keep earlier results when a later read runs out of time ([#4276](https://github.com/substrate-systems/evermatter/issues/4276)) ([166d6ac](https://github.com/substrate-systems/evermatter/commit/166d6ac5e914b25d231dbb98f9b4a1324be521c2))
+
+
+### Performance
+
+* **recall:** reuse sharing rules while looking up candidates ([#4292](https://github.com/substrate-systems/evermatter/issues/4292)) ([b5b6d0b](https://github.com/substrate-systems/evermatter/commit/b5b6d0b8c3a4248bc27cb0f98b020f75cac0ee2c))
+
+Acceptance unavailable: it is turned off.
+
+
 ## [0.252.2](https://github.com/substrate-systems/evermatter/compare/v0.252.1...v0.252.2) (2026-12-20)
 
 
