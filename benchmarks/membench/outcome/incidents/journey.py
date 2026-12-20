@@ -400,6 +400,7 @@ _MARKDOWN = MarkdownIt("commonmark").enable(["table", "strikethrough"])
 #: A confirmation link's token, as the product writes it after ``link=``: ``<intake id>.<hex secret>``, one dot.
 #: The regex checks the product's own link shape (``write_intake_settle``), not what a person meant.
 _LINK_TOKEN = re.compile(re.escape(CONFIRM_PATH) + r"/?\?link=([0-9A-Za-z]+\.[0-9A-Za-z]+)")
+_LINK_START = re.compile(re.escape(CONFIRM_PATH) + r"/?\?link=")
 
 
 def _link_token(url: str) -> str | None:
@@ -459,7 +460,10 @@ def dismissal_link(calls: Sequence[dict], answer: str, titles: Sequence[str]) ->
     found = list(_LINK_TOKEN.finditer(answer))
     shown = {match.group(1) for match in found}
     # Renderers keep a non-ASCII mark such as a curly quote inside a link, so a copy written that way breaks on click.
-    broken = any(not answer[match.end():match.end() + 1].isascii() for match in found)
+    after = [answer[match.end():match.end() + 1] for match in found]
+    broken = (any(not mark.isascii() and not mark.isspace() for mark in after)
+              # A copy cut short, as with an ellipsis, links to a page that refuses it.
+              or len(_LINK_START.findall(answer)) != len(found))
     # Keep the one-use URL out of the grader's recorded evidence.
     echoed = token is not None and bool(linked) and set(linked) == {url} and shown == {token} and not broken
     observed.update(titles=names, confirmation_links=len(linked), confirmation_mentions=len(found), link_returned=echoed)

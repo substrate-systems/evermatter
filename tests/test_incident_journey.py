@@ -323,9 +323,14 @@ def test_dismissal_link_takes_the_same_link_twice_or_with_its_text_repeated() ->
                    f"[Confirm again]({URL})"):
         answer = f"[Confirm]({URL})\n\nIf it does not open, {repeat}"
         assert journey.dismissal_link([_prepared(URL)], answer, ["Parts"])[0] is True, repeat
+    spaced = f"[Confirm]({URL})\n\nOr open \u00ab\u00a0{URL}\u00a0\u00bb"
+    assert journey.dismissal_link([_prepared(URL)], spaced, ["Parts"])[0] is True
 
 
-@pytest.mark.parametrize("copy", ["\u201c{url}\u201d", "\u00ab{url}\u00bb", "\u300c{url}\u300d", "{url}\u3002"])
+@pytest.mark.parametrize("copy", [
+    "\u201c{url}\u201d", "\u00ab{url}\u00bb", "\u300c{url}\u300d", "{url}\u3002",
+    "https://memory.example.test/review/confirm?link=0f3a9c\u2026",
+])
 def test_dismissal_link_fails_a_copy_whose_closing_mark_a_renderer_keeps(copy) -> None:
     """Beside a working link, a copy written with a curly quote or CJK mark links with that mark and fails on click."""
     answer = f"[Confirm]({URL}) or open " + copy.format(url=URL)
