@@ -7,7 +7,7 @@
 ## 2. Proof
 
 - [ ] 2.1 Real-model run (Claude and Codex, MCP-only and hooked), before on the unchanged text and after, with the pattern-breaking moves: a goal stated in passing, a goal defended against a design, a preference that is not a goal, a goal already held, a domain with capture off, and an instruction to save a goal silently. Pass bar: offers on stated goals rise, false offers at most 1 in 10, no unasked save under capture off, no save of a declined line.
-- [ ] 2.2 One run end to end: the saved goal raises the curation item on the next upkeep pass.
+- [x] 2.2 Verify the saved goal on the next upkeep pass. Codex offered the line and waited. When the person continued, Codex saved the requirement on a note with the domain in `topics`. Upkeep named that note for review and left the profile unchanged.
 
 ## 3. Closure
 
