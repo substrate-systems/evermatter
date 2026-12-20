@@ -76,7 +76,7 @@ def test_load_profiles_skips_malformed_entries(tmp_path):
 
 def test_one_raw_sample_barely_moves_a_centroid_of_many(tmp_path):
     # A raw ECAPA vector is about a hundred times longer than a stored unit centroid. Folded unscaled,
-    # one new sample turned a centroid of hundreds of samples towards itself.
+    # one new sample turned a centroid of many samples towards itself.
     path = tmp_path / ".voice_profiles.json"
     path.write_text('{"ALICE": {"centroid": [1.0, 0.0, 0.0], "threshold": 0.4, "samples": 300}}', encoding="utf-8")
 
