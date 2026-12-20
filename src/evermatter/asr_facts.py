@@ -67,6 +67,10 @@ class AsrFacts:
     tracks_policy: str | None = None
     #: The declared tracks that the file does not have, each with the reason; the recording was read without them.
     tracks_skipped: str | None = None
+    #: Lines that overlapped another speaker's turn long enough to split: how many were split at the turn, and how
+    #: many stayed whole because a part gave no text or the engine cannot decode a part. None without diarization.
+    lines_split: int | None = None
+    lines_left_whole: int | None = None
 
     @property
     def reported(self) -> bool:
@@ -105,7 +109,7 @@ class AsrFacts:
             )
         ):
             raise ValueError("ASR fact 'languages' must map each language code to seconds")
-        for key in ("voting_windows", "unread_stretches"):
+        for key in ("voting_windows", "unread_stretches", "lines_split", "lines_left_whole"):
             count = value.get(key)
             if count is not None and (isinstance(count, bool) or not isinstance(count, int) or count < 0):
                 raise ValueError(f"ASR fact {key!r} must be a count")

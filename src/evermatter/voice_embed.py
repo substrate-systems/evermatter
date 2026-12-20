@@ -179,12 +179,25 @@ def _load_audio(audio_path):
 def embed_clusters(audio_path, spans_by_label: dict) -> dict:
     """One mean 192-dim voiceprint per label from its `(start, end)` second-spans of `audio_path`.
 
-    Loads the model and decodes the audio once for every label. A label whose spans are all too
-    short to embed maps to None: the embedder ran, and that voice has nothing to compare.
+    A label whose spans are all too short to embed maps to None: the embedder ran, and that voice has
+    nothing to compare. Raises `EmbedderUnavailable` as `embed_turns` does.
+    """
+    return {label: cluster_mean(vectors) for label, vectors in embed_turns(audio_path, spans_by_label).items()}
 
-    Raises `EmbedderUnavailable` when a voice could not be compared: the model does not load
-    (missing `speechbrain`, a torchaudio built for another CUDA version, a gated checkpoint), the
-    audio does not decode, or every span of a voice that was long enough to embed failed inference.
+
+def cluster_mean(vectors) -> np.ndarray | None:
+    """A cluster's voiceprint: the mean of its embedded spans, None when none embedded."""
+    found = [vector for vector in vectors if vector is not None]
+    return np.mean(np.stack(found), axis=0).astype(np.float32) if found else None
+
+
+def embed_turns(audio_path, spans_by_label: dict) -> dict:
+    """Each span's 192-dim voiceprint, per label and in the given order; None for a span too short to embed.
+
+    Loads the model and decodes the audio once for every label and span of a recording, so matching single
+    turns costs no second decode. Raises `EmbedderUnavailable` when a voice could not be compared: the model
+    does not load (missing `speechbrain`, a torchaudio built for another CUDA version, a gated checkpoint),
+    the audio does not decode, or every span of a voice that was long enough to embed failed inference.
     """
     try:
         model = _get_voice_model()
@@ -201,26 +214,28 @@ def embed_clusters(audio_path, spans_by_label: dict) -> dict:
     # voiceprint. Skip them — a real speaker has longer spans to embed; a speaker with only
     # tiny spans stays anonymous, which is the right degradation.
     min_samples = int(0.4 * sr)
-    centroids: dict = {}
+    out: dict = {}
     for label, spans in spans_by_label.items():
-        vectors: list[np.ndarray] = []
+        vectors: list[np.ndarray | None] = []
         failure: Exception | None = None
         for start, end in spans:
             a = max(0, int(float(start) * sr))
             b = min(total, int(float(end) * sr))
             if b - a < min_samples:
+                vectors.append(None)
                 continue
             try:
                 emb = model.encode_batch(waveform[:, a:b])
             except Exception as exc:  # noqa: BLE001 — one bad span must not kill the whole cluster
                 failure = exc
+                vectors.append(None)
                 continue
             arr = emb.detach().cpu().numpy() if hasattr(emb, "detach") else np.asarray(emb)
             vectors.append(np.asarray(arr, dtype=np.float32).reshape(-1))
-        if not vectors and failure is not None:
+        if failure is not None and all(vector is None for vector in vectors):
             raise EmbedderUnavailable(f"voice-embedding inference failed: {_reason(failure)}") from failure
-        centroids[label] = np.mean(np.stack(vectors), axis=0).astype(np.float32) if vectors else None
-    return centroids
+        out[label] = vectors
+    return out
 
 
 def _reason(exc: BaseException) -> str:

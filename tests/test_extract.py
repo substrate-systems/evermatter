@@ -12,6 +12,7 @@ from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from _identity_pdf import make_pdf
 
@@ -917,7 +918,9 @@ def test_speaker_verification_uses_resolver_match_metadata_not_label_shape(
         lambda _path, **_kwargs: {"profile": object()},
     )
     monkeypatch.setattr(
-        voice_embed, "embed_clusters", lambda _path, spans: {label: object() for label in spans}
+        voice_embed,
+        "embed_turns",
+        lambda _path, spans: {label: [np.ones(3)] * len(label_spans) for label, label_spans in spans.items()},
     )
     monkeypatch.setattr(
         speaker_attribution,
