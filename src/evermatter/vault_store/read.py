@@ -14,7 +14,7 @@ import functools
 import os
 import sqlite3
 import threading
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -665,16 +665,30 @@ def _step_names(
 _NAMES = kept.Kept(_build_names, _step_names)
 
 
-def page_name_paths(vault_root: Path, view: StoreSnapshot, name: str) -> Iterable[str]:
-    """Stored Markdown paths with the given name key, independent of their projections."""
+def _names_indexed(view: StoreSnapshot) -> bool:
     if "indexed_names" not in view.memo:
         view.memo["indexed_names"] = path_keys.indexed_names(view.connection)
-    if not view.memo["indexed_names"]:
+    return view.memo["indexed_names"]
+
+
+def page_name_paths(vault_root: Path, view: StoreSnapshot, name: str) -> Iterable[str]:
+    """Stored Markdown paths with the given name key, independent of their projections."""
+    if not _names_indexed(view):
         # A store opened by an earlier release may have no persisted name keys yet.
         return _NAMES.at(vault_root, view).get(name, ())
     return tuple(path for (path,) in view.connection.execute(
         "SELECT path FROM store_path_keys WHERE name_key = ? ORDER BY path", (name,),
     ))
+
+
+def page_names(vault_root: Path, view: StoreSnapshot) -> Mapping[str, Collection[str]]:
+    """Every stored Markdown path by name key, in one read, for a caller that asks about many names."""
+    if not _names_indexed(view):
+        return _NAMES.at(vault_root, view)
+    names: dict[str, list[str]] = {}
+    for key, path in view.connection.execute("SELECT name_key, path FROM store_path_keys ORDER BY path"):
+        names.setdefault(key, []).append(path)
+    return names
 
 
 @dataclass(frozen=True, slots=True)

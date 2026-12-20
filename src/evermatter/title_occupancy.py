@@ -10,7 +10,7 @@ rename gives an existing page is unique across the vault in any vault, over ever
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Protocol
 
@@ -29,7 +29,7 @@ from .vault import (
     writer_link_visibility,
 )
 from .vault_store.mode import store_mode_for_reads
-from .vault_store.read import page_name_paths, snapshot
+from .vault_store.read import page_name_paths, page_names, snapshot
 
 #: The warning a write carries when no title index could answer. Same shape as
 #: `duplicates.unavailable_warning`: a code, then what could not run and what the write did instead.
@@ -65,6 +65,10 @@ class NameHolder(Protocol):
     def __call__(self, file_name: str, *, excluding: str | None = None) -> bool: ...
 
 
+#: Distinct names one holder looks up one at a time before it reads the whole name index once instead.
+_LOOKUPS_BEFORE_ONE_READ = 16
+
+
 def name_holder(
     vault_root: Path, resolver: Callable[[], WikilinkResolver | None]
 ) -> NameHolder:
@@ -80,13 +84,27 @@ def name_holder(
     for it.
     """
     owned = owned_pages(vault_root)
+    asked: dict[str, Collection[str]] = {}
+    every: list[Mapping[str, Collection[str]]] = []
+
+    def stored(key: str) -> Collection[str]:
+        # One write asks about one name or a few; a relocation or a drift scan asks about one per page. After
+        # `_LOOKUPS_BEFORE_ONE_READ` distinct names, one read of the whole name index replaces a snapshot per name.
+        if every:
+            return every[0].get(key, ())
+        if key not in asked:
+            with snapshot(vault_root) as view:
+                if len(asked) < _LOOKUPS_BEFORE_ONE_READ:
+                    asked[key] = page_name_paths(vault_root, view, key)
+                else:
+                    every.append(page_names(vault_root, view))
+                    return every[0].get(key, ())
+        return asked[key]
 
     def held(file_name: str, *, excluding: str | None = None) -> bool:
         key = obsidian_links.basename_key(file_name)
         if store_mode_for_reads(vault_root):
-            with snapshot(vault_root) as view:
-                candidates = page_name_paths(vault_root, view, key)
-            return any(owned(path) and path != excluding for path in candidates)
+            return any(owned(path) and path != excluding for path in stored(key))
         answerer = resolver()
         return answerer is not None and any(
             owned(path) and path != excluding for path in answerer.link_index.get(key, ())
