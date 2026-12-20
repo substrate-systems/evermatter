@@ -18,4 +18,4 @@
 - [x] 3.1 Run the D1 arm on the frozen fixture, judge it against 1.2 as the design's bar says, and record the run in the eval-runs collection.
 - [x] 3.2 Time the same span after the change and record both results.
 - [x] 3.3 Add a user note.
-- [ ] 3.4 Sync the delta into the canonical specs and archive the change with `openspec archive`, with the strict gate before and after.
+- [x] 3.4 Sync the delta into the canonical specs and archive the change with `openspec archive`, with the strict gate before and after.
