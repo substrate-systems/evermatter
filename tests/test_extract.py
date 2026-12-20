@@ -498,6 +498,10 @@ def batched_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, object,
     module.__spec__ = ModuleSpec("faster_whisper", loader=None)  # engine selection asks importlib for it
     module.BatchedInferencePipeline = _Pipeline
     monkeypatch.setitem(sys.modules, "faster_whisper", module)
+    # The stub's transcribe method bypasses forward, where the real pipeline uses these options.
+    vad = types.ModuleType("faster_whisper.vad")
+    vad.VadOptions = lambda: SimpleNamespace(speech_pad_ms=400)
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", vad)
     return calls
 
 

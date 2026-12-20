@@ -131,20 +131,32 @@ def pull_request_modules(paths: list[str], root: Path = Path(".")) -> list[str]:
 
 
 def changed_test_groups(
-    modules: list[str], python: str, durations: dict[str, float], shards: int
+    modules: list[str], python: str, durations: dict[str, float], shards: int,
+    *, unchanged_guards: frozenset[str] = frozenset(),
 ) -> list[dict]:
-    """Matrix entries that split `modules` into groups of at most `_GROUP_SECONDS`.
+    """Size the matrix for one runtime while keeping an allowance for unmeasured tests.
 
-    Group `i` of `k` runs as shard `i` with `--splits=k`; pytest-split balances
-    the groups by the same durations. A module without measurements counts as a whole group:
-    its cost is unknown, and counting it as zero once put a slow new module in one group that
-    overran the session timeout. The count never exceeds the tier's shards, so a group carries
-    at most a shard's load.
+    Each unmeasured changed module gets a group's allowance. Unchanged guards
+    share one allowance for missing measurements because the guard list admits
+    only cheap checks. Use their measured total if it exceeds that allowance.
     """
     chosen = set(modules)
-    measured = {node.split("::", 1)[0] for node in durations}
-    seconds = sum(time for node, time in durations.items() if node.split("::", 1)[0] in chosen)
-    seconds += _GROUP_SECONDS * len(chosen - measured)
+    guards = chosen & unchanged_guards
+    changed = chosen - guards
+    seconds, guard_seconds = 0.0, 0.0
+    measured = set()
+    for node, elapsed in durations.items():
+        module = node.split("::", 1)[0]
+        if module not in chosen:
+            continue
+        measured.add(module)
+        if module in guards:
+            guard_seconds += elapsed
+        else:
+            seconds += elapsed
+    if guards - measured:
+        guard_seconds = max(guard_seconds, _GROUP_SECONDS)
+    seconds += guard_seconds + _GROUP_SECONDS * len(changed - measured)
     groups = min(shards, max(1, math.ceil(seconds / _GROUP_SECONDS)))
     return [
         {"python-version": python, "shard": group, "splits": groups, "selection": f"changed tests {group}/{groups}"}
@@ -189,11 +201,16 @@ def job_matrices(
     harness = [module for module in modules if module in listed]
     core = [module for module in modules if module not in listed]
     durations = json.loads((root / _DURATIONS).read_text(encoding="utf-8"))
+    unchanged_guards = frozenset(set(modules) - set(changed_test_modules(paths, root)))
 
     def entries(chosen: list[str], pythons: list[str], shards: int) -> list[dict]:
         if not chosen:
             return []
-        return [entry for python in pythons for entry in changed_test_groups(chosen, python, durations, shards)]
+        return [
+            entry for python in pythons for entry in changed_test_groups(
+                chosen, python, durations, shards, unchanged_guards=unchanged_guards,
+            )
+        ]
 
     return entries(core, runtimes, core_shards), entries(harness, floor, harness_shards)
 
