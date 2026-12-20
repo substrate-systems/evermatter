@@ -496,6 +496,26 @@ def test_a_new_page_resolves_the_links_that_wait_for_its_title_and_a_delete_unre
     assert not store_rows(served, "SELECT 1 FROM pages WHERE path = ?", GAMMA)
 
 
+def test_store_page_writes_replace_and_delete_the_extra_category_rows(served, writer):  # noqa: F811
+    """A filter reads these rows for a unit's later categories, so a stale row would match a category it lost."""
+    text = "---\ntype: note\n---\n# Gamma\n\n- [fact, preference, Idea] Prefers the morning ferry\n"
+    vault_module.batch_atomic_write(
+        [planned(served, GAMMA, text, create_only=True)], vault_root=served, post_commit_fanout=False,
+    )
+    lexical = "SELECT position, category_key FROM unit_categories WHERE parent_path = ? ORDER BY position"
+    graph = "SELECT position, category_key FROM graph_unit_categories WHERE path = ? ORDER BY position"
+    assert store_rows(served, lexical, GAMMA) == store_rows(served, graph, GAMMA) == [(1, "preference"), (2, "idea")]
+
+    vault_module.batch_atomic_write(
+        [planned(served, GAMMA, text.replace(", Idea", ""))], vault_root=served, post_commit_fanout=False,
+    )
+    assert store_rows(served, lexical, GAMMA) == store_rows(served, graph, GAMMA) == [(1, "preference")]
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", deletes=(write.PageDelete(GAMMA),),
+    ))
+    assert store_rows(served, lexical, GAMMA) == store_rows(served, graph, GAMMA) == []
+
+
 def test_store_page_writes_replace_and_delete_the_authored_row_key_projection(served, writer):  # noqa: F811
     """Store commits must maintain the same row-key facts as a file-built catalogue."""
     text = (

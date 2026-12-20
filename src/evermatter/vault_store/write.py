@@ -456,10 +456,14 @@ def _lexical_allocation_bytes(rows: lexstore.PageRows | None) -> int:
     structure_size = len((rows.structure_json or "").encode())
     records = sum(_record_bytes(unit.values()) for unit in units) + structure_size
     # Key rows hold short values once in the table and once in each index over it: `unit_row_keys`
-    # has its primary key and one index, `wikilink_keys` its primary key and three indexes.
+    # and `unit_categories` have their primary key and one index, `wikilink_keys` its primary key and three indexes.
     records += sum(
         3 * (9 + _record_bytes((unit.columns["parent_path"], unit.columns["unit_ref"], key)))
         for unit in rows.units for key in unit.row_keys
+    )
+    records += sum(
+        3 * (9 + _record_bytes((unit.columns["parent_path"], unit.columns["unit_ref"], position, category)))
+        for unit in rows.units for position, category in enumerate(unit.categories, start=1)
     )
     path = rows.columns["path"]
     records += 5 * (9 + _record_bytes((path, *vault.wikilink_keys(path, rows.columns["title"]))))
@@ -645,7 +649,7 @@ _LEXICAL_SOURCE_TABLES = (("pages", "path"), ("semantic_units", "parent_path"), 
 _GRAPH_SOURCE_TABLES = (
     ("graph_nodes", "path"), ("graph_parent_refs", "path"), ("graph_edges", "source_path"),
     ("graph_dependencies", "source_path"), ("graph_dependency_coverage", "source_path"),
-    ("graph_unit_links", "source_path"),
+    ("graph_unit_links", "source_path"), ("graph_unit_categories", "path"),
 )
 
 

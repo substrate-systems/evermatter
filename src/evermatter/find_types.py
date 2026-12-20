@@ -741,6 +741,8 @@ class SemanticUnitHit:
     parent_updated: str
     parent_superseded_by: list[str] = field(default_factory=list)
     relations: list[dict[str, Any]] = field(default_factory=list)
+    # Every resolved category, primary first, for a unit with several; empty for one, whose `category` is all.
+    categories: list[str] = field(default_factory=list)
     # Governed unit metadata. Absent means "not judged" / "no check date", which
     # is a different statement from any value, so both stay `None` and are
     # omitted from every serializer rather than emitted as null.
@@ -791,6 +793,7 @@ class SemanticUnitHit:
             "category_raw": self.category_raw,
             "category_key": self.category_key,
             "category": self.category,
+            **({"categories": self.categories} if self.categories else {}),
             "kind": self.kind,
             "content": self.content,
             "excerpt": self.excerpt,
@@ -838,6 +841,7 @@ class SemanticUnitHit:
             "result_type": "semantic_unit",
             "unit_ref": self.unit_ref,
             "category": self.category,
+            **({"categories": self.categories} if self.categories else {}),
             "kind": self.kind,
             "excerpt": self.excerpt,
             "source_anchor": self.source_anchor,

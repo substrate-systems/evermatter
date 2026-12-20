@@ -241,6 +241,19 @@ def test_a_turned_off_slice_is_named_as_turned_off_not_unreadable(vault: Path, m
     assert not any("rules in force" in line and "could not" in line for line in reply["limits"])
 
 
+def test_a_second_category_can_supply_a_rule_or_reserve_it_for_positions(vault: Path, maps: pytest.MonkeyPatch) -> None:
+    rule = "Glaze firing stops during maintenance."
+    mine = "I prefer a slow glaze cool after every firing."
+    _schedule(vault, f"- [fact, constraint] {rule}\n- [decision, preference] {mine}\n")
+    _ready(vault)
+    maps.setattr(request_budget, "ACTIVATION_DOOR_BUDGET_SECONDS", 120)
+
+    reply = _activate(vault, turn=TURN, max_chars=8000)
+
+    assert [item["text"] for item in reply["standing_rules"]["items"]] == [rule]
+    assert mine in [item["text"] for item in reply["positions"]["items"]]
+
+
 def test_a_unit_that_is_both_a_position_and_a_rule_is_framed_once_as_a_position(vault: Path, maps: pytest.MonkeyPatch) -> None:
     mine = "I prefer a slow glaze cool after every firing."
     _schedule(vault, SCHEDULE + f"\n## Decision\n- category: preference\n- id: mine\n\n{mine}\n")

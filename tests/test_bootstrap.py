@@ -12,6 +12,7 @@ from starlette.testclient import TestClient
 from evermatter import commands, entity_types, memory_refs, semantic_authoring, server, workflow_skills
 from evermatter.__main__ import main
 from evermatter.capabilities import ActiveSurfaceDescriptor, active_surface
+from evermatter.vocabulary import registry as vocabulary_registry
 
 
 def _tool_names(mcp) -> set[str]:
@@ -431,7 +432,9 @@ def test_bootstrap_profiles_project_profile_aware_semantic_authoring_contract(
     assert compact["portable_categories"]["aliases"] == (
         full["portable_categories"]["aliases"]
     )
-    assert len(full["portable_categories"]["core_keys"]) == 16
+    assert set(full["portable_categories"]["core_keys"]) == {
+        entry.key for entry in vocabulary_registry.pack_entries("categories.yaml")
+    }
 
     # Restoring both explanatory sections reconstructs the full contract.
     reconstructed = json.loads(json.dumps(compact))

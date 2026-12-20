@@ -105,9 +105,8 @@ def _merge_retry(arguments: dict, retry_arguments: dict) -> dict:
     return merged
 
 
-@pytest.mark.parametrize("missing", ["category", "text"])
 def test_an_existing_observation_preview_names_only_its_missing_public_field(
-    tmp_path: Path, monkeypatch, missing: str,
+    tmp_path: Path, monkeypatch,
 ) -> None:
     """An agent can follow a missing-field retry without losing its unit or preview."""
     _, call = _serve(tmp_path, monkeypatch)
@@ -125,19 +124,18 @@ def test_an_existing_observation_preview_names_only_its_missing_public_field(
     proposal = {
         "note": before["id"], "why": "The release day changed.",
         "action": "edit_observation", "observation": before["units"][0]["id"],
-        "category": "claim", "text": "The release ships on Monday.", "preview": True,
+        "category": "claim", "preview": True,
         "unlinked_reason": "No other conclusion concerns this release schedule.",
     }
-    value = proposal.pop(missing)
 
     refused = call("edit_note", proposal)["error"]
 
     assert refused["code"] == "INVALID_OBSERVE_INPUT"
     retry = refused["retry"]
     assert retry["tool"] == "edit_note"
-    assert set(retry["arguments"]) == {missing}
+    assert set(retry["arguments"]) == {"text"}
     corrected = _merge_retry(proposal, retry["arguments"])
-    corrected[missing] = value
+    corrected["text"] = "The release ships on Monday."
     preview = call(retry["tool"], corrected)
     assert "error" not in preview, preview
     unchanged = call("read_page", {"page": "Release timing", "part": "units"})

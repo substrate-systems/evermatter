@@ -2257,6 +2257,8 @@ def type_tag(annotation: object) -> str:
         non_none = [a for a in typing.get_args(annotation) if a is not type(None)]
         if len(non_none) == 1:
             return type_tag(non_none[0])
+        if len(non_none) == 2 and str in non_none and list[str] in non_none:
+            return "str_or_list"
         return "json"
     if annotation is bool:
         return "bool"
