@@ -156,23 +156,24 @@ off certificate checks to make the steps below pass.
 Check all effective policies and memberships for the server, including
 overlapping groups. Verify that the public address refuses or drops TCP 6443.
 Where available, repeat the negative probe from an authorised non-administrator peer.
-Use the read command from the workstation check. On a native route, run
-the following checks in a shell without `HTTPS_PROXY` or `https_proxy`.
+Use the read command from the workstation check. Keep its environment
+settings so local preferences cannot override the verified route.
 
 1. Let the workstation tooling install the kubeconfig with mode `600`, owned by the workstation user; other users cannot read it.
-2. Set `READER_KUBECONFIG` to the installed file's path, then select it; routine commands then use the reader, not `~/.kube/config`.
+2. Set `READER_KUBECONFIG` to the installed file's path. The checks below select this file explicitly.
 
 ```bash
 export READER_KUBECONFIG=<path of the installed reader kubeconfig>
-export KUBECONFIG="${READER_KUBECONFIG:?}"
 ```
 
-3. Check the reader from the operator's machine. Each check prints nothing and exits 0.
+3. Check the reader from the operator's machine. Expect exit 0 only after every refusal returns `no`.
 
 <!-- rehearsed: check-reader -->
 ```bash
 (
 set -euo pipefail
+unset KUBECONFIG HTTPS_PROXY https_proxy
+export KUBERC=off
 reader() { kubectl --kubeconfig "$READER_KUBECONFIG" "$@"; }
 test "$(stat -c '%a %U' "$READER_KUBECONFIG")" = "600 $(id -un)"
 test "$(reader auth whoami -o jsonpath='{.status.userInfo.username}')" = system:serviceaccount:exomem-platform:exomem-routine-reader
@@ -181,8 +182,11 @@ reader get pods --all-namespaces >/dev/null
 # A subresource needs --subresource: `can-i create pods/exec` asks about a pod
 # named "exec".
 while read -r -a check; do
-  if reader auth can-i "${check[@]}" --all-namespaces >/dev/null; then
+  if answer=$(reader auth can-i "${check[@]}" --all-namespaces); then
     echo "routine reader can ${check[*]}" >&2
+    exit 1
+  elif [[ $? != 1 || "$answer" != no ]]; then
+    echo "could not verify denial for ${check[*]}" >&2
     exit 1
   fi
 done <<'CHECKS'
