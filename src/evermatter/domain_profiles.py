@@ -54,14 +54,15 @@ def _about(root: Path, caller: Any) -> str:
     save = ""
     if not caller.restricted:
         save = (
-            "Wait for their reply before saving automatically, even under silent capture. "
-            "Never save a declined line. "
+            "Save nothing in the turn you offer it, even under silent capture, and never save a declined line. "
         )
         categories = context_roles.projection_categories(context_roles.load_roles(root), "curation")
         if categories:
             save += (
-                "If they move on in a later turn without answering, save their stated goal only as that domain's capture setting "
-                "allows. Use `create_note` for a compiled note with the domain in `fields.topics` (tags do not count) "
+                # The move-on turn is an instruction, not a limit: read as a limit, agents kept waiting forever.
+                "When their next message moves on without answering, save the goal they stated in that turn as the "
+                "domain's capture setting says (under silent, without asking). Use `create_note` for a compiled note "
+                "with the domain in `fields.topics` (tags do not count) "
                 f"and a goal unit in one of these categories ({', '.join(sorted(categories))}). "
             )
     return (

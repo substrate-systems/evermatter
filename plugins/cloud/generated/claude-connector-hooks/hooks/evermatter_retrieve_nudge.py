@@ -197,8 +197,8 @@ _MCP_ACTIVATION_TAIL = (
 # longer hold after a compaction, so this sentence states the rule itself rather than pointing at it.
 _MCP_CAPTURE = (
     "Whatever the task, save lasting facts the user mentions about their aims, priorities, people they know, belongings "
-    "or past at true strength that turn as capture allows, skipping momentary reactions and waiting for a reply "
-    "before automatically saving an offered profile goal."
+    "or past at true strength that turn as capture allows, skipping momentary reactions; a goal you offer as a "
+    "profile line is saved when the profiles block says."
 )
 # The balanced/maximal text; `light` uses `_mcp_activation_text()`.
 _MCP_ACTIVATION = " ".join((_MCP_ACTIVATION_HEAD, _MCP_REPO_TASK, _MCP_CAPTURE, _MCP_ACTIVATION_TAIL))
