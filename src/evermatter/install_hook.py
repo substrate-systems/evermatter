@@ -98,13 +98,12 @@ _CONTINUATION_EVENTS = {
 # prompt once synchronous SessionStart hooks end. Codex runs them after the prompt is submitted and waits for them.
 SESSION_START_FLAG = "--session-start"
 _SESSION_START_CLIENTS = ("claude", "codex")
-# The retrieve hook's question-check entry (`_question_check_item`), on `PreToolUse` for the question tool. Only
-# Claude gets it: Codex has no tested hook on its question tool, and connector-only clients have no hooks.
-QUESTION_CHECK_FLAG = "--question-check"
-QUESTION_CHECK_MATCHER = "AskUserQuestion"
-_QUESTION_CHECK_CLIENTS = ("claude",)
-# Each flag marks one entry of the retrieve script, which shares its script and event with other entries.
-_FLAG_KINDS = {"session_start": SESSION_START_FLAG, "question_check": QUESTION_CHECK_FLAG}
+# A retired entry of the retrieve script, on `PreToolUse` for the question tool. No install writes it; every install
+# for Claude removes it (`_retired_items`), so a settings file that an earlier build wrote loses it.
+_RETIRED_QUESTION_CHECK_FLAG = "--question-check"
+# Each flag marks one entry of the retrieve script, which shares its script and event with other entries. The
+# retired flag stays listed so that no current entry matches, and so replaces, the retired one by script alone.
+_FLAG_KINDS = {"session_start": SESSION_START_FLAG, "question_check": _RETIRED_QUESTION_CHECK_FLAG}
 # What an entry's client timeout adds to its hook's own budget: the interpreter start and the imports.
 _ENTRY_STARTUP_ROOM_SECONDS = 3
 DEFAULT_CLIENT = "claude"
@@ -749,22 +748,13 @@ def _session_start_item(
     )
 
 
-def _question_check_item(
-    hook_dir: Path,
-    client: str,
-    home: Path,
-    *,
-    script: str = "evermatter_retrieve_nudge.py",
-    wrapper: str = "evermatter-retrieve-nudge.sh",
-) -> dict:
-    """The retrieve hook's `PreToolUse` entry for the question tool, which checks a question against standing decisions."""
-    from ._hooks import evermatter_retrieve_nudge as retrieve
-
-    item = _flagged_item(
-        "question_check", "PreToolUse", retrieve.QUESTION_CHECK_BUDGET_SECONDS, hook_dir, client, home, script, wrapper
-    )
-    item["matcher"] = QUESTION_CHECK_MATCHER
-    return item
+def _retired_items(hook_dir: Path, client: str, home: Path) -> list[dict]:
+    """The entries no install writes any more, which an install removes from a config an earlier build wrote."""
+    if client != "claude":
+        return []
+    item = _flagged_item("question_check", "PreToolUse", 0, hook_dir, client, home, *_HOOK_SPECS[1][:2])
+    item["matcher"] = "AskUserQuestion"
+    return [item]
 
 
 def _command_basenames(command: str) -> set[str]:
@@ -778,7 +768,7 @@ def _has_client_arg(command: str, client: str) -> bool:
 def _is_matching_entry(hook: dict, item: dict) -> bool:
     command = f"{hook.get('command', '')} {hook.get('commandWindows', '')}"
     if item.get("kind") != "continuation":
-        # The session-start and question-check entries share the retrieve script, and an event, with the refresh and
+        # The session-start and retired question-check entries share the retrieve script, and an event, with the refresh and
         # prompt entries; each flag keeps them from replacing one another. Prompt and refresh entries still replace
         # each other. Only the script name and the flag decide, never the other arguments, so an entry installed
         # under another hook home or mode is still found.
@@ -1489,17 +1479,6 @@ def check_hooks(
                     "config.SessionStart.session_context",
                     "pass" if configured else "fail",
                     f"the session-start fetch is {'configured' if configured else 'not configured'}",
-                )
-
-        if activation_mode == "mcp" and client in _QUESTION_CHECK_CLIENTS:
-            if data is None:
-                unevaluated("config.PreToolUse.question_check")
-            else:
-                configured = _configured_item(data, _question_check_item(hd, client, home))
-                add(
-                    "config.PreToolUse.question_check",
-                    "pass" if configured else "fail",
-                    f"the question check is {'configured' if configured else 'not configured'}",
                 )
 
         continuation_items = _continuation_items(hd, client, home, activation_mode)
@@ -2240,8 +2219,6 @@ def install_hook(
     if specs is _HOOK_SPECS and activation_mode == "mcp":
         if client in _SESSION_START_CLIENTS:
             installed.append(_session_start_item(hook_dir, client, home))
-        if client in _QUESTION_CHECK_CLIENTS:
-            installed.append(_question_check_item(hook_dir, client, home))
     if specs is _HOOK_SPECS:
         _deploy_file(_HOOK_DIR_SRC / _LOCAL_CREDENTIAL_SCRIPT, hook_dir / _LOCAL_CREDENTIAL_SCRIPT)
         _deploy_file(_HOOK_DIR_SRC / _CONTINUATION_SCRIPT, hook_dir / _CONTINUATION_SCRIPT)
@@ -2267,8 +2244,6 @@ def install_hook(
         if client in _SESSION_START_CLIENTS:
             # The session-start entry fetches only in native activation, so another mode prunes it too.
             prior_refresh_items.append(_session_start_item(hook_dir, client, refresh_home))
-        if client in _QUESTION_CHECK_CLIENTS:
-            prior_refresh_items.append(_question_check_item(hook_dir, client, refresh_home))
         for script, wrapper in _RETRIEVE_PREVIOUS_NAMES:
             prior_refresh_items += _refresh_items(
                 hook_dir, client, refresh_home, script=script, wrapper=wrapper
@@ -2284,6 +2259,9 @@ def install_hook(
             except OSError:
                 # The selected mode disables leftover metadata even when safe removal is unavailable.
                 refresh_report["metadata_cleanup"] = "unavailable"
+
+    if specs is _HOOK_SPECS:
+        prior_refresh_items = [*(prior_refresh_items or []), *_retired_items(hook_dir, client, home)]
 
     if activation_mode != "mcp":
         _mark_restart_pending(home / "hooks" if activation_mode else hook_dir)

@@ -1,4 +1,4 @@
 ---
-title: Agents check your decisions before asking you
+title: Assistants check your decisions first
 ---
-In Claude Code, before an agent asks you to choose, it now checks the decisions you have already recorded and applies the one that settles the question instead of asking again.
+Before your assistant asks you to choose between options, it is now told to look up the decisions you have already recorded, and to apply the one that settles the question.

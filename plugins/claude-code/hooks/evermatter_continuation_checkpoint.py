@@ -52,11 +52,6 @@ ACTIVATION_VOCABULARY_DELTA_SUFFIX = ".vocabulary-delta"
 ACTIVATION_VOCABULARY_SHOWN_SUFFIX = ".vocabulary-shown"
 # The retrieve hook's run of timed-out session-context fetches, which holds the fetch back after two in a row.
 ACTIVATION_SESSION_TIMEOUTS_SUFFIX = ".session-timeouts"
-# The retrieve hook's question check keeps two markers per session. Neither is in `_clear_activation_token`: the
-# first records that the service serves a `standing` block, a fact about the service that a compaction does not
-# change; the second records that this user prompt's question was denied, and the next prompt clears it.
-ACTIVATION_STANDING_SUFFIX = ".standing-served"
-ACTIVATION_QUESTION_DENIED_SUFFIX = ".question-denied"
 
 SCHEMA_VERSION = 1
 EVENT_CONTRACT_VERSION = 1

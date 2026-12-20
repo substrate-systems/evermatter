@@ -1088,21 +1088,11 @@ def test_another_mode_removes_the_session_start_fetch(tmp_path, client):
     assert _session_start_entries(settings) == []
 
 
-
-def _flagged_entries(settings: Path, event: str, flag: str) -> list[tuple[dict, dict]]:
-    groups = json.loads(settings.read_text(encoding="utf-8"))["hooks"].get(event, [])
-    return [(g, h) for g in groups for h in g["hooks"] if flag in h["command"].split()]
-
-
-def test_claude_gets_one_question_check_that_outlasts_its_own_budget(tmp_path):
-    """A hook entry timed out before the check's own budget would end the call with no answer either way."""
+def test_the_session_start_entry_outlasts_its_own_budget(tmp_path):
+    """A hook entry timed out before the fetch's own budget would end the call with no answer either way."""
     settings, hooks = tmp_path / "profile" / "settings.json", tmp_path / "hooks"
-    for _ in range(2):
-        installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp")
+    installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp")
 
-    ((group, hook),) = _flagged_entries(settings, "PreToolUse", installer.QUESTION_CHECK_FLAG)
-    assert group["matcher"] == "AskUserQuestion"
-    assert hook["timeout"] > retrieve.QUESTION_CHECK_BUDGET_SECONDS
     ((_, start),) = _session_start_entries(settings)
     assert start["timeout"] > retrieve.SESSION_START_BUDGET_SECONDS
     assert installer.check_hooks(
@@ -1110,49 +1100,19 @@ def test_claude_gets_one_question_check_that_outlasts_its_own_budget(tmp_path):
     )["success"]
 
 
-def test_the_question_check_and_the_session_start_fetch_do_not_replace_each_other(tmp_path):
-    """Both run the retrieve script; only their flags tell them apart, so a reinstall must keep each exactly once."""
+@pytest.mark.parametrize("mode", ["mcp", "working-set"])
+def test_an_install_removes_the_retired_question_check_entry(tmp_path, mode):
+    """An earlier build wrote a `PreToolUse` entry that this build's hook no longer serves; it must not stay behind."""
     settings, hooks = tmp_path / "profile" / "settings.json", tmp_path / "hooks"
     installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp")
-    installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp")
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    (start,) = [h for g in data["hooks"]["SessionStart"] for h in g["hooks"] if "--session-start" in h["command"].split()]
+    retired = {**start, "command": start["command"].replace("--session-start", "--question-check")}
+    data["hooks"]["PreToolUse"] = [{"matcher": "AskUserQuestion", "hooks": [retired]}]
+    settings.write_text(json.dumps(data), encoding="utf-8")
 
-    assert len(_session_start_entries(settings)) == 1
-    assert len(_flagged_entries(settings, "PreToolUse", installer.QUESTION_CHECK_FLAG)) == 1
+    installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode=mode)
 
-
-def test_another_mode_removes_the_question_check(tmp_path):
-    """Without the standing block served the check has nothing to read, and a leftover entry would still run."""
-    settings, hooks = tmp_path / "profile" / "settings.json", tmp_path / "hooks"
-    installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp")
-
-    installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="working-set")
-
-    assert _flagged_entries(settings, "PreToolUse", installer.QUESTION_CHECK_FLAG) == []
-    assert _session_start_entries(settings) == []
-
-
-def test_reinstalling_elsewhere_leaves_no_stale_flagged_entry(tmp_path):
-    """A different hook home changes the command's other arguments; matching by script and flag still finds the old entry."""
-    settings, hooks = tmp_path / "profile" / "settings.json", tmp_path / "hooks"
-    installer.install_hook(
-        hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp", hook_home=tmp_path / "home-a"
-    )
-
-    installer.install_hook(
-        hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp", hook_home=tmp_path / "home-b"
-    )
-    assert len(_flagged_entries(settings, "PreToolUse", installer.QUESTION_CHECK_FLAG)) == 1
-    assert len(_session_start_entries(settings)) == 1
-
-    installer.install_hook(
-        hook_dir=hooks, settings_path=settings, client="claude", activation_mode="working-set", hook_home=tmp_path / "home-c"
-    )
-    assert _flagged_entries(settings, "PreToolUse", installer.QUESTION_CHECK_FLAG) == []
-    assert _session_start_entries(settings) == []
-
-
-def test_codex_gets_no_question_check(tmp_path):
-    settings = tmp_path / "codex" / "hooks.json"
-    installer.install_hook(hook_dir=tmp_path / "hooks", settings_path=settings, client="codex", activation_mode="mcp")
-
-    assert _flagged_entries(settings, "PreToolUse", installer.QUESTION_CHECK_FLAG) == []
+    remaining = json.loads(settings.read_text(encoding="utf-8"))["hooks"].get("PreToolUse", [])
+    assert not [h for g in remaining for h in g["hooks"] if "--question-check" in h["command"].split()]
+    assert len(_session_start_entries(settings)) == (1 if mode == "mcp" else 0)

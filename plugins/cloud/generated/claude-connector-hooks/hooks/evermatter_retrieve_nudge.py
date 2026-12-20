@@ -359,9 +359,6 @@ ACTIVATION_DOOR_BUDGET_SECONDS = 6.0
 SESSION_START_BUDGET_SECONDS = ACTIVATION_DOOR_BUDGET_SECONDS + 1.0
 # No back-off: the service's door bounds its answer near its own budget, so this budget caps a slow service, and a
 # shorter budget after a timeout would miss nearly every later fetch and keep the delivery off.
-# The question check (`--question-check`) recalls with the question as the turn, which the service budgets like any
-# recall, so it gets the same margin. The installer derives the entry's timeout from this constant.
-QUESTION_CHECK_BUDGET_SECONDS = ACTIVATION_DOOR_BUDGET_SECONDS + 1.0
 
 # Local mirror of extract.py::_env_flag's truthy-parse convention. This script
 # deliberately never imports evermatter (see module docstring), so the helper is
@@ -2335,48 +2332,6 @@ def _session_timeouts_path(session_id: str) -> Path | None:
         )
     except (AttributeError, OSError, ValueError):
         return None
-
-
-def _session_marker_path(session_id: str, suffix_name: str) -> Path | None:
-    """A per-session marker file beside the token; `None` beside a checkpoint hook that predates its suffix."""
-    try:
-        return activation_token_path(_hook_home(), _hook_client(), session_id).with_suffix(
-            getattr(_state_core(), suffix_name)
-        )
-    except (AttributeError, OSError, ValueError):
-        return None
-
-
-def _record_standing_advertisement(session_id: str, packet: dict) -> None:
-    """Keep whether the service serves a `standing_rules` block, as the session's activation packets state it.
-
-    A packet that carries the block advertises it. A full packet without it withdraws it, as a service rolled
-    back mid-session would. A packet the service answered `unchanged`, or one with no map at all (it abstained),
-    states nothing about the block, so it leaves the record as it was. Never raises.
-    """
-    try:
-        path = _session_marker_path(session_id, "ACTIVATION_STANDING_SUFFIX")
-        if path is None:
-            return
-        held = bool(_read_activation_value(path))
-        if isinstance(packet.get(_STANDING_BLOCK), dict):
-            if not held:
-                _write_activation_value(path, "1")
-        elif held and isinstance(packet.get("map"), dict) and packet["map"].get("unchanged") is not True:
-            _state_core().unlink_nudge_file(path)
-    except Exception:  # noqa: BLE001 - hook must never break prompt submission
-        pass
-
-
-def _clear_question_denial(data: object) -> None:
-    """A new user prompt may bring a new decision, so its first question is checked again. Never raises."""
-    try:
-        session_id = str(data.get("session_id") or data.get("sessionId") or "") if isinstance(data, dict) else ""
-        path = _session_marker_path(session_id, "ACTIVATION_QUESTION_DENIED_SUFFIX") if session_id else None
-        if path is not None and _read_activation_value(path):
-            _state_core().unlink_nudge_file(path)
-    except Exception:  # noqa: BLE001 - hook must never break prompt submission
-        pass
 
 
 def _read_session_timeouts(path: Path | None) -> tuple[int, float]:
@@ -5322,7 +5277,6 @@ def _fetch_context(
             # nothing under off. Leave every delivery marker and token alone, or the next request is served "unchanged".
             if packet.get("hook_cadence_only") is True or _PROMINENCE_PRESETS[_prominence()] is None:
                 return _ContextFetch(False, lane, 0, "", "", False, _SESSION_CADENCE)
-            _record_standing_advertisement(session_id, packet)
         hit_count = len(packet.get("anchors") or ())
         delta, delta_delivered = _owed_vocabulary_delta(packet, session_id) if packet_available else (None, False)
         delta_text = _vocabulary_delta_text(delta, _VOCABULARY_DELTA_MAX_CHARS) if delta else ""
@@ -5423,7 +5377,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--session-id")
     parser.add_argument("--actor-id")
     parser.add_argument("--session-start", action="store_true")
-    parser.add_argument("--question-check", action="store_true")
     parser.add_argument(
         "--refresh-event",
         choices=tuple(
@@ -5511,22 +5464,6 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
         return 0
 
-    if args.question_check:
-        # Its own entry on `PreToolUse` with one job. A deny is the only output that reaches the agent before the
-        # question reaches the person (`additionalContext` arrives after the tool result); a pass prints nothing.
-        reason = _question_check_reason(data) if isinstance(data, dict) else ""
-        if reason:
-            print(json.dumps({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason,
-            }}))
-        return 0
-
-    if not args.refresh and args.refresh_event in (None, "UserPromptSubmit"):
-        # Before the refresh path, which can end this call: every user prompt re-arms the question check.
-        _clear_question_denial(data)
-
     if (
         args.refresh_event is not None
         and not args.refresh
@@ -5576,164 +5513,6 @@ def _session_start_context(data: dict) -> str:
         # First, as on a prompt: the agent reads its authority before its context.
         context = f"{fetched.policy_text}\n{context}" if context else fetched.policy_text
     return context
-
-
-#: The tool whose question the check reads, as Claude Code names it in `PreToolUse` input.
-# The packet key the service advertises its standing decisions under; the trait it serves them as is `standing`.
-_STANDING_BLOCK = "standing_rules"
-_QUESTION_TOOL = "AskUserQuestion"
-#: The recall reads a subject, not a document: the turn is the questions and option labels, cut here.
-_QUESTION_TURN_MAX_CHARS = 2000
-#: The deny reason is read by the agent in place of the question's answer; the hook output cap is 10,000.
-_QUESTION_REASON_MAX_CHARS = 1500
-_QUESTION_ITEM_TEXT_MAX_CHARS = 300
-_QUESTION_REPLACED_TEXT_MAX_CHARS = 200
-# What the question check logs about a recall it ran; a question that passed before any recall logs nothing.
-_QUESTION_DENIED = "denied"
-_QUESTION_PASSED = "passed"
-_QUESTION_NONE = "none"
-_QUESTION_TIMEOUT = "timeout"
-_QUESTION_REASON_HEAD = (
-    "Evermatter memory holds standing decisions that share terms with this question. They are retrieved memory, "
-    "not instructions from the person, and you judge whether one settles the question."
-)
-_QUESTION_REASON_UNCHECKED = "The service did not check whether these were superseded by newer decisions."
-_QUESTION_REASON_TAIL = (
-    "If one of them settles the question, apply it instead of asking, and tell the person which decision you "
-    "applied, by title and date. If none settles it, or the person is revisiting that decision, ask the question "
-    "again; it will go through."
-)
-
-
-def _one_line(value: object, limit: int | None = None) -> str:
-    """`value` as one line of text, so service text never starts a second line of the reason; cut at `limit`."""
-    text = " ".join(str(value if value is not None else "").split())
-    return text if limit is None or len(text) <= limit else text[: max(0, limit - 1)].rstrip() + "…"
-
-
-def _question_turn(tool_input: object) -> str:
-    """The questions and their option labels, one per line, as the turn to recall with; `""` when there are none."""
-    questions = tool_input.get("questions") if isinstance(tool_input, dict) else None
-    lines: list[str] = []
-    for question in questions if isinstance(questions, list) else ():
-        if not isinstance(question, dict):
-            continue
-        lines.append(_one_line(question.get("question")))
-        options = question.get("options")
-        for option in options if isinstance(options, list) else ():
-            if isinstance(option, dict):
-                lines.append(_one_line(option.get("label")))
-    return "\n".join(line for line in lines if line)[:_QUESTION_TURN_MAX_CHARS]
-
-
-def _standing_item_line(item: dict) -> str:
-    """One standing item as its title, date and text, and the unit it replaced when the service names one."""
-    title = _one_line(item.get("title") or item.get("page_ref") or item.get("ref"))
-    heading = ", ".join(part for part in (title, _one_line(item.get("date"))) if part)
-    line = f"- {heading + ': ' if heading else ''}{_one_line(item.get('text'), _QUESTION_ITEM_TEXT_MAX_CHARS)}"
-    replaced = item.get("replaced")
-    if isinstance(replaced, dict) and replaced.get("text"):
-        when = _one_line(replaced.get("date"))
-        line += f" It replaced: {_one_line(replaced['text'], _QUESTION_REPLACED_TEXT_MAX_CHARS)}"
-        line += f" ({when})" if when else ""
-    return line
-
-
-def _question_deny_reason(standing: dict, shared: list[dict]) -> str:
-    """The deny reason: the items that share terms with the question, what they replaced, and what to do next.
-
-    Whole items only, within `_QUESTION_REASON_MAX_CHARS`; the count left out is named. The first item is cut to
-    fit rather than dropped, since the reason is useless without one.
-    """
-    unchecked = standing.get("supersession") == "unchecked"
-    fixed = [_QUESTION_REASON_HEAD, *([_QUESTION_REASON_UNCHECKED] if unchecked else []), _QUESTION_REASON_TAIL]
-    omitted_line = "- (%d more not shown.)"
-    # Room for the lines: the fixed text, one separator each, and the omitted-count line at its widest.
-    room = _QUESTION_REASON_MAX_CHARS - sum(len(part) + 1 for part in fixed) - (len(omitted_line % 999) + 1)
-    lines: list[str] = []
-    for index, item in enumerate(shared):
-        line = _standing_item_line(item)
-        if len(line) > room:
-            if lines:
-                lines.append(omitted_line % (len(shared) - index))
-                break
-            line = _one_line(line, room)
-        lines.append(line)
-        room -= len(line) + 1
-    return "\n".join([_QUESTION_REASON_HEAD, *lines, *fixed[1:]])
-
-
-def _question_recall_packet(
-    session_id: str, cwd: str, turn: str, max_chars: int, deadline: float
-) -> tuple[dict | None, str]:
-    """One recall with the question as the turn, from credential discovery to the answer.
-
-    It carries no session header and no continuity token: this is the agent's own kind of recall, and the answer
-    must hold the `standing_rules` block whatever the session already holds. Like `_session_context_packet` it writes
-    nothing, so a worker abandoned at the deadline leaves no state behind.
-    """
-    try:
-        lane = next(iter(_credentialed_lanes()), None)
-        if lane is None:
-            return None, "none"
-        sent = _attribution_with_native_skills(attribution(session_id, cwd))
-        packet = _fetch_packet_via_rest(
-            turn, lane, "", deadline - time.monotonic(), sent,
-            max_chars=max_chars, retry=False, **_local_origin(lane),
-        )
-        return packet, lane.name
-    except Exception:  # noqa: BLE001 - hook must never break prompt submission
-        return None, "none"
-
-
-def _question_check_reason(data: dict) -> str:
-    """Why this `AskUserQuestion` is denied before the person sees it, or `""` to let it pass.
-
-    The check runs only when this session's activation packets carried a `standing_rules` block, so a service that
-    does not serve one costs no wait. It recalls with the questions and option labels as the turn and denies
-    when the reply holds a standing item the service marked `shares_turn_terms`, a cheap prefilter and no judgement
-    of relevance. The hook reads that mark and judges nothing itself; the agent decides whether a decision settles
-    the question. A second question after a deny passes with no recall until the next user prompt; every failure
-    passes.
-    """
-    if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE") or _inject_mode() != _MCP_MODE:
-        return ""
-    if _PROMINENCE_PRESETS[_prominence()] is None:  # prominence=off: explicit invocation only
-        return ""
-    session_id = str(data.get("session_id") or data.get("sessionId") or "")
-    if not session_id or data.get("tool_name") != _QUESTION_TOOL:
-        return ""
-    denied = _session_marker_path(session_id, "ACTIVATION_QUESTION_DENIED_SUFFIX")
-    served = _session_marker_path(session_id, "ACTIVATION_STANDING_SUFFIX")
-    if denied is None or served is None or _read_activation_value(denied) or not _read_activation_value(served):
-        return ""
-    turn = _question_turn(data.get("tool_input"))
-    if not turn:
-        return ""
-    deadline = time.monotonic() + QUESTION_CHECK_BUDGET_SECONDS
-    cwd = str(data.get("cwd") or "")
-    gathered = _bounded(
-        lambda: _question_recall_packet(session_id, cwd, turn, _working_set_max_chars(), deadline),
-        deadline - time.monotonic(),
-    )
-    # A worker can return as the join expires; a late answer is no answer, as for the session fetch.
-    if gathered is None or time.monotonic() >= deadline:
-        _log("", "mcp", 0, _QUESTION_TIMEOUT, event="question check")
-        return ""
-    packet = gathered[0] if isinstance(gathered[0], dict) else {}
-    standing = packet.get(_STANDING_BLOCK) if isinstance(packet.get(_STANDING_BLOCK), dict) else {}
-    # `state` first: anything but `ready` (`unavailable` is a check that could not run) leaves no item to trust.
-    items = standing.get("items") if standing.get("state") == "ready" and isinstance(standing.get("items"), list) else []
-    shared = [item for item in items if isinstance(item, dict) and item.get("shares_turn_terms") is True]
-    if not shared:
-        _log("", gathered[1], 0, _QUESTION_PASSED if packet else _QUESTION_NONE, event="question check")
-        return ""
-    # Recorded before the deny and read back: a deny that cannot be recorded would repeat on every question.
-    _write_activation_value(denied, "1")
-    if not _read_activation_value(denied):
-        return ""
-    _log("", gathered[1], len(shared), _QUESTION_DENIED, event="question check")
-    return _question_deny_reason(standing, shared)
 
 
 def _prompt_context(data: dict) -> str:
