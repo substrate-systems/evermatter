@@ -216,8 +216,8 @@ class SupplierCreditLedger:
                 (reported_balance,),
             )
 
-    def _reconcile_balance(self, verified_balance: int) -> None:
-        """Set a verified bound while the broker holds its dispatch pause.
+    def reconcile_balance(self, verified_balance: int) -> None:
+        """Set a verified bound while the broker holds its dispatch pause (`SupplierRoute.reconcile_balance`).
 
         The broker must block new reservations and drain in-flight transport before
         reading the provider balance, and keep the pause until this write commits.

@@ -23,7 +23,7 @@ def test_concurrent_requests_cannot_reserve_the_same_last_credit(
     tmp_path: Path, accounts, account_cap, fleet_cap, balance_floor, stop,
 ):
     ledger = SupplierCreditLedger(tmp_path / "credits.sqlite")
-    ledger._reconcile_balance(2)
+    ledger.reconcile_balance(2)
     start = Barrier(2, timeout=5)
 
     def request(index: int) -> str:
@@ -40,7 +40,7 @@ def test_concurrent_requests_cannot_reserve_the_same_last_credit(
 def test_lost_response_stays_reserved_across_restart_and_utc_rollover(tmp_path: Path):
     path = tmp_path / "credits.sqlite"
     ledger = SupplierCreditLedger(path)
-    ledger._reconcile_balance(14)
+    ledger.reconcile_balance(14)
     limits = {"account_cap": 5, "fleet_cap": 5, "balance_floor": 5}
     first = ledger.reserve("account-a", "lost", maximum_charge=5, now=DECEMBER, **limits)
     assert first.state == "reserved"
@@ -55,7 +55,7 @@ def test_lost_response_stays_reserved_across_restart_and_utc_rollover(tmp_path: 
     with pytest.raises(ValueError, match="different charge terms"):
         restarted.reserve("account-b", "lost", maximum_charge=5, now=JANUARY, **limits)
 
-    restarted._reconcile_balance(14)
+    restarted.reconcile_balance(14)
     assert restarted.reserve("account-a", "new", maximum_charge=5, now=JANUARY, **limits).state == "balance_floor"
 
     # A late receipt releases only its surplus and changes the month of the reservation.
@@ -67,7 +67,7 @@ def test_lost_response_stays_reserved_across_restart_and_utc_rollover(tmp_path: 
 
 def test_receipt_replay_cannot_release_surplus_twice(tmp_path: Path):
     ledger = SupplierCreditLedger(tmp_path / "credits.sqlite")
-    ledger._reconcile_balance(9)
+    ledger.reconcile_balance(9)
     limits = {"account_cap": 4, "fleet_cap": 4, "balance_floor": 5, "now": DECEMBER}
     assert ledger.reserve("account-a", "first", maximum_charge=4, **limits).state == "reserved"
     with pytest.raises(ValueError, match="exceeds the reservation"):
@@ -90,7 +90,7 @@ def test_receipt_replay_cannot_release_surplus_twice(tmp_path: Path):
 
 def test_reordered_balance_reports_cannot_restore_capacity(tmp_path: Path):
     ledger = SupplierCreditLedger(tmp_path / "credits.sqlite")
-    ledger._reconcile_balance(30)
+    ledger.reconcile_balance(30)
     limits = {"account_cap": 30, "fleet_cap": 30, "balance_floor": 6, "now": DECEMBER}
     assert ledger.reserve("account-a", "first", maximum_charge=6, **limits).state == "reserved"
 
@@ -108,7 +108,7 @@ def test_unknown_balance_requires_quiesced_reconciliation(tmp_path: Path):
     limits = {"account_cap": 10, "fleet_cap": 10, "balance_floor": 1, "now": DECEMBER}
     ledger.lower_balance(10)
     assert ledger.reserve("account-a", "first", maximum_charge=1, **limits).state == "balance_unknown"
-    ledger._reconcile_balance(10)
+    ledger.reconcile_balance(10)
     with pytest.raises(ValueError, match="integers"):
         ledger.reserve("account-a", "first", maximum_charge=0, **limits)
     assert ledger.reserve("account-a", "first", maximum_charge=2, **limits).state == "reserved"
@@ -116,7 +116,7 @@ def test_unknown_balance_requires_quiesced_reconciliation(tmp_path: Path):
     ledger.settle("first", charged=0)
     ledger.lower_balance(10)
     assert ledger.reserve("account-a", "second", maximum_charge=1, **limits).state == "balance_unknown"
-    ledger._reconcile_balance(1)
+    ledger.reconcile_balance(1)
     assert ledger.reserve("account-a", "second", maximum_charge=1, **limits).state == "balance_floor"
 
 

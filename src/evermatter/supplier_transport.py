@@ -82,7 +82,9 @@ class SupplierTransport:
             raise ValueError("the supplier requires a finite deadline and a nonnegative byte limit")
         target = endpoint + ("?" + urlencode(query) if query else "")
         try:
-            addresses = artifacts.resolve_public_addresses(self._host, 443, deadline=deadline)
+            # Resolve on the supplier's own slots: a deadline lookup would hold the resolver workers
+            # that direct origin fetches share, so a stalled supplier lookup could stop them.
+            addresses = self._wait(lambda: artifacts.resolve_public_addresses(self._host, 443), deadline)
             connection = artifacts._PinnedHTTPSConnection(
                 addresses[0], 443, server_hostname=self._host, timeout=artifacts.remaining_retrieval_timeout(deadline),
             )

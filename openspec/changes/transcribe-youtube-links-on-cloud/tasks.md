@@ -4,12 +4,12 @@
 
 - [ ] 1.1 Coordinate and release the Substrate gateway's supplier grant. Reject stale bindings, ungranted parts and mismatched cursor scope.
 - [ ] 1.2 Set the hosted YouTube row and disabled cell list. Prove an empty list yields a citation and zero supplier calls.
-- [ ] 1.3 Reuse the supplier adapter shape and bound every response. Check missing captions, unknown availability and partial discussions with loopback responses.
+- [x] 1.3 Reuse the supplier adapter shape and bound every response. Check missing captions, unknown availability and partial discussions with loopback responses.
 
 ## 2. Durable state
 
-- [ ] 2.1 Reserve the account and fleet allowance in one transaction. Prove two concurrent calls cannot spend the same credit.
-- [ ] 2.2 Reconcile verified balances after draining dispatch. Prove restart, lost responses, reordered balances and month rollover preserve unresolved charges.
+- [x] 2.1 Reserve the account and fleet allowance in one transaction. Prove two concurrent calls cannot spend the same credit.
+- [x] 2.2 Reconcile verified balances after draining dispatch. Prove restart, lost responses, reordered balances and month rollover preserve unresolved charges.
 - [ ] 2.3 Persist confirmed public parts. Prove expiry and continuation, and refuse cross-account reuse or joins without current proof.
 - [ ] 2.4 Fence the notice path. Prove removal prevents earlier jobs from republishing and verify disable and recovery in a test deployment.
 - [ ] 2.5 Exercise a fleet-sized configuration and same-item burst with loopback suppliers. Verify direct origin admission and cache bounds.
