@@ -1706,14 +1706,18 @@ def test_episode_recaps_hold_the_ceilings_at_ten_and_at_five_hundred(
     _seed_structure(vault)
     _seed_planning(vault)
     _write_collection(vault)
+    now = time.time()
+    pages = sorted((vault / "Knowledge Base").rglob("*.md"))
+    for index, page in enumerate(pages):
+        stamp = now - 10_000 - index * 2
+        os.utime(page, (stamp, stamp))
+    recent = _write_episodes(vault, 10)
+    for index, page in enumerate(recent):
+        stamp = now - 120 + index
+        os.utime(page, (stamp, stamp))
+    newest = recent[-1]
 
-    def _measure() -> tuple[dict, _FilesystemCalls]:
-        now = time.time()
-        pages = sorted((vault / "Knowledge Base").rglob("*.md"))
-        for index, page in enumerate(pages):
-            os.utime(page, (now - 10_000 - index * 2, now - 10_000 - index * 2))
-        newest = sorted((vault / "Knowledge Base" / "Sources" / "Episodes").glob("*.md"))[-1]
-        os.utime(newest, (now - 60, now - 60))
+    def _measure() -> tuple[list[str], _FilesystemCalls]:
         _warm_activation(vault, warm_managed_cell)
         _drain_background_walks()
         _fresh_projection(vault)
@@ -1723,15 +1727,18 @@ def test_episode_recaps_hold_the_ceilings_at_ten_and_at_five_hundred(
             calls.install(patch)
             packet = commands.op_activate_context(vault, turn="continue")
         assert scheduled == [], scheduled
-        episodes = [entry for entry in packet["recent_context"] if entry["why"] == "episode"]
-        assert episodes and episodes[0]["path"] == newest.relative_to(vault).as_posix()
-        return packet, calls
+        episodes = [entry["path"] for entry in packet["recent_context"] if entry["why"] == "episode"]
+        assert episodes and episodes[0] == newest.relative_to(vault).as_posix()
+        return episodes, calls
 
-    _write_episodes(vault, 10)
-    _, few = _measure()
-    _write_episodes(vault, 490, start=10)
-    _, many = _measure()
+    few_recaps, few = _measure()
+    # Keep the offered recaps fixed so only the number of older recaps changes.
+    for index, page in enumerate(_write_episodes(vault, 490, start=10)):
+        stamp = now - 20_000 - index * 2
+        os.utime(page, (stamp, stamp))
+    many_recaps, many = _measure()
 
+    assert many_recaps == few_recaps
     for calls in (few, many):
         assert calls.enumerations <= WARM_REQUEST_ENUMERATION_CEILING, calls.report()
         assert calls.total <= WARM_REQUEST_FILESYSTEM_CALL_CEILING, calls.report()
