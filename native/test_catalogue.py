@@ -31,6 +31,15 @@ def test_admitted_candidates_and_scores_survive_replacements_and_withdrawals():
         assert selected.pages == reference.pages
         assert selected.average_length == reference.average_length
         native = catalogue_native.Counts(selected)
+        for word in words:
+            cursor = selected.carry(word)
+            expected_ids = [
+                i for i in sorted(kept, key=lambda i: rows[i][2])
+                if rows[i][5] and not rows[i][7] and not rows[i][8] and word in rows[i][3]
+            ]
+            assert cursor.take(2) == expected_ids[:2]
+            assert cursor.take(len(rows)) == expected_ids[2:]
+            assert not cursor.take(1)
         for minimum in (1, 2):
             tokens = [*rng.choices(words, k=5), "unseen"]
             subset = rng.sample(list(rows), k=31)

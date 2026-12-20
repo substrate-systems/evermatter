@@ -7,6 +7,8 @@ and CLI surfaces. Everything here is stdlib-only, default-on, and soft-fails
 independently — a bug in logging or metrics can never break a tool call, an
 HTTP request, or a mutation.
 
+See the [catalogue read model runbook](runbooks/catalogue-read-model.md) for reader selection, memory budgets and evictions.
+
 ## Files
 
 All under the resolved log directory (`logging_config.resolve_log_dir()`):

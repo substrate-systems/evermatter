@@ -352,6 +352,7 @@ def test_each_fallback_serves_todays_answer_and_counts_its_reason(model_vault, m
     assert status["fallbacks"][reason] >= 1
     if reason == crm.EVICTED:
         assert status["evictions"] == 1
+        assert status["evictions_by_reason"]["process_cap"] == 1
         # The next request reloads it in bulk, and the cap then evicts the other vault.
         settled(model_vault)
         assert crm.pin(model_vault) is not None
@@ -689,7 +690,7 @@ def test_a_commit_to_one_collection_decides_again_only_that_collections_pages(st
 
 @pytest.mark.parametrize("file_manifest", [False, True])
 def test_the_skills_listing_reuses_only_current_verdicts_across_turns_and_saves(store_served, monkeypatch, file_manifest):
-    from evermatter import skills_context, working_set_index
+    from evermatter import capabilities, skills_context, working_set_index
     from evermatter.governance import egress
 
     root = store_served
@@ -734,6 +735,13 @@ def test_the_skills_listing_reuses_only_current_verdicts_across_turns_and_saves(
     else:
         assert not decided and crm.status(root)["skills_listing"]["hits"] == 3
         assert any(item["name"] == "Work" for item in first["items"]), first
+        surface = capabilities.ActiveSurfaceDescriptor("mcp", "product", True, ("read_memory",), tool_shape="public")
+        with capabilities.active_surface(surface):
+            call = capabilities.active_call_text("read_memory", {"path": "<ref>"})
+            public = serve()
+        assert public["items"] == first["items"] and public["generation"] == first["generation"]
+        assert call in public["advice"] and call not in first["advice"]
+        assert not decided and crm.status(root)["skills_listing"]["hits"] == 4
         work = store_rows(root, "SELECT collection_id FROM collections WHERE manifest_path = ?", WORK_MANIFEST)[0][0]
         store_call(root, "record_memory", action="append", collection=work,
                    item={"title": "New crossing", "count": 1}, why="seed")
@@ -771,6 +779,91 @@ def test_the_skills_listing_reuses_only_current_verdicts_across_turns_and_saves(
         assert serve() == linked
         assert decided
         assert crm.status(root)["skills_listing"]["page_changed"] >= 1
+
+
+def test_the_skills_listing_rechecks_pending_conventions_and_release_inputs(store_served, monkeypatch):
+    from evermatter import activation_conventions, layout, skills_context
+    from evermatter.governance import policy
+    from evermatter.vault_store import projector
+
+    root = store_served
+    skill_path = "Knowledge Base/Skills/beacon/SKILL.md"
+    description = "Check the beacon before the first crossing and record its colour in the log."
+    skill = f"---\nname: beacon\ndescription: {description}\ntags: [signal]\n---\n# Beacon\n".encode()
+    store_commit(root, puts=(write.PagePut(skill_path, skill),))
+    _built(root).close()
+    settled(root)
+    # The fixture's other manifest is file-backed and uses the independent live path above.
+    monkeypatch.setattr(skills_context, "_records_manifest_paths", lambda _root: [WORK_MANIFEST])
+
+    def serve(who=None, **kwargs):
+        with request_scope(who or owner_principal()), read.request_snapshot(root):
+            return skills_context.compile_block(root, context_views.CallerView.current(root), **kwargs)
+
+    def count(reason):
+        return crm.status(root)["skills_listing"].get(reason, 0)
+
+    def summaries(block):
+        return {item["name"]: item["summary"] for item in block["items"]}
+
+    original = serve()
+    assert summaries(original)["beacon"] == description
+    assert serve() == original and count("hits") == 1
+    cursor = context_catalogue.read_journal_position(root)
+
+    # An area overlay can move a path selector even when its policy file and the listed pages stay put.
+    inputs = count("inputs_changed")
+    with monkeypatch.context() as membership_revision:
+        membership_revision.setattr(layout, "selector_areas", lambda: layout.Areas(frozenset({"Research"})))
+        assert serve() == original
+        assert count("inputs_changed") == inputs + 1
+    assert serve() == original
+
+    with closing(context_catalogue.ContextCatalogue(root)) as catalogue:
+        folded = catalogue.update(changed=[skill_path], limit=0, prove=False)
+        assert folded["deferred"] == 1 and skill_path in catalogue.pending()
+    assert context_catalogue.read_journal_position(root) == cursor
+    inputs = count("inputs_changed")
+    pending = serve(known_generation=original["generation"])
+    assert pending["state"] == "behind" and "beacon" not in summaries(pending)
+    assert count("inputs_changed") == inputs + 1
+    context_catalogue.fold_paths(root, [skill_path])
+    settled(root)
+    assert serve() == original
+
+    convention_revision = activation_conventions.load_conventions(root).content_hash
+    limit = 40
+    saved = store_call(
+        root, "schema_memory", subject="activation-conventions", operation="save-conventions",
+        proposal={"schema_version": 1, "budgets": {"skill_summary_max_chars": limit}},
+        expected_hash=convention_revision, why="Fit skills into a shorter listing",
+    )
+    # This fixture has no service projector. Finish the save before testing a caller change at one revision.
+    assert not projector.store_thread_runner(root)(lambda owner: projector.drain(root, owner))
+    with read.request_snapshot(root, catch_up=True):
+        assert activation_conventions.load_conventions(root).conventions.budget("skill_summary_max_chars") == limit, saved
+    settled(root)
+    shorter = serve(known_generation=original["generation"])
+    assert shorter["state"] == "ready" and shorter["generation"] != original["generation"]
+    summary = summaries(shorter)["beacon"]
+    assert len(summary) <= limit and summary.endswith("…")
+
+    # Same bytes and settings, a different release leg.
+    inputs = count("inputs_changed")
+    external = serve(EXTERNAL)
+    assert summaries(external)["beacon"] == summary
+    assert count("inputs_changed") == inputs + 1
+    hits = count("hits")
+    assert serve(EXTERNAL) == external and count("hits") == hits + 1
+
+    # Same external caller, a scope edit that now withholds the skill.
+    scope = policy.governance_root(root) / "scopes" / "secret.yaml"
+    scope.write_text(scope.read_text().replace('tags: ["secret"]', 'tags: ["signal"]'), encoding="utf-8")
+    inputs = count("inputs_changed")
+    restricted = serve(EXTERNAL, known_generation=external["generation"])
+    assert restricted["generation"] != external["generation"] and "beacon" not in summaries(restricted)
+    assert count("inputs_changed") == inputs + 1
+    assert summaries(serve())["beacon"] == summary
 
 
 def test_a_warm_task_handle_only_revisits_live_paths(store_served, monkeypatch):
@@ -847,6 +940,14 @@ def test_connections_follow_a_changed_target_in_both_directions_and_keep_the_rea
                     assert (GAMMA, target) in pairs and (target, GAMMA) in pairs
                     assert ((GAMMA, hidden) in pairs) == (who != EXTERNAL)
                     assert (GAMMA, alpha if target == DELTA else DELTA) not in pairs
+                    if who != EXTERNAL:
+                        # Give the shadow one extra target. Only the original reader may decide what the caller sees.
+                        before = crm.status(root)["parity_differences"]
+                        original = [row for path, row in today.items() if path != target]
+                        both = crm.entries_by_path(crm.ParityEntries(original, actual.admitted))
+                        assert links(both) == links(dict(both))
+                        assert crm.status(root)["parity_differences"] == before + 1
+                        assert crm._vault(root).differences[-1]["lane"] == "links"
             assert model.bytes_by_structure()["adjacency"] > 0
 
     check(DELTA)
@@ -935,8 +1036,6 @@ def test_search_ask_and_carry_at_a_held_generation_keep_no_plan_and_decide_no_ke
     model = settled(root)
     decided.clear()
     plans.clear()
-    store._published_verdicts.clear()
-    store._page_signature_maps.clear()
     recall()
     assert settled(root).sequence == model.sequence, "the generation holds across the requests"
     # Each page leg's kept verdicts, by the leg's key component. A live verdict (class 4) is decided per request.
@@ -944,8 +1043,18 @@ def test_search_ask_and_carry_at_a_held_generation_keep_no_plan_and_decide_no_ke
             for path, page_id in model.ids.items() if table.verdict_class(page_id) != crm.LIVE}
     assert kept
     decided.clear()
+    from evermatter import catalogue_statistics
 
+    rebuilt = []
+    build = catalogue_statistics.Corpus.admitted
+
+    def counted(self, paths, scope):
+        rebuilt.append(scope)
+        return build(self, paths, scope)
+
+    monkeypatch.setattr(catalogue_statistics.Corpus, "admitted", counted)
     recall()
+    assert not rebuilt
     assert settled(root).sequence == model.sequence
     # The next request decides only the pages whose verdict is live, and no plan or signature map exists.
     assert set(decided) & kept == set()
@@ -1083,6 +1192,7 @@ def test_live_keys_past_the_bound_drop_the_least_recently_read(store_served, mon
     first, second, third = (crm._table(model, ("leg", ("probe", index), ())) for index in range(3))
     assert first not in model.verdicts.values() and {second, third} <= set(model.verdicts.values())
     assert len(model.verdicts) == 2
+    assert crm.status(store_served)["evictions_by_reason"]["key_count"] == 1
 
 
 def test_search_withdraws_a_frame_when_only_its_parent_becomes_private(store_served, monkeypatch):
@@ -1139,6 +1249,7 @@ def test_a_key_that_exceeds_the_vault_cap_leaves_the_catalogue_and_its_pinned_re
         assert admitted.statistics("kb").pages > 0
         capped = crm.status(root)
         assert capped["key_evictions"] and capped["bytes"] == base["bytes"]
+        assert capped["evictions_by_reason"]["key_bytes"] == capped["key_evictions"]
         assert GAMMA in admitted
     assert crm.pin(root) is model
 
@@ -1211,6 +1322,13 @@ def test_native_ranking_keeps_an_old_reader_on_its_own_generation(store_served, 
             admitted = store._request_admitted_paths(conn, context)
             assert isinstance(admitted, crm.AdmittedSet)
             assert GAMMA in admitted
+            generation = store._snapshot_generation(conn)
+            rows = store._catalogue_rows(conn, generation)
+            expected_rows = store._read_catalogue_state(conn, generation, rows.position, [])
+            assert list(rows.pages.items()) == list(expected_rows.pages.items())
+            assert dict(rows.revisions) == expected_rows.revisions
+            assert not store._catalogue_row_states
+            assert not store._admitted_statistics.get(lexstore._PAGE_STATISTICS)
             for allowed, filters in (
                 (None, {}),
                 ({GAMMA}, {"exclude_navigation": True, "exclude_raw_material": True}),

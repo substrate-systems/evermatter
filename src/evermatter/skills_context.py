@@ -371,12 +371,8 @@ def compile_listing(
     # What this generation offers, held before an unchanged block empties its items: the served-context record keeps
     # it once per generation, and an unchanged response is the first to see a generation that a release left unrecorded.
     offered = [c.item["ref"] for c in (*listed, *named) if c.item["kind"] == vault_skills.KIND_SKILL]
-    if block["items"] or named:
-        block["advice"] = _advice()
-        if named:
-            block["names_advice"] = _names_advice()
-        # Terminal egress decides the whole unit each name comes from, so a name never outlives its page's release.
-        served.extend(candidate.unit() for candidate in named)
+    # Terminal egress decides the whole unit each name comes from, so a name never outlives its page's release.
+    served.extend(candidate.unit() for candidate in named)
     listing = Listing(root, caller, block, served, offered, unlisted, turn_chars)
     if cached is not None:
         if cached.listing != listing._replace(caller=None):
@@ -394,9 +390,13 @@ def _for_session(listing: Listing, known_generation: str | None, behind: bool) -
     elif block["state"] == "ready" and known_generation == block["generation"]:
         # Keep offered refs even when the caller already has this generation.
         block.update(state="unchanged", items=[])
-        for field in ("names", "advice", "names_advice"):
-            block.pop(field, None)
+        block.pop("names", None)
         return listing._replace(served=[])
+    # The same listing can serve tool shapes that spell these calls differently.
+    if block["items"] or block.get("names"):
+        block["advice"] = _advice()
+        if block.get("names"):
+            block["names_advice"] = _names_advice()
     return listing
 
 

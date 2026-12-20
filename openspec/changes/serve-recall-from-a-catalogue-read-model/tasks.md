@@ -16,13 +16,13 @@
   - Proof: the private evidence repeats the probe on the build's base, with owned pages per contributor kind and the share that class 4 makes live.
 - [x] 1.7 Build the verdict bitmaps and the four verdict classes, with the class and the release record's collections stored per page. Decide collection-held verdicts inside `tracks_release`; a decision that records nothing is live. Release records come from two threads: the deciding thread writes the collection records before its store request, and the collection-store thread writes the held records. Carry one witness across both. The deciding thread opens the witness, passes its handle with the store request, and the collection-store thread records into that same witness. The decision does not move into the store request, because that would queue governance work behind store turns. `SnapshotHandle.tracks_release` raises off the snapshot's owner thread, so the shared witness registers through `_RELEASE_READERS` for each thread's connection, scoped to the one request that the collection-store thread serves. A test decides a page whose verdict depends on a held row and checks that the witness holds both the collection record and the held record. It then changes the hold without a `txns` row and checks that the verdict is live, not stale.
   - Proof: a randomized test compares each bitmap with today's `_admits` and `_released` after page, container-parent, collection, held-row and ref-page writes, and a commit to one collection re-decides only its pages.
-- [ ] 1.8 Make the bitmaps the published plan's storage, and keep `_published_verdicts` and `_page_signature_maps` empty while the read model serves.
+- [x] 1.8 Make the bitmaps the published plan's storage, and keep `_published_verdicts` and `_page_signature_maps` empty while the read model serves.
   - Proof: search, ask_memory and carry at a held generation record zero published-plan entries and zero candidate walks.
-- [ ] 1.9 Invalidate keys on policy, grant, registry and alias changes, and cap live keys with an LRU bound. Key owner assignment on the declaration revisions.
+- [x] 1.9 Invalidate keys on policy, grant, registry and alias changes, and cap live keys with an LRU bound. Key owner assignment on the declaration revisions.
   - Proof: a policy change between two requests makes the second decide every page once, and a manifest edit re-decides only its old and new regions.
-- [ ] 1.10 Return the `AdmittedSet` handle from `_task_entries`, and route the text, method, vector and routing lanes to it. Key the vector page-ID array on the matrix identity and the ID epoch.
+- [x] 1.10 Return the `AdmittedSet` handle from `_task_entries`, and route the text, method, vector and routing lanes to it. Key the vector page-ID array on the matrix identity and the ID epoch.
   - Proof: on a second activation at one generation, counters of Python verdict calls and entries built read zero for unchanged pages, and a save before the next activation keeps the dense lane's leads equal to today's.
-- [ ] 1.11 Route `_request_admitted_paths` and the admitted rung's statistics to the key, for search, ask_memory and carry.
+- [x] 1.11 Route `_request_admitted_paths` and the admitted rung's statistics to the key, for search, ask_memory and carry.
   - Proof: a second request at one generation shows no statistics build on each path.
 - [x] 1.12 Build the incremental statistics, the frequency histogram and the `math.fsum` floor.
   - Proof: a commit of one page touches only its terms, and every score stays within D5's tolerance of today's.
@@ -43,11 +43,11 @@
   - Proof: the check fails on a test build that links rusqlite, and passes on the crate.
 - [ ] 2.3 Build the tables, roaring bitmaps, statistics, postings and adjacency behind the Python read model's interface, with the immutable swap.
   - Proof: the Python read model's tests pass against the core.
-- [ ] 2.4 Build the Okapi figures per generation and key, and the admitted rung, carry, title, unit and link calls.
+- [x] 2.4 Build the Okapi figures per generation and key, and the admitted rung, carry, title, unit and link calls.
   - Proof: a randomized test equals the Python read model's candidates exactly and its scores within D5's tolerance, before and after a write.
 - [x] 2.5 Release the GIL for each whole call.
   - Proof: a test runs a call beside a busy Python thread and observes that thread progress during the call.
-- [ ] 2.6 Count bytes per structure, add both caps, set their defaults from the memory model, and drop the replaced Python caches.
+- [x] 2.6 Count bytes per structure, add both caps, set their defaults from the memory model, and drop the replaced Python caches.
   - Proof: a test fills two vaults past the process cap, sees the older one evicted with its reason, and reads today's answer.
 - [ ] 2.7 Build companion wheels per platform without failing the release on a missing one, and report a missing wheel in status.
   - Proof: a release rehearsal without one platform's wheel publishes, and that platform reports the Python read model.
@@ -58,7 +58,7 @@
 
 - [x] 3.1 Cache `vocabulary_delta._additions` before the session filter, keyed and validated as D6 states.
   - Proof: two sessions share one history read across an unrelated save, each gets the rows that today's path gives it, and a registry save rebuilds.
-- [ ] 3.2 Cache `skills_context.compile_listing` before `known_generation`, keyed on its recorded inputs and the listing position as D6 states.
+- [x] 3.2 Cache `skills_context.compile_listing` before `known_generation`, keyed on its recorded inputs and the listing position as D6 states.
   - Proof: a second turn after an unrelated save decides no unit, and a change to each recorded input rebuilds the listing.
 - [x] 3.3 Move the activation index's incremental update onto the follower's changed paths.
   - Proof: a save updates the activation index from the follower with no whole stored-catalogue read.

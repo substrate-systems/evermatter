@@ -1,4 +1,4 @@
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -223,6 +223,20 @@ impl Selected {
         } else {
             raw
         }
+    }
+
+    /// Order only the prefix the lifecycle reader needs. Lexical row IDs are unique in a snapshot.
+    pub(crate) fn carry(&self, token: &str) -> BinaryHeap<Reverse<(i64, u32)>> {
+        let Some(term) = self.snapshot.terms.get(token) else {
+            return BinaryHeap::new();
+        };
+        self.ids
+            .matches(&term.body)
+            .filter_map(|id| {
+                let page = self.snapshot.pages.get(&id)?;
+                eligible(page, true, true).then_some(Reverse((page.rowid, id)))
+            })
+            .collect()
     }
 
     pub(crate) fn term_paths(

@@ -1595,11 +1595,10 @@ def task_candidates(
             return [], [{"role": "task_context", "reason": "budget"}], {}
     from . import working_set_runtime
 
+    by_path = catalogue_read_model.entries_by_path(entries)
     if isinstance(entries, catalogue_read_model.AdmittedSet):
-        by_path = catalogue_read_model.AdmittedEntries(entries)
         allowed: AbstractSet[str] = entries
     else:
-        by_path = {entry.path: entry for entry in entries}
         allowed = (
             catalogue_read_model.ParityPaths(by_path, entries.candidate)
             if isinstance(entries, catalogue_read_model.ParityEntries) else set(by_path)
@@ -2215,12 +2214,18 @@ def read_connections(
         # A restricted store caller's read takes only the rows it is released, so a withheld page's mentions
         # spend none of the derived read's bound.
         with governed_reads(vault_root, purpose=purpose) as governed:
-            neighbors = index.neighbors_for(
-                list(seeds), keep=visible, refuse_unavailable=True, unread=unread,
-                derived_per_seed=per_seed * epistemic_graph.EDGE_INSPECTION_MULTIPLIER, truncated=marks,
-                admits=by_path.__contains__, governed=governed,
-                admission=by_path.admitted if isinstance(by_path, catalogue_read_model.AdmittedEntries) else None,
-            )
+            def read(targets, unavailable, stopped):
+                return index.neighbors_for(
+                    list(seeds), keep=visible, refuse_unavailable=True, unread=unavailable,
+                    derived_per_seed=per_seed * epistemic_graph.EDGE_INSPECTION_MULTIPLIER, truncated=stopped,
+                    admits=targets.__contains__, governed=governed,
+                    admission=targets.admitted if isinstance(targets, catalogue_read_model.AdmittedEntries) else None,
+                )
+
+            if isinstance(by_path, catalogue_read_model.ParityByPath):
+                neighbors = catalogue_read_model.compare_links(vault_root, by_path, read, unread, marks)
+            else:
+                neighbors = read(by_path, unread, marks)
     except epistemic_graph.GraphSnapshotUnavailable:
         # The availability check passed, then the snapshot refused: the graph cannot answer, as when it is unavailable.
         return None
@@ -3358,10 +3363,7 @@ def _graph_lane(
             entries = _task_entries(vault_root, catalogue, None, legs=legs)
     except BudgetExhausted:
         return ()
-    by_path = (
-        catalogue_read_model.AdmittedEntries(entries)
-        if isinstance(entries, catalogue_read_model.AdmittedSet) else {entry.path: entry for entry in entries}
-    )
+    by_path = catalogue_read_model.entries_by_path(entries)
     if not by_path:
         return ()
     try:

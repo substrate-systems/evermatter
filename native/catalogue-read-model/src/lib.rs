@@ -3,10 +3,12 @@
 mod adjacency;
 mod bitmap;
 mod catalogue;
+mod rows;
 mod selection;
 mod statistics;
 
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::Arc;
 
 use pyo3::exceptions::PyValueError;
@@ -169,6 +171,10 @@ impl Selection {
         .map_err(Into::into)
     }
 
+    fn carry(&self, py: Python<'_>, token: &str) -> Carry {
+        py.detach(|| Carry(self.0.carry(token)))
+    }
+
     #[pyo3(signature = (tokens, exclude_navigation=false, exclude_raw=false))]
     fn term_paths(
         &self,
@@ -186,11 +192,29 @@ impl Selection {
     }
 }
 
+/// One stem at a time. Python can reject any page on its live lifecycle check.
+#[pyclass(module = "evermatter_native")]
+struct Carry(BinaryHeap<Reverse<(i64, u32)>>);
+
+#[pymethods]
+impl Carry {
+    fn take(&mut self, py: Python<'_>, count: usize) -> Vec<u32> {
+        py.detach(|| {
+            std::iter::from_fn(|| self.0.pop().map(|Reverse((_, id))| id))
+                .take(count)
+                .collect()
+        })
+    }
+}
+
 #[pymodule(gil_used = false)]
 fn evermatter_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<adjacency::Admission>()?;
     module.add_class::<adjacency::Adjacency>()?;
     module.add_class::<Catalogue>()?;
+    module.add_class::<Carry>()?;
+    module.add_class::<rows::Rows>()?;
+    module.add_class::<rows::Entries>()?;
     module.add_class::<Selection>()?;
     Ok(())
 }

@@ -3505,6 +3505,20 @@ def _mark_active_repair_phase(vault_root: Path, phase: str) -> None:
             _set_repair_progress(key, phase)
 
 
+def release_replaced_rows(key: Path, *, native: bool) -> None:
+    """A fallback can leave state behind. Drop it when a request pins a serving generation."""
+    with _STORES_LOCK:
+        store = _STORES.get(key)
+    if store is not None:
+        with store._term_frequency_cache_lock:
+            store._published_verdicts.clear()
+            store._page_signature_maps.clear()
+            if native:
+                store._catalogue_row_states.clear()
+                store._admitted_statistics.pop(_PAGE_STATISTICS, None)
+                store._admitted_bases.clear()
+
+
 def release_admitted_recall_rows() -> None:
     """Hand back every store's admitted recall rows, catalogue row states and published verdicts.
 
@@ -4968,6 +4982,13 @@ def _framed(path: str, value: bytes) -> bytes:
     encoded = path.encode("utf-8", "surrogatepass")
     # Length framing keeps field and row boundaries unambiguous; each value has a fixed size.
     return len(encoded).to_bytes(8, "big") + encoded + value
+
+
+def _catalogue_row_context(identity: str | None) -> tuple:
+    # The catalogue identity and KB folder name are the inputs to each page identity beyond its bytes and path.
+    key = hashlib.blake2b(f"{identity}\0{managed_root_rel()}".encode(), digest_size=16).digest()
+    clause, params = _excluded_rows_clause(navigation=False, raw_material=True)
+    return key, clause, tuple(params)
 
 
 def _read_catalogue_rows(
@@ -13444,22 +13465,27 @@ class LexicalStore:
             matches = None
             if isinstance(candidate, crm.AdmittedSet) and _native_snapshot(conn, candidate.model):
                 try:
-                    native = candidate.statistics("kb").selection
-                    matches = native.term_paths(stemmed_tokens, exclude_navigation=True, exclude_raw=True)
+                    matches = candidate.statistics("kb").selection
                 except (ValueError, OverflowError, TypeError):
                     crm.note_engine_error(self.vault_root)
 
             scanned = 0
 
+            def carry_rows(model, cursor):
+                # Stop after enough live approvals. Only this prefix crosses from the native table.
+                while ids := cursor.take(max(1, limit + 1)):
+                    for page_id in ids:
+                        row = model.pages.get(page_id)
+                        yield row.path, row.status
+
             def counts(selection, postings):
                 nonlocal scanned
                 frequencies: dict[str, int] = {}
                 paths: dict[str, tuple[str, ...]] = {}
-                for index, token in enumerate(stemmed_tokens):
+                for token in stemmed_tokens:
                     bounded: list[str] = []
                     if postings is not None:
-                        model = selection.model
-                        rows = ((path, model.pages.get(model.ids[path]).status) for path in postings[index])
+                        rows = carry_rows(selection.model, postings.carry(token))
                     else:
                         rows = conn.execute(
                             f"SELECT p.path, p.status FROM {_fts_pages(conn)} "
@@ -13710,7 +13736,19 @@ class LexicalStore:
         Inside a `stopping_at_budget(bound_waits=True)` scope both fills end at the request's deadline
         (`_bounded_fill`).
         """
+        from . import catalogue_read_model as crm
+
         position = _journal_position(conn)
+        if crm.mode() == crm.NATIVE and conn.in_transaction and self._reads_store():
+            from .vault_store import read as store_read
+
+            view = store_read.snapshot_for_connection(conn)
+            if view is not None and view.memo is store_read.request_memo(self.vault_root):
+                model = crm.pin(self.vault_root)
+                if model is not None and crm.uses_native(model) and model.generation.lexical == position:
+                    rows = model.corpus.rows(generation, position)
+                    if rows is not None:
+                        return rows
         key = (generation, position)
         with self._term_frequency_cache_lock:
             held = self._catalogue_row_states.get(key)
@@ -13764,14 +13802,7 @@ class LexicalStore:
     ) -> _CatalogueRows:
         """The state at `generation` and `position`: patched from the newest of `bases` that the journal vouches
         for, or read whole."""
-        raw_clause, raw_params = _excluded_rows_clause(navigation=False, raw_material=True)
-        # The catalogue identity and the KB folder name are the only inputs of a page's text beyond its
-        # bytes and path (see `_page_identity`); they key every identity, so a change of either reads as
-        # every page changed.
-        key = hashlib.blake2b(
-            f"{dict(generation[1:]).get('catalog_identity')}\0{managed_root_rel()}".encode(), digest_size=16
-        ).digest()
-        context = (key, raw_clause, tuple(raw_params))
+        context = _catalogue_row_context(dict(generation[1:]).get("catalog_identity"))
         indexed = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fts'"
         ).fetchone() is not None

@@ -62,9 +62,90 @@ def _rows(
 
 
 @dataclass(frozen=True, slots=True)
+class Entries(Mapping[str, tuple]):
+    """Task entries at the context journal position. Only a decided page needs Python objects."""
+
+    table: Any
+
+    def patched(self, grouped: Mapping[str, tuple], changed: Iterable[str]) -> Entries:
+        return Entries(self.table.patch([
+            (path, [(e.entry_id, e.anchor_kind, e.ref, e.title, e.status, e.kind) for e in grouped.get(path, ())])
+            for path in changed
+        ]))
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.table.paths())
+
+    def __len__(self) -> int:
+        return self.table.count()
+
+    def __getitem__(self, path: str) -> tuple:
+        from .context_catalogue import TaskEntry
+
+        rows = self.table.rows_for(path)
+        if rows is None:
+            raise KeyError(path)
+        return tuple(TaskEntry(entry_id, kind, path, *fields) for entry_id, kind, *fields in rows)
+
+
+@dataclass(frozen=True, slots=True)
+class _Rows(Mapping[str, tuple]):
+    """A view of the current native table for the readers that still request catalogue rows."""
+
+    table: Any
+    revisions: bool = False
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.table.paths(self.revisions))
+
+    def __len__(self) -> int:
+        return self.table.count(self.revisions)
+
+    def __getitem__(self, path: str) -> tuple:
+        from .lexstore import _framed, _PageRow
+
+        if self.revisions:
+            revision = self.table.revision(path)
+            if revision is None:
+                raise KeyError(path)
+            return revision, _framed(path, revision.encode())
+        row = self.table.page(path)
+        if row is None:
+            raise KeyError(path)
+        identity = bytes(row[5]) if row[5] is not None else None
+        return _PageRow(*row[:5], identity, _framed(path, identity) if identity is not None else None, *row[6:])
+
+
+def _metadata(conn, table=None, context=None, changed=None):
+    from .lexstore import _catalogue_row_context, _read_catalogue_rows
+
+    identity = conn.execute("SELECT value FROM meta WHERE key = 'catalog_identity'").fetchone()
+    current = _catalogue_row_context(identity[0] if identity else None)
+    if current != context:
+        table, changed = companion().Rows(), None
+    pages, revisions = _read_catalogue_rows(conn, None if changed is None else list(changed), current, True)
+    updates = []
+    for path in pages.keys() | revisions.keys() if changed is None else changed:
+        page = pages.get(path)
+        fields = (*page[:6], *page[7:]) if page is not None else None
+        revision = revisions.get(path)
+        updates.append((path, fields, revision[0] if revision is not None else None))
+    return table.patch(updates), current
+
+
+@dataclass(frozen=True, slots=True)
 class Corpus:
     index: Any
     exclusions: tuple
+    metadata: Any
+    context: tuple
+
+    def rows(self, generation, position):
+        from .lexstore import _catalogue_row_context, _CatalogueRows
+
+        if self.context != _catalogue_row_context(dict(generation[1:]).get("catalog_identity")):
+            return None
+        return _CatalogueRows(generation, position, self.context, _Rows(self.metadata), _Rows(self.metadata, True))
 
     @classmethod
     def load(cls, conn: sqlite3.Connection, ids: Mapping[str, int]) -> Corpus:
@@ -82,17 +163,19 @@ class Corpus:
                 foreground_priority.yield_in_bulk()
         if batch:
             index = index.patch([], batch)
-        return cls(index, exclusions)
+        return cls(index, exclusions, *_metadata(conn))
 
     def bytes_by_structure(self) -> dict[str, int]:
-        return self.index.bytes_by_structure()
+        return {**self.index.bytes_by_structure(), "page_metadata": self.metadata.bytes_used()}
 
     def patched(self, conn: sqlite3.Connection, ids: Mapping[str, int], changed: frozenset[str]) -> Corpus:
         if not changed:
             return self
         removed = [ids[path] for path in changed if path in ids]
         additions = list(_rows(conn, ids, self.exclusions, changed))
-        return Corpus(self.index.patch(removed, additions), self.exclusions)
+        return Corpus(
+            self.index.patch(removed, additions), self.exclusions, *_metadata(conn, self.metadata, self.context, changed),
+        )
 
     def admitted(self, paths: Any, scope: str) -> Counts:
         return Counts(self.index.admit(list(paths.page_ids()), scope == "vault"))
