@@ -472,6 +472,12 @@ without that, the next alternate selection regenerates the deployed file and the
 hooks return. The local state is inert afterward and can be deleted
 independently.
 
+A Claude Code profile that enables the Evermatter plugin already gets these hooks
+from the plugin, so `install-hook` and the managed-upgrade refresh add none to
+its `settings.json` and remove the entries an earlier install put there, which
+would otherwise run each hook twice. Their reports say so and name the plugin
+and the count removed.
+
 Codex reads repository instructions from `AGENTS.md`. Put the instruction block
 there, or keep an equivalent policy. Restart Codex sessions after changing MCP
 or hook config.

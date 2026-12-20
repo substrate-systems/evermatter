@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import client_config
+from evermatter import client_config, install_hook
 from evermatter import package_skills as package_module
 from evermatter._hooks import evermatter_sign_in_notice as sign_in_notice
 
@@ -215,6 +215,18 @@ def test_every_marketplace_rename_ends_at_a_listed_plugin() -> None:
             assert name not in seen, f"rename chain from {old_name!r} loops at {name!r}"
             seen.add(name)
         assert name in listed, f"rename chain from {old_name!r} ends at unlisted {name!r}"
+
+
+def test_install_hook_knows_every_plugin_name_the_marketplace_fixes() -> None:
+    """`install-hook` leaves the hooks to an enabled plugin it names, so a plugin it misses runs them twice.
+
+    The marketplace file fixes the names (its plugins and its `renames`); the installer keeps its
+    own copy because the wheel ships no marketplace file, and this test keeps the two together.
+    """
+    marketplace = json.loads(MARKETPLACE.read_text(encoding="utf-8"))
+    names = {plugin["name"] for plugin in marketplace["plugins"]} | set(marketplace.get("renames", {}))
+
+    assert set(install_hook._HOOK_PLUGIN_NAMES) == names
 
 
 def test_marketplace_moves_an_installed_exomem_plugin_to_the_evermatter_name() -> None:

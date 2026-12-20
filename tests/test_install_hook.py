@@ -2976,3 +2976,132 @@ def test_codex_hooks_run_without_the_users_python_path(tmp_path: Path) -> None:
     subprocess.run(["sh", "-c", command], input="{}", capture_output=True, text=True, env=env, timeout=60, check=False)
 
     assert not marker.exists()
+
+
+# --- a profile that enables the Evermatter plugin: the plugin carries the hooks ----
+
+
+def _plugin_profile_settings(enabled: dict) -> dict:
+    """A user's settings with a guard and an unrelated Stop hook beside `enabledPlugins`."""
+    return {
+        "theme": "dark",
+        "enabledPlugins": enabled,
+        "hooks": {
+            "PreToolUse": [
+                {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash guard.sh"}]}
+            ],
+            "Stop": [{"hooks": [{"type": "command", "command": "bash other-stop.sh"}]}],
+        },
+    }
+
+
+def _wire_then_set(sp: Path, hd: Path, settings: dict) -> None:
+    """Wire the hooks as an earlier install did, then lay the user's settings over them."""
+    hook_module.install_hook(hook_dir=hd, settings_path=sp)
+    wired = json.loads(sp.read_text(encoding="utf-8"))
+    for event, groups in wired["hooks"].items():
+        settings["hooks"].setdefault(event, []).extend(groups)
+    sp.write_text(json.dumps(settings), encoding="utf-8")
+
+
+def test_install_hook_leaves_the_hooks_to_an_enabled_plugin(tmp_path: Path) -> None:
+    """A profile with the plugin and settings hooks runs every Stop and prompt hook twice.
+
+    The plugin loads its own hooks beside the settings', so an install that wires the same
+    entries again, or leaves the earlier ones, doubles every capture and retrieve nudge.
+    A yadm source that keeps the entries brings them back at the next alternate selection.
+    """
+    hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
+    _wire_then_set(sp, hd, _plugin_profile_settings({"evermatter@evermatter": True}))
+    source = tmp_path / "settings.json##os.WSL"
+    source.write_text(sp.read_text(encoding="utf-8"), encoding="utf-8")
+    assert len(_our_entries(json.loads(sp.read_text(encoding="utf-8")))) == _WIRED_CLAUDE_ENTRIES
+
+    result = hook_module.install_hook(hook_dir=hd, settings_path=sp)
+
+    for path in (sp, source):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert _our_entries(data) == [], path
+        assert data["theme"] == "dark"
+        assert data["enabledPlugins"] == {"evermatter@evermatter": True}
+        assert data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "bash guard.sh"
+        assert _stop_cmds(data) == ["bash other-stop.sh"]
+    assert result["wired"] is False
+    assert result["installed"] == []
+    plugin = result["plugin_hooks"]
+    assert plugin["plugin"] == "evermatter@evermatter"
+    assert plugin["removed_entries"] == _WIRED_CLAUDE_ENTRIES
+    assert "carries the capture and retrieve hooks" in plugin["outcome"]
+    assert f"Removed {_WIRED_CLAUDE_ENTRIES} Evermatter hook entries" in plugin["outcome"]
+    assert [row["removed"] for row in plugin["alternates"]] == [_WIRED_CLAUDE_ENTRIES]
+    assert hook_module.install_hook(hook_dir=hd, settings_path=sp)["plugin_hooks"]["removed_entries"] == 0
+
+
+def test_a_profile_without_the_plugin_is_wired_as_before(tmp_path: Path) -> None:
+    """Treating any plugin entry as ours strips the hooks from a profile with nothing to carry them.
+
+    Another plugin, a disabled one and one from another marketplace do not run Evermatter's
+    hooks, so the profile still needs its settings entries.
+    """
+    hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
+    sp.write_text(
+        json.dumps(
+            _plugin_profile_settings(
+                {
+                    "formatter@evermatter": True,
+                    "evermatter@evermatter": False,
+                    "evermatter@elsewhere": True,
+                    "evermatter": True,
+                }
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    result = hook_module.install_hook(hook_dir=hd, settings_path=sp)
+
+    data = json.loads(sp.read_text(encoding="utf-8"))
+    assert result["wired"] is True
+    assert "plugin_hooks" not in result
+    assert len(_our_entries(data)) == _WIRED_CLAUDE_ENTRIES
+    assert "bash other-stop.sh" in _stop_cmds(data)
+    assert any("evermatter-capture-nudge.sh" in command for command in _stop_cmds(data))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="posix permissions only")
+def test_upgrade_refresh_unwires_only_the_profile_that_enables_the_plugin(tmp_path: Path) -> None:
+    """An upgrade refresh that re-runs install-hook on a plugin profile wires the doubled hooks back.
+
+    The refresh finds the profile because its settings still hold our retrieve hook, so it
+    must unwire it and say so, while a profile beside it that has no plugin is refreshed.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    home.chmod(0o700)
+    settings = {}
+    for name, enabled in ((".claude", {"evermatter@evermatter": True}), (".claude-work", {})):
+        profile = home / name
+        profile.mkdir()
+        profile.chmod(0o700)
+        settings[name] = profile / "settings.json"
+        _wire_then_set(settings[name], profile / "hooks", _plugin_profile_settings(enabled))
+        settings[name].chmod(0o600)
+
+    report = hook_module.refresh_wired_profiles(sys.executable, home=home)
+
+    by_path = {entry["settings_path"]: entry for entry in report["profiles"]}
+    carried = by_path[str(settings[".claude"])]
+    assert carried["success"] is True, carried["error"]
+    assert carried["reason"] == "plugin_carries_hooks"
+    assert carried["plugin"] == "evermatter@evermatter"
+    assert carried["removed_entries"] == _WIRED_CLAUDE_ENTRIES
+    assert _our_entries(json.loads(settings[".claude"].read_text(encoding="utf-8"))) == []
+    assert _stop_cmds(json.loads(settings[".claude"].read_text(encoding="utf-8"))) == ["bash other-stop.sh"]
+    plain = by_path[str(settings[".claude-work"])]
+    assert plain["success"] is True, plain["error"]
+    assert plain["reason"] is None and "plugin" not in plain
+    assert len(_our_entries(json.loads(settings[".claude-work"].read_text(encoding="utf-8")))) == _WIRED_CLAUDE_ENTRIES
+    assert report["success"] is True
+    # The unwired profile no longer wires the retrieve hook, so the next upgrade leaves it alone.
+    again = hook_module.refresh_wired_profiles(sys.executable, home=home)
+    assert [entry["settings_path"] for entry in again["profiles"]] == [str(settings[".claude-work"])]

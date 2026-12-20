@@ -4405,6 +4405,9 @@ def _install_hook_main(argv: list[str]) -> int:
             for row in report["clients"]:
                 if row["success"]:
                     result = row["result"]
+                    if result.get("plugin_hooks"):
+                        print(result["plugin_hooks"]["outcome"])
+                        continue
                     destination = result["settings"] or "print-only output"
                     print(f"Installed hooks for {row['client']} into {destination}.")
                     print_alternates(result)
@@ -4437,6 +4440,9 @@ def _install_hook_main(argv: list[str]) -> int:
         print(json.dumps(report))
         return 0
 
+    if report.get("plugin_hooks"):
+        print(report["plugin_hooks"]["outcome"])
+        return 0
     client_label = "Codex" if report["client"] == "codex" else "Claude Code"
     print(f"Installed the KB hook scripts for {client_label}:")
     for item in report["installed"]:
