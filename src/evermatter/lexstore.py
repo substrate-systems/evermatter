@@ -1410,9 +1410,9 @@ def _eligibility_predicate(
 
 def _holds_extra_categories(conn: sqlite3.Connection) -> bool:
     """Whether `conn`'s catalogue has the `unit_categories` table; a catalogue built before it has none."""
-    return conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (UNIT_CATEGORIES,)
-    ).fetchone() is not None
+    from .vault_store import read as store_read
+
+    return store_read.has_unit_categories(conn, UNIT_CATEGORIES)
 
 
 def _extra_category_arm(conn: sqlite3.Connection, *, parents_first: bool = False) -> str | None:

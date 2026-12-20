@@ -119,9 +119,8 @@ def _sqlite_connect_owned(
 ) -> sqlite3.Connection:
     return sqlite3.connect(database, *args, **kwargs)
 
-# Generation16 adds authored resolver targets and ordinary-body dependency presence;
-# rebuild old rows before publishing them.
-SCHEMA_VERSION = 18
+# File graphs must rebuild before a category search can rely on the secondary rows.
+SCHEMA_VERSION = 19
 _ENTITY_MENTION_NAMES = "entity_mention_names"
 #: What an Entity's inbound read says while name walks for its names still run.
 NAME_MENTIONS_PENDING_OUTCOME = (
@@ -14483,9 +14482,9 @@ def extra_category_arm(conn: sqlite3.Connection, *, by_page: bool = False) -> st
     `IN` lets SQLite use both indexes for `primary OR extra`. A correlated `EXISTS` would
     scan every node. Graphs without this table cannot have extra categories.
     """
-    if conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (UNIT_CATEGORIES,)
-    ).fetchone() is None:
+    from .vault_store import read as store_read
+
+    if not store_read.has_unit_categories(conn, UNIT_CATEGORIES):
         return None
     if by_page:
         # Curation bounds the pages. Each chunk needs only its own matches.

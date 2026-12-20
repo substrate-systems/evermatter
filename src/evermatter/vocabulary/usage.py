@@ -76,18 +76,16 @@ def _graph_rows(vault_root: Path, sql: str, *, semantic: bool = False) -> list[t
     if connection is None:
         return refusal[0] if refusal else "graph_unavailable"
     try:
-        if semantic:
-            from ..vault_store import read as store_read
+        from ..vault_store import read as store_read
 
+        if semantic:
             # Decision read: the count removes a category on zero, so it never serves a page the pass has not
             # reached; the failure below is the report that the count is unknown.
             store_read.require_current_parser(connection, exact=True)
         sources = {name: trusted_source(connection, name) for name in _GRAPH_FIELDS}
         sources[UNIT_CATEGORIES] = (
             trusted_source(connection, UNIT_CATEGORIES)
-            if connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (UNIT_CATEGORIES,)
-            ).fetchone()
+            if store_read.has_unit_categories(connection, UNIT_CATEGORIES)
             # A snapshot from before the table holds no unit with a second category.
             else "(SELECT NULL AS path, NULL AS node_key, NULL AS position, NULL AS category_key WHERE 0)"
         )

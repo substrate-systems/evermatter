@@ -975,7 +975,9 @@ def test_moving_a_target_refreshes_other_pages_relations_files(served, writer): 
     moved_artifact = served / relationship_files.path_for(moved)
     assert not beta.exists() and moved_artifact.exists()
     catalogue = reserved_paths._published_identity_catalogue(served)
-    assert catalogue.descriptor_for(old_identity) is None
+    # A new relations file can reuse the deleted file's inode. Compare with the names on disk.
+    disk = reserved_paths.IdentityCatalogue.from_vault(served)
+    assert catalogue.descriptor_for(old_identity) == disk.descriptor_for(old_identity)
     assert catalogue.descriptor_for(reserved_paths._lstat_identity(moved_artifact)) == (
         reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
     )

@@ -34,6 +34,7 @@ An inventory of `src/evermatter` at this change's base found 76 places that read
 - An empty element (`[a, , b]`) is an error.
 - A bracket whose text breaks the grammar after splitting stays ordinary Markdown, as today, so workflow rows such as `[take: ]` remain untouched.
 - The canonical rendering writes `", "` between elements.
+- The CLI and REST accept text or an array of strings and retain support for encoded arrays and quoted strings. The adapter rejects other types before a writer can turn a number or an object into an unintended label. A caller with a numeric label must send it as text. A false refusal costs that caller one retry.
 
 **What starts to parse differently:**
 - A compact line whose bracket holds comma-separated valid labels, such as `- [Alice, Bob] met`, becomes a unit. A one-label line such as `- [Alice] met` already is one, so this keeps the grammar consistent.
@@ -118,6 +119,7 @@ Profile lines are budgeted first. Definitions fill what is left of `budgets.prof
 
 - The grammar change raises `semantic_index.PARSER_VERSION`, because a newer parser must not reuse an older parser's interpretation of the same bytes. `STRUCTURAL_FORMAT` does not change.
 - The lexical `SCHEMA_VERSION` does not change. A lexical bump leaves every catalogue behind this build (`vault_store/rederive.py`), so all lexical reads would stop until a full rebuild. The new tables are created with `CREATE TABLE IF NOT EXISTS`. `unit_categories` is created in the shared catalogue DDL (`create_catalogue_schema`), which both the file-mode sidecar setup and the store's owner schema run. `graph_unit_categories` is created in `epistemic_graph.create_row_schema`, which the store's owner schema also runs.
+- File graphs advance to schema 19. An older graph lacks the secondary rows and must rebuild before it can answer a category search. File readers wait for the rebuild even if only one category appears in their vault. Current store readers use the owner version. During an upgrade, they check for each table because the pass creates it before it stamps the version.
 - **Store mode.**
   - The owner schema rises to version 15, `UNIT_CATEGORIES_OWNER_VERSION`, whose pass fills the new rows.
   - `SERVING_OWNER_FLOOR` stays at 13, so answers keep serving during the pass. That holds because every reader of the new rows treats a parent the pass has not reached as unproven (below).
