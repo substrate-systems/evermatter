@@ -225,7 +225,7 @@ A `plan` or `apply` read of the earlier imports that meets a Source page which t
 
 ### Requirement: A stop states what it needs
 
-The filing view's `needs` SHALL be a list of objects, empty unless the stage is `parked`. A free-space stop SHALL give `{need: "free_space", bytes}`: the bytes that the next chunk and reserve need when known, else null. An ended login SHALL give `{need: "login"}`. A read-only cell SHALL give `{need: "read_only"}` and the filer SHALL recheck on a fixed interval. A stop that the cell retries by itself SHALL give no need and say it will try again. Any other stop SHALL give `{need: "support"}`.
+The filing view’s list of `needs` objects SHALL be empty unless `parked`. A space stop SHALL give `{need: "free_space", bytes}` for the next chunk and reserve, with `bytes: null` if unknown. An ended login SHALL give `{need: "login"}`. A read-only vault SHALL give `{need: "read_only"}`. The filer SHALL check it again at fixed intervals. For other automatic retries, the filer SHALL announce the retry and give no need. Other stops SHALL give `{need: "support"}`.
 
 #### Scenario: Filing stops for lack of room
 
@@ -234,7 +234,7 @@ The filing view's `needs` SHALL be a list of objects, empty unless the stage is 
 
 #### Scenario: The cell serves read-only
 
-- **WHEN** a filing call is refused with `CLOUD_CELL_READ_ONLY`
+- **WHEN** a filing call is refused with `VAULT_READ_ONLY` or `CLOUD_CELL_READ_ONLY`
 - **THEN** `needs` holds `read_only`, the filer checks again on its own, and the stage is filed once the cell leaves read-only mode
 
 #### Scenario: A stop that the cell retries by itself
