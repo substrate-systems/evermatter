@@ -11187,6 +11187,7 @@ class EpistemicGraphIndex:
         truncated: set[str] | None = None,
         admits: Callable[[str], bool] | None = None,
         governed: bool = False,
+        admission: Any = None,
     ) -> list[GraphNeighbor]:
         """Typed edges touching `seeds` in both directions, batched over SQL.
 
@@ -11322,19 +11323,34 @@ class EpistemicGraphIndex:
             # These reads only bound the fetch. The checks below hold for every row served, a row
             # that the reader's view re-derived too.
             written = f" AND NOT {derived_edge_sql('e')}{edge_cut}"
+            # The governed statements must apply their own release cut before any row reaches a cache.
+            links = None if governed or admission is None else admission.links_at(store_read.snapshot_for_connection(conn))
+            token = snapshot_cache_token(conn) if links is not None else None
+
+            def _written(direction, seed, other):
+                def load():
+                    return conn.execute(
+                        f"SELECT e.source_path, e.rowid, e.{seed}, n.path, {EDGE_COLUMNS} "
+                        f"FROM {edges} e JOIN {nodes} n ON n.node_key = e.{other} "
+                        f"WHERE e.{seed} IN ({key_placeholders}){written}",
+                        keys,
+                    ).fetchall()
+
+                if token is None:
+                    return load()
+
+                def fetch(selected):
+                    return conn.execute(
+                        f"SELECT e.source_path, e.rowid, e.{seed}, {EDGE_COLUMNS} FROM {edges} e "
+                        "WHERE e.rowid IN (SELECT value FROM json_each(?))",
+                        (json.dumps(list(selected)),),
+                    )
+
+                return links.read(token, direction, keys, admission, unread is not None, load, fetch)
+
             batches = {
-                "outbound": conn.execute(
-                    f"SELECT e.source_path, e.rowid, e.src_key, n.path, {EDGE_COLUMNS} "
-                    f"FROM {edges} e JOIN {nodes} n ON n.node_key = e.dst_key "
-                    f"WHERE e.src_key IN ({key_placeholders}){written}",
-                    keys,
-                ).fetchall(),
-                "inbound": conn.execute(
-                    f"SELECT e.source_path, e.rowid, e.dst_key, n.path, {EDGE_COLUMNS} "
-                    f"FROM {edges} e JOIN {nodes} n ON n.node_key = e.src_key "
-                    f"WHERE e.dst_key IN ({key_placeholders}){written}",
-                    keys,
-                ).fetchall(),
+                "outbound": _written("outbound", "src_key", "dst_key"),
+                "inbound": _written("inbound", "dst_key", "src_key"),
             }
             if derived_per_seed > 0:
                 pinned = store_read.request_memo(self.vault_root) is not None

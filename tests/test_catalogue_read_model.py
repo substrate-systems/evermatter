@@ -804,6 +804,56 @@ def test_a_warm_task_handle_only_revisits_live_paths(store_served, monkeypatch):
     assert not stable.intersection(checked)
 
 
+@pytest.mark.parametrize("engine", [crm.PYTHON, crm.NATIVE])
+def test_connections_follow_a_changed_target_in_both_directions_and_keep_the_reader_cut(
+    store_served, monkeypatch, engine,
+):
+    if engine == crm.NATIVE:
+        pytest.importorskip("evermatter_native")
+    root = store_served
+    monkeypatch.setenv(crm.ENV, engine)
+    alpha = f"{NOTES}/Alpha.md"
+    hidden = f"{NOTES}/Hidden.md"
+    private = page("Hidden", "See [[Gamma]].").replace(b"type: note", b'type: note\ntags: ["secret"]')
+    store_commit(root, puts=(
+        write.PagePut(DELTA, page("Delta")), write.PagePut(hidden, private),
+        write.PagePut(GAMMA, page("Gamma", "See [[Delta]].")),
+    ))
+
+    def check(target):
+        with closing(entries_of(root, settled(root))) as catalogue:
+            model = settled(root)
+            assert crm.uses_native(model) == (engine == crm.NATIVE)
+            for who in (owner_principal(), EXTERNAL):
+                with request_scope(who), read.request_snapshot(root):
+                    caller = context_views.CallerView.current(root)
+                    legs = working_set._admission_legs(root, caller)
+                    today = {entry.path: entry for entry in working_set._todays_task_entries(catalogue, legs)}
+                    actual = crm.AdmittedEntries(working_set._task_entries(root, catalogue, caller))
+
+                    def links(entries, caller=caller):
+                        unread = set()
+                        rows = working_set.read_connections(
+                            root, [GAMMA, target], by_path=entries, visible=caller.visible, per_seed=10,
+                            defer_why=True, unread=unread, purpose=caller.purpose,
+                        )
+                        assert rows
+                        return rows, unread
+
+                    expected = links(today)
+                    assert links(actual) == expected
+                    assert links(actual) == expected
+                    pairs = {(seed, item.target_path) for seed, (items, _) in expected[0].items() for item in items}
+                    assert (GAMMA, target) in pairs and (target, GAMMA) in pairs
+                    assert ((GAMMA, hidden) in pairs) == (who != EXTERNAL)
+                    assert (GAMMA, alpha if target == DELTA else DELTA) not in pairs
+            assert model.bytes_by_structure()["adjacency"] > 0
+
+    check(DELTA)
+    store_commit(root, puts=(write.PagePut(GAMMA, page("Gamma", "See [[Alpha]].")),))
+    check(alpha)
+
+
 def test_a_warm_dense_mask_keeps_the_legacy_membership_after_a_save(store_served):
     import numpy as np
 

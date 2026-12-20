@@ -58,6 +58,17 @@ def test_admitted_candidates_and_scores_survive_replacements_and_withdrawals():
         selected = index.advance(selected, changed, readmit)
 
 
+def test_links_keep_the_pinned_cut_and_leave_unread_reporting_to_the_owner():
+    native = catalogue_native.companion()
+    links = native.Adjacency([(20, 1), (21, 70000), (22, 1), (23, None)])
+    before = native.Admission().patch([], [1])
+    after = before.patch([1], [70000])
+    assert links.admitted(after, False) == [(21, 70000)]
+    assert links.admitted(before, False) == [(20, 1), (22, 1)]
+    assert links.admitted(before, True) is None
+    assert native.Adjacency([(20, 1)]).admitted(before, True) == [(20, 1)]
+
+
 def test_native_ranking_lets_another_python_request_run():
     native = catalogue_native.companion()
     rows = [(i, f"page-{i}", i, ["tree"], [], True, True, False, False) for i in range(8192)]

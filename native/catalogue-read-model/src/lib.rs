@@ -1,5 +1,6 @@
 //! An immutable recall catalogue and its admitted subsets. Python supplies the rows and all release decisions.
 
+mod adjacency;
 mod bitmap;
 mod catalogue;
 mod selection;
@@ -187,6 +188,8 @@ impl Selection {
 
 #[pymodule(gil_used = false)]
 fn evermatter_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<adjacency::Admission>()?;
+    module.add_class::<adjacency::Adjacency>()?;
     module.add_class::<Catalogue>()?;
     module.add_class::<Selection>()?;
     Ok(())

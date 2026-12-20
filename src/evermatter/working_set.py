@@ -31,7 +31,7 @@ import posixpath
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, closing, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import partial
@@ -2176,6 +2176,7 @@ def read_connections(
     for a connection it is about to serve.
     """
     from . import (
+        catalogue_read_model,
         context_catalogue,
         epistemic_graph,
         find,
@@ -2218,6 +2219,7 @@ def read_connections(
                 list(seeds), keep=visible, refuse_unavailable=True, unread=unread,
                 derived_per_seed=per_seed * epistemic_graph.EDGE_INSPECTION_MULTIPLIER, truncated=marks,
                 admits=by_path.__contains__, governed=governed,
+                admission=by_path.admitted if isinstance(by_path, catalogue_read_model.AdmittedEntries) else None,
             )
     except epistemic_graph.GraphSnapshotUnavailable:
         # The availability check passed, then the snapshot refused: the graph cannot answer, as when it is unavailable.
@@ -3338,7 +3340,7 @@ def _graph_lane(
     the caller's view, so a page the caller may not see never takes a slot. An
     unanswering graph serves no connections rather than failing the role.
     """
-    from . import context_catalogue, context_views
+    from . import catalogue_read_model, context_catalogue
 
     seeds = [
         str(getattr(anchor, "path", "") or "")
@@ -3350,15 +3352,16 @@ def _graph_lane(
         return ()
     if budget_exhausted("working_set.graph_connections"):
         return ()
-    indexable = _store_indexable(vault_root)
-    catalogue = context_catalogue.ContextCatalogue(Path(vault_root))
-    by_path = {
-        entry.path: entry
-        for entry in catalogue.task_entries()
-        if entry.path
-        and context_views._admits(entry, visible)
-        and (indexable is None or indexable(entry.path))
-    }
+    legs = _AdmissionLegs(visible, None, None, _store_indexable(vault_root))
+    try:
+        with closing(context_catalogue.ContextCatalogue(Path(vault_root))) as catalogue:
+            entries = _task_entries(vault_root, catalogue, None, legs=legs)
+    except BudgetExhausted:
+        return ()
+    by_path = (
+        catalogue_read_model.AdmittedEntries(entries)
+        if isinstance(entries, catalogue_read_model.AdmittedSet) else {entry.path: entry for entry in entries}
+    )
     if not by_path:
         return ()
     try:

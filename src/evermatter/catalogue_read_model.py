@@ -36,7 +36,13 @@ from typing import Any, NamedTuple
 
 from rpds import HashTrieMap, HashTrieSet
 
-from . import catalogue_listing, catalogue_native, catalogue_statistics, change_journal
+from . import (
+    catalogue_adjacency,
+    catalogue_listing,
+    catalogue_native,
+    catalogue_statistics,
+    change_journal,
+)
 from .governance.principal import owner_local_thread
 
 log = logging.getLogger(__name__)
@@ -230,11 +236,12 @@ class Model:
     # A second publication can advance the derived rows alone while the index still needs the save.
     activation_change: tuple[int, frozenset[str]] | None = None
     listing: catalogue_listing.Cache = field(default_factory=catalogue_listing.Cache, compare=False, repr=False)
+    links: catalogue_adjacency.Cache = field(default_factory=catalogue_adjacency.Cache, compare=False, repr=False)
 
     def base_sizes(self) -> dict[str, int]:
         sizes = {
             "rows": self.row_bytes, "ownership": self.ownership_paths.size,
-            "declarations": 40 * len(self.declarations),
+            "declarations": 40 * len(self.declarations), "adjacency": self.links.bytes_used(),
         }
         if self.corpus is not None:
             sizes.update(self.corpus.bytes_by_structure())
@@ -560,24 +567,28 @@ class _Selection:
     identity: object = field(default_factory=object)
     # A key may serve several lanes. Only the scopes that asked for ranking maintain counts.
     counts: dict[str, _Ranked] = field(default_factory=dict, compare=False)
+    bitmap: Any = field(default=None, compare=False)
 
     def resolved(self, model: Model, kept: HashTrieMap, pending: HashTrieSet) -> _Selection:
         if kept is self.kept:
             return replace(self, pending=pending)
         counts = {}
-        if model.corpus is not None and self.counts:
+        bitmap = self.bitmap
+        if bitmap is not None or self.counts:
             entered = {i for i in self.pending if i in kept}
+            if bitmap is not None:
+                bitmap = bitmap.patch([], list(entered))
             for scope, base in self.counts.copy().items():
                 added = entered - base.live
                 updated = base.update(model, scope, add=added) if added else base.counts
                 counts[scope] = _Ranked(updated, base.live - entered)
-        return _Selection(kept, pending, self.source, counts=counts)
+        return _Selection(kept, pending, self.source, counts=counts, bitmap=bitmap)
 
 
 class AdmittedSet(Set[str]):
     """A request's admitted IDs, with live verdicts applied only to this handle."""
 
-    __slots__ = ("model", "admission_key", "_kept", "_table", "_selection", "_vault", "key")
+    __slots__ = ("model", "admission_key", "_kept", "_table", "_selection", "_vault", "key", "bitmap")
 
     def __init__(
         self, model: Model, key: tuple, selection: _Selection, live: dict[int, Any], table: Verdicts, vault: _Vault,
@@ -590,6 +601,15 @@ class AdmittedSet(Set[str]):
         self._kept = selection.kept.update(live.items()) if live else selection.kept
         # A live page can change membership without moving the generation. The cache key holds no model or proof.
         self.key = (selection.identity, frozenset(live))
+        self.bitmap = selection.bitmap
+        if self.bitmap is not None and live:
+            self.bitmap = self.bitmap.patch([], list(live))
+
+    def links_at(self, view: Any) -> catalogue_adjacency.Cache | None:
+        return self.model.links if view is not None and view.memo.get(_MEMO) is self.model else None
+
+    def recharge(self) -> None:
+        _recharge(self._vault, self.model)
 
     @classmethod
     def _from_iterable(cls, paths: Iterable[str]) -> frozenset[str]:
@@ -625,7 +645,7 @@ class AdmittedSet(Set[str]):
         # Concurrent requests can replace this hint. The figures and the IDs they include travel together.
         with self._table.lock:
             counts[scope] = _Ranked(updated, live)
-        _recharge(self._vault, self.model)
+        self.recharge()
         return updated.statistics()
 
     def entry(self, path: str) -> Any:
@@ -637,7 +657,7 @@ class AdmittedSet(Set[str]):
         # Legacy statistics hold only weak references. Evicting this key also frees its unit indexes.
         with self._table.lock:
             self._table.units[scope] = postings
-        _recharge(self._vault, self.model)
+        self.recharge()
 
     def sql_paths(self) -> str:
         """The sorted path list legacy unit SQL needs, shared at one admission outcome."""
@@ -742,6 +762,8 @@ class Verdicts:
             selection = self.selection
             if selection is not None:
                 sizes["selection"] = 8 * (len(selection.pending) + len(selection.kept))
+                if selection.bitmap is not None:
+                    sizes["selection"] += selection.bitmap.bytes_used()
                 if selection.source is not None:
                     sizes["selection"] += 8 * len(selection.source)
                 for base in selection.counts.copy().values():
@@ -847,7 +869,10 @@ class Verdicts:
                 if affected or isinstance(corpus, catalogue_native.Corpus):
                     updated = base.update(model, scope, remove=affected, following=corpus)
                     counts[scope] = _Ranked(updated, base.live - dropped)
-            following.selection = _Selection(kept, pending, selection.source, counts=counts)
+            bitmap = selection.bitmap
+            if bitmap is not None and removed:
+                bitmap = bitmap.patch(list(removed), [])
+            following.selection = _Selection(kept, pending, selection.source, counts=counts, bitmap=bitmap)
         return following
 
 
@@ -1123,7 +1148,8 @@ def task_entries(
     table = _table(model, slot)
     selection = table.selection
     if selection is None:
-        selection = _Selection(HashTrieMap(), HashTrieSet(model.ids[path] for path in model.entries))
+        bitmap = catalogue_native.companion().Admission() if uses_native(model) else None
+        selection = _Selection(HashTrieMap(), HashTrieSet(model.ids[path] for path in model.entries), bitmap=bitmap)
     if not selection.pending:
         vault = _vault(vault_root)
         if table.selection is not selection:
@@ -1903,7 +1929,7 @@ def _compact(vault: _Vault, model: Model, view: Any) -> None:
             ownership_paths=_ownership_index(vault.root, live),
             changed=frozenset(), moved=frozenset(), row_bytes=_bytes(live, model.entries),
             # A new epoch gives every page a new ID, so no kept verdict names its page any more.
-            verdicts={}, verdicts_lock=threading.Lock(), id_epoch=object(),
+            verdicts={}, verdicts_lock=threading.Lock(), id_epoch=object(), links=catalogue_adjacency.Cache(),
         ))
     with vault.lock:
         vault.compactions += 1
