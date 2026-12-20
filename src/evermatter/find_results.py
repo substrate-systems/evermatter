@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from operator import itemgetter
 from pathlib import Path
 
+from . import recall_request
 from .find_types import ParsedPage, RankingInputs
 from .semantic_blocks import _HEADING_RE as ATX_HEADING
 from .semantic_units import SemanticUnit
@@ -62,7 +63,8 @@ def _window_terms(query_norm: str) -> list[tuple[str, str, tuple[str, ...]]]:
 
 
 def _places(
-    lowered: str, form: str, found: dict[int, int], *, surface: str, stem: str
+    lowered: str, form: str, found: dict[int, int], *, surface: str, stem: str,
+    stem_word: Callable[[str], str],
 ) -> None:
     """Record where `form` starts a verified word of `lowered` (anywhere, for a non-ASCII form).
 
@@ -70,8 +72,6 @@ def _places(
     query's surface word. In-word hits therefore never spend one of the accepted places. Verification
     rejections stay bounded so a page dense in a shared prefix cannot keep the scan busy without bound.
     """
-    from . import bm25 as bm25_module
-
     if not form.isascii():
         start = 0
         while len(found) < WINDOW_MAX_PLACES:
@@ -96,11 +96,14 @@ def _places(
             continue
         end = index + len(form)
         start = end
+        if form == surface and (end == len(lowered) or lowered[end] not in ascii_word):
+            found[index] = end
+            continue
         word_end = end
         while word_end < len(lowered) and word_end - index <= WINDOW_MAX_TERM_CHARS and lowered[word_end] in ascii_word:
             word_end += 1
         word = lowered[index:word_end]
-        if len(word) <= WINDOW_MAX_TERM_CHARS and (word == surface or bm25_module.stem_word(word) == stem):
+        if len(word) <= WINDOW_MAX_TERM_CHARS and (word == surface or stem_word(word) == stem):
             found[index] = word_end
         else:
             rejections += 1
@@ -139,41 +142,48 @@ def query_excerpt(
                 start = lowered.find(phrase)
                 if start >= 0:
                     return _window_text(text, start, start + len(phrase), limit)
+    from .bm25 import stem_word
+
+    terms = recall_request.memo(("excerpt-terms", query_norm), lambda: _window_terms(query_norm))
     places: list[tuple[int, int, int]] = []
     weights: list[float] = []
-    for term, (surface, stem, forms) in enumerate(_window_terms(query_norm)):
+    for term, (surface, stem, forms) in enumerate(terms):
         found: dict[int, int] = {}
         for form in forms:
-            _places(lowered, form, found, surface=surface, stem=stem)
+            _places(lowered, form, found, surface=surface, stem=stem, stem_word=stem_word)
         # Not corpus rarity: the excerpt path holds no corpus statistics in memory, and a lookup per
         # hit would break the find latency budget.
         weights.append(1.0 / len(found) if found else 0.0)
-        places.extend((start, end, term) for start, end in found.items())
+        places.extend((start, end, term) for start, end in found.items() if end - start <= limit)
     if not places:
         return None
-    # Overlapping terms can end in a different order than they start. Admit by end and expire
-    # by start. Within one term the occurrences have both orders in common.
-    places.sort(key=lambda place: place[1])
-    active: list[deque[tuple[int, int]]] = [deque() for _ in weights]
+    # Sweep backwards so a new match is always its term's first. Expire by end, since
+    # overlapping terms can end in a different order than they start.
+    by_end = sorted(places, key=itemgetter(1))
+    places.sort(reverse=True)
+    counts = [0] * len(weights)
+    first_end: dict[int, int] = {}
+    active: dict[int, float] = {}
     best: tuple[float, int, int, int] | None = None
-    right = 0
-    for anchor in sorted({start for start, _, _ in places}):
-        while right < len(places) and places[right][1] <= anchor + limit:
-            start, end, term = places[right]
-            active[term].append((start, end))
-            right += 1
-        score = 0.0
-        count = 0
-        last = anchor
-        for weight, queue in zip(weights, active, strict=True):
-            while queue and queue[0][0] < anchor:
-                queue.popleft()
-            if queue:
-                score += weight
-                count += len(queue)
-                last = max(last, queue[0][1])
-        candidate = (round(score, 9), anchor - last, count, -anchor)
-        if count and (best is None or candidate > best):
+    count = 0
+    for i, (anchor, end, term) in enumerate(places):
+        first_end[term] = end
+        active[term] = weights[term]
+        counts[term] += 1
+        count += 1
+        if i + 1 < len(places) and places[i + 1][0] == anchor:
+            continue
+        while by_end[-1][1] > anchor + limit:
+            _, _, expired = by_end.pop()
+            counts[expired] -= 1
+            count -= 1
+            if not counts[expired]:
+                del first_end[expired], active[expired]
+        score = round(sum(active.values()), 9)
+        if best is not None and score < best[0]:
+            continue
+        candidate = (score, anchor - max(first_end.values()), count, -anchor)
+        if best is None or candidate > best:
             best = candidate
     if best is None:
         return None

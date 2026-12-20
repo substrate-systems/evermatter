@@ -8,7 +8,8 @@ The selector therefore counts matches in the text already available for each hit
 
 The selector uses the ranking tokenizer and checks stems against whole ASCII words.
 It weighs each distinct query word by the reciprocal of its accepted match count.
-A moving window adds and removes matches in source order. A tie favours a smaller span, then more matches, then the earliest start.
+The request tokenizes each query once. A moving window scans backwards so each new match starts its term's shortest span.
+The selector removes matches by end position. A tie favours a smaller span, then more matches, then the earliest start.
 The window starts near the first match and prefers a line boundary. Search keeps the previous fallback if NFKC changes the text or case folding changes its length.
 
 The selector limits the number of terms, their length, the matches per term and the failed stem checks.
