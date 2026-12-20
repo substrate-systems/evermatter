@@ -1565,7 +1565,8 @@ def coverage(vault_root: Path, row: connected_sources.Provider, collection_id: s
         "provider_oldest": _iso(provider_oldest) if provider_oldest is not None else UNKNOWN,
         "stored": stored,
         "skipped": skipped if skipped is not None else UNKNOWN,
-        "skipped_since": state.get("counting_since") or UNKNOWN,
+        # Since when skips are counted, shown only beside a skip: beside zero, models read the date as missing items.
+        **({"skipped_since": state.get("counting_since") or UNKNOWN} if skipped else {}),
         "provider_count": count if count is not None else UNKNOWN,
         "provider_count_read_at": state.get("provider_count_read_at") or UNKNOWN,
         "schedule": source_schedule.status(vault_root, row.key),
@@ -1705,14 +1706,14 @@ def contract() -> dict[str, Any]:
                     "after one refresh now; {} takes the service default; at least 15m. Send it again to resume a "
                     "paused schedule, or schedule: \"off\" to stop it. The personal service's HTTP process runs "
                     "the schedule; coverage.schedule.overdue is true when no process ran a due refresh",
-        "coverage": "every reply, and the first page of a query_records read on the collection, carries coverage; a "
-                    "page read with a cursor says that the first page has it. On a read, coverage.note says in one "
-                    "sentence when the collection is stale or has a gap, and how to fill it: tell the person. Coverage holds the last success and "
-                    "whether it is stale, the newest and oldest stored items, stored, skipped and provider counts, "
-                    "skipped counting the items no file could hold since skipped_since, missing_at_least when the provider "
-                    "counts more, older_history_missing, the schedule, and rows_used "
-                    "against row_limit, which is null when the collection has no row limit. A value with no source "
-                    "is unknown, never 0",
+        "coverage": "every reply that is not a refusal, and the first page of a query_records read on the "
+                    "collection, carries coverage; a page read with a cursor says that the first page has it. On a "
+                    "read, coverage.note says in one sentence when the collection is stale or has a gap, and how to "
+                    "fill it: tell the person. Coverage holds the last success and whether it is stale, the newest "
+                    "and oldest stored items, the stored and provider counts, skipped counting the items no file "
+                    "could hold (since skipped_since, shown when any were), missing_at_least when the provider "
+                    "counts more, older_history_missing, the schedule, and rows_used against row_limit, which is "
+                    "null when the collection has no row limit. A value with no source is unknown, never 0",
         "more_available": "true when the call stopped before the newest items: refresh again",
         "export": "a provider with export_mapping fills older history from its export file: preserve the zip with "
                   "preserve_artifacts archive=members, then start records.import on the connected collection with "

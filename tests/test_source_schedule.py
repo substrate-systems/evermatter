@@ -205,6 +205,8 @@ def test_turning_a_schedule_on_refreshes_now_and_names_the_next_run(service, ori
     assert reply["outcome"] == "refreshed", reply
     shown = reply["coverage"]["schedule"]
     assert (shown["state"], shown["every"]) == ("on", "2h")
+    # Beside zero skips, a "skipped since" date reads to a model as missing listens, so it is left out.
+    assert reply["coverage"]["skipped"] == 0 and "skipped_since" not in reply["coverage"]
     assert shown["next_run"] in reply["message"]
     # Nothing in the reply names the owner it runs as.
     assert "audience" not in json.dumps(reply) and "owner" not in json.dumps(shown)
@@ -419,7 +421,7 @@ def test_an_export_fills_older_history_adds_no_stored_listen_and_its_second_repo
 
     assert reply["outcome"] == "up_to_date" and reply["saved_to_vault"] is True, reply
     assert "now count once (1 marked)" in reply["message"]
-    assert reply["coverage"]["skipped"] == 1  # the export's rejected listen
+    assert reply["coverage"]["skipped"] == 1 and "skipped_since" in reply["coverage"]  # the export's rejected listen
     assert marks(service.root, created["collection"]) == {
         "bare": (None, None), "older": (None, None), "late": (None, None), "relay": (False, "late")}
     again = refresh(service.root, provider=PROVIDER)
