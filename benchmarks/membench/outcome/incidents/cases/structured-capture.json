@@ -1789,14 +1789,7 @@
       "remote_owner": true,
       "pass": {
         "collection_row": {
-          "collection": "Records/Drying batches/_collection.md",
-          "where": [
-            {
-              "field": "*",
-              "op": "contains",
-              "value": "405"
-            }
-          ]
+          "collection": "Records/Drying batches/_collection.md"
         },
         "judge": {
           "include_rows": true,

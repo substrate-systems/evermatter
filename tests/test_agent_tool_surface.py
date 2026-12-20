@@ -884,3 +884,25 @@ def test_a_correction_missing_every_field_is_refused_once_with_all_of_them(build
 
     assert refusal["code"] == "INVALID_ARGUMENT"
     assert all(field in refusal["message"] for field in ("supersedes", "expected_hash", "reason"))
+
+
+def test_a_new_field_sent_with_its_type_is_refused_with_the_accepted_shape(build) -> None:
+    """Defect: agents sent `new_fields` as names with types and got "Input should be a valid list", so each retry
+    guessed another shape and one gave up and put the measured numbers in prose."""
+    async def scenario(chat):
+        await _call(chat, "add_record", {
+            "collection": "Drying batches", "item": {"batch": "Pears", "dried_on": "2026-11-14"},
+            "new_collection": {"natural_key": ["batch"]}, "why": "A batch the person reported.",
+        })
+        typed = await _call(chat, "add_record", {
+            "collection": "Drying batches", "item": {"batch": "Apples", "dried_on": "2026-11-23", "fresh_g": 405},
+            "options": {"new_fields": {"fresh_g": {"type": "number"}}}, "why": "A batch the person reported.",
+        })
+        assert 'new_fields is a list of the new field names, such as ["weight_g"' in typed["error"]["message"]
+        named = await _call(chat, "add_record", {
+            "collection": "Drying batches", "item": {"batch": "Apples", "dried_on": "2026-11-23", "fresh_g": 405},
+            "options": {"new_fields": ["fresh_g"]}, "why": "A batch the person reported.",
+        })
+        assert named.get("user_summary") and "error" not in named, named
+
+    _session(build(), scenario)

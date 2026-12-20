@@ -12592,6 +12592,24 @@ def _tile_pairs(value: Any) -> Any:
 _TilePairs = Annotated[list[list[int]] | None, BeforeValidator(_tile_pairs)]
 
 
+def _new_field_names(value: Any) -> Any:
+    """Refuse a malformed `new_fields` with the accepted form, not a bare type error.
+
+    Agents send names with types ({"weight_g": {"type": "number"}}) and get "Input should be a valid list",
+    which names no fix, so each retry guesses another shape. Each type comes from the row's own value.
+    """
+    if value is None or (isinstance(value, list) and all(isinstance(name, str) for name in value)):
+        return value
+    raise PydanticCustomError(
+        "new_field_names",
+        "new_fields is a list of the new field names, such as [\"weight_g\", \"temp_c\"]; give each field's "
+        "value in the row, and its type comes from that value.",
+    )
+
+
+_NewFieldNames = Annotated[list[str] | None, BeforeValidator(_new_field_names)]
+
+
 def op_read_media(
     vault_root: Path,
     path: str | None = None,
@@ -17406,7 +17424,7 @@ def op_record_memory(
     item_id: str | None = None,
     automatic: bool | None = None,
     new_collection: dict[str, Any] | None = None,
-    new_fields: list[str] | None = None,
+    new_fields: _NewFieldNames = None,
     natural_key: dict[str, Any] | None = None,
     effective_at: str | None = None,
     corrects: str | None = None,

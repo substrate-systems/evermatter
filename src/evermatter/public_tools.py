@@ -1513,7 +1513,7 @@ CONFIRM_PAGE_SAVE = "Confirm a save with read_page, not the file, a search or a 
 
 
 #: One rule for both row writes: a number kept in prose or an untyped object cannot be compared, summed or charted.
-MEASURED_NUMBER_RULE = "Keep each measured number in its own number field named with its unit, not in prose or an open object."
+MEASURED_NUMBER_RULE = "Keep each measured number in its own number field named with its unit; if the collection lacks it, list the name in new_fields. Never in prose or an open object."
 
 
 def _tool(name, title, description, model, effect, translate, routes, *, writes_pages=False, new_content=False,
