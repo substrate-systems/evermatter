@@ -20,6 +20,9 @@ import test_subject_records as ledgers
 from test_activate_context_maps import _activate
 from test_activation_conventions import _override
 from test_collection_row_references import path
+from test_collection_store_derived import DERIVED, _mixed_manifest, derived, finish  # noqa: F401 - the fixture
+from test_collection_store_derived import PATH as DERIVED_PATH
+from test_collection_store_import_exports import MIXED_DOCUMENT, MIXED_MAPPING
 from test_collection_store_writer import create, manifest_path
 from test_collection_store_writer import store as store  # noqa: F401
 from test_context_catalogue import _built
@@ -44,9 +47,9 @@ from evermatter import (
     working_set_index,
 )
 from evermatter import structured_collections as collections
-from evermatter.collection_store import reader_gate
+from evermatter.collection_store import connection, reader_gate
 from evermatter.collection_store.preview import preview_store
-from evermatter.governance import connector_boundary
+from evermatter.governance import connector_boundary, egress
 from evermatter.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
@@ -1008,6 +1011,64 @@ def test_a_file_row_carries_an_edit_id_for_the_unrestricted_owner_alone_and_a_da
                                                     title="Meter readings"))), "Meter readings")
     assert dataset["state"] == "ready" and [row["key"] for row in dataset["rows"]] == ["m-3", "m-2", "m-1"]
     assert not any("id" in row for row in dataset["rows"])
+
+
+UNLINKED = ledgers.FIELDS.replace("person: {type: link}", "person: {type: string}")
+
+
+def limited_ledger(store, monkeypatch, tmp_path, *, linked):
+    """The ledger and the owner through a connector that withholds a scope over notes no row links to: every person
+    page, and so every link, still resolves for that owner."""
+    if linked:
+        build = world(store, monkeypatch, indexes=BY_DAY)
+    else:
+        rows = tuple((label, "Mara", *rest) for label, _, *rest in ledgers.ROWS)
+        build = world(store, monkeypatch, indexes=BY_DAY, fields=UNLINKED, subject="", rows=rows)
+    write_scope(build.root)
+    who = limited_owner(tmp_path, monkeypatch)
+    assert egress.caller_restricted(build.root, principal=who)  # the connector does limit this owner
+    return build, who
+
+
+def test_the_owner_through_a_limited_connector_gets_an_edit_id_on_a_collection_without_a_link_field_and_edits_by_it(
+        store, monkeypatch, corpus_cache_on, tmp_path):
+    """The failure this catches: an id withheld from a limited owner who reads every field and every row whole, or one
+    that its own edit refuses as stale."""
+    build, who = limited_ledger(store, monkeypatch, tmp_path, linked=False)
+    entry = preview(build, who)
+    assert entry["state"] == "ready" and all(row["id"] and row["changed"] for row in entry["rows"])
+    ids = {row["key"]: row["id"] for row in entry["rows"]}
+    # The same whole-row version as the unrestricted owner's.
+    assert ids == {row["key"]: row["id"] for row in tab(served(build.root, packet_of(lead()))[0])["rows"]}
+    with store_call(build, who):
+        noted = commands.op_record_memory(build.root, "update", collection=LEDGER_PATH, item_id=ids["r1"],
+                                          changes={"note": "lunch, split"}, why="correct the note")
+    assert noted["outcome"] == "committed"
+
+
+def test_the_owner_through_a_limited_connector_gets_no_edit_id_on_a_collection_with_a_link_field_whose_links_resolve(
+        store, monkeypatch, corpus_cache_on, tmp_path):
+    """The failure this catches: an id that rests on every link resolving today, which names a version that moves on
+    a link edit the connector would hold back."""
+    build, who = limited_ledger(store, monkeypatch, tmp_path, linked=True)
+    entry = preview(build, who)
+    assert entry["state"] == "ready" and len(entry["rows"]) == 5
+    assert not any({"id", "changed"} & set(row) for row in entry["rows"])
+
+
+def test_a_derived_collections_entry_says_its_ages_are_unknown_and_its_rows_carry_no_edit_id(derived, monkeypatch):
+    """The failure this catches: an imported collection's rows served with no `changed` and no word on why, read as if
+    their ages had been checked, or with an id that no edit accepts."""
+    writer, job = derived("ages", {"samples/mixed.json": MIXED_DOCUMENT}, text=_mixed_manifest(location_key=False),
+                          mapping=MIXED_MAPPING)
+    finish(writer, job)
+    monkeypatch.setattr(connection, "store_path", lambda root: writer.handle.path)
+    packet = digest(writer.root, packet_of(lead(manifest=DERIVED_PATH, ref=f"exomem://memory/{DERIVED}",
+                                                 title="Mixed")))
+    entry = entry_of(packet, "Mixed")
+    assert entry["state"] == "ready" and entry["order"] == "day" and len(entry["rows"]) == 5
+    assert entry["ages"] == records_rows.AGES_UNKNOWN
+    assert not any({"id", "changed"} & set(row) for row in entry["rows"])
 
 
 def test_a_surface_without_the_records_query_gets_no_records_move(store, monkeypatch, corpus_cache_on):
