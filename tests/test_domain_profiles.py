@@ -315,15 +315,6 @@ def _served(packet: dict) -> dict[str, list[str]]:
     return {entry["domain"]: [line["text"] for line in entry["lines"]] for entry in packet["domain_profiles"]["profiles"]}
 
 
-def _without_basis(block: dict) -> dict:
-    """The block with each entry's `basis` dropped. A page's keyword score follows all of its words, the withheld
-    line's included, so a test that compares two pages' blocks for a leak compares what the block says, not that score."""
-    return {
-        **block,
-        **{key: [{k: v for k, v in entry.items() if k != "basis"} for entry in block[key]] for key in ("profiles", "omitted")},
-    }
-
-
 def _basis(packet: dict) -> dict[str, dict]:
     """Each served or omitted profile's `basis`, by domain."""
     block = packet["domain_profiles"]
@@ -756,7 +747,9 @@ def test_a_profile_line_naming_a_hidden_page_is_withheld_without_a_trace(profile
     linked = _activate(profiles_vault, GAMES_TURN, who=_external())
 
     assert _served(plain) == {"games": [RULE["games"]], "media": [RULE["media"]]}
-    assert _without_basis(linked["domain_profiles"]) == _without_basis(plain["domain_profiles"])
+    assert linked["domain_profiles"] == plain["domain_profiles"]
+    # The page's score follows every word, the withheld line's included, so a caller who cannot read a line gets none.
+    assert all("score" not in entry["basis"] for entry in linked["domain_profiles"]["profiles"])
     assert "hidden" not in json.dumps(linked["domain_profiles"])
 
     _profile(profiles_vault, "games", ["games"], f"- [rule] Follow [[{hidden.removesuffix('.md')}]]. ^link\n")
@@ -951,8 +944,9 @@ def test_a_profile_the_turn_is_about_is_not_pushed_out_by_pages_that_only_share_
 
 
 def test_selected_pages_rank_by_score_against_their_floor_and_a_floor_of_zero_ranks_by_score(monkeypatch) -> None:
-    """Defect: the summed ranking put every keyword-selected page above every vector-selected one, and a ranking by
-    score over floor divides by zero for a vault that sets a floor of 0."""
+    """Defect: the summed ranking put every keyword-selected page above every vector-selected one, so an unembedded
+    page's keyword score could push the page the turn is about out of the cap; and a ranking by score over floor
+    divides by zero for a vault that sets a floor of 0."""
     scored = {"a.md": 0.9, "b.md": 0.55, "c.md": 0.4}
     worded = {"b.md": 30.0, "c.md": 9.0, "d.md": 12.0, "e.md": 5.0}
     monkeypatch.setattr(domain_profile_selection, "_semantic_scores", lambda root, pages, vector: scored)
@@ -965,8 +959,9 @@ def test_selected_pages_rank_by_score_against_their_floor_and_a_floor_of_zero_ra
             lexical=domain_profile_selection.LexicalBasis((), object()),
         )
 
-    # b is selected by its cosine alone, so its 30 keyword points neither rank it nor save c, which fell below the floor.
-    assert select(0.5).pages == ("a.md", "d.md", "b.md")
+    # b is selected by its cosine alone, so its 30 keyword points neither rank it nor save c, which fell below the
+    # floor; d, which only the keyword reading scored, ranks after every page selected by meaning.
+    assert select(0.5).pages == ("a.md", "b.md", "d.md")
     assert select(0.5).readings["d.md"] == domain_profile_selection.PageReading(domain_profile_selection.LEXICAL, 12.0, 8.5)
     assert select(0.0).pages == ("a.md", "b.md", "c.md", "d.md")
 

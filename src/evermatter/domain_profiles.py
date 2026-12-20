@@ -227,13 +227,17 @@ class Reading:
         """The touched domains, each followed by its ancestors, nearest first, once each."""
         return _with_ancestors(self.taxonomy, self.touched)
 
-    def basis_of(self, domain: str) -> dict[str, Any] | None:
+    def basis_of(self, domain: str, *, scored: bool) -> dict[str, Any] | None:
         """Why `domain` is in the block, by the first route that reaches it: the turn's selection, the subject, an ancestor.
 
-        None is a domain that no route of this reading reaches.
+        None is a domain that no route of this reading reaches. `scored` is False for a caller from whom egress may
+        withhold a line: a page's score follows all of its words, withheld ones included, so it would let that caller
+        test a withheld word against the turn. Such a caller gets the route and the floor only.
         """
         chosen = self.selected.get(domain)
         if chosen is not None:
+            if not scored:
+                return {"route": chosen.route, "floor": chosen.floor}
             return {"route": chosen.route, "score": round(chosen.score, 3), "floor": chosen.floor}
         if domain in self.subjects or domain in self.cut_subjects:
             return {"route": "subject"}
@@ -347,7 +351,8 @@ def compile_block(
         return block
     inherited_order = [domain for domain in reading.domains() if domain in by_domain]
     order = inherited_order
-    if len(reading.touched) > 1 and egress.unrestricted_source_access(root, purpose=caller.purpose):
+    sees_all = egress.unrestricted_source_access(root, purpose=caller.purpose)
+    if len(reading.touched) > 1 and sees_all:
         direct = (domain for domain in reading.touched if domain in by_domain)
         order = list(dict.fromkeys((*direct, *inherited_order)))
     # A selected or subject domain that a cap cut is admitted like any other, so that a profile the caller cannot read
@@ -414,7 +419,7 @@ def compile_block(
         if entry is None:
             continue
         # After the entry's generation: a changed score alone never resends a profile the caller already holds.
-        basis = reading.basis_of(domain)
+        basis = reading.basis_of(domain, scored=sees_all)
         entry["basis"] = basis
         # A page the caller sees and whose units were admitted: the agent may read it on demand.
         unfit = {"domain": domain, "label": entry["label"], "ref": by_domain[domain][0].ref, "basis": basis}
@@ -445,7 +450,7 @@ def compile_block(
         if entry is not None:
             block["omitted"].append({
                 "domain": domain, "label": entry["label"], "ref": by_domain[domain][0].ref,
-                "basis": reading.basis_of(domain),
+                "basis": reading.basis_of(domain, scored=sees_all),
             })
             pinned.extend(units)
     _define(block, total - used, meanings)
@@ -459,7 +464,7 @@ def compile_block(
     if any(entry["lines"] for entry in block["profiles"]):
         # Before the pin, which keys the block by its digest. An empty or wholly unchanged block says nothing new.
         block["about"] = _about(root, caller)
-    _attribute(block, subjects, frozenset((*reading.subjects, *cut)))
+    _attribute(block, subjects, frozenset((*reading.subjects, *reading.cut_subjects)))
     _pin(root, caller, block, pinned, requires_full_source=order != inherited_order and block["state"] == "ready")
     return block
 

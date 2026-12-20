@@ -77,7 +77,8 @@ def select(
     root: Path, paths: Collection[str], turn: str, turn_vector: Any, *,
     semantic_floor: float, lexical_floor: float, restricted: bool, lexical: LexicalBasis | None = None,
 ) -> Selection:
-    """The pages among `paths` that clear their floor for `turn`, ranked by score against that floor.
+    """The pages among `paths` that clear their floor for `turn`: those selected by meaning first, each group ranked by
+    score against its floor.
 
     A page the vector reading scored is selected only when that score reaches `semantic_floor`, and its keyword score
     neither selects nor ranks it: BM25 grows with the size of the vault, so one incidental shared word can reach
@@ -116,7 +117,9 @@ def select(
             continue
         if reading.score >= reading.floor:
             chosen[path] = reading
-    ranked = sorted(chosen, key=lambda path: (-chosen[path].strength, -chosen[path].score, path))
+    # A page selected by meaning ranks before one selected by words: cosine over its floor is bounded and BM25 over its
+    # floor is not, so one scale would let an unembedded page's keyword score push a page the turn is about out of the cap.
+    ranked = sorted(chosen, key=lambda path: (chosen[path].route != SEMANTIC, -chosen[path].strength, -chosen[path].score, path))
     return Selection(tuple(ranked), LEXICAL if semantic is None else SEMANTIC, {path: chosen[path] for path in ranked})
 
 
