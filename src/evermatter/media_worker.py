@@ -715,6 +715,8 @@ class MediaWorker:
         self._authority_backoff = _FOLLOWER_RECHECK_SECONDS
         self._child_started_at = 0.0
         self._engine_waits: list[_Job] = []
+        #: The thread that writes the boot-time diarization readiness line; None before `start`.
+        self._readiness_thread: threading.Thread | None = None
         #: The rows `requeue_runtime_blocks` handed over, taken one per step, and how many of them
         #: have returned to the queue so far. A deque: the start thread appends while the supervisor pops.
         self._runtime_requeues: collections.deque[_Job] = collections.deque()
@@ -775,9 +777,17 @@ class MediaWorker:
                 threading.Thread(
                     target=extract.prewarm, name="exomem-asr-prewarm", daemon=True
                 ).start()
-            # Boot-time diarization readiness line (cheap: a path check + small JSON
-            # read) — the soft-fail design otherwise hides a broken stack entirely.
-            extract.log_diarization_readiness(self._vault_root)
+            # Boot-time diarization readiness line — the soft-fail design otherwise hides a
+            # broken stack entirely. Its own thread: with profiles enrolled it imports the voice
+            # embedder in a throwaway interpreter, seconds that must not hold this lock or startup.
+            self._readiness_thread = threading.Thread(
+                target=extract.log_diarization_readiness,
+                args=(self._vault_root,),
+                kwargs={"check_embedder": True},
+                name="exomem-diarization-readiness",
+                daemon=True,
+            )
+            self._readiness_thread.start()
 
     def enqueue(
         self,
@@ -4125,6 +4135,8 @@ def run_child(
             prewarm_error = extract.prewarm()
             if isinstance(prewarm_error, asr_runtime.ASRComputeRuntimeError):
                 worker._asr_runtime_failure = f"{type(prewarm_error).__name__}: {prewarm_error}"
+        # No import check here: the parent's line made it under this interpreter, and another would
+        # cost every child start an interpreter that loads torch.
         extract.log_diarization_readiness(vault_root)
         while _parent_alive(parent_pid):
             now = _clock()

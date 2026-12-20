@@ -38,7 +38,7 @@ def test_enroll_self_flag_and_running_average(tmp_path, sample, monkeypatch) -> 
 
     assert rec["samples"] == 2
     assert rec["is_self"] is True  # sticks once set
-    np.testing.assert_allclose(rec["centroid"], [1.0, 2.0, 3.0])  # running average
+    np.testing.assert_allclose(rec["centroid"], np.array([1.0, 2.0, 3.0]) / np.sqrt(14.0))  # running average, unit length
 
 
 def test_enroll_soft_fail_raises(tmp_path, sample, monkeypatch) -> None:

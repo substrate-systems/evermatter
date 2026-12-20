@@ -450,7 +450,7 @@ def test_a_managed_runtime_re_embeds_once_after_the_encoder_changes(encoder, mon
     monkeypatch.setattr(reserved_paths, "identity_catalogue_ready", lambda root: True)
     scheduled: list[str] = []
     monkeypatch.setattr(
-        working_set_runtime, "_schedule_build", lambda root, freshness_stamp="": scheduled.append(freshness_stamp)
+        working_set_runtime, "_schedule_build", lambda root, freshness_stamp="", **_options: scheduled.append(freshness_stamp)
     )
     fake.fingerprint = "fake-model|cls|l2|bbbb"
     fake.encoded.clear()

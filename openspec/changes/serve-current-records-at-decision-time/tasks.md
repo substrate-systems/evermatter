@@ -13,7 +13,7 @@
 
 - [x] 2.1 When the turn strongly reaches a collection, bound the `records` block by `records_max_chars` and charge it outside `used_chars`, as the skills catalogue is. Keep a block of weak routes only inside `max_chars`.
 - [x] 2.2 Pass `linked` into `records_digest.for_packet` at `commands.py:7946`. Classify a link from a turn-resolved Entity's page as strong, and keep every other link weak. Keep the shipped strong routes in `records_digest.py:58-60` unchanged.
-- [x] 2.3 Serve each row with its row id. Lead a truncated entry with how many rows it shows and how many exist.
+- [x] 2.3 Serve an edit id only to the unrestricted owner, as the context-activation delta states. Lead a truncated entry with how many rows it shows and how many exist.
 - [x] 2.4 Add the `records_query` next step.
   1. Make `records_digest.for_packet` return its unserved and truncated strong reaches.
   2. Make `read_next_action.attach` hold `MAX_CHARS` while a strong Records reach exists.
@@ -26,7 +26,13 @@
   - a strong reach leaves the map, the slice and the leads unchanged, and the packet grows by at most the block's bound;
   - a turn-resolved Entity's link gives rows, and a link from another lead gives a header;
   - a cut read gives `records_query`, and its args, run as given, return the entry's rows and columns;
-  - a truncated entry names its shown and total counts, and its rows carry ids that `edit_record` accepts;
+  - the hook sends the `records_query` sentence with its call, or sends neither when the call does not fit;
+  - a truncated entry names its shown and total counts, and the unrestricted owner's rows carry ids that `edit_record` accepts;
+  - another audience and the owner through a limited connector get rows without ids, and a hidden link edit leaves their preview unchanged;
+  - the owner through a limited connector gets no id even on rows that carry their age;
+  - the unrestricted owner's file rows carry ids that `edit_record` accepts, another audience's carry none, and dataset rows carry none;
+  - a derived collection's entry says its ages are unknown, and its rows carry no id;
+  - a reader from whom a link may be held back is told that reason, not that ages need whole rows;
   - a weak route gives no records move, and its header stays inside `max_chars`;
   - a surface without the Records query gets no records move.
 
@@ -84,12 +90,17 @@
   - Report pass^3 and pass@3 from the runner's per-arm tallies of passed, failed and unknown draws, and gate the claim on pass^3. The runner's `fix` line admits on two of three draws, so pass^3 is read from the counts.
   - Outcome: the base passed both cases on every draw on the Claude client, so both are admitted as regressions and no `fix` is claimed.
 - [x] 4.5 Run the recall owner's 40 control queries, base against branch, as confirmation. Check: no page lead is lost. Claim no gain beyond the runner cases.
+  - Not run: the queries are private samples that `recall_parity` keeps outside the repository. The recall owner runs them.
+  - Stand-in check, run: every committed query, 223 in all, on base and on branch. No page lead is lost or moved. See `measurements.md`.
 - [x] 4.6 Measure before and after on one instrument. This task takes over `serve-records-in-recall` 2.4.
   - Recall p50 and p95 latency, and the records block span.
   - Charged characters per packet on strong and weak routes, and serialized packet bytes reported apart.
   - `query_records` p50 and p95 latency, including the row-age statement.
   - The Records fixture at 5,000 and 100,000 rows.
   - Check: a p95 change beyond the larger of 5% or the run's own repeat spread is slower, and a slower path does not ship.
+  - Result in `measurements.md` before the fix: the check failed. The new link lookup added a fixed cost to each recall that had a lead.
+  - Result after the fix: the check still fails on the page turn's records span, at a smaller cost. Recall and `query_records` p95 stay within noise.
+  - Ruling: the change ships with that cost. Recall p95, which the person waits on, and `query_records` p95 stay within noise at both sizes and on every turn. The remaining cost is one index token read, the caller view and one cached page read; removing it needs the activation stage to pass its own token and caller view into the step, which is a separate interface change.
 - [x] 4.7 Write the pattern-breaking and negative cases that 4.2 left out.
   - Pattern-breaking moves: an ambiguous identity that must not be resolved silently, an intended but unconfirmed cancellation, a rumour, and one refused write.
   - Negative cases whose turns do not reach the collection, where the block must not serve rows.

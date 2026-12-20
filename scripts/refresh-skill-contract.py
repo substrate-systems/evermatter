@@ -86,7 +86,9 @@ def main() -> None:
         # Keeps its bytes: stored or signed data derives from the workspace key, so the rename never changes it.
         f"WORKSPACE_KEY_LABEL = {repository_identity.WORKSPACE_KEY_LABEL!r}\n"
         f"WORKSPACE_KEY_HEX = {repository_identity.WORKSPACE_KEY_HEX}\n"
-        f"_GIT_CONFIG_MAX_BYTES = {repository_identity._GIT_CONFIG_MAX_BYTES}\n\n\n"  # noqa: SLF001
+        f"_GIT_CONFIG_MAX_BYTES = {repository_identity._GIT_CONFIG_MAX_BYTES}\n"  # noqa: SLF001
+        # The hook caps the repositories it names with the cap the service enforces.
+        f"MAX_TOUCHED_REPOSITORIES = {repository_identity.MAX_TOUCHED_REPOSITORIES}\n\n\n"
         + "\n\n".join(
             inspect.getsource(function)
             for function in (

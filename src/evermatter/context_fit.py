@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError,
 
 from . import request_budget, runtime_resources
 from .context_task import MAX_CANDIDATES
-from .governance import egress, principal, scrubber
+from .governance import egress, policy, principal, scrubber
 
 # HTTP envelopes must be JSON objects; installed model entries must be objects in a list.
 _JSON_OBJECT = TypeAdapter(dict[str, Any])
@@ -159,6 +159,8 @@ async def _complete(
                 else reply["choices"][0]["message"]["content"])
 
 
+# A judgment can send data before activation's final guard gets a chance to read current rules.
+@policy.outside_request_policy_snapshot()
 def _released_for_model(
     root: Path, path: str, caller: Any, provider: Any, check: Any, text_of: Any, sources: dict | None = None,
 ) -> tuple[Any, Any, str] | None:
@@ -175,15 +177,18 @@ def _released_for_model(
         return None
     if provider is not None and not egress.quick_page_visible(root, path, principal=provider, purpose=caller.purpose):
         return None
-    source = (sources or {}).get(path)
+    held = (sources or {}).get(path)
+    source = held
     if source is None:
         source = project_source(root, path, caller, check=check)
     if source is None:
         return None
-    # A local placement's audience is the caller, so its projection is the caller's own; only a provider needs another.
-    shared = source if provider is None else project_source(
-        root, path, caller, expected_hash=source.raw_hash, provider=provider, check=check,
-    )
+    # A compiled projection still binds the source bytes, but a visible page can lose access to its full text.
+    shared = source
+    if held is not None or provider is not None:
+        shared = project_source(
+            root, path, caller, expected_hash=source.raw_hash, provider=provider, check=check,
+        )
     if shared is None:
         return None
     text = egress.redact_withheld_references(

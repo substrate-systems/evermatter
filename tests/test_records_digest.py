@@ -20,10 +20,14 @@ import test_subject_records as ledgers
 from test_activate_context_maps import _activate
 from test_activation_conventions import _override
 from test_collection_row_references import path
+from test_collection_store_derived import DERIVED, _mixed_manifest, finish
+from test_collection_store_derived import PATH as DERIVED_PATH
+from test_collection_store_derived import derived as derived  # noqa: F401 - the fixture
+from test_collection_store_import_exports import MIXED_DOCUMENT, MIXED_MAPPING
 from test_collection_store_writer import create, manifest_path
 from test_collection_store_writer import store as store  # noqa: F401
 from test_context_catalogue import _built
-from test_governance_egress import _external, write_rule, write_scope
+from test_governance_egress import SCOPE_ID, _external, write_rule, write_scope
 from test_subject_records import LEDGER, hide_rows
 from test_working_set_index import _seed_planning, _seed_structure
 
@@ -32,6 +36,8 @@ from evermatter import (
     capabilities,
     command_surface,
     commands,
+    memory_refs,
+    page_ids,
     query_data,
     read_next_action,
     recall_summary,
@@ -43,10 +49,16 @@ from evermatter import (
     working_set_index,
 )
 from evermatter import structured_collections as collections
-from evermatter.collection_store import reader_gate
+from evermatter.collection_store import connection, reader_gate
 from evermatter.collection_store.preview import preview_store
-from evermatter.governance import policy
-from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.governance import connector_boundary, policy
+from evermatter.governance.principal import (
+    ClientBinding,
+    OriginSessionBinding,
+    RequestPrincipal,
+    owner_principal,
+    request_scope,
+)
 from evermatter.query_engine import route, runtime
 
 DEPOT = "6f0f2b4c-1d3f-4a71-9c3d-2f9b5d2a7c11"
@@ -800,6 +812,19 @@ def test_a_cut_read_sends_the_agent_to_a_call_that_returns_the_rows_it_left_out(
     assert shown <= set().union(*reply["rows"]) and not any("person" in row for row in reply["rows"])
 
 
+def test_the_hook_sends_the_records_move_with_its_call_or_not_at_all(store, monkeypatch, corpus_cache_on):
+    """The failure this catches: "Run record_memory with these args" reaching the agent with no args to run."""
+    build = world(store, monkeypatch, indexes=BY_DAY)
+    _override(build.root, {"schema_version": 1, "budgets": {"records_rows": 3}})
+    packet, cuts = served(build.root, packet_of(lead()))
+    packet |= {"next_action": read_next_action.move(packet, records=cuts), "abstained": False, "state": "ready",
+               "intent": "x"}
+    say, hook = packet["next_action"]["say"], _hook()
+    assert f"{say} record_memory {{" in hook._format_working_set_block(packet, 6000)
+    # Room for the sentence but not for its call: neither goes.
+    assert say not in hook._format_working_set_block(packet, len(say) + 20)
+
+
 @pytest.mark.parametrize("layout", ["sqlite", "markdown-items"], ids=["typed rows", "json rows"])
 def test_last_change_cursor_resumes_and_stales_on_an_unselected_edit(store, monkeypatch, corpus_cache_on, layout):
     """The failure this catches: a boundary encoded as a projection key, or a skipped row after an unseen edit."""
@@ -896,6 +921,166 @@ def test_a_truncated_entry_counts_its_rows_and_each_row_carries_an_id_an_edit_ac
     assert receipt["outcome"] == "committed"
 
 
+def limited_owner(tmp_path, monkeypatch) -> RequestPrincipal:
+    """The owner through a connector whose host denies the scope that `write_scope` wrote."""
+    config = tmp_path / "host-boundary.json"
+    config.write_text(json.dumps({"version": 1, "default_denied_scope_ids": [SCOPE_ID], "clients": [{
+        "issuer": "urn:fixture:issuer", "client_id": "configured-client", "denied_scope_ids": [SCOPE_ID]}]}))
+    monkeypatch.setenv(connector_boundary.CONFIG_ENV, str(config))
+    return RequestPrincipal(
+        "owner", surface="mcp", issuer_family="mcp-oauth:fixture", remote_owner=True,
+        client_binding=ClientBinding("urn:fixture:issuer", "configured-client"),
+        origin_session=OriginSessionBinding("fixture-session", "fixture-generation", "fixture-audience"))
+
+
+def people_hidden(build, tmp_path, monkeypatch, audience):
+    """Every person page withheld from ``audience``: another audience by a rule, the owner's connector by its host."""
+    write_scope(build.root, paths="Entities/People/**")
+    write_rule(build.root, ceiling=0)
+    return _external() if audience == "another audience" else limited_owner(tmp_path, monkeypatch)
+
+
+RESTRICTED = pytest.mark.parametrize("audience", ["another audience", "the owner through a limited connector"])
+
+
+def preview(build, who):
+    """The ledger's entry as ``who`` reads it, with the read time blanked: it differs between two reads."""
+    entry = tab(served(build.root, packet_of(lead()), principal=who)[0])
+    clock = re.compile(r"read at [0-9]{2}:[0-9]{2} UTC")
+    return entry | {"summary": clock.sub("read at a time", entry["summary"]), "read_at": None}
+
+
+@RESTRICTED
+def test_a_reader_from_whom_a_link_is_held_back_gets_rows_without_an_edit_id(
+        store, monkeypatch, corpus_cache_on, tmp_path, audience):
+    """The failure this catches: an id on a row the reader cannot see whole, which names a version that moves on an
+    edit the reader cannot see, and an entry that tells a reader of every field that ages need whole rows."""
+    build = world(store, monkeypatch, indexes=BY_DAY)
+    who = people_hidden(build, tmp_path, monkeypatch, audience)
+    entry = preview(build, who)
+    assert entry["state"] == "ready" and len(entry["rows"]) == 5
+    assert not any({"id", "changed"} & set(row) for row in entry["rows"])
+    assert entry["ages"] == records_rows.AGES_LINK_HELD and record_currency.LINK_HELD in entry["summary"]
+    # The unrestricted owner still gets an id with each row.
+    assert all(row["id"] for row in tab(served(build.root, packet_of(lead()))[0])["rows"])
+
+
+@RESTRICTED
+def test_an_edit_to_a_hidden_link_leaves_a_restricted_preview_as_it_was_and_the_owner_edits_by_its_own_id(
+        store, monkeypatch, corpus_cache_on, tmp_path, audience):
+    """The failure this catches: a preview that changes when only a link hidden from its reader changes, or an owner's
+    preview id that an edit refuses as stale."""
+    build = world(store, monkeypatch, indexes=BY_DAY)
+    who = people_hidden(build, tmp_path, monkeypatch, audience)
+    before = preview(build, who)
+    owner = {row["key"]: row["id"] for row in tab(served(build.root, packet_of(lead()))[0])["rows"]}
+    with store_call(build):
+        # r1's link moves from one withheld person to another: an edit the restricted reader cannot see.
+        moved = commands.op_record_memory(build.root, "update", collection=LEDGER_PATH, item_id=owner["r1"],
+                                          changes={"person": memory_refs.memory_ref(ledgers.QUIN)},
+                                          why="correct the person")
+    ledgers._ready(build, LEDGER)
+    assert moved["outcome"] == "committed"
+    assert preview(build, who) == before
+    again = {row["key"]: row["id"] for row in tab(served(build.root, packet_of(lead()))[0])["rows"]}
+    assert again["r1"] != owner["r1"]
+    with store_call(build):
+        noted = commands.op_record_memory(build.root, "update", collection=LEDGER_PATH, item_id=again["r1"],
+                                          changes={"note": "lunch, split"}, why="correct the note")
+    assert noted["outcome"] == "committed"
+
+
+METERS = "6a1f0c3e-52b4-4f0e-8d7a-2c9e1b5d4a70"
+METERS_PATH = "Knowledge Base/Records/Meters/_collection.md"
+
+
+def meters(root: Path) -> None:
+    """A dataset collection "Meter readings": rows read from one JSON file that no record write edits."""
+    folder = root / "Knowledge Base/Records/Meters"
+    folder.mkdir(parents=True)
+    (folder / "readings.json").write_text(json.dumps(
+        [{"reading_id": f"m-{day}", "read_on": f"2026-11-0{day}", "value": day} for day in (1, 2, 3)]))
+    (folder / "_collection.md").write_text(
+        f"---\ntype: collection\nexomem_id: {METERS}\ntitle: Meter readings\nsemantic_profile: records\n"
+        "collection_version: 1\nschema_version: 1\nlifecycle: active\nstorage:\n  strategy: dataset\n"
+        "  source: readings.json\n  format_version: 1\nitem_schema:\n  natural_key: [reading_id]\n  fields:\n"
+        "    reading_id: {type: string, required: true}\n    read_on: {type: date}\n    value: {type: number}\n---\n",
+        encoding="utf-8")
+
+
+def test_a_file_row_carries_an_edit_id_for_the_unrestricted_owner_alone_and_a_dataset_row_none(vault):
+    """The failure this catches: a file row's id, which hashes the stored file, served to a reader whose release can
+    hide part of it; or an id on a dataset row that no edit accepts."""
+    depot(vault)
+    meters(vault)
+    _built(vault).close()
+    _override(vault, {"schema_version": 1, "budgets": {"records_deadline_ms": 2000}})
+    owner = entry_of(digest(vault, packet_of(depot_lead())), "Depot stock")
+    assert owner["rows"][0]["key"] == "2026-11-07 · sled-7" and owner["rows"][0]["id"]
+    with request_scope(owner_principal()):
+        commands.op_record_memory(vault, "update", collection=DEPOT_PATH, item_id=owner["rows"][0]["id"],
+                                  changes={"state": "out"}, why="correct the state")
+    assert entry_of(digest(vault, packet_of(depot_lead())), "Depot stock")["rows"][0]["values"] == {"state": "out"}
+    restricted = entry_of(digest(vault, packet_of(depot_lead()), principal=_external()), "Depot stock")
+    assert restricted["rows"] and not any("id" in row for row in restricted["rows"])
+    dataset = entry_of(digest(vault, packet_of(lead(manifest=METERS_PATH, ref=f"exomem://memory/{METERS}",
+                                                    title="Meter readings"))), "Meter readings")
+    assert dataset["state"] == "ready" and [row["key"] for row in dataset["rows"]] == ["m-3", "m-2", "m-1"]
+    assert not any("id" in row for row in dataset["rows"])
+
+
+UNLINKED = ledgers.FIELDS.replace("person: {type: link}", "person: {type: string}")
+
+
+def test_the_owner_through_a_limited_connector_reads_rows_whole_and_still_gets_no_edit_id(
+        store, monkeypatch, corpus_cache_on, tmp_path):
+    """The failure this catches: an id served to an owner whose connector confines its writes, an id that its edit
+    refuses although the row showed whole."""
+    rows = tuple((label, "Mara", *rest) for label, _, *rest in ledgers.ROWS)
+    build = world(store, monkeypatch, indexes=BY_DAY, fields=UNLINKED, subject="", rows=rows)
+    write_scope(build.root)  # a scope over notes that no row reaches
+    entry = preview(build, limited_owner(tmp_path, monkeypatch))
+    # No field can carry a link, so every row shows its age, and none carries an id.
+    assert entry["state"] == "ready" and len(entry["rows"]) == 5
+    assert all("changed" in row and "id" not in row for row in entry["rows"])
+
+
+def test_the_owner_through_a_limited_connector_gets_typed_query_rows_without_an_edit_id(
+        store, monkeypatch, corpus_cache_on, tmp_path):
+    """The failure this catches: a typed query row that names an edit the owner's limiting connector refuses."""
+    rows = tuple((label, "Mara", *rest) for label, _, *rest in ledgers.ROWS)
+    build = world(store, monkeypatch, indexes=BY_DAY, fields=UNLINKED, subject="", rows=rows)
+    write_scope(build.root)  # a scope over notes that no row reaches
+    query = {"version": 1, "select": ["label"], "order_by": "last_change"}
+
+    def typed(who=None):
+        with store_call(build, who):
+            return commands.op_record_memory(build.root, "query", collection=LEDGER_PATH, query=query)["rows"]
+
+    def named(row):
+        return any(slot in row for slot in page_ids.ROW_ID_SLOTS)
+
+    owned, limited = typed(), typed(limited_owner(tmp_path, monkeypatch))
+    assert len(owned) == len(limited) == 5
+    assert all(row.get("changed") and named(row) for row in owned)
+    assert all(row.get("changed") and not named(row) for row in limited)
+
+
+def test_a_derived_collections_entry_says_its_ages_are_unknown_and_its_rows_carry_no_edit_id(derived, monkeypatch):
+    """The failure this catches: an imported collection's rows served with no `changed` and no word on why, read as if
+    their ages had been checked, or with an id that no edit accepts."""
+    writer, job = derived("ages", {"samples/mixed.json": MIXED_DOCUMENT}, text=_mixed_manifest(location_key=False),
+                          mapping=MIXED_MAPPING)
+    finish(writer, job)
+    monkeypatch.setattr(connection, "store_path", lambda root: writer.handle.path)
+    packet = digest(writer.root, packet_of(lead(manifest=DERIVED_PATH, ref=f"exomem://memory/{DERIVED}",
+                                                 title="Mixed")))
+    entry = entry_of(packet, "Mixed")
+    assert entry["state"] == "ready" and entry["order"] == "day" and len(entry["rows"]) == 5
+    assert entry["ages"] == records_rows.AGES_UNKNOWN
+    assert not any({"id", "changed"} & set(row) for row in entry["rows"])
+
+
 def test_a_surface_without_the_records_query_gets_no_records_move(store, monkeypatch, corpus_cache_on):
     """The failure this catches: a next step naming a tool the caller cannot call, which fails as the agent's error."""
     build = world(store, monkeypatch, indexes=BY_DAY)
@@ -964,7 +1149,8 @@ def test_a_link_from_the_entity_the_turn_resolved_serves_rows_and_one_from_anoth
     note = {"kind": "page", "ref": f"exomem://memory/{ledgers.METHOD}", "path": METHOD_PAGE, "match": "partial",
             "title": "Keeping the tab"}
     with store_call(build):  # the server's bound store, which lists the collections it owns
-        working_set_index.WorkingSetIndex(build.root).rebuild()
+        # A fresh process sees the saved index before it has the manifests in memory.
+        working_set_index.reset_collection_manifests_for_tests()
         from_entity = records_digest.linked_collections(build.root, [entity])
         from_note = records_digest.linked_collections(build.root, [note])
     assert from_entity == [(LEDGER_PATH, ledgers.MARA_REF)]

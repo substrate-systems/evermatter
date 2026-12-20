@@ -7,7 +7,7 @@ This change follows `serve-current-records-at-decision-time`, which archives fir
 ## What Changes
 
 - An exact-title match and each newest row of a `subject_records` entry carry `changed`, its basis and the date-passed note, under the rules of a query row.
-- A typed (version 1) row of the queried Records collection carries the id that `edit_record` takes, for the owner, where the row shows its age.
+- A typed (version 1) row of the queried Records collection carries the id that `edit_record` takes, for the owner on a connection that no connector limits, where the row shows its age.
 - The row of a `latest` aggregate carries the same id as a flat query row.
 - The guidance says which replies show an age and an id.
 - Planning rows, related rows, grouped rows, SQL results, timelines and file collections do not change.

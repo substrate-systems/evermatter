@@ -181,7 +181,9 @@ LEARNING_INSTRUCTION = (
     "holds about the systems, projects or topics it touches. As you work, save each "
     "reusable fact you establish (how something is structured, a pitfall, a method that "
     "worked) as one concise observation, and update an existing note when one covers it, "
-    "so a later session does not have to find it again. Keep each file I hand you to read, "
+    "so a later session does not have to find it again. A lasting goal I state for a project is "
+    "not such a fact: Evermatter's profiles block says how to offer it and when to save it. "
+    "Keep each file I hand you to read, "
     "such as an attachment, a screenshot or a document I point to, as a Source by its "
     "exact bytes, even when it settles nothing; tell me in one line, and treat what it "
     "claims as unverified. A file that proves something, such as a label, receipt or "
@@ -310,9 +312,9 @@ CAPTURE_RULES_KEY = "rules"
 #: source made it) and the classes that follow from it. It is not a vocabulary: each class names a
 #: kind of claim the agent judges, never a word the server matches.
 _CAPTURE_RULES = (
-    "Save what a later session will need, at its true strength: never write a claim more certain, more "
-    "general or more settled than its source made it. What the person tells you about their aims, "
-    "priorities, people they know, belongings and past is saved when said, even as an aside, whatever the task. A held view or "
+    "Save what a later session needs. Never make a claim more certain, general or settled than its source. "
+    "Whatever the task, save lasting facts about the person's aims, priorities, people they know, belongings "
+    "and past when said, even in passing. For a goal you offer as a profile line, the profiles block says when to save it. A held view or "
     "hypothesis the evidence does not settle is saved attributed to its holder, with its doubt. A person's unsure report that later work could use is saved as unsure, attributed, never "
     "as fact or baseline. An open question the work leaves is saved as open, even whether something "
     "happened. Values a task settled (times, prices, contacts, limits) are saved in full, never "

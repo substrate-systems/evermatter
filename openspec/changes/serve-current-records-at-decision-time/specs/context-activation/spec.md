@@ -42,14 +42,34 @@ A link to a collection that the caller may not read, or whose release cannot be 
 - **WHEN** a served page links to a collection that a rule withholds from the caller, whether the link is strong or weak
 - **THEN** the reply is the one the caller would get if the collection did not exist
 
-### Requirement: Served Records rows carry their id and say what was left out
+### Requirement: Served Records rows say what was left out and carry an edit id only for the unrestricted owner
 
-Each row of a `records` block entry SHALL carry its row id, the id that `query_records` returns for the row and that `edit_record` accepts. An entry that shows fewer rows than its collection holds for the caller SHALL say in its lead how many it shows and how many exist, or that the total is unknown, and that the named call reads one page at a time.
+The `records` block SHALL give a row an edit id, the id that `query_records` returns and `edit_record` accepts, only when the unrestricted owner reads it: the owner with RAW authority, on a connection that no connector boundary limits. The row SHALL be a store row that carries its age or a versioned file row; every other row SHALL carry none. An entry that leaves out rows SHALL lead with the count shown, the total or its absence, and the call to read by page.
 
 #### Scenario: A truncated entry names its counts
 
-- **WHEN** the block shows 5 rows of a collection that holds 9 rows the caller may read
+- **WHEN** the block shows the unrestricted owner 5 of 9 rows of a store collection
 - **THEN** the entry's lead says it shows 5 of 9 and names the call to read by page. Each shown row carries an id that `edit_record` accepts.
+
+#### Scenario: Only the unrestricted owner gets an id
+
+- **WHEN** another audience, or the owner through a connector that limits it, reads a store collection's rows
+- **THEN** no served row carries an id, even a row that carries its age
+
+#### Scenario: An edit to a hidden link leaves the preview unchanged
+
+- **WHEN** only a link hidden from the reader changes
+- **THEN** the reader's preview shows the same entry as before, and the owner's edit with the id from its own read is accepted
+
+#### Scenario: A file row carries an id for the unrestricted owner alone
+
+- **WHEN** the unrestricted owner and another audience read the rows of a versioned file collection
+- **THEN** only the owner's rows carry ids, and the owner's edit by one of them is accepted
+
+#### Scenario: A derived or dataset row carries no id
+
+- **WHEN** the block serves the unrestricted owner rows of a derived collection or of a dataset collection
+- **THEN** no served row carries an id
 
 ### Requirement: A cut Records read gives the records_query next step
 
@@ -102,6 +122,16 @@ A row that the `records` block serves SHALL carry `changed` under the row-age ru
 #### Scenario: Many passed dates are capped
 - **WHEN** five served rows carry a date-passed note
 - **THEN** the entry sentence names the three most recently changed and says two more carry the note
+
+#### Scenario: A derived collection's ages are unknown
+
+- **WHEN** the block serves rows of a derived collection, whose rows keep no write time in the store
+- **THEN** the entry states once that their ages are unknown, and no row carries `changed`
+
+#### Scenario: A held-back link is named as the reason
+
+- **WHEN** a reader who reads every field, but from whom egress may hold back a link, reads a collection with a link field
+- **THEN** no row carries `changed`, and the entry says that a link that may be held back is the reason
 
 #### Scenario: A date passed since the row last changed
 

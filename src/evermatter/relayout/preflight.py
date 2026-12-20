@@ -10,7 +10,8 @@ from sqlite3 import Connection, DatabaseError
 
 from ..cli_ops import OpError
 from ..collection_store import chain, connection, custody, schema
-from ..vault_store import mode
+from ..vault_store import derivation, mode
+from . import disclosure as disclosure_module
 from .plan import RelayoutPlan
 
 
@@ -43,6 +44,14 @@ def require_plan(plan: RelayoutPlan) -> None:
             raise OpError("RELAYOUT_DISCLOSURE_UNVERIFIED", disclosure.authority.unresolved)
         if disclosure.authority.changes:
             raise OpError("RELAYOUT_PATH_AUTHORITY_CHANGED", disclosure.authority.changes[0].resolution())
+    if disclosure is not None and disclosure.not_evaluated.get(disclosure_module.RESTORED_UNDER_CLASS_SCOPES):
+        raise OpError(
+            "RELAYOUT_DISCLOSURE_UNVERIFIED",
+            "The retired Notes hub has no class lineage to restore under the sensitivity class scopes "
+            f"{', '.join(disclosure.class_scopes)}. With the service stopped, remove those scopes from the policy, "
+            "run --revert and --verify, then add them back before you start the service: while they are gone, "
+            "class-restricted pages lose their restriction.",
+        )
     if disclosure is None or disclosure.differences is None or disclosure.unevaluated_governed():
         raise OpError("RELAYOUT_DISCLOSURE_UNVERIFIED", "Resolve the disclosure gaps named by relayout --plan.")
     if disclosure.untranslatable:
@@ -65,6 +74,26 @@ def _store_stamp(tx: Connection) -> tuple | None:
     return tuple(row) if row is not None else None
 
 
+def _derivation_refusal(path: str, attempts: int, failed_code: str | None) -> str:
+    """What the owner does about a queued derivation row, by whether it failed at the attempt cap."""
+    if attempts < derivation.ATTEMPTS:
+        return (
+            f"Start the service until it finishes deriving {path}, stop it, back up the store again, "
+            "then run the relayout again."
+        )
+    # The service retries a failed row at each start and never drops it until a retry lands, so waiting does not clear it.
+    code = failed_code or derivation.FAILED
+    clears = (
+        "Free disk space on the store volume and start the service, which retries the row"
+        if code == derivation.NO_ROOM
+        else f"Start the service, repair {path} so that it derives (the service log names the error) and write it again"
+    )
+    return (
+        f"Deriving {path} failed {attempts} times (code {code}), so waiting will not finish it. {clears}. "
+        "When the queue is empty, stop the service, back up the store again, and run the relayout again."
+    )
+
+
 def require_store(root: Path, tx: Connection, backup: Path) -> int:
     """Require a quiescent store and a backup of this activation at its current revision."""
     current = _store_stamp(tx)
@@ -78,12 +107,12 @@ def require_store(root: Path, tx: Connection, backup: Path) -> int:
     require_projection_empty(tx)
     require_collection_projection_empty(tx)
     # Verification compares the backup's derived graph with the moved store's, so the backup must be derived too.
-    if queued := tx.execute("SELECT path FROM store_derivation_queue ORDER BY path LIMIT 1").fetchone():
-        raise OpError(
-            "RELAYOUT_DERIVATION_PENDING",
-            f"Start the service until it finishes deriving {queued[0]}, stop it, back up the store again, "
-            "then run the relayout again.",
-        )
+    # A failed row is listed first: waiting never finishes it.
+    if queued := tx.execute(
+        "SELECT path, attempts, failed_code FROM store_derivation_queue ORDER BY attempts >= ? DESC, path LIMIT 1",
+        (derivation.ATTEMPTS,),
+    ).fetchone():
+        raise OpError("RELAYOUT_DERIVATION_PENDING", _derivation_refusal(*queued))
     store = connection.store_path(root)
     if not custody.verify_backup_destination(root, backup).verified or not backup.is_file() or backup.samefile(store):
         raise OpError("RELAYOUT_BACKUP_REQUIRED", "Supply a backup of the current store outside the vault and store directory.")

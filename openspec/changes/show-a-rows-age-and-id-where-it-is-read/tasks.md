@@ -5,7 +5,7 @@
 
 ## 2. Row ids
 
-- [x] 2.1 A typed row carries its id for the owner, where it shows its age. Proof: an edit with that id succeeds, and a connector that may not see the row's link gets none.
+- [x] 2.1 A typed row carries its id for the unrestricted owner, where it shows its age. Proof: an edit with that id succeeds, and a connector that may not see the row's link gets none.
 - [x] 2.2 The row of a `latest` aggregate carries its id. Proof: an edit with that id succeeds.
 - [x] 2.3 The typed page's reserve covers the id. Proof: the largest addition to a row fits the reserve.
 

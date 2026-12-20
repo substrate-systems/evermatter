@@ -354,7 +354,7 @@ def test_initialize_runtime_loads_dotenv_from_service_working_directory(
         lambda _vault: SimpleNamespace(source_types=("session",)),
     )
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", lambda _vault, **_kwargs: None)
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault, **_kw: None)
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _vault: None)
 
     runtime = server_runtime.initialize_runtime(load_dotenv_func=load_dotenv)
@@ -383,7 +383,7 @@ def test_initialize_runtime_disables_usage_boost_and_relevance_check_in_cloud_mo
         lambda _vault: SimpleNamespace(source_types=("session",)),
     )
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", lambda _vault, **_kwargs: None)
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault, **_kw: None)
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _vault: None)
 
     server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
@@ -410,7 +410,7 @@ def test_a_cloud_cell_keeps_a_forced_setting_against_an_exomem_value(
         lambda _vault: SimpleNamespace(source_types=("session",)),
     )
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", lambda _vault, **_kwargs: None)
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault, **_kw: None)
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _vault: None)
 
     server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
@@ -446,7 +446,7 @@ def test_initialize_runtime_does_not_start_workers_before_transport(
     monkeypatch.setattr(
         server_runtime,
         "_start_media_worker",
-        lambda root: events.append(f"media:{root}"),
+        lambda root, **_kw: events.append(f"media:{root}"),
     )
     monkeypatch.setattr(
         server_runtime,
@@ -559,7 +559,7 @@ def test_local_runtime_activation_waits_for_liveness_and_starts_once(
     monkeypatch.setattr(
         server_runtime,
         "_start_media_worker",
-        lambda root: (calls.append(f"media:{root}"), activated.set())[0],
+        lambda root, **_kw: (calls.append(f"media:{root}"), activated.set())[0],
     )
 
     activation = server_runtime.LocalRuntimeActivation(vault, fallback_seconds=60.0)
@@ -651,7 +651,7 @@ def test_local_runtime_activation_bounds_failed_seed_wait_before_compute(
     monkeypatch.setattr(
         server_runtime,
         "_start_media_worker",
-        lambda _root: calls.append("media"),
+        lambda _root, **_kw: calls.append("media"),
     )
 
     activation = server_runtime.LocalRuntimeActivation(Path("unused-vault"))
@@ -718,7 +718,7 @@ def test_a_seed_still_running_when_the_wait_expires_keeps_the_watcher_and_its_re
         lambda _root: managed_at_warm.append(readiness.runtime_managed()) or True,
     )
     monkeypatch.setattr(server_runtime, "_start_graph_drain", lambda _root: None)
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root, **_kw: None)
     activation = server_runtime.LocalRuntimeActivation(tmp_path)
     monkeypatch.setattr(activation, "_start_vault_projector", lambda _root: None)
     try:
@@ -779,7 +779,7 @@ def test_a_seed_that_fails_after_the_wait_expired_retires_the_watcher_and_its_re
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", lambda _root, **_kwargs: None)
     monkeypatch.setattr(warmup, "warm_retrieval_catalog", warmed.append)
     monkeypatch.setattr(server_runtime, "_start_graph_drain", lambda _root: None)
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root, **_kw: None)
     activation = server_runtime.LocalRuntimeActivation(tmp_path)
     monkeypatch.setattr(activation, "_start_vault_projector", lambda _root: None)
     try:
@@ -832,7 +832,7 @@ def test_a_stop_during_a_slow_seed_returns_without_waiting_for_the_seed(
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _root: StuckSeedWatcher())
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", lambda _root, **_kwargs: None)
     monkeypatch.setattr(server_runtime, "_start_graph_drain", lambda _root: None)
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root, **_kw: None)
     activation = server_runtime.LocalRuntimeActivation(tmp_path)
     monkeypatch.setattr(activation, "_start_vault_projector", lambda _root: None)
     try:
@@ -886,7 +886,7 @@ def test_store_mode_activation_keeps_its_importer_when_the_first_sweep_outlasts_
         lambda _root, **_kwargs: managed_at_compute.append(readiness.runtime_managed()),
     )
     monkeypatch.setattr(server_runtime, "_start_graph_drain", lambda _root: None)
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root, **_kw: None)
     activation = server_runtime.LocalRuntimeActivation(tmp_path)
     monkeypatch.setattr(activation, "_start_vault_projector", lambda _root: None)
     try:
@@ -915,7 +915,7 @@ def test_local_runtime_activation_downgrades_when_watcher_is_unavailable(
         lambda _root, **_kwargs: managed_at_compute.append(readiness.runtime_managed()),
     )
     monkeypatch.setattr(server_runtime, "_start_graph_drain", lambda _root: None)
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root, **_kw: None)
 
     activation = server_runtime.LocalRuntimeActivation(Path("unused-vault"))
     try:
@@ -954,7 +954,7 @@ def test_local_runtime_activation_waits_for_terminal_warm_after_catalog_failure(
         "_start_graph_drain",
         lambda _root: downstream_activated.set(),
     )
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root, **_kw: None)
     activation = server_runtime.LocalRuntimeActivation(vault, fallback_seconds=60.0)
 
     async def exercise() -> None:
@@ -1056,7 +1056,7 @@ def test_local_runtime_activation_falls_back_without_liveness_probe(
     )
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _root: None)
     monkeypatch.setattr(server_runtime, "_start_graph_drain", lambda _root: None)
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root, **_kw: None)
     activation = server_runtime.LocalRuntimeActivation(vault, fallback_seconds=0.01)
 
     async def exercise() -> None:
@@ -1089,7 +1089,7 @@ def test_stdio_transport_activates_when_the_pipe_opens_not_on_the_fallback_timer
     )
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _root: None)
     monkeypatch.setattr(server_runtime, "_start_graph_drain", lambda _root: None)
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root, **_kw: None)
     activation = server_runtime.LocalRuntimeActivation(vault, fallback_seconds=60.0)
     mcp = server.EvermatterFastMCP("stdio-activation-probe", lifespan=activation.lifespan())
     mcp._evermatter_local_runtime_activation = activation
@@ -1133,7 +1133,7 @@ def test_local_runtime_lifespan_waits_for_inflight_activation_before_teardown(
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _root: None)
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", start_compute)
     monkeypatch.setattr(server_runtime, "_start_graph_drain", lambda _root: None)
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root, **_kw: None)
     activation = server_runtime.LocalRuntimeActivation(vault, fallback_seconds=60.0)
 
     async def exercise() -> None:
@@ -1233,7 +1233,7 @@ def test_local_runtime_lifespan_interrupts_a_stuck_admission_wait(
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _root: None)
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", start_compute)
     monkeypatch.setattr(server_runtime, "_start_graph_drain", lambda _root: None)
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root, **_kw: None)
     activation = server_runtime.LocalRuntimeActivation(vault, fallback_seconds=60.0)
 
     async def exercise() -> None:
@@ -1595,7 +1595,7 @@ def _quiet_starters(monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> None:
         server_runtime, "_start_graph_drain", lambda _root: calls.append("graph")
     )
     monkeypatch.setattr(
-        server_runtime, "_start_media_worker", lambda _root: calls.append("media")
+        server_runtime, "_start_media_worker", lambda _root, **_kw: calls.append("media")
     )
     monkeypatch.setattr(
         server_runtime.LocalRuntimeActivation,

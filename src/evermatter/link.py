@@ -29,7 +29,6 @@ from . import (
     memory_refs,
     note_types,
     origin_bindings,
-    project_membership,
     promotions,
     provenance,
     relation_barrier,
@@ -965,13 +964,10 @@ def check_entity_page(
     namesake of another type returns the `IdentityPreparation`; the caller decides whether it can
     record that decision.
     """
-    tags = frontmatter.get("tags")
-    instance = entity_instance(
-        vault_root,
-        project=project_membership.single_project(frontmatter),
-        tags=[tag for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else None,
-        registry_scope=None,
-    )
+    from .vocabulary import instances
+
+    # The page's own frontmatter selects its instance: a page of several projects is not public.
+    instance = instances.page_scope(vault_root, "", {**frontmatter, "type": "entity"}, prospective=True)
     registry = load_entity_types(vault_root, registry_scope=instance)
     definition = entity_definition(registry, frontmatter.get("entity_type"))
     invalid = _validate_field_values(

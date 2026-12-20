@@ -7,7 +7,7 @@ the embedding sidecar.
 
 Schema: `{ "<name>": {"centroid": [floats], "threshold": float, "samples": int,
 "is_self": bool, "updated": iso8601} }`. Enrolling the same name again folds the new sample
-into a running-average centroid.
+into a running-average centroid. Every centroid is stored at unit length.
 
 Pure (numpy + stdlib). Soft: a missing or corrupt store reads as empty (never raises on read).
 """
@@ -111,13 +111,15 @@ def save_profile(
 ) -> dict[str, Any]:
     """Enroll/extend a profile. A repeat name folds `centroid` into the running-average centroid
     and increments `samples`. Returns the stored record."""
-    centroid = np.asarray(centroid, dtype=float).ravel()
+    # Raw ECAPA vectors are far longer than one, and their length varies with the recording.
+    # Folded unscaled, one new sample would outweigh a centroid of many samples.
+    centroid = _unit(np.asarray(centroid, dtype=float).ravel())
     store = load_store(path, vault_root=vault_root)
     existing = store.get(name)
     if isinstance(existing, dict) and existing.get("centroid"):
-        prev = np.asarray(existing["centroid"], dtype=float).ravel()
+        prev = _unit(np.asarray(existing["centroid"], dtype=float).ravel())
         n = int(existing.get("samples", 1))
-        merged = (prev * n + centroid) / (n + 1)
+        merged = _unit((prev * n + centroid) / (n + 1))
         samples = n + 1
         is_self = bool(existing.get("is_self", False) or is_self)
         threshold = float(existing.get("threshold", threshold))
@@ -134,6 +136,12 @@ def save_profile(
     store[name] = rec
     _write_store(path, store, vault_root=vault_root)
     return rec
+
+
+def _unit(vector: np.ndarray) -> np.ndarray:
+    """`vector` scaled to length one; a zero vector has no direction and stays as it is."""
+    norm = float(np.linalg.norm(vector))
+    return vector / norm if norm > 0.0 else vector
 
 
 def remove_profile(

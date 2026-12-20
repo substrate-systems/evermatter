@@ -1811,7 +1811,7 @@ def _supervisor_starts_no_child(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(media_worker.MediaWorker, "_launch_child", lambda _self: None)
     monkeypatch.setattr(media_worker, "_probe_writer_authority", lambda: None)
-    monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda *_args, **_kwargs: None)
 
 
 def _wait_for(condition: Callable[[], bool], what: str) -> None:

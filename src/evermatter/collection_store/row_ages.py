@@ -15,16 +15,15 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from .. import page_ids
-from . import derived_rows, tokens
+from . import derived_rows, legacy_originals, tokens
 
 #: The `changed_basis` of a row whose `changed` is the legacy import's checkpoint, an upper bound.
 AT_OR_BEFORE = "at_or_before"
 
-# The legacy checkpoint is the import's own transaction: `legacy_originals.checkpoint` reads it by the same test.
 _SELECT = (
     "SELECT i.row_id,i.collection_id,i.item_key,i.row_version,i.payload_hash,t.committed_at,"
-    "t.operation='legacy_import' AND t.legacy_event_json IS NULL "
-    "FROM items i JOIN txns t ON t.txn_id=i.updated_txn WHERE ")
+    + legacy_originals.is_checkpoint("t")
+    + " FROM items i JOIN txns t ON t.txn_id=i.updated_txn WHERE ")
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,9 +153,11 @@ def for_page(session, collection_id: str, items: str) -> PageAges:
     if items != derived_rows.STORE.items:
         return PageAges(0, lambda rows, ids: {"row_ages": record_currency.UNKNOWN} if rows else {})
 
-    # Any other reader's id names the version of the values released to it, which costs a read of each whole row
-    # (`ReadSession.released_versions`); a row too large for that read would refuse a page that selects little of it.
-    named = session.owns(collection_id)
+    # Only the unrestricted owner gets an id (`records_rows.edits_whole`): another reader's would move on a write it
+    # cannot see, and a connector that limits the owner may still refuse the edit that the id names.
+    from ..records_rows import edits_whole
+
+    named = session.owns(collection_id) and edits_whole(session.vault_root)
 
     def aged(rows, ids):
         said, told = mark_rows(session, [Shown(fields, ids, rows)])

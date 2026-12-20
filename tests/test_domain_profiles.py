@@ -1041,6 +1041,25 @@ def test_a_follow_up_without_content_words_still_needs_a_snapshot_to_read_profil
     assert packet["domain_profiles"]["omitted"] is None
 
 
+def test_the_framing_names_the_categories_the_vaults_curation_reads_and_hides_them_from_a_restricted_reader(
+    profiles_vault,
+) -> None:
+    """Defect: the framing told the agent to save an unanswered goal and sent it elsewhere for the category, to a
+    reference some clients cannot open and then to a call that does not exist, so the goal never reached curation."""
+    _write(
+        profiles_vault, f"{KB}/_Schema/context-roles.yaml",
+        "schema_version: 1\nroles:\n  preferences:\n    add_categories: [house_aim]\n",
+    )
+
+    owner = _activate(profiles_vault, GAMES_TURN)["domain_profiles"]["about"]
+    restricted = _activate(profiles_vault, GAMES_TURN, who=_external())["domain_profiles"]["about"]
+
+    assert "house_aim" in owner and "requirement" in owner
+    assert "`fields.topics`" in owner
+    assert restricted and "house_aim" not in restricted and "requirement" not in restricted
+    assert "`fields.topics`" not in restricted
+
+
 # --------------------------------------------------------------------------- #
 # The hook and the budgets
 # --------------------------------------------------------------------------- #

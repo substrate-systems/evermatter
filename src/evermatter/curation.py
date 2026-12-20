@@ -2123,17 +2123,18 @@ def _move_call(vault_root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     if not fields:
         return call
     # The classify operation alone changes a page's class: it checks the classes against the registry and
-    # leaves one reason record to revert. A rehome that carried the field would skip both.
+    # leaves one reason record to revert. The offline relayout alone rewrites a relayout pointer, which
+    # checks the paths it moves. A rehome that carried either field would skip those checks.
     # (Fields owned by the reclassify, custody and closure writers pass here today: old debt, reported.)
-    classify_owned = sorted(
+    owned = sorted(
         name for name, writer in page_fields.writers(vault_root).items()
-        if writer == page_fields.WRITER_CLASSIFY and name in fields
+        if writer in (page_fields.WRITER_CLASSIFY, page_fields.WRITER_RELAYOUT) and name in fields
     )
-    if classify_owned:
+    if owned:
         raise _error(
             "CURATION_STEP_INVALID",
-            f"a move's fields patch cannot set {classify_owned[0]!r}. "
-            + (frontmatter.owned_field_route(vault_root, classify_owned[0]) or ""),
+            f"a move's fields patch cannot set {owned[0]!r}. "
+            + (frontmatter.owned_field_route(vault_root, owned[0]) or ""),
         )
     destination = str(args["new_path"])
 

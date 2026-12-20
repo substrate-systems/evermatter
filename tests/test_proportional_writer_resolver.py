@@ -234,36 +234,59 @@ def test_a_moved_corpus_caption_remains_visible_in_writer_timing(warm_corpus: Pa
         call_spans.MCP_CALL_TOKEN.reset(handle)
 
 
-def test_a_budgeted_writer_takes_the_corpus_route_while_a_build_holds_the_resolver_lock(
-    warm_corpus: Path,
+@contextmanager
+def _broad_build_in_flight(root: Path, monkeypatch: pytest.MonkeyPatch):
+    """A real broad resolver build on another thread, held before it reads the vault until the block ends."""
+    entered, release = threading.Event(), threading.Event()
+    real_build = WikilinkResolver._build
+
+    def held_build(self: WikilinkResolver) -> None:
+        entered.set()
+        release.wait(timeout=30)
+        real_build(self)
+
+    monkeypatch.setattr(WikilinkResolver, "_build", held_build)
+    builder = threading.Thread(target=find._get_query_resolver, args=(root,), daemon=True)
+    builder.start()
+    try:
+        assert entered.wait(timeout=10), "the broad build never started"
+        yield
+    finally:
+        release.set()
+        builder.join(timeout=30)
+        monkeypatch.setattr(WikilinkResolver, "_build", real_build)
+
+
+def test_a_budgeted_writer_takes_the_corpus_route_while_a_broad_build_runs(
+    warm_corpus: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A budgeted write waited behind a whole-vault resolver build for as long as the build ran."""
-    token = "writer-lock-busy"
+    token = "writer-build-busy"
     handle = call_spans.MCP_CALL_TOKEN.set(token)
     budget = request_budget.set_current(request_budget.RequestBudget(seconds=50))
-    # A plain lock has no owner: holding it here stands for a build on another thread.
-    assert find._RESOLVER_LOCK.acquire(timeout=5)
     try:
-        started = time.monotonic()
-        snapshot = find.writer_resolver_snapshot(warm_corpus)
-        waited = time.monotonic() - started
-        rows = call_spans.pop_call_spans(token)
+        with _broad_build_in_flight(warm_corpus, monkeypatch):
+            started = time.monotonic()
+            snapshot = find.writer_resolver_snapshot(warm_corpus)
+            waited = time.monotonic() - started
+            rows = call_spans.pop_call_spans(token)
     finally:
-        find._RESOLVER_LOCK.release()
         request_budget.reset_current(budget)
         call_spans.pop_call_spans(token)
         call_spans.MCP_CALL_TOKEN.reset(handle)
 
     assert "Knowledge Base/Records/record" in snapshot.full_paths
     fields = next(row["fields"] for row in rows if row["name"] == "writer.resolver_snapshot")
-    assert fields["lock_busy"] == 1 and fields["corpus_entries"] == 1
+    assert fields["build_busy"] == 1 and fields["corpus_entries"] == 1
     # The peek waits at most its bound before the corpus route; the bound here is loose for a loaded runner.
     assert waited < 5.0
 
 
-def test_an_unbudgeted_writer_waits_for_the_resolver_lock(warm_corpus: Path) -> None:
-    """An unbudgeted file-mode write built a second whole-vault resolver beside the one holding the lock."""
-    token = "writer-lock-wait"
+def test_an_unbudgeted_writer_waits_for_the_broad_build_and_forks_its_result(
+    warm_corpus: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unbudgeted file-mode write built a second whole-vault resolver beside the one in flight."""
+    token = "writer-build-wait"
     done: dict[str, object] = {}
 
     def write() -> None:
@@ -274,21 +297,18 @@ def test_an_unbudgeted_writer_waits_for_the_resolver_lock(warm_corpus: Path) -> 
         finally:
             call_spans.MCP_CALL_TOKEN.reset(handle)
 
-    assert find._RESOLVER_LOCK.acquire(timeout=5)
     writer = threading.Thread(target=write, daemon=True)
-    try:
+    with _broad_build_in_flight(warm_corpus, monkeypatch):
         writer.start()
         # Many times the budgeted peek's bound: a writer that only peeked has taken another route by now.
         writer.join(timeout=1.0)
         still_waiting = writer.is_alive()
-    finally:
-        find._RESOLVER_LOCK.release()
     writer.join(timeout=30)
 
     assert still_waiting and not writer.is_alive()
     assert "Knowledge Base/Records/record" in done["snapshot"].full_paths
     fields = next(row["fields"] for row in done["rows"] if row["name"] == "writer.resolver_snapshot")
-    assert "lock_busy" not in fields
+    assert fields["forked"] == 1 and "build_busy" not in fields and "lock_busy" not in fields
 
 
 def test_resolver_entries_decline_when_broad_membership_exceeds_semantic_entries(

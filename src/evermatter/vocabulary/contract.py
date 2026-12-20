@@ -21,7 +21,8 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -68,6 +69,27 @@ def queues_for_owner(vault_root: Path) -> str | None:
     return "audience_restricted" if mode == "v1" else None
 
 
+@contextmanager
+def _caller_without_view() -> Iterator[None]:
+    """Bind the caller without its read view while a registry is admitted, or its admission is witnessed.
+
+    A served read view is a narrowing that its caller selects and may always omit (owner-memory-read-view D2),
+    so vocabulary admission under it is that caller's admission without it: readers and publication witnesses
+    alike, or a witness would refuse what its reader admitted. The principal is bound, not passed beside the
+    view, because a bound store writer and a witness recheck each hold one principal for the whole operation.
+    Sound only while every served view is one its caller can drop (`read_view.SERVED`): a view that a gateway
+    imposes on a member must not inherit this.
+    """
+    from ..governance.principal import effective_principal, request_scope
+
+    who = effective_principal()
+    if who.read_view is None:
+        yield
+        return
+    with request_scope(who.without_read_view()):
+        yield
+
+
 def admission_refusal(
     vault_root: Path, spec: RegistrySpec, *, policy: Any | None = None,
     tombstones: frozenset[str] | None = None,
@@ -83,6 +105,13 @@ def admission_refusal(
     plane does not move while one pass runs, and each omitted read costs a walk
     of the governance tree. Omitting both keeps the per-call read.
     """
+    with _caller_without_view():
+        return _unviewed_admission_refusal(vault_root, spec, policy=policy, tombstones=tombstones)
+
+
+def _unviewed_admission_refusal(
+    vault_root: Path, spec: RegistrySpec, *, policy: Any | None, tombstones: frozenset[str] | None,
+) -> dict[str, Any] | None:
     from ..governance import egress
     from ..governance.principal import effective_principal
 
@@ -242,6 +271,10 @@ class RegistryAdmission:
             raise RegistryError("REGISTRY_UNAVAILABLE: selected instance changed or is unavailable") from error
 
     def recheck(self) -> None:
+        with _caller_without_view():
+            self._recheck()
+
+    def _recheck(self) -> None:
         from .. import registry_history
         from ..governance import egress, membership, policy
         from ..governance.principal import effective_principal
@@ -284,6 +317,11 @@ class RegistryAdmission:
 
 def capture_admission(root: Path, spec: RegistrySpec, before: bytes | None) -> RegistryAdmission:
     """Prove ordinary admission and the exact preimage before retaining a witness."""
+    with _caller_without_view():
+        return _capture_admission(root, spec, before)
+
+
+def _capture_admission(root: Path, spec: RegistrySpec, before: bytes | None) -> RegistryAdmission:
     from .. import registry_history, vault
     from ..governance import connector_boundary, egress, membership, policy
     from ..governance.principal import effective_principal
