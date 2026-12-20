@@ -389,7 +389,9 @@ class ReportingDetailMiddleware(Middleware):
         # This runs outside authorization, so it resolves the caller as authorization does: a refusal that
         # authorization never sees (an unknown field, a missing argument) still carries the choice.
         caller = principal_module.resolve_mcp_principal()
-        wording = await to_thread.run_sync(partial(reporting_detail.guidance, self.vault_root, caller=caller))
+        # Read inline, not on a worker thread: a reply that already holds the last request worker would wait for
+        # its own reporting line until timeout. The read is one lstat and at most 1 KiB.
+        wording = reporting_detail.guidance(self.vault_root, caller=caller)
         return _rewrite_payload(result, lambda body: reporting_detail.with_guidance(body, wording))
 
 
