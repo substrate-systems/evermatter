@@ -340,7 +340,9 @@ def owner_notice_paths(vault_root, hears) -> frozenset[str]:
     from ..cli_ops import OpError
     from . import ownership, runtime
 
-    if runtime.served(vault_root):
+    # A served store that is not open yet, or could not open, answers in process, so its notices must still reach the
+    # owner: dropping them there made the inventory read as an empty list right after a start.
+    if runtime.store_open(vault_root):
         return frozenset()
     try:
         entries = ownership.current(vault_root).entries

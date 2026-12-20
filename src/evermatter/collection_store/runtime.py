@@ -1459,6 +1459,11 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
             # Only the store imports, so while it opens an import waits for it as a collection's call does, and then
             # refuses with the reason it is not open: in process it would hear that no store serves this vault.
             return Routed(server, proof)
+        if server is not None and server.runtime is None:
+            # Right after a start the store is still opening. In process the inventory would find no store collection,
+            # so it waits out the first open within the read's deadline, as a title lookup does. A store that still is
+            # not open falls back to process, where its collections stay listed as unavailable (preview.py).
+            server.await_open()
         return Routed(server, proof) if server is not None and server.runtime is not None else Routed(None)
     elif selector is None or (
         proof.selected(root, selector) is None and not _creating(root, selector) and not from_row
@@ -1925,6 +1930,14 @@ def served(root):
     """Whether a running service in this process serves ``root``."""
     with _SERVERS_LOCK:
         return _serving_manager(Path(root).resolve()) is not None
+
+
+def store_open(root):
+    """Whether a running service in this process serves ``root`` and has its store open."""
+    resolved = Path(root).resolve()
+    with _SERVERS_LOCK:
+        server = _SERVERS.get(resolved)
+        return _serving_manager(resolved) is not None and server is not None and server.runtime is not None
 
 
 def create_retry(root, intent):

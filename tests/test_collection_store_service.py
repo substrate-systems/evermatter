@@ -4447,6 +4447,50 @@ def test_a_write_by_a_title_c_may_hold_gets_the_refusal_its_path_gets_while_the_
         restarted.stop()
 
 
+def test_an_inventory_right_after_a_start_waits_for_the_store_and_lists_its_collection(service, monkeypatch):
+    """Defect (dogfood incident claude-code-records-inventory-empty-right-after-server-start): for about a second
+    after a start the service served the vault while its store was still opening, so the inventory answered in
+    process, found no store collection and dropped its notice. The owner read an empty list and could create a
+    duplicate."""
+    root = service.root
+    service.stop()
+    opened = threading.Event()
+    open_store = runtime.StoreServer._open
+    monkeypatch.setattr(runtime.StoreServer, "_open", lambda server: (opened.wait(10), open_store(server))[1])
+    restarted = Service(root, writer_lease.start_server_lifecycle())
+    try:
+        _until(lambda: runtime.served(root))
+        threading.Timer(0.5, opened.set).start()
+        inventory = call(root, "record_memory", action="inspect")
+        with request_scope(OWNER):
+            again = egress.postfilter("record_memory", inventory, root)  # the MCP layer's second pass
+    finally:
+        opened.set()
+        restarted.stop()
+    assert CID in {row["collection_id"] for row in inventory["collections"]}
+    assert again == inventory
+
+
+def test_an_inventory_while_the_store_cannot_open_names_its_collection_as_unavailable(service, monkeypatch):
+    """Defect: a served store that could not open answered the inventory in process and dropped the store
+    collection's notice, so the collection vanished instead of reading as unavailable."""
+    root = service.root
+    service.stop()
+    monkeypatch.setattr(writer_lease.LeaseCoordinatorClient, "collection_store_fence", _coordinator_unreachable)
+    restarted = Service(root, writer_lease.start_server_lifecycle())
+    try:
+        _until(lambda: runtime._server(root.resolve()).refusal[0] == "WRITER_COORDINATOR_UNAVAILABLE")
+        inventory = call(root, "record_memory", action="inspect")
+        with request_scope(OWNER):
+            again = egress.postfilter("record_memory", inventory, root)
+    finally:
+        restarted.stop()
+    assert KEY in {row["collection_id"] for row in inventory["collections"]}  # file collections still answer
+    assert (manifest_path(), "COLLECTION_STORE_UNAVAILABLE") in {
+        (row["path"], row["error_code"]) for row in inventory["unreadable_manifests"]}
+    assert again == inventory
+
+
 def test_served_field_release_and_summary_use_canonical_authority_without_preview_binding(service):
     """Public reads or governance that fall through to physical C bytes outside an explicit preview binding."""
     import yaml
