@@ -1323,6 +1323,9 @@ def _schedule(vault_root: Path, row: connected_sources.Provider, reply: dict[str
                              "off on this service.")
     else:
         reply["message"] += f" {row.label} now refreshes every {shown['every']}; the next run is at {shown['next_run']}."
+        if not source_schedule.running_here(vault_root):
+            reply["message"] += (" This server process runs no scheduled refreshes: they run while the personal "
+                                 "Evermatter service runs.")
 
 
 def _refresh(vault_root: Path, row: connected_sources.Provider, connection: Mapping[str, Any],
@@ -1700,7 +1703,8 @@ def contract() -> dict[str, Any]:
         },
         "schedule": "{every: <duration>} beside the connection turns on scheduled refreshes, such as {every: \"1h\"}, "
                     "after one refresh now; {} takes the service default; at least 15m. Send it again to resume a "
-                    "paused schedule, or schedule: \"off\" to stop it",
+                    "paused schedule, or schedule: \"off\" to stop it. The personal service's HTTP process runs "
+                    "the schedule; coverage.schedule.overdue is true when no process ran a due refresh",
         "coverage": "every reply, and the first page of a query_records read on the collection, carries coverage; a "
                     "page read with a cursor says that the first page has it. On a read, coverage.note says in one "
                     "sentence when the collection is stale or has a gap, and how to fill it: tell the person. Coverage holds the last success and "
@@ -1727,8 +1731,8 @@ def contract() -> dict[str, Any]:
             "back-fill",
             "fetches history older than the newest page on a first refresh",
         ],
-        "overlap": "each call fetches again from shortly before the newest stored item, so a late item is kept; an "
-                   "item that the source changed there is updated only when the same call saves a new item",
+        "overlap": "each call fetches again from shortly before the newest stored item, so a late item is kept and an "
+                   "item that the source changed there, such as a late mapping, is updated",
         "limits": [
             "items in one second beyond one page stall paging at that second",
             "an overlap holding more items than one call fetches is fetched again by every call",

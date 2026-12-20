@@ -155,9 +155,22 @@ def status(vault_root: Path, provider: str) -> dict[str, Any]:
     if disabled():
         shown.update(next_run="unknown", held="scheduled refreshes are turned off on this service")
     else:
-        due = record.get("next_due")
-        shown["next_run"] = _iso(max(float(due), time.time())) if isinstance(due, (int, float)) else "unknown"
+        due, now = record.get("next_due"), time.time()
+        if not isinstance(due, (int, float)):
+            shown["next_run"] = "unknown"
+        elif record.get("running") is None and now - float(due) > TICK_SECONDS + QUIET_WAIT_SECONDS:
+            # No worker took the run: the schedule names when it fell due instead of claiming one runs now.
+            shown.update(next_run=_iso(float(due)), overdue=True)
+        else:
+            shown["next_run"] = _iso(max(float(due), now))
     return shown
+
+
+def running_here(vault_root: Path) -> bool:
+    """Whether this process runs the vault's schedule worker; only the serving HTTP runtime starts one."""
+    with _WORKERS_LOCK:
+        worker = _WORKERS.get(Path(vault_root).resolve())
+    return worker is not None and worker.thread is not None and worker.thread.is_alive()
 
 
 def cadence_seconds(vault_root: Path, provider: str) -> int:

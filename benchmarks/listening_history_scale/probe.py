@@ -52,6 +52,9 @@ PLAYS = int(os.environ.get("LISTENING_SCALE_PLAYS", "100000"))
 ARTISTS = int(os.environ.get("LISTENING_SCALE_ARTISTS", "300"))
 CYCLES = int(os.environ.get("LISTENING_SCALE_CYCLES", "100"))
 REPEATS = int(os.environ.get("LISTENING_SCALE_REPEATS", "5"))
+#: The share of plays that a second app also reported, a few seconds apart, for the duplicate sweep to mark.
+DUPLICATES = float(os.environ.get("LISTENING_SCALE_DUPLICATES", "0.05"))
+CLIENTS = ("invented scrobbler", "invented importer")
 #: The longest the export import of the whole history may take before the probe gives up.
 IMPORT_SECONDS = float(os.environ.get("LISTENING_SCALE_IMPORT_SECONDS", "3600"))
 SEED = 20261219
@@ -66,8 +69,8 @@ HELD_SECONDS = 3 * 86_400
 GROUP_PAGE = 200
 
 
-def history(end: int) -> list[tuple[int, int, int, int]]:
-    """Invented plays as (listened_at, artist, album, track), oldest first.
+def history(end: int) -> list[tuple[int, int, int, int, int]]:
+    """Invented reports as (listened_at, artist, album, track, client), oldest first.
 
     Plays come in album sessions of a few tracks, by artists of uneven popularity, each played across a span of its
     own, so an artist has eras and some albums go unplayed for a year.
@@ -80,23 +83,26 @@ def history(end: int) -> list[tuple[int, int, int, int]]:
         first = rng.randrange(start, end - 90 * 86_400)
         spans.append((first, rng.randrange(first + 30 * 86_400, end - 3600)))
     albums = [rng.randint(2, 6) for _ in range(ARTISTS)]
-    plays: list[tuple[int, int, int, int]] = []
+    plays: list[tuple[int, int, int, int, int]] = []
     while len(plays) < PLAYS:
         artist = rng.choices(range(ARTISTS), weights)[0]
         at, album, first_track = rng.randrange(*spans[artist]), rng.randrange(albums[artist]), rng.randrange(12)
         for n in range(min(rng.randint(3, 12), PLAYS - len(plays))):
-            plays.append((at + 240 * n, artist, album, (first_track + n) % 12))
+            plays.append((at + 240 * n, artist, album, (first_track + n) % 12, 0))
+    # A second app reported some plays too, up to a minute later: the duplicate sweep marks one of each pair.
+    plays += [(at + rng.randrange(1, 60), artist, album, track, 1)
+              for at, artist, album, track, _ in rng.sample(plays, int(len(plays) * DUPLICATES))]
     plays.sort()
     return plays
 
 
-def listen(number: int, at: int, artist: int, album: int, track: int) -> dict:
+def listen(number: int, at: int, artist: int, album: int, track: int, client: int = 0) -> dict:
     # Album and track titles repeat across artists, so grouping by artist is what keeps them apart.
     return {
         "listened_at": at, "inserted_at": at + 5, "recording_msid": f"msid-{number:07d}", "user_name": ACCOUNT,
         "track_metadata": {
             "artist_name": f"Artist {artist:03d}", "track_name": f"Track {track:02d}", "release_name": f"Album {album}",
-            "additional_info": {"submission_client": "invented scrobbler"},
+            "additional_info": {"submission_client": CLIENTS[client]},
             "mbid_mapping": {"recording_mbid": f"rec-{artist}-{album}-{track}", "release_mbid": f"rel-{artist}-{album}",
                              "artist_mbids": [f"art-{artist}"]},
         },
@@ -108,7 +114,9 @@ def export_import(root: Path, collection: str, plays) -> dict:
     months: dict[str, list[str]] = defaultdict(list)
     for number, play in enumerate(plays):
         day = dt.datetime.fromtimestamp(play[0], dt.UTC)
-        months[f"listens/{day.year}/{day.month:02d}.jsonl"].append(json.dumps(listen(number, *play)))
+        # The provider's export names a month file without padding and writes listened_at as a float.
+        months[f"listens/{day.year}/{day.month}.jsonl"].append(
+            json.dumps(listen(number, *play) | {"listened_at": float(play[0])}))
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zipped:
         zipped.writestr("user.json", json.dumps({"user_name": ACCOUNT}))
@@ -421,6 +429,9 @@ def test_listening_history_at_scale(service, origin, silent, monkeypatch):
         last = [newest]
         report["quiet_cycles"] = cycles(root, origin, collection, last, len(plays), new_listen=False)
         report["one_listen_cycles"] = cycles(root, origin, collection, last, len(plays) + CYCLES, new_listen=True)
+        report["marked"] = call(root, "record_memory", action="query", collection=collection, limit=1, filters=[
+            {"column": "play_counted", "op": "eq", "value": False}])["total_matched"]
+        report["config"]["duplicates"] = sum(play[4] for play in plays)
         mixed_release(root, collection)
         report["mixed"] = {name: timed(question) for name, question in asked.items()}
         report["mixed"]["last_played"]["plan"] = plan_of(asked["last_played"].plan)

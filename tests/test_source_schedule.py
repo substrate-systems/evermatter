@@ -208,6 +208,18 @@ def test_turning_a_schedule_on_refreshes_now_and_names_the_next_run(service, ori
     assert shown["next_run"] in reply["message"]
     # Nothing in the reply names the owner it runs as.
     assert "audience" not in json.dumps(reply) and "owner" not in json.dumps(shown)
+    # A process without the schedule worker, such as a stdio server, does not promise that it runs the schedule.
+    assert "This server process runs no scheduled refreshes" in reply["message"]
+
+
+def test_a_schedule_that_no_process_ran_shows_when_it_fell_due(service, origin, silent):
+    origin.listens = [listen(T0, "m0")]
+    scheduled(service.root, {"every": "1h"}, account=ACCOUNT)
+    due(service.root, seconds_ago=3600)
+
+    shown = source_schedule.status(service.root, PROVIDER)
+
+    assert shown["overdue"] is True and shown["next_run"] < source_runs.now(), shown
 
 
 def test_a_cadence_below_the_least_is_refused_before_anything_is_sent(service, origin, silent):
