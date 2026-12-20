@@ -231,6 +231,10 @@ def main(omitted: str) -> int:
             # release_evidence.py scope owns the Full decision; the workflow passes it here.
             # A missing or unexpected value must stop the job: a silent False would drop Full's runtimes.
             full = {"true": True, "false": False}[os.environ["FULL"]]
+            native = full or (event == "pull_request" and (
+                paths is None or any(path.startswith("native/") for path in paths)
+            ))
+            output.write(f"native={str(native).lower()}\n")
             runtimes = json.loads(os.environ["FULL_PYTHON_VERSIONS"])
             core, harness = job_matrices(
                 paths,

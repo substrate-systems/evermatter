@@ -18,6 +18,13 @@ if TYPE_CHECKING:
     from .bm25 import CorpusStatistics
 
 
+def histogram_sum(pages: int, histogram: Mapping[int, int]) -> float:
+    from .bm25 import idf_term
+
+    # A change in the page count moves every idf, including words outside the edited pages.
+    return math.fsum(idf_term(pages, count) * words for count, words in histogram.items())
+
+
 class Document(NamedTuple):
     length: int
     terms: tuple[str, ...]
@@ -76,10 +83,9 @@ class Counts:
         return Counts(pages, length, frequency, MappingProxyType(histogram))
 
     def statistics(self) -> CorpusStatistics:
-        from .bm25 import CorpusStatistics, idf_term
+        from .bm25 import CorpusStatistics
 
-        # A change in the page count moves every idf, including words outside the edited pages.
-        total = math.fsum(idf_term(self.pages, count) * words for count, words in self.histogram.items())
+        total = histogram_sum(self.pages, self.histogram)
         return CorpusStatistics.from_counts(self.pages, self.length, self.frequency, terms_sum=total)
 
 

@@ -865,6 +865,7 @@ def _guard_scope_decision(tmp_path: Path, changed: str) -> dict[str, str]:
         "tests/test_guard_a.py",
         "tests/test_guard_c.py",
         "tests/test_other.py",
+        "native/crate/src/lib.rs",
         "src/runtime.py",
         "docs/guide.md",
     ):
@@ -888,6 +889,11 @@ def _guard_scope_decision(tmp_path: Path, changed: str) -> dict[str, str]:
         {"FULL": "false", "FULL_PYTHON_VERSIONS": '["3.11", "3.13"]', "CORE_SHARDS": "24", "HARNESS_SHARDS": "6"},
     )
     return decision
+
+
+@pytest.mark.parametrize(("path", "native"), [("native/crate/src/lib.rs", "true"), ("src/runtime.py", "false")])
+def test_only_crate_changes_add_a_rust_build_to_pull_requests(tmp_path: Path, path: str, native: str) -> None:
+    assert _guard_scope_decision(tmp_path, path)["native"] == native
 
 
 def test_a_pull_request_that_changes_no_test_still_runs_the_guard_modules(tmp_path: Path) -> None:

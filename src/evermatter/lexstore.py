@@ -14263,7 +14263,16 @@ class LexicalStore:
                 k = k(len(current_paths))
         if callable(k):
             raise ValueError("a row limit sized on admitted pages needs the request's query context")
-        result = self._rank_bm25(conn, tokens, k, scope, allowed_paths, admitted_paths=admitted_paths, **ranking)
+        try:
+            result = self._rank_bm25(conn, tokens, k, scope, allowed_paths, admitted_paths=admitted_paths, **ranking)
+        except (ValueError, OverflowError, TypeError):
+            if not isinstance(admitted_paths, crm.AdmittedSet) or not crm.uses_native(admitted_paths.model):
+                raise
+            # A rejected extension input must preserve the caller's exact membership on the original SQL path.
+            crm.note_engine_error(self.vault_root)
+            result = self._rank_bm25(
+                conn, tokens, k, scope, allowed_paths, admitted_paths=frozenset(admitted_paths), **ranking,
+            )
         if isinstance(admitted_paths, crm.ParityPaths):
             candidate = admitted_paths.candidate
             # The comparison must not alter the original query's retained units or reported term budget.
@@ -14299,15 +14308,25 @@ class LexicalStore:
         term_selection: dict[str, int] | None = None,
         retained_query_units: list | None = None,
     ) -> list[tuple[str, float]]:
-        from .catalogue_read_model import AdmittedSet
+        from .catalogue_read_model import AdmittedSet, uses_native
 
-        admitted_entry, admitted_generation = None, None
+        admitted_entry, admitted_generation, native = None, None, None
         if admitted_paths is not None:
             with call_spans.span(call_spans.LexicalStage.STATISTICS):
-                admitted_entry, admitted_generation = self._admitted_corpus_statistics(
-                    conn, scope, admitted_paths
-                )
-        admitted = admitted_entry.statistics if admitted_entry is not None else None
+                if isinstance(admitted_paths, AdmittedSet) and uses_native(admitted_paths.model):
+                    model = admitted_paths.model
+                    if (
+                        conn.in_transaction and model.generation.lexical == _journal_position(conn)
+                        and model.corpus.current_exclusions()
+                    ):
+                        native = admitted_paths.statistics(scope)
+                    else:
+                        admitted_paths = frozenset(admitted_paths)
+                if native is None:
+                    admitted_entry, admitted_generation = self._admitted_corpus_statistics(
+                        conn, scope, admitted_paths
+                    )
+        admitted = admitted_entry.statistics if admitted_entry is not None else native
         counted = query_units
         if term_budget is not None and query_units is not None:
             from . import bm25 as bm25_module
@@ -14322,6 +14341,9 @@ class LexicalStore:
             if admitted is None:
                 with call_spans.span(call_spans.LexicalStage.STATISTICS):
                     frequencies, pages = self._catalogue_term_frequencies(conn, measured, scope)
+            elif native is not None:
+                frequencies = native.selection.document_frequencies(measured)
+                pages = native.pages
             else:
                 frequencies = {
                     token: admitted.document_frequency.get(token, 0) for token in measured
@@ -14350,6 +14372,15 @@ class LexicalStore:
                 unit for unit in counted
                 if excluded_corroboration_stems.isdisjoint(unit.stems)
             ])
+        if native is not None:
+            with call_spans.span(call_spans.LexicalStage.SCORING):
+                return native.rank(
+                    admitted_paths.model.ids, tokens, k, None if allowed_paths is admitted_paths else allowed_paths,
+                    term_units=term_units, min_matched_terms=min_matched_terms,
+                    corroboration_tokens=corroboration_tokens,
+                    corroboration_groups=[group for group in (corroboration_groups or []) if group],
+                    exclude_navigation=exclude_navigation, exclude_raw=exclude_raw_material,
+                )
         # Tokens are runs of letters, numbers and marks: no quote or other FTS5
         # syntax can hide in them, but quote anyway; OR mirrors get_scores()
         # membership (any-term match).

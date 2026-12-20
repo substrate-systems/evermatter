@@ -1,0 +1,15 @@
+[package]
+name = "evermatter-native"
+# Only the wheel ships. Release Please updates its version in pyproject.toml and leaves Cargo.lock stable.
+edition = "2021"
+rust-version = "1.90"
+publish = false
+
+[lib]
+name = "evermatter_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "=0.28.3", features = ["abi3-py311"] }
+roaring = "=0.11.4"
+rpds = "=1.2.0"

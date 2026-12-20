@@ -398,6 +398,11 @@ def idf_term(pages: int, count: int) -> float:
     return math.log(pages - count + 0.5) - math.log(count + 0.5)
 
 
+def idf_floor(total: float, words: int) -> float:
+    """Okapi replaces negative IDFs with a quarter of the corpus mean."""
+    return 0.25 * (total / words) if words else 0.0
+
+
 class _TermsByCount(dict):
     """`idf_term` by count for one corpus size, each computed when a lookup first meets its count."""
 
@@ -466,7 +471,7 @@ class CorpusStatistics:
             pages=pages,
             average_length=length / pages if pages else 0.0,
             document_frequency=MappingProxyType(frequency),
-            idf_floor=0.25 * (terms_sum / len(frequency)) if frequency else 0.0,
+            idf_floor=idf_floor(terms_sum, len(frequency)),
         )
 
     def _idf(self, word: str) -> float:

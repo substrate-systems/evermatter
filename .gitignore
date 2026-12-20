@@ -1,4 +1,5 @@
 .uvbin/
+/native/*/target/
 .venv/
 .venv-*/
 .substrate-test-contract/

@@ -319,6 +319,9 @@ def test_each_fallback_serves_todays_answer_and_counts_its_reason(model_vault, m
 
 
 def test_native_without_the_core_serves_the_python_read_model_and_says_so(model_vault, monkeypatch):
+    from evermatter import catalogue_native
+
+    monkeypatch.setattr(catalogue_native, "companion", lambda: None)
     model = settled(model_vault)
     monkeypatch.setenv(crm.ENV, crm.NATIVE)
     assert crm.pin(model_vault) is model
@@ -986,6 +989,49 @@ def test_a_page_edit_updates_only_its_terms_and_keeps_the_admitted_ranking(store
     assert first.statistics("kb") == old
     assert first.model.corpus.documents[GAMMA] != second.model.corpus.documents[GAMMA]
     assert set(counted) == {handle.model.corpus.documents[GAMMA] for handle in (first, second)}
+
+
+def test_native_ranking_keeps_an_old_reader_on_its_own_generation(store_served, monkeypatch):
+    from evermatter import bm25, catalogue_native, lexstore
+    from evermatter.governance import egress
+
+    pytest.importorskip("evermatter_native")
+    assert catalogue_native.companion() is not None
+    root = store_served
+    store = lexstore.get_store(root)
+    monkeypatch.setenv(crm.ENV, crm.NATIVE)
+    tokens = bm25.tokenize("ferry harbour ferry lighthouse tide", query=True)
+
+    def ranking():
+        model = settled(root)
+        assert crm.uses_native(model)
+        with request_scope(owner_principal()), read.request_snapshot(root), store._query_connection() as conn:
+            context = lexstore.RequestQueryContext(root, egress.release_walk_filter(root), None, caller_release=True)
+            admitted = store._request_admitted_paths(conn, context)
+            assert isinstance(admitted, crm.AdmittedSet)
+            assert GAMMA in admitted
+            for allowed, filters in (
+                (None, {}),
+                ({GAMMA}, {"exclude_navigation": True, "exclude_raw_material": True}),
+                (None, {"min_matched_terms": 2, "term_units": [[t, i, 1] for i, t in enumerate(tokens)]}),
+            ):
+                actual = store._bm25_query(conn, tokens, 20, "kb", allowed, admitted_paths=admitted, **filters)
+                expected = store._bm25_query(conn, tokens, 20, "kb", allowed, admitted_paths=set(admitted), **filters)
+                assert [path for path, _ in actual] == [path for path, _ in expected]
+                assert [score for _, score in actual] == pytest.approx(
+                    [score for _, score in expected], rel=1e-9, abs=1e-15,
+                )
+            assert crm.status(root)["fallbacks"].get(crm.ENGINE_ERROR, 0) == 0
+            return admitted.statistics("kb").selection
+
+    store_commit(root, puts=(write.PagePut(GAMMA, page("Gamma")),))
+    first = ranking()
+    before = first.rank(tokens, 20, 0.1)
+    assert before
+    store_commit(root, puts=(write.PagePut(GAMMA, page("Gamma", "A lighthouse tracks the tide, tide, tide.")),))
+    second = ranking()
+    assert first.rank(tokens, 20, 0.1) == before
+    assert second.rank(tokens, 20, 0.1) != before
 
 
 def test_parity_keeps_the_original_answer_when_only_the_alternative_ranks_a_match(store_served, monkeypatch):

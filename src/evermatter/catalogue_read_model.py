@@ -36,7 +36,7 @@ from typing import Any, NamedTuple
 
 from rpds import HashTrieMap, HashTrieSet
 
-from . import catalogue_statistics, change_journal
+from . import catalogue_native, catalogue_statistics, change_journal
 from .governance.principal import owner_local_thread
 
 log = logging.getLogger(__name__)
@@ -220,7 +220,7 @@ class Model:
     id_epoch: object = field(default_factory=object, compare=False, repr=False)
     declarations: HashTrieMap = field(default_factory=HashTrieMap, repr=False)
     ownership_paths: HashTrieMap = field(default_factory=HashTrieMap, repr=False)
-    corpus: catalogue_statistics.Corpus | None = field(default=None, repr=False)
+    corpus: catalogue_statistics.Corpus | catalogue_native.Corpus | None = field(default=None, repr=False)
 
     def page_id(self, path: str) -> int | None:
         """The page's ID while it is live in this generation, else None."""
@@ -367,8 +367,7 @@ def _pinned(root: Path, view: Any, current: str) -> Model | None:
         return None
     with vault.lock:
         vault.last_pinned = time.monotonic()
-        if current == NATIVE:
-            # No compiled core ships yet, so `native` serves the Python read model.
+        if current == NATIVE and catalogue_native.companion() is None:
             vault.module_missing += 1
     return model
 
@@ -498,11 +497,13 @@ _LOCAL = Record()
 class _Ranked(NamedTuple):
     """The counts include these live IDs. They never decide admission on a later request."""
 
-    counts: catalogue_statistics.Counts
+    counts: catalogue_statistics.Counts | catalogue_native.Counts
     live: frozenset[int]
 
-    def update(self, model: Model, scope: str, *, remove=(), add=()) -> catalogue_statistics.Counts:
+    def update(self, model: Model, scope: str, *, remove=(), add=(), following=None):
         corpus = model.corpus
+        if isinstance(self.counts, catalogue_native.Counts):
+            return self.counts.advance(following if following is not None else corpus, remove, add)
         removed = (model.pages.get(i).path for i in remove)
         added = (model.pages.get(i).path for i in add)
         return self.counts.changed(remove=corpus.scoped(removed, scope), add=corpus.scoped(added, scope))
@@ -724,7 +725,9 @@ class Verdicts:
         for path in record.paths:
             self.dependants = _without_id(self.dependants, path, page_id)
 
-    def carried(self, model: Model, changed_ids: Iterable[int], changed: Iterable[str], moved: frozenset[str]) -> Verdicts:
+    def carried(
+        self, model: Model, changed_ids: Iterable[int], changed: Iterable[str], moved: frozenset[str], corpus,
+    ) -> Verdicts:
         """This table at the next generation: every verdict kept except those that the commit may change.
 
         It drops the changed pages, the pages whose verdicts read a changed path, the pages whose records name a
@@ -758,18 +761,20 @@ class Verdicts:
             counts = selection.counts.copy()
             for scope, base in counts.items():
                 affected = removed | (dropped & base.live)
-                if affected:
-                    counts[scope] = _Ranked(base.update(model, scope, remove=affected), base.live - dropped)
+                # Native selections bind to a snapshot. Even a wholly withheld edit advances that binding.
+                if affected or isinstance(corpus, catalogue_native.Corpus):
+                    updated = base.update(model, scope, remove=affected, following=corpus)
+                    counts[scope] = _Ranked(updated, base.live - dropped)
             following.selection = _Selection(kept, pending, selection.source, counts=counts)
         return following
 
 
-def _carried(model: Model, ids: HashTrieMap, changed: frozenset[str], moved: frozenset[str]) -> dict:
+def _carried(model: Model, ids: HashTrieMap, changed: frozenset[str], moved: frozenset[str], corpus) -> dict:
     """The verdict tables of the generation after `model`, for its most recently read keys."""
     with model.verdicts_lock:
         tables = tuple(model.verdicts.items())
     changed_ids = [found for path in changed if (found := ids.get(path)) is not None]
-    return {key: table.carried(model, changed_ids, changed, moved) for key, table in tables}
+    return {key: table.carried(model, changed_ids, changed, moved, corpus) for key, table in tables}
 
 
 def _table(model: Model, key: tuple) -> Verdicts:
@@ -1181,6 +1186,15 @@ def admitted_handle(
     return AdmittedSet(model, slot, selection, live, table)
 
 
+def uses_native(model: Model) -> bool:
+    return isinstance(model.corpus, catalogue_native.Corpus)
+
+
+def note_engine_error(vault_root: Path) -> None:
+    log.debug("catalogue read model: retrying the original ranking", exc_info=True)
+    _vault(vault_root).count(ENGINE_ERROR)
+
+
 def note_restricted_projection(vault_root: Path) -> None:
     vault = _vault(vault_root)
     with vault.lock:
@@ -1276,12 +1290,18 @@ def status(vault_root: Path | None = None) -> dict[str, Any]:
 
     It reads counters alone, so a status call loads nothing.
     """
+    def core(vault):
+        model = vault.model if vault is not None else None
+        return model is not None and uses_native(model)
+
     if vault_root is not None:
         found = _vault(vault_root, create=False)
-        return {"mode": mode(), "core": "absent", **(_vault_status(found) if found is not None else {})}
+        return {"mode": mode(), "core": "loaded" if core(found) else "absent",
+                **(_vault_status(found) if found is not None else {})}
     with _VAULTS_LOCK:
         vaults = list(_VAULTS.values())
-    return {"mode": mode(), "core": "absent", "vaults": [_vault_status(vault) for vault in vaults]}
+    return {"mode": mode(), "core": "loaded" if any(map(core, vaults)) else "absent",
+            "vaults": [_vault_status(vault) for vault in vaults]}
 
 
 def _vault_status(vault: _Vault) -> dict[str, Any]:
@@ -1388,7 +1408,10 @@ def _advance(vault: _Vault) -> None:
         if values is None:
             return
         identity, audit_point, lexical, txn = values
-        if model is None or model.generation.identity != identity:
+        use_native = mode() in (NATIVE, PARITY) and catalogue_native.companion() is not None
+        if model is None or model.generation.identity != identity or (
+            model.corpus is not None and isinstance(model.corpus, catalogue_native.Corpus) != use_native
+        ):
             _bulk_load(vault, view, values)
             return
         rows = context_catalogue.read_task_rows(vault.root, model.generation.context)
@@ -1397,7 +1420,7 @@ def _advance(vault: _Vault) -> None:
         now = Generation(identity, audit_point, lexical, rows.position, txn)
         if now == model.generation:
             if model.compaction_due():
-                _compact(vault, model)
+                _compact(vault, model, view)
             return
         delta = _delta(view, model, now, rows)
         if delta is None:
@@ -1413,12 +1436,10 @@ def _advance(vault: _Vault) -> None:
             for path, found in _grouped(rows.rows).items():
                 entries = entries.insert(path, found)
         revisions = {row[0]: row for row in ownership.declaration_revisions(view.connection, moved)} if moved else {}
-        following = _patched(vault.root, model, now, changed, moved, lexical_rows, held, entries, revisions)
-        if model.corpus is not None:
-            following = replace(following, corpus=model.corpus.patched(view.connection, changed))
+        following = _patched(vault.root, model, now, changed, moved, lexical_rows, held, entries, revisions, view)
         _publish(vault, following)
-    if vault.model is not None and vault.model.compaction_due():
-        _compact(vault, vault.model)
+        if vault.model is not None and vault.model.compaction_due():
+            _compact(vault, vault.model, view)
 
 
 def _delta(view: Any, model: Model, now: Generation, rows: Any) -> tuple[frozenset[str], frozenset[str]] | None:
@@ -1440,7 +1461,7 @@ def _delta(view: Any, model: Model, now: Generation, rows: Any) -> tuple[frozens
 def _patched(
     root: Path, model: Model, now: Generation, changed: frozenset[str], moved: frozenset[str],
     lexical: Mapping[str, tuple[bool, bool, bool]], held: set[str], entries: HashTrieMap,
-    revisions: Mapping[str, tuple],
+    revisions: Mapping[str, tuple], view: Any,
 ) -> Model:
     """The next generation: `model` with the rows of `changed` read again, sharing every untouched chunk."""
     sequence = model.sequence + 1
@@ -1470,9 +1491,14 @@ def _patched(
         if before is None or not before.live:
             ownership_paths = _index_ownership_path(root, ownership_paths, path, found, keep=True)
         rows[found] = row
+    corpus = model.corpus
+    if isinstance(corpus, catalogue_native.Corpus):
+        corpus = corpus.patched(view.connection, ids, changed)
+    elif corpus is not None:
+        corpus = corpus.patched(view.connection, changed)
     return Model(
         now, sequence, model.epoch, ids, model.pages.updated(rows), entries, tombstones, changed, moved, size,
-        _carried(model, ids, changed | affected, moved), id_epoch=model.id_epoch,
+        _carried(model, ids, changed | affected, moved, corpus), id_epoch=model.id_epoch, corpus=corpus,
         declarations=declarations, ownership_paths=ownership_paths,
     )
 
@@ -1658,12 +1684,16 @@ def _bulk_load(vault: _Vault, view: Any, values: tuple[tuple[str, str], int, cha
             before = vault.model
             epoch = 0 if before is None else before.epoch + 1
             pages = Chunked.of(_row(path, lexical.get(path), path in held, path in entries, 1) for path in paths)
+            ids = HashTrieMap({path: index for index, path in enumerate(paths)})
+            if mode() in (NATIVE, PARITY) and catalogue_native.companion() is not None:
+                corpus = catalogue_native.Corpus.load(view.connection, ids)
+            else:
+                corpus = catalogue_statistics.Corpus.load(view.connection)
             _publish(vault, Model(
-                _generation(values, rows.position), 1, epoch,
-                HashTrieMap({path: index for index, path in enumerate(paths)}), pages,
+                _generation(values, rows.position), 1, epoch, ids, pages,
                 HashTrieMap(entries), 0, frozenset(paths), frozenset(), _bytes(paths, entries),
                 declarations=declarations, ownership_paths=ownership_paths,
-                corpus=catalogue_statistics.Corpus.load(view.connection),
+                corpus=corpus,
             ))
     finally:
         with vault.lock:
@@ -1672,7 +1702,7 @@ def _bulk_load(vault: _Vault, view: Any, values: tuple[tuple[str, str], int, cha
             vault.bulk_load_seconds = round(time.monotonic() - started, 3)
 
 
-def _compact(vault: _Vault, model: Model) -> None:
+def _compact(vault: _Vault, model: Model, view: Any) -> None:
     """Give every live page a new ID in a new epoch, dropping the tombstones, from one pinned generation.
 
     It runs in the bulk scope on the follower's thread, so no other generation publishes while it runs and the
@@ -1684,9 +1714,14 @@ def _compact(vault: _Vault, model: Model) -> None:
         live = sorted(path for path, index in model.ids.items() if model.pages.get(index).live)
         foreground_priority.yield_in_bulk()
         pages = Chunked.of(model.pages.get(model.ids[path]) for path in live)
+        ids = HashTrieMap({path: index for index, path in enumerate(live)})
+        corpus = model.corpus
+        if isinstance(corpus, catalogue_native.Corpus):
+            # Native postings refer to the old numeric IDs. Rebuild them inside the same store snapshot.
+            corpus = catalogue_native.Corpus.load(view.connection, ids)
         _publish(vault, replace(
             model, sequence=model.sequence + 1, epoch=model.epoch + 1,
-            ids=HashTrieMap({path: index for index, path in enumerate(live)}), pages=pages, tombstones=0,
+            ids=ids, pages=pages, tombstones=0, corpus=corpus,
             ownership_paths=_ownership_index(vault.root, live),
             changed=frozenset(), moved=frozenset(), bytes=_bytes(live, model.entries),
             # A new epoch gives every page a new ID, so no kept verdict names its page any more.

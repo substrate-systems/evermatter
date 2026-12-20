@@ -1,0 +1,13 @@
+[build-system]
+requires = ["maturin==1.15.0"]
+build-backend = "maturin"
+
+[project]
+name = "evermatter-native"
+version = "0.252.2" # x-release-please-version
+requires-python = ">=3.11"
+license = "FSL-1.1-ALv2 AND Apache-2.0"
+
+[tool.maturin]
+locked = true
+module-name = "evermatter_native"
