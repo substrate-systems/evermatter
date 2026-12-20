@@ -534,6 +534,34 @@ def test_a_refused_redeem_does_not_store_a_validator_escaped_override(vault, mon
     assert "tags" in stored["message"] and "private" not in str(stored)
 
 
+def test_a_kept_create_entity_can_be_redeemed_with_its_missing_arguments(vault, monkeypatch):
+    """A kept grouped command can contain default nulls for other operations."""
+    mcp = _mcp(monkeypatch)
+    name = "Fixture Paper Guild"
+    reply = _mcp_call(mcp, "manage_memory", {
+        "operation": "connections.create_entity", "arguments": {"name": name},
+    })
+    refused = reply["result"]["error"]
+    assert refused["code"] == "MISSING_ARGUMENT"
+    ref = refused["kept"]["ref"]
+
+    correction = {
+        "entity_type": "organization",
+        "summary": "A paper guild that holds regular training sessions.",
+    }
+    refused = _mcp_call(mcp, "manage_memory", _redeem(ref, {**correction, "limit": 8}))["error"]
+    assert refused["code"] == "INVALID_OPERATION_ARGUMENTS" and "limit" in refused["message"]
+    applied = _mcp_call(mcp, "manage_memory", _redeem(ref, correction))
+
+    assert applied.get("redeemed") == {"ref": ref, "state": "applied"}, applied
+    found = _mcp_call(mcp, "inspect_memory", {
+        "operation": "connections.resolve_entity", "arguments": {"name": name},
+    })["result"]
+    assert len(found["candidates"]) == 1
+    [(state, _attempts, input_kept)] = _rows(vault)
+    assert (state, input_kept) == ("applied", 0)
+
+
 def test_an_applied_save_keeps_nothing_of_the_overrides_that_a_refused_redeem_sent(vault: Path, monkeypatch) -> None:
     """Defect: the row kept a refused redeem's overrides after a later redeem applied the save, although an applied
     save drops its input."""

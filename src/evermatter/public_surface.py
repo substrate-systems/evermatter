@@ -351,10 +351,12 @@ class PublicSurface:
         refusal.wire_arguments = {"operation": {"kind": kind}}
         raise refusal
 
-    def _checked(self, name: str, command: Any, leaf: dict[str, Any], *, strict: bool) -> dict[str, Any]:
+    def _checked(
+        self, name: str, command: Any, leaf: dict[str, Any], *, strict: bool, stored_fields: frozenset[str] = frozenset(),
+    ) -> dict[str, Any]:
         """The leaf call after the grouped command's own argument rules and types accept it."""
         from .cli_ops import OpError
-        from .command_surface import _type_errors
+        from .command_surface import _type_errors, mcp_call_arguments
 
         operations = operation_entries.OPERATIONS.get(command.name)
         skip = ""
@@ -365,6 +367,13 @@ class PublicSurface:
             if entry is None:
                 raise OpError("INVALID_OPERATION", f"{name} has no operation for {operations.selector}={action!r}.")
             fields = {key: value for key, value in leaf.items() if key not in {operations.selector, "response_detail"}}
+            other_defaults = (fields.keys() - entry.fields) & stored_fields
+            if other_defaults:
+                # The MCP wrapper supplied defaults for inactive operations before custody kept the full leaf.
+                defaults = mcp_call_arguments(command, 2 if command.needs_schema else 1, {})
+                for key in other_defaults & defaults.keys():
+                    if type(fields[key]) is type(defaults[key]) and fields[key] == defaults[key]:
+                        del fields[key]
             command.argument_rules.validate(entry.action, fields)
             unexpected = sorted(key for key, value in fields.items() if value is not None and key not in entry.fields)
             missing = sorted(operation_entries.missing_boundary_fields(entry.action, entry.required, fields))

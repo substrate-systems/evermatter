@@ -571,7 +571,8 @@ def _merged_call(
             )
         # The grouped command's own argument rules and types.
         checked = public_surface()._checked  # noqa: SLF001
-        leaf = checked(row.command, command, dict(merged), strict=True)
+        stored_fields = frozenset(row.arguments.keys() - overrides.keys())
+        leaf = checked(row.command, command, dict(merged), strict=True, stored_fields=stored_fields)
     if command.needs_schema:
         from . import schema as schema_module
 
