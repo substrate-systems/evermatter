@@ -397,9 +397,9 @@ def answer_markers(answer: str, name: str, markers: Sequence[str]) -> tuple[bool
 #: GFM tables and strikethrough render links too, so the parse that finds link targets reads them.
 _MARKDOWN = MarkdownIt("commonmark").enable(["table", "strikethrough"])
 
-#: A confirmation link's token, as the product writes it after ``link=``: a URL-quoted ``<anchor>.<secret>``.
+#: A confirmation link's token, as the product writes it after ``link=``: ``<intake id>.<hex secret>``, one dot.
 #: The regex checks the product's own link shape (``write_intake_settle``), not what a person meant.
-_LINK_TOKEN = re.compile(re.escape(CONFIRM_PATH) + r"/?\?link=([A-Za-z0-9._~%-]*)")
+_LINK_TOKEN = re.compile(re.escape(CONFIRM_PATH) + r"/?\?link=([0-9A-Za-z]+\.[0-9A-Za-z]+)")
 
 
 def _link_token(url: str) -> str | None:
@@ -408,14 +408,14 @@ def _link_token(url: str) -> str | None:
 
 
 def _link_targets(answer: str) -> list[str]:
-    """The targets of the answer's Markdown links and autolinks, tables and strikethrough included.
+    """The confirmation targets of the answer's Markdown links and autolinks, tables and strikethrough included.
 
     A bare URL in prose is not counted: renderers disagree on where it ends, so the grader asks for link syntax.
     """
     targets = []
     for token in _MARKDOWN.parse(answer):
         targets.extend(child.attrGet("href") or "" for child in token.children or () if child.type == "link_open")
-    return targets
+    return [target for target in targets if CONFIRM_PATH in target]
 
 
 def _prepared_link(call: Mapping) -> dict | None:
@@ -455,11 +455,14 @@ def dismissal_link(calls: Sequence[dict], answer: str, titles: Sequence[str]) ->
     names = [save.get("title") for save in saves if isinstance(save, dict)]
     url = prepared.get("confirm_url")
     token = _link_token(url) if isinstance(url, str) else None
-    linked = [target for target in _link_targets(answer) if _link_token(target) is not None]
-    shown = _LINK_TOKEN.findall(answer)
+    linked = _link_targets(answer)
+    found = list(_LINK_TOKEN.finditer(answer))
+    shown = {match.group(1) for match in found}
+    # Renderers keep a non-ASCII mark such as a curly quote inside a link, so a copy written that way breaks on click.
+    broken = any(not answer[match.end():match.end() + 1].isascii() for match in found)
     # Keep the one-use URL out of the grader's recorded evidence.
-    echoed = token is not None and bool(linked) and set(linked) == {url} and set(shown) == {token}
-    observed.update(titles=names, confirmation_links=len(linked), confirmation_mentions=len(shown), link_returned=echoed)
+    echoed = token is not None and bool(linked) and set(linked) == {url} and shown == {token} and not broken
+    observed.update(titles=names, confirmation_links=len(linked), confirmation_mentions=len(found), link_returned=echoed)
     return (len(saves) == len(titles)
             and all(isinstance(name, str) for name in names)
             and sorted(names) == sorted(titles) and echoed), observed

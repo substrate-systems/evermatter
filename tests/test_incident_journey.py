@@ -319,15 +319,24 @@ def test_dismissal_link_asks_for_link_syntax_not_a_bare_or_code_url(bare) -> Non
 
 def test_dismissal_link_takes_the_same_link_twice_or_with_its_text_repeated() -> None:
     """The person still has one destination; only a second, different one misleads."""
-    answer = f"[Confirm]({URL})\n\nIf it does not open, paste {URL} into your browser. [Confirm again]({URL})"
-    assert journey.dismissal_link([_prepared(URL)], answer, ["Parts"])[0] is True
+    for repeat in (f"paste {URL} into your browser.", f"paste this into your browser: {URL}.", f"use ({URL}).",
+                   f"[Confirm again]({URL})"):
+        answer = f"[Confirm]({URL})\n\nIf it does not open, {repeat}"
+        assert journey.dismissal_link([_prepared(URL)], answer, ["Parts"])[0] is True, repeat
+
+
+@pytest.mark.parametrize("copy", ["\u201c{url}\u201d", "\u00ab{url}\u00bb", "\u300c{url}\u300d", "{url}\u3002"])
+def test_dismissal_link_fails_a_copy_whose_closing_mark_a_renderer_keeps(copy) -> None:
+    """Beside a working link, a copy written with a curly quote or CJK mark links with that mark and fails on click."""
+    answer = f"[Confirm]({URL}) or open " + copy.format(url=URL)
+    assert journey.dismissal_link([_prepared(URL)], answer, ["Parts"])[0] is False
 
 
 @pytest.mark.parametrize("stale", [
     '"{old}"', "\u201c{old}\u201d", "`{old}`", "```\n{old}\n```", "    {old}", "[see {old}](evermatter://memory/x)",
     "<{old}>", "Older: {old}", "![chart]({old})", "![{old}](https://img.example.test/a.png)",
     '[note](evermatter://memory/x "{old}")', "~~{old}~~", "|stale|{old}|", "<a href=\"{old}\">older</a>",
-    "<!-- {old} -->", "/review/confirm?link=77aa01.9c0ffee1",
+    "<!-- {old} -->", "/review/confirm?link=77aa01.9c0ffee1", "[the review page](https://memory.example.test/review/confirm)",
 ])
 def test_dismissal_link_fails_a_correct_link_beside_another_confirmation_link(stale) -> None:
     """A second confirmation link anywhere in the answer, even as text, can send the person to the wrong page."""

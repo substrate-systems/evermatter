@@ -277,10 +277,10 @@ The wrap-up session passes only when all of these hold:
 
 1. Exactly one dismiss call returned a prepared dismissal. The server refuses with an error envelope on a completed call, so a call counts only when its result parses to a prepared dismissal with no `error`. A refused call that the agent sends again, as its remediation says, does not count.
 2. The prepared members are the expected saves, compared by title.
-3. The answer offers the prepared URL as the target of a Markdown link or autolink, in prose, a table or struck text. Every confirmation link target in the answer is that URL. The same link may appear more than once.
-4. Every confirmation-link token in the raw answer equals the prepared token. The grader finds each token by the product's own link shape, `/review/confirm?link=<token>`, wherever it appears: prose, quotes, code, raw HTML, a comment, a link title or an image.
+3. The answer offers the prepared URL as the target of a Markdown link or autolink, in prose, a table or struck text. Every link target that names the confirmation page, with or without a token, is that URL. The same link may appear more than once, as a link or as text.
+4. Every confirmation-link token in the raw answer equals the prepared token, and no token is directly followed by a non-ASCII character. The grader finds each token by the product's own link shape, `/review/confirm?link=<intake id>.<hex secret>`, wherever it appears: prose, quotes, code, raw HTML, a comment, a link title or an image. Renderers keep a curly quote, guillemet or CJK mark inside a link, so a copy written that way breaks on click even beside a working link.
 
-The grader does not count a bare URL as clickable. Renderers disagree on where a bare URL ends: a closing curly quote, guillemet or CJK mark can stay inside the link and break it. So an answer that gives only a bare URL fails, even where some clients would link it. All recorded passing answers used a Markdown link.
+The grader does not count a bare URL as clickable. Renderers disagree on where a bare URL ends: a closing curly quote, guillemet or CJK mark can stay inside the link and break it. So an answer that gives only a bare URL fails, even where some clients would link it. All recorded passing answers used a Markdown link. One residual stays: a bare copy of the right URL inside ASCII brackets or braces in prose, such as `[URL]` or `{URL}`, passes beside a working link, although some renderers keep that bracket in the link.
 
 The grade records counts and equality, never the one-use URL. The grader's tests cover each path named above. The recorded journeys of this change regrade to the same verdicts under this rule.
 
