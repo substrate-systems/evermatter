@@ -19,6 +19,7 @@ from . import (
     relation_registry,
     request_budget,
     semantic_units,
+    temporal,
     unit_subjects,
     vault,
 )
@@ -45,7 +46,7 @@ def _bound_lists(entry, reasons):
                     _bound_lists(item, reasons)
 
 
-def _facts(unit, evidence, day):
+def _facts(unit, evidence, day, *, asserts=True):
     facts = {**evidence, "verdict": unit.verdict}
     if "history" in facts:
         facts["historical_today"] = facts.pop("history")
@@ -54,7 +55,9 @@ def _facts(unit, evidence, day):
     if unit.context:
         facts["context"] = unit.context
     if day is not None:
-        facts["interval"] = date_precision.interval_at(day, facts, lifecycle=facts.get("lifecycle"))
+        # Only an assertion says something held. An action, question or decision has no truth interval.
+        facts["interval"] = (date_precision.interval_at(day, facts, lifecycle=facts.get("lifecycle"))
+                             if asserts else "not_an_assertion")
     return facts
 
 
@@ -98,9 +101,11 @@ def _links(view, pages, units, path, keys, caller, basis, reasons, include_page,
         row for row in edges if row.get("relation_type")
         and relation_registry.traversable_resolution_status(row.get("registry_status"))
     ]
+    # An unresolved target is a missing page or one this caller cannot see: show the link, never a name.
+    unresolved = {id(row) for row in edges if row["metadata"].get("target_resolution") == "unresolved"}
     ends = {}
     for row in edges:
-        for key in (row["src_key"], row["dst_key"]):
+        for key in (row["src_key"],) if id(row) in unresolved else (row["src_key"], row["dst_key"]):
             if key not in ends:
                 ends[key] = view.node_path(key)
     paths = {p for p in ends.values() if p and p not in pages}
@@ -112,9 +117,9 @@ def _links(view, pages, units, path, keys, caller, basis, reasons, include_page,
     links = defaultdict(list)
     for row in edges:
         src, dst = row["src_key"], row["dst_key"]
-        if row["metadata"].get("target_resolution") == "unresolved":
-            continue
-        if row["metadata"].get("target_fragment") and row["metadata"].get("fragment_resolution") != "unit":
+        if id(row) in unresolved:
+            if src in frontier:
+                links[src].append((view.behaviours(row), {"relation": row["relation_type"], "target": "unresolved"}, None))
             continue
         for key, other, inverse in ((src, dst, False), (dst, src, True)):
             if key not in frontier or not (other_path := ends[other]):
@@ -133,12 +138,20 @@ def _links(view, pages, units, path, keys, caller, basis, reasons, include_page,
             else:
                 value = _facts(*target, None)
             link = {"relation": row["relation_type"], **value}
+            # A fragment that named no unit kept the page edge. Say so rather than pass it off as the page.
+            if (landing := row["metadata"].get("fragment_resolution")) not in (None, "unit"):
+                link["fragment_resolution"] = landing
             if assessment := row["metadata"].get("verdict"):
                 link["relation_verdict"] = assessment
             if inverse:
                 link["inverse"] = True
             links[key].append((view.behaviours(row), link, target))
     return links
+
+
+def _steps_from(view, unit, path):
+    language = view.language_for(path)
+    return language.unit_has(unit, "records_choice") or language.unit_has(unit, "question")
 
 
 def _step(view, unit, facts, edges):
@@ -222,7 +235,7 @@ def _project(view, current, caller, day, limit, after):
     if day is not None:
         answer.update(
             valid_at=day.isoformat(),
-            basis="This page only. Check each verdict. For edit dates and reasons, read history separately.",
+            basis="This page only. Check each verdict and lifecycle. For edit dates and reasons, read history separately.",
         )
     entries: list[dict[str, Any]] = []
     answer["steps" if timeline else "units"] = entries
@@ -237,15 +250,18 @@ def _project(view, current, caller, day, limit, after):
     for start in range(0, max(1, len(keys)), _WINDOW):
         request_budget.checkpoint()
         batch = keys[start:start + _WINDOW]
-        include_page = not timeline and "relationships" not in answer
-        links = _links(
-            view, pages, units, path, [key for _, key in batch], caller, basis, reasons, include_page, by_ref,
-        )
+        # A continuation page already carried the page's own relationships.
+        include_page = not timeline and after is None and "relationships" not in answer
+        # Only a choice or a question becomes a step, so only their links are worth admitting.
+        linked = [pair[1] for pair in batch if not timeline or _steps_from(view, units[pair][0], path)]
+        links = _links(view, pages, units, path, linked, caller, basis, reasons, include_page, by_ref)
         if include_page:
             answer["relationships"] = _relationships({}, links[graph.file_node_key(path)])
         for pair in batch:
             unit, evidence = units[pair]
-            facts = _facts(unit, evidence, day)
+            # A rich unit's kind says whether it asserts. A compact line's meaning sits in categories that carry no such trait.
+            asserts = unit.form == "compact" or view.language_for(path).unit_has(unit, "assertion")
+            facts = _facts(unit, evidence, day, asserts=asserts)
             edges = links[pair[1]]
             if timeline:
                 entry = _step(view, unit, facts, edges)
@@ -296,34 +312,59 @@ def read_page(
         if value is None:
             raise ValueError("INVALID_SEMANTIC_DATE: supply a calendar day for valid_at")
         day = date.fromisoformat(value)
+        # valid_at is retrospective: an open interval would otherwise read "applicable" on any future day.
+        if day > temporal.latest_day():
+            raise ValueError(
+                f"INVALID_SEMANTIC_DATE: valid_at {value} has not begun anywhere yet. Ask about a day up to "
+                "today; read plans and predictions without valid_at."
+            )
     size = _WINDOW if limit is None else limit
     unit_subjects.validate_window(size, after)
-    unavailable = {"status": "unavailable"}
     try:
         if egress.caller_restricted(root):
-            return unavailable
+            # A restricted caller must not tell a missing page from a withheld one.
+            return {"status": "unavailable"}
         with read.request_snapshot(root), egress.release_decision_context(root):
             caller = context_views.CallerView.current(root)
-            try:
-                current = commands.read_memory_stored(root, path=path, follow_corrections=False)
-            except ValueError:
-                return unavailable
-            if not current.get("content_hash") or not caller.sees(current["path"]):
-                return unavailable
+            # An owner gets the same NOT_FOUND as a plain read, never a history gap for a typo.
+            current = commands.read_memory_stored(root, path=path, follow_corrections=False)
+            if not caller.sees(current["path"]):
+                return {"status": "unavailable"}
+            if not current.get("content_hash"):
+                return _unanswered("unavailable", "not_a_note", "valid_at and trajectory read notes only; read this file without them.")
             index = graph.EpistemicGraphIndex(root)
             refused = []
             conn = index._open_read_snapshot(check=request_budget.checkpoint, refusal_out=refused)
             if conn is None:
-                return unavailable if "graph_disabled" in refused else {"status": "pending"}
+                if "graph_disabled" in refused:
+                    return _unanswered(
+                        "unavailable", "graph_disabled",
+                        "This vault has the relationship index switched off; read the page without valid_at or trajectory.",
+                    )
+                return _unanswered("pending", "index_not_ready", _RETRY)
             with closing(conn):
                 if read.derived_registry(conn) is not None and read.parser_withheld(conn):
-                    return {"status": "pending"}
+                    return _unanswered("pending", "parser_pass_running", _RETRY)
                 view = graph.GraphView(root, conn, keep=caller.visible, check=request_budget.checkpoint)
-                return _project(view, current, caller, day, size, after)
+                return _with_next_action(_project(view, current, caller, day, size, after))
     except request_budget.ReadBudgetExhausted:
-        return {"status": "incomplete", "reasons": ["read budget exhausted"]}
+        return _with_next_action({"status": "incomplete", "reasons": ["read budget exhausted"]})
     except find.RetrievalIndexWarming:
         # Keep the resolver's retry hint. The page may be available as soon as the title index is ready.
         raise
     except (OSError, sqlite3.Error, graph.GraphSnapshotUnavailable, OpError):
-        return unavailable
+        return _unanswered("unavailable", "read_failed", "Retry once; if it fails again, say this read is unavailable.")
+
+
+_RETRY = "The index is catching up with recent changes; retry in a minute."
+_PARTIAL = "Treat this answer as partial and say what the reasons leave out; read again to retry."
+
+
+def _unanswered(status: str, reason: str, action: str) -> dict[str, Any]:
+    return {"status": status, "next_action": action, "diagnostics": {"reason": reason}}
+
+
+def _with_next_action(answer: dict[str, Any]) -> dict[str, Any]:
+    if answer.get("status") == "incomplete":
+        answer["next_action"] = _PARTIAL
+    return answer

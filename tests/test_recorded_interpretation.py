@@ -82,7 +82,10 @@ def test_cutoff_tracks_committed_audit_not_effective_or_preview_time(served, wri
 
         denied.setattr(registry_history, "_require_snapshot_admission", withhold_middle)
         # Even a readable first image cannot leap over a withheld transition.
-        assert _known(served, EARLY) == _known(served, EARLY, "Knowledge Base/Notes/Missing.md")
+        withheld = _known(served, EARLY)
+        # The same answer as a version that was never kept: no hint that one was withheld.
+        assert withheld["status"] == "unavailable" and withheld["diagnostics"]["reason"] == "no_retained_version"
+        assert "Intermediate." not in str(withheld) and "source" not in withheld
         assert _known(served, EARLY)["status"] == "unavailable"
 
     with read.snapshot(served) as view:
@@ -93,6 +96,7 @@ def test_cutoff_tracks_committed_audit_not_effective_or_preview_time(served, wri
     write.commit(writer, put(leaf, image))
     missing = _known(served, EARLY)
     assert missing["status"] == "unavailable" and "source" not in missing
+    assert missing["diagnostics"]["reason"] == "no_retained_version"
 
 
 def test_reuse_and_an_import_without_a_retained_image_break_the_chain(served, writer, monkeypatch):  # noqa: F811

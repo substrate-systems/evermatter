@@ -91,7 +91,8 @@ To check when the author edited the page and why, read `part="history"` separate
   An interval can cover that day even when the author refuted the claim. Check the verdict and lifecycle.
 - For the interpretation the store recorded, call `read_page(page=..., known_at="2026-03-01")`.
   The cutoff includes the whole UTC day. A transaction timestamp cannot prove when someone saw the text.
-  If history is unavailable, say so. A current note cannot fill the gap.
+  If the answer is unavailable or incomplete, follow its `next_action` and say what is missing.
+  A current note cannot fill the gap.
 - For a choice, call `read_page(page=..., part="trajectory")`. Quote the stated reason if there is one.
   Keep open options separate from decisions. The steps follow page order. Only dated starts establish chronology.
 

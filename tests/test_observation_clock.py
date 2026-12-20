@@ -115,3 +115,16 @@ def test_cli_date_survives_a_rest_read_and_an_mcp_edit(tmp_path, monkeypatch, ca
     [after] = call("read_page", {"page": PAGE, "part": "units"})["units"]
     assert after["observed_at"] == "2026-04-17" and after["observed_at_precision"] == "day"
     assert after["as_of"] == "2026-01-01" and after["unit_ref"] == before["unit_ref"]
+
+
+def test_a_precision_alone_is_refused_for_its_missing_date_not_for_missing_content(tmp_path: Path) -> None:
+    page = _write_page(tmp_path, source=_page_source(
+        "## Timeline event\n- category: fact\n- id: annual\n- occurred_at: 2025-11-18\n\nFirst frost."
+    ))
+    unit = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[0]
+    with pytest.raises(ValueError, match="observed_at_precision needs observed_at"):
+        commands.op_observe_memory(
+            tmp_path, path=PAGE, operation="update", unit_ref=unit.unit_ref,
+            expected_fingerprint=unit.fingerprint, expected_hash=_page_hash(page),
+            observed_at_precision="month", reason="The witness reviewed the log later.",
+        )

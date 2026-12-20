@@ -237,3 +237,88 @@ Use the ferry because it carries bicycles.""")
             assert result["steps"][0]["decision_text"] == "Use the ferry because it carries bicycles."
         else:
             assert result["units"][0]["observed_at_precision"] == "month"
+
+
+def test_a_day_that_has_not_begun_anywhere_is_refused_on_both_clocks(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from evermatter import temporal
+
+    root, call = _serve(tmp_path, monkeypatch)
+    page = "# Harbour\n\n## Claim\n- id: ferry\n- as_of: 2026-03-01\n\nThe ferry runs."
+    _write(root, NOTE, "type: insight", page)
+    _publish(EpistemicGraphIndex(root))
+    # 11:00 UTC is already the next day at UTC+14, where a caller's local today may be.
+    monkeypatch.setattr(temporal, "now", lambda: datetime(2026, 12, 20, 11, 0, tzinfo=UTC))
+    [unit] = call("read_page", {"page": "Harbour", "valid_at": "2026-12-21"})["units"]
+    assert unit["interval"] == "applicable"
+    future = ({"valid_at": "2026-12-22"}, {"known_at": "2026-12-22"}, {"known_at": "2026-12-20T11:00:01Z"})
+    for options in future:
+        refusal = str(call("read_page", {"page": "Harbour", **options}))
+        assert "INVALID_SEMANTIC_DATE" in refusal or "INVALID_KNOWN_AT" in refusal, refusal
+
+
+def test_unreadable_units_and_unresolved_alternatives_stay_visible(tmp_path, monkeypatch):
+    root, call = _serve(tmp_path, monkeypatch)
+    _write(root, NOTE, "type: insight", """# Harbour
+
+## Claim
+- id: ferry
+- as_of: 2026-03-01
+
+The ferry runs.
+
+## Claim
+- id: broken
+- as_of: 2026-02-30
+
+The berth opened.
+
+## Action
+- id: book
+- as_of: 2026-03-01
+
+Book the crossing.
+
+## Open question
+- id: route
+- category: question
+- relations: considers: [[Ghost Route]]
+
+Which crossing?
+
+## Decision
+- id: pick
+- relations: considers: [[Ghost Route]], considers: [[North]], considers: [[South#History]]
+
+Use the northern crossing.""")
+    _write(root, "Knowledge Base/Notes/north.md", "type: insight", "# North")
+    _write(root, "Knowledge Base/Notes/south.md", "type: insight", "# South\n\n## History\n\nThe old ferry.")
+    _publish(EpistemicGraphIndex(root))
+
+    dated = call("read_page", {"page": "Harbour", "valid_at": "2026-04-01"})
+    assert dated["status"] == "incomplete" and dated["next_action"], dated
+    assert any("authoring errors" in reason for reason in dated["reasons"])
+    intervals = {unit["text"]: unit["interval"] for unit in dated["units"]}
+    assert intervals["The ferry runs."] == "applicable"
+    assert intervals["Book the crossing."] == "not_an_assertion"
+    steps = call("read_page", {"page": "Harbour", "part": "trajectory"})["steps"]
+    question, choice = steps
+    assert question["alternatives"] == [{"relation": "considers", "target": "unresolved"}]
+    assert "Ghost Route" not in str(steps)
+    landed = {link.get("path", link.get("target")): link for link in choice["alternatives"]}
+    assert set(landed) == {"unresolved", "Knowledge Base/Notes/north.md", "Knowledge Base/Notes/south.md"}
+    assert "fragment_resolution" not in landed["Knowledge Base/Notes/north.md"]
+    assert landed["Knowledge Base/Notes/south.md"]["fragment_resolution"] == "not_unit"
+
+
+def test_an_owner_gets_not_found_for_a_typo_and_a_reason_for_a_real_gap(tmp_path, monkeypatch):
+    root, call = _serve(tmp_path, monkeypatch)
+    _write(root, NOTE, "type: insight", "# Harbour\n\n## Claim\n- id: ferry\n\nThe ferry runs.")
+    _publish(EpistemicGraphIndex(root))
+    assert "NOT_FOUND" in str(call("read_page", {"page": "Harbor"}))
+    for options in ({"valid_at": "2026-04-01"}, {"part": "trajectory"}, {"known_at": "2026-04-01"}):
+        assert "NOT_FOUND" in str(call("read_page", {"page": "Harbor", **options})), options
+    gap = call("read_page", {"page": "Harbour", "known_at": "2026-04-01"})
+    assert gap["status"] == "unavailable" and gap["diagnostics"]["reason"] == "no_store_history"
+    assert "part=history" in gap["next_action"]

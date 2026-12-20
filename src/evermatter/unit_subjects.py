@@ -132,6 +132,7 @@ def admitted_units(view, paths, caller, basis, reasons, *, pages=None):
     items = []
     units = {}
     carriers = set()
+    unreadable = set()
     for path, state in states.items():
         front = state.frontmatter
         label = lifecycle_statuses.effective_page_status(
@@ -143,7 +144,7 @@ def admitted_units(view, paths, caller, basis, reasons, *, pages=None):
         document = stored.get(path, state.document)
         registry = view.registry_for(path)
         for unit in document.units:
-            if not unit.unit_ref or document.has_errors_in(unit):
+            if not unit.unit_ref:
                 continue
             item = working_set.LaneItem(
                 role="", level="unit", ref=unit.unit_ref, path=path, title="", text=unit.content,
@@ -152,15 +153,22 @@ def admitted_units(view, paths, caller, basis, reasons, *, pages=None):
                 categories=unit.resolved_categories,
             )
             items.append(item)
-            units[path, item.ref] = unit
             if any(start < unit.span.end_offset and unit.span.start_offset < end for start, end in cuts):
                 carriers.add((path, item.ref))
+            if document.has_errors_in(unit):
+                # Classified like any unit, so only a unit this caller may see is counted as left out.
+                unreadable.add((path, item.ref))
+                continue
+            units[path, item.ref] = unit
     verdicts = egress.classify_units(
         root, [working_set._served_unit(item) for item in items], purpose=caller.purpose, whole_pages=True,
     )
     visible = {(item.path, item.ref) for item, verdict in zip(items, verdicts, strict=True)
                if verdict == egress.UNIT_KEPT and (item.path, item.ref) not in carriers}
-    currency = _currency(items, visible, basis, caller, reasons)
+    if visible & unreadable:
+        reasons.add("units with authoring errors left out; part=units lists them")
+    currency = _currency([item for item in items if (item.path, item.ref) not in unreadable],
+                         visible, basis, caller, reasons)
     selected = {}
     for (path, ref), unit in units.items():
         if (path, ref) not in visible:

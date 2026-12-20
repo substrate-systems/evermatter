@@ -37,9 +37,34 @@
 - **WHEN** a successor records the change without a last day for the old assertion
 - **THEN** the predecessor reads as historical and its open end proves no continuing fact
 
+#### Scenario: A future day is refused
+
+- **WHEN** a caller asks about a day that has not begun in any time zone
+- **THEN** the reader refuses with an error that asks for a day up to today
+- **AND** an open-ended assertion never reads as applicable on a future day
+
+#### Scenario: Only assertions get an interval
+
+- **WHEN** a page holds an action, a question or a decision section whose kind the registry does not mark as an assertion
+- **THEN** the reader lists it with the interval `not_an_assertion`
+- **AND** a compact observation line keeps its interval
+
+#### Scenario: Nothing the caller may see is dropped silently
+
+- **WHEN** a visible unit has authoring errors, or an authored link names a page that does not resolve
+- **THEN** the reader reports the answer as incomplete with a reason, or lists the link with `target: unresolved` and no name
+- **AND** a withheld unit or page stays absent without a count
+
+#### Scenario: An answer that is not available says why and what to do
+
+- **WHEN** a temporal read answers unavailable, pending or incomplete to an unrestricted caller
+- **THEN** it gives one next action and a reason code in its diagnostics
+- **AND** a page that does not exist gets the same not-found error as a plain read
+- **AND** a restricted caller gets the same unavailable answer for a missing and a withheld page
+
 ### Requirement: A page can answer what the store recorded by a cutoff
 
-`read_page` with `known_at` SHALL select a committed version by its recorded UTC audit second, inclusive through the requested second or day. It SHALL state the cutoff, revision, coverage and clock limitation. Each image SHALL pass independent release and revision checks.
+`read_page` with `known_at` SHALL select a committed version by its recorded UTC audit second, inclusive through the requested second or day. It SHALL refuse a cutoff later than now. It SHALL state the cutoff, revision, coverage and clock limitation. Each image SHALL pass independent release and revision checks.
 
 #### Scenario: A late correction changes only the effective answer
 

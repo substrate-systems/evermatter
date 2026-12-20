@@ -82,6 +82,15 @@ def now() -> dt.datetime:
     return dt.datetime.now().astimezone().replace(microsecond=0)
 
 
+def latest_day() -> dt.date:
+    """The latest calendar day now in progress anywhere (UTC+14).
+
+    A bound on "has this day begun?". The server's own zone would refuse a caller's local
+    today whenever that caller is ahead of the server.
+    """
+    return now().astimezone(dt.timezone(dt.timedelta(hours=14))).date()
+
+
 def stamp(value: dt.date) -> str:
     """Render a `date` or `datetime` in canonical frontmatter form.
 

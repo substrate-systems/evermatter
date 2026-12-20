@@ -68,9 +68,9 @@ _ANCHOR_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?$")
 #: an edit as written, so this command never writes a belief on a holder's behalf.
 # nosemgrep: ep-word-set -- this command's own argument names, fixed by its tool schema
 _RICH_ONLY_ARGUMENT_KEYS = ("verdict", "check_by")
-#: The two governed arguments that a compact call may carry: the server writes them on a rich
-#: unit of the kind that has the `dated_default` trait. Every other governed argument refuses
-#: the compact call.
+#: The date arguments (`date_precision.DATE_ROWS`) that a compact call may carry: the
+#: server writes them on a rich unit of the kind that has the `dated_default` trait. Every
+#: other governed argument refuses the compact call.
 _DATE_ARGUMENT_KEYS = date_precision.DATE_ROWS
 _GOVERNED_ARGUMENT_KEYS = (*_RICH_ONLY_ARGUMENT_KEYS, *_DATE_ARGUMENT_KEYS)
 #: The arguments of an edit that `_require_edit_request` reads beside the unit and the guards.
@@ -2402,7 +2402,7 @@ def _require_edit_request(
     proposal_mode = _proposal_mode(op, unit_ref=unit_ref, unit=unit)
     date_edit = (
         proposal_mode == "update" and content is None
-        and any(value is not None for value in (as_of, until, observed_at))
+        and any(value is not None for value in (as_of, until, observed_at, observed_at_precision))
     )
     if (
         (op in {"update", "remove"} or date_edit) and unit is None
@@ -2604,7 +2604,7 @@ def refusal_before_page(
     passed = _compact_names_passed({
         "operation": op, "kind": kind,
         "verdict": verdict, "check_by": check_by,
-        "as_of": as_of, "until": until, "observed_at": observed_at,
+        **dict(zip(_DATE_ARGUMENT_KEYS, (as_of, until, observed_at), strict=True)),
     })
     if not passed:
         return None

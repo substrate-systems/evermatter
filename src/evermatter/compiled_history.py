@@ -542,6 +542,20 @@ def _audit_second(value: str) -> str:
     raise ValueError("INVALID_KNOWN_AT: use YYYY-MM-DD or a UTC second such as 2026-05-01T12:00:00Z")
 
 
+def _past_cutoff(value: str) -> str:
+    """A caller's cutoff. Memory cannot have recorded anything later than now."""
+    from . import temporal
+
+    cutoff = _audit_second(value)
+    moment = temporal.parse(value)
+    assert moment is not None  # _audit_second refused every value that does not parse
+    if moment.instant is not None and moment.instant > temporal.now():
+        raise ValueError(f"INVALID_KNOWN_AT: {value} has not happened yet. Ask about a time up to now.")
+    if moment.instant is None and moment.day > temporal.latest_day():
+        raise ValueError(f"INVALID_KNOWN_AT: {value} has not begun anywhere yet. Ask about a day up to today.")
+    return cutoff
+
+
 class _Write(NamedTuple):
     revision: int
     at: str
@@ -620,57 +634,99 @@ def recorded(root: Path, *, path: str, known_at: str) -> dict[str, Any]:
     from .collection_store.connection import CollectionStoreError, CollectionStoreUnavailable
     from .governance import egress
 
-    cutoff = _audit_second(known_at)
+    cutoff = _past_cutoff(known_at)
     base = {
         "known_at": known_at, "coverage": "unverified", "time_basis": "transaction_audit",
         "limitation": "This page only. A transaction timestamp cannot prove visibility at the cutoff.",
     }
-    unavailable = {**base, "status": "unavailable"}
+    def unanswered(status: str, reason: str, action: str) -> dict[str, Any]:
+        return {**base, "status": status, "next_action": action, "diagnostics": {"reason": reason}}
+
+    behind = ("pending", "store_behind", "The store is catching up with a recent edit; retry in a minute.")
+    capped = (
+        "incomplete", "history_scan_capped",
+        "The page has too many recorded edits to scan in one read; say the recorded version is unknown.",
+    )
     cap = _scan_cap(record_history.PAGE_MAX)
     try:
-        if not store_mode.store_mode_for_reads(root) or egress.caller_restricted(root):
-            return unavailable
+        if egress.caller_restricted(root):
+            # A restricted caller must not tell a missing page from a withheld one.
+            return {**base, "status": "unavailable"}
+        def current_page() -> dict[str, Any]:
+            try:
+                return commands.read_memory_stored(root, path=path, follow_corrections=False)
+            except ValueError as missing:
+                # An owner gets the same NOT_FOUND as a plain read, never a history gap for a typo.
+                raise _PlainReadError(missing) from missing
+
+        if not store_mode.store_mode_for_reads(root):
+            current_page()
+            return unanswered(
+                "unavailable", "no_store_history",
+                "This vault keeps no recorded versions; read the current page, or its edit history with part=history.",
+            )
         with store_read.request_snapshot(root, holder="recorded"), store_read.snapshot(root) as view:
-            current = commands.read_memory_stored(root, path=path, follow_corrections=False)
+            current = current_page()
             if not isinstance(current.get("content_hash"), str):
-                return unavailable
+                return unanswered("unavailable", "not_a_note", "known_at reads notes only; read this file without it.")
             path = current["path"]
             page = view.page(path)
             if page is None or current.get("content_hash") != page.meta.sha256:
-                return unavailable
+                return unanswered(*behind)
             chain = _recorded_chain(view, path, cutoff, cap)
             if chain is None:
-                return {**base, "status": "incomplete"}
-            if not chain or (chain[0].revision, chain[0].sha) != (page.meta.revision, page.meta.sha256):
-                return unavailable
+                return unanswered(*capped)
+            if not chain:
+                # The path's life began later, it moved, or its audit trail cannot be ordered.
+                return unanswered(
+                    "unavailable", "no_recorded_version",
+                    "Memory has no trustworthy recorded version of this page at that time; say that version is unknown.",
+                )
+            if (chain[0].revision, chain[0].sha) != (page.meta.revision, page.meta.sha256):
+                return unanswered(*behind)
             source = page.body.decode("utf-8")
             if vault.content_hash(source) != page.meta.sha256:
-                return unavailable
+                return unanswered(*behind)
             identity = memory_refs.read_identity(current["frontmatter"]).id
             parent_ref = memory_refs.memory_ref(identity) if identity else context_refs.vault_ref(path)
             if len(chain) > 1:
                 status, prior = _recorded_image(root, view, path, parent_ref, chain, cap)
                 if prior is None:
-                    return {**base, "status": status}
+                    if status == "incomplete":
+                        return unanswered(*capped)
+                    return unanswered(
+                        "unavailable", "no_retained_version",
+                        "Memory kept no copy of the page as it was then; say the earlier version is unknown.",
+                    )
                 source = prior
             else:
                 _admit_markdown(root, path, source)
                 if not retained_inputs.exact_text_visible(root, source, local_page=path):
-                    return unavailable
+                    return {**base, "status": "unavailable"}
             revision, at, _ = chain[-1]
             return {
                 **base, "status": "available", "revision": revision, "recorded_at": at,
                 "parent_ref": parent_ref, "source": egress.prose_for_caller(root, source, owner_path=path),
             }
+    except _PlainReadError as missing:
+        raise missing.error from None
     except request_budget.ReadBudgetExhausted:
-        return {**base, "status": "incomplete"}
+        return unanswered(*capped)
     except find.RetrievalIndexWarming:
         raise
     except (
         ValueError, provenance.OriginError, OSError, sqlite3.Error, OpError,
         CollectionStoreError, CollectionStoreUnavailable,
     ):
-        return unavailable
+        return unanswered("unavailable", "read_failed", "Retry once; if it fails again, say this read is unavailable.")
+
+
+class _PlainReadError(Exception):
+    """Carries a plain read's own error past the handler that turns store faults into `unavailable`."""
+
+    def __init__(self, error: ValueError) -> None:
+        super().__init__(str(error))
+        self.error = error
 
 
 def _scan(
