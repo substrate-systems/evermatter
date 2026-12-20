@@ -6,9 +6,14 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from test_catalogue_read_model import EXTERNAL, settled, store_commit, store_served  # noqa: F401
+from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_vault_store_migration import vault  # noqa: F401
+from test_vault_store_read_write import stored  # noqa: F401
 
 from evermatter import find as find_module
-from evermatter import freshness, lexstore, vault
+from evermatter import freshness, lexstore
+from evermatter import vault as vault_module
 
 pytestmark = pytest.mark.skipif(
     not lexstore.fts5_available(), reason="this SQLite build lacks FTS5"
@@ -123,7 +128,7 @@ Use SQLite for the index.
     # parent source hash is taken over logical Markdown, which `semantic_units`
     # folds to LF before hashing.
     assert {row["parent_source_hash"] for row in rows} == {
-        vault.content_hash(page.read_text(encoding="utf-8"))
+        vault_module.content_hash(page.read_text(encoding="utf-8"))
     }
     assert len({row["parent_generation"] for row in rows}) == 1
     assert len(rows[0]["parent_generation"]) == 64
@@ -279,3 +284,96 @@ def test_in_process_unit_rung_matches_the_catalogue_for_cjk_and_folded_queries(
         assert indexed == expected, query
         assert find_module._unit_text_match_refs(records, query) == expected, query
         assert set(find_module._python_unit_scores(records, query)) == expected, query
+
+
+def test_native_admitted_unit_ranking_keeps_the_corpus_outside_the_candidate_filter(store_served, monkeypatch):  # noqa: F811
+    """An unrelated admitted unit can move a score, while a withheld unit cannot enter the ranked window."""
+    from evermatter import catalogue_native
+    from evermatter import catalogue_read_model as crm
+    from evermatter.governance.principal import request_scope
+    from evermatter.vault_store import read, write
+
+    pytest.importorskip("evermatter_native")
+    assert catalogue_native.companion() is not None
+    root = store_served
+    store = lexstore.get_store(root)
+    board = "Knowledge Base/Notes/Board.md"
+    inventory = "Knowledge Base/Notes/Inventory.md"
+    restricted = "Knowledge Base/Notes/Restricted.md"
+
+    def note(path, lines, tags=""):
+        return write.PagePut(path, f"---\ntype: note\n{tags}---\n\n{lines}\n".encode())
+
+    store_commit(root, puts=(
+        note(board, "- [config] Semaphore semaphore lantern ^signal\n"
+                    "- [config] Semaphore at the harbor gate ^gate\n"
+                    "- [config] 東京タワーの高さ ^tower"),
+        note(inventory, "- [rule] A quiet hillside ^reference"),
+        note(restricted, "- [config] Semaphore semaphore semaphore ^private", "tags: [secret]\n"),
+    ))
+
+    def search(mode, allowed_refs=None, limit=2, query="semaphore semaphore"):
+        monkeypatch.setenv(crm.ENV, mode)
+        if mode != crm.OFF:
+            settled(root)
+        with request_scope(EXTERNAL), read.request_snapshot(root), store._query_connection() as conn:
+            parents = find_module.FreshnessSnapshot(root).admitted_paths("kb", find_module.caller_admission(root))
+            assert {board, inventory} <= set(parents)
+            assert restricted not in parents
+            if mode == crm.NATIVE:
+                assert isinstance(parents, crm.AdmittedSet) and crm.uses_native(parents.model)
+            statements = []
+            conn.set_trace_callback(statements.append)
+            try:
+                answer = lexstore.search_semantic_units_result(
+                    root, query, limit, categories=["config"], rank_query=True,
+                    allowed_unit_refs=allowed_refs, allowed_parent_paths=parents,
+                    admitted_parent_paths=parents, released_parent_paths=parents,
+                )
+            finally:
+                conn.set_trace_callback(None)
+        assert answer.readiness.complete
+        assert answer.value
+        return answer.value, any("UNIT_FTS MATCH" in statement.upper() for statement in statements)
+
+    def compare(actual, expected):
+        assert [hit.unit_ref for hit in actual] == [hit.unit_ref for hit in expected]
+        assert [hit.lexical_score for hit in actual] == pytest.approx(
+            [hit.lexical_score for hit in expected], rel=1e-9, abs=1e-15,
+        )
+        assert all(hit.parent_path == board for hit in actual)
+
+    original, used_match = search(crm.OFF)
+    assert used_match and len(original) == 2
+    native, used_match = search(crm.NATIVE)
+    assert not used_match
+    compare(native, original)
+    selected = {original[-1].unit_ref}
+    limited, used_match = search(crm.NATIVE, allowed_refs=selected, limit=1)
+    assert not used_match
+    compare(limited, original[-1:])
+
+    today_cjk, _used_match = search(crm.OFF, query="東京タワー")
+    native_cjk, used_match = search(crm.NATIVE, query="東京タワー")
+    assert not used_match
+    compare(native_cjk, today_cjk)
+
+    def engine_error(*_args, **_kwargs):
+        raise ValueError("unit scorer rejected the selected rows")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(catalogue_native.Counts, "rank", engine_error)
+        fallback, used_match = search(crm.NATIVE)
+    assert used_match
+    compare(fallback, original)
+
+    store_commit(root, puts=(note(inventory, "- [rule] Semaphore announces a storm ^reference"),))
+    changed, used_match = search(crm.NATIVE)
+    assert not used_match
+    expected, _ = search(crm.OFF)
+    compare(changed, expected)
+    assert {hit.lexical_score for hit in changed} != {hit.lexical_score for hit in original}
+
+    parity, used_match = search(crm.PARITY)
+    assert used_match
+    compare(parity, expected)

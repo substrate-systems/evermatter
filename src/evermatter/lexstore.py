@@ -107,6 +107,7 @@ if TYPE_CHECKING:
     from . import unit_rows as unit_rows_module
     from .bm25 import WordPosting
     from .catalogue_read_model import AdmittedSet
+    from .catalogue_unit_statistics import UnitPostings
     from .governance.admitted_view import PageCut
     from .graph_released import Released
     from .name_mentions import ProseRegions
@@ -2063,8 +2064,8 @@ class _SelectedUnits:
         self, vault_root: Path, conn: sqlite3.Connection, *, admitted: Set[str] | None = None,
         released: Set[str] | None = None, filter_plan: Any | None = None,
     ) -> None:
+        from . import catalogue_read_model as crm
         from . import semantic_index
-        from .catalogue_read_model import AdmittedSet
         from .governance import egress
         from .vault_store import read as store_read
 
@@ -2093,7 +2094,8 @@ class _SelectedUnits:
                 )
             return {path: path in kept for path in paths}
 
-        self.admission_key = admitted.key if admitted is released and isinstance(admitted, AdmittedSet) else None
+        self.admission_key = admitted.key if admitted is released and isinstance(admitted, crm.AdmittedSet) else None
+        self.same_admission = admitted is not None and admitted is released
         self.conn = conn
         self.filter_plan = filter_plan
         self.page_views: dict[str, dict[str, Any]] = {}
@@ -4349,6 +4351,7 @@ class _AdmittedStatisticsEntry:
     #: occurrence, one dictionary slot, as its row ids and refs are `occurrences`' own objects (synthetic data,
     #: 2026-12-04); `_ADMITTED_STATISTICS_MAX` bounds it with the entry.
     occurrence_refs: Mapping[int, str] | None = None
+    unit_postings: UnitPostings | None = None
 
 
 #: Unique-term references that one scope's admitted-corpus base may keep. A corpus past it keeps no base, so every
@@ -4496,6 +4499,7 @@ class _UnitCorpus:
     tokens: Mapping[str, tuple[str, ...]]
     terms: Mapping[str, tuple[str, ...]]
     counted: _DocumentFrequency
+    postings: UnitPostings | None = None
 
 
 def _distinct(tokens: tuple[str, ...]) -> tuple[str, ...]:
@@ -14062,8 +14066,19 @@ class LexicalStore:
         whose winning tokens differ from the base's corpus. A build that the request budget stops
         keeps no figures, but keeps the parents it finished.
         """
+        from . import catalogue_read_model as crm
+
+        handle = None
+        mode = crm.mode()
+        if mode == crm.NATIVE and view.admission_key is not None and isinstance(parents, crm.AdmittedSet):
+            handle = parents
+        elif mode == crm.PARITY and view.same_admission and isinstance(parents, crm.ParityPaths):
+            # A diagnostic must not use the deadline that governs the answer.
+            if budget_scope() is None or request_budget.current() is None:
+                handle = parents.candidate
+        native = handle is not None and _native_snapshot(conn, handle.model)
         generation = self._snapshot_generation(conn)
-        dependency = view.interpretations.dependency()
+        dependency = view.interpretations.dependency(), native
         ordered = None
         if view.admission_key is not None:
             digest = view.admission_key
@@ -14185,11 +14200,25 @@ class LexicalStore:
             # A patched merge names every ref whose tokens can differ from the corpus it started from.
             same_corpus = earlier is not None and merged is not None and earlier.tokens is merged.corpus
             statistics, counted = _unit_corpus_statistics(corpus, earlier, changed if same_corpus else None)
+            if native and not private and kept_bytes + _unit_corpus_bytes(counted) <= _UNIT_BASE_BYTES_MAX:
+                from .catalogue_unit_statistics import NATIVE_ERRORS, UnitPostings
+
+                try:
+                    postings = UnitPostings.build(
+                        corpus, occurrences, earlier.postings if same_corpus else None,
+                        merged.occurrences if same_corpus else None, changed if same_corpus else None,
+                    )
+                    # The cache can retain several admitted corpora. Bound each native copy like its unit base.
+                    if postings.bytes_used() <= _UNIT_BASE_BYTES_MAX:
+                        counted = _UnitCorpus(counted.tokens, counted.terms, counted.counted, postings)
+                except NATIVE_ERRORS:
+                    crm.note_engine_error(self.vault_root)
             entry = _AdmittedStatisticsEntry(
                 current_fingerprint, statistics, MappingProxyType(representatives), MappingProxyType(occurrences),
                 occurrence_refs=MappingProxyType(
                     {rowid: ref for ref, rows in occurrences.items() for rowid, _path, _key in rows}
                 ),
+                unit_postings=counted.postings,
             )
             merge = None if private else _UnitMerge(
                 digest, dependency, revisions, kept_parents, corpus, representatives, occurrences,
@@ -16458,7 +16487,7 @@ class LexicalStore:
             clauses.append(f"({proposal}) IS NOT 0")
             params.extend(proposed_params)
             page_join = f" JOIN {lexical_source(conn, 'pages')} p ON p.path = u.parent_path"
-        from .catalogue_read_model import AdmittedSet
+        from . import catalogue_read_model as crm
 
         # Both sets bound the parents, so one list of the pages in both reaches SQL.
         parents = (
@@ -16469,7 +16498,7 @@ class LexicalStore:
         if parents is not None:
             clauses.append("u.parent_path IN (SELECT value FROM json_each(?))")
             params.append(
-                parents.sql_paths() if isinstance(parents, AdmittedSet)
+                parents.sql_paths() if isinstance(parents, crm.AdmittedSet)
                 else json.dumps(sorted(parents), ensure_ascii=False)
             )
         clauses.extend("instr(lower(u.content), ?) > 0" for _ in literal_tokens)
@@ -16510,14 +16539,11 @@ class LexicalStore:
             statistics = statistics or self._admitted_unit_statistics(conn, scope, admitted_parent_paths, view)
             representatives = statistics.representatives or {}
             occurrences = statistics.occurrences or {}
-            match = " OR ".join(f'"{token}"' for token in tokens)
-            candidate_tokens = {}
-            candidates = {}
-            ambiguous = set()
+            from .catalogue_unit_statistics import NATIVE_ERRORS
+
             # A filter's exact check waits for the BM25 order, so that `scan_limit` bounds it.
             deferred = filter_plan is not None
-            checked: set[str] = set()
-            scan, scan_params = "SELECT rowid, stemmed FROM unit_fts WHERE unit_fts MATCH ?", [match]
+            proposed_refs = None
             refs_by_rowid = statistics.occurrence_refs
             corpus = statistics.statistics
             matched = min(corpus.pages, sum(corpus.document_frequency.get(token, 0) for token in set(tokens)))
@@ -16542,57 +16568,110 @@ class LexicalStore:
                         if (ref := refs_by_rowid.get(rowid)) is not None
                         and (allowed_unit_refs is None or ref in allowed_unit_refs)
                     }
-                    # On `+rowid`, which keeps the test out of the full-text cursor: pushed into it, each
-                    # representative runs the MATCH again.
-                    scan += " AND +rowid IN (SELECT value FROM json_each(?))"
-                    scan_params.append(json.dumps(sorted(occurrences[ref][0][0] for ref in proposed_refs)))
-            matching = iter(conn.execute(scan, scan_params))
-            while batch := list(itertools.islice(matching, _OCCURRENCE_TRANSPORT_BATCH)):
-                selected = [(representative, str(stemmed), representatives.get(representative))
-                            for representative, stemmed in batch]
-                rowids = [rowid for _representative, _stemmed, ref in selected if ref is not None
-                          and (allowed_unit_refs is None or ref in allowed_unit_refs)
-                          for rowid, _path, _key in occurrences[ref]]
-                rows = conn.execute(
-                    f"SELECT {_OCCURRENCE_COLUMNS} FROM {lexical_source(conn, 'semantic_units')} u{page_join} "
-                    f"WHERE u.rowid IN (SELECT value FROM json_each(?)) AND {where}",
-                    [json.dumps(rowids), *params],
-                )
-                eligible_rows = {(str(row[1]), str(row[0])): (row, unit)
-                                 for row, unit in (view.served(rows) if deferred else view.candidates(rows))
-                                 if (proposed if deferred else wanted)(row, unit)}
-                for _representative, stemmed, ref in selected:
-                    if ref is None or allowed_unit_refs is not None and ref not in allowed_unit_refs:
-                        continue
-                    winners = [eligible_rows[path, key] for _rowid, path, key in occurrences[ref]
-                               if (path, key) in eligible_rows]
-                    if deferred and len(winners) > 1:
-                        # Exact checks decide which alias stands for the ref, so they cannot wait.
-                        view.prepare({str(row[1]) for row, _unit in winners})
-                        winners = [winner for winner in winners if view.matches_filter(*winner)]
-                        checked.add(ref)
-                    if not winners:
-                        continue
-                    if len(winners) > 1:
-                        ambiguous.add(ref)
-                    else:
-                        candidates[ref] = winners[-1]
-                    # First-representative tokens rank the last eligible alias.
-                    candidate_tokens[ref] = stemmed.split()
-            if ambiguous:
-                # Duplicate refs retain the original unordered SELECT authority.
-                # This compatibility fallback still scans candidate content; its bound remains unmet.
-                keys = {(path, key) for ref in ambiguous for _rowid, path, key in occurrences[ref]}
-                rows = conn.execute(
-                    f"SELECT {_OCCURRENCE_COLUMNS} FROM {lexical_source(conn, 'semantic_units')} u{page_join} WHERE {where}", params,
-                )
-                for row, unit in view.candidates(row for row in rows if (str(row[1]), str(row[0])) in keys):
-                    if wanted(row, unit) and str(unit.unit_ref) in ambiguous:
-                        candidates[str(unit.unit_ref)] = (row, unit)
-                        checked.add(str(unit.unit_ref))
-            scored = statistics.statistics.score(
-                {ref: candidate_tokens[ref] for ref in candidates}, tokens, len(candidates) if deferred else k,
-            )
+
+            def rank_candidates(postings: UnitPostings | None):
+                candidate_tokens = {}
+                candidates = {}
+                ambiguous = set()
+                checked: set[str] = set()
+                if postings is None:
+                    match = " OR ".join(f'"{token}"' for token in tokens)
+                    scan, scan_params = "SELECT rowid, stemmed FROM unit_fts WHERE unit_fts MATCH ?", [match]
+                    if proposed_refs is not None:
+                        # On `+rowid`, which keeps the test out of the full-text cursor.
+                        scan += " AND +rowid IN (SELECT value FROM json_each(?))"
+                        scan_params.append(json.dumps(sorted(occurrences[ref][0][0] for ref in proposed_refs)))
+                    matching = iter(conn.execute(scan, scan_params))
+                else:
+                    try:
+                        refs = {
+                            ref for paths in postings.counts.selection.term_paths(list(dict.fromkeys(tokens)))
+                            for ref in paths
+                        }
+                    except NATIVE_ERRORS:
+                        crm.note_engine_error(self.vault_root)
+                        return None
+                    if proposed_refs is not None:
+                        refs.intersection_update(proposed_refs)
+                    matching = ((rowid, None) for rowid in sorted(occurrences[ref][0][0] for ref in refs))
+                while batch := list(itertools.islice(matching, _OCCURRENCE_TRANSPORT_BATCH)):
+                    selected = [(stemmed, representatives.get(representative)) for representative, stemmed in batch]
+                    rowids = [rowid for _stemmed, ref in selected if ref is not None
+                              and (allowed_unit_refs is None or ref in allowed_unit_refs)
+                              for rowid, _path, _key in occurrences[ref]]
+                    rows = conn.execute(
+                        f"SELECT {_OCCURRENCE_COLUMNS} FROM {lexical_source(conn, 'semantic_units')} u{page_join} "
+                        f"WHERE u.rowid IN (SELECT value FROM json_each(?)) AND {where}",
+                        [json.dumps(rowids), *params],
+                    )
+                    eligible_rows = {(str(row[1]), str(row[0])): (row, unit)
+                                     for row, unit in (view.served(rows) if deferred else view.candidates(rows))
+                                     if (proposed if deferred else wanted)(row, unit)}
+                    for stemmed, ref in selected:
+                        if ref is None or allowed_unit_refs is not None and ref not in allowed_unit_refs:
+                            continue
+                        winners = [eligible_rows[path, key] for _rowid, path, key in occurrences[ref]
+                                   if (path, key) in eligible_rows]
+                        if deferred and len(winners) > 1:
+                            # Exact checks decide which alias stands for the ref, so they cannot wait.
+                            view.prepare({str(row[1]) for row, _unit in winners})
+                            winners = [winner for winner in winners if view.matches_filter(*winner)]
+                            checked.add(ref)
+                        if not winners:
+                            continue
+                        if len(winners) > 1:
+                            ambiguous.add(ref)
+                        else:
+                            candidates[ref] = winners[-1]
+                        # First-representative tokens rank the last eligible alias.
+                        if postings is None:
+                            candidate_tokens[ref] = str(stemmed).split()
+                if ambiguous:
+                    # Duplicate refs retain the original unordered SELECT authority.
+                    # This compatibility fallback still scans candidate content; its bound remains unmet.
+                    keys = {(path, key) for ref in ambiguous for _rowid, path, key in occurrences[ref]}
+                    rows = conn.execute(
+                        f"SELECT {_OCCURRENCE_COLUMNS} FROM {lexical_source(conn, 'semantic_units')} u{page_join} WHERE {where}", params,
+                    )
+                    for row, unit in view.candidates(row for row in rows if (str(row[1]), str(row[0])) in keys):
+                        if wanted(row, unit) and str(unit.unit_ref) in ambiguous:
+                            candidates[str(unit.unit_ref)] = (row, unit)
+                            checked.add(str(unit.unit_ref))
+                limit = len(candidates) if deferred else k
+                if postings is None:
+                    scored = corpus.score({ref: candidate_tokens[ref] for ref in candidates}, tokens, limit)
+                else:
+                    ids = {ref: occurrences[ref][0][0] for ref in candidates}
+                    try:
+                        scored = postings.counts.rank(ids, tokens, limit, ids, term_units=None)
+                    except NATIVE_ERRORS:
+                        crm.note_engine_error(self.vault_root)
+                        return None
+                return scored, candidates, checked
+
+            postings = statistics.unit_postings
+            if postings is not None and isinstance(admitted_parent_paths, crm.ParityPaths):
+                scored, candidates, checked = rank_candidates(None)
+                try:
+                    alternative = rank_candidates(postings)
+                except Exception:  # noqa: BLE001 - a diagnostic can fail while the original answer is still valid.
+                    crm.record_difference(self.vault_root, "admitted_unit_rank", [("read_model", "error")])
+                else:
+                    if alternative is not None:
+                        compared, aliases, _checked = alternative
+                        differences = []
+                        for new, old in itertools.zip_longest(compared, scored):
+                            if (new is not None and old is not None and new[0] == old[0]
+                                    and aliases[new[0]][0][:2] == candidates[old[0]][0][:2]
+                                    and math.isclose(new[1], old[1], rel_tol=1e-9)):
+                                continue
+                            differences.append((occurrences[new[0]][0][0] if new else None,
+                                                occurrences[old[0]][0][0] if old else None))
+                        if differences:
+                            crm.record_difference(self.vault_root, "admitted_unit_rank", differences)
+            else:
+                result = rank_candidates(postings)
+                scored, candidates, checked = rank_candidates(None) if result is None else result
             if not deferred:
                 hits = [_unit_hit(*candidates[ref], score) for ref, score in scored]
             else:
