@@ -31,6 +31,20 @@ from .vault_store import read
 _WINDOW = unit_subjects._PAGE
 
 
+def _bound_lists(entry, reasons):
+    """Limit the selected response, including the references on each linked target."""
+    for field, value in entry.items():
+        if isinstance(value, dict):
+            _bound_lists(value, reasons)
+        elif isinstance(value, list):
+            if len(value) > _WINDOW:
+                entry[field] = value[:_WINDOW]
+                reasons.add(f"{field} truncated")
+            for item in entry[field]:
+                if isinstance(item, dict):
+                    _bound_lists(item, reasons)
+
+
 def _facts(unit, evidence, day):
     facts = {**evidence, "verdict": unit.verdict}
     if "history" in facts:
@@ -127,7 +141,7 @@ def _links(view, pages, units, path, keys, caller, basis, reasons, include_page,
     return links
 
 
-def _step(view, unit, facts, edges, by_ref):
+def _step(view, unit, facts, edges):
     language = view.language_for(facts["parent"])
     decision = language.unit_has(unit, "records_choice")
     if not decision and not language.unit_has(unit, "question"):
@@ -145,8 +159,8 @@ def _step(view, unit, facts, edges, by_ref):
         if "sources" in roles:
             evidence.append(link)
         if "requires_target" in roles:
-            successors = [_facts(*by_ref[ref], None) for ref in link.get("superseded_by", ()) if ref in by_ref]
-            dependencies.append({**link, "successors": successors})
+            # A link can have several roles. Only its dependency projection expands replacements.
+            dependencies.append(link.copy())
         if "settles" in roles:
             resolves.append(link)
     if not decision and not alternatives:
@@ -234,7 +248,7 @@ def _project(view, current, caller, day, limit, after):
             facts = _facts(unit, evidence, day)
             edges = links[pair[1]]
             if timeline:
-                entry = _step(view, unit, facts, edges, by_ref)
+                entry = _step(view, unit, facts, edges)
                 if entry is None:
                     continue
             else:
@@ -242,10 +256,6 @@ def _project(view, current, caller, day, limit, after):
             if len(entries) == limit:
                 answer["next_after"] = list(last)
                 break
-            for field, values in entry.items():
-                if isinstance(values, list) and len(values) > _WINDOW:
-                    entry[field] = values[:_WINDOW]
-                    reasons.add(f"{field} truncated")
             entries.append(entry)
             last = pair
         if "next_after" in answer:
@@ -256,7 +266,18 @@ def _project(view, current, caller, day, limit, after):
             content, _ = vault.read_guarded_text(view.vault_root, view.vault_root / name)
             if vault.content_hash(content) != state.parent_source_hash:
                 return {"status": "incomplete", "reasons": ["page changed during the read"]}
+    # Bound both levels before expanding. A continuation witness must not add work or truncation.
+    _bound_lists(answer, reasons)
     if timeline:
+        for step in entries:
+            for dependency in step["dependencies"]:
+                successors = []
+                for ref in dependency.get("superseded_by", ()):
+                    if ref in by_ref:
+                        replacement = _facts(*by_ref[ref], None)
+                        _bound_lists(replacement, reasons)
+                        successors.append(replacement)
+                dependency["successors"] = successors
         answer["chronology"] = _chronology(entries)
     if reasons:
         answer.update(status="incomplete", reasons=sorted(reasons))

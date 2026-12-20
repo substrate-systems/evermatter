@@ -172,6 +172,35 @@ Which crossing?""")
         assert hidden not in str(result) and "Choose the boat." not in str(result)
 
 
+def test_a_dependency_with_many_replacements_bounds_both_the_references_and_their_text(tmp_path, monkeypatch):
+    root, call = _serve(tmp_path, monkeypatch)
+    _write(root, NOTE, "type: insight", """# Harbour
+
+## Decision
+- id: ferry
+- relations: depends_on: [[Timetable#capacity]]
+
+Take the ferry.""")
+    updates = "".join(
+        f"\n\n## Claim\n- id: limit-{n}\n- relations: supersedes: [[Timetable#capacity]]\n\nDock {n} has room."
+        for n in range(52)
+    )
+    _write(root, "Knowledge Base/Notes/timetable.md", "type: insight", """# Timetable
+
+## Claim
+- id: capacity
+- category: constraint
+
+Dock capacity is limited.""" + updates)
+    _publish(EpistemicGraphIndex(root))
+
+    result = call("read_page", {"page": "Harbour", "part": "trajectory"})
+    assert result["status"] == "incomplete" and "superseded_by truncated" in result["reasons"]
+    [constraint] = result["steps"][0]["dependencies"]
+    assert len(constraint["successors"]) == 50
+    assert [row["unit_ref"] for row in constraint["successors"]] == constraint["superseded_by"]
+
+
 def test_cli_and_rest_separate_current_validity_from_unavailable_file_history(tmp_path, monkeypatch, capsys):
     import json
 
