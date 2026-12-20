@@ -199,6 +199,8 @@ ITEM_KEEP = frozenset(
         "domain",
         # The projects a profile came from: `domain_profiles.profiles[].subjects`.
         "subjects",
+        # The route that put a profile in the block, with its score and floor: `domain_profiles.profiles[].basis`.
+        "basis",
         # A domain register's tied keys and the count it left out.
         "keys",
         "keys_omitted",
