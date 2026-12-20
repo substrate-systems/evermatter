@@ -231,7 +231,7 @@ def prepare_dismissals(
     vault_root: Path, refs: list[str], why: str | None, *, outcome: str | None = None,
 ) -> dict[str, Any]:
     """Prepare a shared dismissal after checking every named save in the same transaction."""
-    from . import context_refs, write_intake, write_intake_redeem
+    from . import context_refs, write_intake, write_intake_access, write_intake_redeem
     from .governance.principal import current_principal
 
     # Both reference spellings may name the same row. Keep the first spelling in any refusal.
@@ -264,10 +264,11 @@ def prepare_dismissals(
     try:
         with write_intake._write(root) as conn:  # noqa: SLF001
             rows = _dismissal_rows(conn, ids)
+            exact = write_intake_access.exact_lookup_matches_many(conn, rows, caller.current, caller.scopes)
             for intake_id in ids:
                 ref = named[(True, intake_id)]
                 row = rows.get(intake_id)
-                if not write_intake_redeem.reaches_binding(conn, row, caller):
+                if intake_id not in exact and not write_intake_access.in_range(row, caller.reach):
                     invalid[ref] = no_access
                 elif not _dismissible(row):
                     invalid[ref] = "This save is no longer open."

@@ -493,21 +493,45 @@ def test_a_kept_save_whose_redeem_was_refused_with_overrides_says_wherever_it_is
     assert [save.get("overrides_not_kept") for save in without] == [None, None]
 
 
-def test_a_redeem_refused_with_overrides_keeps_the_refusal_words_without_the_values_it_sent(
+def test_a_redeem_refused_with_overrides_records_only_the_declared_fields(
     vault: Path, monkeypatch,
 ) -> None:
-    """Defect: a refused redeem that sent overrides stored only "Correct the input and send your overrides again",
-    so every later notice of the kept save named no field to change."""
+    """Keep the known fields without any arbitrary override key, value, or validator's rendering of either."""
     mcp, ref = _kept_record(vault, monkeypatch)
     link = "https://files.example.test/upload/abc123?sig=s3cr3t"
     _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": {"shade": link}, "why": "record the corrected entry"}))
 
     with request_scope(local_owner_principal(surface="mcp")):
-        stored = write_intake.read(vault, ref=ref)["queued_write"]["error"]
+        saved = write_intake.read(vault, ref=ref)["queued_write"]
 
-    assert "shade" in stored["message"]
+    stored = saved["error"]
+    assert "options, why" in stored["message"]
     assert stored["overrides_fields"] == ["options", "why"]
-    assert "s3cr3t" not in str(stored) and "corrected entry" not in str(stored)
+    assert all(value not in str(stored) for value in ("shade", "s3cr3t", "corrected entry"))
+    assert saved["overrides_not_kept"]
+
+
+def test_a_refused_redeem_does_not_store_a_validator_escaped_override(vault, monkeypatch):
+    """Observation validation renders invalid tags with repr, which can retain an escaped override."""
+    from test_observe_memory import PAGE, _page_source, _write_page
+
+    _write_page(vault, source=_page_source("# Observe\n\n## Observations\n\n- [rule] Opens. ^opening\n"))
+    mcp = _mcp(monkeypatch)
+    sent = {"note": PAGE, "category": "rule", "text": "Opens at ten.", "tags": ["invalid original"]}
+    original = _mcp_call(mcp, "add_observation", sent)["error"]
+    assert original["code"] == "INVALID_SEMANTIC_TAG"
+    ref = original["kept"]["ref"]
+    tag = "private\tvalue"
+    reply = _mcp_call(mcp, "manage_memory", _redeem(ref, {"tags": [tag]}))["error"]
+    assert reply["code"] == "INVALID_SEMANTIC_TAG"
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        saved = write_intake.read(vault, ref=ref)["queued_write"]
+
+    stored = saved["error"]
+    assert stored["code"] == "INVALID_SEMANTIC_TAG"
+    assert saved["overrides_not_kept"] and stored["overrides_fields"] == ["tags"]
+    assert "tags" in stored["message"] and "private" not in str(stored)
 
 
 def test_an_applied_save_keeps_nothing_of_the_overrides_that_a_refused_redeem_sent(vault: Path, monkeypatch) -> None:

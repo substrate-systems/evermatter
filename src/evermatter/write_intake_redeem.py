@@ -12,7 +12,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import re
 import sqlite3
 import time
 from collections.abc import Mapping
@@ -203,7 +202,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         raise
     except Exception as error:  # noqa: BLE001 - re-raised; nothing was dispatched
         # The row is kept as it was, with this refusal.
-        _finish(vault_root, intake_id, claim, _returned(error, overrides), restore=taken.state, committed=False)
+        _finish(vault_root, intake_id, claim, _returned(error, taken, overrides), restore=taken.state, committed=False)
         raise _kept(error, intake_id, taken, overrides) from None
     same_row = held is None or held.same_row
     running = Running(Path(vault_root).resolve(), intake_id, claim, get_ident(), claim)
@@ -245,7 +244,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                 if changed is not None:
                     _finish(vault_root, intake_id, claim, restore=taken.state, committed=False)
                     raise changed from None
-            _finish(vault_root, intake_id, claim, _returned(error, overrides), restore=taken.state, committed=False)
+            _finish(vault_root, intake_id, claim, _returned(error, taken, overrides),
+                    restore=taken.state, committed=False)
             raise _kept(error, intake_id, taken, overrides) from None
         if write_intake_kept.commit_answer(error) is True:
             # The save committed and only its reply was lost: it is applied, and a resend of this redeem reads it.
@@ -587,70 +587,49 @@ def _uncommitted(error: Exception) -> bool:
 
 
 _GENERIC_OVERRIDE_REFUSAL = "The save was refused. Correct the input and send your overrides again."
-_SENT_VALUE = "<sent value>"
-#: A link's shape, which a refusal can echo from an override's `download_url` in another spelling than the one sent.
-_LINK = re.compile(r"https?://\S+")
+def _override_fields(taken: _Taken, overrides: Mapping[str, Any]) -> list[str]:
+    from . import commands
+    from .command_surface import resolve_command
+    from .public_tools import TOOLS
+
+    if taken.form == "wire":
+        tool = TOOLS.get(taken.tool or "")
+        return sorted(overrides.keys() & tool.model.model_fields.keys()) if tool is not None else []
+    command = resolve_command(taken.command, commands.product_commands_for("mcp"))
+    return sorted(param.name for param in command.params if param.name in overrides) if command is not None else []
 
 
-def _sent_strings(value: Any) -> list[str]:
-    """Every non-empty string inside an override value."""
-    if isinstance(value, str):
-        return [value] if value else []
-    if isinstance(value, Mapping):
-        return [text for item in value.values() for text in _sent_strings(item)]
-    if isinstance(value, (list, tuple)):
-        return [text for item in value for text in _sent_strings(item)]
-    return []
-
-
-def _without_sent_values(text: str, overrides: Mapping[str, Any]) -> str:
-    """`text` with every string the overrides sent, and every link, blanked."""
-    # Longest first, so a value that contains a shorter one is blanked whole.
-    for sent in sorted(set(_sent_strings(overrides)), key=len, reverse=True):
-        text = text.replace(sent, _SENT_VALUE)
-    return _LINK.sub(_SENT_VALUE, text)
-
-
-def _override_refusal(code: str, refusal: Mapping[str, Any] | None = None,
-                      overrides: Mapping[str, Any] | None = None) -> _Ending:
-    """The stored refusal of a redeem that sent overrides: its own words, without the values it sent.
-
-    The row keeps no override (`OVERRIDES_NOT_KEPT`), and a validator can echo one, so each sent string and each link
-    is blanked; the fields the overrides set are named, so the next redeem knows what to correct. A settlement retry
-    holds only the code, and falls back to the generic line.
-    """
+def _override_refusal(code: str, fields: list[str] | None = None) -> _Ending:
+    """Record the refusal code and declared field names. Validator prose can contain transformed values."""
     from . import write_intake_kept
-    from .governance import scrubber
 
     stored: dict[str, Any] = {"code": code, "message": _GENERIC_OVERRIDE_REFUSAL}
-    if refusal is not None and overrides is not None:
-        words = {name: _without_sent_values(str(refusal[name]), overrides)
-                 for name in ("message", "remediation") if refusal.get(name)}
-        cleaned, hit = scrubber.scrub_value(words)
-        if not hit:
-            stored.update(cleaned)
-        stored["overrides_fields"] = sorted(str(name) for name in overrides)
+    if fields:
+        stored["overrides_fields"] = fields
+        stored["message"] = f"The save was refused. Check these override fields: {', '.join(fields)}."
+        stored["remediation"] = "Send the corrected overrides again."
     stored[write_intake_kept.OVERRIDES_NOT_KEPT] = True
     return write_intake_kept.KEPT, code, stored, None
 
 
-def _returned(error: Exception, overrides: Any = None) -> _Ending:
+def _returned(error: Exception, taken: _Taken | None = None, overrides: Any = None) -> _Ending:
     """A refusal returns the row to `kept` with that refusal: nothing was written.
 
-    The refusal keeps no `overrides` of the redeem, only the mark that it sent some (`OVERRIDES_NOT_KEPT`).
+    When the redeem sent overrides, store only the code and declared fields.
     """
     from . import cli_ops, write_intake_kept
 
     refusal = cli_ops.public_refusal(error) or {"code": "OP_ERROR"}
+    code = str(refusal.get("code") or "OP_ERROR")
+    if overrides:
+        fields = _override_fields(taken, overrides) if taken is not None and isinstance(overrides, Mapping) else []
+        return _override_refusal(code, fields)
     stored: dict[str, Any] = {
         name: refusal[name]
         for name in ("code", "message", "remediation")
         if refusal.get(name) is not None
     }
-    if overrides:
-        return _override_refusal(str(refusal.get("code") or "OP_ERROR"), refusal,
-                                 overrides if isinstance(overrides, Mapping) else {})
-    return write_intake_kept.KEPT, str(refusal.get("code") or "OP_ERROR"), stored, None
+    return write_intake_kept.KEPT, code, stored, None
 
 
 def _wrote_nothing() -> _Ending:

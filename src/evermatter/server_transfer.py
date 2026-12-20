@@ -1331,7 +1331,8 @@ async def _send_derivative(vault_root: Path, capability: str, found: tuple, scop
                 response = StreamingResponse(chunks(), media_type="image/png",
                                              headers=_derivative_headers(descriptor, part, decoder, rotation, digest, length))
                 started = True
-                await response(scope, receive, send)
+                with anyio.fail_after(max(0.0, delivery_deadline - time.monotonic())):
+                    await response(scope, receive, send)
             return
     except (artifact_recovery.RecoveryBusy, media_restore.MediaRestoring):
         if started:

@@ -2135,6 +2135,28 @@ def test_the_no_match_refusal_lists_the_forms_a_unit_may_be_named_by(tmp_path: P
     assert "its anchor" in str(refused.value) and "`unit_ref`" in str(refused.value)
 
 
+@pytest.mark.parametrize("operation", ["update", "remove"])
+def test_a_stable_ref_in_unit_cannot_edit_the_current_version_without_a_guard(
+    tmp_path: Path, operation: str,
+) -> None:
+    page = _write_page(tmp_path, source=_page_source(
+        "# Observe\n\n## Observations\n\n- [rule] Opens at nine. ^opening\n"
+    ))
+    before = commands.op_read_memory(tmp_path, path=PAGE, units=True)["units"][0]
+    commands.op_observe_memory(
+        tmp_path, path=PAGE, unit=before["id"], operation="update", content="Opens at ten.",
+    )
+    after_edit = page.read_bytes()
+    options = {"content": "Opens at eleven."} if operation == "update" else {}
+
+    with pytest.raises(ValueError, match="UNIT_NOT_FOUND"):
+        commands.op_observe_memory(
+            tmp_path, path=PAGE, unit=before["unit_ref"], operation=operation, **options,
+        )
+
+    assert page.read_bytes() == after_edit
+
+
 _BELIEF_PAGE_BODY = (
     "# Observe\n\n## Belief\n- id: b1\n- credence_holder: Dana\n- credence: likely\n"
     "- relations: assesses: [[Observe]]\n\nDana thinks the release holds.\n\n"

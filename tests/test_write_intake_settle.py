@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -25,6 +27,7 @@ from test_write_intake_redeem import _kept_remember
 from test_write_no_loss import _command, _mcp, _mcp_call
 
 from evermatter import (
+    auth_sessions,
     cloud_cell,
     write_intake,
     write_intake_access,
@@ -692,6 +695,49 @@ def test_a_shared_refusal_lists_each_failure_without_overwriting_an_earlier_link
     assert "Pass a kept save's ref" in errors["review-item"]
     assert _intake_rows(vault) == before
     assert write_intake_settle.preview(vault, _link(first), details=False) == {}
+
+
+def test_shared_preparation_checks_legacy_aliases_in_one_lookup(vault, signed_logins, monkeypatch):
+    """Preparing a group should hold the intake write transaction for one alias lookup."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    issuer = "mcp-oauth:test"
+    caller = replace(_login("current"), issuer_family=issuer)
+    old_logins = [replace(_login(f"previous-{i}"), issuer_family=issuer) for i in range(5)]
+    monkeypatch.setattr(auth_sessions, "current_receipt_family",
+                        lambda who: "current-family" if who == caller else None)
+    # Isolate exact lookup from the separate registration-wide permission.
+    monkeypatch.setattr(write_intake, "_stored_details_admitted", lambda *_args, **_kwargs: False)
+    refs = [_keep_as(vault, who, f"Save {i}") for i, who in enumerate(old_logins)]
+    records = [write_intake.principal_record(who) for who in old_logins]
+    with write_intake._write(vault) as conn:
+        write_intake_access.ensure_index(conn)
+        for record in records[:-1]:
+            write_intake_access.settle_legacy_alias(conn, record, "current-family", retry_at=None)
+            write_intake_access.advance_legacy_alias(conn, write_intake_access.recorded_scope(record))
+
+    before = _intake_rows(vault)
+    with request_scope(caller), pytest.raises(OpError, match="1 of the 5 saves") as refused:
+        write_intake_settle.prepare_dismissals(vault, refs, "The person reviewed the saves.")
+    assert [save["ref"] for save in refused.value.details["saves"]] == refs[-1:]
+    assert _intake_rows(vault) == before
+
+    write = write_intake._write
+    with write(vault) as conn:
+        write_intake_access.settle_legacy_alias(conn, records[-1], "current-family", retry_at=None)
+        write_intake_access.advance_legacy_alias(conn, write_intake_access.recorded_scope(records[-1]))
+    queries = []
+
+    @contextmanager
+    def trace(*args, **kwargs):
+        with write(*args, **kwargs) as conn:
+            conn.set_trace_callback(queries.append)
+            yield conn
+
+    monkeypatch.setattr(write_intake, "_write", trace)
+    with request_scope(caller):
+        prepared = write_intake_settle.prepare_dismissals(vault, refs, "The person reviewed the saves.")
+    assert len(prepared["prepared"]["saves"]) == 5
+    assert sum(query.startswith("SELECT") and "intake_legacy_aliases" in query for query in queries) == 1
 
 
 def test_limit_counts_distinct_saves_and_one_name_keeps_the_single_reply(vault, monkeypatch):

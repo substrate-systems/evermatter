@@ -1436,8 +1436,6 @@ def _bind_unit_id(
     as unknown to it, and a stale-id refusal cannot name the current id of a withheld unit.
     """
     visible = not egress.caller_restricted(vault_root)
-    if visible:
-        unit = _unit_id_of_own_reference(document, str(unit))
     head, _, version = str(unit).partition(".")
     found = [
         u for u in document.units
@@ -1453,8 +1451,8 @@ def _bind_unit_id(
         raise ObserveMemoryError(
             "UNIT_NOT_FOUND",
             f"unit id {unit} names no unit of this note; "
-            "send the `id` that read_page lists for the unit, "
-            + ("its anchor, " if by_anchor else "") + "or its `unit_ref`",
+            "send the `id` that read_page lists for the unit"
+            + (", its anchor, or its `unit_ref`" if by_anchor else ""),
         )
     if len(found) > 1:
         raise ObserveMemoryError(
@@ -1483,6 +1481,8 @@ def _bind_claim_id(
     """
     text = str(unit).strip()
     if not egress.caller_restricted(vault_root):
+        # A stable reference identifies the current claim. Edits still require the caller's version.
+        text = _unit_id_of_own_reference(document, text)
         resolution = document.resolve_fragment(text)
         if resolution.status == "ambiguous":
             raise ObserveMemoryError(

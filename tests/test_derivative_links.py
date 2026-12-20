@@ -229,13 +229,18 @@ def test_a_box_link_deadline_releases_capacity(served, monkeypatch, expired):
     assert _fetch(client, entry["box_link"]).status_code == 200
 
 
-@pytest.mark.parametrize("disconnect", [False, True], ids=["complete", "disconnect"])
-def test_a_box_link_holds_capacity_under_transport_backpressure(served, disconnect):
+@pytest.mark.parametrize("end", ["complete", "disconnect", "deadline"])
+def test_a_box_link_holds_capacity_under_transport_backpressure(served, end, monkeypatch):
+    from evermatter import request_budget
+
     mcp, client = served
     _, _, entry = _tile_view(mcp, client)
     grant = parse_qs(urlsplit(entry["box_link"]).query)["grant"][0]
     expected = _fetch(client, entry["box_link"]).content
     slots = artifact_recovery._SLOTS
+    if end == "deadline":
+        monkeypatch.setattr(artifact_recovery, "request_deadline",
+                            lambda: time.monotonic() + request_budget.DELIVERY_RESERVE_SECONDS + 3)
 
     async def deliver():
         paused, ready, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -261,8 +266,16 @@ def test_a_box_link_holds_capacity_under_transport_backpressure(served, disconne
             wire.extend(message.get("body", b""))
 
         app = mcp.http_app()
+
+        async def open_download():
+            if end == "deadline":
+                with pytest.raises(TimeoutError):
+                    await app(scope, receive, send)
+            else:
+                await app(scope, receive, send)
+
         async with asyncio.TaskGroup() as group:
-            response = group.create_task(app(scope, receive, send))
+            response = group.create_task(open_download())
             await asyncio.wait_for(paused.wait(), timeout=8)
             available = slots.acquire(blocking=False)
             if available:
@@ -270,9 +283,10 @@ def test_a_box_link_holds_capacity_under_transport_backpressure(served, disconne
             assert not available
             first = bytes(wire)
             assert 0 < len(first) < len(expected) and expected.startswith(first)
-            (closed if disconnect else ready).set()
-            await asyncio.wait_for(response, timeout=8)
-        assert wire == (first if disconnect else expected)
+            if end != "deadline":
+                (closed if end == "disconnect" else ready).set()
+            await asyncio.wait_for(response, timeout=request_budget.DELIVERY_RESERVE_SECONDS + 6)
+        assert wire == (expected if end == "complete" else first)
 
     assert slots.acquire(blocking=False)
     try:
