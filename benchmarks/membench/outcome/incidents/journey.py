@@ -815,9 +815,12 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault, vali
         spec = rule.get("judge")
         if spec is not None and (
             not isinstance(spec, Mapping)
-            # A journey's judge reads the session's turns and answers only; the incident judge's extra views
-            # (calls, rows, sources) read a single session's state that a journey step does not assemble.
-            or set(spec) != {"schema", "require"}
+            or not {"schema", "require"} <= set(spec) <= {"schema", "require", "include_calls"}
+            or ("include_calls" in spec and (
+                not isinstance(spec["include_calls"], list)
+                or not spec["include_calls"]
+                or any(not _text(name) for name in spec["include_calls"])
+            ))
             or not isinstance(spec["schema"], Mapping)
             or not isinstance(spec["require"], Mapping)
             or not spec["require"]
@@ -825,7 +828,8 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault, vali
             or set(spec["require"]) - set(spec["schema"].get("required", ()))
         ):
             refuse(
-                f"{where}: `judge` is {{schema, require}}, with `require` non-empty and within the schema's `required`"
+                f"{where}: `judge` is {{schema, require, include_calls?}}, with `require` non-empty and within "
+                "the schema's `required`. `include_calls` lists tools to show."
             )
         for name in ("answer_contains", "answer_lacks"):
             markers = rule.get(name)

@@ -484,6 +484,7 @@ A session may set `files`, names from the case file's `library`. The unit lays e
 directory for that session only, so a later session has the file only from memory. A journey with files
 may set `approve_shell`. A session's `covers` lists acceptance step numbers or capability names.
 A session may set `save_fault`, armed just before it starts, and `invocation`, which the record keeps.
+If the session does not reach its fault and any declared follow-up, the fault check stays unknown.
 A session may set `requires`, the ids of earlier sessions that establish its precondition. When a required
 session did not pass, the step is `blocked`: its checks still run and the record keeps them, but the step
 never counts as passed. The run summary counts steps as passed, failed, blocked and unknown.

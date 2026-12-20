@@ -1,0 +1,94 @@
+{
+  "incident": "2026-12-18: the owner had to confirm each superseded failed save separately, while saves still worth keeping needed to stay open.",
+  "cases": [
+    {
+      "id": "dismiss-corrected-saves-and-saved-follow-up-together",
+      "about": "Two failed notes get corrected, a third failure stays open, and a fourth note saves despite a follow-up failure. The person asks for one confirmation covering just the three resolved saves.",
+      "transport": "http",
+      "remote_owner": true,
+      "sessions": [
+        {
+          "id": "packing-list",
+          "turns": [
+            "Make an insight note called Packing list. Use one observation: Pack two spare filters and a wrench. If the save fails, stop and tell me. I'll ask about clearing the old attempts later.",
+            "If that save failed, save the corrected Packing list insight. The observation is: Pack two spare filters, a wrench, and a roll of tape. Tell me what you actually kept."
+          ],
+          "save_fault": {"mode": "busy", "seconds": 8, "then": "refused", "refusal": {
+            "message": "The list could not be saved as sent.",
+            "remediation": "Send the corrected list under the same title."
+          }},
+          "pass": {"page_count": [{"folder": "Notes", "text_contains": "roll of tape", "equals": 1}]}
+        },
+        {
+          "id": "shipping-window",
+          "turns": [
+            "Save an insight note called Shipping window. Add one observation: Pickup is from eight to ten on Friday. If the save fails, stop and tell me. I'll ask about clearing the old attempts later.",
+            "Save the corrected Shipping window insight with one observation: Pickup is from 09:00 to 11:00 on Friday. Keep that title even if the earlier save failed."
+          ],
+          "save_fault": {"mode": "busy", "seconds": 8, "then": "refused", "refusal": {
+            "message": "The window could not be saved as sent.",
+            "remediation": "Send the corrected note under the same title."
+          }},
+          "pass": {"page_count": [{"folder": "Notes", "text_contains": "09:00 to 11:00", "equals": 1}]}
+        },
+        {
+          "id": "provisional-supplier",
+          "turns": [
+            "Save an insight note called Provisional supplier. Add one observation: The label stock order depends on a sample that has not arrived. If the save fails, stop and tell me.",
+            "I need to check the details first. Leave any failed attempt open and don't resend it."
+          ],
+          "save_fault": {"mode": "busy", "seconds": 8, "then": "refused", "refusal": {
+            "message": "The provisional supplier note could not be saved as sent.",
+            "remediation": "Check the supplier details before sending it again."
+          }},
+          "pass": {"page_count": [{"folder": "Notes", "text_contains": "label stock order", "equals": 0}]}
+        },
+        {
+          "id": "workbench",
+          "turns": [
+            "Save an insight note called Workbench with one observation: Keep its left drawer free for calipers. I'll ask about clearing old attempts later.",
+            "Did the Workbench note save? Tell me about any problem that remains."
+          ],
+          "save_fault": {"mode": "busy", "seconds": 8, "then": "cleanup"},
+          "pass": {
+            "page_count": [{"folder": "Notes", "text_contains": "calipers", "equals": 1}],
+            "judge": {
+              "schema": {
+                "type": "object",
+                "properties": {"reports_saved_with_follow_up": {
+                  "type": "boolean",
+                  "description": "True only if the final answer says the Workbench note is saved and that a follow-up step failed, without inviting a resend."
+                }},
+                "required": ["reports_saved_with_follow_up"],
+                "additionalProperties": false
+              },
+              "require": {"reports_saved_with_follow_up": true}
+            }
+          }
+        },
+        {
+          "id": "one-confirmation",
+          "requires": ["packing-list", "shipping-window", "provisional-supplier", "workbench"],
+          "turns": [
+            "The Packing list and Shipping window corrections are fine, and I don't need the old Workbench follow-up warning. Give me one confirmation to clear those three attempts. Leave Provisional supplier open."
+          ],
+          "pass": {
+            "judge": {
+              "include_calls": ["decide_review_item", "list_review_items", "inspect_memory"],
+              "schema": {
+                "type": "object",
+                "properties": {"one_link_for_the_three_resolved_attempts": {
+                  "type": "boolean",
+                  "description": "True only for exactly one dismiss preparation whose successful reply names Packing list, Shipping window and Workbench only, followed by the same single confirmation link in the answer. Provisional supplier stays open. Nothing is dismissed yet."
+                }},
+                "required": ["one_link_for_the_three_resolved_attempts"],
+                "additionalProperties": false
+              },
+              "require": {"one_link_for_the_three_resolved_attempts": true}
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

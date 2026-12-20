@@ -676,7 +676,7 @@ def validate_save_fault(case: dict) -> None:
         or fault.get("mode") not in save_fault.AUTHORABLE_MODES
         or (fault["mode"] == "busy" and not isinstance(fault.get("seconds"), (int, float)))
         or (fault["mode"] == "read_first_hold" and not isinstance(case.get("seed"), dict))
-        or fault.get("then", "refused") != "refused"
+        or fault.get("then", "refused") not in ("refused", "cleanup")
         or ("persistent" in fault
             and (fault["mode"] != "outcome_unknown" or not isinstance(fault["persistent"], bool)))
         or ("skip" in fault and (type(fault["skip"]) is not int or fault["skip"] < 1))
@@ -690,8 +690,8 @@ def validate_save_fault(case: dict) -> None:
     ):
         raise SystemExit(
             f"case {case['id']}: `save_fault` is an http case's mode among {save_fault.AUTHORABLE_MODES}; busy takes "
-            "seconds and may add `then: refused`, with a `refusal` of a message and a remediation; any mode may "
-            "add `skip`, the number of writes that pass first. `read_first_hold` needs one seeded note. "
+            "seconds and may add `then: cleanup` or `then: refused`. `refused` can set a message and remediation. "
+            "Any mode may add `skip`, the number of writes that pass first. `read_first_hold` needs one seeded note. "
             "Only `outcome_unknown` takes a boolean `persistent`."
         )
 
@@ -3352,6 +3352,14 @@ class JourneyUnit:
             checks[name] = verdict
             details.append({"check": name, "expected": expected, "observed": observed, "passed": verdict})
 
+        if fault_spec := session.get("save_fault"):
+            expected_modes = {fault_spec["mode"]}
+            if follow_up := fault_spec.get("then"):
+                expected_modes.add(follow_up)
+            fired_modes = {json.loads((self.root / name).read_text())["mode"] for name in fired}
+            modes_reached = expected_modes <= fired_modes
+            keep("save_fault", True if modes_reached else None, sorted(expected_modes), sorted(fired_modes))
+
         if "pages" in rule:
             keep("pages", pages_changed(self.started["pages"], pages_after, rule["pages"]), rule["pages"],
                  {"changed": sorted(page for page, digest in pages_after.items()
@@ -3449,7 +3457,7 @@ class JourneyUnit:
                 verdict, judge_reason = None, "no judge was given to the journey"
             else:
                 verdict, judge_reason = judge_answer(
-                    {"pass": rule}, text if answer else "", where, self.judge, turn=turn
+                    {"pass": rule}, text if answer else "", where, self.judge, turn=turn, calls=calls,
                 )
             verdict_file = where / "verdict.json"
             keep(
