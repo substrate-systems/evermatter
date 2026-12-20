@@ -28,7 +28,7 @@
   - Proof: a commit of one page touches only its terms, and every score stays within D5's tolerance of today's.
 - [x] 1.13 Add `EVERMATTER_READ_MODEL` with `off`, `python`, `native` and `parity`, the fallbacks by reason and the status fields.
   - Proof: a test for each fallback reason serves today's answer and counts the reason in status.
-- [ ] 1.14 Run the admitted-ranking, withheld-page, carry, title, method-unit and link tests with the switch `off` and `python`.
+- [x] 1.14 Run the admitted-ranking, withheld-page, carry, title, method-unit and link tests with the switch `off` and `python`.
   - Proof: `tests/test_admitted_ranking_equivalence.py` and the activation tests pass on both values, with D5's tolerance on scores.
 - [ ] 1.15 Run parity over the test corpus, the turn set and the query set, and fix every difference.
   - Proof: the parity record holds no difference after the run.
