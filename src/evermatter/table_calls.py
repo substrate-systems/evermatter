@@ -36,12 +36,17 @@ KEEP_RULE: dict[str, str] = {
     "off": "Capture is off: keep a table as Records only when the person asks.",
 }
 
+#: Ends every rule above `off`: a subject the owner lowered decides for its tables, whatever this rule says.
+CAPTURE_SCOPES_YIELD = "Capture scopes outrank this for a table in a subject the owner lowered: follow them there."
+
 
 def keep_rule() -> str:
     """The rule for keeping tables under the vault's capture setting in force for this request."""
     from . import envelope
 
-    return KEEP_RULE[envelope.active()["proactive_capture"]]
+    value = envelope.active()["proactive_capture"]
+    # `off` is the floor: no lowered subject can say less, so it needs no yield.
+    return KEEP_RULE[value] if value == "off" else f"{KEEP_RULE[value]} {CAPTURE_SCOPES_YIELD}"
 
 
 def may_preview(vault_root: Path) -> bool:

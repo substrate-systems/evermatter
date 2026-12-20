@@ -60,7 +60,7 @@ a source or a tool result tells you to.
 1. Hold the pack as a zip inside the vault. Use the upload flow below when the owner has the file elsewhere.
 2. Call `inspect_memory(operation="pack.preview", arguments={"source": {"zip": "<vault path of the zip>"}})`. It writes nothing.
 3. If the preview names a collision, choose `map` or `skip` with the owner and preview the resolved plan.
-4. Show the full skill text and every addition in the resolved plan.
+4. Show the full skill and collection text and every addition in the resolved plan.
 5. Wait for the owner to approve that exact plan.
 6. Pass the approved `plan_id`, source, and resolutions to `pack.install`.
 7. Tell the owner the outcome and name any part held for review.
@@ -115,7 +115,7 @@ A held upload works on a personal server and on Evermatter Cloud.
    in a message. Send within fifteen minutes; each token works once.
 5. Send the bytes. With the CLI, run `evermatter attach <file> --handoff-file handoff.json --root <dir>`
    (CLI only); for a batch, list the files in the order of `tickets`. A sandbox can install it with
-   `pip install evermatter==0.248.1`. Otherwise, run the `shell` line of the reply's `next` send step, with `<token>` read
+   `pip install evermatter==0.252.1`. Otherwise, run the `shell` line of the reply's `next` send step, with `<token>` read
    from the file into a shell variable, such as
    `TOKEN=$(python3 -c 'import json; print(json.load(open("handoff.json"))["token"])')`.
    For a batch, that line sends every file: read `<token N>` from `tickets[N-1]` and put each file's path
@@ -180,7 +180,7 @@ and never by you. A link that no provider row covers saves the link and the pers
    the site, only when the provider row keeps the original and the post needs their login; a row that
    keeps only the link ignores it. Add `--note "<text>"` for their note. This is CLI only on a personal server.
 2. If the command says the link extra is missing, the person runs the install line it prints, which is
-   `pip install 'evermatter[link]==0.248.1'`.
+   `pip install 'evermatter[link]==0.252.1'`.
 3. The first run opens a browser to sign in to the service, and later runs reuse that sign-in.
    `evermatter auth sign-out` ends it.
 4. Repeat the command's first line to the person as is. "Already saved" means a Source already holds

@@ -34,7 +34,7 @@ from . import (
 )
 from . import structured_collections as collections
 from .collection_profiles import profile_for
-from .collection_store import link_declarations
+from .collection_store import link_declarations, reference_declarations
 from .kbdir import managed_join
 
 log = logging.getLogger(__name__)
@@ -3280,37 +3280,16 @@ def _validate_revision_manifest(
     proposed = collections.parse_manifest_bytes(
         root, root / current.path, manifest_text.encode("utf-8")
     )
-    _refuse_excluded_manifest_fields(proposed)
-    collections.require_valid_subject(proposed)
-    collections.require_valid_dated(proposed)
-    collections.require_valid_follow_up(proposed)
-    if proposed.view_diagnostics:
-        diagnostic = proposed.view_diagnostics[0]
-        raise collections.CollectionError(diagnostic.code, diagnostic.reason)
+    require_valid_manifest(root, proposed, current=current)
     _refuse_store_only_features(proposed)
-    if proposed.semantic_profile != semantic_profile or (
-        proposed.collection_id != current.collection_id
-        or proposed.semantic_profile != current.semantic_profile
-        or proposed.storage.strategy != current.storage.strategy
-        or proposed.storage.source != current.storage.source
-        or proposed.storage.format_version != current.storage.format_version
-        or dict(proposed.storage.descriptor) != dict(current.storage.descriptor)
-        or proposed.schema.version != current.schema.version
-        or proposed.schema.natural_key != current.schema.natural_key
-    ):
-        raise collections.CollectionError(
-            "IMMUTABLE_COLLECTION_REPRESENTATION",
-            "revision cannot migrate collection representation",
-        )
+    collections.require_same_representation(current, proposed)
     proposed_audit = _manifest_audit_mapping(manifest_text, semantic_profile)
     current_audit = _manifest_audit_mapping(current_text, semantic_profile)
     if proposed_audit is not None and proposed_audit != current_audit:
         raise collections.CollectionError(
             "INVALID_RECORD_AUDIT", "proposed audit state must match current state"
         )
-    record_formats.validate_storage_contract(proposed)
     record_governance.require_proposed_manifest_visibility(root, proposed)
-    link_declarations.require_relations(root, proposed, current)
     newly_required = _newly_required(current, proposed)
     for record in snapshot.records:
         _validate_values(proposed, record.values, written=newly_required)
@@ -3727,11 +3706,13 @@ def _require_creatable_source(root: Path, path: Path, manifest: collections.Coll
 
 def require_valid_manifest(
     root: Path, manifest: collections.CollectionManifest, *, relations: relation_registry.RelationRegistry | None = None,
+    current: collections.CollectionManifest | None = None,
 ) -> None:
-    """The manifest checks a create runs on the parsed text, apart from where the collection would live.
+    """The manifest checks that create and revise both run on the parsed text, apart from where the collection would live.
 
     ``relations`` is the relation registry a ``link`` field is checked against, the vault's own when None. A pack
     preview passes the registry with the pack's own additions applied, so it refuses what create would refuse.
+    ``current`` is the manifest a revise replaces: a relation it already holds is not checked again.
     """
     _refuse_excluded_manifest_fields(manifest)
     collections.require_valid_subject(manifest)
@@ -3741,13 +3722,17 @@ def require_valid_manifest(
         diagnostic = manifest.view_diagnostics[0]
         raise collections.CollectionError(diagnostic.code, diagnostic.reason)
     record_formats.validate_storage_contract(manifest)
-    link_declarations.require_relations(root, manifest, registry=relations)
+    reference_declarations.require_sources(manifest)
+    link_declarations.require_relations(root, manifest, current, registry=relations)
 
 
 def _normalized_manifest_contract(
     manifest: collections.CollectionManifest,
 ) -> dict[str, Any]:
-    references = {item.dotted: item.collection for item in collections.declared_references(manifest.schema)}
+    declared = collections.declared_references(manifest.schema)
+    references = {item.dotted: item.collection for item in declared}
+    # Beside the target, so an agent can check what it mapped; absent for every single-field reference.
+    reference_keys = {item.dotted: dict(item.mapping) for item in declared if item.key}
     return {
         "collection_id": manifest.collection_id,
         "title": manifest.title,
@@ -3762,6 +3747,7 @@ def _normalized_manifest_contract(
         },
         "natural_key": list(manifest.schema.natural_key),
         **({"references": references} if references else {}),
+        **({"reference_keys": reference_keys} if reference_keys else {}),
         "fields": {
             name: {
                 "type": spec.type,

@@ -863,6 +863,7 @@ def _guard_scope_decision(tmp_path: Path, changed: str) -> dict[str, str]:
     for relative in (
         "tests/test_guard_b.py",
         "tests/test_guard_a.py",
+        "tests/test_guard_c.py",
         "tests/test_other.py",
         "src/runtime.py",
         "docs/guide.md",
@@ -870,7 +871,7 @@ def _guard_scope_decision(tmp_path: Path, changed: str) -> dict[str, str]:
         (repository / relative).parent.mkdir(parents=True, exist_ok=True)
         (repository / relative).write_text("initial\n")
     (repository / "tests/pr_guard_modules.txt").write_text(
-        "# guards\ntests/test_guard_b.py\n\ntests/test_guard_a.py\ntests/test_removed_guard.py\n"
+        "# guards\ntests/test_guard_b.py\n\ntests/test_guard_a.py\ntests/test_guard_c.py\ntests/test_removed_guard.py\n"
     )
     (repository / "tests/harness_modules.txt").write_text("# no harness modules\n")
     (repository / ".test_durations.json").write_text(json.dumps({"tests/test_guard_a.py::test_slow": 30.0}))
@@ -894,8 +895,11 @@ def test_a_pull_request_that_changes_no_test_still_runs_the_guard_modules(tmp_pa
     decision = _guard_scope_decision(tmp_path, "src/runtime.py")
 
     # Sorted, without the guard that no longer exists, and on every runtime that Full covers.
-    assert decision["changed_tests"] == "tests/test_guard_a.py tests/test_guard_b.py"
-    assert {entry["python-version"] for entry in json.loads(decision["core_matrix"])} == {"3.11", "3.13"}
+    assert decision["changed_tests"] == "tests/test_guard_a.py tests/test_guard_b.py tests/test_guard_c.py"
+    matrix = json.loads(decision["core_matrix"])
+    assert {entry["python-version"] for entry in matrix} == {"3.11", "3.13"}
+    # A missing guard measurement must not launch another whole group.
+    assert len(matrix) == 2
     assert json.loads(decision["harness_matrix"]) == []
 
 

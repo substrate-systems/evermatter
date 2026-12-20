@@ -469,7 +469,7 @@ def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> 
         release["version"]
         == tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
     )
-    assert release["skill_contract"] == workflow_skills.skill_contract()
+    assert release["skills_digest"] == workflow_skills.skills_digest()
     assert (
         release["corpus_digest"]
         == hashlib.sha256((ROOT / "plugins/cloud/evals/cases.json").read_bytes()).hexdigest()
@@ -628,6 +628,58 @@ def test_gemini_manifest_check_rejects_a_changed_address_or_a_missing_manifest(
     assert cloud_plugins.check_packages(root)["issues"] == ["drift: gemini-extension.json"]
     manifest.unlink()
     assert cloud_plugins.check_packages(root)["issues"] == ["missing: gemini-extension.json"]
+
+
+def test_a_skill_edit_changes_only_its_own_copies_until_a_new_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file that changes with every skill edit makes any two branches that edit a skill conflict. A release that
+    left its archives stale would publish the last release's skills."""
+    root = tmp_path / "source"
+    shutil.copytree(
+        ROOT / "plugins/cloud", root / "plugins/cloud", ignore=shutil.ignore_patterns("generated")
+    )
+    shutil.copytree(ROOT / "src/evermatter/_hooks", root / "src/evermatter/_hooks")
+    shutil.copy(ROOT / "pyproject.toml", root / "pyproject.toml")
+    schema = tmp_path / "_Schema"
+    shutil.copytree(workflow_skills.WORKFLOW_SKILLS_DIR.parent, schema)
+    monkeypatch.setattr(package_skills, "_SKILL_SRC", schema)
+    monkeypatch.setattr(workflow_skills, "WORKFLOW_SKILLS_DIR", schema / "workflow-skills")
+    plugin = root / "plugins/claude-code"
+    generated = root / "plugins/cloud/generated"
+
+    def build() -> dict[str, bytes]:
+        cloud_plugins.build_packages(root)
+        package_skills.sync_plugin(plugin)
+        return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+    def released() -> dict[str, bytes]:
+        return {path.name: path.read_bytes() for path in generated.iterdir() if path.is_file()}
+
+    before = build()
+    first = released()
+    assert {"claude.zip", "openai.zip", "release.json"} <= first.keys()
+    skill = schema / "workflow-skills/evermatter-capture/SKILL.md"
+    skill.write_text(skill.read_text(encoding="utf-8") + "\nAn added line.\n", encoding="utf-8")
+    copy = "skills/evermatter-capture/SKILL.md"
+    assert f"drift: claude/{copy}" in cloud_plugins.check_packages(root)["issues"]
+    after = build()
+    changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+    assert f"plugins/claude-code/{copy}" in changed
+    assert {name for name in changed if not name.endswith(f"/{copy}")} == set()
+    assert cloud_plugins.check_packages(root) == {"ok": True, "issues": []}
+    # A person who submits the archives must learn that they hold the last release's skills.
+    assert "drift: claude.zip" in cloud_plugins.check_packages(root, published=True)["issues"]
+    assert cloud_plugins.check_packages(root) == {"ok": True, "issues": []}
+
+    project = root / "pyproject.toml"
+    version = cloud_plugins.release_identity(root)["version"]
+    project.write_text(project.read_text().replace(f'version = "{version}"', 'version = "99.0.0"', 1))
+    assert {f"drift: {name}" for name in first} <= set(cloud_plugins.check_packages(root)["issues"])
+    cloud_plugins.build_packages(root)
+    assert cloud_plugins.check_packages(root) == {"ok": True, "issues": []}
+    with zipfile.ZipFile(generated / "claude.zip") as archive:
+        assert b"An added line." in archive.read(copy)
 
 
 def test_readme_host_snippets_name_the_cloud_address_from_the_definition() -> None:

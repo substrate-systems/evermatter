@@ -209,20 +209,41 @@ async def stop_owned_process(
     timeout: float,
     include_adopted: bool = False,
     ignore_sessions: frozenset[int] = frozenset(),
+    kill_after: float | None = None,
 ) -> None:
     """Stop an owned process tree and require observed exit before returning.
 
     ``include_adopted`` is only for the single-purpose daemon after enabling
     Linux subreaper mode. A caller must never use it in a shared application.
+
+    ``kill_after`` opts in to escalation: that many seconds after SIGTERM, the
+    group and each owned descendant still alive get SIGKILL, and so does each
+    descendant first seen after that, once. ``timeout`` still bounds the whole
+    stop, so the proof window is ``timeout - kill_after``. Without it the stop
+    sends SIGTERM only.
     """
     deadline = Deadline(timeout)
+    kill_at = None if kill_after is None else deadline.clock() + kill_after
     signalled: set[int] = set()
+    killed: set[int] = set()
+    group_killed = False
     if child.returncode is None:
         try:
             os.killpg(child.pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
     while True:
+        escalate = kill_at is not None and deadline.clock() >= kill_at
+        if escalate and not group_killed:
+            group_killed = True
+            log.warning(
+                "owned process %s did not exit within %g seconds of SIGTERM; sending SIGKILL",
+                child.pid, kill_after,
+            )
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         owned = _descendants(ignore_sessions=ignore_sessions) if include_adopted else {}
         for pid, (_, state) in owned.items():
             if pid == child.pid:
@@ -232,7 +253,14 @@ async def stop_owned_process(
                     os.waitpid(pid, os.WNOHANG)
                 except ChildProcessError:
                     pass
-            elif pid not in signalled:
+            elif escalate and pid not in killed:
+                # Once per process: a fork during the sweep is new and gets its own.
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                    killed.add(pid)
+                except ProcessLookupError:
+                    pass
+            elif not escalate and pid not in signalled:
                 try:
                     os.kill(pid, signal.SIGTERM)
                     signalled.add(pid)
@@ -279,8 +307,24 @@ RESTART_LIMIT = 3
 RESTART_WINDOW_SECONDS = 600.0
 #: How long a stopped worker's tree gets to prove exit outside the cutover.
 STOP_ALLOWANCE_SECONDS = 10.0
-#: The shared window for stopping the old worker and doing offline preparation.
+#: The window from the pause to the stop's first signal. Until that signal the
+#: upgrade can still be abandoned and admission handed back to the serving
+#: worker; the stop and the migrator that follow each have their own budget.
 CUTOVER_SECONDS = 40.0
+#: The upgrade's stop sends SIGTERM, waits a grace, then sends SIGKILL and waits a
+#: proof window for the exit. The grace is what remains of the cutover at the first
+#: signal, but never less than this floor: after a drain of its whole attempt the
+#: floor ends 40 s from the pause, inside the 45 s queue timeout, so a call queued
+#: at the pause can still reach the promoted standby.
+UPGRADE_STOP_GRACE_ENV = "EVERMATTER_UPGRADE_STOP_GRACE_SECONDS"
+DEFAULT_UPGRADE_STOP_GRACE_SECONDS = 10.0
+UPGRADE_STOP_GRACE_RANGE = (5.0, 120.0)
+#: How long the stop waits for proof of exit after SIGKILL. A process that survives
+#: SIGKILL this long is a kernel or hardware problem, so the transition fails into
+#: recovery for an operator, as an unproven stop always has.
+UPGRADE_STOP_PROOF_ENV = "EVERMATTER_UPGRADE_STOP_PROOF_SECONDS"
+DEFAULT_UPGRADE_STOP_PROOF_SECONDS = 60.0
+UPGRADE_STOP_PROOF_RANGE = (10.0, 600.0)
 #: How long one drain attempt waits for active finite requests, inside the cutover
 #: budget. A longer drain would expire the calls queued behind the pause, which have
 #: 45 s (`IngressLimits.queue_timeout`), so a held drain is retried instead (D9 of
@@ -329,6 +373,41 @@ def cold_start_budget() -> float:
         if math.isfinite(value) and value > 0:
             return value
     return DEFAULT_COLD_START_SECONDS
+
+
+def _ranged_seconds(name: str, default: float, bounds: tuple[float, float]) -> float:
+    """Read a setting in seconds; outside its range, warn once and use the default."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    low, high = bounds
+    if math.isfinite(value) and low <= value <= high:
+        return value
+    # A warning, not a refusal: a typo in the unit's environment file must not
+    # stop the service from starting.
+    log.warning(
+        "%s must be between %g and %g seconds; using the default of %g seconds",
+        name, low, high, default,
+    )
+    return default
+
+
+def upgrade_stop_grace_floor() -> float:
+    """The least grace the upgrade's stop gives a worker between SIGTERM and SIGKILL."""
+    return _ranged_seconds(
+        UPGRADE_STOP_GRACE_ENV, DEFAULT_UPGRADE_STOP_GRACE_SECONDS, UPGRADE_STOP_GRACE_RANGE
+    )
+
+
+def upgrade_stop_proof_window() -> float:
+    """How long the upgrade's stop waits for proof of exit after SIGKILL."""
+    return _ranged_seconds(
+        UPGRADE_STOP_PROOF_ENV, DEFAULT_UPGRADE_STOP_PROOF_SECONDS, UPGRADE_STOP_PROOF_RANGE
+    )
 
 
 #: The shape a replacement's own words must have to be recorded verbatim --
@@ -445,6 +524,8 @@ class Supervisor:
         drain_timeout: float = DRAIN_SECONDS,
         drain_start_age: float = DRAIN_START_AGE_SECONDS,
         stop_drain_timeout: float = managed_stop.STOP_DRAIN_SECONDS,
+        stop_grace_floor: float | None = None,
+        stop_proof: float | None = None,
     ):
         self.records = ReleaseRecords(directory)
         self.initial_target = initial_target
@@ -464,6 +545,11 @@ class Supervisor:
         self.drain_timeout = drain_timeout
         self.drain_start_age = drain_start_age
         self.stop_drain_timeout = stop_drain_timeout
+        # Read once, so a bad value warns once per start, not once per upgrade.
+        self.stop_grace_floor = (
+            upgrade_stop_grace_floor() if stop_grace_floor is None else stop_grace_floor
+        )
+        self.stop_proof = upgrade_stop_proof_window() if stop_proof is None else stop_proof
         self.lock = asyncio.Lock()
         self.phase = "unavailable"
         self.transition_task: asyncio.Task | None = None
@@ -490,6 +576,21 @@ class Supervisor:
     def _replacement_budget(self) -> float:
         """How long a replacement may take to report ready with nothing serving."""
         return cold_start_window(self.cold_start_timeout, self.cold_start_floor)
+
+    def budgets(self) -> dict[str, float]:
+        """The upgrade's budgets in seconds, as this supervisor applies them.
+
+        `service_upgrade._transition_budget()` adds these up for the operator's
+        polling deadline, so the unit's settings reach the client from here.
+        """
+        return {
+            "standby_warm_seconds": self.standby_warm_timeout,
+            "cutover_seconds": min(self.transition_timeout, CUTOVER_SECONDS),
+            "stop_grace_floor_seconds": self.stop_grace_floor,
+            "stop_proof_seconds": self.stop_proof,
+            "migration_seconds": MIGRATION_SECONDS,
+            "cold_start_seconds": self._replacement_budget(),
+        }
 
     def _exact_cleanup_armed(self) -> bool:
         return managed_stop.exact_cleanup_armed(managed_stop.read_intent(self.records.directory))
@@ -646,6 +747,7 @@ class Supervisor:
             "upgrade_blocker": upgrade_blocker(),
             "lifecycle_state_compatibility": list(lifecycle_state_compatibility_ids()),
             "required_lifecycle_state_compatibility": list(required_lifecycle_state_compatibility_ids()),
+            "budgets": self.budgets(),
             "worker_restarts": {
                 "in_window": len(self._recent_restarts()),
                 "limit": self.restart_limit,
@@ -1358,7 +1460,9 @@ class Supervisor:
             try:
                 if environment is not None:
                     child_environment.enter_context(self.runtime.pin_transition_environment(environment))
-                # The separate readiness budget starts after the stop and offline preparation.
+                # The cutover ends at the stop's first signal: until then the upgrade can be
+                # abandoned and admission handed back to the serving worker. The stop, the
+                # held-upload cleanup and the migrator each have their own budget after it.
                 cutover = Deadline(deadline.remaining(CUTOVER_SECONDS))
                 async with asyncio.timeout(cutover.remaining(CUTOVER_SECONDS)):
                     if reservation is not None and standby is not None and not self.runtime.standby_alive:
@@ -1383,51 +1487,56 @@ class Supervisor:
                     # Resume always repeats the stop proof, including a timed-out
                     # migrator or failed candidate retained by this supervisor.
                     self.records.phase("stopping")
-                    stop_timeout = cutover.remaining(CUTOVER_SECONDS)
+                    # A floor under the remainder: a long drain must not leave a loaded
+                    # worker too little time for a clean shutdown before SIGKILL.
+                    grace = max(self.stop_grace_floor, cutover.remaining(CUTOVER_SECONDS))
                     if reservation is not None and not resume:
                         if standby is not None and not self.runtime.standby_alive:
                             raise RuntimeError("the standby exited before the stop")
                         reservation.arm_dispatch()
                     dispatch_possible = True
-                    await self.runtime.stop(timeout=stop_timeout)
-                    stopped_at = time.monotonic()
-                    if reservation is not None:
-                        self.records.phase("stopped", worker_pid=0, stop_proven=True)
-                        reservation.clear()
-                        reservation.close()
-                        reservation = None
-                    if cleanup:
-                        self.records.phase("preparing", worker_pid=0)
-                        await self.runtime.cleanup_cancellations(
-                            self.records.active() or self.initial_target,
-                            timeout=deadline.remaining(MIGRATION_SECONDS),
-                        )
-                        # Inspection cached the refusal before cleanup changed the manifest.
-                        target = await self.runtime.inspect(target)
-                        migrate, reason = self._migration_declared(target)
-                        handoff["upload_cleanup"] = "complete"
-                    # The migrator is the only writer between the two workers,
-                    # and it runs only when the target declares a state
-                    # migration or a collections step. A skipped step is
-                    # recorded, never silent.
-                    collections = self._collections_requested()
-                    handoff["migration"] = {
-                        "state": "ran" if migrate or collections else "skipped",
-                        "reason": reason if migrate or not collections
-                        else "collections step requested",
-                    }
-                    if migrate or collections:
-                        self.records.phase("migrating", worker_pid=0)
-                        if migrate and standby is not None:
-                            self._standby_saw_migration = True
-                        try:
-                            await self.runtime.migrate(
-                                target, timeout=deadline.remaining(MIGRATION_SECONDS)
-                            )
-                        finally:
-                            self._collections_note(handoff)
-                    else:
+                # Only this step escalates to SIGKILL; every other stop of an owned process
+                # stays SIGTERM only, sized against the unit's own stop timeout. Ingress stays
+                # paused through the proof window: the queue timeout bounds each queued call,
+                # and one still queued at the promotion is served.
+                await self.runtime.stop(timeout=grace + self.stop_proof, kill_after=grace)
+                stopped_at = time.monotonic()
+                if reservation is not None:
+                    self.records.phase("stopped", worker_pid=0, stop_proven=True)
+                    reservation.clear()
+                    reservation.close()
+                    reservation = None
+                if cleanup:
+                    self.records.phase("preparing", worker_pid=0)
+                    await self.runtime.cleanup_cancellations(
+                        self.records.active() or self.initial_target,
+                        timeout=MIGRATION_SECONDS,
+                    )
+                    # Inspection cached the refusal before cleanup changed the manifest.
+                    target = await self.runtime.inspect(target)
+                    migrate, reason = self._migration_declared(target)
+                    handoff["upload_cleanup"] = "complete"
+                # The migrator is the only writer between the two workers,
+                # and it runs only when the target declares a state
+                # migration or a collections step. A skipped step is
+                # recorded, never silent.
+                collections = self._collections_requested()
+                handoff["migration"] = {
+                    "state": "ran" if migrate or collections else "skipped",
+                    "reason": reason if migrate or not collections
+                    else "collections step requested",
+                }
+                if migrate or collections:
+                    self.records.phase("migrating", worker_pid=0)
+                    if migrate and standby is not None:
+                        self._standby_saw_migration = True
+                    try:
+                        # Its own budget from here, not the cutover's remainder.
+                        await self.runtime.migrate(target, timeout=MIGRATION_SECONDS)
+                    finally:
                         self._collections_note(handoff)
+                else:
+                    self._collections_note(handoff)
                 # Outside the cutover budget: its one rerun first waits out a lease TTL.
                 rerun = getattr(self.runtime, "rerun_pending_collections", None)
                 if rerun is not None and collections:
@@ -2548,11 +2657,13 @@ class WorkerRuntime:
         else:
             self.child = spawned
 
-    async def stop(self, timeout: float) -> None:
+    async def stop(self, timeout: float, *, kill_after: float | None = None) -> None:
+        """Stop the serving tree; only the upgrade's stopping step passes ``kill_after``."""
         ignore = self._standby_session()
         if self.child is not None:
             await stop_owned_process(
-                self.child, timeout=timeout, include_adopted=True, ignore_sessions=ignore
+                self.child, timeout=timeout, include_adopted=True, ignore_sessions=ignore,
+                kill_after=kill_after,
             )
             self.child = None
             self._release_migrator_output()

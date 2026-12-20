@@ -19,7 +19,6 @@ from .. import (
     record_memory,
     relation_registry,
     reserved_paths,
-    save_answer,
     structured_collections,
     vault,
     vault_skills,
@@ -27,13 +26,14 @@ from .. import (
 )
 from .. import vocabulary as vocabularies
 from ..cli_ops import OpError
+from ..collection_store.connection import CollectionStoreError
 from ..governance import egress
 from ..vault_store import read
 from ..vocabulary import registry
 from . import build, collisions, export_checks, source, symbols, yaml_text
 from . import format as pack_format
 from . import record as record_mod
-from .errors import PackError
+from .errors import PackError, raise_if_busy
 from .export_checks import LISTED, REFUSED, Finding, Text
 
 WRITTEN, NEEDS_ACCEPTANCE, REFUSED_STATUS = "written", "needs_acceptance", "refused"
@@ -173,9 +173,14 @@ def _collections(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]
         manifests = record_memory.collection_manifests_for_export(
             root, [ref for ref, _ in selected], proof=collisions.Inventory(root).proof, limit=pack_format.MAX_PART_BYTES,
         )
-    except (structured_collections.CollectionError, OpError) as error:
-        if error.code == save_answer.BUSY_CODE:
-            raise  # A new collection still being set up is no selection fault: the caller retries shortly.
+    except (OpError, CollectionStoreError) as refusal:
+        raise_if_busy(refusal)  # A new collection still being set up is no selection fault: the caller retries shortly.
+        # The store itself refused (publication held, ownership unavailable, a cutover that failed), so no selection is to blame.
+        # The refusal's own text can name a collection, and terminal redaction could reopen it, so only its code goes in the details.
+        raise PackError("PACK_EXPORT_STORE_REFUSED", "The collection store could not read the selected collections, so nothing was exported.",
+                        "Your selection was not refused. Run pack.export again with the same selection once the collection store has finished; "
+                        "if the same store code returns, run `evermatter doctor`, which reports what holds the collection store.", store_code=refusal.code) from refusal
+    except structured_collections.CollectionError as error:
         # Echoing the selector lets terminal redaction reopen the refused manifest.
         subject = "The manifest for collection 1" if len(selected) == 1 else "A selected collection manifest"
         if error.code == structured_collections.MANIFEST_READ_REFUSED:
@@ -196,12 +201,12 @@ def _skills(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]:
     for position, (reference, part_id) in enumerate(selected, start=1):
         page = _exact_page(root, reference)
         if page is None or not vault_skills.is_skill_file(page):
-            raise _unavailable_part()
+            raise _unavailable_part(f"skill selection {position}")
         try:
             data, _guard = vault.read_bounded_guarded_bytes(root, page, limit=pack_format.MAX_PART_BYTES)
         except vault.PathGuardError as error:
-            raise _unavailable_part() from error
-        _require_part_release(root, page, data)
+            raise _unavailable_part(f"skill selection {position}") from error
+        _require_part_release(root, page, data, f"skill selection {position}")
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError as error:
@@ -217,20 +222,26 @@ def _skills(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]:
     return found
 
 
-def _unavailable_part() -> PackError:
-    return PackError("PACK_EXPORT_SELECTION_UNAVAILABLE", "a selected part is unavailable for export.",
-                     "Select a readable part within the pack's limits, or omit it.")
+# No file name: the reply hides the name of a withheld page, so this text would differ from the one for a missing page.
+_SKILL_FIX = "Give the exact vault path of the skill's own page, within the pack's limits, or omit the skill."
 
 
-def _require_part_release(root: Path, page: str, data: bytes) -> None:
+def _unavailable_part(subject: str, fix: str = _SKILL_FIX) -> PackError:
+    # One text for a missing and a withheld page: the place in the caller's own list says which one, and no more.
+    return PackError("PACK_EXPORT_SELECTION_UNAVAILABLE", f"{subject} is unavailable for export.",
+                     fix)
+
+
+def _require_part_release(root: Path, page: str, data: bytes, subject: str, fix: str = _SKILL_FIX) -> None:
     level = egress.release_level_for(root, page, page_snapshot=data, require_unstripped=True, record=False)
     if level != egress.LEVEL_FULL:
-        raise _unavailable_part()
+        raise _unavailable_part(subject, fix)
 
 
 def _vocabulary(root: Path, selected: Mapping[str, Sequence[str]]) -> list[_Part]:
     def authorize_overlay(path: str, text: str) -> None:
-        _require_part_release(root, path, text.encode("utf-8"))
+        _require_part_release(root, path, text.encode("utf-8"), "the selected vocabulary",
+                              "Omit the vocabulary from the selection.")
 
     found = []
     # A rejected registry name or key can still look like a vault path to terminal redaction.

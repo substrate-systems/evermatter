@@ -39,6 +39,7 @@ from evermatter import (
     vault as vault_module,
 )
 from evermatter.cli_ops import OpError
+from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.collection_store.preview import preview_store
 from evermatter.domain_packs import export as pack_export
 from evermatter.domain_packs import format as pack_format
@@ -497,6 +498,9 @@ def test_an_unverified_short_link_never_scans_reference_owners(vault, monkeypatc
     assert not exported["written"] and any(item["kind"] == "link_outside" for item in exported["refused"])
     with pytest.raises(PackError, match="unavailable for export"):
         export(vault, collections=[], skills=[short_id])
+    # The refusal names the place in the caller's own list, so the caller knows which skill to correct.
+    with pytest.raises(PackError, match="skill selection 2 is unavailable"):
+        export(vault, collections=[], skills=[SKILL_PAGE, short_id])
 
 
 def test_an_unverified_file_collection_identity_does_not_discover_collections(vault, monkeypatch):
@@ -589,6 +593,18 @@ def test_export_refuses_an_oversized_skill_before_parsing_its_text(vault):
     assert str(oversized.value) == str(withheld.value)
     assert not (vault / EXPORT_ZIP).exists()
 
+    # Through the command, the reply also hides withheld names, and still must not tell the two cases apart.
+    command = next(item for item in commands.product_commands_for("mcp") if item.name == "manage_packs")
+    selection = {"version": "1.0.0", "title": "Note pack", "description": "Keep small notes.", "skills": [SKILL_PAGE]}
+    replies = []
+    for page_exists in (True, False):
+        if not page_exists:
+            (vault / SKILL_PAGE).unlink()
+        with request_scope(owner_principal(surface="mcp")), pytest.raises(OpError) as refused:
+            writer_lease.invoke_command(command, vault, action="export", pack="note-pack", selection=selection)
+        replies.append((refused.value.code, refused.value.message, refused.value.remediation))
+    assert replies[0] == replies[1]
+
 
 def test_a_collection_still_being_set_up_refuses_export_as_busy_not_as_a_wrong_selection(vault, tmp_path, monkeypatch):
     # A new collection answers busy until its setup finishes; an agent told to fix its selection would drop a valid path.
@@ -606,6 +622,29 @@ def test_a_collection_still_being_set_up_refuses_export_as_busy_not_as_a_wrong_s
         writer_lease.invoke_command(command, vault, action="export", pack="note-pack", selection=selection)
 
     assert error.value.code == "COLLECTION_STORE_BUSY", error.value
+    assert not (vault / EXPORT_ZIP).exists()
+
+
+@pytest.mark.parametrize("refusal", [
+    OpError("COLLECTION_STORE_UNAVAILABLE", "the store is stopping", "Retry shortly."),
+    CollectionStoreError("COLLECTION_STORE_PUBLICATION_HELD", "this collection's publication is held"),
+], ids=["unavailable", "publication-held"])
+def test_a_store_refusal_other_than_busy_is_not_reported_as_a_wrong_selection(vault, tmp_path, monkeypatch, refusal):
+    installed_notes(vault, tmp_path)
+    _drain_background_threads()
+
+    def store_refuses(*_args, **_kwargs):
+        raise refusal
+
+    monkeypatch.setattr(record_memory, "collection_manifests_for_export", store_refuses)
+    command = next(item for item in commands.product_commands_for("mcp") if item.name == "manage_packs")
+    selection = {"version": "1.0.0", "title": "Note pack", "description": "Keep small notes.",
+                 "collections": [{"ref": NOTES_PAGE, "id": "notes"}]}
+    with request_scope(owner_principal(surface="mcp")), pytest.raises(OpError) as error:
+        writer_lease.invoke_command(command, vault, action="export", pack="note-pack", selection=selection)
+
+    assert error.value.code == "PACK_EXPORT_STORE_REFUSED", error.value
+    assert "selection was not refused" in error.value.remediation and error.value.details["store_code"] == refusal.code
     assert not (vault / EXPORT_ZIP).exists()
 
 

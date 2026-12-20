@@ -23,7 +23,7 @@ from epistemic.journeys.f27_replay import discover_agent_envelope, refuse_unsafe
 from membench.utility.switch_eval.judge import JudgeError, _refuse_tool_use, claude_argv, codex_argv
 
 from . import billing
-from .isolation import claude_env
+from .isolation import OAUTH_TOKEN_VARIABLE, claude_env
 
 #: A judge backend per model family; the choice is the operator's, the default model is the strongest one.
 DEFAULT_MODELS = {"claude": "claude-opus-5-5", "codex": "gpt-6.1-sol"}
@@ -92,11 +92,11 @@ class Judge:
         self.empty_mcp.write_text('{"mcpServers": {}}')
         self.schema_file = work / "verdict-schema.json"
         # Only the Claude CLI bills Anthropic: a credits declaration without a key refuses here, before any
-        # judgement. A Codex judge is billed by another provider and gets no Anthropic key.
+        # judgement. A Codex judge is billed by another provider and gets no Anthropic key or login.
         self.env = (
             claude_env()[0]
             if spec.backend == "claude"
-            else {k: v for k, v in os.environ.items() if k != billing.KEY_VARIABLE}
+            else {k: v for k, v in os.environ.items() if k not in (billing.KEY_VARIABLE, OAUTH_TOKEN_VARIABLE)}
         )
 
     def argv(self, schema: dict, out: Path) -> list[str]:

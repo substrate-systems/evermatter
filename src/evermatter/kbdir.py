@@ -304,6 +304,13 @@ def managed_form(path: str, *, layout: Layout | str | None = None) -> str:
     return path if path.startswith(prefix) else prefix + path
 
 
+def stays_in_vault(path: str) -> bool:
+    """Whether a link's path can name a vault page: one that leaves the vault names none, also when its file exists."""
+    # A text check before resolution: a Windows path may use backslashes and a drive, so both count.
+    parts = path.replace("\\", "/").split("/")
+    return not path.startswith(("/", "\\")) and ":" not in parts[0] and ".." not in parts
+
+
 def managed_relative(path: str, *, layout: Layout | str | None = None) -> str:
     """``path`` without the managed root when it starts with it, else ``path`` unchanged. In ``root`` there is none."""
     return path if _is_root(layout) else path.removeprefix(kb_prefix())

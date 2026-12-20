@@ -559,6 +559,7 @@ It SHALL retain the existing request budget, compatibility retry, timeout pauses
 #### Scenario: An unreadable preference leaves a saved Off in force
 - **WHEN** the server cannot read the preference and resolves a machine level
 - **THEN** neither a full nor an involvement-only reply tells the hooks to clear their saved choice
+
 ### Requirement: A timing-out session-context fetch backs off
 After two consecutive session-context fetches of one session time out, the hook SHALL pause the session's fetch, start with a short pause that each further timeout doubles up to a ceiling, and end the pause on any outcome inside the wall budget or on a lifecycle event. A skipped prompt SHALL log `session=skipped` as metadata only and otherwise behave as a timeout.
 
@@ -585,3 +586,14 @@ After two consecutive session-context fetches of one session time out, the hook 
 #### Scenario: A clock set back holds nothing
 - **WHEN** the last recorded timeout is dated in the future
 - **THEN** the session's next prompt sends its request
+
+### Requirement: The hook renders the capture scopes
+When the packet carries a `capture_scopes` block, the hook SHALL render it right after the capture policy, within a bound not below the server's, and omit it whole when it is over that bound. Its header SHALL say the owner set each value and the subject names are registry keys. The block SHALL count in the hook's total context cap and SHALL NOT take room from the working-set render's own budget or the policy.
+
+#### Scenario: The hook renders the lowered subjects
+- **WHEN** the packet carries a capture policy and a `capture_scopes` block
+- **THEN** the injected context carries the policy, then the scopes, in that order, and the working set follows
+
+#### Scenario: An over-long list is left out whole
+- **WHEN** `capture_scopes` is longer than its bound
+- **THEN** the hook renders the policy and no part of the scopes

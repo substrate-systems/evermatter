@@ -163,6 +163,8 @@ if os.name == "nt":
         "test_lme_providers.py",
         "test_lme_runner_protocol.py",
         "test_protocol_manifest_trace.py",
+        "test_state_move.py",  # imports fcntl and pwd; the module skips every test on Windows anyway
+        "test_thread_cpu.py",  # reads os.sysconf at import; every test needs Linux /proc
     ]
 
 # --- CI tier selection (`.github/workflows/ci.yml`) -------------------------
@@ -485,6 +487,18 @@ def pytest_runtest_makereport(item, call):  # noqa: ANN001, ANN201
         return
     report.outcome = "skipped"
     report.longrepr = (str(item.path), item.location[1] or 0, f"Skipped: {reason}")
+
+
+@pytest.fixture
+def lineage_read_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give a crop's parent read time that a loaded runner keeps.
+
+    The product's 0.25 s allowance is not under test where a test asserts a `verified` crop; a busy
+    shared runner can overrun it, and the crop is then honestly filed as `declared`.
+    """
+    from evermatter import image_lineage
+
+    monkeypatch.setattr(image_lineage, "_VERIFY_SECONDS", 5.0)
 
 
 @pytest.fixture

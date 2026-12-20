@@ -1310,9 +1310,6 @@ def bind_vault(
                             **kwargs,
                         )
                         returned_from_invoke = True
-                        # Measure the dispatcher and MCP's own work after it separately.
-                        call_spans.record_span_since("command.leaf", "command.leaf_start")
-                        call_spans.mark("command.leaf_done")
                     except _StaleQueryHistoryProjection:
                         if not invocation_read_only:
                             raise
@@ -1322,6 +1319,10 @@ def bind_vault(
                         # Discard every old field; the reread must admit the original read again.
                     else:
                         break
+                    finally:
+                        # A refusal can spend the whole request in the dispatcher too.
+                        call_spans.record_span_since("command.leaf", "command.leaf_start")
+                        call_spans.mark("command.leaf_done")
                 from .governance import scrubber as governance_scrubber
 
                 if governance_scrubber._issuance_projection_context(result) is not None:

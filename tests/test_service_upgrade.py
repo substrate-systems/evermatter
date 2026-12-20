@@ -348,7 +348,7 @@ def test_operator_waits_out_a_store_migration_within_its_stated_bound(
     from evermatter import service_upgrade
 
     _fake_clock(monkeypatch, service_upgrade)
-    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda: 10.0)
+    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda _status=None: 10.0)
     target = {"python": sys.executable, "version": "9.9.9"}
     transition = "store-transition"
     polls = 0
@@ -380,7 +380,7 @@ def test_operator_reports_store_migration_progress_on_stderr(
     from evermatter import service_upgrade
 
     _fake_clock(monkeypatch, service_upgrade)
-    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda: 10.0)
+    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda _status=None: 10.0)
     target = {"python": sys.executable, "version": "9.9.9"}
     transition = "store-transition"
     polls = 0
@@ -417,7 +417,7 @@ def test_operator_timeout_after_the_store_migration_bound_names_status_and_resum
     from evermatter import service_upgrade
 
     _fake_clock(monkeypatch, service_upgrade)
-    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda: 10.0)
+    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda _status=None: 10.0)
     monkeypatch.setattr("evermatter.service_manager.cold_start_window", lambda: 1.0)
     target = {"python": sys.executable, "version": "9.9.9"}
     transition = "store-transition"

@@ -882,3 +882,20 @@ def test_each_rotation_of_one_collection_writes_its_own_archive(
     created = create_collection(tmp_path, collection, _manifest(), why="create planning collection")
     assert created["outcome"] == "committed", created
     assert len(list(archives.glob("*.md"))) == 4
+
+
+def test_an_empty_planning_inventory_names_a_path_the_create_accepts(tmp_path: Path) -> None:
+    """Defect (2026-12-15 replay): with no Planning collection the agent guessed `Planning/Tasks`, was refused as
+    outside the vault, and kept a stated commitment only as a plain note."""
+    from evermatter.plan_memory import plan_memory
+    from evermatter.planning import create_collection
+
+    (tmp_path / "Knowledge Base").mkdir()
+    (tmp_path / "Knowledge Base/log.md").write_text("# Log\n", encoding="utf-8")
+
+    route = plan_memory(tmp_path, "inspect")["next_action"]
+    create_collection(tmp_path, route["manifest_path"], _manifest(), why="first plan collection")
+
+    after = plan_memory(tmp_path, "inspect")
+    assert [row["manifest_path"] for row in after["collections"]] == [route["manifest_path"]]
+    assert "next_action" not in after

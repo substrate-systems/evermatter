@@ -75,7 +75,7 @@ from ..collection_store.preview import (
     unserved_notice_path,
 )
 from ..find_types import Hit, SemanticUnitHit
-from ..kbdir import managed_form, managed_join, managed_root_rel, managed_split
+from ..kbdir import managed_form, managed_join, managed_root_rel, managed_split, stays_in_vault
 from ..plan_row_release import PagesWithPlanRows, PlanRowRelease
 from ..published_admission import (
     Admission,
@@ -1054,6 +1054,7 @@ _HIT_FIELDS: frozenset[str] = frozenset(
         "outside_kb",
         "status",
         "superseded_by",
+        "match",
         "matched_units",
         "matched_units_truncated",
         "result_type",
@@ -1647,7 +1648,7 @@ def _strip_withheld_provenance(
             else:
                 out.pop(name, None)
                 out.pop(f"{name}_truncated", None)
-    for name in ("graph", "relation_match", "parent_ref", "relations"):
+    for name in ("graph", "relation_match", "match", "parent_ref", "relations"):
         if name in out and _names_withheld(out[name], withheld_paths):
             out.pop(name, None)
     return out
@@ -2390,6 +2391,7 @@ def _registry_bytes_permitted(vault_root: Path, path: str, who: RequestPrincipal
     """Whether `who` may read a cross-registry table's raw bytes at `path`; a read request decides each table once."""
     if not path.casefold().endswith(".yaml"):
         return True
+    state_paths.note_live_read()  # the registry binding is read from the vault, which no request scope pins
     from ..vocabulary import instances
 
     spec = instances.cross_registry_storage(Path(vault_root), path)
@@ -2404,7 +2406,73 @@ def _pack_state_permitted(vault_root: Path, path: str, who: RequestPrincipal) ->
     """Whether `who` may read the files a domain pack operation keeps; only whole-corpus access may (design D11)."""
     from ..domain_packs import record as pack_record
 
-    return not pack_record.is_pack_state_path(path) or unrestricted_content_access(vault_root, who)
+    if not pack_record.is_pack_state_path(path):
+        return True
+    state_paths.note_live_read()  # the whole-corpus check reads the live authorization session, which expires and is revoked
+    return unrestricted_content_access(vault_root, who)
+
+
+@dataclass(slots=True)
+class _GuardPass:
+    """The pages whose content floors one terminal guard call has passed, for the callers it passed them for."""
+
+    vault_root: Path
+    pins: tuple[object, ...]
+    live: list[int]
+    passed: set[tuple[str, RequestPrincipal]]
+
+
+_GUARD_PASS: ContextVar[_GuardPass | None] = ContextVar("exomem_guard_pass", default=None)
+
+
+def _request_pins(vault_root: Path) -> tuple[object, ...] | None:
+    """The two scopes that pin the state a content floor reads (the store snapshot, the host state), or None unless both are open."""
+    from ..vault_store import read as store_read
+
+    pins = (store_read.request_memo(vault_root), state_paths.request_memo_scope())
+    return None if any(pin is None for pin in pins) else pins
+
+
+@contextmanager
+def one_guard_pass(vault_root: Path) -> Iterator[None]:
+    """Within one terminal guard call, a content floor that a page passed for a caller is not asked again for that page.
+
+    `content_permits` is asked twice per page there (the floor check, then the page's own decision), and the repeat
+    costs as much as the first answer. The pass belongs to this call alone: it ends with the call, and nothing else
+    reads it (not the listing, not another request). The guard still decides every page itself.
+
+    A kept answer is the page's path and the whole principal (the key) with these inputs: the stored page and its
+    claim metadata (the request's store snapshot) and the connector ceiling (the host-state scope). Both scopes pin
+    their state for the request, so a repeat reads what the first answer read; the pass applies only while both are
+    the scopes it opened under. A floor that reads anything else (the live authorization session, a RAW page's
+    binding, the policy a restricted caller meets, a container parent on disk, held report evidence, a registry
+    file, a connector read outside the host-state scope) calls `state_paths.note_live_read`. The pass keeps an
+    answer only when it was `True` and no floor made such a read while it was decided, so an unavailable read
+    (also a mark) and a refusal are asked again and a retry can lift them. Correctness rests on those marks, not
+    on a list of pages.
+    """
+    root = Path(vault_root)
+    pins = _request_pins(root)
+    if pins is None:
+        yield
+        return
+    with state_paths.counting_live_reads() as live:
+        token = _GUARD_PASS.set(_GuardPass(root, pins, live, set()))
+        try:
+            yield
+        finally:
+            _GUARD_PASS.reset(token)
+
+
+def _guard_pass_for(vault_root: Path) -> _GuardPass | None:
+    """This guard call's pass, while the request scopes it opened under are still the ones in force."""
+    current = _GUARD_PASS.get()
+    if current is None or current.vault_root != Path(vault_root):
+        return None
+    pins = _request_pins(current.vault_root)
+    if pins is None or any(now is not then for now, then in zip(pins, current.pins, strict=True)):
+        return None
+    return current
 
 
 def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
@@ -2413,6 +2481,32 @@ def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     on_unavailable: Callable[[], None] | None = None,
                     _registry_projection: bool = False) -> bool:
     """Apply current container dependencies and independent content floors to a real path."""
+    current = None if snapshot is not None or derived or artifact_copy is not None or _registry_projection else _guard_pass_for(vault_root)
+    if current is None:
+        return _content_permits(vault_root, path, who, snapshot=snapshot, derived=derived, artifact_copy=artifact_copy,
+                                on_unavailable=on_unavailable, _registry_projection=_registry_projection)
+    # Inputs of a floor answer: page path, whole principal (this key), stored page + claim (store snapshot), connector ceiling (host scope).
+    key = (path, who)
+    if key in current.passed:
+        return True
+
+    def note_unavailable() -> None:
+        state_paths.note_live_read()
+        if on_unavailable is not None:
+            on_unavailable()
+
+    before = current.live[0]
+    permitted = _content_permits(vault_root, path, who, on_unavailable=note_unavailable)
+    if permitted and current.live[0] == before:
+        current.passed.add(key)
+    return permitted
+
+
+def _content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
+                     snapshot: bytes | None = None, derived: bool = False,
+                     artifact_copy: reserved_paths.GenericFileCopy | None = None,
+                     on_unavailable: Callable[[], None] | None = None,
+                     _registry_projection: bool = False) -> bool:
     if not _registry_projection and not _registry_bytes_permitted(vault_root, path, who):
         return False
     if not _pack_state_permitted(vault_root, path, who):
@@ -2506,6 +2600,47 @@ def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool
         except OSError:
             return False
     return True
+
+
+def _readable_pages(vault_root: Path, rel_paths: Iterable[str]) -> set[str]:
+    """The paths of `rel_paths` that `_page_local_path(..., withheld=True)` accepts, decided together.
+
+    The caller has already passed each path through `_page_local_path(..., withheld=False)`, the path-only
+    tests. What remains of the withheld branch is two conditions, kept here in its order:
+    a path that this request's pinned promotion read marked unavailable is refused; and a page
+    must be readable, which is the store holding a row for a path that it serves (`read.owned_meta`:
+    no row refuses), or the file opening for any other path. The store's pages are proved from one
+    batched metadata read in the request's snapshot, where the unbatched proof asks once per page.
+    A store that cannot be reached refuses its pages: a wrong refusal costs one unit decided live, a
+    wrong acceptance would be a held verdict that outlives a refusal. `tests/test_held_verdict_readability.py`
+    keeps this equal to `_page_local_path` page by page.
+    """
+    from ..vault_store import read
+
+    root = Path(vault_root)
+    memo = read.request_memo(root)
+    refused = () if memo is None else memo.get(_PROMOTION_UNAVAILABLE_PATHS, ())
+    wanted = [path for path in dict.fromkeys(rel_paths) if path not in refused]
+    served = read.serves_many(root, wanted)
+    readable: set[str] = set()
+    stored = [path for path in wanted if served[path]]
+    if stored:
+        try:
+            with read.snapshot(root) as view:
+                readable.update(view.page_metas(stored))
+        except OSError:
+            pass
+    for path in wanted:
+        if served[path]:
+            continue
+        # A page outside the store has only its file to prove it readable, and only an open does: the open stays.
+        try:
+            with open(root / path, "rb"):
+                pass
+        except OSError:
+            continue
+        readable.add(path)
+    return readable
 
 
 def _decision_is_page_local(decision: Decision) -> bool:
@@ -3863,6 +3998,27 @@ def _withhold_borrowed(
     return frozenset(refused)
 
 
+def _refused_successors(
+    vault_root: Path, hits: Sequence[Any], who: RequestPrincipal, may_name: Callable[[str], bool]
+) -> frozenset[str]:
+    """The successors that `hits` name and `may_name` refuses, so that the provenance strip knows them.
+
+    A successor comes from the superseded page's own frontmatter. It need not be a candidate, so no
+    other step has judged it. As on a page read, only a link that carries a folder names a page.
+    """
+    named = {
+        target
+        for hit in hits
+        for name in _PATH_LIST_FIELDS
+        for target in _iter_reference_targets(getattr(hit, name, None))
+    }
+    if not named or not caller_restricted(vault_root, principal=who):
+        return frozenset()
+    successors = _resolve_reference_targets(vault_root, filter(stays_in_vault, named))
+    announce(successors)
+    return frozenset(path for path in successors if not may_name(path))
+
+
 def _lends(decision: Decision | None) -> bool:
     """Whether a page decided so may supply content to another page's hit.
 
@@ -3963,6 +4119,7 @@ def annotate_hits(
         released = hits[:effective_limit]
         # No rule withholds a page here, so only a floor or a tombstone can refuse one.
         lost = _withhold_borrowed(released, lambda path, _pin: not floored(path))
+        lost |= _refused_successors(vault_root, released, who, lambda path: not floored(path))
         return AnnotatedHits(
             hits=released,
             withheld_paths=tombstoned | lost,
@@ -4054,7 +4211,11 @@ def annotate_hits(
     def releasable(path: str, pin: str | None) -> bool:
         return _lends(decide(path, pin))
 
-    refused_sources = _withhold_borrowed(released, releasable)
+    def nameable(path: str) -> bool:
+        decision = decide(path, None)
+        return decision is not None and decision.level >= RELEASE_FLOOR
+
+    refused = _withhold_borrowed(released, releasable) | _refused_successors(vault_root, released, who, nameable)
     # D4: notices occupy a slot only once the over-fetch pool is exhausted —
     # until then the withheld slot is backfilled by the next permitted
     # candidate, so the count does not reveal that anything was withheld.
@@ -4114,7 +4275,7 @@ def annotate_hits(
     return AnnotatedHits(
         hits=released,
         notices=notices,
-        withheld_paths=frozen_withheld | refused_sources,
+        withheld_paths=frozen_withheld | refused,
         active=True,
         blocked=False,
         fingerprint=policy.fingerprint,
@@ -4658,26 +4819,27 @@ class _HeldRead:
 
         named = [(index, _unit_page_path(unit)) for index, unit in enumerate(self.units) if self.held.versions[index]]
         named = [(index, path) for index, path in named if path]
-        # One batched read of the store's page metadata, so no unit's stat below asks the store a query of its own.
+        # One batched read of the store's page metadata, so no later live decision's stat asks the store a query of its own.
         read.prime_page_metadata(self.root, [path for _, path in named])
-        reused = set()
-        for index, path in named:
-            if not _page_local_path(self.root, path, withheld=False):
-                continue
-            try:
-                stat = find_corpus.page_stat(self.root / path, self.root)
-            except OSError:
+        ordinary = [(index, path) for index, path in named if _page_local_path(self.root, path, withheld=False)]
+        # One batched stat for the units about to be probed; a page with no stat is decided live, as one whose stat raised was.
+        stats = find_corpus.page_stats([self.root / path for _, path in ordinary], self.root)
+        reusable = []
+        for index, path in ordinary:
+            stat = stats.get(self.root / path)
+            if stat is None:
                 continue
             unit_key = hashlib.sha256(json.dumps(self.units[index], sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
             inputs = (self.subject, unit_key, stat.st_mtime_ns, stat.st_size, self.held.versions[index])
             self.probes[index] = (path, (self.identity, path), inputs)
-            # `withheld=True` is the readable-page proof a refusal uses: an unreadable page moves neither its stat nor
-            # its signature, and a held kept verdict would outlive the live refusal that `guard_block` then reaches.
-            # It opens the page, so it runs only for a unit about to be reused; a cold listing opens nothing here.
-            # A wrong refusal of the proof costs one unit decided live: latency, never a different verdict.
-            if self.held.verdicts.reuses(self.probes[index][1], inputs) and _page_local_path(self.root, path, withheld=True):
-                reused.add(index)
-        return reused
+            if self.held.verdicts.reuses(self.probes[index][1], inputs):
+                reusable.append(index)
+        # The readable-page proof a refusal uses (`_page_local_path(withheld=True)`): an unreadable page moves neither
+        # its stat nor its signature, and a held kept verdict would outlive the live refusal that `guard_block` then
+        # reaches. It runs once, for the units about to be reused; a cold listing proves nothing here.
+        # A wrong refusal of the proof costs one unit decided live: latency, never a different verdict.
+        readable = _readable_pages(self.root, [self.probes[index][0] for index in reusable])
+        return {index for index in reusable if self.probes[index][0] in readable}
 
     def remember(self, decided: Sequence[int], verdicts: Sequence[str], ctx: _PacketRelease | None) -> None:
         """Hold each unit of `decided` that was kept on a decision that read its page alone. A unit that names
@@ -5063,9 +5225,13 @@ def classify_units(
     principal: RequestPrincipal | None = None,
     purpose: str | None = None,
     held: HeldUnits | None = None,
+    whole_pages: bool = False,
 ) -> list[str]:
     """What the working-set guard would do with each would-be packet unit,
     decided in one pass by the rule `guard_working_set` applies to `units`.
+
+    `whole_pages` also refuses every unit of a page that the caller may read only with its sources' names stripped.
+    A block that serves lines out of their page asks for it: no field it serves can then name such a source.
 
     The compiler asks this while it chooses lenses, slots, pointers and
     abstention (`ReaderView`). Each path refused to the caller is receipted
@@ -5081,8 +5247,14 @@ def classify_units(
     policy, release_gate_active = gate_state(root, principal=who)
     if policy.blocked or (not policy.empty and not who.resolved):
         return [UNIT_WITHHELD_SILENTLY] * len(units)
-    if held is None:
-        return _decide_units(root, units, policy, release_gate_active, who, purpose)[0]
+    if held is None or whole_pages:  # a held verdict was decided without `whole_pages`
+        verdicts, ctx = _decide_units(root, units, policy, release_gate_active, who, purpose)
+        if not whole_pages or ctx is None:
+            return verdicts
+        return [
+            UNIT_WITHHELD_SILENTLY if verdict == UNIT_KEPT and _is_stripped(unit, ctx) else verdict
+            for unit, verdict in zip(units, verdicts, strict=True)
+        ]
     with call_spans.span(f"{held.verdicts.span}_held", {"units": 0}) as held_fields:
         reading = _HeldRead.open(root, policy, who, purpose, units, held)
         reused = set() if reading is None else reading.reusable()
@@ -5098,6 +5270,12 @@ def classify_units(
     for index, verdict in zip(live, decided, strict=True):
         verdicts[index] = verdict
     return verdicts
+
+
+def _is_stripped(unit: Mapping[str, Any], ctx: _PacketRelease) -> bool:
+    """Whether the unit's page is released to the caller only with its sources' names stripped."""
+    decision = ctx.decisions.get(str((unit.get("provenance") or {}).get("path") or ""))
+    return decision is not None and bool(decision.release_strip)
 
 
 def _decide_units(
@@ -5253,6 +5431,10 @@ def guard_working_set(
                 from .. import positions
 
                 guarded["positions"] = positions.guard_block(vault_root, caller, guarded["positions"])
+            if "standing_rules" in guarded:
+                from .. import standing_rules
+
+                guarded["standing_rules"] = standing_rules.guard_block(vault_root, caller, guarded["standing_rules"])
             guarded["budget"]["used_chars"] = context_views.packet_chars(
                 map_block, slice_block, guarded.get("task_context"), guarded.get("next_action"),
             )
@@ -5282,7 +5464,8 @@ def guard_working_set(
         record="all",
     )
     if intent_resolution is not None:
-        witness = intent_resolution.pop("_witness", {})
+        # Kept for a later guard of the same request: `maps` guards its slice, then the whole map.
+        witness = intent_resolution.get("_witness", {})
         # Reuse this guard's authority. Private losses must not change task markers.
         intent_ctx = _packet_release(
             vault_root, witness, release, policy=policy,
@@ -6482,6 +6665,15 @@ def _guarded_unit(
         }
     decision = decisions.get(path)
     if decision is not None and decision.release_strip:
+        # The approval releases the page's claims, never the sources they came from. Prose that the strip would
+        # change names such a source and cannot be edited (see above), so the whole unit goes. A shortened text may hold
+        # half a name, which the strip cannot see, so `uncut` carries the text it was cut from. A unit's ref ends in
+        # its authored anchor, which may be a name too.
+        prose = {field: unit[field] for field in _WORKING_SET_PROSE_FIELDS if field in unit}
+        prose["anchor"] = str(unit.get("ref") or "").partition("#")[2]
+        prose["uncut"] = unit.get("uncut") or ""
+        if bridges.strip_provenance(prose, decision.release_strip) != prose:
+            return None
         stripped = bridges.strip_provenance(out.get("provenance") or {}, decision.release_strip)
         if isinstance(stripped, Mapping):
             out["provenance"] = dict(stripped)
@@ -7318,6 +7510,7 @@ def _held_fast_evidence(vault_root: Path, rel_path: str) -> Any | None:
         scope = _HELD_REPORT_EVIDENCE.get()
         if scope is None or rel_path not in _EXACT_REPORT_PATHS.get():
             return None
+        state_paths.note_live_read()  # the held proof is replayed against the file's stat, the tombstones and the live policy
         held = scope.evidence.get(rel_path)
         if held is None or receipts._is_windows() or len(held.scopes) != 1:
             return None
@@ -7817,9 +8010,13 @@ def _postfilter(
         cleaned.pop("evidence_version", None)
     if command_name == "activate_context" and isinstance(cleaned, dict):
         if "agenda" in cleaned:
-            # Moved first here so that the `positions` move below leaves it second: the day's commitments are read
-            # right after the person's own stance, ahead of every other block.
+            # Moved first here so that the moves below leave it third: the day's commitments are read right after the
+            # person's own positions and the rules in force, ahead of every other block.
             cleaned = {"agenda": cleaned.pop("agenda"), **cleaned}
+        if "standing_rules" in cleaned:
+            # Read before the leads, as `positions` is, and right after it: a rule that settles the turn must be read
+            # before the leads that would reopen it.
+            cleaned = {"standing_rules": cleaned.pop("standing_rules"), **cleaned}
         if "positions" in cleaned:
             # The block leads the response. Real-model replays of two incident conversations, on a leading yes/no
             # question that presupposes a default cause: mid-packet, the block was passed over, and last it opened
@@ -8422,6 +8619,9 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         # and cancel write (import_modes.READ_ONLY_MODES).
         "import": "import-conditional",
         "history": "structure",
+        # A refresh writes through its own keyed calls; a delivery writes to the provider, not the vault.
+        "refresh_source": "mutation",
+        "deliver_list": "mutation",
     },
     ("episode_memory", "action"): {
         "record": "mutation",
@@ -9367,13 +9567,12 @@ class _ArtifactReferenceGate:
         if self._indexed:
             return
         if not self._policy_empty() or self.tombstones:
-            # Which census this request resolved against, so a slow index says whether it walked the vault: the
-            # call's span sums it, so a call's value counts its gates indexed from the published census.
-            # Left out when the index failed: an unknown branch is not 0.
+            # The span counts failures too. Only completed gates count as published or walked.
             fields: dict[str, int] = {}
             with call_spans.span("egress.artifact_gate.index", fields):
                 self._index()
                 fields["published_census"] = int(self.census.published)
+                fields["walked_census"] = int(not self.census.published)
         # Set only once the index is whole: a gate reused after a refused index indexes again and refuses again,
         # where an early flag would let it run on the empty census and release every reference.
         self._indexed = True

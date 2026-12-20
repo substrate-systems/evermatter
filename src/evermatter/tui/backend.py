@@ -159,7 +159,7 @@ class EvermatterBackend:
         candidate = self._vault_override or os.environ.get("EVERMATTER_VAULT_PATH")
         if not candidate:
             return VaultState(None, False, "no vault configured")
-        root = Path(candidate).expanduser()
+        root = Path(candidate).expanduser().resolve()
         if vault_module._is_vault(root):
             self._vault = root
             return VaultState(root, True)

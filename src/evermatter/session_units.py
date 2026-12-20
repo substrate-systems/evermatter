@@ -15,13 +15,17 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    context_refs,
     currency_boundary,
     epistemic_graph,
     lifecycle_statuses,
+    relation_registry,
+    request_budget,
     semantic_contract,
     semantic_index,
     semantic_units,
     unit_corrections,
+    unit_edges,
     vault,
     working_set,
     working_set_currency,
@@ -53,16 +57,53 @@ class Current:
     boundaries: list[date] = field(default_factory=list)
 
 
+#: The states of `Admitted.replacements`: the walk retired this caller's cross-page replaced units, the caller's
+#: access does not allow the walk, or the walk could not prove its coverage.
+REPLACEMENTS_CHECKED = "checked"
+REPLACEMENTS_UNCHECKED = "unchecked"
+REPLACEMENTS_UNPROVEN = "unproven"
+
+
+@dataclass(frozen=True, slots=True)
+class Admitted:
+    """`admit`'s answer for a caller that asks how far replacement was checked or for the same-page pairs."""
+
+    items: tuple[working_set.LaneItem, ...]
+    basis: lifecycle_statuses.Basis
+    replacements: str
+    #: Each `(path, successor ref, predecessor)` that a same-page `supersedes` relation names. Either end may be a
+    #: unit the caller did not ask for, so it need not be among `items`. Predecessors keep their order on the page.
+    pairs: tuple[tuple[str, str, working_set.LaneItem], ...] = ()
+
+
+def _authored_edges(readable: Iterable[tuple[Any, dict[str, Any]]]) -> set[tuple[str, str]]:
+    """Each `(successor, predecessor)` that the page's own text may name, as stored refs. A target's page part is not
+    read, so this can hold an edge too many; `annotate` decides which pairs are real."""
+    return {
+        (context_refs.stored(unit.unit_ref), context_refs.stored(semantic_units._anchored_unit_ref(  # noqa: SLF001
+            unit.unit_ref.rpartition("#")[0], anchor.removeprefix("^"),
+        )))
+        for unit, provenance in readable for target in provenance["supersedes_targets"]
+        if (anchor := working_set_currency.target_anchor(str(target))[1])
+    }
+
+
 def admit(
     root: Path, caller: Any, paths: Iterable[str], accepts: Callable[[Any], bool],
     units: Callable[[Any], bool] | None = None,
-    *, release_groups: Mapping[str, str] | None = None,
-) -> tuple[tuple[working_set.LaneItem, ...], lifecycle_statuses.Basis]:
+    *, release_groups: Mapping[str, str] | None = None, keep_unproven: bool = False, with_pairs: bool = False,
+) -> tuple[tuple[working_set.LaneItem, ...], lifecycle_statuses.Basis] | Admitted:
     """The units that pass unit admission, from the pages `accepts` takes and, when given, the units `units` takes.
 
     A hidden unit changes nothing downstream: it is not counted, hashed or ordered. An index narrows `paths`
     to marked, admitted pages, so activation never walks the corpus. A block can keep its existing prose
     admission groups while sharing one currency lookup for their units.
+
+    By default an unproven cross-page replacement walk raises `CurrencyUnavailable`. `keep_unproven` returns the
+    units unretired instead, marked `unproven`; `with_pairs` adds the same-page pairs that `annotate` resolved.
+    Either choice returns an `Admitted`. Replacement is a fact between two units of any kind, and `units` decides
+    only what is returned in `items`. A unit it leaves out therefore still takes part in currency when it replaced a
+    unit that `units` takes and, for `with_pairs`, when such a unit replaced it; its pair then carries it.
     """
     candidates: dict[str, list[working_set.LaneItem]] = {}
     guards = {}
@@ -70,7 +111,9 @@ def admit(
     node_keys: dict[tuple[str, str], str] = {}
     source_hashes: dict[str, str] = {}
     admitted_pages = {}
+    wanted: set[tuple[str, str]] = set()
     for path in sorted(paths):
+        request_budget.checkpoint()
         source, guard = vault.read_guarded_text(root, root / path)
         guards[path] = guard
         page = semantic_contract.build_page_state(root, path, source)
@@ -87,12 +130,34 @@ def admit(
                if page.definitions_unavailable else page.document)
         for path, page in admitted_pages.items() if stored[path]
     })
+    # A store-mode successor may hold its `supersedes` relation only as a stored edge; one keyed query reads them.
+    stored_edges = unit_edges.current_supersessions(
+        root, admitted_pages, relation_registry.load_registry(root),
+    ) if units is not None and admitted_pages else {}
     for path, page in admitted_pages.items():
+        request_budget.checkpoint()
         document = documents.get(path, page.document)
-        for unit in document.units:
-            if not unit.unit_ref or (units is not None and not units(unit)) or document.has_errors_in(unit):
+        relations = page.definitions.snapshots["relations"].typed if page.definitions is not None else None
+        readable = [
+            (unit, currency_boundary.unit_provenance(unit, registry=relations))
+            for unit in document.units if unit.unit_ref and not document.has_errors_in(unit)
+        ]
+        asked = {unit.unit_ref for unit, _provenance in readable if units is None or units(unit)}
+        wanted.update((path, reference) for reference in asked)
+        # Only an edge that touches an asked unit brings in its other end, so a page's other corrections stay out.
+        asked_stored = {context_refs.stored(reference) for reference in asked}
+        edge_ends: set[str] = set()
+        if units is not None:
+            edges = _authored_edges(readable) | {
+                (context_refs.stored(source), context_refs.stored(target)) for source, target in stored_edges.get(path, ())
+            }
+            edge_ends.update(source for source, target in edges if target in asked_stored)
+            if with_pairs:
+                edge_ends.update(target for source, target in edges if source in asked_stored)
+        for unit, provenance in readable:
+            if unit.unit_ref not in asked and context_refs.stored(unit.unit_ref) not in edge_ends:
                 continue
-            if check_replacements:
+            if check_replacements and unit.unit_ref in asked:
                 occurrence = semantic_units.occurrence_key(unit.form, unit.span, unit.source_hash)
                 node_keys[path, unit.unit_ref] = epistemic_graph.unit_node_key(path, occurrence, unit.form)
                 source_hashes[path] = page.source_hash
@@ -102,32 +167,50 @@ def admit(
                 text=working_set.bounded_text(unit.content), lifecycle=page.status or "",
                 # The unit's own authored date, read as the working set's unit lane reads it.
                 updated=unit.as_of or working_set_currency.own_time(unit.context), anchor=path,
-                provenance=currency_boundary.unit_provenance(
-                    unit, registry=page.definitions.snapshots["relations"].typed if page.definitions is not None else None,
-                ),
+                provenance=provenance,
             ))
     admitted = []
     for group_items in candidates.values():
+        request_budget.checkpoint()
         wire = [working_set._served_unit(item) for item in group_items]  # noqa: SLF001 - the existing unit admission shape
-        verdicts = egress.classify_units(root, wire, purpose=caller.purpose)
+        verdicts = egress.classify_units(root, wire, purpose=caller.purpose, whole_pages=True)
         admitted.extend(item for item, verdict in zip(group_items, verdicts, strict=True) if verdict == egress.UNIT_KEPT)
     vault.recheck_path_guards(root, (guards[path] for path in {item.path for item in admitted}))
     basis = lifecycle_statuses.Basis(root)
-    current = working_set_currency.annotate(admitted, status_basis=basis, visible=caller.visible)
+    annotated, pairs = working_set_currency.annotate(admitted, status_basis=basis, visible=caller.visible, pairs=True)
+    current = tuple(item for item in annotated if (item.path, item.ref) in wanted)
+    detailed = keep_unproven or with_pairs
+
+    def answer(items: tuple[working_set.LaneItem, ...], replacements: str) -> Any:
+        if not detailed:
+            return items, basis
+        if not with_pairs:
+            return Admitted(items, basis, replacements)
+        # A stored edge comes back in no promised order, so the page's own order decides.
+        place = {(item.path, item.ref): index for index, item in enumerate(annotated)}
+        return Admitted(items, basis, replacements, tuple(
+            (path, successor, annotated[place[path, predecessor]])
+            for path, successor, predecessor in sorted(pairs, key=lambda pair: place[pair[0], pair[2]])
+        ))
+
+    if not check_replacements:
+        return answer(current, REPLACEMENTS_UNCHECKED)
     if not node_keys:
-        return current, basis
+        return answer(current, REPLACEMENTS_CHECKED)
     predecessors = {
         node_keys[item.path, item.ref]: (item.path, source_hashes[item.path]) for item in current
         if (ordering := basis.ordering(item.lifecycle, path=item.path)) is not None and ordering.live
     }
     replaced = unit_corrections.replaced_units(root, predecessors)
     if replaced is None:
+        if keep_unproven:
+            return answer(current, REPLACEMENTS_UNPROVEN)
         raise working_set_currency.CurrencyUnavailable("current replacement coverage is unavailable")
-    return tuple(
+    return answer(tuple(
         replace(item, lifecycle=working_set_currency.SUPERSEDED)
         if node_keys[item.path, item.ref] in replaced else item
         for item in current
-    ), basis
+    ), REPLACEMENTS_CHECKED)
 
 
 def identity(admitted: Iterable[working_set.LaneItem]) -> list[tuple]:

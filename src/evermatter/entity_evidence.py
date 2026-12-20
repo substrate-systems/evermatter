@@ -167,7 +167,13 @@ Identity = tuple[int, int, int, int, int]
 
 def _identity(info: os.stat_result) -> Identity:
     mtime_ns, ctime_ns, size = freshness.signature_from_stat(info)
-    return (mtime_ns, ctime_ns, size, info.st_dev, info.st_ino)
+    return (
+        mtime_ns,
+        ctime_ns,
+        size,
+        freshness.stored_file_number(info.st_dev),
+        freshness.stored_file_number(info.st_ino),
+    )
 
 
 @dataclass(frozen=True, slots=True)
