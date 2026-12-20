@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from fastmcp import Client
 from test_connector_boundary import PRIVATE, PUBLIC, configured_boundary  # noqa: F401
+from test_private_vocabulary_instances import SCOPE, private_instances  # noqa: F401
 
 from evermatter import (
     capabilities,
@@ -752,3 +753,79 @@ def test_a_note_named_under_the_view_never_depends_on_an_outside_page(vault):
         assert replies[slug]["path"] == f"Knowledge Base/Notes/Insights/{slug}{tag}.md", replies[slug]
     assert _code(replies[taken_pattern]) == "READ_VIEW_WRITE_OUTSIDE", replies[taken_pattern]
     assert replies[taken_pattern] == replies["no-such-pattern"]
+
+
+#: A compiled note type and a lifecycle status that only the vault's registries declare.
+VAULT_TYPE = "harbour-position"
+VAULT_STATUS = "bench-checked"
+_TYPED_SCOPE = json.dumps({
+    "governance_version": 1, "id": MEMORY_SCOPE, "name": "Owner memory", "types": [VAULT_TYPE],
+    "serves_view": VIEW, "exclude": {"paths": ["_Schema/**"]},
+})
+
+
+async def _save_registry(call, subject: str, upsert: dict) -> None:
+    inspected, _ = await call("inspect_memory", {"operation": "schema.inspect", "arguments": {"subject": subject}},
+                              view=None)
+    saved, _ = await call("manage_memory", {"operation": "schema.save", "arguments": {
+        "subject": subject, "expected_hash": inspected["content_hash"], "proposal": {"upsert": upsert},
+        "why": "Declare a synthetic vocabulary entry."}}, view=None)
+    assert "error" not in saved, saved
+
+
+def test_a_view_writes_and_reads_with_the_vault_registries(vault):
+    """A view that admits a registry overlay against its own scope, which no scope can select: a vault type then
+    reads as unsupported and a vault status as unclassified under the view, while the same owner uses both without it."""
+
+    async def scenario(call):
+        await _save_registry(call, "note-types", {VAULT_TYPE: {
+            "label": "Harbour position", "description": "A synthetic position note.",
+            "attributes": {"role": "compiled", "folder": "Notes/Harbour Positions"}}})
+        await _save_registry(call, "statuses", {VAULT_STATUS: {"attributes": {"class": "pending"}}})
+        assert _govern(vault, {"scopes/owner-memory.yaml": _TYPED_SCOPE})["status"] == "committed"
+        arguments = {"title": "Harbour tide position", "note_type": VAULT_TYPE, "text": TEXT}
+        preview, _ = await call("notes.create", {**arguments, "validate_only": True})
+        assert "draft_token" in preview, preview
+        created, _ = await call("notes.create", _commit_of(arguments, preview))
+        page = vault / created["path"]
+        # An editor sets the vault status outside every write door.
+        page.write_text(page.read_text(encoding="utf-8").replace("\nstatus: active\n", f"\nstatus: {VAULT_STATUS}\n", 1),
+                        encoding="utf-8")
+        read, _ = await call("notes.read", {"path": created["path"]})
+        changed, _ = await call("notes.set_status", {"path": created["path"], "status": "draft",
+                                                     "expected_hash": read.get("content_hash"), "why": "Park it."})
+        shipped, _ = await call("notes.create", {"title": "Harbour tide insight", "note_type": "insight", "text": TEXT,
+                                                 "validate_only": True})
+        return created, read, changed, shipped
+
+    created, read, changed, shipped = _serve(scenario)
+    assert created["path"].startswith("Knowledge Base/Notes/Harbour Positions/"), created
+    assert (read["status"], read["status_class"]) == (VAULT_STATUS, "pending"), read
+    assert changed["status"] == "draft", changed
+    # The view still narrows: a shipped type that its scope does not select stays outside it.
+    assert _code(shipped) == "READ_VIEW_WRITE_OUTSIDE", shipped
+
+
+def test_a_restricted_caller_under_a_view_keeps_its_own_registry_refusal(private_instances, vault):
+    """Registry admission that drops the view by reaching for the owner, which opens a private overlay to a
+    restricted caller as soon as it sends a view."""
+    from evermatter import entity_types
+    from evermatter.vocabulary import contract, instances
+
+    full, limited = private_instances("full"), private_instances("limited")
+    with principal.request_scope(full):
+        inspected = commands.op_schema_memory(vault, "inspect", subject="entity-types", registry_scope=SCOPE)
+        saved = commands.op_schema_memory(
+            vault, "save", subject="entity-types", registry_scope=SCOPE, expected_hash=inspected["content_hash"],
+            why="Register a private entity type.", proposal={"upsert": {"depot": {
+                "label": "Depot", "guidance": "A synthetic place.", "parent": "concept",
+                "attributes": {"folder": "Depots"}}}},
+        )
+        assert saved["valid"], saved
+    private = instances.select(vault, entity_types.SPEC, SCOPE)
+    with principal.request_scope(full.with_read_view(VIEW)):
+        assert contract.admission_refusal(vault, private) is None
+    for who in (limited, limited.with_read_view(VIEW)):
+        with principal.request_scope(who):
+            assert contract.admission_refusal(vault, private) == {
+                "subject": "entity-types", "available": False, "reason": "audience_restricted"}

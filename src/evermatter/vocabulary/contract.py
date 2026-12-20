@@ -86,16 +86,18 @@ def admission_refusal(
     from ..governance import egress
     from ..governance.principal import effective_principal
 
-    who = effective_principal()
+    # A read view narrows pages only (owner-memory-read-view D6): no view scope can select a registry overlay,
+    # so admitting it against the view would withhold every vault vocabulary entry from a view write.
+    who = effective_principal().without_read_view()
     return _admission_refusal(
-        vault_root, spec,
+        vault_root, spec, principal=who,
         release_level=lambda path: egress.release_level_for_path_only(
             vault_root, path, principal=who, policy=policy, tombstones=tombstones,
             _registry_projection=spec.cross_registry,
             **_overlay_fingerprint(vault_root, path, who),
         ),
         history_storage_level=lambda: _history_storage_level(
-            vault_root, spec, policy=policy, tombstones=tombstones,
+            vault_root, spec, principal=who, policy=policy, tombstones=tombstones,
         ),
     )
 
@@ -184,15 +186,18 @@ def _history_storage_level(
 
 def _admission_refusal(
     vault_root: Path, spec: RegistrySpec, *, release_level: Callable[[str], int],
-    history_storage_level: Callable[[], tuple[int, bool]],
+    history_storage_level: Callable[[], tuple[int, bool]], principal: RequestPrincipal | None = None,
 ) -> dict[str, Any] | None:
-    """Keep instance admission branches shared by readers and publication witnesses."""
+    """Keep instance admission branches shared by readers and publication witnesses.
+
+    `principal` is the caller the two level callables admit; omitted, the bound principal.
+    """
     from ..governance.egress import LEVEL_FULL, unrestricted_content_access
     from ..governance.principal import effective_principal
     from ..governance.raw_protection import is_owner
 
     root = Path(vault_root)
-    who = effective_principal()
+    who = principal if principal is not None else effective_principal()
     if spec.binding_revision is not None:
         document = instances.configuration(root)
         if document is None or instances.revision(document) != spec.binding_revision:
