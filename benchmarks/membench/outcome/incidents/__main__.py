@@ -3432,7 +3432,7 @@ class JourneyUnit:
             from . import plan_evidence
 
             if "served_agenda" in rule:
-                passed, evidence = plan_evidence.served(calls, rule["served_agenda"], result_text)
+                passed, evidence = plan_evidence.served(calls, rule["served_agenda"])
                 keep("served_agenda", passed, rule["served_agenda"], evidence)
             if "plan_state" in rule:
                 rows = None
@@ -3444,7 +3444,7 @@ class JourneyUnit:
                     keep("plan_state", len(rows) == len(state) and state == rule["plan_state"],
                          rule["plan_state"], state)
                 if "plan_history" in rule:
-                    passed, evidence = plan_evidence.history(calls, rows, rule["plan_history"], self.vault, result_text)
+                    passed, evidence = plan_evidence.history(calls, rows, rule["plan_history"], self.vault)
                     keep("plan_history", passed, rule["plan_history"], evidence)
         if "record_rows" in rule:
             listed = self.arm_read("collections")

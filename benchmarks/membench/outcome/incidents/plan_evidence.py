@@ -25,12 +25,12 @@ async def read_rows(client):
         rows.extend({**row, "collection_id": plan["collection_id"]} for row in result["rows"])
     return rows
 
+
 async def read_state(server, vault):
     async with Client({"mcpServers": {"exomem": server}}) as client:
         rows = await read_rows(client)
-    day = agenda.local_day(vault, dt.datetime.now(dt.timezone.utc)).today
+    day = agenda.local_day(vault, dt.datetime.now(dt.UTC)).today
     return rows, snapshot(vault, rows, day)
-
 
 
 def snapshot(vault, rows, day):
@@ -49,26 +49,26 @@ def snapshot(vault, rows, day):
     return observed
 
 
-def first_reply(calls, tool, turn, result_text, operation=None):
+def first_reply(calls, tool, turn, operation=None):
     """Read only the first matching call. A retry or a later query cannot repair this observation."""
     for call in calls:
-        if call["turn"] != turn or call["name"] != tool:
+        if call.get("turn") != turn or call["name"] != tool:
             continue
         if operation and (call.get("input") or {}).get("operation") != operation:
             continue
         if call.get("is_error") or call.get("result") is None:
             return None
         try:
-            reply = json.loads(result_text(call["result"]))
-        except ValueError:
+            reply = json.loads(call["result"])
+        except (TypeError, ValueError):
             return None
         return reply if isinstance(reply, dict) and "error" not in reply else None
     return None
 
 
-def served(calls, expected, result_text):
+def served(calls, expected):
     """Return a separate verdict for the first turn's actual agenda, independent of the model's answer."""
-    reply = first_reply(calls, "recall_context", 1, result_text)
+    reply = first_reply(calls, "recall_context", 1)
     packet = recall_summary.expand(reply or {})
     block = packet.get("agenda")
     evidence = {"served_context_id": packet.get("served_context_id"), "agenda": block}
@@ -80,21 +80,33 @@ def served(calls, expected, result_text):
         wanted = sorted(expected.get(part, []))
         if block["counts"].get(part, 0) != len(wanted):
             return False, evidence
-        if sorted(row["title"] for row in block.get(part, [])) != wanted:
+        rows = block.get(part, [])
+        if not isinstance(rows, list) or any(
+            not isinstance(row, dict) or not isinstance(row.get("title"), str) for row in rows
+        ):
+            return None, evidence
+        if sorted(row["title"] for row in rows) != wanted:
             return False, evidence
     return not block["counts"].get(agenda.ENDED, 0), evidence
 
 
-def history(calls, rows, entry, vault, result_text):
-    reply = first_reply(calls, "inspect_memory", entry["turn"], result_text, "plans.history")
+def history(calls, rows, entry, vault):
+    reply = first_reply(calls, "inspect_memory", entry["turn"], "plans.history")
     if not reply or reply.get("status") != "complete" or rows is None:
         return None, reply
     matches = [row for row in rows if row["title"] == entry["title"]]
-    if len(matches) != 1 or not reply.get("revisions"):
+    revisions = reply.get("revisions")
+    if not isinstance(revisions, list):
+        return None, reply
+    if len(matches) != 1 or not revisions:
         return False, reply
     row = matches[0]
-    latest = reply["revisions"][0]
-    prior = latest.get("prior", {}).get("values", {})
+    latest = revisions[0]
+    if not isinstance(latest, dict) or not isinstance(latest.get("prior"), dict):
+        return None, reply
+    prior = latest["prior"].get("values")
+    if not isinstance(prior, dict):
+        return None, reply
     values = planning_values.PlanningValues(vault)
     return (
         reply.get("collection_id") == row["collection_id"] and reply.get("item_key") == row["plan_id"]

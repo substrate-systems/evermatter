@@ -641,6 +641,8 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault, vali
     ``validate_conditions`` the runner's validator of ``{field, op, value}`` conditions, given the case, a name and
     the list.
     """
+    from evermatter import agenda, planning_values
+
     case_id = case.get("id", "?")
 
     def refuse(problem: str) -> None:
@@ -708,6 +710,7 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault, vali
             state = rule["plan_state"]
             if not isinstance(state, dict) or any(
                 not title or not isinstance(row, list) or len(row) != 3 or not isinstance(row[0], str)
+                or row[0] not in planning_values.CLASSES
                 or type(row[1]) is not int or type(row[2]) is not bool for title, row in state.items()
             ):
                 refuse(f"{where}: plan_state maps titles to [status class, day offset, awaits]")
@@ -715,12 +718,11 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault, vali
             entry = rule["plan_history"]
             if (not isinstance(entry, dict) or set(entry) != {"title", "turn", "from"}
                     or not isinstance(entry["title"], str) or entry["title"] not in rule.get("plan_state", {})
-                    or not isinstance(entry["from"], str) or type(entry["turn"]) is not int
+                    or not isinstance(entry["from"], str) or entry["from"] not in planning_values.CLASSES
+                    or type(entry["turn"]) is not int
                     or not 1 <= entry["turn"] <= len(turns)):
                 refuse(f"{where}: plan_history needs a plan_state title, a turn and a prior class")
         if "served_agenda" in rule:
-            from evermatter import agenda
-
             parts = rule["served_agenda"]
             if not isinstance(parts, dict) or any(
                 part not in agenda.PARTS or not isinstance(titles, list)

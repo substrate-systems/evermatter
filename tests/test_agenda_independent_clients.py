@@ -1,6 +1,7 @@
 """One store, separate MCP conversations. Each client knows only what the service returns to it."""
 
 import asyncio
+import json
 import shutil
 from contextlib import AsyncExitStack
 from datetime import timedelta
@@ -9,7 +10,6 @@ from pathlib import Path
 from conftest import FIXTURE_VAULT
 from fastmcp import Client
 from membench.outcome.incidents import plan_evidence
-from membench.outcome.incidents.__main__ import result_text
 from test_agenda import NOW, dated_plan
 from test_collection_store_service import RELEASE_PLAN_ID
 from test_collection_store_service import service as service
@@ -63,15 +63,16 @@ def test_a_fresh_client_can_finish_a_dated_item_and_another_can_verify_its_histo
                 }, why="Agreed at the site meeting")
 
             b = await stack.enter_async_context(Client(server))
-            packet = await call(b, "recall_context", turn="What's on my agenda today?", max_chars=8000)
+            answer = await b.call_tool("recall_context", {"turn": "What's on my agenda today?", "max_chars": 8000})
+            packet = answer.structured_content
             block = packet["agenda"]
-            recall = {"turn": 1, "name": "recall_context", "result": packet}
+            recall = {"turn": 1, "name": "recall_context", "result": answer.content[0].text}
             expected = {"today": [first], "next_days": [repeat]}
-            assert plan_evidence.served([recall], expected, result_text)[0] is True
+            assert plan_evidence.served([recall], expected)[0] is True
             # A later full reply must never conceal an empty or lost first response.
             empty = dict(packet, agenda={"available": True, "counts": {}})
-            assert plan_evidence.served([dict(recall, result=empty), recall], expected, result_text)[0] is False
-            assert plan_evidence.served([dict(recall, result=None), recall], expected, result_text)[0] is None
+            assert plan_evidence.served([dict(recall, result=json.dumps(empty)), recall], expected)[0] is False
+            assert plan_evidence.served([dict(recall, result=None), recall], expected)[0] is None
             [row] = block["today"]
             assert row["title"] == first and row["starts"] == today
             await call(b, "edit_plan_item", collection=row["in"], plan_item=row["id"],
@@ -85,9 +86,11 @@ def test_a_fresh_client_can_finish_a_dated_item_and_another_can_verify_its_histo
             result = await call(c, "query_plan_items", collection=other["in"])
             [closed] = [item for item in result["rows"] if item["title"] == first]
             assert closed["status"] == "completed"
-            history = await call(c, "inspect_memory", operation="plans.history", arguments={
+            request = {"operation": "plans.history", "arguments": {
                 "collection": other["in"], "plan_id": closed["plan_id"],
-            })
+            }}
+            response = await c.call_tool("inspect_memory", request)
+            history = response.structured_content
             [revision] = history["revisions"]
             assert revision["prior"]["values"]["status"] == "active"
             assert revision["why"] == "Keys handed back at reception"
@@ -96,11 +99,11 @@ def test_a_fresh_client_can_finish_a_dated_item_and_another_can_verify_its_histo
             assert plan_evidence.snapshot(service.root, rows, NOW.date()) == {
                 first: ["done", 0, False], repeat: ["open", 1, False],
             }
-            evidence = [{"turn": 3, "name": "inspect_memory", "input": {"operation": "plans.history"},
-                         "result": history}]
+            evidence = [{"turn": 3, "name": "inspect_memory", "input": request,
+                         "result": response.content[0].text}]
             entry = {"turn": 3, "title": first, "from": "open"}
-            assert plan_evidence.history(evidence, rows, entry, service.root, result_text)[0] is True
-            assert plan_evidence.history(evidence, rows, dict(entry, title=repeat), service.root, result_text)[0] is False
+            assert plan_evidence.history(evidence, rows, entry, service.root)[0] is True
+            assert plan_evidence.history(evidence, rows, dict(entry, title=repeat), service.root)[0] is False
 
             await call(c, "edit_plan_item", collection=other["in"], plan_item=closed["id"],
                        status="active", why="Reception returned the keys")
