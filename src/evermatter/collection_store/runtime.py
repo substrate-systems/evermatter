@@ -27,7 +27,7 @@ from contextlib import (
     nullcontext,
     suppress,
 )
-from functools import partial, wraps
+from functools import wraps
 from pathlib import Path
 from typing import NamedTuple
 
@@ -2663,7 +2663,8 @@ class StoreServer:
         if starting:
             completion_deadline = checkpoint.budget.deadline
         # The worker owns accepted work's priority; a waiting caller must not park its bulk dependencies.
-        waiting = (partial(foreground_priority.awaiting_bulk, owner=self._owner)
+        # Unkeyed: the store thread runs no pass of its own while it serves, and a dependency may be any pass.
+        waiting = (foreground_priority.awaiting_bulk
                    if foreground_priority._holds_a_boundary() else foreground_priority.outside_foreground)
         with waiting(), call_spans.span("store.serve"):
             completed = request.done.wait(max(0.0, completion_deadline - time.monotonic()))

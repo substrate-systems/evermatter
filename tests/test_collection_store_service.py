@@ -5251,10 +5251,9 @@ def test_accepted_store_work_can_finish_its_bulk_dependency(service, monkeypatch
     def finish_bulk_dependency():
         assert queue_wait_finished.wait(5), "the caller did not finish its queue wait"
         with foreground_priority.foreground():
-            # The store thread's own pass: the caller's queue wait names its owner, so only it is released.
-            with foreground_priority.outside_foreground(), foreground_priority.bulk(owner=server._owner):
+            with foreground_priority.outside_foreground(), foreground_priority.bulk():
                 foreground_priority.yield_to_foreground()
-                return foreground_priority.foreground_elsewhere(owner=server._owner)
+                return foreground_priority.foreground_elsewhere()
 
     server = runtime._server(service.root)
     with foreground_priority.foreground():
