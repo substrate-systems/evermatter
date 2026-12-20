@@ -42,21 +42,29 @@ A link to a collection that the caller may not read, or whose release cannot be 
 - **WHEN** a served page links to a collection that a rule withholds from the caller, whether the link is strong or weak
 - **THEN** the reply is the one the caller would get if the collection did not exist
 
-### Requirement: Served Records rows carry their id and say what was left out
+### Requirement: Served Records rows say what was left out and carry an edit id only where the caller may edit them whole
 
-The `records` block SHALL give the owner an edit id with each store row whose age it shows.
-It SHALL give unrestricted callers an edit id with each file row. Other previews SHALL omit the id.
-An entry that leaves out rows SHALL lead with the count shown, the total or its absence, and the call to read by page.
+The `records` block SHALL give a row an edit id, the id that `query_records` returns and `edit_record` accepts, in two cases only: the owner reads a store row with every field and every link, or an unrestricted caller reads a row of a versioned file collection. Every other row SHALL carry no id, including a dataset row. An entry that leaves out rows SHALL lead with the count shown, the total or its absence, and the call to read by page.
 
 #### Scenario: A truncated entry names its counts
 
-- **WHEN** the block shows the unrestricted owner 5 of 9 rows
+- **WHEN** the block shows the unrestricted owner 5 of 9 rows of a store collection
 - **THEN** the entry's lead says it shows 5 of 9 and names the call to read by page. Each shown row carries an id that `edit_record` accepts.
+
+#### Scenario: A reader from whom a link is held back gets no id
+
+- **WHEN** another audience, or the owner through a connector that withholds a linked page, reads a store collection's rows
+- **THEN** no served row carries an id
 
 #### Scenario: An edit to a hidden link leaves the preview unchanged
 
 - **WHEN** only a link hidden from the reader changes
-- **THEN** the preview shows the same row values and exposes neither a new id nor a last change time
+- **THEN** the reader's preview shows the same entry as before, and the owner's edit with the id from its own read is accepted
+
+#### Scenario: A dataset row carries no id
+
+- **WHEN** the block serves rows of a dataset collection
+- **THEN** no served row carries an id
 
 ### Requirement: A cut Records read gives the records_query next step
 

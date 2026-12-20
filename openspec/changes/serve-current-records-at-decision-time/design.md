@@ -41,7 +41,7 @@ The code facts below are read on `origin/main` at d65ba407ad.
 ### 1. The block keeps the collection visible; the query call gives the answer
 
 The block shows how current the collection is and how many rows the agent still needs to read.
-Each row carries the id that `query_records` returns and `edit_record` accepts.
+A row carries an edit id only as decision 4 allows.
 A partial entry can lead with "Showing 5 of 9 rows. Read one page at a time."
 The agent follows the query in `next_action` and checks each page for a continuation or a size limit.
 
@@ -102,9 +102,7 @@ When a name belongs to the collection or appears on the row, prefix it with `row
 - **File collections** report the age as unknown, never a file modification time.
 - **A caller whose field plan withholds any field** gets no `changed`, because a write to the withheld field would move it. The reply says ages are shown to readers of whole rows.
 
-A preview's edit id changes with the row version. A hidden edit must leave the preview unchanged.
-Give the owner an id for a store row only when the preview releases its age. For files, give ids only to unrestricted callers.
-Other readers still see the released values. They must query before editing, since a preview cannot promise them a usable version guard.
+**Edit ids.** An id names a released, usable edit version, so a row that the caller cannot edit whole gets none. Such a reader queries the row before it edits; the context-activation delta states who gets an id.
 
 ### 5. The date-passed note reads types and times only
 
