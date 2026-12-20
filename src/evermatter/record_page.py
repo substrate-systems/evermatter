@@ -74,12 +74,14 @@ def reserve_result_stamp(stamp: Mapping[str, Any]) -> None:
 def wrapper_reserve() -> int:
     """The bytes that the MCP wrapper adds after the leaf returns: the SDK's stamp, a read view's echo, the `store`
     block, and a cloud gateway's notices."""
-    from . import command_surface, serving_vault
+    from . import command_surface, reporting_detail, serving_vault
     from .governance import principal, read_view
 
     # The wrapper adds the `store` block after the leaf, and its counts move between sizing and wrapping, so the
     # page reserves the block's bound. Escaping at most doubles the compact bytes in the text copy.
     reserve = _result_stamp_bytes + 3 * (serving_vault.BLOCK_MAX_BYTES + len('"store":,'))
+    # One separator in each copy surrounds the reporting field the MCP result adds after leaf sizing.
+    reserve += max(copy_cost({reporting_detail.SETTING: advice}) for advice in reporting_detail.CHOICES.values()) + 2
     if (view := principal.effective_principal().read_view) is not None:
         # The view's echo joins the stamp's `_meta` object: its member and one separator.
         reserve += len(json.dumps({read_view.META_KEY: view}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) - 1

@@ -54,7 +54,7 @@ is durable: save it when it is agreed, as `proactive_capture` allows.
 7. Save each claim at its true strength: a held view attributed and with its uncertainty, an unsure report as unsure, an open question as open, settled values in full. Save what the person says about their aims, priorities, the people they know, their belongings or their past in the turn they say it, whatever the task: just that statement, on the known entity when one resolves. A person who relates to the user also gets a relation to the owner's page in that turn, without being asked ([writing](references/writing.md#people-and-the-owners-page)).
 
 ## Output contract
-Report the `user_summary` of each write in one line, in plain words; name a collection the way recall cites a page. The words Planning, Records, collection, schema and natural key never lead the report. If nothing durable was saved, say why.
+Lead with the write's `user_summary` in plain words. Follow `reporting_detail` when present. Name a collection the way recall cites a page. Report a failed, uncertain, or unfinished save with the next step the result gives. If nothing durable was saved, say why.
 
 ## Save rules
 Keep raw material verbatim in Sources or Evidence and conclusions concise in compiled notes. One review of the whole write plan, not one per write.

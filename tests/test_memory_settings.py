@@ -78,7 +78,7 @@ def test_a_bare_call_shows_the_settings_and_the_state(principal, vault):
     names = [item["name"] for item in show["settings"]]
     assert names == [
         "involvement", "notices", "saving_without_asking",
-        "link_suggestions", "structure_suggestions", "time_zone",
+        "link_suggestions", "structure_suggestions", "time_zone", "reporting_detail",
     ]
     involvement = _setting(show, "involvement")
     assert involvement["value"] in memory_settings.INVOLVEMENT_MEANING
@@ -540,6 +540,32 @@ def test_a_time_zone_belongs_to_the_identity_that_set_it(vault):
         assert time_zone_setting.current(vault).name is None
     with request_scope(RequestPrincipal("principal:alice", surface="mcp")):
         assert time_zone_setting.current(vault).name == "America/New_York"
+
+
+def test_reporting_detail_is_validated_scoped_to_the_identity_and_reset(principal, vault):
+    with request_scope(principal):
+        assert _setting(_invoke(vault), "reporting_detail")["value"] == "plain"
+        with pytest.raises(OpError, match="plain or technical"):
+            _invoke(vault, change={"reporting_detail": ["technical"]})
+        changed = _invoke(vault, change={"reporting_detail": "technical"})
+        assert _setting(changed, "reporting_detail")["value"] == "technical"
+    with request_scope(RequestPrincipal("principal:other", surface="mcp")):
+        assert _setting(_invoke(vault), "reporting_detail")["value"] == "plain"
+    with request_scope(principal):
+        reset = _invoke(vault, reset=["reporting_detail"])
+    assert _setting(reset, "reporting_detail")["value"] == "plain"
+    assert reset["replaced"]["reporting_detail"] == "technical"
+
+
+def test_unreadable_reporting_detail_keeps_the_plain_fallback_visible(principal, vault):
+    from evermatter import reporting_detail
+
+    with request_scope(principal):
+        _invoke(vault, change={"reporting_detail": "technical"})
+        reporting_detail._path(vault).write_text("unreadable", encoding="utf-8")
+        shown = _setting(_invoke(vault), "reporting_detail")
+    assert shown["value"] == "plain"
+    assert shown["state"] == "unreadable"
 
 
 # --- A domain's saving value ---------------------------------------------------------------
