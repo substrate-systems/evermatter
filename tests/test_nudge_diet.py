@@ -120,10 +120,13 @@ def test_the_checkpoint_context_is_capped_at_two_kib():
 
 
 def test_the_short_capture_check_keeps_the_incident_rules_by_name():
+    from evermatter import memory_settings
+
     text = capture.REMINDER_SHORT
     assert text.startswith("[Evermatter capture check]")
     for rule in (
-        "capture setting",
+        memory_settings.DOMAIN_SETTING,
+        "memory_settings",
         "no chat transcripts",
         "supersede_note a contradicted conclusion",
         "intent->Planning",

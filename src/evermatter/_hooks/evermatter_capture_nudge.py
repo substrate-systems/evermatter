@@ -177,10 +177,11 @@ _KB_WRITES = (
 #: A connected vault need not contain a readable copy of the shipped references.
 #: The hook is structural; it does not carry the doctrine.
 REMINDER_SHORT = (
-    "[Evermatter capture check] Your capture setting decides what to save. Rules from past save mistakes: "
+    "[Evermatter capture check] saving_without_asking in memory_settings governs unasked saves. "
+    "Rules from past save mistakes: "
     "no chat transcripts; supersede_note a contradicted conclusion, and now advice the user says failed; "
     "intent->Planning, outcome->Records; no transient code/test/CI. Nothing durable: end silently. "
-    "See memory_settings and read_instructions."
+    "See read_instructions."
 )
 
 #: The episode ask. `{key}` is the session's episode key.
