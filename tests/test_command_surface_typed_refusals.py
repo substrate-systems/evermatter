@@ -487,7 +487,8 @@ def test_a_refusal_of_a_typed_note_tool_names_its_fields_as_the_tool_spells_them
 ) -> None:
     """Defect: create_note refused an unsupported `type` in the command's words (`note_type`), so an agent moved
     the type into `fields`, was refused again, and needed a third call. The same leak named `path` for edit_note's
-    `note` and `old_path` for supersede_note's `note`."""
+    `note` and `old_path` for supersede_note's `note`; an unmatched edit named `old_string` for edit_note's
+    `old_text`, and a missing experiment field was named bare where create_note takes it inside `fields`."""
     _, call = _serve(tmp_path, monkeypatch)
     page = {"title": "Retry policy", "type": "procedure", "content": "## Observations\n\n- [step] Retry twice.\n"}
     assert "error" not in call("create_note", page)
@@ -505,3 +506,14 @@ def test_a_refusal_of_a_typed_note_tool_names_its_fields_as_the_tool_spells_them
         assert "(missing: ['type'])" in refusal["message"]
     assert edited["code"] == "NOT_FOUND"
     assert "(missing: ['note'])" in edited["message"]
+
+    experiment = call("create_note", {"title": "Cache test", "type": "experiment", "content": page["content"]})["error"]
+    unmatched = call("edit_note", {
+        "note": "Retry policy", "why": "A typo.", "action": "replace_text", "old_text": "Absent text", "new_text": "b",
+    })["error"]
+
+    assert "fields.domain" in experiment["message"]
+    assert "'domain'" not in experiment["message"]
+    assert unmatched["code"] == "STRING_NOT_FOUND"
+    assert "old_string" not in unmatched["message"]
+    assert "(missing: ['old_text'])" in unmatched["message"]

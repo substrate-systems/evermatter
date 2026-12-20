@@ -383,15 +383,11 @@ class PublicSurface:
         from .cli_ops import OpError
 
         tool = self.tools[name]
-        derived = {leaf for route in tool.routes for leaf in route.derived}
-        bags = [route.bag for route in tool.routes if route.bag]
 
         def own(leaf: str) -> str | None:
             wire = tool.wire_field(leaf)
-            if wire in tool.model.model_fields:
-                return wire
             # A field the caller sent in the tool's rare-settings bag keeps the bag's path.
-            return None if leaf in derived or not bags else f"{bags[0]}.{leaf}"
+            return wire if wire in tool.model.model_fields else tool.bag_path(leaf)
 
         no = [wire for leaf in unexpected if (wire := own(leaf))]
         needs = [wire for leaf in missing if (wire := own(leaf))]
