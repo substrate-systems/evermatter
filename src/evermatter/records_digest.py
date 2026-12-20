@@ -255,8 +255,10 @@ def linked_collections(vault_root: Path, leads: Sequence[Mapping[str, Any]], *,
         if seconds <= 0:
             return []
         with declared_purpose_scope(purpose), open_reads(root) as reads:
-            with request_budget.bound_to(seconds) as budget, request_budget.checking(request_budget.ReadCheckpoint(budget)):
-                return _linked(root, leads, reads)
+            with request_budget.bound_to(seconds), request_budget.optional_read("activation.records_links") as allowed:
+                if allowed:
+                    return _linked(root, leads, reads)
+            return []
     except Exception:  # noqa: BLE001 - an optional route never breaks an activation
         log.debug("records digest: linked collections unavailable", exc_info=True)
         return []
