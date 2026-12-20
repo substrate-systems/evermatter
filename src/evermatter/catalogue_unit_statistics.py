@@ -11,7 +11,7 @@ from . import catalogue_native
 NATIVE_ERRORS = (AttributeError, TypeError, ValueError, OverflowError, RuntimeError)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class UnitPostings:
     index: Any
     counts: catalogue_native.Counts

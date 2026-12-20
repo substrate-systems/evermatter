@@ -408,7 +408,7 @@ def _pinned(root: Path, view: Any, current: str) -> Model | None:
         return None
     with vault.lock:
         vault.last_pinned = time.monotonic()
-        if current == NATIVE and catalogue_native.companion() is None:
+        if current in (NATIVE, PARITY) and catalogue_native.companion() is None:
             vault.module_missing += 1
     return model
 
@@ -633,6 +633,12 @@ class AdmittedSet(Set[str]):
         # The previous by-path map took the last released entry in catalogue order.
         return entries[-1] if entries else None
 
+    def retain_units(self, scope: str, postings: Any) -> None:
+        # Legacy statistics hold only weak references. Evicting this key also frees its unit indexes.
+        with self._table.lock:
+            self._table.units[scope] = postings
+        _recharge(self._vault, self.model)
+
     def sql_paths(self) -> str:
         """The sorted path list legacy unit SQL needs, shared at one admission outcome."""
         import json
@@ -707,7 +713,7 @@ class Verdicts:
     """
 
     __slots__ = ("lock", "states", "entries", "records", "by_collection", "whole_vault", "dependants", "used", "selection",
-                 "sql_paths", "sql_bytes", "entry_count", "witness_count")
+                 "sql_paths", "sql_bytes", "entry_count", "witness_count", "units")
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -722,6 +728,7 @@ class Verdicts:
         self.selection: _Selection | None = None
         self.sql_paths: tuple[tuple, str] | None = None
         self.sql_bytes = self.entry_count = self.witness_count = 0
+        self.units: dict[str, Any] = {}
 
     def bytes_by_structure(self) -> Counter[str]:
         """Charge logical table rows and indexes. Shared catalogue rows stay with their generation."""
@@ -730,6 +737,7 @@ class Verdicts:
                 verdicts=8 * (len(self.states) + len(self.entries) + self.entry_count),
                 records=16 * len(self.records) + 8 * self.witness_count,
                 sql_paths=self.sql_bytes,
+                unit_postings=sum(postings.bytes_used() for postings in self.units.values()),
             )
             selection = self.selection
             if selection is not None:
@@ -818,6 +826,7 @@ class Verdicts:
             following.records, following.by_collection = self.records, self.by_collection
             following.whole_vault, following.dependants = self.whole_vault, self.dependants
             following.used = self.used
+            following.units = self.units.copy()
             following.entry_count, following.witness_count = self.entry_count, self.witness_count
             selection = self.selection
         for page_id in dropped:
@@ -1424,10 +1433,11 @@ def _vault_status(vault: _Vault) -> dict[str, Any]:
         }
     counters["key_evictions"] = vault.key_evictions
     if model is None:
-        return {"generation": None, **counters}
+        return {"generation": None, "engine": None, **counters}
     sizes = model.bytes_by_structure()
     return {
         "generation": model.sequence,
+        "engine": NATIVE if uses_native(model) else PYTHON,
         "epoch": model.epoch,
         "pages": model.live_pages(),
         "ids": len(model.ids),
@@ -1516,7 +1526,7 @@ def _advance(vault: _Vault) -> None:
         if values is None:
             return
         identity, audit_point, lexical, txn = values
-        use_native = mode() in (NATIVE, PARITY) and catalogue_native.companion() is not None
+        use_native = _native_available(view.connection)
         if model is None or model.generation.identity != identity or (
             model.corpus is not None and isinstance(model.corpus, catalogue_native.Corpus) != use_native
         ):
@@ -1818,6 +1828,13 @@ def _store_held(conn: Any, paths: Iterable[str] | None) -> set[str]:
     )}
 
 
+def _native_available(conn) -> bool:
+    # A store awaiting full-text derivation has no postings to load, even with the extension installed.
+    return mode() in (NATIVE, PARITY) and catalogue_native.companion() is not None and conn.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('fts', 'title_fts')"
+    ).fetchone()[0] == 2
+
+
 def _bulk_load(vault: _Vault, view: Any, values: tuple[tuple[str, str], int, change_journal.Position, int]) -> None:
     """Load the whole state at `view`'s snapshot in the bulk scope, and publish it as a new generation line.
 
@@ -1846,7 +1863,7 @@ def _bulk_load(vault: _Vault, view: Any, values: tuple[tuple[str, str], int, cha
             epoch = 0 if before is None else before.epoch + 1
             pages = Chunked.of(_row(path, lexical.get(path), path in held, path in entries, 1) for path in paths)
             ids = HashTrieMap({path: index for index, path in enumerate(paths)})
-            if mode() in (NATIVE, PARITY) and catalogue_native.companion() is not None:
+            if _native_available(view.connection):
                 corpus = catalogue_native.Corpus.load(view.connection, ids)
             else:
                 corpus = catalogue_statistics.Corpus.load(view.connection)

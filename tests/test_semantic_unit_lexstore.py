@@ -348,6 +348,7 @@ def test_native_admitted_unit_ranking_keeps_the_corpus_outside_the_candidate_fil
     native, used_match = search(crm.NATIVE)
     assert not used_match
     compare(native, original)
+    assert crm.status(root)["bytes_by_structure"]["unit_postings"] > 0
     selected = {original[-1].unit_ref}
     limited, used_match = search(crm.NATIVE, allowed_refs=selected, limit=1)
     assert not used_match
@@ -377,3 +378,9 @@ def test_native_admitted_unit_ranking_keeps_the_corpus_outside_the_candidate_fil
     parity, used_match = search(crm.PARITY)
     assert used_match
     compare(parity, expected)
+
+    monkeypatch.setenv(crm.MAX_BYTES_ENV, str(sum(settled(root).base_sizes().values())))
+    capped, _ = search(crm.NATIVE)
+    compare(capped, expected)
+    after = crm.status(root)
+    assert after["key_evictions"] and not after["bytes_by_structure"].get("unit_postings", 0)

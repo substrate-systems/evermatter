@@ -365,7 +365,7 @@ def test_native_without_the_core_serves_the_python_read_model_and_says_so(model_
     monkeypatch.setenv(crm.ENV, crm.NATIVE)
     assert crm.pin(model_vault) is model
     status = crm.status(model_vault)
-    assert (status["core"], status[crm.MODULE_MISSING]) == ("absent", 1)
+    assert (status["core"], status["engine"], status[crm.MODULE_MISSING]) == ("absent", crm.PYTHON, 1)
     assert status["generation"] == model.sequence and status["pages"] == model.live_pages()
 
 
@@ -1154,6 +1154,7 @@ def test_native_ranking_keeps_an_old_reader_on_its_own_generation(store_served, 
     def ranking():
         model = settled(root)
         assert crm.uses_native(model)
+        assert crm.status(root)["engine"] == crm.NATIVE
         assert crm.status(root)["bytes_by_structure"]["postings"] > 0
         with request_scope(owner_principal()), read.request_snapshot(root), store._query_connection() as conn:
             context = lexstore.RequestQueryContext(root, egress.release_walk_filter(root), None, caller_release=True)

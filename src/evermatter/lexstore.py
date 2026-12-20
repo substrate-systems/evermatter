@@ -75,6 +75,7 @@ import sys
 import threading
 import time
 import uuid
+import weakref
 from array import array
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence, Set
@@ -4351,7 +4352,7 @@ class _AdmittedStatisticsEntry:
     #: occurrence, one dictionary slot, as its row ids and refs are `occurrences`' own objects (synthetic data,
     #: 2026-12-04); `_ADMITTED_STATISTICS_MAX` bounds it with the entry.
     occurrence_refs: Mapping[int, str] | None = None
-    unit_postings: UnitPostings | None = None
+    unit_postings: weakref.ReferenceType[UnitPostings] | None = None
 
 
 #: Unique-term references that one scope's admitted-corpus base may keep. A corpus past it keeps no base, so every
@@ -4499,7 +4500,7 @@ class _UnitCorpus:
     tokens: Mapping[str, tuple[str, ...]]
     terms: Mapping[str, tuple[str, ...]]
     counted: _DocumentFrequency
-    postings: UnitPostings | None = None
+    postings: weakref.ReferenceType[UnitPostings] | None = None
 
 
 def _distinct(tokens: tuple[str, ...]) -> tuple[str, ...]:
@@ -14138,9 +14139,11 @@ class LexicalStore:
                 raise
             view.require_complete()
             merged = base.merged if same_key else None
+            # The merge compares every admitted revision, including additions and removals across a save.
+            merge_key = (handle.admission_key, handle.model.id_epoch) if native else digest
             changed: set[str] | None = None
             if (
-                merged is not None and merged.digest == digest and merged.dependency == dependency
+                merged is not None and merged.digest == merge_key and merged.dependency == dependency
                 # A parent that the view interprets for its caller alone and that emits a unit sends the build
                 # through every parent; one that emits none adds nothing and is never kept.
                 and all(
@@ -14205,12 +14208,13 @@ class LexicalStore:
 
                 try:
                     postings = UnitPostings.build(
-                        corpus, occurrences, earlier.postings if same_corpus else None,
+                        corpus, occurrences, earlier.postings() if same_corpus and earlier.postings else None,
                         merged.occurrences if same_corpus else None, changed if same_corpus else None,
                     )
                     # The cache can retain several admitted corpora. Bound each native copy like its unit base.
                     if postings.bytes_used() <= _UNIT_BASE_BYTES_MAX:
-                        counted = _UnitCorpus(counted.tokens, counted.terms, counted.counted, postings)
+                        handle.retain_units(scope, postings)
+                        counted = _UnitCorpus(counted.tokens, counted.terms, counted.counted, weakref.ref(postings))
                 except NATIVE_ERRORS:
                     crm.note_engine_error(self.vault_root)
             entry = _AdmittedStatisticsEntry(
@@ -14221,7 +14225,7 @@ class LexicalStore:
                 unit_postings=counted.postings,
             )
             merge = None if private else _UnitMerge(
-                digest, dependency, revisions, kept_parents, corpus, representatives, occurrences,
+                merge_key, dependency, revisions, kept_parents, corpus, representatives, occurrences,
             )
             with self._term_frequency_cache_lock:
                 # An owner-only parent's units never enter the shared base, so neither does a corpus holding them.
@@ -16649,7 +16653,7 @@ class LexicalStore:
                         return None
                 return scored, candidates, checked
 
-            postings = statistics.unit_postings
+            postings = statistics.unit_postings() if statistics.unit_postings else None
             if postings is not None and isinstance(admitted_parent_paths, crm.ParityPaths):
                 scored, candidates, checked = rank_candidates(None)
                 try:
