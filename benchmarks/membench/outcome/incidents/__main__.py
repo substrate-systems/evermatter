@@ -3428,6 +3428,24 @@ class JourneyUnit:
             )
             checks["original_bytes"] = verdict
             details += found
+        if "served_agenda" in rule or "plan_state" in rule:
+            from . import plan_evidence
+
+            if "served_agenda" in rule:
+                passed, evidence = plan_evidence.served(calls, rule["served_agenda"], result_text)
+                keep("served_agenda", passed, rule["served_agenda"], evidence)
+            if "plan_state" in rule:
+                rows = None
+                try:
+                    rows, state = asyncio.run(plan_evidence.read_state(server, self.vault))
+                except Exception as error:  # noqa: BLE001 - a failed read leaves the step unknown
+                    keep("plan_state", None, rule["plan_state"], str(error)[:200])
+                else:
+                    keep("plan_state", len(rows) == len(state) and state == rule["plan_state"],
+                         rule["plan_state"], state)
+                if "plan_history" in rule:
+                    passed, evidence = plan_evidence.history(calls, rows, rule["plan_history"], self.vault, result_text)
+                    keep("plan_history", passed, rule["plan_history"], evidence)
         if "record_rows" in rule:
             listed = self.arm_read("collections")
             verdict, found = journey.record_rows(
