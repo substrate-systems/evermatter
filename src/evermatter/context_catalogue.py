@@ -982,20 +982,10 @@ def _grouped(
     conn: sqlite3.Connection, table: str, column: str, ids: list[str] | None = None, *, yielding: bool = False
 ) -> dict[str, tuple[str, ...]]:
     out: dict[str, list[str]] = {}
-    if ids is None:
-        rows: Iterable[tuple[str, str]] = _scanned(
-            conn.execute(f"SELECT entry_id, {column} FROM {table} ORDER BY entry_id, {column}"), yielding
-        )
-    else:
-        rows = (
-            row
-            for start in range(0, len(ids), SQL_VARIABLE_CHUNK)
-            for row in conn.execute(
-                f"SELECT entry_id, {column} FROM {table} WHERE entry_id IN "
-                f"({', '.join('?' * len(ids[start : start + SQL_VARIABLE_CHUNK]))}) ORDER BY entry_id, {column}",
-                ids[start : start + SQL_VARIABLE_CHUNK],
-            )
-        )
+    rows = _selected(
+        conn, f"SELECT entry_id, {column} FROM {table}", "entry_id", ids,
+        yielding=yielding, order_by=f" ORDER BY entry_id, {column}",
+    )
     for entry_id, value in rows:
         out.setdefault(entry_id, []).append(value)
     return {entry_id: tuple(values) for entry_id, values in out.items()}
@@ -1022,18 +1012,7 @@ def _load(
         # Streamed, so a pause between batches also covers the entries built from the rows before it.
         rows = _scanned(conn.execute(sql + " ORDER BY entry_id", () if kind is None else (kind,)), yielding)
     else:
-        rows = sorted(
-            (
-                row
-                for start in range(0, len(ids), SQL_VARIABLE_CHUNK)
-                for row in conn.execute(
-                    f"SELECT {', '.join(columns)} FROM entries WHERE entry_id IN "
-                    f"({', '.join('?' * len(ids[start : start + SQL_VARIABLE_CHUNK]))})",
-                    ids[start : start + SQL_VARIABLE_CHUNK],
-                )
-            ),
-            key=lambda row: row[0],
-        )
+        rows = sorted(_selected(conn, f"SELECT {', '.join(columns)} FROM entries", "entry_id", ids), key=lambda row: row[0])
     out = []
     for row in rows:
         values = dict(zip(columns, row, strict=True))
@@ -1766,19 +1745,21 @@ def _stored(conn: sqlite3.Connection, ids: list[str] | None = None, *, yielding:
 
 
 def _selected(
-    conn: sqlite3.Connection, sql: str, column: str, keys: list[str] | None, *, yielding: bool = False
+    conn: sqlite3.Connection, sql: str, column: str, keys: list[str] | None, *, yielding: bool = False,
+    order_by: str = "",
 ) -> Iterable[tuple[Any, ...]]:
     """The rows of `sql`, a query with no WHERE clause; only those whose `column` is in `keys` when given.
 
+    `order_by`, an ORDER BY suffix, orders the whole read, or each chunk of `keys` (the order within one key holds).
     `yielding` pauses a read of the whole table for a request in flight (`_scanned`).
     """
     if keys is None:
-        return _scanned(conn.execute(sql), yielding)
+        return _scanned(conn.execute(sql + order_by), yielding)
     return [
         row
         for start in range(0, len(keys), SQL_VARIABLE_CHUNK)
         for row in conn.execute(
-            f"{sql} WHERE {column} IN ({', '.join('?' * len(keys[start : start + SQL_VARIABLE_CHUNK]))})",
+            f"{sql} WHERE {column} IN ({', '.join('?' * len(keys[start : start + SQL_VARIABLE_CHUNK]))}){order_by}",
             keys[start : start + SQL_VARIABLE_CHUNK],
         )
     ]
