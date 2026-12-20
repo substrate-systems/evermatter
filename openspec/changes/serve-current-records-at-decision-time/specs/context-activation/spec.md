@@ -44,12 +44,19 @@ A link to a collection that the caller may not read, or whose release cannot be 
 
 ### Requirement: Served Records rows carry their id and say what was left out
 
-Each row of a `records` block entry SHALL carry its row id, the id that `query_records` returns for the row and that `edit_record` accepts. An entry that shows fewer rows than its collection holds for the caller SHALL say in its lead how many it shows and how many exist, or that the total is unknown, and that the named call reads one page at a time.
+The `records` block SHALL give the owner an edit id with each store row whose age it shows.
+It SHALL give unrestricted callers an edit id with each file row. Other previews SHALL omit the id.
+An entry that leaves out rows SHALL lead with the count shown, the total or its absence, and the call to read by page.
 
 #### Scenario: A truncated entry names its counts
 
-- **WHEN** the block shows 5 rows of a collection that holds 9 rows the caller may read
+- **WHEN** the block shows the unrestricted owner 5 of 9 rows
 - **THEN** the entry's lead says it shows 5 of 9 and names the call to read by page. Each shown row carries an id that `edit_record` accepts.
+
+#### Scenario: An edit to a hidden link leaves the preview unchanged
+
+- **WHEN** only a link hidden from the reader changes
+- **THEN** the preview shows the same row values and exposes neither a new id nor a last change time
 
 ### Requirement: A cut Records read gives the records_query next step
 

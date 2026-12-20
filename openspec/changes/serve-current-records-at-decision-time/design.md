@@ -102,6 +102,10 @@ When a name belongs to the collection or appears on the row, prefix it with `row
 - **File collections** report the age as unknown, never a file modification time.
 - **A caller whose field plan withholds any field** gets no `changed`, because a write to the withheld field would move it. The reply says ages are shown to readers of whole rows.
 
+A preview's edit id changes with the row version. A hidden edit must leave the preview unchanged.
+Give the owner an id for a store row only when the preview releases its age. For files, give ids only to unrestricted callers.
+Other readers still see the released values. They must query before editing, since a preview cannot promise them a usable version guard.
+
 ### 5. The date-passed note reads types and times only
 
 A new module, `record_currency`, holds one pure function over a row's values, the field types, the owner's local day (`time_zone_setting`, as the agenda reads it) and the row's `changed`. It needs no declaration. It covers the closed list of decision 4 and reads the values that the reply shows, so a query whose `columns` leave a date field out gets no note for it.

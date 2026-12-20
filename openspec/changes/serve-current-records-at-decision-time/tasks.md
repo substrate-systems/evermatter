@@ -13,7 +13,7 @@
 
 - [x] 2.1 When the turn strongly reaches a collection, bound the `records` block by `records_max_chars` and charge it outside `used_chars`, as the skills catalogue is. Keep a block of weak routes only inside `max_chars`.
 - [x] 2.2 Pass `linked` into `records_digest.for_packet` at `commands.py:7946`. Classify a link from a turn-resolved Entity's page as strong, and keep every other link weak. Keep the shipped strong routes in `records_digest.py:58-60` unchanged.
-- [x] 2.3 Serve each row with its row id. Lead a truncated entry with how many rows it shows and how many exist.
+- [x] 2.3 Serve edit ids to the owner for fully readable rows. Lead a truncated entry with how many rows it shows and how many exist.
 - [x] 2.4 Add the `records_query` next step.
   1. Make `records_digest.for_packet` return its unserved and truncated strong reaches.
   2. Make `read_next_action.attach` hold `MAX_CHARS` while a strong Records reach exists.
