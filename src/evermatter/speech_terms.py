@@ -33,7 +33,10 @@ LABEL = (
     "in the transcript as one of these only when the context supports it."
 )
 LEFT_OUT = " More are listed than fit here; schema_memory inspect with subject speech-terms lists them all."
-UNREAD = "The vault's speech terms could not be read just now, so a misheard name cannot be checked against them."
+UNREAD = (
+    "The vault's speech terms could not be read, or their list is invalid, so a misheard name cannot be checked "
+    "against them. schema_memory inspect with subject speech-terms shows why."
+)
 
 
 def registry_path(root: Path) -> Path:
@@ -60,20 +63,28 @@ SPEC = registry.RegistrySpec(
 
 
 def terms(vault_root: Path | None) -> tuple[str, ...]:
-    """The vault's active terms as spelled, in registry order; none without a vault."""
+    """The vault's active terms as spelled, in registry order; none without a vault.
+
+    Raises `RegistryError` when the registry finds the overlay invalid, as it raises for one it cannot read.
+    """
     if vault_root is None:
         return ()
     snapshot = registry.load(SPEC, vault_root)
-    if snapshot.findings:
-        # The registry reports the finding to the owner; reads carry the terms it could load meanwhile.
-        log.warning("speech terms overlay has %s finding(s); reads carry only the terms that loaded", len(snapshot.findings))
+    errors = [item for item in snapshot.findings if item.get("severity", "error") == "error"]
+    if errors:
+        # The fixed-pack adapter answers a broken overlay with the shipped pack and one error finding. That pack is
+        # not the vault's list (it ships empty), so returning its terms would tell a reader that the vault lists none.
+        raise registry.RegistryError(
+            f"REGISTRY_UNAVAILABLE: {SPEC.name} could not be read ({errors[0].get('code')}: {errors[0].get('detail')})"
+        )
     return tuple(entry.label.strip() for entry in snapshot.active)
 
 
 def reader_field(vault_root: Path) -> dict | None:
     """The labelled terms that a result holding a recording's transcript text carries; None when it carries none.
 
-    A registry that cannot be read gives an `unchecked` field, so the reader never takes the gap for an empty list.
+    A registry that cannot be read, or whose overlay is invalid, gives an `unchecked` field with no terms, so the
+    reader never takes the gap for an empty list.
 
     The terms go in registry order, whole, until the next one would pass `MAX_CHARS`; `left_out` counts the rest.
     Only an unrestricted caller receives them: the list is the whole vault's, not part of the page or hit it rides on.
@@ -84,7 +95,7 @@ def reader_field(vault_root: Path) -> dict | None:
         if egress.caller_restricted(vault_root):
             return None
         listed = terms(vault_root)
-    except Exception:  # noqa: BLE001 - the terms never break a read; the field says they could not be read
+    except Exception:  # noqa: BLE001 - the terms never break a read; the field says they could not be checked
         log.warning("speech terms unavailable beside a transcript", exc_info=True)
         return {"label": UNREAD, "unchecked": True}
     if not listed:

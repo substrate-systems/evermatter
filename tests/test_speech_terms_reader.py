@@ -19,6 +19,7 @@ from fastmcp import Client
 from evermatter import call_ledger, speech_terms, writer_lease
 from evermatter import server as server_module
 from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
+from evermatter.vocabulary import registry
 
 RECORDING = "Knowledge Base/Evidence/Test/calls/supplier-call.m4a"
 PICTURE = "Knowledge Base/Evidence/Test/labels/crate-label.png"
@@ -100,6 +101,37 @@ def test_a_vault_without_terms_adds_no_field(server) -> None:
 
     assert "Kwellbrook" in replies["recording read"]["body"]
     assert all(speech_terms.FIELD not in reply for reply in replies.values()), replies
+
+
+BROKEN_OVERLAYS = [
+    # A hand edit that leaves a flow mapping open.
+    pytest.param("schema_version: 1\nentries:\n  term-00: {label: Quellbrook\n", id="malformed YAML"),
+    # One label spans two lines, which the registry refuses, beside a valid term.
+    pytest.param(
+        'schema_version: 1\nentries:\n  term-00: {label: "Quell\\nbrook"}\n  term-01: {label: Zarnowick Halvery}\n',
+        id="an entry that fails validation",
+    ),
+    pytest.param(
+        "schema_version: 1\nentries: {}\n# " + "x" * registry.MAX_OVERLAY_BYTES + "\n", id="an overlay too large to read"
+    ),
+]
+
+
+@pytest.mark.parametrize("overlay", BROKEN_OVERLAYS)
+def test_a_broken_overlay_reads_unchecked_and_never_as_no_terms(server, vault: Path, overlay: str) -> None:
+    """Catches a broken overlay read as the shipped pack's empty list, which tells the reader the vault lists no terms."""
+    path = speech_terms.registry_path(vault)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(overlay, encoding="utf-8")
+    registry.invalidate(vault)
+
+    replies = _replies(server)
+
+    for reply in ("recording read", "recording found"):
+        field = replies[reply][speech_terms.FIELD]
+        assert field["unchecked"] is True and "terms" not in field, (reply, field)
+    for reply in ("picture read", "note read", "note found"):
+        assert speech_terms.FIELD not in replies[reply], reply
 
 
 def test_a_long_list_ends_at_a_whole_term_and_a_guest_gets_none(vault: Path) -> None:
