@@ -1,4 +1,4 @@
 ---
-title: Vault root move clears the old Notes index location
+title: Moving a vault to the root tidies Notes
 ---
-Moving a local vault to the root retires the old Notes index or keeps it at the root if the vault uses sensitivity class scopes.
+Moving a local vault to the root now removes the old Notes index page, or keeps it at the root when some of your notes are limited to certain readers.
