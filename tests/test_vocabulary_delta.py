@@ -12,11 +12,16 @@ import pytest
 from test_connector_boundary import (
     configured_boundary as configured_boundary,  # noqa: F401, PLC0414
 )
+from test_managed_collections_migration import (
+    coordinator_url as coordinator_url,  # noqa: F401, PLC0414
+)
 from test_private_vocabulary_instances import SCOPE, private_instances  # noqa: F401
 from test_recent_promotions import _as
+from test_vault_store_migration import migrate_apply
+from test_vault_store_migration import vault as store_vault  # noqa: F401
 from test_vocabulary_registries import _served
 
-from evermatter import commands, vocabulary_delta
+from evermatter import commands, request_budget, vocabulary_delta
 from evermatter import due_state as due_state_module
 from evermatter.governance.principal import library_scope
 
@@ -77,6 +82,21 @@ def test_another_session_is_told_once_at_the_activation_door_and_a_new_promotion
     again = call("recall_context", {"turn": "which relations exist in this vault?"})
     assert _keys(again.get("vocabulary_delta")) == ["vault.runs"]
     assert "vocabulary_delta" not in call("recall_context", {"turn": "which relations exist in this vault?"})
+
+
+def test_an_expired_activation_leaves_the_notice_for_the_next_call(tmp_path, monkeypatch) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    _promote(call, "vault.hosts")
+    _as(monkeypatch, "session-b")
+    packet = {"budget": {"limit_chars": 2000, "used_chars": 0}}
+    with library_scope(), request_budget.bound_to(0) as budget:
+        vocabulary_delta.for_packet(vault, packet)
+    assert "activation.vocabulary_delta" in budget.skipped
+    assert "vocabulary_delta" not in packet
+    assert packet["budget"]["used_chars"] == 0
+    again = call("recall_context", {"turn": "which relations exist in this vault?"})
+    assert _keys(again["vocabulary_delta"]) == ["vault.hosts"]
 
 
 def test_a_late_vocabulary_notice_cannot_rewind_the_delivery_cursor(tmp_path, monkeypatch) -> None:
@@ -437,3 +457,52 @@ def test_an_unchanged_vault_reads_no_registry_again_and_a_promotion_is_read_at_t
     loads.clear()
     assert activate() == ["vault.runs"]
     assert "relations" in loads
+
+
+def test_a_stored_commit_to_an_overlay_moves_the_kept_owner_pass(
+    store_vault: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    """Catches a kept owner pass that misses a stored overlay commit, which no file stat sees.
+
+    In store mode the overlay's file is only a projection, here never written, so the key must move with the
+    stored page itself, or the owner keeps the old vocabulary until the process restarts.
+    """
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.vault_store import write
+    from evermatter.vocabulary import registry, registry_specs
+
+    root = store_vault
+    assert migrate_apply(root) == 0
+    loads: list[str] = []
+    real_load = registry.load
+
+    def counted_load(spec, *args, **kwargs):
+        loads.append(spec.name)
+        return real_load(spec, *args, **kwargs)
+
+    monkeypatch.setattr(registry, "load", counted_load)
+
+    def activate() -> None:
+        packet = {"budget": {"limit_chars": 4000, "used_chars": 0}}
+        with library_scope():
+            vocabulary_delta.for_packet(root, packet)
+
+    _as(monkeypatch, "session-b")
+    activate()
+    assert "relations" in loads
+    loads.clear()
+    activate()
+    activate()
+    assert loads == [], "an unchanged stored vault must keep the owner's pass"
+
+    overlay = registry_specs()["relations"].overlay(root).relative_to(root).as_posix()
+    body = b"schema_version: 1\nextensions:\n  x.moors: {parent: relates_to, description: Ties a vessel to}\n"
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
+        write.commit(CollectionWriter(root, handle), write.StoreChange(
+            write.Origin.GOVERNED, "test", puts=(write.PagePut(overlay, body),),
+        ))
+    assert not (root / overlay).exists() or (root / overlay).read_bytes() != body, "the commit must not reach the file"
+    loads.clear()
+    activate()
+    assert "relations" in loads, "a stored overlay commit must move the key"

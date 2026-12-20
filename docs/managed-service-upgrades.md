@@ -303,10 +303,14 @@ exits 1.
 4. The unit's main process is the only listener on its port.
 5. No full lexical repair is running.
 6. The launcher can install the serving release and its profile dependencies (`uv pip install --dry-run`).
-7. The launcher's frozen package set installs from the local uv cache with `uv pip install
-   --offline` into a throwaway venv under the run's scratch directory, which the script then
-   deletes. The venv needs disk for the launcher's packages. A failure here means the
-   rollback would not work, so the run does not stop the unit.
+7. The script saves a private copy of the launcher in the managed runtime. It verifies
+   the files, interpreter, version and package list offline. The launcher needs a dedicated
+   virtual environment on the runtime filesystem and a writable parent directory.
+   Install wheels that keep their code inside that environment. Editable packages and external
+   import paths prevent the refresh. The script supports the standard import hooks from uv and setuptools.
+   Replace packages that install other import hooks before retrying. Allow space for a full copy and ongoing writes.
+   The script checks space before copying and reserves room for recovery records before shutdown.
+   If a check fails, the unit keeps running.
 8. A new vault backup completes with no findings. The script uses the active worker's
    interpreter and reads `EVERMATTER_VAULT_PATH` and `EVERMATTER_STATE_ROOT` from `service.env`.
    It also reads `EVERMATTER_VAULT_BACKUP_CONFIG` there and falls back to the invoking
@@ -340,9 +344,48 @@ the lexical repair, then for a settle window, and records the warm state as `unk
 The window, `EVERMATTER_UNATTENDED_SETTLE`, has a floor value that no measurement set. Size it
 from a rehearsal on a large vault before you rely on it.
 
-When the launcher install fails, the script reinstalls the frozen set with `uv pip install
---offline`, starts the unit and verifies it. The report names the failed install and the
-version restored. A failed reinstall leaves the unit stopped. A failed start or check
+When the launcher install fails, the script restores the old launcher offline, starts the
+unit and verifies it. The report names the failed install and the restored version.
+A failed reinstall leaves the unit stopped.
+
+Keep both `launcher-rollback` and `unattended-rollback.txt` in the private runtime until
+recovery finishes. The resume command below verifies the saved copy and completes an
+interrupted exchange at the original launcher path. Before restarting a stopped rollback,
+the script checks the restored files and package list again.
+It reads settings through the active worker before loading launcher packages. If a failed start changed the
+bytecode cache, the script clears the caches that Python can rebuild from verified source files.
+If recovery reports a changed copy,
+restore the original copy and record before you resume. The restore works even if the package index, mirror settings and shared cache disappear.
+If a reboot starts the restored launcher, resume verifies it in place and reports the failed install.
+The next fresh refresh discards abandoned copies only after verifying ownership.
+
+The script removes the copy and its record only when the launcher's installed files match a
+digest that the record keeps. The record keeps the digest of the saved copy. When the
+refreshed launcher serves and passes its checks, the script adds that launcher's digest to
+the record. Bytecode that Python writes or clears does not count as a change. The script marks
+the receipt before it removes the copy, so resume can finish after a crash at that point.
+
+A reboot or crash can leave a launcher serving that matches no recorded digest while the
+receipt records no install. No run then removes the copy, the record or the receipt, and the
+report names a failed refresh and the resume command. That resume stops the serving
+replacement through the protected stop, restores the saved copy, then starts and verifies
+the unit. The report then names the restored version. If the script cannot prepare the
+protected stop, the replacement keeps serving and the report repeats the resume command.
+
+A reboot can also land after the receipt records the forward install and before the script
+adds the launcher's digest. Resume then checks the serving launcher's readiness and package
+list against the receipt. When both match, resume adds the digest, removes the copy and
+reports the refresh as completed. A changed package list fails the resume and keeps the copy
+and the receipt.
+
+A fresh refresh that finds a copy and record with no receipt and no recorded stop removes
+both, because nothing can restore from them. When the launcher matches no digest in the
+record, the report's `detail` says so.
+
+Only older transitions with a freeze alone need the shared cache. Resume uses the recorded
+cache path when present and reinstalls that package list offline.
+
+A failed start or check
 stops the proved replacement through protected grace. The report says `stopped` after
 exit proof and shows `serving` or `unknown` when the run cannot prove a safe stop.
 
@@ -780,12 +823,16 @@ offline migrator if the target declares a state migration, promote the standby
 over its private control surface, and resume. The unavailable window is the
 drain plus the promotion, not a cold start.
 
-Two budgets divide that sequence, at the stop. Everything up to and including
-the migrator runs under the cutover budget, because until the old worker is
-signalled the supervisor can still abandon the upgrade and give admission back
-to a worker that is serving. Once it has stopped there is no such worker, so
-the wait for the replacement to report ready — the promoted standby, or a cold
-one-worker start — runs under the cold-start budget instead. Ending that wait
+The cutover budget ends at the stop's first signal, because until the old
+worker is signalled the supervisor can still abandon the upgrade and give
+admission back to a worker that is serving. Past that signal no worker serves,
+and each later step has a budget of its own. The stop sends SIGTERM to the old
+worker's process group and owned descendants, waits a grace, then sends SIGKILL
+to each process still alive and waits a proof window for the exit. Ingress
+stays paused through it. The held-upload cleanup and the offline migrator then
+each get their own budget from the start of their step. Once the old worker has
+stopped, the wait for the replacement to report ready — the promoted standby, or
+a cold one-worker start — runs under the cold-start budget. Ending that wait
 early buys nothing: it turns "unavailable for another minute" into "unavailable
 until an operator resumes", and the resume waits on the same replacement. A
 candidate that *exits* before readiness, or that answers with a different
@@ -893,11 +940,25 @@ list after a promotion means the worker is paying the whole warm again.
 | Budget | Default | Override |
 | --- | --- | --- |
 | Standby warm | 300 s | `EVERMATTER_STANDBY_WARM_SECONDS` in the unit's environment file |
-| Cutover (pause to the migrator) | 40 s | supervisor `transition_timeout` |
+| Cutover (pause to the stop's first signal) | 40 s | supervisor `transition_timeout` |
 | Drain of active finite requests | 30 s per attempt, up to 3 attempts | within the cutover budget |
 | Drain retries (patience window) | the standby warm budget | `EVERMATTER_STANDBY_WARM_SECONDS` |
+| Stop grace (SIGTERM to SIGKILL) | what remains of the cutover, never under 10 s | `EVERMATTER_UPGRADE_STOP_GRACE_SECONDS` sets the floor, 5 to 120 |
+| Stop proof window (after SIGKILL) | 60 s | `EVERMATTER_UPGRADE_STOP_PROOF_SECONDS`, 10 to 600 |
+| Held-upload cleanup, and the offline migrator | 15 s each, from the start of its step | none |
 | Replacement readiness after the stop | 300 s, never under 120 s | `EVERMATTER_COLD_START_SECONDS` |
 | Detached stream reattachment | 40 s | ingress `reattach_budget` |
+
+A stop setting outside its range logs one warning that names the setting and
+its range, and the supervisor uses the default. After a drain of its whole
+30-second attempt, the 10-second grace floor ends 40 seconds after the pause,
+inside the 45-second queue timeout. A call that queued at the pause can then
+still reach the promoted standby. Only the upgrade's stop sends SIGKILL. The
+in-place restart, the migrator's stops, the standby discard, the stop before a
+store-default migration and the supervisor's own shutdown send SIGTERM only.
+When the proof window ends without proof of exit, the transition fails with
+the exit unproven, and the operator runs `--resume`. A killed file-mode worker
+leaves a full lexical repair for the next worker, as after a crash.
 
 The standby warm budget (300 s unless the unit sets it) is the ceiling on how
 large a vault this handoff covers: the detached build measured 54-60 s at
@@ -953,9 +1014,12 @@ connection open for it would turn any client read timeout into a false failure
 while promotion proceeded regardless. Poll `--status` for the outcome: it
 carries `transition` (in flight) and `last_transition` (the finished record,
 including the handoff). `scripts/upgrade.sh` does this for you, with a deadline
-covering the warm, the drain retries' patience window, the cutover and the
-cold-start budgets — a client that gives
-up sooner would report a failure for a handoff that was still going to succeed.
+covering the warm, the drain retries' patience window, the cutover, the stop's
+grace and proof window, the migrator and the cold-start budgets — a client that
+gives up sooner would report a failure for a handoff that was still going to
+succeed. The client reads those budgets from `budgets` in `--status`, so the
+unit's settings reach it. A status from an older supervisor has no `budgets`,
+and the client then computes them from its own defaults and environment.
 
 ### The migration record
 

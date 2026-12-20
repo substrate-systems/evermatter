@@ -24,7 +24,7 @@ absent one, and the menu is built from the writer's own page and the pages the w
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
@@ -92,13 +92,14 @@ FALLBACK_PROSE_CLAUSE = (
     " When the evidence states no relation at all, drop the edge and keep the link in the body "
     "as a prose link."
 )
-#: What a preview that lists weak relations tells the agent to do next.
-WEAK_PREVIEW_NEXT_ACTION = (
+#: What a preview that lists weak relations tells the agent to do next; `call` and `proof` name the call that commits.
+_WEAK_PREVIEW_STEP = (
     "This write adds a weak relation, which says the least that could be true. Read `weak_relations`: "
-    "each lists the relations that could replace it. Send the same call with `review` set to this "
-    "preview's `review_token` only when the weak relation is the truest one; otherwise name a listed "
-    "relation instead."
+    "each lists the relations that could replace it. Send {call} with {proof} only when the weak "
+    "relation is the truest one; otherwise name a listed relation instead."
 )
+WEAK_PREVIEW_PROOF = "`review` set to this preview's `review_token`"
+WEAK_PREVIEW_NEXT_ACTION = _WEAK_PREVIEW_STEP.format(call="the same call", proof=WEAK_PREVIEW_PROOF)
 #: The remediation each refusal code carries when its refusal does not state its own.
 REMEDIATIONS = {
     CODE: REMEDIATION,
@@ -144,19 +145,22 @@ def generic_lines_refusal(
     )
 
 
-def is_untyped_refusal(error: BaseException | None) -> bool:
-    """Whether `error`, or the error that it was raised from, is the barrier's refusal of a generic relation or a plain link.
+def causes(error: BaseException | None) -> Iterator[BaseException]:
+    """`error` and the errors it was raised from, each once.
 
-    A writer wraps the barrier's `SemanticWriteError` in its own error type (`NoteError`, `EditError`),
-    and the surface wraps that again, so the code is read down the `__cause__` chain.
+    A writer wraps a refusal in its own error type (`NoteError`, `EditError`, `ObserveMemoryError`), and the surface
+    wraps that again, so a refusal's code is read down the `__cause__` chain.
     """
     seen: set[int] = set()
     while error is not None and id(error) not in seen:
-        if getattr(error, "code", None) in UNTYPED_CODES:
-            return True
         seen.add(id(error))
+        yield error
         error = error.__cause__
-    return False
+
+
+def is_untyped_refusal(error: BaseException | None) -> bool:
+    """Whether `error`, or the error that it was raised from, is the barrier's refusal of a generic relation or a plain link."""
+    return any(getattr(cause, "code", None) in UNTYPED_CODES for cause in causes(error))
 
 
 #: A `## Relations` bullet and a `related:` entry both author a plain link; a body wikilink (a prose
@@ -171,10 +175,12 @@ MAX_LISTED_EDGES = 8
 Weak = Literal["refuse", "list", "skip"]
 
 
-def weak_preview_next_action(edges: Sequence[WeakEdge]) -> str:
+def weak_preview_next_action(
+    edges: Sequence[WeakEdge], proof: str = WEAK_PREVIEW_PROOF, call: str = "the same call",
+) -> str:
     """What a preview that lists these weak relations tells the agent to do next."""
     prose = any(not edge.entities for edge in edges)
-    return WEAK_PREVIEW_NEXT_ACTION + (FALLBACK_PROSE_CLAUSE if prose else "")
+    return _WEAK_PREVIEW_STEP.format(call=call, proof=proof) + (FALLBACK_PROSE_CLAUSE if prose else "")
 
 
 def _edge(writer: str | None, key: str, target: str) -> str:

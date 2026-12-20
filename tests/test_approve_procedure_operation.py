@@ -39,6 +39,7 @@ from evermatter import (
     memory_refs,
     procedure_approval,
     procedure_approval_operation,
+    serving_vault,
     writer_lease,
 )
 from evermatter import server as server_module
@@ -226,7 +227,8 @@ def test_a_stale_version_is_refused_and_names_the_fix(vault, mcp) -> None:
     # No `retry` can name the fix, so the message carries it between the cause and the fate.
     assert refused["error"]["message"] == (
         "The page changed since it was read. "
-        "Read the page again, then approve its current content_hash. Nothing was saved."
+        "Read the page again, then approve its current content_hash. Nothing was saved. "
+        + serving_vault.FAILED_WRITE_RULE
     )
     assert "retry" not in refused["error"]
     assert not ref_directory(vault).exists()
@@ -314,7 +316,7 @@ def test_a_skill_page_path_is_refused_with_the_two_ways_to_switch_a_skill_off(re
 
     assert refused.value.code == "APPROVE_PROCEDURE_INVALID"
     assert "does not switch a skill off" in refused.value.message
-    assert "status whose class is not live" in refused.value.remediation and "pack.disable" in refused.value.remediation
+    assert "`disable-model-invocation: true`" in refused.value.remediation and "pack.disable" in refused.value.remediation
 
 
 def test_the_shared_check_refuses_an_action_that_is_not_an_approval_action() -> None:

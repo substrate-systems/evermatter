@@ -6827,6 +6827,8 @@ class LeaseManager:
         self._store_lease_moving = False
         # A coalesced replica publication holds the handoff; arrivals wait for it instead.
         self._store_publishing = False
+        # Counts releases waiting for a publication step, which then cancels instead of holding their deadline.
+        self._store_release_waiting = 0
         self._store_closed = False
         self._store_released = False
         self._store_condition = threading.Condition(self._lock)
@@ -10134,9 +10136,13 @@ class LeaseManager:
             return False
         started = time.monotonic()
         with self._store_condition:
-            # A coalesced publication finishes within its own deadline.
-            while self._store_publishing and (remaining := deadline - time.monotonic()) > 0:
-                self._store_condition.wait(min(0.05, remaining))
+            # A coalesced publication sees this wait through its `cancelled` and ends its step early.
+            self._store_release_waiting += 1
+            try:
+                while self._store_publishing and (remaining := deadline - time.monotonic()) > 0:
+                    self._store_condition.wait(min(0.05, remaining))
+            finally:
+                self._store_release_waiting -= 1
             if self._store_closed:
                 return True
             if self._store_handoff:
@@ -10912,25 +10918,40 @@ def _invocation_provenance(
     return wrapped
 
 
-def _cloud_read_only_guard(function: Callable[..., Any]) -> Callable[..., Any]:
-    """Refuse writes before intake or the store can take custody of them."""
+def _read_only_guard(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Refuse new work on a read-only vault before intake or the store can take custody of it.
+
+    New work includes a write outside the writer and a call that validates, previews or plans a
+    write (OpenSpec name-the-serving-vault D11); every other read is served. The resolution of a held
+    item is served too, because it completes admitted work (D12).
+    """
     @wraps(function)
     def wrapped(command: Any, *injected: Any, **kwargs: Any) -> Any:
-        from . import cloud_cell
+        from . import serving_vault
 
-        if cloud_cell.cloud_read_only_enabled():
-            from .commands import invocation_writes_outside_writer
+        vault_root = injected[0] if injected else None
+        if serving_vault.frozen(vault_root):
+            from .commands import (
+                invocation_held_here,
+                invocation_previews_write,
+                invocation_resolves_held_item,
+                invocation_writes_outside_writer,
+            )
 
+            if invocation_resolves_held_item(command, kwargs):
+                # Keep-mine or keep-store settles a change that this vault already holds: admitted work (D12).
+                return function(command, *injected, **kwargs)
             if command.name == "edit_memory":
                 from .edit_operations import normalize_edit_surface_arguments
 
                 kwargs = normalize_edit_surface_arguments(kwargs)
-            if not _invocation_reads_only(command, kwargs) or invocation_writes_outside_writer(command, kwargs):
-                raise OpError(
-                    "CLOUD_CELL_READ_ONLY",
-                    "this Evermatter Cloud cell is serving read-only",
-                    "wait for the cell to leave read-only mode, or read instead of write",
-                )
+            if (
+                not _invocation_reads_only(command, kwargs)
+                or invocation_writes_outside_writer(command, kwargs)
+                or invocation_previews_write(command, kwargs)
+            ):
+                # A redeem's kept save and a cancel's held uploads stay on this vault: their refs and ids mean nothing elsewhere.
+                raise serving_vault.refusal(vault_root, held_here=invocation_held_here(command, kwargs))
         return function(command, *injected, **kwargs)
 
     return wrapped
@@ -11382,6 +11403,28 @@ class _WorkerTerminal:
     advisory_ref: str | None
     canonical_request_id: str
     advice: _DeferredAdvice | None = None
+
+
+def late_reply(result: Any) -> Any:
+    """The reply of a save whose request worker left before it released the leaf's `result`, or `result` itself.
+
+    A worker write's store thread returns the leaf's `_WorkerTerminal`, which only the worker turns into a reply
+    (`_worker_write_reply`). A caller that left on an open receipt has no worker, so the receipt stores this
+    reply: the projection of the leaf's result, without advice that nobody runs for it. The reader's own
+    terminal filter releases it, as it releases every stored outcome. None where the projection fails.
+    """
+    if not isinstance(result, _WorkerTerminal):
+        return result
+    try:
+        if result.advice is None:
+            return result.present()
+        advised = dict(result.advice.stored)
+        if "leaf_result" in advised:
+            advised["leaf_result"] = write_advice.fill(advised["leaf_result"], {})
+        return result.advice.present(result.advice.caller_view(advised))
+    except Exception:  # noqa: BLE001 - a projection that fails leaves the receipt without a reply, never with a guess
+        logger.warning("a worker save's late reply could not be projected", exc_info=True)
+        return None
 
 
 _WORKER_WRITE_ROUTE: ContextVar[_WorkerWriteRoute | None] = ContextVar(
@@ -11884,7 +11927,7 @@ def _command_field(command: Any, name: str) -> Any:
 
 
 @_invocation_provenance
-@_cloud_read_only_guard
+@_read_only_guard
 @_busy_write_intake
 @_foreground_command_activity
 @_fixed_projected_command_completion
@@ -12053,10 +12096,10 @@ def invoke_command(
         # stored handle for 600 s after a cancel would hand back a dead job.
         implicit_idempotency_scope = None
         dispatch_command = replace(command, leaf=maintenance_jobs.start_leaf(command, injected, kwargs))
-    if implicit_idempotency_scope is not None and curation_module.continues_when_repeated(
-        command.name, kwargs
+    if implicit_idempotency_scope is not None and (
+        command.name == "manage_packs" or curation_module.continues_when_repeated(command.name, kwargs)
     ):
-        # A continuing action (resume, relocate) advances as far as one call's budget allows, and
+        # A continuing action (resume, relocate, a paused pack install) advances as far as one call's budget allows, and
         # every call carries the same arguments, so the call's own request id joins the scope: a
         # new call runs the next steps instead of replaying the last reply for 600 s, while a
         # retry of one call, the busy and warm-up waits and a vocabulary binding keep a canonical

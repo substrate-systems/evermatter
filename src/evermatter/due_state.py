@@ -95,7 +95,14 @@ from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import call_spans, context_refs, owner_relation_review, page_ids, published_admission
+from . import (
+    call_spans,
+    collection_profiles,
+    context_refs,
+    owner_relation_review,
+    page_ids,
+    published_admission,
+)
 from . import promotions as promotions_module
 from . import review_state as review_state_module
 from .collection_store.preview import (
@@ -1708,8 +1715,11 @@ def _routing_targets(
             continue
         items = [item for item in stored_items if isinstance(item, Mapping) and type(item.get("path")) is str]
         if writer is not None:
-            allowed = writer._allowed_item_keys(
-                manifest.collection_id, [str(item.get("key") or "") for item in items]
+            # Decided once per kind of row: a save routes over every item of every collection, and one
+            # decision per item made each save's reply cost grow with the vault's rows.
+            allowed = writer.released_item_keys(
+                manifest.collection_id, [str(item.get("key") or "") for item in items],
+                facade_profile=collection_profiles.RECORDS_PROFILE.name,
             )
             items = [item for item in items if str(item.get("key") or "") in allowed]
         else:
@@ -1756,8 +1766,9 @@ def visible_claim_items(vault_root: Path, manifest_path: str) -> list[dict[str, 
     from .governance import egress as egress_module
 
     root = Path(vault_root)
-    if selected_writer(root, manifest_path) is not None:
-        return _recompute_claims(root).get(manifest_path, {}).get("items", [])
+    writer = selected_writer(root, manifest_path)
+    if writer is not None:
+        return _store_claim_items(root, writer, manifest_path)
     row = ((_load_shared(root) or {}).get("claims") or {}).get(manifest_path)
     if not isinstance(row, Mapping) or not isinstance(row.get("items"), list):
         return []
@@ -1774,6 +1785,26 @@ def visible_claim_items(vault_root: Path, manifest_path: str) -> list[dict[str, 
         and type(item.get("path")) is str
         and (keep is None or keep(str(item["path"])))
     ]
+
+
+def _store_claim_items(root: Path, writer: Any, manifest_path: str) -> list[dict[str, Any]]:
+    """The items `_recompute_claims(root)` holds for one store collection, read from that collection alone.
+
+    The whole rebuild decides and reads every collection in the store, which made a save's reply cost grow
+    with the vault. This one decides the named collection's visibility as discovery does
+    (`CollectionWriter.released_manifest`) and reads its rows as the rebuild does.
+    """
+    from . import record_formats
+    from . import structured_collections as collections_module
+
+    manifest = writer.released_manifest(manifest_path)
+    if manifest is None or str(manifest.path) != manifest_path or manifest.semantic_profile != "records":
+        return []
+    try:
+        snapshot = record_formats.read_served_snapshot(root, manifest)
+    except (collections_module.CollectionError, OSError, ValueError):
+        snapshot = None
+    return _claim_projection_row(manifest, snapshot)["items"]
 
 
 def _routing_snapshot(
@@ -2053,11 +2084,14 @@ def _schedule_reconcile(
 
     def _run() -> None:
         try:
+            from . import foreground_priority
             from .foreground_activity import background_scope
             from .governance.principal import library_scope
 
-            # An owner-local worker: a request's principal does not cross into this thread.
-            with background_scope(vault_root), library_scope():
+            # An owner-local worker: a request's principal does not cross into this thread. Its
+            # whole-vault audit is a bulk pass; no read waits for it, since a read that notices the gap
+            # only schedules this thread.
+            with background_scope(vault_root), library_scope(), foreground_priority.bulk():
                 reconcile(vault_root, today=today)
         except Exception:  # noqa: BLE001
             # Due state is advisory. Its recovery may be retried by a later read,

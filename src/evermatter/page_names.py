@@ -5,7 +5,8 @@ a KB shorthand keep the meaning they had. Two more spellings now name a page:
 
 * a title, found through the writer resolver (`_default_resolver`): in store mode the resident
   corpus that every commit advances, else `find.shared_resolver`, so a page created a second ago
-  resolves;
+  resolves; a call under a request budget never builds one itself, and refuses with
+  `PageTitlesWarming` when the background build outlasts its short wait;
 * a short id, `<7 base32 of exomem_id>.<4 base32 of the content hash>`: the head names the page and
   survives edits and moves, the tail names the version the caller read.
 
@@ -25,15 +26,18 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    call_spans,
     capabilities,
     find,
     find_corpus,
     lifecycle_statuses,
     memory_refs,
     page_ids,
+    request_budget,
     reserved_paths,
     semantic_contract,
     vault,
+    vault_skills,
     writer_lease,
 )
 from .cli_ops import OpError
@@ -62,6 +66,13 @@ class PageIdentity:
     date: str | None
     id: str
     content_hash: str
+    #: The skill's `name` when the page is a vault skill, whose file name is always `SKILL.md`.
+    skill_name: str | None = None
+
+    @property
+    def write_title(self) -> str:
+        """The name a write receipt gives the page: a skill's own name, since every skill's file title is `SKILL`."""
+        return self.skill_name or self.title
 
     def row(self) -> dict[str, Any]:
         return {"title": self.title, "type": self.type, "date": self.date, "id": self.id}
@@ -90,11 +101,53 @@ def read_identity(root: Path, rel_path: str) -> PageIdentity | None:
         date=str(date) if date else None,
         id=page_ids.page_id(exomem_id, rel_path, digest),
         content_hash=digest,
+        skill_name=skill.name if (skill := vault_skills.recognise(rel_path, frontmatter)) else None,
     )
 
 
 class AmbiguousTitle(OpError):
     """Several pages the caller may see answer one name; the refusal lists up to `MAX_CANDIDATES`."""
+
+
+#: How long a caller waits before it names the page again: the refusal started the one background
+#: build of the title index, which reads every page, so an instant retry would meet the same miss.
+_TITLES_WARMING_RETRY_MS = 5000
+#: How long a call under a request budget waits for the background build of the title index before it
+#: refuses: a small vault's build ends within it, and a large one's never holds a request for its whole run.
+_TITLES_BUILD_WAIT_SECONDS = 3.0
+
+
+class PageTitlesWarming(find.RetrievalIndexWarming):
+    """A call under a request budget named a page by title or short id before the title index was ready.
+
+    The resolver that answers such a name is built from every page of the vault, which a request must
+    not wait for. A subclass, so it keeps the retryable `RETRIEVAL_INDEX_WARMING` code and retry fields
+    and only its message differs; a path or id still names the page at once. The message and details
+    are fixed text and the closed `site`, so the terminal filter has nothing in them to scan.
+    """
+
+    # Declared again: the terminal filter reads each class's own declaration, not an inherited one.
+    fixed_terminal = True
+    MESSAGE = "page titles are not ready yet; retry shortly, or name the page by its path or id"
+    REMEDIATION = (
+        "Retry the call shortly, or name the page by its path or id: those need no title index."
+    )
+
+    def __init__(self) -> None:
+        super().__init__(site="page_names", retry_after_ms=_TITLES_WARMING_RETRY_MS)
+
+
+class PageLookupDeadline(find.RetrievalIndexWarming):
+    """A lookup needs to stop before spending its response allowance."""
+
+    fixed_terminal = True
+    MESSAGE = "The page lookup ran out of time."
+    REMEDIATION = "Retry the same request shortly."
+
+    def __init__(self) -> None:
+        super().__init__(
+            site="page_names", status="temporarily_unavailable", retry_after_ms=_TITLES_WARMING_RETRY_MS
+        )
 
 
 def resolve_reference(root: Path, value: str, *, serve_stale: bool = False) -> str:
@@ -117,10 +170,15 @@ def resolve_reference(root: Path, value: str, *, serve_stale: bool = False) -> s
     return resolved
 
 
+def _spellings_by_root(raw: str) -> tuple[tuple[str, str], ...]:
+    """(root, vault-relative file) for each file that `raw` can name as a path, in the order `resolve_page` tries them."""
+    stem = raw.removesuffix(".md")
+    return tuple((base, candidate) for base in ("", managed_join("")) for candidate in (f"{base}{raw}", f"{base}{stem}.md"))
+
+
 def path_spellings(raw: str) -> tuple[str, ...]:
     """The vault-relative files that `raw` can name as a path, in the order `resolve_page` tries them."""
-    stem = raw.removesuffix(".md")
-    return tuple(candidate for base in ("", managed_join("")) for candidate in (f"{base}{raw}", f"{base}{stem}.md"))
+    return tuple(candidate for _, candidate in _spellings_by_root(raw))
 
 
 def _named_file(root: Path, raw: str, visible: Callable[[str], bool] | None) -> str | None:
@@ -135,15 +193,13 @@ def _named_file(root: Path, raw: str, visible: Callable[[str], bool] | None) -> 
     """
     from .vault_store import read
 
-    spellings = path_spellings(raw)
-    bases = ("", managed_join(""))
     with egress.decide_without_receipt(root):
-        for index, candidate in enumerate(spellings):
+        for base, candidate in _spellings_by_root(raw):
             try:
                 if read.holds_file(root, candidate) and (visible is None or visible(candidate)):
                     # Never the matched `.md` spelling itself: a pooled or evicted original has no file at its
                     # own path, so its companion page matches, and answering that would read the page instead.
-                    return f"{bases[index * len(bases) // len(spellings)]}{raw}"
+                    return f"{base}{raw}"
             except (OSError, ValueError):
                 return None
     return None
@@ -174,13 +230,53 @@ def _default_resolver(root: Path):
     without reading the vault again; `find.shared_resolver` is keyed on the store revision, which
     each commit, derivation slice and registry batch moves, so it rebuilt from every page on
     nearly every save. A corpus that is absent, behind or unproven answers None (no disk build is
-    allowed here), and the shared resolver then answers exactly as it did.
+    allowed here).
+    Under a request budget the call borrows a current index or waits a few seconds for the one
+    background build, and when that has not ended it raises `PageTitlesWarming`: a build reads every page
+    under the resolver lock, so a build inside a request can outlast its budget and hold up every request
+    queued on that lock. Without a budget (the CLI, operations) the shared resolver answers, building when it must.
     """
-    if find_corpus.store_serves(root):
-        resident = find.writer_resolver_snapshot(root, allow_disk=False)
-        if resident is not None:
-            return resident
-    return find.shared_resolver(root)
+    budget = request_budget.current()
+    # A fixed phase label; its one field names the route taken, a count.
+    with call_spans.span("page_names.resolver", {}) as route:
+        stored = find_corpus.store_serves(root)
+        if stored:
+            resident = (
+                find.writer_resolver_snapshot(root, allow_disk=False)
+                if budget is None else semantic_contract.current_store_writer_resolver(root)
+            )
+            if resident is not None:
+                route["resident"] = 1
+                return resident
+        if budget is None:
+            route["shared"] = 1
+            return find.shared_resolver(root)
+        # A file-mode writer snapshot walks every path to prove corpus membership even with disk builds off.
+        borrow = find.borrow_query_resolver if stored else find.borrow_preview_resolver
+        borrowed = borrow(root, schedule_rebuild=False)
+        if borrowed is not None:
+            route["borrowed"] = 1
+            return borrowed
+        wait = min(
+            _TITLES_BUILD_WAIT_SECONDS, budget.remaining(),
+            budget.request.remaining() - request_budget.DELIVERY_RESERVE_SECONDS,
+        )
+        checkpoint = request_budget.current_checkpoint()
+        if checkpoint is not None:
+            wait = min(wait, checkpoint.remaining())
+        if wait <= 0:
+            route["deadline"] = 1
+            raise PageLookupDeadline()
+        if stored and semantic_contract.corpus_context_cache_enabled():
+            built = find.await_store_title_resolver(root, wait)
+        else:
+            built = find.await_query_resolver_build(root, wait)
+        if built is not None:
+            route["awaited"] = 1
+            return built
+        route["warming"] = 1
+        # Never None here: `resolve_page` would answer NOT_FOUND for a page that exists.
+        raise PageTitlesWarming()
 
 
 def _owners_for_head(root: Path, head: str, *, serve_stale: bool) -> dict[str, str]:
@@ -303,6 +399,40 @@ def _ambiguous(root: Path, paths: list[str], field: str, *, named: str) -> Ambig
     )
 
 
+#: How much of a title's slug `may_answer_to` looks for. Any cut that a file name takes keeps more than this.
+_NAME_START = 16
+
+
+def given_names(title: Any, slug: Any) -> tuple[str, ...] | None:
+    """The title and the `slug`, if any, that a save gives the page it adds, for `may_answer_to`; None where it
+    names no title, since the server then chooses one."""
+    if not isinstance(title, str) or not title.strip():
+        return None
+    return (title.strip(), slug) if isinstance(slug, str) and slug else (title.strip(),)
+
+
+def may_answer_to(given: Iterable[str], name: str) -> bool:
+    """Whether the page that a save adds may be the one that the bare `name` names, by its title or its file name.
+
+    `given` holds the title and the `slug`, if any, that the save gives the page. A file name is that slug, or the
+    title's slug or cleaned text, cut to a cap, after an optional date and before an optional number or tag
+    (`vault.resolve_filename_slug`). Which of them a save writes is known only when it lands, so this asks whether
+    `name` holds the start of any of them, and says True when unsure. It cannot tell for a title that has no slug
+    of its own, or one past the cap, whose cut may drop any long word.
+    """
+    whole = vault.slugify_title(name, max_length=0).replace("-", "")
+
+    def may(text: str) -> bool:
+        slug = vault.slugify_title(text, max_length=0)
+        return (
+            vault.title_key(text) == vault.title_key(name)
+            or slug == vault.slugify_title("") or len(slug) > vault.SLUG_MAX_LENGTH
+            or slug.replace("-", "")[:_NAME_START] in whole
+        )
+
+    return any(map(may, given))
+
+
 def prefer_editable(rel_path: str) -> bool:
     """Whether an edit can change the page at `rel_path`: not raw material or navigation."""
     name = rel_path.replace("\\", "/").rsplit("/", 1)[-1]
@@ -320,11 +450,12 @@ def resolve_page(
     field: str = "path",
     serve_stale: bool = False,
     resolver_for: Callable[[], Any | None] | None = None,
+    by_stem: bool = False,
 ) -> str:
     """The path of the page `value` names, as a title or a short id when it is neither a ref nor a path.
 
-    Order: a memory ref; an existing file path, answered as the vault-relative spelling that holds it;
-    a short id; in a read, a path or a bare stem that a moved page left, as a link to it resolves; a
+    Order: a memory ref; an existing file path, answered as the caller's path under the root where it matched,
+    never as the `.md` companion that matched; a short id; in a read, a path or a bare stem that a moved page left, as a link to it resolves; a
     title. A write keeps its value literal, so it never lands on the page that left it. A value that
     names nothing is returned as the path it always was, so today's NOT_FOUND and create-missing
     paths still apply.
@@ -332,8 +463,12 @@ def resolve_page(
     edit) before the call refuses. `field` is the command argument that held `value`, which the
     refusal's retry replaces with the id of the page the caller picks.
     `resolver_for` gives the broad resolver that the title and the no-id short-id steps read. Left out it is
-    `_default_resolver`, which a cold process builds in full, as a write may. A read on a request path passes
-    a lookup that never builds; when it returns None the title stays unresolved, as one that names nothing.
+    `_default_resolver`, which a cold process without a request budget builds in full, as a write may, and
+    which under a budget waits briefly for a background build, then refuses with `PageTitlesWarming`.
+    A caller that passes a lookup which returns None leaves the title unresolved, as one that names nothing.
+    `by_stem` adds one step after the title: a bare file name (no folder) that no title carries names the page
+    whose file has that stem, as a wikilink to it resolves. Only a caller that never creates the page it names
+    may ask for it, because a create would otherwise land on the page that holds the stem.
     """
     root = Path(root)
     raw = str(value or "").strip()
@@ -390,12 +525,19 @@ def resolve_page(
     paths = [
         match.path for match in matches if not reserved_paths.classify_logical(match.path).blocked
     ]
+    named = f"are titled \u201c{raw}\u201d"
+    stem = vault.wikilink_page_key(raw)
+    if not paths and by_stem and stem and "/" not in stem:
+        with egress.decide_without_receipt(root):
+            matches = vault.wikilink_candidates(resolver.candidates_by_key, resolver.stems.get(stem, ()), visible=visible)
+        paths = [match.path for match in matches if not reserved_paths.classify_logical(match.path).blocked]
+        named = f"have the file name \u201c{raw}\u201d"
     if len(paths) > 1 and prefer is not None:
         paths = [path for path in paths if prefer(path)] or paths
     if 1 < len(paths) <= _MAX_CANDIDATES_READ:
         paths = _current(root, paths) or paths
     if len(paths) > 1:
-        raise _ambiguous(root, paths, field, named=f"are titled \u201c{raw}\u201d")
+        raise _ambiguous(root, paths, field, named=named)
     return resolve_reference(root, paths[0] if paths else raw)
 
 
@@ -410,17 +552,14 @@ _RESEMBLANCE_CLOCK_STRIDE = 256
 MIN_CONTAINED_KEY = 3
 
 
-def _titles_nearest(key: str, held: Iterable[str], *, budget_s: float = RESEMBLANCE_BUDGET_S) -> list[str]:
+def _titles_nearest(
+    key: str, held: Iterable[str], *, budget_s: float = RESEMBLANCE_BUDGET_S,
+) -> tuple[list[str], bool]:
     """The held titles that `key` is contained in, shortest first, then those it resembles, best first.
 
-    The resemblances are ranked over the titles that the scan reached within `budget_s`; `_titles_nearest_scan`
-    also says whether it reached them all.
+    The resemblances are ranked over the titles that the scan reached within `budget_s`; the second value says
+    whether it reached them all.
     """
-    return _titles_nearest_scan(key, held, budget_s=budget_s)[0]
-
-
-def _titles_nearest_scan(key: str, held: Iterable[str], *, budget_s: float) -> tuple[list[str], bool]:
-    """`_titles_nearest`'s titles, and whether the resemblance scan reached every held title."""
     titles = list(held)
     containing = sorted(
         (title for title in titles if len(key) >= MIN_CONTAINED_KEY and key in title), key=lambda t: (len(t), t),
@@ -456,7 +595,7 @@ def near_titles(
     near: list[tuple[str, str]] = []
     with egress.decide_without_receipt(root):
         # The value is ranked against titles that the vault holds, so a spelling the vault lacks never decides anything.
-        ranked, complete = _titles_nearest_scan(vault.title_key(raw), resolver.titles, budget_s=budget_s)
+        ranked, complete = _titles_nearest(vault.title_key(raw), resolver.titles, budget_s=budget_s)
         for title in ranked:
             for candidate in vault.wikilink_candidates(
                 resolver.candidates_by_key, resolver.titles[title], title_key=title, visible=visible,
@@ -490,14 +629,15 @@ def resolve_hint(root: Path, value: str) -> str:
     """The path of the one page `value` names as a title or short id, else `value` unchanged.
 
     For a value that only hints (a read page the conversation held): a hint that half-missed is
-    still a hint, so nothing refuses and nothing is said about why it matched no page.
+    still a hint, so nothing refuses and nothing is said about why it matched no page. A request
+    with too little time left to look a title up leaves the hint unresolved the same way.
     """
     raw = str(value or "").strip()
     if memory_refs.names_reference(raw):
         return value
     try:
         return resolve_page(Path(root), raw)
-    except (AmbiguousTitle, ValueError):
+    except (AmbiguousTitle, PageTitlesWarming, PageLookupDeadline, ValueError):
         return value
 
 
@@ -683,13 +823,13 @@ def _name_write(root: Path, reply: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(path, str) and isinstance(paths, list) and paths:
         produced = paths[-1]
     if isinstance(path, str) and path in named:
-        swaps["path"] = {"title": named[path].title, "id": _id_as_written(named[path], after_hash)}
+        swaps["path"] = {"title": named[path].write_title, "id": _id_as_written(named[path], after_hash)}
         moved["path"] = path
     if isinstance(paths, list) and len(named) and all(item in named for item in paths):
         swaps["paths"] = {
             "pages": [
                 {
-                    "title": named[item].title,
+                    "title": named[item].write_title,
                     "id": _id_as_written(named[item], after_hash if item == produced else None),
                 }
                 for item in paths
@@ -698,7 +838,7 @@ def _name_write(root: Path, reply: dict[str, Any]) -> dict[str, Any]:
         moved["paths"] = paths
     if isinstance(source, Mapping) and source.get("path") in named:
         picked = named[source["path"]]
-        swaps["source"] = {"source": {"title": picked.title, "id": picked.id}}
+        swaps["source"] = {"source": {"title": picked.write_title, "id": picked.id}}
         moved["source_path"] = source["path"]
     out = _renamed(reply, swaps)
     summary = out.get("user_summary")
@@ -706,7 +846,7 @@ def _name_write(root: Path, reply: dict[str, Any]) -> dict[str, Any]:
         # The summary names each page once, by the exact path `_user_summary` was given; the longest
         # goes first so that no path is cut by another that is part of it.
         for item in sorted(named, key=len, reverse=True):
-            summary = summary.replace(item, named[item].title)
+            summary = summary.replace(item, named[item].write_title)
         out["user_summary"] = summary
     diagnostics = out.get("diagnostics")
     if moved and isinstance(diagnostics, Mapping):

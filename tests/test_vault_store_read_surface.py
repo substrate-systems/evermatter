@@ -38,6 +38,7 @@ from test_vault_store_readers import EXTERNAL, SENTINEL, restrict_external
 from evermatter import (
     attention,
     commands,
+    context_refs,
     curation,
     derived_receipts,
     epistemic_graph,
@@ -70,6 +71,7 @@ DATA = "Knowledge Base/Records/dataset/readings.csv"
 SECRET = "Knowledge Base/Notes/Secret Log.md"
 DATASET = "Knowledge Base/Records/dataset/_collection.md"
 PLANNING = manifest_path("planning")
+LAMP_SURVEY = "Knowledge Base/Notes/Insights/Lamp Survey.md"
 
 # Each key names one read-only invocation that the registry declares (see `invocation_key`).
 # Each sample reaches that reader, rather than deliberately failing input validation. Media,
@@ -111,6 +113,15 @@ SAMPLES = {
     "observe_memory:assess": {
         "operation": "assess", "path": LAMP, "unit": "oil", "verdict": "confirmed",
         "reason": "The cask count agrees.", "validate_only": True,
+    },
+    # A relocation previews with validate_only: the destination page and the home unit's reference.
+    "observe_memory:move": {
+        "operation": "move", "path": LAMP_SURVEY, "unit_ref": "$oil", "reason": "Keep the claim with the survey.",
+        "validate_only": True,
+    },
+    "observe_memory:embed": {
+        "operation": "embed", "path": LAMP_SURVEY, "unit_ref": "$oil", "reason": "Show the claim in the survey.",
+        "validate_only": True,
     },
     "query_data": {"path": DATA},
     "list_directory": {"path": "Knowledge Base/Notes", "recursive": True},
@@ -346,7 +357,12 @@ OWNER_REFUSALS = {
     "govern_memory:vocabulary-request": "VOCABULARY_AUTHORITY_UNAVAILABLE:",
     "govern_memory:vocabulary-status": "VOCABULARY_AUTHORITY_UNAVAILABLE:",
     "observe_transfer": "CLOUD_GATEWAY_REQUIRED:",
+    # A unit relocates only in a store-mode vault, so file mode refuses its preview; the store answer is the baseline.
+    "observe_memory:move": "UNIT_STORE_MODE_REQUIRED:",
+    "observe_memory:embed": "UNIT_STORE_MODE_REQUIRED:",
 }
+#: The samples whose store answer is their baseline, because file mode refuses them.
+STORE_ONLY = frozenset({"observe_memory:move", "observe_memory:embed"})
 
 
 class ReadSurfaceViolation(AssertionError):
@@ -544,6 +560,11 @@ def comparable(value, *, inbound_links=False, prospective_relationships=False, g
         result["budget"].pop("serialized_chars", None)
     if graph_root is not None and "graph" in result:
         result["graph"] = comparable_graph(graph_root, result["graph"])
+    if result.get("operation") in ("move", "embed") and "transition_token" in result:
+        # Each relocation preview mints a fresh transition id and time, so only the rest of its answer compares.
+        for container in (result, result.get("semantic") or {}):
+            for field in ("transition_token", "transition_hash", "relation_review_hash"):
+                container.pop(field, None)
     if prospective_relationships and "unit_ref" in result:
         # Each preview allocates a fresh ID for its proposed row.
         facts = result["semantic"]["contract_result"]["relation_disposition"]["qualifying_facts"]
@@ -662,6 +683,9 @@ def prepare_sample(root, monkeypatch, request, sample):
         # A published advisory result names the claim page and that page's fingerprint.
         receipt, _fingerprint = prepare_advisory_custody(root, batch_id="b-surface", target_rel=CLAIM)
         arguments["ref"] = derived_receipts.advisory_result_ref(root, receipt)
+    if arguments.get("unit_ref") == "$oil":
+        # The lamp claim's stable name, as a caller that read the page would send it.
+        arguments["unit_ref"] = context_refs.vault_ref(LAMP) + "#oil"
     if arguments.get("expected_hash") == "$hash":
         # A guarded supersede binds to the version that the shared pages wrote above.
         arguments["expected_hash"] = hashlib.sha256((root / arguments["path"]).read_bytes()).hexdigest()
@@ -673,6 +697,38 @@ def prepare_sample(root, monkeypatch, request, sample):
 #: The violation of a read that reads a protected table of the store outside a governed or trusted view (D9,
 #: `store_guard`).
 PROTECTED_READ = "protected read outside a governed or trusted view"
+
+#: Each call into file mode's freshness registry that a store-mode read makes on purpose, keyed by the
+#: called function and the source module and function that call it, with why it reads no stored page's
+#: disk state as truth (3.2). Every other call, and every repair request, is a violation.
+STORE_WITNESSES_ACCEPTED: dict[tuple[str, str], str] = {
+    ("signature_from_stat", "working_set_index.py _page_key"):
+        "keys a file that the store does not own on its stat, as D1 keeps such a file disk-canonical",
+    ("stat_signature", "context_catalogue.py _fold_path"):
+        "stats only a file that the store serves no row for, such as a collection layer's manifest, "
+        "as D1 keeps such a file disk-canonical",
+    ("is_live", "working_set_heat.py fold_external"):
+        "folds the heat of files that the store does not own, as D1 keeps such files disk-canonical; "
+        "the store's own pages fold from its audit trail",
+    ("delta_since", "working_set_heat.py fold_external"):
+        "folds the heat of files that the store does not own, as D1 keeps such files disk-canonical; "
+        "the store's own pages fold from its audit trail",
+}
+
+#: The violation of a store-mode read that consults the freshness registry or asks for a repair.
+FRESHNESS_WITNESS = "file-mode freshness witness or repair"
+
+
+def unaccepted_witnesses(events):
+    """The registry calls on a request thread and the repair requests that no entry above accepts."""
+    calls = [
+        (name, where) for name, where, thread in events["witnesses"] if thread in events["request_threads"]
+    ]
+    calls += [(name, where) for name, where, _thread in events["repairs"]]
+    return [
+        f"{name} from {where}" for name, where in calls
+        if (name, f"{where.split(':', 1)[0]} {where.rsplit(' ', 1)[-1]}") not in STORE_WITNESSES_ACCEPTED
+    ]
 
 
 def store_read_violations(events):
@@ -691,6 +747,8 @@ def store_read_violations(events):
         violations.append("file-mode graph checkpoint read")
     if events["protected_reads"]:
         violations.append(PROTECTED_READ)
+    if unaccepted_witnesses(events):
+        violations.append(FRESHNESS_WITNESS)
     return violations
 
 
@@ -727,6 +785,12 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
                 # Compare full annotations with the store's current structures, not a stale file catalogue.
                 assert lexstore.ensure_fresh(vault)
             assert epistemic_graph.EpistemicGraphIndex(vault).available()
+        if name == "bootstrap":
+            # Its vocabulary section counts pages from the catalogue at the live Knowledge Base
+            # checkpoint, which a service seeds; the store counts its own rows at its revision.
+            kb = vaults.kb_root(vault)
+            freshness.seed(vault, "kb", ((str(path), freshness.stat_signature(path)) for path in find._walk_md(kb)))
+            assert lexstore.ensure_fresh(vault)
         if sample_arguments.get("links"):
             assert vaults.prime_inbound_index(vault, eager=True)
         with scope():
@@ -783,6 +847,12 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
         structure["totals"]["max_depth_seen"] = max((row["depth"] for row in shown), default=0)
         if sample == "adopt_vault:scan-only":
             external["summary"]["totals"] = copy.deepcopy(structure["totals"])
+    if sample in STORE_ONLY:
+        for caller, scope in callers.items():
+            clear_reader_caches(vault)
+            with scope():
+                expected[caller] = comparable(answer(command, vault, arguments, source_schema), inbound_links=links)
+        assert expected["owner"]["mutated"] is False and expected["owner"]["pages"], expected["owner"]
     if sample == "observe_memory:supersede":
         # The store preview binds a stored relationship to its transition token.
         for caller, scope in callers.items():

@@ -821,6 +821,47 @@ def plain_notes(store_thread, count, *, first=0):
         put_page(store_thread, f"{NOTES}/plain-{number}.md", b"A note that binds no original.\n")
 
 
+def test_a_page_that_breaks_its_binding_does_not_send_the_offload_scan_through_every_note(
+        stored, selected_store, store_thread, monkeypatch):
+    """Catches an offload scan that, once any page holds a binding the projection cannot resolve, walks and parses
+    every note on every pass because the candidate read took that page as a stale projection, and a scan that
+    then drops an original whose companion the projection flags while the walk still finds it."""
+    allow(selected_store, stored, 1 << 30)
+    assert media_bindings.recover(stored)
+    originals_rel = unqueued_originals(stored, store_thread, 3)
+    plain_notes(store_thread, 20)
+    # A page that names an original but carries no digest for it.
+    put_page(store_thread, f"{NOTES}/card-a.md", f"---\nevidence_file: {NOTES}/a.json\n---\nA.\n".encode())
+    # A page that names a real original with its digest, but is not that original's companion.
+    data = (stored / originals_rel[0]).read_bytes()
+    put_page(store_thread, f"{NOTES}/card-b.md",
+             (f"---\nevidence_file: {originals_rel[0]}\nbinary_sha256: {hashlib.sha256(data).hexdigest()}\n"
+              f"binary_size: {len(data)}\n---\nB.\n").encode())
+    # A real companion whose recovery reference is malformed: flagged, and still its original's companion.
+    companion = originals_rel[1] + ".md"
+    put_page(store_thread, companion,
+             (stored / companion).read_bytes().replace(b"\n---\n", b"\nstored_object:\n  schema: 1\n---\n", 1))
+    media_bindings.follow_until(stored)
+    with closing(media_jobs.MediaJobStore(stored)._connect(readonly=True)) as conn:
+        assert {path for path, _reason in media_bindings.flagged_pages(conn, limit=10)} == {
+            f"{NOTES}/card-a.md", f"{NOTES}/card-b.md", companion}
+    walked = sorted(snapshot.path.name for snapshot in media_store.bound_originals(stored))
+    pages_read: list[str] = []
+    read_page = reserved_paths.read_generic_bytes
+
+    def reading(vault, rel, *args, **kwargs):
+        pages_read.append(rel)
+        return read_page(vault, rel, *args, **kwargs)
+
+    monkeypatch.setattr(reserved_paths, "read_generic_bytes", reading)
+
+    scanned = sorted(snapshot.path.name for snapshot in media_store._offload_candidates(stored))
+
+    assert scanned == walked == sorted(Path(rel).name for rel in originals_rel)
+    # The walk would read every note; the scan reads none that binds nothing.
+    assert not [rel for rel in pages_read if Path(rel).name.startswith("plain-")]
+
+
 def test_the_offload_scan_reads_only_the_unreferenced_bindings_of_an_archive_with_no_pool(
         stored, selected_store, store_thread, monkeypatch):
     """Catches a scan that walks every note of a store-mode archive, whose projection is current, because the
@@ -1472,6 +1513,43 @@ def test_a_save_of_an_owned_page_can_land_during_the_outside_walk(
     assert (stored / edited).read_bytes() == body
     assert checkpoint_of(stored).complete
     assert media_bindings.head_total(stored).used_bytes == 20
+
+
+def test_the_sweeps_outside_walk_reads_no_page_while_a_request_runs(stored, selected_store, store_thread, monkeypatch):
+    """Defect: every sweep walked the whole managed tree outside its bulk pass, so the walk never waited for requests
+    and slowed each one that ran beside it (GIL)."""
+    import time
+
+    from evermatter import foreground_priority
+
+    allow(selected_store, stored, 100)
+    outside = f"{NOTES}/.outside/original.bin"
+    companion = stored / f"{outside}.md"
+    companion.parent.mkdir()
+    companion.write_bytes(counted_page(outside, 20, "first-version"))
+    assert media_bindings.recover(stored)
+    read_header, first_read = vault_module.read_frontmatter_header, []
+
+    def stamping(*args, **kwargs):
+        first_read.append(time.monotonic())
+        return read_header(*args, **kwargs)
+
+    monkeypatch.setattr(vault_module, "read_frontmatter_header", stamping)
+    running, request_ended = threading.Event(), []
+
+    def request():
+        with foreground_priority.foreground():
+            running.set()
+            time.sleep(0.5)
+            request_ended.append(time.monotonic())
+
+    beside = threading.Thread(target=request, daemon=True)
+    beside.start()
+    assert running.wait(timeout=5)
+    assert media_bindings.check_outside(stored)
+    beside.join(timeout=5)
+
+    assert first_read and first_read[0] >= request_ended[0]
 
 
 def test_an_outside_change_is_counted_when_a_follow_publishes_during_the_walk(

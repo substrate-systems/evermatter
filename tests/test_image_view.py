@@ -19,7 +19,7 @@ from test_upload_endpoint import _ASGIClient
 from evermatter import commands, download_links, server, server_transfer
 
 # Runs in CI's frame-codecs step, the job that installs the pixel decoders.
-pytestmark = pytest.mark.frame_codecs
+pytestmark = [pytest.mark.frame_codecs, pytest.mark.usefixtures("lineage_read_time")]
 pytest.importorskip("PIL")
 
 
@@ -80,6 +80,178 @@ def _call(mcp, operation: dict):
 
     with request_scope(owner_principal(surface="mcp")):
         return asyncio.run(mcp.call_tool(*public_call("read_media", {"operation": operation}), run_middleware=True))
+
+
+def _save_panel(vault, source_schema, tmp_path, monkeypatch, data, claim, *, title="Panel"):
+    from evermatter import client_artifacts
+
+    path = tmp_path / "panel.png"
+    path.write_bytes(data)
+    monkeypatch.setattr(client_artifacts, "stage_artifact", lambda *a, **kw: client_artifacts.StagedArtifact(
+        "panel", path, len(data), hashlib.sha256(data).hexdigest(), "image/png", "panel.png",
+    ))
+    result = commands.op_capture_source(
+        vault, source_schema, title=title, source_kind="session", derivative=claim,
+        files=[{"download_url": "https://example.invalid/panel", "file_id": "panel"}],
+    )
+    [stored] = result["files"]
+    assert stored["outcome"] != "failed", stored
+    assert (vault / stored["stored_path"]).read_bytes() == data
+    assert "verdict" not in json.dumps(result)
+    return stored
+
+
+def _panel(vault, path, left):
+    shown = commands.op_read_media(
+        vault, media="image", path=path, max_side="original", region=[left, 0, 0.5, 1],
+    )
+    [view] = shown.structured_content["images"]
+    return base64.b64decode(shown.content[1].data), view["derivative"]
+
+
+@pytest.mark.usefixtures("owner_scope")
+def test_identical_crops_keep_two_recipes_and_a_retry_keeps_the_first_filing(
+    vault, source_schema, tmp_path, monkeypatch,
+):
+    """Two boxes of a flat image encode to the same PNG. A file-only lookup loses the second citation."""
+    from evermatter import preserve, source_imports, transcript_links
+    from evermatter import vault as pages
+    from evermatter.governance import egress
+
+    original = _flat_png(80, 40)
+    parent = preserve.preserve(
+        vault, scope="Test", category="photo", filename="panel.png", content_stream=io.BytesIO(original), text="Two panels.",
+    )
+    data, left = _panel(vault, parent.path, 0)
+    other, right = _panel(vault, parent.path, 0.5)
+    assert data == other
+
+    def save(claim, **kwargs):
+        return _save_panel(vault, source_schema, tmp_path, monkeypatch, data, claim, **kwargs)
+
+    plain, first, second = save(None), save(left), save(right)
+    assert len({plain["page"], first["page"], second["page"]}) == 3
+    # A revoked parent cannot earn a fresh citation, even with cached proof. A retry keeps its old filing.
+    allowed = egress.release_allows_download
+    monkeypatch.setattr(egress, "release_allows_download", lambda root, path, **kw:
+                        path != parent.path and allowed(root, path, **kw))
+    assert save(left)["page"] == first["page"]
+    denied = save(left, title="Another filing")
+    assert (vault / parent.path).read_bytes() == original
+    receipts = [json.loads(p.read_bytes()) for p in source_imports.receipt_root(vault).glob("*.json")]
+    assert {r["page"] for r in receipts} == {first["page"], second["page"], denied["page"]}
+    for receipt in receipts:
+        claim = receipt["derivative"]
+        fields = pages.parse_frontmatter((vault / receipt["page"]).read_text())[0]
+        assert "derivative" not in fields
+        if receipt["page"] == denied["page"]:
+            assert claim == {**left, "verdict": "declared"} and not fields.get("sources")
+        else:
+            assert claim["verdict"] == "verified" and claim["decoder"]
+            assert fields["sources"] == [transcript_links.link_to(parent.sidecar_path)]
+
+
+@pytest.mark.usefixtures("owner_scope")
+def test_a_parent_citation_cannot_reveal_which_encoding_matched(vault, source_schema, tmp_path, monkeypatch):
+    from evermatter import preserve, source_imports, transcript_links
+    from evermatter import vault as pages
+
+    parent = preserve.preserve(
+        vault, scope="Test", category="photo", filename="sample.png", content_stream=io.BytesIO(_flat_png(80, 40)),
+        text="Two panels.",
+    )
+    data, claim = _panel(vault, parent.path, 0)
+    for payload in (data, _noise_png(40, 40)):
+        result = _save_panel(vault, source_schema, tmp_path, monkeypatch, payload, claim)
+        fields = pages.parse_frontmatter((vault / result["page"]).read_text())[0]
+        assert fields["sources"] == [transcript_links.link_to(parent.sidecar_path)]
+    records = [json.loads(p.read_bytes()) for p in source_imports.receipt_root(vault).glob("*.json")]
+    assert {r["derivative"]["verdict"] for r in records} == {"verified", "declared"}
+
+
+@pytest.mark.usefixtures("owner_scope")
+@pytest.mark.parametrize("reason", ["changed", "missing", "timeout"])
+def test_unavailable_parent_keeps_the_file_without_confirming_a_claim(
+    vault, source_schema, tmp_path, monkeypatch, reason,
+):
+    from evermatter import artifact_recovery, preserve, source_imports
+    from evermatter import vault as pages
+
+    parent = preserve.preserve(
+        vault, scope="Test", category="photo", filename="sample.png", content_stream=io.BytesIO(_flat_png(80, 40)),
+        text="Two panels.",
+    )
+    data, claim = _panel(vault, parent.path, 0)
+    if reason == "changed":
+        (vault / parent.path).write_bytes(_noise_png(80, 40))
+    elif reason == "missing":
+        (vault / parent.path).unlink()
+    else:
+        # Only the optional parent read times out. The new file still has its whole save budget.
+        stage = artifact_recovery.stage
+
+        def delayed(root, path, *args, **kwargs):
+            if path == parent.path:
+                raise TimeoutError
+            return stage(root, path, *args, **kwargs)
+
+        monkeypatch.setattr(artifact_recovery, "stage", delayed)
+    result = _save_panel(vault, source_schema, tmp_path, monkeypatch, data, claim)
+    [receipt] = source_imports.receipt_root(vault).glob("*.json")
+    assert json.loads(receipt.read_bytes())["derivative"] == {**claim, "verdict": "declared"}
+    assert not pages.parse_frontmatter((vault / result["page"]).read_text())[0].get("sources")
+
+
+@pytest.mark.usefixtures("owner_scope")
+@pytest.mark.parametrize(("rebind", "interrupt"), [(False, False), (True, False), (False, True)],
+                         ids=["revoked", "rebound", "recovered"])
+def test_parent_changes_during_publication(vault, source_schema, tmp_path, monkeypatch, rebind, interrupt):
+    from evermatter import preserve, source_imports
+    from evermatter import vault as pages
+    from evermatter.governance import egress
+
+    class Interrupted(BaseException):
+        pass
+
+    original = _flat_png(80, 40)
+    expected_parent = _noise_png(80, 40) if rebind else original
+    parent = preserve.preserve(
+        vault, scope="Test", category="photo", filename="panels.png", content_stream=io.BytesIO(original),
+        text="Two panels.",
+    )
+    data, claim = _panel(vault, parent.path, 0)
+    changed = False
+    allowed = egress.release_allows_download
+    after = pages._after_batch_destination_published
+
+    def release(root, path, **kwargs):
+        return (rebind or not changed or path != parent.path) and allowed(root, path, **kwargs)
+
+    def change_after_receipt(path):
+        nonlocal changed
+        after(path)
+        if not changed and path.parent == source_imports.receipt_root(vault):
+            assert json.loads(path.read_bytes())["derivative"]["verdict"] == "verified"
+            changed = True
+            if rebind:
+                (vault / parent.path).write_bytes(expected_parent)
+            if interrupt:
+                raise Interrupted
+
+    monkeypatch.setattr(egress, "release_allows_download", release)
+    monkeypatch.setattr(pages, "_after_batch_destination_published", change_after_receipt)
+    if interrupt:
+        with pytest.raises(Interrupted):
+            _save_panel(vault, source_schema, tmp_path, monkeypatch, data, claim)
+
+    saved = _save_panel(vault, source_schema, tmp_path, monkeypatch, data, claim)
+    assert changed
+    [receipt_path] = source_imports.receipt_root(vault).glob("*.json")
+    receipt = json.loads(receipt_path.read_bytes())
+    assert receipt["page"] == saved["page"]
+    assert receipt["derivative"] == {**claim, "verdict": "declared"}
+    assert not pages.parse_frontmatter((vault / saved["page"]).read_text())[0].get("sources")
+    assert (vault / parent.path).read_bytes() == expected_parent
 
 
 def test_agent_sees_a_preserved_photo_upright_and_downscaled(served, vault):
@@ -603,6 +775,7 @@ def test_a_view_over_the_clients_image_limit_is_shrunk_and_links_the_original(se
     assert shown["shrunk_to_fit"] is True and max(shown["shown_pixels"]) < 600
     assert len(result.content[1].data) <= limit
     assert shown["original_link"].startswith("https://archive.example/download?grant=")
+    assert 0 < shown["original_link_valid_for_seconds"] <= 900
 
 
 def test_a_view_longer_than_the_clients_pixel_limit_is_shrunk_and_links_the_original(served, monkeypatch):
@@ -974,3 +1147,207 @@ def test_a_view_of_one_page_of_a_file_of_several_says_it_is_not_the_whole_file(s
     [shown] = _call(mcp, {"kind": "image", "path": path, "max_side": "original"}).structured_content["images"]
 
     assert shown["lossy"] is True and "the file holds 3 images; only the first is shown" in shown["lossy_reason"]
+
+
+def _as_client(mcp, client_name: str, calls: list[tuple[str, dict]]) -> list:
+    """Each call's result over a connection whose MCP handshake names `client_name`, as that client's would."""
+    from fastmcp import Client
+    from mcp.types import Implementation
+
+    async def run():
+        async with Client(mcp, client_info=Implementation(name=client_name, version="1.0")) as client:
+            return [await client.call_tool(name, arguments, raise_on_error=False) for name, arguments in calls]
+
+    return asyncio.run(run())
+
+
+def _read(operation: dict) -> tuple[str, dict]:
+    return public_call("read_media", {"operation": operation})
+
+
+def test_claude_code_takes_its_own_measured_row_not_the_claude_one(served, monkeypatch):
+    """Claude Code drops a reply past its stdio line limit and re-encodes a large PNG as JPEG; the claude.ai
+    row would size its tiles past both. Its row is measured, and only within the measured values is the
+    client said to pass images unchanged."""
+    mcp, _client = served
+    topic = ("read_instructions", {"topic": "media.image"})
+
+    [code, claude] = [_as_client(mcp, name, [topic])[0].structured_content["contract"]["client_class"]
+                      for name in ("claude-code", "claude-ai")]
+
+    assert code["name"] == "claude-code" and code["passes_unchanged"] is True
+    assert "Claude Code" in code["source"]["measured"]
+    assert claude["name"] == "claude" and claude["passes_unchanged"] is False
+    assert code["call_bytes"] < claude["call_bytes"] and code["inline_bytes"] < claude["inline_bytes"]
+    # A deployment that raises a limit above the measured one may not claim the measurement for it.
+    monkeypatch.setenv("EVERMATTER_IMAGE_VIEW_INLINE_MAX_BYTES", str(code["inline_bytes"] + 1))
+    raised = _as_client(mcp, "claude-code", [topic])[0].structured_content["contract"]["client_class"]
+    assert raised["passes_unchanged"] is False
+
+
+def test_every_tile_call_for_claude_code_fits_its_measured_limits(served, vault):
+    """The incident: a noise original's tile call for Claude Code passed its stdio line limit and dropped the
+    connection, and its tiles arrived re-encoded as JPEG. Following the refusal's first listed call, then each
+    next_call, every reply line stays under the line limit and every tile under the re-encoding threshold."""
+    import ast
+
+    from evermatter import preserve
+
+    # Round bounds under the client's checked ceilings (the claude-code row's source.measured). The oracle is not
+    # read from the row, so that a row raised past the check fails here.
+    line_limit = 16_000_000  # a message line this long can drop the stdio connection
+    reencoded_above = 500_000  # decoded bytes of one image above which the client may re-encode it
+    mcp, _client = served
+    path = preserve.preserve(
+        vault, scope="Test", category="photo", filename="wall.png", content_stream=io.BytesIO(_noise_png(2600, 2000)),
+        text="A generated image.",
+    ).path
+
+    [refused] = _as_client(mcp, "claude-code", [_read({"kind": "image", "path": path, "max_side": "original"})])
+    message = refused.structured_content["error"]["message"]
+    assert refused.structured_content["error"]["code"] == "IMAGE_NEEDS_TILES"
+    # The first listed call, read from the refusal as an agent reads it.
+    start = message.index("[[")
+    wanted = ast.literal_eval(message[start:message.index("]]", start) + 2])
+    side = int(message.split("larger than one tile of ")[1].split(" px")[0])
+    seen, grid = [], None
+    while wanted:
+        [result] = _as_client(mcp, "claude-code", [_read(
+            {"kind": "image", "path": path, "tile": wanted, "tile_side": side},
+        )])
+        meta = result.structured_content
+        grid = meta["tile_grid"]
+        assert json.loads(result.content[0].text)["store"] == meta["store"]
+        line = json.dumps({
+            "content": [block.model_dump(mode="json", by_alias=True, exclude_none=True) for block in result.content],
+            "structuredContent": meta,
+        }, ensure_ascii=False).encode()
+        assert len(line) < line_limit
+        for entry, block in zip(meta["images"], result.content[1:], strict=True):
+            assert block.mime_type == "image/png" and len(base64.b64decode(block.data)) <= reencoded_above
+            seen.append(entry["tile"])
+        assert "is measured, over stdio, to pass an image within these limits to the model unchanged" in meta["note"]
+        if not meta.get("tiles_not_shown"):
+            if len(seen) < grid["columns"] * grid["rows"]:
+                # The refusal's first listed call is done; the agent asks for the rest of the grid at once.
+                wanted = [[col, row] for row in range(grid["rows"]) for col in range(grid["columns"])
+                          if [col, row] not in seen]
+                continue
+            break
+        wanted = [item["tile"] for item in meta["tiles_not_shown"]]
+
+    assert sorted(map(tuple, seen)) == sorted((c, r) for r in range(grid["rows"]) for c in range(grid["columns"]))
+
+
+def test_the_longest_matching_prefix_picks_the_row_whatever_the_file_order(monkeypatch):
+    """`claude` is a prefix of `claude-code`: with the shorter row listed first, a first-match lookup would size
+    Claude Code's images by the claude.ai row."""
+    from evermatter import image_client_limits
+
+    claude_first = tuple(sorted(image_client_limits.rows(), key=lambda row: row.name != "claude"))
+    monkeypatch.setattr(image_client_limits, "rows", lambda: claude_first)
+
+    assert claude_first[0].name == "claude"
+    assert image_client_limits.for_client("claude-code").name == "claude-code"
+    assert image_client_limits.for_client("Claude-Code-Desktop").name == "claude-code"
+    assert image_client_limits.for_client("claude-ai").name == "claude"
+
+
+def test_readings_in_a_call_s_entries_leave_tiles_out_so_the_whole_reply_stays_within_the_ceiling():
+    """The incident class: a call full of tiles stayed under `call_bytes` by its images alone, but every tile entry
+    carried the page's readings, sent twice (as text and as structured content), and the reply passed the client's
+    ceiling and dropped its connection."""
+    from types import SimpleNamespace
+
+    from evermatter import commands, image_view, record_page
+
+    call_bytes = 8_000_000
+    tiles = [(column, 0) for column in range(5)]
+    items = [
+        SimpleNamespace(data=b"x" * 1_000_000, path="p.png", part=SimpleNamespace(tile=tile, box=(0, 0, 1, 1)))
+        for tile in tiles
+    ]
+    # Quotes and backslashes weigh more in the text block, which holds the entry's JSON as an escaped string.
+    entries = [{"tile": list(tile), "readings": ['"\\ü' * 150_000]} for tile in tiles]
+    result = image_view.Shown(items, [], "time", (image_view.SkippedTile((9, 9), (0, 0, 1, 1), 5, False),))
+
+    fitted, kept = commands._fit_reply_text(result, entries, call_bytes)  # noqa: SLF001 - the reply fit has no other door
+
+    assert 1 <= len(kept) < len(tiles) and len(fitted.images) == len(kept)
+    # The reply as the client receives it: the text block and the structured content, serialized together.
+    sent = json.dumps({
+        "content": [{"type": "text", "text": json.dumps({"images": kept}, ensure_ascii=False)}],
+        "structuredContent": {"images": kept},
+    }, ensure_ascii=False).encode()
+    assert sum(image_view.wire_bytes(item.data) for item in fitted.images) + len(sent) < call_bytes
+    # The left-out tiles come back in request order, before the one that was already left out.
+    assert [skipped.tile for skipped in fitted.tiles_not_shown] == tiles[len(kept):] + [(9, 9)]
+    assert fitted.not_shown_reason == "size_and_time"
+    # Empty readings must not displace a tile when the images fit exactly in what the wrapper leaves.
+    bare = [{"tile": list(tile), "readings": []} for tile in tiles[:3]]
+    exact = sum(image_view.wire_bytes(item.data) for item in items[:3]) + record_page.wrapper_reserve()
+    whole, same = commands._fit_reply_text(image_view.Shown(items[:3], []), bare, exact)  # noqa: SLF001
+    assert len(whole.images) == 3 and same == bare
+
+    # A third image fits before the two copies of the serving vault are counted.
+    tight = sum(image_view.wire_bytes(item.data) for item in whole.images) + 32
+    fitted, kept = commands._fit_reply_text(whole, bare, tight)
+    assert len(fitted.images) == len(kept) == 2
+
+
+@pytest.mark.parametrize("tile", [[0, 0], [1.5, 0], [[1.5, 0]]])
+def test_a_malformed_tile_is_told_the_tile_form_not_a_bare_type_error(served, tile):
+    """An agent that sent a flat pair or a fractional tile read only "Input should be a valid list" and gave up."""
+    mcp, _client = served
+
+    error = _call(mcp, {"kind": "image", "path": "Photos/any.png", "tile": tile}).structured_content["error"]
+
+    assert "[column, row] pairs of whole numbers" in error["message"] and "tile_grid" in error["message"]
+
+
+def test_a_refusal_mints_its_link_after_it_frees_the_decode_slot(tiling, vault, monkeypatch):
+    """On a Cloud cell the link stages the original; made while the decode slot was held, it made every other image
+    read on the cell wait behind that staging."""
+    from evermatter import image_view, preserve
+
+    _path_kind, mcp = tiling
+    path = preserve.preserve(
+        vault, scope="Test", category="photo", filename="slot.png", content_stream=io.BytesIO(_noise_png(1000, 700)),
+        text="A generated image.",
+    ).path
+    held_while_linking: list[bool] = []
+    real = image_view.original_link
+    monkeypatch.setattr(
+        image_view, "original_link",
+        lambda *args, **kwargs: (held_while_linking.append(image_view._DECODE.locked()), real(*args, **kwargs))[1],  # noqa: SLF001 - the slot is the subject
+    )
+
+    refused = _call(mcp, {"kind": "image", "path": path, "max_side": "original"}).structured_content["error"]
+
+    assert refused["code"] == "IMAGE_NEEDS_TILES"
+    assert held_while_linking == [False]
+
+
+def test_an_original_scale_refusal_past_one_call_offers_the_link_a_tile_reply_offers(tiling, vault):
+    """The first refusal of a large original sent the agent to tiles or a download only; the tile reply for the
+    same original carried the link for the person. Both now give it, and both say what is and is not measured."""
+    from evermatter import preserve
+
+    _path_kind, mcp = tiling
+    path = preserve.preserve(
+        vault, scope="Test", category="photo", filename="link.png", content_stream=io.BytesIO(_noise_png(1000, 700)),
+        text="A generated image.",
+    ).path
+
+    refused = _call(mcp, {"kind": "image", "path": path, "max_side": "original"}).structured_content["error"]
+    [first] = _call(mcp, {"kind": "image", "path": path}).structured_content["images"]
+    reply = _call(mcp, {"kind": "image", "path": path, "tile": [[0, 0]], "tile_side": first["tile_grid"]["side"]})
+
+    assert refused["code"] == "IMAGE_NEEDS_TILES"
+    assert "https://archive.example/download?grant=" in refused["message"]
+    assert "valid for" in refused["message"]
+    assert reply.structured_content["original_link"].startswith("https://archive.example/download?grant=")
+    assert 0 < reply.structured_content["original_link_valid_for_seconds"] <= 900
+    # No row measures this client: the reply may not promise the model sees the PNG as sent.
+    note = reply.structured_content["note"]
+    assert "lossless PNG" in note and "may re-encode" in note and "download_files(pages=" in note

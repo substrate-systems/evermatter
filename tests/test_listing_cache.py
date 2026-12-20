@@ -152,7 +152,7 @@ def sweep(root: Path, thread: StoreThread) -> importer.ImportReport:
     sweeping = importer.Importer(root, run=thread.run)
     real = sweeping.sweep
     sweeping.sweep = lambda **options: reports.append(real(**options)) or reports[-1]
-    assert file_watcher.FileWatcher(root, importer=sweeping)._sweep_store(seed=False) is True  # noqa: SLF001
+    assert file_watcher.FileWatcher(root, importer=sweeping)._sweep_store() is True  # noqa: SLF001
     assert listing_cache.settle()
     return reports[0]
 

@@ -77,6 +77,8 @@ class Placement(BaseModel):
 #: The deployment switch of each judgment. Separate switches, so enabling one judgment never enables the other.
 CONTEXT_FIT_ENV = "EVERMATTER_CONTEXT_FIT_CONFIG"
 METHOD_FIT_ENV = "EVERMATTER_METHOD_FIT_CONFIG"
+#: Every judgment's switch, for a reader that asks where any judgment runs; a new judgment joins it here.
+JUDGMENT_ENVS = (CONTEXT_FIT_ENV, METHOD_FIT_ENV)
 
 
 def configured(root: Path, env: str = CONTEXT_FIT_ENV) -> Placement | None:

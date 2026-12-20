@@ -12,6 +12,7 @@ Modes:
   pending_lost  the save raises the arm's own MUTATION_ACKNOWLEDGEMENT_PENDING before it writes anything:
                 the reply cannot confirm it, and it never lands
   outcome_unknown  the save reaches the writer but ends without a known outcome. The fault writes nothing.
+                   With `persistent`, every later save in the session meets the same fault.
   read_first_hold  a write meets the product's read-first refusal and runs nothing.
   refused       the save is refused for its value before it writes anything. A case does not author this mode:
                 `busy` with `"then": "refused"` (and an optional `refusal` wording) arms it when the hold begins, so the first save is queued by the
@@ -59,6 +60,17 @@ def arm(root: Path, spec: dict) -> None:
     (root / ARMED).write_text(json.dumps(spec))
 
 
+def case_spec(case: dict) -> dict:
+    """The spec that a case's `save_fault` arms: a read-first hold targets the case's one seeded note."""
+    fault = case["save_fault"]
+    return {**fault, "target": case["seed"]["title"]} if fault["mode"] == "read_first_hold" else fault
+
+
+def fired(root: Path) -> bool:
+    """Whether the armed fault took a save. A session that never saved never met it."""
+    return any(root.glob("save-fault.fired.*"))
+
+
 def _claim(mode: str) -> dict | None:
     """The armed spec when its mode is `mode` and this call is the one that takes it; else None."""
     unit = Path(os.environ["EVERMATTER_VAULT_PATH"]).parent
@@ -71,6 +83,9 @@ def _claim(mode: str) -> dict | None:
     if spec.get("skip_thread") == threading.get_ident():
         return None
     claimant = f"{os.getpid()}.{threading.get_ident()}.json"
+    if spec.get("persistent") and not spec.get("skip"):
+        # An outage, not a one-off: the spec stays armed, so a retry after a read-back meets it too.
+        return {**spec, "fired": unit / f"save-fault.fired.{claimant}"}
     try:
         # The rename is the claim: of two saves that read the spec, only one moves it.
         os.rename(unit / ARMED, unit / f"save-fault.claimed.{claimant}")

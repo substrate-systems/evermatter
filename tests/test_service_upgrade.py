@@ -348,7 +348,7 @@ def test_operator_waits_out_a_store_migration_within_its_stated_bound(
     from evermatter import service_upgrade
 
     _fake_clock(monkeypatch, service_upgrade)
-    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda: 10.0)
+    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda _status=None: 10.0)
     target = {"python": sys.executable, "version": "9.9.9"}
     transition = "store-transition"
     polls = 0
@@ -380,7 +380,7 @@ def test_operator_reports_store_migration_progress_on_stderr(
     from evermatter import service_upgrade
 
     _fake_clock(monkeypatch, service_upgrade)
-    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda: 10.0)
+    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda _status=None: 10.0)
     target = {"python": sys.executable, "version": "9.9.9"}
     transition = "store-transition"
     polls = 0
@@ -417,7 +417,7 @@ def test_operator_timeout_after_the_store_migration_bound_names_status_and_resum
     from evermatter import service_upgrade
 
     _fake_clock(monkeypatch, service_upgrade)
-    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda: 10.0)
+    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda _status=None: 10.0)
     monkeypatch.setattr("evermatter.service_manager.cold_start_window", lambda: 1.0)
     target = {"python": sys.executable, "version": "9.9.9"}
     transition = "store-transition"
@@ -1110,6 +1110,116 @@ def test_mirror_install_uses_the_hashed_export_instead_of_direct_downloads(tmp_p
         [target["python"], "-I", "-c", "from importlib.metadata import version; assert version('fixture-dep') == '1'"],
         check=True,
     )
+
+
+@pytest.mark.parametrize("kind", ["path", "relative", "namespace", "finder"])
+def test_rollback_refuses_a_wheel_that_imports_from_outside_the_copy(tmp_path: Path, kind: str) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "dependency.py").write_text("value = 1")
+    files = {"external.pth": os.fsencode(source) + b"\n"}
+    if kind == "relative":
+        files = {"external.pth": b"../../../../source\n"}
+    if kind == "finder":
+        files = {
+            "external.pth": b"import bridge\n",
+            "bridge.py": (
+                "import sys, importlib.util\n"
+                "class Finder:\n"
+                "    def find_spec(self, name, path, target=None):\n"
+                "        if name == 'dependency':\n"
+                f"            return importlib.util.spec_from_file_location(name, {str(source / 'dependency.py')!r})\n"
+                "sys.meta_path.append(Finder())\n"
+            ).encode(),
+        }
+    if kind == "namespace":
+        files = {
+            "external.pth": b"import bridge\n",
+            "bridge.py": (
+                "import sys, types\n"
+                "pkg = sys.modules['sample_namespace'] = types.ModuleType('sample_namespace')\n"
+                f"pkg.__path__ = [{str(source)!r}]\n"
+            ).encode(),
+        }
+    wheel = _wheel(tmp_path / "exomem-9.9.9-py3-none-any.whl", files=files)
+    python = tmp_path / "launcher/bin/python"
+    scratch = tmp_path / "runtime/scratch"
+    scratch.mkdir(parents=True)
+    subprocess.run(["uv", "venv", "--python", sys.executable, python.parents[1]], check=True)
+    subprocess.run(["uv", "pip", "install", "--offline", "--python", python, wheel], check=True)
+    statement = "from sample_namespace import dependency" if kind == "namespace" else "import dependency"
+    subprocess.run([python, "-I", "-B", "-c", statement], check=True)
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", ROOT / "scripts/launcher_rollback.py", "prepare", python,
+         scratch / "image", "record", "reserve", "unattended.XXXXXX"], capture_output=True, text=True,
+    )
+    message = "unsupported package finder" if kind == "finder" else "external package"
+    assert result.returncode and message in result.stderr
+
+
+def test_rollback_restores_the_installed_set_after_its_mirror_disappears(tmp_path: Path) -> None:
+    """A same-version replacement survives a pin-based reinstall even when the freeze matches."""
+    mirror = tmp_path / "mirror"
+    wheels = tmp_path / "wheels"
+    _wheel(mirror / "exomem-9.9.9-py3-none-any.whl", files={"evermatter/build": b"original"})
+    _wheel(mirror / "local_dep-2-py3-none-any.whl", name="local-dep", version="2",
+           files={"resume_module.py": b"value = 7\n"})
+    _wheel(wheels / "fixture_dep-1-py3-none-any.whl", name="fixture-dep", version="1")
+    replacement = _wheel(tmp_path / "incoming/exomem-9.9.9-py3-none-any.whl",
+                         files={"evermatter/build": b"replacement"})
+    launcher = tmp_path / "launcher/bin/python"
+    runtime = tmp_path / "runtime"
+    scratch = runtime / "scratch"
+    scratch.mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("UV_")}
+    env.update(
+        UV_CACHE_DIR=str(tmp_path / "cache"), UV_CONFIG_FILE=str(mirror / "uv.toml"), UV_NO_INDEX="1",
+        VENV_PYTHON=str(launcher), ACTIVE_PYTHON=sys.executable, SCRIPT_DIR=str(ROOT / "scripts"),
+        RUNTIME_DIR=str(runtime), UNATT_SCRATCH=str(scratch), UNATT_ROLLBACK_VERSION="9.9.9",
+        ROLLBACK_SET=str(runtime / "unattended-rollback.txt"), PROFILE="lean",
+    )
+
+    def run(*args: str | Path) -> str:
+        return subprocess.check_output(args, cwd=tmp_path, env=env, text=True, timeout=30)
+
+    def rollback(script: str) -> str:
+        return run("bash", "-ec", 'set -o pipefail; source "$SCRIPT_DIR/_service-common.sh"; '
+                   'source "$SCRIPT_DIR/_unattended-upgrade.sh"; ' + script)
+
+    (mirror / "uv.toml").write_text("offline = true\n")
+    run("uv", "venv", "--python", sys.executable, launcher.parents[1])
+    run("uv", "pip", "install", "--python", launcher, "--find-links", mirror, "--find-links", wheels,
+        "exomem", "local-dep", "fixture-dep")
+    original = run("uv", "pip", "freeze", "--python", launcher)
+    env["UNATT_IMAGE"] = rollback(
+        'unattended_prepare_rollback; unattended_image publish "$UNATT_SCRATCH" "$RUNTIME_DIR"; echo "$UNATT_IMAGE"'
+    ).strip()
+    run("uv", "pip", "install", "--python", launcher, "--reinstall", "--exact", replacement)
+    build = next(launcher.parents[1].glob("lib/python*/site-packages/evermatter/build"))
+    assert build.read_bytes() == b"replacement"
+    extra = launcher.with_name("forward-extra")
+    extra.touch()
+    for folder in (mirror, wheels, replacement.parent, tmp_path / "cache"):
+        shutil.rmtree(folder)
+    env["PROFILE"] = "standard"
+    # Interrupt the run between directory exchange and the receipt. Resume must never swap back.
+    rollback('unattended_image restore "$RUNTIME_DIR" "$UNATT_IMAGE"')
+    assert rollback('unattended_image check "$RUNTIME_DIR" "$UNATT_IMAGE"').strip() == "restored"
+    # Even initializing the forward cache now fails.
+    (tmp_path / "cache").touch()
+    rollback("unattended_install_rollback")
+    del env["UV_CONFIG_FILE"]
+    (tmp_path / "cache").unlink()
+    assert run("uv", "pip", "freeze", "--python", launcher) == original
+    assert build.read_bytes() == b"original" and not extra.exists()
+    # An interrupted first start can leave new bytecode next to unchanged installed sources.
+    run(launcher, "-I", "-c", "import resume_module")
+    [cache] = build.parents[1].glob("__pycache__/resume_module.*.pyc")
+    interrupted = cache.with_name(cache.name + ".123")
+    interrupted.write_bytes(b"partial")
+    assert rollback('unattended_image check "$RUNTIME_DIR" "$UNATT_IMAGE"').strip() == "restored"
+    assert not cache.exists() and not interrupted.exists()
+    run(launcher, "-I", "-B", "-c", "import resume_module; assert resume_module.value == 7")
 
 
 def test_a_mirror_set_only_in_uv_toml_installs_the_hashed_export(tmp_path, monkeypatch, capsys):

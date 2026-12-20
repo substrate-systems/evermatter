@@ -14,7 +14,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
 
-from . import call_spans, date_precision, recall_timing, temporal
+from . import call_spans, date_precision, project_membership, recall_timing, temporal
 
 if TYPE_CHECKING:
     from .note_types import Basis
@@ -85,11 +85,19 @@ class ParsedPage:
     frontmatter_valid: bool = True
     # Parser-owned root lets canonical membership retain portable storage bindings.
     vault_root: Path | None = None
+    frontmatter_limit_hit: bool = False
 
     @property
     def page_type(self) -> str | None:
         t = self.frontmatter.get("type")
         return str(t) if t else None
+
+    @property
+    def listed_type(self) -> str | None:
+        """The type a type filter matches: `page_type`, or the skill note type for a skill page that declares none."""
+        from . import vault_skills
+
+        return self.page_type or vault_skills.implied_type(self.rel_path, self.frontmatter)
 
     # A parsed page is shared across callers, and each admits the note-type overlay for itself, so
     # every role-based reading takes the caller's basis. A graph build or a search request builds it
@@ -100,13 +108,7 @@ class ParsedPage:
         t = self.page_type
 
         def _project_or_projects() -> str | None:
-            if proj := fm.get("project"):
-                return str(proj)
-            if projects := fm.get("projects"):
-                if isinstance(projects, list) and projects:
-                    return ",".join(str(p) for p in projects)
-                return str(projects)
-            return None
+            return ",".join(project_membership.page_projects(fm)) or None
 
         if t == "production-log":
             return str(fm["medium"]) if fm.get("medium") else None
@@ -420,11 +422,28 @@ def _format_timestamp(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
+def parse_timestamp(text: object) -> int | None:
+    """The seconds a `_format_timestamp` value names, or None for any other value. Its inverse, kept beside it."""
+    if not isinstance(text, str):
+        return None
+    parts = text.split(":")
+    if len(parts) not in (2, 3) or not all(part.isascii() and part.isdigit() for part in parts):
+        return None
+    if any(int(part) >= 60 for part in parts[1:]):
+        return None
+    total = 0
+    for part in parts:
+        total = total * 60 + int(part)
+    return total
+
+
 #: What a page can lend to another page's hit: its text (excerpt, matched passage and part, transcript
-#: time) or its scene frame. Each `Hit` field that can be lent names its role in its field metadata.
+#: time), its scene frame, or its path as the superseded page that led to the hit. Each `Hit` field that
+#: can be lent names its role in its field metadata.
 LENT_TEXT = "text"
 LENT_FRAME = "frame"
-LENT_ROLES = frozenset({LENT_TEXT, LENT_FRAME})
+LENT_PATH = "path"
+LENT_ROLES = frozenset({LENT_TEXT, LENT_FRAME, LENT_PATH})
 
 
 @dataclass
@@ -471,6 +490,9 @@ class Hit:
     transcript_ts: float | None = field(default=None, metadata={"lent": LENT_TEXT})
     status: str | None = None
     superseded_by: list[str] = field(default_factory=list)
+    #: How a keyword hit that does not hold the query literally came to be in the answer (see `match`).
+    match_kind: str | None = None
+    successor_of: str | None = field(default=None, metadata={"lent": LENT_PATH})
     activation: float | None = None
     usage_boost_applied: float | None = None
     graph_provenance: GraphProvenance | None = None
@@ -541,6 +563,17 @@ class Hit:
                 # `excerpt` is the one lendable field with no default: it clears to empty.
                 setattr(self, spec.name, "" if spec.default is dataclasses.MISSING else spec.default)
 
+    @property
+    def match(self) -> dict[str, str] | None:
+        """Why a keyword hit that does not hold the query literally is here; None for any other hit.
+
+        `partial` is a page that BM25 ranked on some of the query's words. `successor` is the current
+        version of the superseded page `of`, which is the page that matched.
+        """
+        if self.match_kind is None:
+            return None
+        return {"kind": self.match_kind, **({"of": self.successor_of} if self.successor_of else {})}
+
     def as_dict(self) -> dict:
         out: dict = {
             "path": self.path,
@@ -586,6 +619,8 @@ class Hit:
             out["status"] = self.status
         if self.superseded_by:
             out["superseded_by"] = self.superseded_by
+        if self.match is not None:
+            out["match"] = self.match
         if self.matched_units is not None:
             out["matched_units"] = self.matched_units
             if self.matched_units_truncated:
@@ -668,6 +703,8 @@ class Hit:
             out["status"] = self.status
         if self.superseded_by:
             out["superseded_by"] = self.superseded_by
+        if self.match is not None:
+            out["match"] = self.match
         if self.matched_units is not None:
             out["matched_units"] = self.matched_units
             if self.matched_units_truncated:
@@ -962,6 +999,7 @@ class FindTimings:
         self._t0 = time.perf_counter()
         self._request_trace = recall_timing.CURRENT.get()
         self.stages = StagesTable()
+        self._skill_counts: dict[str, int] = {}
         self.cache: dict[str, Any] = {"enabled": False, "hit": False}
         self.profile: dict[str, Any] = {}
         # Every span's (start, end). `unattributed_ms` merges these rather than
@@ -1087,7 +1125,22 @@ class FindTimings:
             # ledger keeps its existing name bound; spans are inclusive timings.
             # Off the MCP path record_span is a no-op.
             call_spans.record_span(f"recall.{name}", elapsed, ledger_fields)
+            if name == "working_set.skills" and measured:
+                for key in call_spans.SKILL_VIEW_FIELDS:
+                    if key in measured:
+                        self._skill_counts[key] = self._skill_counts.get(key, 0) + int(measured[key])
             entry.update(fields)
+
+    def activation_spans(self) -> list[dict[str, Any]]:
+        """Keep the same view counts on the host log for REST, which has no MCP ledger span."""
+        spans = []
+        for name, stage in self.stages.items():
+            if "ms" in stage:
+                span = {"name": name, "ms": stage["ms"]}
+                if name == "working_set.skills" and self._skill_counts:
+                    span["fields"] = dict(self._skill_counts)
+                spans.append(span)
+        return spans
 
     def mark_source(self, name: str, source: str) -> None:
         """Declare, from inside an open span, where that stage answered from.

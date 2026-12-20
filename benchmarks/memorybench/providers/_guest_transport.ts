@@ -595,7 +595,7 @@ export async function postExomem<T>(
         headers: {
           authorization: `Bearer ${service.bearer_token}`,
           "content-type": "application/json",
-          ...(typeof requestId === "string" ? { "x-exomem-request-id": requestId } : {}),
+          ...(typeof requestId === "string" ? { "x-exomem-request-id": requestId, "x-evermatter-request-id": requestId } : {}),
           ...(typeof idempotencyKey === "string" ? { "idempotency-key": idempotencyKey } : {}),
         },
         body: bytes,

@@ -179,7 +179,7 @@ def test_annotations_follow_the_effect_of_each_tool(build) -> None:
     for name in ("edit_record", "edit_plan_item", "manage_memory"):
         hints = annotations[name]
         assert (hints.read_only_hint, hints.destructive_hint) == (False, True)
-        assert hints.open_world_hint is False
+        assert hints.open_world_hint is (name == "manage_memory")  # it refreshes connected sources and delivers lists
 
 
 @pytest.mark.parametrize("name", sorted(GROUPED | RETIRED))
@@ -323,7 +323,7 @@ def test_an_operation_the_door_does_not_carry_is_refused_before_the_writer_is_co
 
     refusal = _session(mcp, scenario)
 
-    assert set(refusal) == {"error"}, refusal
+    assert set(refusal) == {"error", "store"}, refusal
     assert right_door in refusal["error"]["message"] or "operation" in refusal["error"]["message"]
     assert seams.dispatched == []
     assert len(seams.coordinator) == coordinator_after_build

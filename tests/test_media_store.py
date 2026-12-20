@@ -16,6 +16,10 @@ from test_agent_upload_handoff import _post, _prepare
 from test_agent_upload_handoff import upload_env as upload_env
 from test_cloud_upload_bridge import LOGIN_A, _mcp_origin, _run, _ticket, _tool, _upload_origin
 from test_cloud_upload_bridge import cell as cell
+from test_cloud_upload_sessions import DATA as SESSION_DATA
+from test_cloud_upload_sessions import SESSIONS_URL, _open_request, _SessionGateway
+from test_cloud_upload_sessions import _prepare as _prepare_session
+from test_cloud_upload_sessions import session_cell as session_cell
 from test_connector_boundary import configured_boundary as configured_boundary
 from test_governance_egress import _reset_governance_caches, write_rule, write_scope
 
@@ -2789,6 +2793,37 @@ def test_a_prepared_ticket_checks_a_lower_allowance_before_reading_the_upload(va
     assert response.json()["code"] == "MEDIA_ALLOWANCE_EXCEEDED"
 
 
+def test_a_resumable_session_that_the_allowance_cannot_fit_is_refused_when_it_opens(
+        vault, selected_store, session_cell):
+    """Catches a resumable upload that the allowance check skips: its parts would arrive before any refusal.
+
+    The open answers busy while a census confirms the figure, then refuses; the ticket stays usable.
+    """
+    import httpx
+
+    key, app, _ = session_cell
+    used = _recorded_by_a_batch(vault)
+    values, config = selected_store
+    descriptor = _run(app, lambda client: _prepare_session(client, key, len(SESSION_DATA)))
+    assert "token" in descriptor, descriptor
+
+    def open_session():
+        with httpx.Client(transport=_SessionGateway(key, app)) as client:
+            return client.post(SESSIONS_URL, headers=_open_request(descriptor["token"], SESSION_DATA))
+
+    config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": used + len(SESSION_DATA) - 1}}}))
+    busy = open_session()
+    assert busy.status_code == 503, busy.text
+    _await_upload_census(vault)
+    refused = open_session()
+    assert refused.status_code == 413, refused.text
+    assert refused.json()["code"] == "MEDIA_ALLOWANCE_EXCEEDED"
+
+    config.write_text(json.dumps({"vaults": {str(vault): values}}))
+    opened = open_session()
+    assert opened.status_code == 201, opened.text
+
+
 def test_allowance_rechecks_a_new_upload_before_publishing_and_keeps_protection(vault: Path, selected_store, monkeypatch):
     from evermatter import media_jobs, media_store
 
@@ -5151,6 +5186,28 @@ def test_the_drain_stops_when_an_owners_write_takes_the_room_below_the_growth_th
 
     assert originals.original_state(vault, first).state == "cached"
     assert originals.original_state(vault, second).state == "evicted"
+
+
+def test_read_only_drain_reaches_cache_fills_after_a_page_of_deferred_originals(vault, selected_store, monkeypatch):
+    from evermatter import media_store
+
+    first, second = _stored(vault, "first", 300), _stored(vault, "second", 300)
+    assert media_store.evict(vault, first) and media_store.evict(vault, second)
+    _retained(selected_store, vault)
+    monkeypatch.setattr(shutil, "disk_usage", _volume(10_000, 1_000, first, second))
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    monkeypatch.setattr(media_store, "_EVICTION_BATCH", 1)
+    hydrate = media_store.hydrate_evicted
+
+    def defer_source(root, path):
+        if path == first:
+            raise media_store.MediaStoreError(media_store.RESTORE_READ_ONLY_CODE, "custody must wait")
+        return hydrate(root, path)
+
+    monkeypatch.setattr(media_store, "hydrate_evicted", defer_source)
+    assert media_store.drain_step(vault) == 0
+    assert media_store.drain_step(vault) == 1
+    assert not first.exists() and second.exists()
 
 
 def test_the_drain_leaves_a_busy_hydration_slot_to_the_owner(vault: Path, selected_store, monkeypatch):

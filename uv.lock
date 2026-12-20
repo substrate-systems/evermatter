@@ -960,7 +960,7 @@ wheels = [
 
 [[package]]
 name = "evermatter"
-version = "0.245.0" # x-release-please-version
+version = "0.252.0" # x-release-please-version
 source = { editable = "." }
 dependencies = [
     { name = "aiofile" },
@@ -1178,7 +1178,7 @@ requires-dist = [
     { name = "sse-starlette", specifier = ">=3.4,<4" },
     { name = "striprtf", marker = "extra == 'media-cpu'", specifier = ">=0.0.33" },
     { name = "textual", marker = "extra == 'tui'", specifier = ">=5.0" },
-    { name = "tokenizers", marker = "extra == 'embeddings-onnx'", specifier = ">=0.20" },
+    { name = "tokenizers", marker = "extra == 'embeddings-onnx'", specifier = ">=0.20,<1" },
     { name = "torch", marker = "(sys_platform == 'linux' and extra == 'embeddings') or (sys_platform == 'win32' and extra == 'embeddings')", specifier = ">=2.12", index = "https://download.pytorch.org/whl/cu132" },
     { name = "torch", marker = "(sys_platform == 'linux' and extra == 'nli') or (sys_platform == 'win32' and extra == 'nli')", specifier = ">=2.12", index = "https://download.pytorch.org/whl/cu132" },
     { name = "torch", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'embeddings'", specifier = ">=2.12" },
@@ -1203,7 +1203,7 @@ dev = [
     { name = "pytest-xdist", specifier = ">=3.6" },
     { name = "scipy", specifier = ">=1.17.1,<2" },
     { name = "tiktoken", specifier = ">=0.7" },
-    { name = "tokenizers", specifier = ">=0.20" },
+    { name = "tokenizers", specifier = ">=0.20,<1" },
 ]
 recall-benchmark = [
     { name = "evermatter", extras = ["embeddings-onnx"] },

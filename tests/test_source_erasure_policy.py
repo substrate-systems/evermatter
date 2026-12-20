@@ -3,6 +3,7 @@
 # ruff: noqa: F811
 
 import json
+from unittest.mock import ANY
 
 from test_passage_evidence import passage_tools  # noqa: F401
 
@@ -30,8 +31,9 @@ def test_public_policy_keeps_malformed_configuration_unknown(vault, passage_tool
     call, _ = passage_tools
     monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", "unreadable-policy-sentinel")
     result = call("inspect_memory", {"operation": "sources.erasure_policy", "arguments": {"system": "archive"}})
+    # The MCP seam adds the `store` block that names the serving vault (name-the-serving-vault D7).
     assert result == {"state": "unknown", "enabled": None, "policy_revision": None,
-                      "failure": {"code": "SOURCE_ERASURE_POLICY_UNAVAILABLE"}}, result
+                      "failure": {"code": "SOURCE_ERASURE_POLICY_UNAVAILABLE"}, "store": ANY}, result
 
 
 def test_public_policy_rechecks_namespace_authority_at_terminal_release(vault, passage_tools, monkeypatch):

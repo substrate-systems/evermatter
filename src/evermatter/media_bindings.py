@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import (
+    foreground_priority,
     held_fs,
     media_capacity,
     media_version_counts,
@@ -94,7 +95,7 @@ RACES = (
 )
 # The closed outcomes of one follow round (`Followed.state`) and the kinds of `current`.
 HEAD, ADVANCED, LAGGING, RACED, REBUILD = "head", "advanced", "lagging", "raced", "rebuild"
-EVICTION, ALLOWANCE, CURSOR = "eviction", "allowance", "cursor"
+EVICTION, ALLOWANCE, CURSOR, CANDIDATES = "eviction", "allowance", "cursor", "candidates"
 
 
 @dataclass(frozen=True, slots=True)
@@ -610,6 +611,29 @@ def _note_lag(ledger, identity: AuditRow, blockers: Iterable[tuple[str, str]]) -
 def _side_table(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
                         "AND name = 'media_reference_rows'").fetchone() is not None
+
+
+def flagged_companions(vault: Path, *, batch: int = 1024) -> Iterator[str]:
+    """Each page whose unknown row is flagged, in path order: it holds no binding row, so `unreferenced` omits it.
+
+    Read it under the same checkpoint as `unreferenced`, which checks that the side table is in step.
+    """
+    ledger = _ledger(vault, create=False)
+    if not ledger.path.exists():
+        return
+    after = ""
+    while True:
+        # Keyset pages bound each read; a connection is held only while one page is read.
+        with closing(ledger._connect(readonly=True)) as conn:
+            if not _side_table(conn):
+                return
+            page = [row[0] for row in conn.execute(
+                "SELECT companion_rel FROM media_reference_rows WHERE counted = 0 AND flagged = 1 "
+                "AND companion_rel > ? ORDER BY companion_rel LIMIT ?", (after, batch))]
+        yield from page
+        if len(page) < batch:
+            return
+        after = page[-1]
 
 
 def flagged_pages(conn: sqlite3.Connection, *, limit: int = 5) -> tuple[tuple[str, str], ...]:
@@ -1785,8 +1809,10 @@ def current(vault: Path, conn: sqlite3.Connection, *, kind: str = EVICTION) -> b
     """Check the source frontier under the caller's canonical guard before using object facts.
 
     In store mode the frontier is the audit head (design D8), and ``kind`` adds what its caller needs: EVICTION no
-    flagged unknown row, ALLOWANCE a side table in step with the checkpoint, and CURSOR (for `recover` and upload
-    admission) that side table and the followed row's identity, without the head. In file mode it is unchanged.
+    flagged unknown row, ALLOWANCE a side table in step with the checkpoint, CANDIDATES (the offload scan's rows,
+    which it reads beside the flagged pages) that side table without the owner total, and CURSOR (for `recover` and
+    upload admission) that side table and the followed row's identity, without the head. In file mode it is
+    unchanged.
     """
     from . import freshness
     from .vault_store import mode
@@ -1801,12 +1827,12 @@ def current(vault: Path, conn: sqlite3.Connection, *, kind: str = EVICTION) -> b
         identity = _identity(conn)
         if identity is None or identity.seq != state.seq:
             return False
-        if kind in (ALLOWANCE, CURSOR):
+        if kind in (ALLOWANCE, CURSOR, CANDIDATES):
             side = side_generation(conn)
             if side != state.generation:
                 return False
             # A configured allowance needs the running total written by exactly this projection (D1, D8).
-            if _needs_total(vault) and not _total_matches(conn, state, side):
+            if kind != CANDIDATES and _needs_total(vault) and not _total_matches(conn, state, side):
                 return False
         if kind == EVICTION and flagged_pages(conn, limit=1):
             return False
@@ -2692,17 +2718,20 @@ def check_outside(vault: Path) -> bool:
         placements = trash_metadata.PlacementCensus(vault)
         rows: dict[str, SideRow] = {}
         displaced: list[tuple[str, originals.DisplacedReference, Binding | None, bool, bool]] = []
-        for rel, data, error in _left_out(vault, []):
-            if data is None:
-                if isinstance(error, _KeptChanging):
-                    return False
-                rows[rel] = _unknown(rel, error, flagged=False, owned=False)
-                continue
-            facts = classify(vault, rel, data, selected=selected, placements=placements, owned=False)
-            if facts.side is not None:
-                rows[rel] = facts.side
-            if facts.displaced is not None:
-                displaced.append((rel, *facts.displaced, False))
+        # The walk yields to requests between entries only in a bulk pass, and every sweep runs this one.
+        # Under the identity gate the thread holds a boundary, so it never parks there.
+        with foreground_priority.bulk():
+            for rel, data, error in _left_out(vault, []):
+                if data is None:
+                    if isinstance(error, _KeptChanging):
+                        return False
+                    rows[rel] = _unknown(rel, error, flagged=False, owned=False)
+                    continue
+                facts = classify(vault, rel, data, selected=selected, placements=placements, owned=False)
+                if facts.side is not None:
+                    rows[rel] = facts.side
+                if facts.displaced is not None:
+                    displaced.append((rel, *facts.displaced, False))
         if displaced:
             from .media_store import recorded_versions
 
@@ -2910,7 +2939,9 @@ def unreferenced(
     if not ledger.path.exists():
         return None
     with closing(ledger._connect(readonly=True)) as conn:
-        if not current(vault, conn):
+        # Not EVICTION, which one flagged page would fail on every pass: the scan reads the flagged pages beside
+        # these rows (`flagged_companions`), so the side table that lists them must be in step instead.
+        if not current(vault, conn, kind=CANDIDATES):
             return None
 
     def rows() -> Iterator[tuple[str, str]]:

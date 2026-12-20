@@ -18,7 +18,9 @@ The semantic-unit language SHALL recognize `as_of` and `until` as governed rich 
 ## MODIFIED Requirements
 
 ### Requirement: Governed Unit Metadata Is Rich-Form Only And Reserved
-Governed unit-metadata keys SHALL be available only in the rich authoring form, because compact observations carry no metadata rows. `verdict`, `check_by`, `as_of` and `until` SHALL be treated as reserved metadata rows, so a rich unit whose only content is governed metadata SHALL still be reported as an empty rich unit.
+Governed unit-metadata keys SHALL be available only in the rich authoring form, because compact observations carry no metadata rows. `verdict`, `check_by`, `credence`, `credence_holder`, `credence_basis`, `asserted_by`, `modality`, `occurred_at`, `quantity_value`, `quantity_unit`, `quantity_error`, `inference_mode`, `as_of` and `until` SHALL be treated as reserved metadata rows, so a rich unit whose only content is governed metadata SHALL still be reported as an empty rich unit.
+
+Invalid or misplaced governed rows SHALL produce errors that name the expected form and the repair. A metadata-only rich unit SHALL produce an `empty_rich_unit` error and SHALL be excluded from parsed units, stored structural views and search results. The parser version SHALL invalidate stored interpretations that retained these empty units before this rule.
 
 #### Scenario: A metadata-only prediction is still empty
 - **WHEN** a page contains `## Prediction` followed only by `- verdict: refuted` and `- check_by: 2026-11-01`
@@ -27,3 +29,14 @@ Governed unit-metadata keys SHALL be available only in the rich authoring form, 
 #### Scenario: Compact observations carry no governed metadata
 - **WHEN** a compact observation line is parsed
 - **THEN** the resulting unit has no verdict and no check-by value
+
+#### Scenario: A reserved row is invalid
+- **WHEN** a claim carries `- modality: video`
+- **THEN** validation and commit report an error that names `modality`, its registered values and the repair
+- **AND** the invalid row projects no modality value
+
+#### Scenario: A metadata-only unit is excluded
+- **WHEN** a claim body contains only `### Detail` and `- modality: should`
+- **THEN** parsing reports an `empty_rich_unit` error and emits no claim unit
+- **AND** stored structural views and search results emit no claim unit for that heading
+- **AND** the parser invalidates an older stored interpretation that retained that heading as a unit

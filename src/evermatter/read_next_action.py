@@ -6,12 +6,16 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from . import activation_result, capabilities, working_set_resolve
+from . import activation_result, capabilities, mode, working_set_resolve
 from .operation_entries import format_call
 
 # Protocol prose bound, reserved before activation packet caching.
 MAX_CHARS = 240
 POINTER = "Follow `next_action` when present."
+# Setting, read like the other media settings (`EVERMATTER_<NAME>`, else the machine's config key, else the default):
+# the seconds each side of a hit's matched moment that its media move reads.
+WINDOW_HALF_SETTING = "media_moment_window_half_seconds"
+DEFAULT_WINDOW_HALF_SECONDS = 15
 
 
 def templates(activate: str, read: str, search: str) -> dict[str, str]:
@@ -29,6 +33,7 @@ def templates(activate: str, read: str, search: str) -> dict[str, str]:
         # packet already says which blocks the budget cut. The MCP door's `say` names both (`_follow_up`).
         "task_refresh": f"Recall ran out of time before it finished its context. Call {activate} again with the same turn and `trigger` set to `task_refresh`.",
         "refresh_cut": f"Recall ran out of time again. Use {search} for what you need instead of recalling again.",
+        "unfinished": f"Recall did not finish searching and found no lead. Use {search} with the names or key words in the message as the query before you say what memory holds.",
         "related": f"Related pages (not loaded). Use {read} to read a relevant ref before relying on it.",
         "search_miss": "Empty recall means not found in that query/scope. Try related terms or scope='vault'. Raw Records/Planning remain excluded; inspect/query collections.",
     }
@@ -67,18 +72,36 @@ def _offered(command: str, arguments: Mapping[str, Any]) -> tuple[str, dict[str,
     return tool, spelled
 
 
-def _viewable(hit: object) -> tuple[str, dict[str, Any], str] | None:
-    """The spelled call that shows this hit and its media kind, or None when this surface cannot show it.
+def moment_window(hit: Mapping[str, Any]) -> dict[str, int] | None:
+    """The window a hit's media move reads around its matched moment, or None when the hit names no moment.
 
-    `media_type` is the hit's media kind; `read_media` selects on the same closed kind names, so a
-    kind it does not carry (audio) gets no move.
+    The one window rule (keep-every-slide-change D1, serve-media-moments D8): the setting's seconds each side of
+    `transcript_match_at`, starting no earlier than 0. The read cuts the end at the recording's end.
+    """
+    from .find_types import parse_timestamp
+
+    at = parse_timestamp(hit.get("transcript_match_at"))
+    if at is None:
+        return None
+    half = mode.int_setting(WINDOW_HALF_SETTING, DEFAULT_WINDOW_HALF_SECONDS)
+    return {"start_sec": max(0, at - half), "end_sec": at + half}
+
+
+def _viewable(hit: object) -> tuple[str, dict[str, Any], str] | None:
+    """The spelled call that reads this hit and its media kind, or None when this surface cannot read it.
+
+    `media_type` is the hit's media kind; `read_media` selects on the same closed kind names, so a kind
+    it does not carry gets no move. An audio hit's call reads the window around its matched moment.
     """
     if not isinstance(hit, Mapping):
         return None
     kind, path = hit.get("media_type"), hit.get("media_file")
     if not (isinstance(kind, str) and isinstance(path, str) and path):
         return None
-    call = _offered("read_media", {"media": kind, "path": path})
+    arguments: dict[str, Any] = {"media": kind, "path": path}
+    if kind == "audio":
+        arguments.update(moment_window(hit) or {})
+    call = _offered("read_media", arguments)
     return None if call is None else (*call, kind)
 
 
@@ -188,6 +211,7 @@ def _cut_blocks(packet: Mapping[str, Any]) -> list[str]:
             stage.startswith(DISCOVERY_STAGE_PREFIX) and stage != f"{DISCOVERY_STAGE_PREFIX}_links" for stage in stages
         ),
         "positions": "working_set.positions" in stages,
+        "rules in force": "working_set.standing_rules" in stages,
         "topic profiles": "working_set.profiles" in stages,
     }
     return [block for block, was_cut in cut.items() if was_cut]
@@ -254,7 +278,7 @@ def state(packet: Mapping[str, Any], *, search: bool = False, trigger: str | Non
     if any(item.get("selection") == METHOD_FIT for item in (task.get("methods") or {}).get("items", ())):
         return "method_selected"
     catalogue = packet.get("skills") or {}
-    if catalogue.get("state") == "ready" and catalogue.get("items"):
+    if catalogue.get("state") in ("ready", "behind") and catalogue.get("items"):
         # The catalogue is served once per conversation; on that turn the agent checks it before reading leads.
         return "skill_check"
     if task.get("candidates") or (task.get("methods") or {}).get("items"):
@@ -270,9 +294,11 @@ def move(
     packet: Mapping[str, Any], *, search: bool = False, trigger: str | None = None, turn: str = "",
 ) -> dict[str, Any] | None:
     selected = state(packet, search=search, trigger=trigger)
-    if selected is None:
-        return None
-    command = {activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory", "task_refresh": "activate_context", "refresh_cut": "search_memory"}.get(selected)
+    return None if selected is None else _move_for(selected, packet, turn)
+
+
+def _move_for(selected: str, packet: Mapping[str, Any], turn: str) -> dict[str, Any] | None:
+    command = {activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory", "task_refresh": "activate_context", "refresh_cut": "search_memory", "unfinished": "search_memory"}.get(selected)
     if command is not None and not _callable(command):
         return None
     if selected == "media_view":
@@ -357,9 +383,13 @@ def _media_view_move(packet: Mapping[str, Any]) -> dict[str, Any]:
     """
     hits = packet.get("hits", packet.get("results", packet.get("items"))) or ()
     tool, args, kind = next(found for found in map(_viewable, _shown(hits)) if found)
-    more = ("to show several, pass their media_file values as paths in one call" if kind == "image"
-            else "for another hit of that kind, use its media_file as the path")
-    text = f"Call {tool} with these args to show this {kind}; {more}."
+    if kind == "audio":
+        # An agent cannot hear: the read measures the passage and returns a link a person can play.
+        text = f"Call {tool} with these args to read this audio; the reply has a measurement and a link the person can play."
+    else:
+        more = ("to show several, pass their media_file values as paths in one call" if kind == "image"
+                else "for another hit of that kind, use its media_file as the path")
+        text = f"Call {tool} with these args to show this {kind}; {more}."
     download = _offered("transfer_artifact", {"operation": "download", "artifacts": ["<media_file>"]})
     if download is not None:
         text += f" To give the user the file, call {format_call(*download)}."
@@ -379,5 +409,33 @@ def attach(packet: dict[str, Any], *, search: bool = False, trigger: str | None 
                     raise ValueError("no room for the reserved next action")
                 budget["used_chars"] = used + len(action["say"])
             packet["next_action"] = action
+    except Exception:  # noqa: BLE001 - an optional move never fails the read
+        packet.setdefault("diagnostics", []).append("next_action_unavailable")
+
+
+#: The moves that an unfinished recall does not replace.
+_KEPT_WHEN_UNFINISHED = frozenset({"method_reset", "review_due", "method_selected", "skill_check"})
+
+
+def attach_unfinished(packet: dict[str, Any]) -> None:
+    """Point a recall that did not finish and found no lead at search, in place of the move its blocks chose.
+
+    The recall reply calls this on its final packet: a block can be cut or refused after `attach` ran. A move that
+    asks for something other than leads stays, because it may not come again and `user_summary` asks for the search.
+    """
+    earlier = packet.get("next_action") or {}
+    if earlier.get("state") in _KEPT_WHEN_UNFINISHED:
+        return
+    try:
+        action = _move_for("unfinished", packet, "")
+        if action is None:
+            return
+        budget = packet.get("budget")
+        if budget is not None:
+            used = budget.get("used_chars", 0) + len(action["say"]) - len(earlier.get("say", ""))
+            if used > budget["limit_chars"]:
+                raise ValueError("no room for the move of an unfinished recall")
+            packet["budget"] = {**budget, "used_chars": used}
+        packet["next_action"] = action
     except Exception:  # noqa: BLE001 - an optional move never fails the read
         packet.setdefault("diagnostics", []).append("next_action_unavailable")

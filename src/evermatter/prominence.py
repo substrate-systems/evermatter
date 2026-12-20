@@ -332,16 +332,17 @@ _STRUCTURED_WORK_CAPTURE = (
     "else with new_collection per proactive_capture; prose stays in Notes."
 )
 
-#: Where a dated or awaited commitment goes, per-turn only like the cue above. An MCP-only client never loads
+#: Where a stated commitment goes, per-turn only like the cue above. An MCP-only client never loads
 #: the capture skill, and a real-model capture on such a client (2026-12-11) saved a course and an awaited
 #: approval as a note, which the agenda cannot read. It names kinds the agent judges, never words the server
 #: matches.
-_DATED_CAPTURE = (
-    "A commitment with a day, period or deadline, and anything awaited from someone else, goes where the "
-    "agenda reads it: a booked event to a dated Records collection when one fits, else a plan item with its "
-    "day or period in window_start and window_end, and a deadline in the plan's due field when it declares one, "
-    "otherwise in window_end alone; an awaited item to a plan item in waiting. When the person reports one done, "
-    "dropped or moved, update its item."
+_PLANNING_CAPTURE = (
+    "A stated commitment goes in Planning, even without a date. A booked event goes to a dated Records "
+    "collection when one fits. If saving is allowed and there is no plan collection, use the planning example "
+    "from records.describe in plans.create before adding the item. Put a stated day or period in window_start "
+    "and window_end. Put a deadline in the plan's due field if it declares one, otherwise in window_end alone. "
+    "In the inbox, keep the commitment in the item text without inventing a date or parent. Put items awaited "
+    "from others in waiting. When the person reports one done, dropped or moved, update its item."
 )
 
 #: What a generated file is worth as a save, positive rule first. Handing a file to the user is the
@@ -359,6 +360,14 @@ _ADOPTION_TRIGGER = (
 _ORIGINAL_CAPTURE = (
     "Take a document's title, authors and DOI from the document itself; fix a wrong Source "
     "with options.correction."
+)
+
+#: An owner who sets capture to advisory or off overrides their level, but setup wrote its
+#: instruction once, for the level at that time, and it still says to keep each shown file. Agents
+#: follow that instruction over a bare "offer" or "write only on request", so the block says which one
+#: wins. Every non-silent block carries it; it fits the installed hooks' 1,600-character render cap.
+_SETTING_PRECEDENCE = (
+    "It outranks any keep-unasked rule."
 )
 
 #: The route for a delivery the user reports: find the receipt the adoption left, then link it.
@@ -914,9 +923,9 @@ def effective_capture(authored_capture: dict[str, str], prominence_level: str) -
 def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
     """The activation `capture_policy` block: the live capture authority in plain words.
 
-    Branches only on the closed `proactive_capture` range. Under `off` the block is the meaning
-    alone: no class list and no second disposition, so a quiet vault is not handed doctrine it may
-    not act on. The routes are the constants bootstrap serves, so the two carriers cannot drift.
+    Branches only on the closed `proactive_capture` range. Under `off` the block is the meaning and
+    the precedence sentence alone: no class list and no second disposition, so a quiet vault is not
+    handed doctrine it may not act on. The routes are the constants bootstrap serves, so the two carriers cannot drift.
     Every other block carries `say`, the text every hook renders, and `rules`, the full capture rule
     that a hook built for it renders after `say` and an MCP-only client reads from the dict.
     `link_acceptance` is required: the queue route is only right for the vault's own setting,
@@ -925,6 +934,8 @@ def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
     from . import envelope
 
     meaning = f"proactive_capture is {disposition}: {envelope.PROACTIVE_CAPTURE_MEANING[disposition]}."
+    if disposition != "silent":
+        meaning = f"{meaning} {_SETTING_PRECEDENCE}"
     if disposition == "off":
         return {"disposition": disposition, "say": meaning}
     link = f"link_acceptance is {link_acceptance}: {envelope.LINK_ACCEPTANCE_MEANING[link_acceptance]}."
@@ -932,7 +943,7 @@ def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
         "disposition": disposition,
         "link_acceptance": link_acceptance,
         "say": f"{meaning} {link} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
-        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_DATED_CAPTURE}",
+        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_PLANNING_CAPTURE}",
     }
 
 

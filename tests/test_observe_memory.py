@@ -91,7 +91,7 @@ def _page_hash(page: Path) -> str:
 
 
 @pytest.mark.parametrize(
-    "argument", [*observe_memory._RELOCATION_FORBIDDEN, "unit", "span", "validate_only"]
+    "argument", [*observe_memory._RELOCATION_FORBIDDEN, "unit", "span"]
 )
 def test_a_move_refuses_every_argument_that_only_an_edit_takes(
     tmp_path: Path, argument: str

@@ -190,7 +190,8 @@ def migrate_by_default(vault_root: Path, *, why: str) -> dict:
         if mode.store_mode_active(root):
             return _already_store(root)
         plan = migration_plan(root)
-        backup = vault_backup.run_now(root)
+        # The migration runs with the worker stopped under its own deadline, so it never waits for another flight.
+        backup = vault_backup.run_now(root, wait=0)
         entry = backup.get("backup") if isinstance(backup, dict) else None
         if isinstance(entry, dict):
             state = entry.get("state")

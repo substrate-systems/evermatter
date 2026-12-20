@@ -58,6 +58,7 @@ from . import (
     request_budget,
     reserved_paths,
     save_answer,
+    serving_vault,
     state_paths,
     write_intake_access,
 )
@@ -97,14 +98,16 @@ ACCEPTED_REFUSALS = frozenset({  # nosemgrep: ep-word-set -- closed public error
 #: later. An outcome-unknown or acknowledgement-pending replay resolves on a
 #: same-identity retry, which the idempotency store answers.
 #: `MUTATION_OUTCOME_UNKNOWN` is not here: the idempotency store keeps it for good, so it is final.
-RETRY_REFUSALS = ACCEPTED_REFUSALS | {  # nosemgrep: ep-word-set -- closed public error codes of the mutation protocol.
+#: Retry outcomes whose work may still commit after the replay ends; their requeue marks the
+#: identity as reaching its commit, so a reclaim reuses it instead of replaying under a fresh one.
+UNCERTAIN_REFUSALS = frozenset({  # nosemgrep: ep-word-set -- closed public error codes of the mutation protocol.
     "MUTATION_ACKNOWLEDGEMENT_PENDING",
     # Committed, terminal not persisted: its own remediation is a same-identity retry.
     "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN",
-}
-#: Retry outcomes whose work may still commit after the replay ends; their requeue marks the
-#: identity as reaching its commit, so a reclaim reuses it instead of replaying under a fresh one.
-UNCERTAIN_REFUSALS = frozenset(RETRY_REFUSALS - ACCEPTED_REFUSALS)
+})
+#: A read-only refusal comes before any work, so it is certain and never fails a row: the row waits for a
+#: process without the mode. The guard serves a replay, so this covers only a refusal from below the guard.
+RETRY_REFUSALS = ACCEPTED_REFUSALS | UNCERTAIN_REFUSALS | serving_vault.READ_ONLY_CODES
 #: An applied save whose reply names rows or files it did not apply: the save fails, with its arguments.
 INCOMPLETE_SAVE = "SAVE_INCOMPLETE"
 #: The login behind a save no longer vouches for it: the save fails, with its arguments.
@@ -442,6 +445,51 @@ def may_change_declaration(command: Any, arguments: Any) -> bool:
         arguments.get(name) is not None for name in operation_entries.DECLARATION_FIELDS)
 
 
+def collection_titles_given(command: Any, arguments: Any) -> frozenset[str] | None:
+    """The keys (`vault.title_key`) of the collection titles that a save of `command` with these JSON `arguments` may
+    bring into being, or None where it may give any title. It is decided from the arguments, which a replay drops, so
+    a caller that holds a save that has ended has no answer and takes it as None.
+
+    A save gives the title of the manifest it carries (`manifest_text`: a creation, or a revision that may retitle)
+    and, where it starts a collection from a row (`new_collection`), the title it names its collection by. Fields
+    that a row save adds (`new_fields`) give no title. A command that sets a frontmatter field may retitle a
+    manifest it names, so it may give any. A text whose title cannot be read may give any too.
+    """
+    from . import operation_entries, vault
+
+    if command.sets_any_frontmatter_field or not isinstance(arguments, Mapping):
+        return None
+    if command.name not in operation_entries.declaring_commands():
+        return frozenset()
+    keys: set[str] = set()
+    text = arguments.get(operation_entries.MANIFEST_TEXT_FIELD)
+    if text is not None:
+        try:
+            title = vault.parse_frontmatter(text)[0].get("title")
+        except Exception:  # noqa: BLE001 - a manifest that cannot be read has no title that this can name
+            return None
+        if not isinstance(title, str) or not title.strip():
+            return None
+        keys.add(vault.title_key(title))
+    if arguments.get("new_collection") is not None:
+        named = arguments.get("collection")
+        if not isinstance(named, str) or not named.strip():
+            return None
+        keys.add(vault.title_key(named))
+    return frozenset(keys)
+
+
+def _may_give_title(command: Any, stored: Any, title_key: str) -> bool:
+    """Whether a save of `command`, whose stored JSON arguments are `stored`, may bring a collection titled `title_key`
+    into being. A save that has ended keeps no arguments, so it may."""
+    try:
+        arguments = json.loads(stored) if isinstance(stored, str) else None
+    except ValueError:
+        return True
+    titles = collection_titles_given(command, arguments) if arguments is not None else None
+    return titles is None or title_key in titles
+
+
 def _names_an_ordinary_page(vault_root: Path, target: Any) -> bool:
     """Whether `target` names, as a path, only existing pages that hold no declaration.
 
@@ -481,7 +529,9 @@ def _names_an_ordinary_page(vault_root: Path, target: Any) -> bool:
 _DECLARATION_SCAN_ROWS = 64
 
 
-def declaration_pages_changed_since(vault_root: Path, marker: int, *, seconds: float) -> bool | None:
+def declaration_pages_changed_since(
+    vault_root: Path, marker: int, *, seconds: float, title_key: str | None = None,
+) -> bool | None:
     """Whether a save at or after `marker` may have changed a page that holds a declaration; None where unknown.
 
     `declaration_changed_since` counts every save that may change a declaration, including an edit of any page,
@@ -491,6 +541,10 @@ def declaration_pages_changed_since(vault_root: Path, marker: int, *, seconds: f
     those pages (`_names_an_ordinary_page`). A missing `seq` in that run is a save that was withdrawn, pruned
     or moved, which may have changed a declaration, so the answer is unknown. `seconds` bounds the query and the
     page checks together.
+
+    A caller that reads only what one collection title names passes that title's key. A save that carries a
+    manifest or starts a collection then counts only where it may give that title (`collection_titles_given`); a save
+    that has ended keeps no arguments, so it counts. An edit counts as before.
     """
     from .commands import PRODUCT_COMMANDS
 
@@ -501,10 +555,12 @@ def declaration_pages_changed_since(vault_root: Path, marker: int, *, seconds: f
     })
     extracts = "".join(
         ", CASE WHEN i.declaration_change IS NOT 0 THEN json_extract(i.arguments, ?) END" for _ in page_arguments)
+    # Only a caller that narrows by title reads the stored arguments, which carry a manifest's whole text.
+    saved = "CASE WHEN i.declaration_change IS NOT 0 THEN i.arguments END" if title_key is not None else "NULL"
     deadline = time.monotonic() + seconds
     rows = _declaration_query(
         vault_root, seconds,
-        f"SELECT s.last_seq, i.seq, i.command, i.declaration_change{extracts} "
+        f"SELECT s.last_seq, i.seq, i.command, i.declaration_change, {saved}{extracts} "
         "FROM intake_declaration_state s JOIN intake i ON i.seq BETWEEN ? AND s.last_seq "
         "WHERE s.id = 1 ORDER BY i.seq LIMIT ?",
         (*(f'$."{name}"' for name in page_arguments), marker, _DECLARATION_SCAN_ROWS + 1),
@@ -514,7 +570,7 @@ def declaration_pages_changed_since(vault_root: Path, marker: int, *, seconds: f
         return None
     if [row[1] for row in rows] != list(range(marker, rows[-1][1] + 1)):
         return None
-    for _last, _seq, name, declares, *targets in rows:
+    for _last, _seq, name, declares, stored, *targets in rows:
         if declares == 0:
             continue
         # The page checks read files, so `seconds` bounds them too; a check cut short answers unknown.
@@ -522,6 +578,8 @@ def declaration_pages_changed_since(vault_root: Path, marker: int, *, seconds: f
             return None
         command = command_named(name)
         if command is None or not command.sets_any_frontmatter_field:
+            if title_key is not None and command is not None and not _may_give_title(command, stored, title_key):
+                continue
             return True
         named = {role.argument for role in command.path_roles if role.value_kind == "path"}
         if not named or not all(
@@ -1576,6 +1634,9 @@ class Drainer:
             with self._condition:
                 if self._stop.is_set():
                     return
+                if self._scope_index_needed and scope_retry == math.inf:
+                    # A reply asked for the index after this pass looked; its notify found nobody waiting.
+                    continue
                 if due_in != math.inf:
                     self._condition.wait(min(due_in, capacity_retry, scope_retry, alias_retry))
                 elif self._open == 0:
@@ -2807,7 +2868,14 @@ class OpenReceipt:
         """
         from . import write_intake_kept
         from .mutation_terminal import unapplied_projection
+        from .writer_lease import late_reply
 
+        if error is None:
+            # A worker save's leaf result is the worker's to project, and this caller has left it.
+            result = late_reply(result)
+            if result is None:
+                # No reply to store: the replay settles the save through its claim and never writes it twice.
+                return self._mark_commit_unconfirmed()
         verdict = None if error is None else write_intake_kept.commit_answer(error)
         if error is None and not (isinstance(result, Mapping)
                                   and unapplied_projection(result.get("unapplied")) is not None):
@@ -4472,6 +4540,9 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             _limit_sqlite_work(conn, deadline)
             conn.execute("BEGIN")
             if not write_intake_access.indexed(conn):
+                # Nothing else asks for the index until a save queues, so every reply until then would say unknown.
+                if drainer is not None:
+                    drainer.mark_scope_index_needed()
                 return dict(_UNKNOWN_UNSETTLED)
             any_unsettled = conn.execute(
                 "SELECT 1 FROM intake_receipt_counts WHERE state IN (?, ?, ?, ?) AND n > 0 LIMIT 1",
@@ -4992,17 +5063,27 @@ def declaration_mark(vault_root: Path, *, seconds: float, guard_sensitive: bool 
     return None if guard_sensitive and marker <= last else marker
 
 
-def page_created_since(vault_root: Path, marker: int, *, seconds: float) -> bool | None:
+def page_created_since(
+    vault_root: Path, marker: int, *, seconds: float, name: str | None = None,
+) -> bool | None:
     """Whether a save at or after `marker`, in whatever state it is now, may have made a page appear; None where unknown.
 
     `marker` is `declaration_mark`'s. The saves from it to the last one assigned are read, at most
     `_DECLARATION_SCAN_ROWS`, and one counts unless its command declares `creates_no_page`. A missing `seq` in
     that run is a save that was withdrawn, pruned or moved, so the answer is unknown, as for
     `declaration_pages_changed_since`.
+
+    A caller that looks for one page by a bare `name`, a title or a file name with no folder, passes it. A save
+    whose command titles its page by its own argument (`operation_entries.titles_the_page_it_creates`) no longer
+    counts when neither that title nor the file name it gives the page can be `name` (`page_names.may_answer_to`).
+    A save that has ended keeps no arguments, so it counts.
     """
+    from . import operation_entries, page_names
+
     rows = _declaration_query(
         vault_root, seconds,
-        "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'intake'), 0), i.seq, i.command "
+        "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'intake'), 0), i.seq, i.command, "
+        "json_extract(i.arguments, '$.title'), json_extract(i.arguments, '$.slug') "
         "FROM (SELECT 1) LEFT JOIN intake i ON i.seq >= ? ORDER BY i.seq LIMIT ?",
         (marker, _DECLARATION_SCAN_ROWS + 1), empty=(), all_rows=True,
     )
@@ -5011,12 +5092,21 @@ def page_created_since(vault_root: Path, marker: int, *, seconds: float) -> bool
     if not rows:  # no store was ever written, so nothing was accepted
         return False
     last = rows[0][0]
-    saves = [(seq, name) for _last, seq, name in rows if seq is not None]
-    if len(saves) > _DECLARATION_SCAN_ROWS or [seq for seq, _name in saves] != list(range(marker, last + 1)):
+    saves = [tuple(save) for _last, *save in rows if save[0] is not None]
+    if len(saves) > _DECLARATION_SCAN_ROWS or [save[0] for save in saves] != list(range(marker, last + 1)):
         return None
-    return any(
-        (command := command_named(name)) is None or not command.creates_no_page for _seq, name in saves
-    )
+
+    def may_create(saved_by: str, title: Any, slug: Any) -> bool:
+        if (command := command_named(saved_by)) is None:
+            return True
+        if command.creates_no_page:
+            return False
+        if name is None or not operation_entries.titles_the_page_it_creates(saved_by):
+            return True
+        given = page_names.given_names(title, slug)
+        return given is None or page_names.may_answer_to(given, name)
+
+    return any(may_create(*save) for _seq, *save in saves)
 
 
 def declaration_changed_since(
@@ -5429,6 +5519,33 @@ def _counts(conn: sqlite3.Connection, scopes: write_intake_access.Scopes) -> dic
     for row in rows:
         counts[row["state"]] = counts.get(row["state"], 0) + row["n"]
     return counts
+
+
+#: How long the read-only drain count may wait for the intake store; it runs off the result path.
+_DRAIN_COUNT_SECONDS = 2.0
+
+
+def drain_counts(vault_root: Path) -> tuple[int, int] | None:
+    """Open saves that the drainer will land, and kept saves that wait for a person; None when unreadable.
+
+    The serving-vault block reports them while the vault serves read-only. A vault whose intake
+    was never created holds neither.
+    """
+    from .write_intake_kept import KEPT_STATES
+
+    states = (*_OPEN_STATES, *KEPT_STATES)
+    rows = _declaration_query(
+        vault_root, _DRAIN_COUNT_SECONDS,
+        f"SELECT state, COUNT(*) FROM intake WHERE state IN ({', '.join('?' for _ in states)}) GROUP BY state",  # noqa: S608
+        states, empty=(), all_rows=True,
+    )
+    if rows is None:
+        return None
+    counts = {str(state): int(count) for state, count in rows}
+    return (
+        sum(counts.get(state, 0) for state in _OPEN_STATES),
+        sum(counts.get(state, 0) for state in KEPT_STATES),
+    )
 
 
 #: A list continuation names the segment of the last listed save: open in arrival order, or failed newest first.

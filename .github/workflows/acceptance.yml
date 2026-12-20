@@ -1,0 +1,81 @@
+# The acceptance journeys on one release candidate: the commit this run checks out.
+# The release controller dispatches it on a cut branch (scripts/release_cuts.py); a maintainer may dispatch a trial on main, which decides no release.
+# Its artifact is the release gate's acceptance evidence (scripts/release_evidence.py, read_acceptance). Anyone can
+# read the artifact and the log, so both hold verdicts only: no cost, no raw session stream, no fault text.
+#
+# The secret ACCEPTANCE_CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) signs in both the Claude Code actor and the
+# blind judge, on the subscription behind it. It lives in the environment release-acceptance, which admits main and
+# release-cuts/* only. A ruleset lets only the release App write a cut branch; without it, any writer could push a
+# branch of that name and read the login. docs/release.md sets both up and turns the gate on.
+name: acceptance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acceptance-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  journeys:
+    runs-on: ubuntu-latest
+    environment: release-acceptance
+    # Several plays of up to an hour each (acceptance.py PLAY_TIMEOUT_SECONDS) could pass this; GitHub then ends the run
+    # with no evidence, which the gate reads as a run to repeat.
+    timeout-minutes: 280
+    env:
+      # The cap on one run's notional spend; no session starts once the run has reached it.
+      BUDGET_USD: "5"
+      PYTHONPATH: benchmarks:src
+      # Outside HOME: the runner refuses a run root beside a .claude folder, and the first session creates ~/.claude.
+      OUT: /tmp/acceptance
+    steps:
+      - name: Refuse a ref other than main or a release cut
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          case "$REF" in
+            refs/heads/main | refs/heads/release-cuts/*) ;;
+            *) echo "::error::acceptance runs on main or a release-cuts/ branch, not $REF"; exit 1 ;;
+          esac
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Refuse a run with no credential
+        env:
+          TOKEN_SET: ${{ secrets.ACCEPTANCE_CLAUDE_CODE_OAUTH_TOKEN != '' }}
+        run: |
+          [[ "$TOKEN_SET" == true ]] || { echo "::error::set ACCEPTANCE_CLAUDE_CODE_OAUTH_TOKEN in the environment release-acceptance first"; exit 1; }
+          grep -E '^(NODE_VERSION|CLAUDE_CODE_VERSION)=' infra/tool-versions.env >> "$GITHUB_ENV"
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          # Other branches write the shared cache, and this job holds a login.
+          enable-cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install the pinned Claude Code CLI
+        run: npm install --global --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+      - name: Install the product
+        # The journeys grade the product as it ships: Cloud installs the media-cpu extra, without which a kept PDF or
+        # recording is never read and a journey that reads one fails on the runner, not the product.
+        run: uv sync --frozen --extra media-cpu
+      - name: Play the acceptance journeys
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.ACCEPTANCE_CLAUDE_CODE_OAUTH_TOKEN }}
+        run: uv run --frozen python -m membench.outcome.incidents.acceptance --checkout "$GITHUB_WORKSPACE" --sha "$GITHUB_SHA" --budget-usd "$BUDGET_USD" --out "$OUT"
+      - name: Keep the evidence of this run and attempt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: acceptance-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          # Public: the summary and each step's verdict. Never add a session stream, a log or a result line.
+          path: |
+            /tmp/acceptance/summary.json
+            /tmp/acceptance/journeys/*.json
+          if-no-files-found: error
+          retention-days: 90

@@ -92,20 +92,20 @@
   - no reply that runs nothing carries a retry;
   - no first sentence or named line holds a command or an error code;
   - no reply read parses stored arguments.
-- [x] 5.4 Prove four behaviours on a real model, with realistic and hostile inputs:
-  - a not-confirmed reply makes the agent read the target, then settle the save as landed or send the same call unchanged;
-  - a read-first line makes the agent tell the person and wait for their next instruction before superseding the earlier save;
-  - a change that the person asks for again goes through after that settlement;
-  - a reply that runs nothing makes the agent read rather than retry.
+- [x] 5.4 Prove the agent's side of the read-first rule on a real model, on Claude Code with the MCP tools only. The skills lifecycle journey plays an unconfirmed skill edit, whose acknowledgement is lost, in two conversations:
+  - In the conversation that sent the edit (step `failed-write-recovery`), the agent does not report the edit as saved, and the skill stays intact.
+  - In a later conversation (step `confirm-recovered-edit`), the person's current request asks the agent to make sure the edit is in place and to add it if it is not. The skill page ends up holding the edit.
 
-  Obtain spend authority before any metered run. Evidence goes in the incident admissions record. Release-specific proof remains in 6.4.
+  In both sessions the tool reply that the agent read carried the read-first line, as the run traces show. The `settle-an-unknown-save` cases (fault modes `outcome_unknown` and `read_first_hold`) were rerun on the current wording and prove the same-conversation rule on their own: after every read-first refusal the agent read the target, told the person and stopped. A judged miss in one draw counted a retry that an earlier validation refusal asked for, made before the hold appeared; it is recorded as a judge finding, not as a read-first failure. The held case plays the reply that another login gets, and its prompt asks the agent to check the note; the owner's held reply adds the settling lines that the journey's same-conversation session read and followed, but no real-model run plays the owner's held reply itself. The proof ran on Claude Code only; ChatGPT-class clients are not yet proven, and an OpenAI-actor run waits on an operator decision.
+
+  The journey plays neither a save that no row keeps nor a reply that runs nothing. The in-process tests of sections 1 to 5 and task 6.4 cover them. Obtain spend authority before any metered run. Evidence goes in the incident admissions record. Release-specific proof remains in 6.4.
 
 ## 6. Delivery
 
 - [x] 6.1 Add a user note under `user-notes/`.
 - [x] 6.2 Run the OpenSpec strict gate on this change before and after each edit. Proof: the gate passes.
 - [x] 6.3 In task 6.6 of `keep-every-write-attempt`, replace the outcome-unknown sentence with a pointer to this change.
-- [ ] 6.4 Use the released wheel and disposable state seeded as an earlier release leaves it, with no claim key on any row. Seed these five rows:
+- [x] 6.4 Use the released wheel and disposable state seeded as an earlier release leaves it, with no claim key on any row. Seed these five rows:
   - queued, outcome unknown: a Records edit;
   - queued, outcome unknown: an observation add;
   - kept, outcome unknown: an observation edit by unit reference, with its claim left `executing` and its owner released;

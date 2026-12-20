@@ -55,6 +55,7 @@ from . import (
     semantic_writes,
     tag_variants,
     temporal,
+    unit_references,
 )
 from . import find as find_module
 from .cli_ops import OpError
@@ -101,6 +102,7 @@ class EditResult:
     warnings: list[str]
     semantic: dict | None = None
     timings: dict | None = None  # only under EVERMATTER_WRITE_TIMINGS
+    broken_links: dict | None = None  # see CommitEditResult.broken_links
 
     def as_dict(self) -> dict:
         value = {"path": self.path, "warnings": self.warnings}
@@ -108,6 +110,8 @@ class EditResult:
             value["semantic"] = self.semantic
         if self.timings is not None:
             value["timings"] = self.timings
+        if self.broken_links is not None:
+            value.update(self.broken_links)
         return value
 
 
@@ -123,6 +127,8 @@ class EditValidation:
     semantic: dict | None = None
     #: The refusal the commit gives this match (`match_refusal`); the preview reports it beside the count.
     refusal: EditError | None = None
+    broken_links: dict | None = None  # the links the commit's retirements would break
+
 
     def as_dict(self) -> dict:
         value = {
@@ -136,6 +142,8 @@ class EditValidation:
             value["semantic"] = self.semantic
         if self.refusal is not None:
             value["refusal"] = self.refusal.as_dict()
+        if self.broken_links is not None:
+            value.update(self.broken_links)
         return value
 
 
@@ -391,7 +399,7 @@ def edit(
 
     if validate_only:
         try:
-            semantic = semantic_writes.preflight_existing(
+            preview = semantic_writes.preflight_existing(
                 vault_root,
                 path=rel_path,
                 after_source=new_text,
@@ -405,7 +413,7 @@ def edit(
                 validate_only=True,
                 retire_units=retire_units,
                 accepted_relation=accepted_relation,
-            ).as_dict()
+            )
         except semantic_writes.SemanticWriteError as error:
             raise EditError(error.code, list(error.missing), error.reason) from error
         return EditValidation(
@@ -414,7 +422,11 @@ def edit(
             mode=validation_mode,
             match_count=match_count,
             matches=matches,
-            semantic=semantic,
+            semantic=preview.as_dict(),
+            broken_links=unit_references.retired_links_report(
+                vault_root, rel_path, preview.before.document, preview.after.document,
+                retired=retire_units, after_source=preview.after_source, planned=True,
+            ) if retire_units else None,
         )
 
     changed: list[str] = []
@@ -451,6 +463,105 @@ def edit(
         warnings=committed.warnings,
         semantic=committed.semantic,
         timings=committed.timings,
+        broken_links=committed.broken_links,
+    )
+
+
+def revert(
+    vault_root: Path,
+    *,
+    path: str,
+    why: str,
+    revision: str,
+    expected_hash: str | None = None,
+    validate_only: bool = False,
+    today: dt.date | None = None,
+    semantic_transition_token: str | None = None,
+    relation_disposition: str | None = None,
+    relation_review_hash: str | None = None,
+    relation_review_reason: str | None = None,
+    retire_units: tuple[str, ...] = (),
+) -> EditResult | EditValidation:
+    """Put a page back as it stood before one of its recorded changes: body and frontmatter, in one governed write.
+
+    `revision` is a `version` from `read_page` part history. Each revision keeps the page as it was before that change
+    (`prior.source`), so the revert restores exactly the text the history shows. Only `updated` is stamped anew; the
+    write records its own revision, so a revert can itself be reverted.
+    """
+    if not why or not why.strip():
+        raise EditError(code="INVALID_EDIT", missing=["why"], reason="why is required — edits without rationale aren't auditable")
+    from . import compiled_history
+
+    date_iso = _resolve_date_iso(semantic_transition_token, today or temporal.now())
+    editable = load_editable(vault_root, path, expected_hash=expected_hash, allow_frontmatterless=True)
+    kept = compiled_history.revision(vault_root, path=editable.rel_path, version=revision)
+    if kept is None:
+        raise EditError(
+            code="UNKNOWN_REVISION",
+            missing=["revision"],
+            reason=(
+                f"{editable.rel_path} keeps no revision {revision!r}. Read the page with part history and pass "
+                "the `version` of the revision to restore."
+            ),
+        )
+    prior = kept["prior"]["source"].replace("\r\n", "\n").replace("\r", "\n")
+    fm_match = _FM_PATTERN.match(prior)
+    if fm_match is None:
+        new_text = prior.rstrip() + "\n"
+    else:
+        new_text = render_frontmatter_document(
+            _set_or_append(fm_match.group(1), "updated", date_iso), fm_match.group(2).rstrip() + "\n", newline="\n",
+        )
+    if new_text == editable.original_text:
+        raise EditError(
+            code="INVALID_EDIT", missing=["revision"],
+            reason=f"{editable.rel_path} already reads as revision {revision!r}; there is nothing to revert.",
+        )
+    review = {
+        "transition_token": semantic_transition_token, "relation_disposition": relation_disposition,
+        "relation_review_hash": relation_review_hash, "relation_review_reason": relation_review_reason,
+    }
+    if validate_only:
+        try:
+            preview = semantic_writes.preflight_existing(
+                vault_root, path=editable.rel_path, after_source=new_text, operation="edit",
+                expected_before_hash=editable.raw_hash, stamp=date_iso, validate_only=True, retire_units=retire_units, **review,
+            )
+        except semantic_writes.SemanticWriteError as error:
+            raise EditError(error.code, list(error.missing), error.reason) from error
+        return EditValidation(
+            path=editable.rel_path, validate_only=True, mode="revert", match_count=0, matches=[],
+            semantic=preview.as_dict(),
+            broken_links=unit_references.retired_links_report(
+                vault_root, editable.rel_path, preview.before.document, preview.after.document,
+                retired=retire_units, after_source=preview.after_source, planned=True,
+            ) if retire_units else None,
+        )
+    from .write_intake_bound_target import remember_hash
+
+    remember_hash(vault_root, editable.rel_path, editable.raw_hash)
+    committed = commit_edit(
+        vault_root,
+        abs_path=editable.abs_path,
+        rel_path=editable.rel_path,
+        new_text=new_text,
+        date_iso=date_iso,
+        why=why,
+        changed=[f"page (reverted to before {revision})"],
+        extra_warnings=[],
+        expected_before_hash=editable.raw_hash,
+        semantic_transition_token=semantic_transition_token,
+        relation_disposition=relation_disposition,
+        relation_review_hash=relation_review_hash,
+        relation_review_reason=relation_review_reason,
+        retire_units=retire_units,
+    )
+    return EditResult(
+        path=editable.rel_path,
+        warnings=committed.warnings,
+        semantic=committed.semantic,
+        timings=committed.timings,
+        broken_links=committed.broken_links,
     )
 
 
@@ -1173,6 +1284,8 @@ class CommitEditResult:
     warnings: list[str]
     semantic: dict
     timings: dict | None = None  # only under EVERMATTER_WRITE_TIMINGS
+    # The pages whose links to the retired lines now point nowhere, as the reply reports them.
+    broken_links: dict | None = None
 
 
 def commit_edit(
@@ -1284,6 +1397,10 @@ def commit_edit(
                 accepted_relation=accepted_relation,
             )
             preflight = replace(preflight, read_dependency_guards=read_dependency_guards)
+            broken_links = unit_references.retired_links_report(
+                vault_root, rel_path, preflight.before.document, preflight.after.document,
+                retired=retire_units, after_source=preflight.after_source,
+            ) if retire_units else None
             try:
                 from .relation_census import operation_provenance
 
@@ -1359,6 +1476,7 @@ def commit_edit(
         warnings,
         committed.as_dict(),
         timings.as_dict() if write_timings_enabled() else None,
+        broken_links,
     )
 
 

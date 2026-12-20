@@ -116,6 +116,30 @@ _INSPECTION_VIEW_OPS = query_compat.OPS
 _INSPECTION_INVALID = object()
 
 
+#: Where the first Planning collection goes when a vault has none. A path, not a vocabulary: the agent may
+#: name its own collection, and this is only the ready default it can call without guessing the layout.
+_FIRST_PLANNING_FOLDER = "Planning/Inbox"
+
+
+def _first_planning_collection_route() -> dict[str, Any]:
+    """The one call that makes a vault's first Planning collection, spelled for the serving surface.
+
+    Without it an empty inventory left the agent to guess a manifest path; real-model runs on 2026-12-15 sent
+    `Planning/Tasks`, were refused as outside the vault, and saved a stated commitment as a plain note.
+    """
+    path = managed_join(f"{_FIRST_PLANNING_FOLDER}/_collection.md")
+    describe = capabilities.active_call_text("record_memory", {"action": "describe"})
+    create = capabilities.active_tools_text("plan_memory", "write")
+    return {
+        "state": "no_planning_collection",
+        "say": (
+            f"No plan collection exists yet. To keep a commitment, create one with {create} (plans.create), "
+            f"manifest_path {path!r} and the planning example from {describe} as manifest_text, then add the item."
+        ),
+        "manifest_path": path,
+    }
+
+
 def _inspection_string(value: Any, *, maximum: int, nonempty: bool = True) -> str | None:
     if type(value) is not str:
         return None
@@ -458,6 +482,13 @@ def _inspection_scalar(value: Any) -> bool:
     return value is None or type(value) in (str, int, float, bool)
 
 
+def _inspection_key(value: Any) -> bool:
+    """Whether an unresolved composite value's ``key`` is absent or a bounded mapping of scalars."""
+    return value is None or (
+        isinstance(value, Mapping) and len(value) <= 16
+        and all(type(name) is str and _inspection_scalar(part) for name, part in value.items()))
+
+
 def inspection_references(value: Any) -> list[dict[str, Any]] | None:
     """Bounded declared-reference report entries: scalars and one level of bounded containers."""
     if not isinstance(value, list) or len(value) > 64:
@@ -482,11 +513,12 @@ def inspection_references(value: Any) -> list[dict[str, Any]] | None:
                     if _inspection_scalar(v2):
                         nested[k2] = v2
                     elif isinstance(v2, list) and len(v2) <= 64 and all(
-                        isinstance(v3, Mapping) and set(v3) - {"value", "rows", "reference"} == set()
-                        and all(_inspection_scalar(x) for x in v3.values())
+                        isinstance(v3, Mapping) and set(v3) - {"value", "rows", "reference", "key"} == set()
+                        and all(_inspection_scalar(x) for name, x in v3.items() if name != "key")
+                        and _inspection_key(v3.get("key"))
                         for v3 in v2
                     ):
-                        nested[k2] = [dict(v3) for v3 in v2]
+                        nested[k2] = [{name: dict(x) if name == "key" else x for name, x in v3.items()} for v3 in v2]
                     else:
                         return None
                 normalized[key] = nested
@@ -2348,9 +2380,10 @@ def _with_readable_columns(
 
     `readable` is the manifest after the caller's field plan, so a withheld field never
     appears in the list. The refusal's own details stay out: it carries only the reason.
-    A child expansion changes which columns a query may name, so it gets no list.
+    A child expansion changes which columns a query may name, so it gets no list. A path through a link names a
+    readable column already, so its refusal gets none either.
     """
-    if query.get("expand_children") or query.get("expand_child") is not None:
+    if query.get("expand_children") or query.get("expand_child") is not None or "link" in error.details:
         return collections.CollectionError(error.code, error.reason)
     names = collections.listed_within(record_formats.query_columns(readable))
     return collections.CollectionError(error.code, f"{error.reason}; readable columns: {names}")
@@ -2832,7 +2865,7 @@ def _presentation_inspection(
 
 @canonical_read
 def visible_collection_titles(
-    vault_root: Path, *, semantic_profile: str
+    vault_root: Path, *, semantic_profile: str, title: str | None = None
 ) -> tuple[tuple[tuple[str, str], ...], int]:
     """The `(title, manifest_path)` of each collection of this profile whose manifest the caller may see,
     and how many more such collections live in a store this thread does not serve, so their titles are unknown.
@@ -2842,13 +2875,17 @@ def visible_collection_titles(
     `_authorize` of each manifest path, as the manifest-path route does, so a collection that route
     withholds is neither listed nor counted. It decides visibility only and emits no release receipt,
     as a link projector's `visible_path` does; `released_manifest_paths` records what a reply lists.
+
+    A caller that looks for one ``title`` may pass it: where the store's title index can say which store
+    collections carry it, the others are left out unread. The listed titles then include every visible
+    collection that carries ``title``, and the unserved count is unchanged.
     """
     root = Path(vault_root)
     with authorization_pass(root):
         # A duplicated identity is the refusal of the collection that carries it, not of every title.
         manifests, unreadable = collections.discover_collections_with_errors(
             root, authorize_path=lambda path: _authorize(root, path),
-            reject_duplicates=False, semantic_profile=semantic_profile,
+            reject_duplicates=False, semantic_profile=semantic_profile, title=title,
         )
     titles = tuple((manifest.title, manifest.path) for manifest in manifests
                    if manifest.semantic_profile == semantic_profile)
@@ -3102,6 +3139,8 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
         },
         "contract_route": {"tool": describe_route["tool"], "arguments": describe_route["args"]},
     }
+    if semantic_profile == "planning" and not inventory and not unreadable:
+        payload["next_action"] = _first_planning_collection_route()
     if selections:
         writer = bound_writer(root)
         with call_spans.span("records.inventory_evidence"), writer.read_snapshot():

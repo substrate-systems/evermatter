@@ -91,7 +91,8 @@ def test_read_memory_exact_unit_matches_canonical_response(
         {"path": rel, "unit_ref": unit_ref},
     )
 
-    assert out == expected
+    # The MCP seam adds the `store` block that names the serving vault; the leaf's own fields match.
+    assert {key: value for key, value in out.items() if key != "store"} == expected
 
 
 # ---------------- edit: mode routing ----------------
@@ -118,6 +119,7 @@ def test_edit_note_discovery_is_one_discriminated_operation(
         "supersede_observation",
         "assess_observation",
         "link_observation",
+        "revert",
     }
     for field in ("edits", "links", "preview", "detail", "unlinked_reason"):
         assert field in schema["properties"]

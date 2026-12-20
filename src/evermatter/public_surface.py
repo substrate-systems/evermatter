@@ -96,6 +96,7 @@ _KIND_NAMES: dict[tuple[str, str], str] = {  # nosemgrep: ep-word-dict -- the cl
     ("manage_memory_file", "propose-reclassification"): "reclassify",
     ("manage_memory_file", "validate-create"): "create", ("manage_memory_file", "validate-append"): "append",
     ("manage_memory_file", "validate-move"): "move", ("manage_memory_file", "validate-classify"): "classify",
+    ("observe_memory", "validate-move"): "move", ("observe_memory", "validate-embed"): "embed",
     ("adopt_vault", "scan-only"): "scan",
     ("maintain_memory", "collections-store"): "collections", ("maintain_memory", "collections-cutover"): "cutover",
     ("maintain_memory", "maintenance-job"): "job", ("maintain_memory", "maintenance-job-cancel"): "cancel_job",
@@ -255,7 +256,9 @@ class PublicSurface:
                     wire = tool.model.model_validate(body).model_dump(exclude_none=True)
                 except Exception as error:  # noqa: BLE001 - pydantic's ValidationError; its input is withheld below
                     selected = _selected_call(tool, body, commands, translate=True)
-                    raise wire_refusal.refusal(name, error, tool=tool, tools=self.tools) from None
+                    raise wire_refusal.refusal(
+                        name, error, tool=tool, tools=self.tools, note_type=body.get("type"),
+                    ) from None
                 try:
                     command_name, leaf = tool.translate(wire, _CONTEXT)
                 except Refusal as refusal:
@@ -694,6 +697,18 @@ def _import_examples() -> list[dict[str, Any]]:
     ]
 
 
+def _refresh_contract() -> dict[str, Any]:
+    from .source_refresh import contract
+
+    return contract()
+
+
+def _delivery_contract() -> dict[str, Any]:
+    from .list_delivery import contract
+
+    return contract()
+
+
 def _image_features() -> dict[str, Any]:
     from .image_view import features
 
@@ -703,7 +718,8 @@ def _image_features() -> dict[str, Any]:
 #: Worked examples that read_instructions adds to an operation whose argument is a whole plan.
 _EXAMPLES = {"curation.propose": _curation_examples, "records.import": _import_examples}
 #: A contract that read_instructions adds to an operation whose arguments live in a nested request.
-_CONTRACTS = {"records.import": _import_contract, "media.image": _image_features}
+_CONTRACTS = {"records.import": _import_contract, "media.image": _image_features,
+              "records.refresh_source": _refresh_contract, "records.deliver_list": _delivery_contract}
 
 
 def help_for(topic: str | None, commands: Sequence[Any]) -> dict[str, Any]:
@@ -843,8 +859,11 @@ _DOOR_TEXT = {
     "read": ("Inspect memory",
              "Read what no other tool covers, such as files, schema, sharing rules, imports, connections, media, collections and plans. read_instructions gives an operation's arguments."),
     "write": ("Manage memory",
-              "Change files, schema, sharing, imports, repairs, connections, media, or collection "
+              "Change files (a skill's page and its reference files), schema, sharing, imports, repairs, "
+              "connections, media, or collection "
               "and plan structure when no other tool fits. "
+              "Pull new items from a connected service such as a listening history, or send a list to one "
+              "(records.refresh_source, records.deliver_list). "
               "Preview with the matching inspect_memory operation."),
 }
 
@@ -901,9 +920,11 @@ def build_tools(commands: Sequence[Any]) -> dict[str, Any]:
         destructive = any(
             v.destructive for op in operations for r in surface._renderings[op.command] if r.name == op.rendering
             for v in r.variants if v.kind == op.kind)
+        # A door is open-world when any operation it serves reaches a service outside the vault.
+        open_world = any(operation_entries.reaches_outside(op.command, op.kind) for op in operations)
         publish(door, title, description, door_schema(door, operations),
                 ToolAnnotations(readOnlyHint=effect == "read",
-                                destructiveHint=destructive, idempotentHint=effect == "read", openWorldHint=False))
+                                destructiveHint=destructive, idempotentHint=effect == "read", openWorldHint=open_world))
     return tools
 
 
@@ -932,7 +953,10 @@ def write_selectors() -> tuple[str, ...]:
     selectors = {name for name, tool in surface.tools.items() if tool.effect == "write" and tool.captures}
     for op in surface.doors[DOORS["write"]].values():
         operations = operation_entries.register_operations(op.command)
-        if operations is not None and operations.capture_write:
+        if operations is not None and operations.capture_write and any(
+            entry.kind == op.kind and entry.rendering == op.rendering and not entry.outward
+            for entry in operations.entries
+        ):
             selectors.add(f"{op.door}:{op.name}")
     return tuple(sorted(selectors))
 

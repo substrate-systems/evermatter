@@ -52,6 +52,7 @@ from . import (
     mutation_lock,
     name_mentions,
     note_types,
+    project_membership,
     recall_policy,
     relation_registry,
     request_budget,
@@ -8290,8 +8291,8 @@ class EpistemicGraphIndex:
                 return None
             if indexed_hashes is not None and indexed_hashes.get(rel) != source_signature[3]:
                 return None
-            # The resolver's title rule (`WikilinkResolver.from_entries`): stripped, lowered.
-            title = page.title.strip().lower() if page.title.strip() else None
+            # The resolver's own title key, so a decomposed title still matches its composed key.
+            title = vault_module.title_key(page.title) or None
             if resolver.title_key_for_path(rel) != title:
                 return None
             versions[rel] = source_signature
@@ -11109,9 +11110,10 @@ class EpistemicGraphIndex:
                         conn, required_version=rederive.UNIT_LINKS_OWNER_VERSION,
                     ):
                         return None
-                    store_read.require_current_parser(conn)
+                    # A missing referrer can clear an edit. Display reports lag on refusal.
                     view = GraphView(
-                        self.vault_root, conn, keep=keep, resolver=resolver, check=check,
+                        self.vault_root, conn, keep=keep, resolver=resolver,
+                        check=check, exact=True,
                     )
                     return read(view)
                 except GraphSnapshotUnavailable:
@@ -11978,6 +11980,7 @@ class EpistemicGraphIndex:
                     from .vault_store import read as store_read
 
                     registry = store_read.derived_registry(conn)
+                    # A total or membership needs every edge. Report unknown during a pass.
                     if registry is not None and registry.parser_behind:
                         return UnitEdgeResult(status="warming", reason=store_read.DERIVED_BEHIND)
                 if expected_meta is not None:
@@ -12232,7 +12235,7 @@ class EpistemicGraphIndex:
                     continue
                 measurement = activation.measure_document(
                     parent.structure, parent.relations, language=parent.language,
-                    project=activation._page_project(dict(parent.frontmatter)), page_type=row[6],
+                    project=project_membership.single_project(parent.frontmatter), page_type=row[6],
                     body_wikilinks=int(parent.metadata["body_wikilinks"]),
                     frontmatter_counts=dict(parent.metadata["frontmatter_link_counts"]),
                 )
@@ -13164,31 +13167,57 @@ def _query_meaning(
     instance; an unanchored one uses public. Lookup success never selects.
     None means the selected definitions are unavailable to this caller.
     """
+    from .vault_store import read as store_read
     from .vocabulary import instances
 
-    anchor: str | None = None
+    def meaning(anchor: str) -> tuple[str, Mapping[str, Any] | None] | None:
+        if not view.allowed(anchor):
+            return None
+        parent = view.parent(anchor)
+        definitions = parent.definitions if parent is not None else None
+        if anchor in view.parents.awaiting_parser:
+            if not path:
+                # An old unit hint can precede a current parent with a different vocabulary.
+                return None
+            # The admitted page's own fields select its instance without interpreting old units.
+            snapshot = store_read.snapshot_for_connection(view.conn)
+            meta = snapshot.page_meta(anchor) if snapshot is not None else None
+            if meta is not None:
+                fields = json.loads(meta.frontmatter_json or "{}")
+            elif anchor not in view.interrupted:
+                # Published collection manifests can be indexed outside store_pages.
+                summary = view._summaries([anchor]).get(anchor, {})
+                stored_fields = summary.get("frontmatter_yaml")
+                fields = (
+                    vault_module.yaml_safe_load(stored_fields)
+                    if isinstance(stored_fields, str) else None
+                )
+            else:
+                fields = None
+            if isinstance(fields, Mapping):
+                definitions = view.interpretations.definitions(anchor, fields)
+        if definitions is not None:
+            return definitions.instance_id, definitions.snapshots
+        if parent is not None or _node_by_key(view.conn, _file_key(anchor)) is not None:
+            return instances.PUBLIC_INSTANCE, None
+        return None
+
     if registry_scope is None and path:
-        anchor = _page_rel(path)
+        selected_anchor = meaning(_page_rel(path))
+        if selected_anchor is not None:
+            return selected_anchor
     elif registry_scope is None and unit_ref:
         candidates, _overflow = view.unit_parent_candidates(unit_ref)
         anchored = False
         for candidate in candidates:
-            if not view.allowed(candidate):
+            selected_anchor = meaning(candidate)
+            if selected_anchor is None:
                 continue
-            parent = view.parent(candidate)
-            if parent is not None and parent.definitions is not None:
-                return parent.definitions.instance_id, parent.definitions.snapshots
-            anchored |= (
-                parent is not None or _node_by_key(view.conn, _file_key(candidate)) is not None
-            )
+            if selected_anchor[1] is not None:
+                return selected_anchor
+            anchored = True
         if anchored:
             return instances.PUBLIC_INSTANCE, None
-    if anchor is not None and view.allowed(anchor):
-        parent = view.parent(anchor)
-        if parent is not None and parent.definitions is not None:
-            return parent.definitions.instance_id, parent.definitions.snapshots
-        if parent is not None or _node_by_key(view.conn, _file_key(anchor)) is not None:
-            return str(registry_scope or instances.PUBLIC_INSTANCE), None
     selected = view.interpretations.snapshots(registry_scope)
     return (
         str(registry_scope or instances.PUBLIC_INSTANCE),
@@ -13396,7 +13425,9 @@ def stored_family_edges(
 
     if conn is None:
         raise find_module.RetrievalIndexWarming(site="relation_graph")
-    store_read.require_current_parser(conn)
+    # A missing answer can make a settled question look open. Display handles unknown edges.
+    if store_read.parser_withheld(conn, exact=True):
+        raise find_module.RetrievalIndexWarming(site="relation_graph")
     generation = store_read.derived_registry(conn)
     # A partial projection can turn a negative predicate into a false complete
     # answer; only its dependent read waits.
@@ -15935,7 +15966,7 @@ def _file_node(
         page_type=page.page_type,
         lifecycle_status=page.status,
         tags=tuple(str(tag) for tag in page.tags),
-        project=_page_project(frontmatter),
+        project=project_membership.single_project(frontmatter),
         origin_date=str(origin_date) if origin_date not in (None, "") else None,
         updated_date=str(updated) if updated not in (None, "") else None,
         access_tier=access.access_tier(vault_root, page.rel_path),
@@ -16110,7 +16141,7 @@ def _structural_edges_for_page(
     if state.candidates is None:
         raise ValueError("SEMANTIC_STRUCTURE_UNAVAILABLE")
     core = relation_registry.core_registry()
-    project = _page_project(page.frontmatter)
+    project = project_membership.single_project(page.frontmatter)
     rel = page.rel_path
     file_key = _file_key(rel)
     stamps = _parent_stamps(state)
@@ -16426,7 +16457,7 @@ def _edges_for_page(
     """Every edge one already-selected document authors, for contract profiling."""
     registry = registry or relation_registry.core_registry()
     source_hash = source_hash or vault_module.content_hash(page.body)
-    project = _page_project(page.frontmatter)
+    project = project_membership.single_project(page.frontmatter)
 
     def page_edge(*args, **kwargs) -> GraphEdge:
         return _edge(
@@ -16774,16 +16805,6 @@ def _page_target(raw_target: str) -> str:
     `|` and `#` are wikilink syntax, so they end the page name in a target.
     """
     return _split_target_fragment(raw_target)[0]
-
-
-def _page_project(frontmatter: dict[str, Any]) -> str | None:
-    value = frontmatter.get("project")
-    if value not in (None, ""):
-        return str(value)
-    projects = frontmatter.get("projects")
-    if isinstance(projects, list) and len(projects) == 1:
-        return str(projects[0])
-    return None
 
 
 def _target_exists_on_disk(vault_root: Path) -> Callable[[str], bool]:
@@ -17285,6 +17306,9 @@ def _current_unit_status(
     if len(paths) > 1:
         return "ambiguous", paths, seeds, drift_counts, False
     if not paths:
+        if view.parents.parser_pass:
+            # The old parser may have recorded the unit under another parent reference.
+            return "stale", [], [], {**drift_counts, "parser_pass": 1}, False
         return "missing", [], [], drift_counts, False
     return "found", paths, seeds, drift_counts, False
 
@@ -17373,6 +17397,9 @@ def _current_unit_parent_paths(
     current_seeds: list[dict[str, Any]] = []
     drift_counts: dict[str, int] = {}
     for rel in candidates:
+        if view.parents.parser_pass and view.parent(rel) is None:
+            # A reference from an earlier parser cannot seed an exact match.
+            continue
         resolved = _current_page_unit(
             view.vault_root,
             rel,
@@ -17754,9 +17781,15 @@ class GraphView:
         preparation_limit: int | None = None,
         parent_records: semantic_index.StoredParentRecords | None = None,
         governed: bool = False,
+        exact: bool = False,
     ) -> None:
+        from .vault_store import read as store_read
+
         self.vault_root = Path(vault_root)
         self.conn = conn
+        if exact:
+            # A write can rely on an empty iterator without ever visiting a parent or edge.
+            store_read.require_current_parser(conn, exact=True)
         self.parent_records = parent_records
         self.keep = keep
         self.seed_keep = seed_keep if seed_keep is not None else keep
@@ -17785,6 +17818,7 @@ class GraphView:
             allowed_many=admitted_many,
             interpretations=self.interpretations,
             admitted=admitted,
+            parser_pass=store_read.parser_pass_serving(conn),
         )
         self._nodes: dict[str, dict[str, Any] | None] = {}
         self.reads_placeholders = reads_placeholders
@@ -17805,12 +17839,13 @@ class GraphView:
         self._family_target_proofs: dict[tuple[str, str], vault_module.WikilinkMatches] = {}
 
     def _require_current_parser(self) -> None:
+        """Only answers can serve through a pass. Exact views check at construction."""
         from .vault_store import read as store_read
 
         store_read.require_current_parser(self.conn)
 
     def _summaries(self, paths: list[str]) -> dict[str, Mapping[str, Any]]:
-        self._require_current_parser()
+        self._require_current_parser()  # Answer reads can skip stale summaries.
         if self.source_limit is not None:
             return self._bounded_summaries(paths)
         summaries: dict[str, Mapping[str, Any]] = {}
@@ -17936,7 +17971,7 @@ class GraphView:
 
     def parent(self, rel_path: str) -> semantic_index.SelectedParent | None:
         """The admitted page's selected interpretation, or None when unavailable."""
-        self._require_current_parser()
+        self._require_current_parser()  # A stale parent contributes no unit.
         self.preflight([rel_path])
         if rel_path in self.interrupted:
             return None
@@ -18074,7 +18109,7 @@ class GraphView:
 
     def unit_parent_candidates(self, unit_ref: str) -> tuple[list[str], bool]:
         """Admit indexed parents before interpretation, diagnostics, or the cap."""
-        self._require_current_parser()
+        self._require_current_parser()  # An empty lookup during the pass is inconclusive.
         parent_ref, separator, _fragment = str(unit_ref or "").rpartition("#")
         if not separator or not parent_ref:
             return [], False
@@ -18279,7 +18314,10 @@ class GraphView:
         `exomem_edge_behaves(EDGE_COLUMNS, behaviour)` returns 1 or 0 for whether the served
         relation has that behaviour, and NULL on the same candidates.
         """
-        self._require_current_parser()
+        # Edge counts and `proven_empty_for_write` need a complete graph.
+        from .vault_store import read as store_read
+
+        store_read.require_current_parser(self.conn, exact=True)
         # SQLite asks for a row's relation and status back to back; keeping only
         # the last row serves both without holding one object per edge.
         last: list[Any] = [None, None]
@@ -18311,7 +18349,7 @@ class GraphView:
     def node(self, key: str) -> dict[str, Any] | None:
         # These prefixes are the graph's closed node-key protocol for semantic occurrences.
         if key.startswith(("unit:", "block:")):
-            self._require_current_parser()
+            self._require_current_parser()  # An answer can omit a stale node.
         if key not in self._nodes:
             path = self.node_path(key) if self.source_limit is not None else None
             if path is not None:
@@ -18377,7 +18415,7 @@ class GraphView:
             )
             resolution = registry.resolve(
                 raw,
-                project=_page_project(dict(parent.frontmatter)),
+                project=project_membership.single_project(dict(parent.frontmatter)),
                 page_type=parent.page_type,
                 source_kind=source_kind,
                 target_kind=metadata.get("target_kind"),
@@ -18424,7 +18462,7 @@ class GraphView:
 
     def _land(self, row: dict[str, Any]) -> dict[str, Any]:
         """Land a fragment on the unit the target page's own interpretation names."""
-        self._require_current_parser()
+        self._require_current_parser()  # A stale target cannot identify a unit.
         metadata = dict(row.get("metadata") or {})
         if "alias_anchor" in metadata:
             return self._land_alias(row, metadata)

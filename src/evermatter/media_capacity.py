@@ -294,10 +294,31 @@ def upload_room(vault: Path, *, device: int | None = None, reserve: bool = False
                 # over-reserve this sample, but cannot make both its unspent credit and its bytes available.
                 pending = max(0, target - _file_size(database))
                 reserved += -(-pending // allocation_unit) * allocation_unit
-            usage = shutil.disk_usage(vault)
-            hard = policy.hard_for(usage.total)
-            yield UploadRoom(usage.free, hard if policy.upload is None else policy.upload, allocation_unit, credits,
-                             reserved, store_pages, hard, vault, policy.small_save_bytes)
+            yield _room_now(vault, policy, allocation_unit, credits=credits, reserved=reserved, store_pages=store_pages)
+
+
+def _room_now(vault: Path, policy: FloorPolicy, allocation_unit: int, *, credits: sqlite3.Connection | None = None,
+              reserved: int = 0, store_pages: tuple[Path, int] | None = None) -> UploadRoom:
+    usage = shutil.disk_usage(vault)
+    hard = policy.hard_for(usage.total)
+    return UploadRoom(usage.free, hard if policy.upload is None else policy.upload, allocation_unit, credits,
+                      reserved, store_pages, hard, vault, policy.small_save_bytes)
+
+
+def require_hydration_room(vault: Path, size: int) -> None:
+    """Refuse with `MEDIA_SPACE_BUSY` the hydration of ``size`` bytes that its floor would stop now; reserve nothing.
+
+    It reads the policy and the volume without the allocation lock, so a request that must answer at once never
+    waits on that lock. It counts no other writer's reserved bytes: the hydration's own metered allocation stays
+    the check that holds, and this one only spares a request a restore that cannot fit.
+    """
+    if not managed_allocations(vault):
+        return
+    policy = _floor_policy(vault)
+    if policy is None:
+        return
+    room = _room_now(vault, policy, _allocation_unit(vault))
+    room._require_physical(room.allocated(size), size, hydration=True)
 
 
 @contextmanager

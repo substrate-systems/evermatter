@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import due_state
+from . import due_state, request_budget
 from .vocabulary.bootstrap import one_line
 
 log = logging.getLogger(__name__)
@@ -92,6 +92,7 @@ def _admitted(root: Path, plane: tuple[Any, frozenset[str]]) -> list[tuple[Any, 
         if base.cross_registry:
             continue
         for scope in scopes:
+            request_budget.checkpoint()
             try:
                 spec = instances.select(root, base, scope)
                 # Admission precedes every read: a refused instance contributes nothing.
@@ -123,34 +124,14 @@ _KEPT_PASSES: dict[str, _Pass] = {}
 _KEPT_PASSES_LOCK = threading.Lock()
 
 
-def _ancestry(root: Path, path: Path) -> tuple[tuple[int, int, int] | None, ...]:
-    """The identity of the vault root and each folder above `path`, up to the first that is absent.
-
-    A replaced or aliased folder moves it, so an overlay that `registry.load` would refuse or read
-    elsewhere is read again.
-    """
-    found: list[tuple[int, int, int] | None] = []
-    folder = root
-    for part in (*path.relative_to(root).parts[:-1], None):
-        try:
-            info = os.lstat(folder)
-        except (FileNotFoundError, NotADirectoryError):
-            found.append(None)
-            break
-        found.append((info.st_dev, info.st_ino, info.st_mode))
-        if part is not None:
-            folder = folder / part
-    return tuple(found)
-
-
 def _owner_pass_key(root: Path) -> tuple[Any, ...] | None:
     """Every input of the owner's admission pass, or None when the pass must run in full.
 
     It applies only where admission reads nothing but the caller: an owner with unrestricted content
     access, in a vault that assigns no registry instances. There `contract.admission_refusal` admits
     every public instance before it reads the policy, the tombstones or any page, so the pass reads
-    only each registry's overlay. The key holds each overlay's identity as `registry.load` trusts it:
-    a stored page's revision and hash, or a file's stat key and the folders above it. Read before the
+    only each registry's overlay. The key holds each overlay's identity from
+    `registry.overlay_identities`, which reads it as `registry.load` trusts it. Read before the
     pass, so a write during the pass leaves a key that the next call no longer matches.
     """
     from .collection_store.connection import CollectionStoreError
@@ -158,7 +139,6 @@ def _owner_pass_key(root: Path) -> tuple[Any, ...] | None:
     from .governance.principal import effective_principal
     from .governance.raw_protection import is_owner
     from .vault import PathGuardError
-    from .vault_store import read
     from .vocabulary import instances, registry, registry_specs
 
     who = effective_principal()
@@ -169,28 +149,14 @@ def _owner_pass_key(root: Path) -> tuple[Any, ...] | None:
             return None
     except instances.AssignmentRequired:
         return None
-    overlays = {
-        base.name: base.overlay(root).relative_to(root).as_posix()
-        for base in registry_specs().values() if not base.cross_registry
-    }
     try:
-        served = read.serves_many(root, overlays.values())
-        stored: dict[str, Any] = {}
-        if any(served.values()):
-            with read.snapshot(root) as view:
-                stored = view.page_metas([rel for rel, held in served.items() if held])
-        identities = []
-        for name, rel in sorted(overlays.items()):
-            if served[rel]:
-                meta = stored.get(rel)
-                identities.append((name, rel, "store", None if meta is None else (meta.revision, meta.sha256)))
-            else:
-                path = root / rel
-                identities.append((name, rel, "file", registry._stat_key(path), _ancestry(root, path)))
+        identities = registry.overlay_identities(
+            root, (base for base in registry_specs().values() if not base.cross_registry)
+        )
     except (OSError, PathGuardError, CollectionStoreError):
         # An input that cannot be read keeps the full pass, which reports it as it always has.
         return None
-    return (os.path.abspath(root), tuple(identities))
+    return (os.path.abspath(root), identities)
 
 
 def _owner_pass(root: Path, key: tuple[Any, ...] | None) -> _Pass | None:
@@ -246,6 +212,7 @@ def _additions(
     since = dt.datetime.now(dt.UTC).date() - dt.timedelta(days=bootstrap.NEW_WINDOW_DAYS)
     found: dict[tuple[str, str], tuple[str, Any]] = {}
     for spec, snapshot in admitted:
+        request_budget.checkpoint()
         if not _history_kept(root, spec):
             continue
         if contract.history_refusal(root, spec, policy=policy, tombstones=tombstones) is not None:
@@ -319,6 +286,7 @@ def pending(vault_root: Path, *, session: str | None = None, limit: int = MAX_CH
         return Pending(block, claim, previous)
     if not rows or limit >= MAX_CHARS:
         # Nothing to say, or an entry no block could ever hold: record the digest so the next call is a compare.
+        request_budget.checkpoint()
         due_state.claim(SCOPE, claim, previous=previous, vault_root=root, session=session)
     return None
 
@@ -348,7 +316,16 @@ def for_packet(
         room = int(budget.get("limit_chars") or 0) - used
         if room <= 0:
             return
-        owed = pending(vault_root, session=session, limit=room)
+        owed = None
+        # Held back, not only a start threshold: this read runs after the compile releases its holds, so
+        # nothing else keeps time for delivery.
+        with request_budget.optional_read(
+            "activation.vocabulary_delta", reserve=request_budget.ACTIVATION_STAGE_RESERVE_SECONDS,
+        ) as run:
+            if run:
+                candidate = pending(vault_root, session=session, limit=room)
+                request_budget.checkpoint()
+                owed = candidate
         if owed is None or (after_release is None and deliver(owed, vault_root, session=session) is None):
             return
         from . import context_views
