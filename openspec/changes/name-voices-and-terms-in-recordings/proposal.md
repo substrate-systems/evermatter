@@ -23,7 +23,7 @@ Other gaps remain on a working stack:
 - Every cluster of a recording is embedded in one model load and one decode of the audio.
 - The owner can opt in, at a terminal and after a disclosure, to keeping voice prints of unknown voices. A voice heard in enough recordings raises one review item. The owner names it through the existing "Keep a voice" action, as a new person or as an existing profile. An agent may relay only "not now", "ignore this voice" and "forget this voice". Until the print join has values, no print is stored, and `voice-prints on` says that recurring voices wait for calibrated values.
 - A voice profile can link to a person page. A speaker-scoped search filters the passage that it returns to that speaker's lines.
-- A vault holds its speech terms in a registry. faster-whisper decodes with them as hint words, and the transcript records a fingerprint of the terms that it applied.
+- A vault holds its speech terms in a registry. A read or a search that returns a recording's transcript text carries them in one short labelled field, so the agent can resolve a misheard name to the listed term. Decoding does not use them, because a decode hint can make the decoder drop speech.
 - The throughput of finished restores survives a restart. A restore that waits for its slot gets an estimate from the bytes that every holder of the hydration budget holds, labelled as such.
 - A CUDA out-of-memory error ends the media child with its own exit status and pins the job to unbatched stages, so the next child runs from a fresh context. A second such exit moves an automatic job to the CPU. On an explicitly pinned CUDA device the job waits as for a busy GPU, with the out-of-memory reason, until the GPU has more free memory, by a set floor, than it had before the failed attempt loaded its model. A failed token check falls back to sequential decoding and records why.
 
@@ -34,6 +34,7 @@ Other gaps remain on a working stack:
 - Enrolment stays the owner's own act at a terminal. No agent tool enrols a voice or answers a naming item with a name.
 - Profile matching alone is never human verification. Attribution still prefers an anonymous turn over a wrong name.
 - Recordings that are already filed keep their text. Diarising them again is the owner's separate decision.
+- Speech decoding and stored transcripts do not change with the speech terms.
 
 ## Deferred
 
@@ -52,12 +53,12 @@ Other gaps remain on a working stack:
 ### Modified Capabilities
 
 - `speaker-diarization`: line splitting, per-turn matching, several centroids per profile, thresholds as data, opt-in voice prints and recurring voices, person links, and the speaker's lines in a search.
-- `automatic-media-processing`: speech terms, the out-of-memory exit and the token-check fallback.
+- `automatic-media-processing`: speech terms beside transcript reads, the out-of-memory exit and the token-check fallback.
 - `video-frames`: the restore estimate survives a restart and covers a restore that waits for its slot.
 
 ## Impact
 
-- Code: `extract.py` (one-load embedding, line splitting, decode options, the out-of-memory exit, `_resuming_pipeline`), `speaker_assignment.py`, `speaker_attribution.py`, `voice_profiles.py`, a new voice-print store, `speaker_names.py`, `find_parts.py`, the audit and the review queue, `media_worker.py` (a new exit status), `media_restore.py`, a new registry pack `speech-terms.yaml`, `media_models.json`, the shipped media skill and its generated files.
-- Hosts: a host that sets `EVERMATTER_DIARIZE` keeps diarising every new recording, now with line splits and, after a passing calibration, per-turn names. Every other host diarises as today; speech terms, the out-of-memory exit and the restore estimate reach every host.
+- Code: `extract.py` (one-load embedding, line splitting, decode options, the out-of-memory exit, `_resuming_pipeline`), `speaker_assignment.py`, `speaker_attribution.py`, `voice_profiles.py`, a new voice-print store, `speaker_names.py`, `find_parts.py`, the audit and the review queue, `media_worker.py` (a new exit status), `media_restore.py`, a new registry pack `speech-terms.yaml` with `speech_terms.py` and the `read_page` and `search_memory` replies, `media_models.json`, the shipped media skill and its generated files.
+- Hosts: a host that sets `EVERMATTER_DIARIZE` keeps diarising every new recording, now with line splits and, after a passing calibration, per-turn names. Every other host diarises as today; the speech terms field, the out-of-memory exit and the restore estimate reach every host.
 - Privacy: voice prints of people other than the owner are biometric data. They exist only after the owner's opt-in. They stay in the account's private state, out of pages, the search index and backups. A voice heard in one recording only expires. A sweep at each print write and at each worker start deletes expired voices and every print whose Source no longer resolves, and removing a Source deletes its prints at once.
 - Stored data: each existing profile's single centroid becomes its first centroid. The store keeps writing `centroid` as the primary centroid and `samples` as its count, so a rollback to a retained release still matches and folds samples with the right weight. An enrolment made on an older release drops the extra centroids and the person link. The voice-print store and the throughput file are new state files.

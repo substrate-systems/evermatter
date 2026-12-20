@@ -1,30 +1,35 @@
 ## ADDED Requirements
 
-### Requirement: Speech Terms Guide Decoding
+### Requirement: Transcript Reads Carry The Vault's Speech Terms
 
-A vault SHALL hold its speech terms in the `speech-terms` registry, which ships empty and reads the vault overlay; no term list SHALL be held in code. faster-whisper SHALL receive, on both paths, the leading whole terms in registry order that fit the hint budget. The sidecar SHALL record `asr_terms` as `applied`, `none` or `unsupported-engine`, the counts used and dropped, and `asr_terms_fingerprint`, a hash of the applied terms.
+A vault SHALL hold its speech terms in the `speech-terms` registry, which ships empty and reads the vault overlay; no term list SHALL be held in code. Speech decoding SHALL NOT receive the terms. A `read_page` or `search_memory` result that returns a recording's transcript text SHALL carry, for an unrestricted caller, one labelled `speech_terms` field with the leading whole terms in registry order within a character cap. No other result SHALL carry the field.
 
-#### Scenario: A vault with terms
+#### Scenario: A transcript is read in a vault with terms
 
-- **WHEN** a vault lists speech terms and faster-whisper decodes a recording
-- **THEN** the decode receives the terms as hint words
-- **AND** the sidecar records `asr_terms: applied`, the count used and the fingerprint of the applied terms
+- **WHEN** a vault lists speech terms and its owner reads a recording's page, or searches and a hit returns a recording's transcript text
+- **THEN** the result carries `speech_terms` with a label and the terms in registry order
+- **AND** the stored transcript keeps the text that the engine decoded
+
+#### Scenario: A result without transcript text
+
+- **WHEN** a read or a search returns no recording's transcript text
+- **THEN** the result carries no `speech_terms`
 
 #### Scenario: A vault without terms
 
 - **WHEN** the vault lists no speech terms
-- **THEN** the decode runs as before and the sidecar records `asr_terms: none`
+- **THEN** no result carries `speech_terms`
 
 #### Scenario: Too many terms
 
-- **WHEN** the terms exceed the engine's hint budget
-- **THEN** the decode receives only the leading terms that fit whole, and no term is cut in half
-- **AND** the sidecar records how many were dropped
+- **WHEN** the terms pass the character cap
+- **THEN** the field holds only the leading terms that fit whole, and no term is cut in half
+- **AND** the field counts the terms left out and says how to list them all
 
-#### Scenario: An engine without hint words
+#### Scenario: A restricted caller
 
-- **WHEN** the configured engine is onnx-asr or mlx-whisper and the vault lists terms
-- **THEN** the recording decodes as before and the sidecar records `asr_terms: unsupported-engine`
+- **WHEN** a caller from whom anything could be withheld reads a recording's transcript
+- **THEN** the result carries no `speech_terms`
 
 ## MODIFIED Requirements
 

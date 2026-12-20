@@ -6,7 +6,7 @@ Diarisation is off unless the operator sets `EVERMATTER_DIARIZE`, and the upgrad
 
 The restorative fix named in the proposal makes the embedder load, reports `unavailable` when it cannot, and folds normalised samples. With it, close-microphone speech matches a close-microphone profile. Two hard cases remain: far-field speech and a line that spans a speaker change.
 
-faster-whisper 1.2.1 accepts `hotwords` in the batched and the sequential pipeline. It cuts hint tokens at a token count, not at a word, and the hint shares the decoder's context with the text it decodes.
+An agent reads a transcript through `read_page`, which returns the recording's page with the transcript as its body, and `search_memory`, whose hit on a recording carries its media type and an excerpt or passage of the transcript. A passage-level search returns spans without text, so its reader opens the page.
 
 `MEDIA_RESTORING` carries an estimate from this restore's rate or the rate of recent restores in this process (`video-frames`). Hydration is a cross-process budget of bytes and slots in SQLite. Waiters poll it with back-off, so there is no queue and no position.
 
@@ -17,7 +17,7 @@ faster-whisper 1.2.1 accepts `hotwords` in the batched and the sequential pipeli
 - A new naming rule never runs on a guessed value.
 - The owner names a recurring unknown voice once, and only after opting in to voice prints.
 - A person's lines can be found across recordings.
-- Proper nouns that the vault lists are spelled right more often, with no new invented words.
+- An agent that reads a transcript can resolve a misheard name to the term that the vault lists, and no decode loses speech for it.
 - The first restore after a restart, and a restore that waits for its slot, give a labelled estimate.
 
 **Non-Goals:**
@@ -25,7 +25,7 @@ faster-whisper 1.2.1 accepts `hotwords` in the batched and the sequential pipeli
 - Default-on diarisation for hosts without the operator switch (Deferred).
 - An agent tool that enrols a voice, names a recurring voice or turns voice prints on.
 - Diarising recordings that are already filed. The re-diarize back-fill stays the tool for that, at the owner's decision.
-- Speech terms on the ONNX and mlx-whisper engines.
+- Speech terms in decoding, or a rewrite of stored transcripts with them.
 - Word timestamps in decoding, and the two speech-stage defects listed under Deferred.
 
 ## Decisions
@@ -108,13 +108,15 @@ A profile MAY carry `entity`, the ref of a page whose type has the `person` trai
 
 `find` already returns, for each hit, the passage that matched. With `speakers` and a query, that passage is filtered to the requested speaker's lines. Each line carries its start and its end. The end is the start of the next line; the last line's end, and the times of merged turns, read `unknown`. A hit whose passage holds none of the speaker's lines says so. Without a query, results are unchanged. A no-query listing of a speaker's lines would be a new read over every timed line.
 
-### D11. Speech terms are vault data
+### D11. Speech terms are vault data that a transcript's reader receives
 
 A new registry, `speech-terms`, ships empty in the core pack and reads the vault overlay `_Schema/speech-terms.yaml`. Each entry is a term as it is spelled. The person or an agent adds one through `schema_memory` with the subject `speech-terms`.
 
-On faster-whisper, the stage passes the terms as `hotwords` in registry order. It keeps the leading whole terms whose tokens fit the hint budget, which it computes from the engine's tokenizer and decode budget, so the library never cuts a term in half. The sidecar records `asr_terms` (`applied`, `none` or `unsupported-engine`), the counts used and dropped, and `asr_terms_fingerprint`, a hash of the applied terms. A reader can then tell which list decoded a recording.
+The speech engine never receives the terms. A `read_page` result for a recording's page with its transcript body, and a `search_memory` reply with a recording hit that carries an excerpt or a passage, carry one field, `speech_terms`. It holds a label and the terms in registry order. The label says that speech recognition can misspell these terms, and that a similar word in the transcript reads as one only when the context supports it. The terms stop before the first one that would pass a character cap, so no term is cut. `left_out` then counts the rest, and the label says that `schema_memory` inspect lists them all. A search reply carries the field once, not per hit. A registry that cannot be read gives the field with `unchecked` and no terms, so the gap never reads as an empty list. The agent can then read "Kwellbrook" in a transcript as the listed "Quellbrook", and the stored transcript keeps what the engine heard.
 
-Why `hotwords` and not `initial_prompt`: the batched pipeline carries `hotwords` into every window, and a prompt reads as preceding text, which the model can copy into silence. The terms in a person's vault are private, so fixtures and tests use invented or public terms.
+A caller from whom anything could be withheld (`egress.caller_restricted`) gets no field. The list is the whole vault's, not part of the page that the caller may read.
+
+Why not decode with the terms: a decode hint shares the decoder's context with the speech that it decodes, so it can make the decoder drop speech, and a stored transcript cannot get that speech back. Re-decoding stretches after the decode keeps the speech but costs a decode pass for each stretch. A read-time field changes no decode, works with every engine, and reaches transcripts filed before a term was saved. No stored text depends on the list, so the sidecar records no term state and no fingerprint. The terms in a person's vault are private, so fixtures and tests use invented terms.
 
 ### D12. The restore estimate survives a restart and covers the wait
 
@@ -141,6 +143,7 @@ While a restore waits for its slot, the estimate comes from the bytes that every
 - A print join is one product with the voice centroid matrix. Retention, the sweep, removal and `ignored_prints_max` bound the store.
 - Speaker lines filter a passage that `find` already computed. No new index or read is added.
 - The waiting estimate reads the budget's holders, a handful of rows.
+- The speech terms field reads the registry's cached snapshot once per read or search that returns transcript text, and the cap bounds its size.
 
 ## Risks / Trade-offs
 
@@ -148,7 +151,7 @@ While a restore waits for its slot, the estimate comes from the bytes that every
 - **Clip decoding changes a line's words.** A part decoded alone loses its context. Mitigation: only crossing lines are split, a part without text leaves the line whole, and the sidecar counts both outcomes.
 - **False recurrence.** Two similar voices can join one voice. Mitigation: the centroid join with a margin, no join within one recording, the item's sample lines from each recording, and "forget this voice".
 - **Voice prints of other people.** Mitigation: the owner's opt-in after a disclosure, no backups, retention, the sweep, deletion with the recording, and `off` deletes everything.
-- **Hint words invented in silence.** Task 4.3 checks recordings that never say the terms, and the fingerprint names the list that decoded each recording.
+- **A real word read as a listed term.** An agent can map a word that only sounds like a term to that term. Mitigation: the label allows it only when the context supports it, the stored transcript keeps the engine's text, and task 4.3 checks it on a real model.
 - **The calibration fails.** The turn and join rules then stay off, and no recurring-voice item is raised. Mitigation: the PR records the result, and line splits, speaker lines and person links still ship.
 
 ## Migration

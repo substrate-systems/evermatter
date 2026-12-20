@@ -27,8 +27,8 @@
 ## 4. Speech terms
 
 - [x] 4.1 Add the `speech-terms` registry with an empty core pack, the vault overlay, and its `schema_memory` subject.
-- [x] 4.2 Pass the leading whole terms that fit the hint budget as `hotwords` on both faster-whisper paths. Record `asr_terms`, the counts used and dropped, and `asr_terms_fingerprint`. Record `unsupported-engine` on onnx-asr and mlx-whisper.
-- [ ] 4.3 On public recordings, compare transcripts with and without the terms: one that says an uncommon proper noun, one in a language other than English, one that says a real word that sounds like a listed term, and two that never say the terms. Use a term list that fills the budget. Failure it catches: the hint has no effect, replaces a real word, or puts words into speech that never said them.
+- [x] 4.2 Carry the speech terms in one labelled `speech_terms` field on a `read_page` or `search_memory` result that returns a recording's transcript text: the leading whole terms within a character cap and the count left out. Add none for an empty registry or a restricted caller. Decoding receives no terms.
+- [ ] 4.3 On a real model, give an agent a transcript that mishears a listed name and one that says a real word that sounds like a listed term, each with and without the field. Failure it catches: the field never changes the name the agent writes, or it turns a real word into a listed term.
 
 ## 5. Person links and speaker lines
 
@@ -51,5 +51,5 @@
 - [ ] 8.1 On a development machine with a GPU, process public recordings end to end through the real service with `EVERMATTER_DIARIZE` on: turns present, a far-field turn and an interjection named, a public enrolled profile matched, a second recording raising the item after the opt-in, and "Keep a voice" relabelling both. Where task 2.6 failed, check instead that no turn is matched and no item arises.
 - [ ] 8.2 Update the shipped media skill, the reference page and the generated files: the line splits, the opt-in, the review item, the speech terms and the restore wait. Add the user note.
 - [ ] 8.3 Get the blind review of the finished change. The voice-print store, its opt-in and its deletion are reviewed as stored biometric data.
-- [ ] 8.4 Release. On the personal server, check that a new recording made after the release gets turns with the owner named, and that `asr_terms` reads `applied` once the vault lists terms. Diarising earlier recordings again is the owner's separate decision.
+- [ ] 8.4 Release. On the personal server, check that a new recording made after the release gets turns with the owner named, and that a read of a recording's transcript carries `speech_terms` once the vault lists terms. Diarising earlier recordings again is the owner's separate decision.
 - [ ] 8.5 Archive this change with `openspec archive`, with the strict gate before and after.
