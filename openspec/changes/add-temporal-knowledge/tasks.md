@@ -2,8 +2,8 @@
 
 - [ ] 1.1 Vary each clock independently against the reversal oracle. Include active refutations, uncertain closure, coarse boundaries and undated claims.
 - [ ] 1.2 Reuse governed precision and replacement pairs for unit and relation applicability. Preserve uncertainty and intent.
-- [ ] 1.3 Exercise a transaction spanning midnight, same-second revisions, path reuse, anonymous units, migration and unavailable images.
-- [ ] 1.4 Join bounded audit evidence to admitted history under one snapshot. Report missing and incomplete results distinctly.
+- [x] 1.3 Exercise a transaction spanning midnight, same-second revisions, path reuse, anonymous units, migration and unavailable images.
+- [x] 1.4 Join bounded audit evidence to admitted history under one snapshot. Report missing and incomplete results distinctly.
 
 ## 2. Capture and trajectory
 

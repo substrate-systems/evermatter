@@ -405,3 +405,58 @@ def test_the_taught_doubt_about_a_relation_is_a_belief_unit_that_assesses_it() -
     relation, belief = document.units
     assert (relation.until, relation.until_precision) == ("2021-06-30", "month")
     assert [(item.kind, item.target) for item in belief.relations] == [("assesses", "[[#worked-together]]")]
+
+
+@pytest.mark.parametrize(
+    ("bounds", "lifecycle", "through", "expected"),
+    [
+        ({"as_of": "2026-03-01"}, "live", "2026-03-01", "applicable"),
+        ({"as_of": "2026-03-01"}, "superseded", "2026-03-01", "indeterminate"),
+        ({"as_of": "2026-03-01"}, "pending", "2026-05-01", "indeterminate"),
+        ({"as_of": "2026-03-01"}, "abandoned", "2026-05-01", "indeterminate"),
+        ({"until": "2026-04-20"}, "live", "2026-04-01", "indeterminate"),
+        ({"until": "2026-04-20"}, "live", "2026-04-21", "outside"),
+        ({"observed_at": "2026-04-01"}, "live", "2026-04-02", "indeterminate"),
+        ({"as_of": "2026-01-01", "until": "2026-04-20", "until_precision": "on_or_before"},
+         "live", "2026-03-01", "indeterminate"),
+    ],
+)
+def test_a_partial_interval_cannot_prove_a_previous_fact(bounds, lifecycle, through, expected):
+    assert date_precision.interval_at(date.fromisoformat(through), bounds, lifecycle=lifecycle) == expected
+
+
+def test_a_period_anchor_is_not_an_exact_start_or_end():
+    dates = {"as_of": "2024-02-01", "as_of_precision": "month",
+             "until": "2024-04-30", "until_precision": "month"}
+    expected = {
+        "2024-01-31": "outside", "2024-02-01": "indeterminate", "2024-02-28": "indeterminate",
+        "2024-02-29": "applicable", "2024-04-01": "applicable",
+        "2024-04-02": "indeterminate", "2024-04-30": "indeterminate", "2024-05-01": "outside",
+    }
+    for day, state in expected.items():
+        assert date_precision.interval_at(date.fromisoformat(day), dates, lifecycle="retired") == state
+
+
+def test_observation_month_is_independent_of_the_event_and_changes_only_the_fingerprint():
+    rows = ("occurred_at: 2025-11-18", "as_of: 2025-08-01", "observed_at: 2026-03-01")
+    day = _parse(*rows)
+    month = _parse(*rows, "observed_at_precision: month")
+    assert not month.errors, month.errors
+    exact, coarse = day.units[0], month.units[0]
+    assert exact.unit_ref == coarse.unit_ref and exact.fingerprint != coarse.fingerprint
+    assert date_precision.stated(exact)["observed_at_precision"] == "day"
+    assert date_precision.stated(coarse) == {
+        "as_of": "2025-08-01", "as_of_precision": "day",
+        "observed_at": "2026-03-01", "observed_at_precision": "month",
+    }
+    assert coarse.occurred_at == "2025-11-18"
+
+
+@pytest.mark.parametrize("rows", [
+    ("observed_at_precision: year",),
+    ("observed_at: 2026-03-02", "observed_at_precision: month"),
+    ("observed_at: 2026-03-01", "observed_at_precision: on_or_before"),
+    ("observed_at: 2026-02-29",),
+])
+def test_an_invalid_observation_date_cannot_be_saved(rows):
+    assert any("observed_at" in error.code for error in _parse(*rows).errors)

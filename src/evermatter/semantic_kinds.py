@@ -42,6 +42,8 @@ KIND_TRAITS = frozenset(
         # constraint; recall serves it, dated and attributed to its page. Unlike `position`, it never
         # says the rule is the person's own view.
         "standing",
+        # A recorded choice can explain a decision. A standing constraint alone cannot.
+        "records_choice",
         # The shipped carrier is the default when superseding a compact observation.
         "replacement",
         # The kind a dated observation takes when the caller names none: a compact unit carries no

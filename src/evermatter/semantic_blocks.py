@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-from . import markdown_regions, relation_registry, semantic_kinds
+from . import date_precision, markdown_regions, relation_registry, semantic_kinds
 
 #: The kinds a `##` heading can name, from the shipped `kinds.yaml` pack.
 BLOCK_TYPES: frozenset[str] = semantic_kinds.block_kinds()
@@ -52,7 +52,7 @@ STATEMENT_UNIT_METADATA_KEYS = (
 # Closed metadata keys of the semantic-unit language, shared with the writer and the bootstrap.
 # nosemgrep: ep-word-set -- closed keys of the unit language, fixed by its spec
 GOVERNED_UNIT_METADATA_KEYS = (
-    "verdict", "check_by", "as_of", "until", "as_of_precision", "until_precision",
+    "verdict", "check_by", *date_precision.DATE_FIELDS,
     *BELIEF_UNIT_METADATA_KEYS,
     *STATEMENT_UNIT_METADATA_KEYS,
 )

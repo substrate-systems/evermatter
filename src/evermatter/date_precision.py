@@ -1,4 +1,4 @@
-"""How much of a unit's `as_of` or `until` date is known, and when that makes a unit history.
+"""How much of a unit's date is known, and when that makes a unit history.
 
 The precisions are shipped pack data (`date-precisions.yaml`): the key of each, which unit date rows
 accept it, and two closed attributes that this module implements, `grain` and `bound`. Code branches
@@ -21,9 +21,9 @@ from .vocabulary import registry
 PACK = "date-precisions.yaml"
 
 #: The unit date rows that carry a precision: the unit language fixes them, with their precision rows.
-# nosemgrep: ep-word-set -- the two date rows of the unit language, fixed by its spec, not vocabulary.
-DATE_ROWS = ("as_of", "until")
-_START_ROW = DATE_ROWS[0]
+# nosemgrep: ep-word-set -- the date rows of the unit language, fixed by its spec, not vocabulary.
+DATE_ROWS = ("as_of", "until", "observed_at")
+DATE_FIELDS = (*DATE_ROWS, *(f"{row}_precision" for row in DATE_ROWS))
 #: How much of a date is known. Each is implemented in `history_start`.
 # nosemgrep: ep-word-set -- the closed grains of an ISO calendar date, fixed by the calendar.
 _GRAINS = frozenset({"day", "month", "year"})
@@ -106,7 +106,7 @@ def history_start(until: object, precision: object = None) -> date | None:
 def expected_date(row: str, value: object, precision: object) -> date | None:
     """The date a row that names a whole month or year should carry, or None when it names a day.
 
-    A start (`as_of`) is the first day of its period and an end (`until`) is the last, so a unit says
+    A start or observation uses the first day of its period and an end (`until`) is the last, so a unit says
     "ended in 2021" with `until: 2021-12-31` and `until_precision: year`. The precision and the date
     still decide history as written; a reader that finds them apart warns the author with this date.
     """
@@ -117,10 +117,39 @@ def expected_date(row: str, value: object, precision: object) -> date | None:
     grain = precisions()[effective(precision)].grain
     if grain == "day":
         return None
-    if row == _START_ROW:
+    if row != "until":
         return given.replace(month=1, day=1) if grain == "year" else given.replace(day=1)
     month = 12 if grain == "year" else given.month
     return given.replace(month=month, day=calendar.monthrange(given.year, month)[1])
+
+
+def interval_at(day: date, dates: Mapping[str, object], *, lifecycle: str | None) -> str:
+    """Classify the stated interval, independent of any assessment of the assertion."""
+    start, end = dates.get("as_of"), dates.get("until")
+    start_precision, end_precision = dates.get("as_of_precision"), dates.get("until_precision")
+    first = date.fromisoformat(str(start)) if start else None
+    last = date.fromisoformat(str(end)) if end else None
+    # A month can end on its first day or start on its last. Display anchors alone overstate coverage.
+    if first:
+        earliest = expected_date("as_of", first, start_precision) or first
+        if day < earliest:
+            return "outside"
+        first = expected_date("until", first, start_precision) or first
+    if last:
+        latest = expected_date("until", last, end_precision) or last
+        if day > latest:
+            return "outside"
+        if precisions()[effective(end_precision)].bound == "upper":
+            return "indeterminate"
+        last = expected_date("as_of", last, end_precision) or last
+    if not first or day < first or (last and day > last):
+        return "indeterminate"
+    from .lifecycle_statuses import Classification
+
+    status = Classification(lifecycle)
+    if lifecycle is not None and (status.live or (last and status.historical)):
+        return "applicable"
+    return "indeterminate"
 
 
 def is_history(until: object, precision: object, today: date) -> bool:

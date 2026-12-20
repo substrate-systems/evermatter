@@ -9547,6 +9547,7 @@ def read_memory_stored(
     follow_corrections: bool = True,
     offset: int | None = None,
     units: bool = False,
+    known_at: str | None = None,
     brief: bool = False,
     relationship_limit: int | None = None,
     relationship_after: tuple[str, str] | None = None,
@@ -9573,6 +9574,7 @@ def read_memory_stored(
         continuation: Next-page token of a view, or of a page's `cited_by` (the reply then holds only the next citations).
         follow_corrections: False reads the historical Source; unit reads stay exact.
         offset: Start, in characters, of a window of a long Source's extracted text; follow `window.next_offset`.
+        known_at: Read the interpretation recorded by a UTC day or second. Requires retained store history.
         units: List the page's observation units with the id each edit takes; `unavailable` when the principal sees a released view.
         brief: Read `path` as a topic (a page or free text) and serve its brief: conclusions, sources, open questions, and changes since this principal's last read.
         relationship_limit: With an exact unit reference, list up to 50 stored relationships.
@@ -9586,6 +9588,18 @@ def read_memory_stored(
     from .vault_store import read as store_read
 
     relationships_requested = relationship_limit is not None or relationship_after is not None
+    if known_at is not None:
+        from . import compiled_history
+
+        if (
+            unit_ref is not None or units or brief or continuation is not None or include_history
+            or frontmatter_only or links or include_raw or offset is not None or expand_embeds
+            or history_limit is not None or history_continuation is not None or relationships_requested
+            or pending_write_refs is not None or for_edit or context_views_module.in_view_namespace(path)
+        ):
+            raise ValueError("INVALID_VIEW_READ_OPTIONS: use known_at alone to read a recorded page")
+        with principal_module.declared_purpose_scope(purpose):
+            return compiled_history.recorded(vault_root, path=path, known_at=known_at)
     if relationships_requested and unit_ref is None:
         raise ValueError("UNIT_REFERENCE_REQUIRED: relationship pagination requires an exact unit reference")
     if expand_embeds and (unit_ref is not None or frontmatter_only or include_raw or brief
@@ -9751,6 +9765,9 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
 
     options = inspect.signature(read_memory_stored).bind(vault_root, *args, **kwargs).arguments
     path = options["path"]
+    # A recorded interpretation must not pick up present-day citations, skills or link titles.
+    if options.get("known_at") is not None:
+        return read_memory_stored(vault_root, *args, **kwargs)
     if context_refs.parse_ref(path, NAMESPACE) is not None:
         return {"canonical_read": "not_requested"}
     from . import link_acquisition

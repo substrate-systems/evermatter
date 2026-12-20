@@ -13,7 +13,9 @@ relations:
   # A transcript that arrived as its own file, to the recording of its speech. The recording's page holds
   # the link in `transcripts`, so the transcript's page never changes (`transcript_links`).
   transcript_of: {description: Is a transcript of, family: transcription, direction: directed, origins: [semantic_relation], frontmatter_fields: {transcripts: reverse}}
-  depends_on: {description: Depends on, family: dependency, direction: directed, origins: [semantic_relation]}
+  depends_on: {description: Depends on, family: dependency, direction: directed, origins: [semantic_relation], behaviours: [requires_target]}
+  considers: {description: Includes an option without implying a choice, family: alternative, direction: directed, inverse: considered_by, origins: [semantic_relation], behaviours: [names_alternative]}
+  considered_by: {description: Is an option for a question or decision, family: alternative, direction: directed, inverse: considers, origins: [semantic_relation], behaviours: [alternative_for]}
   implements: {description: Implements, family: implementation, direction: directed, origins: [semantic_relation]}
   mitigates: {description: Reduces a risk or effect of, family: mitigation, direction: directed, origins: [semantic_relation]}
   # `causes` and `caused_by` carry no `lifts`: lifting one unit's causal claim to the page would assert a mechanism between pages.

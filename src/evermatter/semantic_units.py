@@ -168,6 +168,8 @@ class SemanticUnit:
     # applies `date_precision.effective`, so an absent precision means the default.
     as_of_precision: str | None = None
     until_precision: str | None = None
+    observed_at: str | None = None
+    observed_at_precision: str | None = None
     # A belief unit's rows. `credence` is the matched value: a belief-level key, or the stated
     # probability exactly as written. `metadata` keeps the stated text.
     credence: str | None = None
@@ -595,6 +597,8 @@ class UnitStructure:
     until: str | None = None
     as_of_precision: str | None = None
     until_precision: str | None = None
+    observed_at: str | None = None
+    observed_at_precision: str | None = None
     verdict: str | None = None
     check_by: str | None = None
     # The projected `UNIT_ROW_KEYS`, read from the stored rows as the parser reads them.
@@ -915,6 +919,8 @@ def interpret_structural_summary(
             until=calendar_date(row.get("metadata", {}).get("until")),
             as_of_precision=precision_value("as_of", row.get("metadata", {}).get("as_of_precision")),
             until_precision=precision_value("until", row.get("metadata", {}).get("until_precision")),
+            observed_at=calendar_date(row.get("metadata", {}).get("observed_at")),
+            observed_at_precision=precision_value("observed_at", row.get("metadata", {}).get("observed_at_precision")),
             verdict=language_registry.resolve_label(
                 semantic_labels.VERDICTS, row.get("metadata", {}).get("verdict", "")
             ),
@@ -1555,6 +1561,10 @@ def _rich_unit(
     rich_check_by, check_by_error = _rich_date(block, key="check_by", path=path, line_by_number=line_by_number)
     rich_as_of, as_of_error = _rich_date(block, key="as_of", path=path, line_by_number=line_by_number)
     rich_until, until_error = _rich_date(block, key="until", path=path, line_by_number=line_by_number)
+    observed, observed_error = _rich_date(block, key="observed_at", path=path, line_by_number=line_by_number)
+    observed_precision, observation_error = _rich_precision(
+        block, row="observed_at", date_value=observed, path=path, line_by_number=line_by_number,
+    )
     rich_as_of_precision, as_of_precision_error = _rich_precision(
         block, row="as_of", date_value=rich_as_of, path=path, line_by_number=line_by_number,
     )
@@ -1606,6 +1616,8 @@ def _rich_unit(
         until=rich_until,
         as_of_precision=rich_as_of_precision,
         until_precision=rich_until_precision,
+        observed_at=observed,
+        observed_at_precision=observed_precision,
         **rows,
     )
     return unit, [
@@ -1613,7 +1625,7 @@ def _rich_unit(
             error
             for error in (
                 category_error, tags_error, context_error, verdict_error, check_by_error, as_of_error,
-                until_error, as_of_precision_error, until_precision_error, order_error,
+                until_error, as_of_precision_error, until_precision_error, order_error, observed_error, observation_error,
             )
             if error is not None
         ),
@@ -2599,11 +2611,13 @@ def _rich_precision(
     """Validate a date row's precision row against the date-precision pack.
 
     A value the pack does not accept for this row is an error that names the accepted values. A
-    precision beside no date states nothing, so it is a warning that a clearing edit never trips. A
+    legacy validity precision without its date warns so clearing edits still work. An observation
+    always requires its own date and period anchor. A
     precision beside an invalid date is not reported again: the date's own error says what to fix.
     A month or year that its date does not close is a warning that names the date to write.
     """
     key = f"{row}_precision"
+    severity = "error" if row == "observed_at" else "warning"
     raw = block.metadata.get(key)
     if raw is None:
         return None, None
@@ -2622,13 +2636,13 @@ def _rich_precision(
             block, key=key, path=path, line_by_number=line_by_number,
             message=f"{row} {date_value} does not match {key} {value}: a {value} {row} is {expected.isoformat()}",
             remediation=f"Set {row} to {expected.isoformat()}, or change {key}.",
-        ), code=f"{key}_date_mismatch", severity="warning")
+        ), code=f"{key}_date_mismatch", severity=severity)
     if block.metadata.get(row) is not None:
         return None, None
     return None, replace(_invalid_rich_metadata(
         block, key=key, path=path, line_by_number=line_by_number,
         message=f"{key} has no {row} date to qualify", remediation=f"Add an {row} row, or remove {key}.",
-    ), code=f"{key}_without_date", severity="warning")
+    ), code=f"{key}_without_date", severity=severity)
 
 
 def _rich_date(

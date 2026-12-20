@@ -753,6 +753,8 @@ class SemanticUnitHit:
     # The written precision of each date. Absent means the default, which `as_dict` states.
     as_of_precision: str | None = None
     until_precision: str | None = None
+    observed_at: str | None = None
+    observed_at_precision: str | None = None
     # A belief's rows and the statement rows (`semantic_units.UNIT_ROW_KEYS`). Context reads
     # them; no serializer below emits them.
     credence: str | None = None

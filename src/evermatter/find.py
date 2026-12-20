@@ -3573,6 +3573,14 @@ class _UnitCandidate:
         return self.selected_unit.until_precision
 
     @property
+    def observed_at(self) -> str | None:
+        return self.selected_unit.observed_at
+
+    @property
+    def observed_at_precision(self) -> str | None:
+        return self.selected_unit.observed_at_precision
+
+    @property
     def check_by(self) -> str | None:
         value = self.unit_view.get("check_by")
         return value.isoformat() if value is not None else None
@@ -4101,6 +4109,8 @@ def _semantic_unit_hit(
         until=getattr(unit, "until", None),
         as_of_precision=getattr(unit, "as_of_precision", None),
         until_precision=getattr(unit, "until_precision", None),
+        observed_at=getattr(unit, "observed_at", None),
+        observed_at_precision=getattr(unit, "observed_at_precision", None),
         **{key: getattr(unit, key, None) for key in semantic_units.UNIT_ROW_KEYS},
         relations=[relation.to_dict() for relation in unit.relations],
         source_anchor=unit.anchor,

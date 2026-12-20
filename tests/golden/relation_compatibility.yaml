@@ -17,6 +17,8 @@ relations:
   cites: {direction: directed, origins: [collection_link, semantic_relation]}
   colleague_of: {direction: symmetric, origins: [semantic_relation]}
   compatible_with: {direction: symmetric, origins: [semantic_relation]}
+  considered_by: {direction: directed, inverse: considers, origins: [semantic_relation]}
+  considers: {direction: directed, inverse: considered_by, origins: [semantic_relation]}
   contains: {direction: directed, inverse: part_of, origins: [semantic_relation]}
   contradicts: {direction: symmetric, origins: [semantic_relation]}
   depends_on: {direction: directed, origins: [semantic_relation]}

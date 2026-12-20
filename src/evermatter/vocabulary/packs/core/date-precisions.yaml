@@ -10,15 +10,15 @@ entries:
   day:
     label: Day
     description: The exact day.
-    attributes: {grain: day, bound: exact, applies_to: [as_of, until], default: true}
+    attributes: {grain: day, bound: exact, applies_to: [as_of, until, observed_at], default: true}
   month:
     label: Month
-    description: Only the month is known. The date is the month's first day for an as_of and its last day for an until.
-    attributes: {grain: month, bound: exact, applies_to: [as_of, until]}
+    description: Only the month is known. The date is the month's first day for a start or observation and its last day for an until.
+    attributes: {grain: month, bound: exact, applies_to: [as_of, until, observed_at]}
   year:
     label: Year
-    description: Only the year is known. The date is the year's first day for an as_of and its last day for an until.
-    attributes: {grain: year, bound: exact, applies_to: [as_of, until]}
+    description: Only the year is known. The date is the year's first day for a start or observation and its last day for an until.
+    attributes: {grain: year, bound: exact, applies_to: [as_of, until, observed_at]}
   on_or_before:
     label: On or before
     description: Only an upper bound is known, so the end came on or before the date. For an until only.

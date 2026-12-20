@@ -22,11 +22,12 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import sqlite3
 import uuid
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import (
     context_refs,
@@ -465,6 +466,16 @@ def _folded_siblings(
     return resolve
 
 
+def _admit_markdown(root: Path, historical_path: str, source: str) -> None:
+    registry_history._require_snapshot_admission(
+        root, historical_path, source.encode("utf-8"), markdown=True,
+    )
+    metadata = provenance.parse_origin(source, managed=True, strict=True)
+    if metadata.payload is not None:
+        for binding in metadata.payload["inputs"].values():
+            origin_bindings.resolve_origin_input(root, binding, disclosure=True)
+
+
 def _admitted_entry(
     root: Path, text: str | None, *, path: str, parent_ref: str, head_episode: Any = None,
     siblings: Callable[[], Callable[[str], tuple[str, ...]]] | None = None,
@@ -500,13 +511,7 @@ def _admitted_entry(
         ) != parent_ref:
             return None
         # Current-page admission cannot authorize bytes removed from that page.
-        registry_history._require_snapshot_admission(
-            root, historical_path, source.encode("utf-8"), markdown=True,
-        )
-        metadata = provenance.parse_origin(source, managed=True, strict=True)
-        if metadata.payload is not None:
-            for binding in metadata.payload["inputs"].values():
-                origin_bindings.resolve_origin_input(root, binding, disclosure=True)
+        _admit_markdown(root, historical_path, source)
         shown = json.dumps(entry, ensure_ascii=False)
         # A revision names its siblings, which the same fold moved to trash, so the index no longer lists them.
         # Under the head's own admission a sibling that this history keeps counts as resolved.
@@ -525,6 +530,145 @@ def _scan_cap(size: int) -> int:
     # A unit read opens entries that may not touch its unit; twice a page's lookahead
     # keeps one call near the cost of a page read, and the caller pages on.
     return 2 * (size + 1)
+
+
+def _audit_second(value: str) -> str:
+    """Canonical spelling also makes UTC cutoff comparisons order preserving."""
+    from . import temporal
+
+    moment = temporal.parse(value)
+    if moment is not None and value == temporal.stamp(moment.instant or moment.day):
+        return value if moment.instant is not None else f"{value}T23:59:59Z"
+    raise ValueError("INVALID_KNOWN_AT: use YYYY-MM-DD or a UTC second such as 2026-05-01T12:00:00Z")
+
+
+class _Write(NamedTuple):
+    revision: int
+    at: str
+    sha: str
+
+
+def _recorded_chain(view: store_read.StoreSnapshot, path: str, cutoff: str, cap: int) -> list[_Write] | None:
+    from .vault_store import write
+
+    conn = view.connection
+    reset = conn.execute(
+        f"SELECT revision FROM store_audit WHERE {write.RESETS_EVERY_LIFE} ORDER BY revision DESC LIMIT 1"
+    ).fetchone()
+    trail = conn.execute(
+        f"SELECT revision, at, sha256, {write.BEGINS_A_LIFE}, {write.ENDS_A_LIFE}, from_path "
+        "FROM store_audit WHERE path = ? AND revision > ? ORDER BY revision DESC, seq DESC LIMIT ?",
+        (path, reset[0] if reset else -1, cap + 1),
+    )
+    chain: list[_Write] = []
+    for index, (revision, at, sha, wrote, ended, moved_from) in enumerate(trail):
+        request_budget.checkpoint()
+        if index == cap:
+            return chain if chain and chain[-1].at <= cutoff else None
+        if ended:
+            break
+        if not wrote:
+            continue
+        # Check the adjacent audit second too. A reversed clock can masquerade as an early head.
+        if chain and (at > chain[-1].at or revision >= chain[-1].revision):
+            return []
+        if chain and chain[-1].at <= cutoff:
+            return chain
+        if not sha or _audit_second(at) != at:
+            return []
+        chain.append(_Write(revision, at, sha))
+        if moved_from is not None:
+            break
+    return chain if chain and chain[-1].at <= cutoff else []
+
+
+def _recorded_image(
+    root: Path, view: store_read.StoreSnapshot, path: str, parent_ref: str, chain: list[_Write], cap: int,
+) -> tuple[str, str | None]:
+    from itertools import pairwise
+
+    wanted = {new.revision: (old.sha, new.sha) for new, old in pairwise(chain)}
+    directory = history_dir(parent_ref)
+    selected = None
+    # History names reflect preview time. Only the revision of the retained leaf binds it to a write.
+    for index, (leaf, body) in enumerate(view.page_bodies_before(f"{directory}/", before=None, limit=cap + 1)):
+        request_budget.checkpoint()
+        if index == cap:
+            return "incomplete", None
+        meta = view.page_meta(leaf)
+        if meta is None or meta.revision not in wanted:
+            continue
+        if not leaf.endswith(".json") or "/" in leaf[len(directory) + 1:] or hashlib.sha256(body).hexdigest() != meta.sha256:
+            continue
+        entry = _admitted_entry(root, _decode_kept(body), path=path, parent_ref=parent_ref)
+        if entry is None or entry["path"] != path or entry.get("operation") == FOLD_OPERATION:
+            continue
+        if (entry["before_hash"], entry.get("after_hash")) != wanted[meta.revision]:
+            continue
+        if meta.revision == chain[-2].revision:
+            selected = entry["prior"]["source"]
+        del wanted[meta.revision]
+        if not wanted:
+            return "available", selected
+    return "unavailable", None
+
+
+def recorded(root: Path, *, path: str, known_at: str) -> dict[str, Any]:
+    """Select one interpretation in the current path life, without resolving links against today's pages."""
+    from . import commands
+    from .cli_ops import OpError
+    from .collection_store.connection import CollectionStoreError, CollectionStoreUnavailable
+    from .governance import egress
+
+    cutoff = _audit_second(known_at)
+    base = {
+        "known_at": known_at, "coverage": "unverified", "time_basis": "transaction_audit",
+        "limitation": "The store dates a write inside its transaction. This cannot prove visibility at the cutoff.",
+    }
+    unavailable = {**base, "status": "unavailable"}
+    cap = _scan_cap(record_history.PAGE_MAX)
+    try:
+        if not store_mode.store_mode_for_reads(root) or egress.caller_restricted(root):
+            return unavailable
+        with store_read.request_snapshot(root, holder="recorded"), store_read.snapshot(root) as view:
+            current = commands.read_memory_stored(root, path=path)
+            if not isinstance(current.get("content_hash"), str):
+                return unavailable
+            path = current["path"]
+            page = view.page(path)
+            if page is None or current.get("content_hash") != page.meta.sha256:
+                return unavailable
+            chain = _recorded_chain(view, path, cutoff, cap)
+            if chain is None:
+                return {**base, "status": "incomplete"}
+            if not chain or (chain[0].revision, chain[0].sha) != (page.meta.revision, page.meta.sha256):
+                return unavailable
+            source = page.body.decode("utf-8")
+            if vault.content_hash(source) != page.meta.sha256:
+                return unavailable
+            identity = memory_refs.read_identity(current["frontmatter"]).id
+            parent_ref = memory_refs.memory_ref(identity) if identity else context_refs.vault_ref(path)
+            if len(chain) > 1:
+                status, prior = _recorded_image(root, view, path, parent_ref, chain, cap)
+                if prior is None:
+                    return {**base, "status": status}
+                source = prior
+            else:
+                _admit_markdown(root, path, source)
+                if not retained_inputs.exact_text_visible(root, source, local_page=path):
+                    return unavailable
+            revision, at, _ = chain[-1]
+            return {
+                **base, "status": "available", "revision": revision, "recorded_at": at,
+                "parent_ref": parent_ref, "source": egress.prose_for_caller(root, source, owner_path=path),
+            }
+    except request_budget.ReadBudgetExhausted:
+        return {**base, "status": "incomplete"}
+    except (
+        ValueError, provenance.OriginError, OSError, sqlite3.Error, OpError,
+        CollectionStoreError, CollectionStoreUnavailable,
+    ):
+        return unavailable
 
 
 def _scan(

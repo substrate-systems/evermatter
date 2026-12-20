@@ -580,6 +580,8 @@ class RelationMatch:
     as_of_precision: str | None = None
     until: str | None = None
     until_precision: str | None = None
+    observed_at: str | None = None
+    observed_at_precision: str | None = None
     history: bool = False
 
 
@@ -620,6 +622,8 @@ class _ParticipantMatches(Mapping[str, RelationMatch]):
                 as_of_precision=facts.get("as_of_precision"),
                 until=facts.get("until"),
                 until_precision=facts.get("until_precision"),
+                observed_at=facts.get("observed_at"),
+                observed_at_precision=facts.get("observed_at_precision"),
                 history=history,
             )
         return match

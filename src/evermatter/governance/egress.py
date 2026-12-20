@@ -1084,6 +1084,8 @@ _UNIT_FIELDS: frozenset[str] = frozenset(
         "as_of_precision",
         "until",
         "until_precision",
+        "observed_at",
+        "observed_at_precision",
         "relations",
         "source_anchor",
         "source_span",

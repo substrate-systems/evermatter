@@ -389,6 +389,7 @@ def _search(wire: dict[str, Any], ctx: Context) -> Translated:
 class ReadPage(Wire):
     # The tool description names what `page` takes; a second copy here would cost the ceiling twice.
     page: str
+    known_at: str | None = Field(default=None, description="What was recorded by this UTC day or second.")
     part: Literal["text", "history", "units", "brief"] | None = Field(
         default=None, description="Text by default. Get unit IDs or a topic brief.",
     )
@@ -403,7 +404,7 @@ class ReadPage(Wire):
 def _read_page_leaf(wire: Mapping[str, Any]) -> dict[str, Any]:
     """The leaf fields of read_page, each None when the wire call leaves it out."""
     return {
-        "path": wire.get("page"), "continuation": wire.get("more"),
+        "path": wire.get("page"), "continuation": wire.get("more"), "known_at": wire.get("known_at"),
         "include_history": True if wire.get("part") == "history" else None,
         "units": True if wire.get("part") == "units" else None,
         "brief": True if wire.get("part") == "brief" else None,
@@ -413,7 +414,9 @@ def _read_page_leaf(wire: Mapping[str, Any]) -> dict[str, Any]:
 def _spell_read(arguments: Mapping[str, Any]) -> dict[str, Any]:
     """The wire call of a read_memory call: the history and unit switches fold into `part`."""
     handled = set(_read_page_leaf({}))
-    wire = _given({"page": arguments.get("path"), "more": arguments.get("continuation")})
+    wire = _given({
+        "page": arguments.get("path"), "more": arguments.get("continuation"), "known_at": arguments.get("known_at"),
+    })
     if arguments.get("include_history"):
         wire["part"] = "history"
     elif arguments.get("units"):

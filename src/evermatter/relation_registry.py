@@ -76,6 +76,9 @@ RELATION_BEHAVIOURS = frozenset(
         "opposes",
         "names_subject",
         "names_assessed_claim",
+        "names_alternative",
+        "alternative_for",
+        "requires_target",
         "earlier_than_target",
         "later_than_target",
         # A citing item inherits the cited item's classes (vault_store.sensitivity_lineage).

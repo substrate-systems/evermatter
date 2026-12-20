@@ -19,7 +19,7 @@ entries:
   decision:
     description: A choice that was made together with its rationale.
     aliases: [decisions]
-    attributes: {traits: [standing]}
+    attributes: {traits: [standing, records_choice]}
   fact:
     description: A verified statement taken to be true.
     aliases: [facts]
