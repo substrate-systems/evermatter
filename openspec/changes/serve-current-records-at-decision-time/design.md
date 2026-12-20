@@ -40,7 +40,10 @@ The code facts below are read on `origin/main` at d65ba407ad.
 
 ### 1. The block keeps the collection visible; the query call gives the answer
 
-Constraint 1 means that recall room does not deliver the keyed rows a question needs. The block's job is narrower: keep the collection and its currency visible on a strong route, and say what was left out. Each served row carries its row id, the id that `query_records` returns and `edit_record` accepts. An entry that shows fewer rows than exist says so in its lead, for example "showing 5 of 9; the call lists them all, a page at a time". The complete answer comes from the `query_records` call that `next_action` names (decision 3).
+The block shows how current the collection is and how many rows the agent still needs to read.
+Each row carries the id that `query_records` returns and `edit_record` accepts.
+A partial entry can lead with "Showing 5 of 9 rows. Read one page at a time."
+The agent follows the query in `next_action` and checks each page for a continuation or a size limit.
 
 ### 2. A strong reach gives the block its own bound
 

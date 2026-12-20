@@ -44,12 +44,12 @@ A link to a collection that the caller may not read, or whose release cannot be 
 
 ### Requirement: Served Records rows carry their id and say what was left out
 
-Each row of a `records` block entry SHALL carry its row id, the id that `query_records` returns for the row and that `edit_record` accepts. An entry that shows fewer rows than its collection holds for the caller SHALL say in its lead how many it shows and how many exist, or that the total is unknown, and that the named call lists them all, a page at a time.
+Each row of a `records` block entry SHALL carry its row id, the id that `query_records` returns for the row and that `edit_record` accepts. An entry that shows fewer rows than its collection holds for the caller SHALL say in its lead how many it shows and how many exist, or that the total is unknown, and that the named call reads one page at a time.
 
 #### Scenario: A truncated entry names its counts
 
 - **WHEN** the block shows 5 rows of a collection that holds 9 rows the caller may read
-- **THEN** the entry's lead says it shows 5 of 9 and that the named call lists them all, and that call returns the 9 rows, and each row carries an id that `edit_record` accepts
+- **THEN** the entry's lead says it shows 5 of 9 and names the call to read by page. Each shown row carries an id that `edit_record` accepts.
 
 ### Requirement: A cut Records read gives the records_query next step
 
@@ -67,7 +67,7 @@ When a strongly reached collection's entry carries no rows, or fewer rows than e
 
 ### Requirement: The records_query move carries the full call
 
-The `records_query` move's `tool` and `args` SHALL hold the surface's full Records query call: the collection and, when the read reached the rows, the read's columns and order. It SHALL name no page size, so that it reaches the rows the entry left out. Its `say` SHALL tell the agent to run the call before it says what the collection records. While a strong reach exists, the activation SHALL keep the next action's full room until the `records` block is charged.
+The `records_query` move's `tool` and `args` SHALL hold the surface's full Records query call: the collection and, when the read reached the rows, the read's columns and order. It SHALL leave the page size to the query. Its `say` SHALL tell the agent to run the call before it says what the collection records. While a strong reach exists, the activation SHALL keep the next action's full room until the `records` block is charged.
 
 #### Scenario: Rows cut by the block's bound give the query
 
@@ -79,6 +79,12 @@ The `records_query` move's `tool` and `args` SHALL hold the surface's full Recor
 - **WHEN** the first selected store row exceeds the page limit before recall shortens its values
 - **THEN** recall reports the read as unavailable and says to request fewer columns
 - **AND** a query that reaches an oversized row at the start of any page reports the size limit
+
+#### Scenario: An oversized row follows the preview
+
+- **WHEN** a selected row beyond the preview exceeds the query limit
+- **THEN** the lead describes paging without promising every row will fit
+- **AND** the query returns the preceding rows and a continuation before reporting the size limit on the next page
 
 ### Requirement: A collection served whole is not called partly read
 
