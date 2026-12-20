@@ -374,7 +374,8 @@ class ReportingDetailMiddleware(Middleware):
 
         result = await call_next(context)
         payload = result.structured_content
-        if result.is_error or not isinstance(payload, dict):
+        # An error reply is checked too: a refusal of the call's arguments is an outcome the agent reports.
+        if not isinstance(payload, dict):
             return result
         if (result.meta or {}).get("fastmcp", {}).get("wrap_result"):
             payload = payload.get("result")
@@ -383,7 +384,12 @@ class ReportingDetailMiddleware(Middleware):
         tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
         if not _takes_another_key(tool.output_schema):
             return result
-        wording = await to_thread.run_sync(reporting_detail.guidance, self.vault_root)
+        from .governance import principal as principal_module
+
+        # This runs outside authorization, so it resolves the caller as authorization does: a refusal that
+        # authorization never sees (an unknown field, a missing argument) still carries the choice.
+        caller = principal_module.resolve_mcp_principal()
+        wording = await to_thread.run_sync(partial(reporting_detail.guidance, self.vault_root, caller=caller))
         return _rewrite_payload(result, lambda body: reporting_detail.with_guidance(body, wording))
 
 
@@ -1501,6 +1507,8 @@ def build_server(
             for exclusion in commands_module.cloud_surface_exclusions(upload_bridge=upload_bridge)
         ) if cloud else (),
     )
+    # Outside the name binding, so a refusal of the call's arguments before dispatch carries the reporting choice too.
+    mcp.add_middleware(ReportingDetailMiddleware(runtime.vault_root))
     mcp.add_middleware(PublicCommandNameMiddleware(product_commands, runtime.vault_root))
     managed_write_ingress = worker_socket is not None and not cloud
     early_receipts = managed_write_ingress and os.environ.get("EVERMATTER_EARLY_WRITE_RECEIPTS") == "1"
@@ -1515,7 +1523,6 @@ def build_server(
     mcp.add_middleware(CallTraceMiddleware(
         hosted=cloud, vault_root=runtime.vault_root, surface_descriptor=surface_descriptor,
     ))
-    mcp.add_middleware(ReportingDetailMiddleware(runtime.vault_root))
     mcp.add_middleware(SaveNoticeMiddleware(runtime.vault_root))
     mcp.add_middleware(RenderedRefusalMiddleware(runtime.vault_root))
     mcp.add_middleware(ReadViewEchoMiddleware())

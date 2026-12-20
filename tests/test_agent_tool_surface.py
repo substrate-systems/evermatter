@@ -90,6 +90,11 @@ def test_a_direct_save_uses_the_reporting_choice_after_another_client_resets_it(
         })
         assert refused["error"]
         assert refused["reporting_detail"] == reporting_detail.CHOICES["plain"]
+        unnamed = await _call(chat, "edit_note", {
+            "note": "Depot access", "action": "replace_text", "old_text": "a", "new_text": "b",
+        })
+        assert unnamed["error"]["code"] == "MISSING_ARGUMENT"
+        assert unnamed["reporting_detail"] == reporting_detail.CHOICES["plain"]
 
     _session(mcp, scenario)
 
