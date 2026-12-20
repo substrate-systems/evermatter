@@ -12,12 +12,10 @@
 - [ ] 2.4 List a turn-selected domain that `profile_domains_max` cuts in `omitted`, after admission.
 - [ ] 2.5 Keep `basis` in the compact reply.
 - [ ] 2.6 Add the incidental-shared-word regression case with the real encoder, and update the tests that pin the summed ranking.
-- [ ] 2.7 Last, skip heading-only chunk rows of profile pages in the semantic reading (D0), with a per-page keep mask keyed by page path and its own rows, rebuilt only for changed profile pages within the stage budget.
 
 ## 3. Proof
 
-- [ ] 3.1 Run the D1-alone arm at the commit before 2.7 and the D0-with-D1 arm after it on the frozen fixture. Judge D1 against 1.2 and D0 against D1, as the design's bars say, and record the run in the eval-runs collection.
+- [ ] 3.1 Run the D1 arm on the frozen fixture, judge it against 1.2 as the design's bar says, and record the run in the eval-runs collection.
 - [ ] 3.2 Time the same span after the change and record both results.
-- [ ] 3.3 If D0 does not meet its bar, revert 2.7 and remove its spec lines and scenario from the delta.
-- [ ] 3.4 Add a user note.
-- [ ] 3.5 Sync the delta into the canonical specs and archive the change with `openspec archive`, with the strict gate before and after.
+- [ ] 3.3 Add a user note.
+- [ ] 3.4 Sync the delta into the canonical specs and archive the change with `openspec archive`, with the strict gate before and after.
