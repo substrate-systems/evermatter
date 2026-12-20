@@ -586,8 +586,9 @@ def test_the_hook_cuts_follow_ups_and_dated_lines_apart_at_every_ceiling(vault):
                 named_apart = named_apart or len(not_shown) == 2
     assert named_apart
 
-    # A client's own cap cuts the rendered session context again. That cut costs no dated line either.
-    empty_turn = {"map": {"items": [], "generation": "g1"}, "stance": {"lines": [{"text": "s" * 80} for _ in range(8)]}}
+    # Compare like cuts on a client that also renders the stance. The omission notice takes its own space.
+    empty_turn = {"map": {"items": [], "generation": "g1"},
+                  "stance": {"state": "ready", "items": [{"text": "s" * 80} for _ in range(8)]}}
     for client in range(400, 4000, 50):
         shown, alone = (hook._format_session_context({**empty_turn, "agenda": day}, 6000, "", client_max_chars=client)[0]
                         for day in (block, dated_only))

@@ -66,10 +66,11 @@ AGREED_ROWS = 3
 #: Open plan items that no other part holds. Only the census read (`read`'s `census_cap`) counts them.
 OPEN = "open"
 #: What the part tells the agent to do with its rows; it rides only while a row shows.
-MOVE = ("Raise these once with the person, never in a crisis turn and never in an autonomous or agent-only "
-        "session. Record what they decide: done, dropped, or put off to a date or period they name. If they ask you "
-        "to stop reminding them, ask which of the three it is. If they say not now, name no date, or leave it "
-        "unclear, write nothing, not even a placeholder date, and do not raise it again in this conversation.")
+MOVE = ("Raise these once per conversation, never in a crisis turn or an autonomous or agent-only session. Record "
+        "their choice: done, dropped, or put off to a date or period they name, in the fields the plan's follow_up "
+        "names for deferred_until and deferral_note (their words), else its start field. Asked to stop reminders, "
+        "ask which of the three. If they say not now, name no date, or are unclear, write nothing, not even a "
+        "placeholder date.")
 #: At most this many plan titles name themselves in `declare`; the rest are counted.
 DECLARE_TITLES = 5
 
@@ -918,7 +919,9 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
             part["gaps"] = gaps
         if reading.unanswered and part_shown["declare"]:
             part["declare"] = declare_line(sorted(reading.unanswered))
-        if agreed:
+        # The rule rides with any count of the part, as the counts do: a count without it read as leave to mention the
+        # items, and a crisis answer then told the person their week could wait.
+        if agreed or more:
             part["move"] = MOVE
         return part
 
@@ -987,8 +990,8 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
     if size(block) > cap:
         shown["plans"] = False  # Keep the counts, omitted rows and coverage before optional plan metadata.
         block = build()
-    # The part's turn. Its first row goes last: no other surface brings an agreed item up unasked. The counts, `more`
-    # and `put_off` ride past the cap, since a missing block or part reads as nothing to do.
+    # The part's turn. Its first row goes last: no other surface brings an agreed item up unasked. The counts, `more`,
+    # `put_off` and `move` ride past the cap, since a missing block or part reads as nothing to do.
     limit = max(cap, size(block) + cap * FOLLOW_UP_TENTHS // 10)
     part_shown["part"] = True
     block = build()

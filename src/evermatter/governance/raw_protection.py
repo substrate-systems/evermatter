@@ -17,7 +17,7 @@ from urllib.parse import unquote
 
 import yaml
 
-from .. import context_refs, memory_refs, request_budget, reserved_paths, vault
+from .. import context_refs, memory_refs, request_budget, reserved_paths, state_paths, vault
 from . import (
     authorization_custody,
     authorization_session_authority,
@@ -245,6 +245,7 @@ def permits(
     """
     if not marked(path):
         return True
+    state_paths.note_live_read()  # the live session, the page's binding and the original are read where they lie
     owner = is_owner(who)
     # RAW release never approves extracted pixels for another audience.
     if derived and not owner:

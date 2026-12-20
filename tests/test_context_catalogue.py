@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from evermatter import (
     episode_capture,
     episode_memory,
     epistemic_graph,
+    foreground_priority,
     freshness,
     working_set_index,
     working_set_runtime,
@@ -371,6 +373,104 @@ def test_stopping_the_runtime_abandons_a_running_catalogue_pass(vault: Path, mon
         working_set_runtime.reset_caches_for_tests()
 
     assert not cc.ContextCatalogue(vault).built()
+
+
+def test_an_update_after_a_named_fold_leaves_the_edges_a_fresh_build_leaves(vault: Path, tmp_path: Path) -> None:
+    """A source a named fold stored without its edges gets them from the next fold that reads the graph.
+
+    The named fold reads no graph, and the graph does not move afterwards. The next fold pulls the edges only
+    for another page it has not stored yet, so a commit that compared only the pages that fold touched would
+    leave the first page without its edges for good.
+    """
+    _seed(vault)
+    catalogue = _built(vault)
+    relation = "## Relations\n\n- member_of [[Knowledge Base/Notes/Insights/mooring-lines]]\n"
+    first = _page(vault, "berth-first", body=relation)
+    second = _page(vault, "berth-second", body=relation)
+    _graph(vault)
+    _anchors(vault)
+    catalogue.update([first, second], limit=0)  # both wait in `pending`; the graph's new token is stored
+    assert set(catalogue.pending()) >= {first, second}
+
+    cc.fold_paths(vault, [first])
+    assert first not in catalogue.membership_edges()  # stored as an entry, without the graph's edges
+    catalogue.update()
+
+    reference = cc.ContextCatalogue(vault, path=tmp_path / "reference.sqlite")
+    reference.rebuild()
+    assert catalogue.membership_edges() == reference.membership_edges()
+    assert catalogue.membership_edges()[first] == (f"{INSIGHTS}/mooring-lines.md",)
+    assert (catalogue.entries(), catalogue.pending()) == (reference.entries(), reference.pending())
+
+
+def test_a_background_fold_pauses_for_a_request_while_it_reads_the_stored_catalogue(vault: Path) -> None:
+    """A warm-up over an unchanged vault folds no page, but still reads every stored row: it gives way there.
+
+    A request in flight holds the fold at its next pause; the fold finishes once the request ends.
+    """
+    _seed(vault)
+    _built(vault).close()
+    waited: list[float] = []
+
+    def warm() -> None:
+        with foreground_priority.bulk(), closing(cc.ContextCatalogue(vault)) as catalogue:
+            catalogue.update(fill_tags=True)
+            waited.append(foreground_priority.pass_waited())
+
+    fold = threading.Thread(target=warm, name="catalogue-warm-under-test")
+    with foreground_priority.foreground():  # the activation in flight
+        fold.start()
+        fold.join(0.5)
+        assert fold.is_alive(), "the fold did not give way to the request"
+    fold.join(10)
+    assert not fold.is_alive()
+    assert waited and waited[0] > 0.0
+
+
+def test_a_read_that_pauses_for_a_request_pairs_each_row_with_its_own_declarations(vault: Path) -> None:
+    """The owner map's background read of the catalogue gives way to a request; a save committed meanwhile
+    must reach that read whole or not at all, never as one moment's topics on another moment's summary."""
+    _seed(vault)
+    _built(vault).close()
+    rel = f"{INSIGHTS}/mooring-lines.md"
+    read: list[cc.Entry] = []
+
+    def owner_map_read() -> None:
+        with foreground_priority.bulk(), closing(cc.ContextCatalogue(vault)) as catalogue:
+            read.extend(catalogue.entries(yielding=True))
+
+    reader = threading.Thread(target=owner_map_read, name="owner-map-read-under-test")
+    with foreground_priority.foreground():  # the request the read gives way to
+        reader.start()
+        time.sleep(0.2)  # the read takes its first table, then pauses
+        _page(vault, "mooring-lines", "topics: [fleet]\nsummary: How the quay lines are rated now.\n")
+        with closing(cc.ContextCatalogue(vault)) as writer:
+            writer.update([rel])
+    reader.join(10)
+
+    entry = next(entry for entry in read if entry.path == rel)
+    assert (entry.topics, entry.description) in {
+        (("harbour",), "How the quay lines are rated."),
+        (("fleet",), "How the quay lines are rated now."),
+    }
+
+
+def test_a_catalogue_with_no_rows_builds_without_waiting_out_the_coalescing_window(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its requests have nothing to serve, so the build that a recent build would hold back starts at once."""
+    _seed(vault)
+    monkeypatch.setattr(cc, "_managed", lambda: True)
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "30")
+    cc.ensure(vault)
+    working_set_runtime.join_builds(vault)  # the slot's last build ended just now
+    cc.ContextCatalogue(vault).reset()
+
+    asked = time.monotonic()
+    assert cc.ensure(vault)[0] == "index_warming"
+    working_set_runtime.join_builds(vault)
+    assert time.monotonic() - asked < 15
+    assert cc.ContextCatalogue(vault).built()
 
 
 def test_a_warm_managed_ensure_folds_the_pages_the_freshness_registry_saw(

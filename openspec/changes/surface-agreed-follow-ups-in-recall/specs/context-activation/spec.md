@@ -61,10 +61,10 @@ SHALL carry `deferred_until` and `deferral_note` when its plan declares them and
 - **THEN** the row carries both values
 
 ### Requirement: The part states its remainder and its next move
-The part SHALL carry `more`, the exact count of its items that it did not serve. When `more` is above zero, it SHALL
-carry `read`: for one plan, a ready plan query call on the active surface, and for several plans, each plan's title with its
-count. While a row shows, it SHALL carry `move`: one line that says to raise the items once with the person, never in
-a crisis turn or an autonomous or agent-only session, and to record the decision.
+The part SHALL carry `more`, the count of its items that it did not serve, and when `more` is above zero, `read`: a
+ready plan query call for one plan, or each plan's title with its count. While it counts an agreed item, with or
+without a row, it SHALL carry `move`: raise the items once per conversation, never in a crisis turn or an autonomous
+or agent-only session, and record the decision, a put-off date in the field that `follow_up.deferred_until` names.
 
 #### Scenario: More items than rows
 - **WHEN** five items qualify in one plan
@@ -107,7 +107,7 @@ no date. The person MAY say done, dropped or a date, and the agent SHALL record 
 
 ### Requirement: An unclear answer about a follow-up writes nothing
 When the person's answer names no date or period, or leaves it unclear which of done, dropped or put off they chose, the agent
-SHALL write nothing. It SHALL NOT set a date from neither, or a placeholder date, to silence the item.
+SHALL write nothing. It SHALL NOT set a date that the person's words do not give.
 
 #### Scenario: The person cannot say which
 - **WHEN** the agent asks whether an item is done, dropped or put off, and the person answers "done or dropped, I don't know"
@@ -308,8 +308,9 @@ part list SHALL name each part that recall names.
 
 #### Scenario: A client cap cuts the session context again
 - **WHEN** the client's own cap is smaller than the rendered session context
-- **THEN** the agenda gives way from its end, so the follow-ups go before any dated line
-- **AND** only the notice that more was left out may cost a dated line, where the day alone would have just fitted
+- **THEN** the hook trims the skills and collections list before it trims the agenda
+- **AND** the hook trims follow-ups before dated lines
+- **AND** the notice about omitted context can displace several short dated lines when the day alone would just fit
 
 #### Scenario: No room beyond the dated room
 - **WHEN** the hook has no room left beyond the dated lines' room
@@ -343,7 +344,7 @@ Recall SHALL reserve the agenda's serialized size before building the reply, and
 parts SHALL fit a quarter of `limit_chars`. `agreed_undated` SHALL NOT cost a dated row: it takes the room they
 leave, and at least seven tenths of that quarter. In short room the part SHALL cut its names, its rows 3 and 2, `read`,
 `declare`, then its first row. The agenda SHALL report its cut rows and their collections. Only counts, `more`,
-`put_off` and unchecked coverage MAY exceed the cap.
+`put_off`, `move` and unchecked coverage MAY exceed the cap.
 
 #### Scenario: A full map still leaves the agenda its room
 - **WHEN** the turn's map would fill the whole reply
@@ -359,6 +360,6 @@ leave, and at least seven tenths of that quarter. In short room the part SHALL c
 - **AND** the third and second follow-ups go first, then `read`, then the first follow-up
 - **AND** `more` still equals the count minus the rows served
 
-#### Scenario: The cut keeps the move beside a row
-- **WHEN** the cut leaves one row of the part
-- **THEN** `move` stays with it, and `move` goes only when no row is left
+#### Scenario: The cut keeps the move beside the count
+- **WHEN** the cut leaves no row of the part, and `more` counts its items
+- **THEN** `move` stays beside `more`, so the agent that knows the items exist also has the rule for raising them

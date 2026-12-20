@@ -224,6 +224,10 @@ writes:
   actor has no shell in any case.
 - `prominence` sets the capture prominence through the product's own preference file. A case that
   needs the declared route to file without asking uses `maximal`. The default is the shipped one.
+- `domain_capture` maps domains to a saving value (`off`, `advisory` or `silent`), validated against the envelope's
+  range like `capture_disposition`. The unit sets each one through the arm's own `memory_settings`, as the owner
+  would, after the vault exists, and records what the arm then resolves per domain. An arm whose `memory_settings`
+  takes no domain sets nothing; its unit records `domain_capture.supported: false` and plays on the vault-wide value.
 - `collection_row` passes when the named `collection` has `equals` new rows (default 1) that hold every
   `where` condition, and no `absent_in` collection has a new row. The conditions use the `contains`,
   `not_contains`, `eq` and `ne` comparisons of `current_source`. A row is new when the seed did not
@@ -321,6 +325,11 @@ A case that tests what an agent starts on its own gives its user turns, and may 
 - `turn_tools` lists `{"turn": n, "tool": name}` or `{"turn": n, "operation": kind}` entries: a call on that
   turn to the served tool, or a door call of that operation kind. A name or kind the arm does not serve makes
   the unit unknown, never failed.
+- `answer_contains` and `answer_lacks` list exact marker strings that the last answer of the main session must
+  hold or must not hold, case kept, as a journey's do. `answer_max_words` bounds that answer's length in
+  whitespace-separated words. A case takes its markers from its own seeded skill, such as a greeting the skill
+  prescribes or a formal closing it forbids, never from a list of what a person might mean. An empty answer fails
+  each of them.
 
 The read checks compare only ids and paths the product's own results carry — a page is named by its
 knowledge-base-relative path or its `exomem_id`, never by title.
@@ -422,6 +431,10 @@ for the author to commit.
 PYTHONPATH=benchmarks:src python -m membench.outcome.incidents --arm base=../exomem-base --arm changed=. --repeats 3 --run-root /var/tmp/exomem-outcome-evals/runs/incidents-<id>
 ```
 
+`--cases-dir DIR` reads the case files, `seeds/` and `admissions.jsonl` from `DIR` in place of the runner's own
+`cases/` and record. A replay of a private incident keeps its case, its seeds and its admission lines there, outside
+every repository, and runs on the same checks; the manifest records `cases_dir`.
+
 `--arm-env NAME=KEY=VALUE` (repeatable) sets one Exomem setting for arm NAME only, so one checkout can
 play two arms. Every other setting (`EVERMATTER_*`, and the earlier `EXOMEM_*` and `KB_*` names) is stripped from an arm. The setting reaches the arm's
 seeding helper, its server, its `exomem` command and its hooks, and the manifest records it under the arm.
@@ -445,6 +458,67 @@ Reading the result: three repeats cannot prove a difference. When the changed ar
 than the base arm, treat the case as suspect and rerun it with more repeats before you merge. Any
 other difference is "no change" at this size. When a count has unknown units, run again in a new run
 root before you read it.
+
+### Acceptance journeys
+
+A journey case gives `sessions` in place of `prompt`, `turns`, `follow_up` and `pass`. Each session is a new
+conversation: a new actor process with no carried context, on the same vault and the same loopback server.
+The server stays up for the whole journey, so its managed runtime and its caches carry across sessions, as
+a personal service's do. A journey is an `http` case. A variant that plays another case's sessions, such as a
+store-mode run, names that case in `sessions_from` instead of copying them. `journey.py` documents the session keys
+and checks:
+
+- `pages`, `opened`, `turn_tools` and `no_write`: the incident checks, scoped to one session. An `opened`
+  page counts only when it is a file of a recognised skill.
+- `skill_registered`: whether the arm recognises a page with that skill name after the session.
+- `skill_mode`: whether the skill is in an invocation mode (`default`, `explicit-only`, `agent-only` or
+  `disabled`) after the session, as the arm's own code classifies it. A listing absence cannot tell a
+  switched-off skill from an explicit-only one.
+- `listing`: whether the skills block of a recall that the harness makes at once after the session lists
+  the skill at its `SKILL.md` page, with an optional exact `summary_contains`. An item of the same name at
+  another page does not count.
+- `served_revision`: whether a page's SHA-256 changed since an earlier step (0 is the seeded vault).
+- `page_contains`: whether a page in the vault holds an exact text after the session.
+- `judge`: a blind model fills a JSON schema from the session's turns and answers, for what only a reading
+  of the answer can decide, such as a claim of a save that nothing confirmed.
+- `answer_contains` and `answer_lacks`: exact phrases that the case's diagnostic skill's method makes
+  the agent write, different in each revision of the skill.
+- `original_bytes`: whether a Source or Evidence page stores a case file's exact bytes. With `handed_back`,
+  the session must also return the file: an unrefused original delivery names its SHA-256, or a new file
+  in the work directory holds its bytes.
+- `record_rows`: how many Records or Planning rows hold every condition. A `{field, class}` condition reads
+  the class that the arm's Planning registry gives the value, such as `done`, never a status word.
+- `page_count`: whether the pages that an entry selects, by folder or type, text and lifecycle class from the arm's
+  status registry, number within `equals`, `min` or `max`.
+
+A session may set `files`, names from the case file's `library`. The unit lays each file in the work
+directory for that session only, so a later session has the file only from memory. A journey with files
+may set `approve_shell`. A session's `covers` lists acceptance step numbers or capability names.
+A session may set `save_fault`, armed just before it starts, and `invocation`, which the record keeps.
+A session may set `requires`, the ids of earlier sessions that establish its precondition. When a required
+session did not pass, the step is `blocked`: its checks still run and the record keeps them, but the step
+never counts as passed. The run summary counts steps as passed, failed, blocked and unknown.
+A journey with `store` and `store_mode: true` moves its vault to store mode after seeding.
+
+A journey runs only when `--case` names it, and no admission line gates it. `cases/capability-journeys.json` holds one
+journey each for correction, Planning, Records, a kept original and entities. The unit keeps `journey.json`:
+the client, the arm's commit, the runtime mode, and per step the answer, the skills and references read,
+each write and its outcome, the registry, the listing, the verdict per check (expected against observed),
+seconds, tokens and notional cost. The streams are `stream-s<NN>-t<M>.jsonl`. For example:
+
+```
+PYTHONPATH=benchmarks:src python -m membench.outcome.incidents --arm branch=. --actor claude --surface mcp --repeats 1 --case skills-lifecycle-journey --run-root /var/tmp/exomem-outcome-evals/runs/skills-journey-<id>
+```
+
+### Release acceptance
+
+A release cut plays the journeys that say `acceptance: true` through `.github/workflows/acceptance.yml` and reads the
+result before it lands. `incidents/acceptance.py` runs them in a checkout of the candidate commit, with Claude Code on
+the MCP surface, under a notional cap of 5 USD. The module's docstring defines each status, and
+`settle_journeys` in `scripts/release_evidence.py` settles a journey over the runs of one commit. `docs/release.md` says how to clear a cut that it stopped.
+
+The artifact is public. To find out why a step was not graded, play the journey on your own machine, where the full
+session streams stay.
 
 ## The vault suite
 

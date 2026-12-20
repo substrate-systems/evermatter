@@ -16,6 +16,8 @@ from test_vault_store_write_path import served  # noqa: F401
 from evermatter import (
     commands,
     context_refs,
+    context_views,
+    epistemic_graph,
     find,
     held_operation,
     memory_refs,
@@ -24,6 +26,7 @@ from evermatter import (
     reserved_paths,
     semantic_index,
     semantic_writes,
+    session_units,
     unit_corrections,
     unit_edges,
     vault_portability,
@@ -520,6 +523,72 @@ def test_linking_a_compact_unit_in_store_mode_requires_a_rich_kind(served, write
     assert rows(served, "SELECT relation_type FROM store_relationships") == [("supports",)]
 
 
+def test_reclassifying_a_claim_preserves_authored_and_stored_links(served, writer):  # noqa: F811
+    page = "Knowledge Base/Notes/Observations/Tide.md"
+    original = (
+        b"---\ntitle: Tide\ntype: insight\nstatus: active\n"
+        b"exomem_id: 03b68654-8da6-433f-82fa-b8239668e43a\n---\n\n# Tide\n\n"
+        b"## Claim\n- id: tide\n- category: rule\n- relations: evidenced_by: [[Knowledge Base/Notes/Alpha]]\n\nCheck the tide.\n\n"
+        b"## Claim\n- id: schedule\n\nRead the schedule.\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the schedule.", puts=(write.PagePut(page, original),),
+    ))
+    with library_scope():
+        commands.op_observe_memory(
+            served, path=page, operation="assess", unit="tide", reason="Record support.",
+            relations=[{"kind": "supports", "target": "[[#^schedule]]"}],
+        )
+        claim = commands.op_read_memory(served, path=page, units=True)["units"][0]
+        result = commands.op_observe_memory(
+            served, path=page, operation="update", unit=claim["id"], content="Check the tide.",
+            category=["rule", "constraint"], reason="Classify the constraint.",
+        )
+    assert "relations_dropped" not in result
+    assert result["unit"]["categories"] == ["rule", "constraint"]
+    assert b"evidenced_by: [[Knowledge Base/Notes/Alpha]]" in stored_body(served, page)
+    assert rows(served, "SELECT relation_type FROM store_relationships WHERE retired_revision IS NULL") == [("supports",)]
+
+
+def test_relation_suggestions_find_a_question_filed_second_in_the_store(served, writer):  # noqa: F811
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record a shared question.",
+        puts=(
+            write.PagePut(ALPHA, b"# Alpha\n\n- [requirement, question] When does the ferry sail? ^trip\n"),
+            write.PagePut(BETA, b"# Beta\n\n- [question] When does the ferry sail? ^time\n"),
+        ),
+    ))
+    with library_scope(), store_read.request_snapshot(served):
+        result = epistemic_graph.suggest_relations(served, path=ALPHA)
+    assert any(item["method"] == "shared_open_question" and item["to"] == BETA for item in result["candidates"]), result
+
+
+def test_a_rule_that_replaced_a_unit_of_another_category_keeps_its_pair(served, writer):  # noqa: F811
+    """The store keeps the replacement only as an edge, so the page's text names neither end. Without the pair,
+    recall shows a changed rule as if it had always held."""
+    page = "Knowledge Base/Notes/Observations/Tide.md"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Record the timetable.", puts=(write.PagePut(page, (
+        b"---\ntitle: Tide\ntype: insight\nstatus: active\nupdated: 2026-07-15\n"
+        b"exomem_id: 03b68654-8da6-433f-82fa-b8239668e43a\n---\n\n# Tide\n\n"
+        b"## Claim\n- category: requirement\n- id: tide\n\nThe ferry arrives at nine.\n"
+    )),)))
+    with library_scope():
+        commands.op_observe_memory(
+            served, path=page, operation="supersede", unit="tide", category="decision",
+            content="The ferry arrives at eleven.", reason="The timetable changed.",
+        )
+        admitted = session_units.admit(
+            served, context_views.CallerView.current(served), {page}, lambda _page: True,
+            units=lambda unit: unit.category == "decision", with_pairs=True,
+        )
+
+    assert rows(served, "SELECT relation_type FROM store_relationships") == [("supersedes",)]
+    assert [item.text for item in admitted.items] == ["The ferry arrives at eleven."]
+    assert [(successor, earlier.text) for _path, successor, earlier in admitted.pairs] == [
+        (admitted.items[0].ref, "The ferry arrives at nine."),
+    ]
+
+
 def test_supersede_refuses_a_relationship_that_lands_after_preflight(
     served, writer, monkeypatch,  # noqa: F811
 ):
@@ -906,7 +975,9 @@ def test_moving_a_target_refreshes_other_pages_relations_files(served, writer): 
     moved_artifact = served / relationship_files.path_for(moved)
     assert not beta.exists() and moved_artifact.exists()
     catalogue = reserved_paths._published_identity_catalogue(served)
-    assert catalogue.descriptor_for(old_identity) is None
+    # A new relations file can reuse the deleted file's inode. Compare with the names on disk.
+    disk = reserved_paths.IdentityCatalogue.from_vault(served)
+    assert catalogue.descriptor_for(old_identity) == disk.descriptor_for(old_identity)
     assert catalogue.descriptor_for(reserved_paths._lstat_identity(moved_artifact)) == (
         reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
     )
@@ -1076,6 +1147,85 @@ def test_an_observation_links_a_page_named_by_its_memory_ref_and_a_hidden_ref_re
             {"kind": "evidenced_by", "target": "exomem://memory/00000000-0000-4000-8000-000000000000"},
         ])
     assert str(hidden.value) == str(missing.value)
+
+
+def test_an_observation_relation_the_registry_does_not_know_is_refused_before_it_queues(
+    served, writer, corpus_cache_on,  # noqa: F811
+):
+    """Defect: an observation that named a relation type the registry does not know came back queued and failed only
+    at its replay with INVALID_SEMANTIC_RELATION, because no check before queueing ran the relation's registry
+    resolution. The check gives the commit's own refusal."""
+    source_path = "Knowledge Base/Notes/Observations/Tide.md"
+    photo_path = "Knowledge Base/Sources/Photograph/Harbour/2026-12-06 tide table.jpg.md"
+    photo_id = "5f0c6a52-9d3e-4c1b-8a7f-2e6d4b9c1a30"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the pages.",
+        puts=(
+            write.PagePut(source_path, b"---\ntitle: Tide\ntype: insight\nstatus: active\n---\n\n# Tide\n"),
+            write.PagePut(photo_path, f"---\ntype: source\ntitle: Tide table\nexomem_id: {photo_id}\n---\n\n# Tide table\n".encode()),
+        ),
+    ))
+    observe = dict(
+        path=source_path, operation="add", category="finding", content="The table lists two high tides.",
+        relations=[{"kind": "no_such_relation_kind", "target": f"exomem://memory/{photo_id}"}],
+    )
+    with pytest.raises(ValueError, match="INVALID_SEMANTIC_RELATION") as committed:
+        commands.op_observe_memory(served, **observe)
+    # The serving process keeps the semantic corpus and the link resolver resident; the check reads only those.
+    commands.op_remember(
+        served, validate_only=True, content="# Warm\n\n## Observations\n\n- [rule] Keep it warm #cache\n",
+        title="Warm", slug="warm", suggestions=False,
+    )
+    find.shared_resolver(served)
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "observe_memory")
+
+    refusal = commands.declared_refusal_before_queueing(command, observe, served)
+
+    assert refusal is not None and str(refusal) == str(committed.value)
+    assert commands.declared_refusal_before_queueing(
+        command, {**observe, "relations": [{"kind": "evidenced_by", "target": f"exomem://memory/{photo_id}"}]}, served,
+    ) is None
+
+
+def test_an_observation_the_registry_or_a_profile_page_refuses_is_refused_before_it_queues_on_a_served_store(
+    served, writer, corpus_cache_on,  # noqa: F811
+):
+    """Defect: an observation of a kind that the registry does not admit, or of a profile page named by its title and
+    sent without the page's reviewed preview, came back queued and failed only at its replay, with
+    UNSUPPORTED_SEMANTIC_KIND or PROFILE_PREVIEW_REQUIRED. The checks give the commit's own refusals from the pages
+    that the serving process holds."""
+    insight_path = "Knowledge Base/Notes/Observations/Tide.md"
+    profile_path = "Knowledge Base/Notes/Profiles/harbour.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the pages.",
+        puts=(
+            write.PagePut(insight_path, b"---\ntitle: Tide\ntype: insight\nstatus: active\n---\n\n# Tide\n"),
+            write.PagePut(profile_path, b"---\ntitle: Harbour\ntype: profile\nstatus: draft\n---\n\n# Harbour\n"),
+        ),
+    ))
+    unknown_kind = dict(path=insight_path, operation="add", category="finding", content="Two high tides.",
+                        kind="no_such_kind")
+    on_a_profile = dict(path="Harbour", operation="add", category="rule", content="Prefer short sessions.")
+    committed = {}
+    for name, call in (("kind", unknown_kind), ("profile", on_a_profile)):
+        with pytest.raises(ValueError) as error:
+            commands.op_observe_memory(served, **call)
+        committed[name] = error.value
+    assert "UNSUPPORTED_SEMANTIC_KIND" in str(committed["kind"])
+    assert "PROFILE_PREVIEW_REQUIRED" in str(committed["profile"])
+    # The serving process keeps the semantic corpus and the link resolver resident; the checks read only those.
+    commands.op_remember(
+        served, validate_only=True, content="# Warm\n\n## Observations\n\n- [rule] Keep it warm #cache\n",
+        title="Warm", slug="warm", suggestions=False,
+    )
+    find.shared_resolver(served)
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "observe_memory")
+
+    for name, call in (("kind", unknown_kind), ("profile", on_a_profile)):
+        refusal = commands.declared_refusal_before_queueing(command, call, served)
+        assert refusal is not None and str(refusal) == str(committed[name])
+    unkinded = {name: value for name, value in unknown_kind.items() if name != "kind"}
+    assert commands.declared_refusal_before_queueing(command, unkinded, served) is None
 
 
 def test_relationships_can_read_endpoints_on_a_read_only_reference(served, writer):  # noqa: F811

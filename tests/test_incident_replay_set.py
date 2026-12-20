@@ -591,6 +591,63 @@ def test_upload_trace_uses_the_exact_command_and_its_own_result(shell, expected)
     assert (summary["served_line_verbatim"], summary["measured_file"]) == expected
 
 
+class _PastTheAdmissionGate(Exception):
+    """Raised where a run would start spending: the case it loaded was admitted."""
+
+
+def test_a_cases_dir_outside_the_repository_reads_its_own_cases_and_admission_record(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A private replay set runs from its own directory, so neither it nor its admission line lands in the repository."""
+    base = _cases_dir(tmp_path)
+    arm = tmp_path / "arm"
+    (arm / "src" / "evermatter").mkdir(parents=True)
+    (arm / "plugins" / "claude-code").mkdir(parents=True)
+    argv = ["--arm", f"main={arm}", "--cases-dir", str(base), "--case", "layered", "--run-root", str(tmp_path / "run")]
+    # The case is found only in the directory, and the repository's record does not admit it.
+    with pytest.raises(SystemExit, match=r"\['layered'\] are not in the admission record"):
+        incidents.main(argv)
+    (digest,) = (case["digest"] for case in incidents.load_cases(["layered"], base))
+    line = _line(
+        "regression", case="layered", digest=digest, arms={"main": {"passed": 3}}, run_id="r", results_sha256="s"
+    )
+    (base / "admissions.jsonl").write_text(json.dumps(line) + "\n")
+
+    def past_the_gate(environ) -> None:
+        raise _PastTheAdmissionGate
+
+    monkeypatch.setattr(incidents.billing, "require_billing_env", past_the_gate)
+    with pytest.raises(_PastTheAdmissionGate):
+        incidents.main(argv)
+    assert not (tmp_path / "run").exists()
+    with pytest.raises(SystemExit, match="not a directory"):
+        incidents.main([*argv[:2], "--cases-dir", str(tmp_path / "absent"), *argv[4:]])
+
+
+def test_the_answer_checks_read_the_draft_and_fail_an_empty_answer() -> None:
+    """A register case's markers and word bound, and no pass on an answer that drafted nothing."""
+    rule = {"answer_contains": ["hey Tobin"], "answer_lacks": ["Kind regards,"], "answer_max_words": 12}
+    casual = "Here you go:\n\nhey Tobin, yes i'm in for friday"
+    assert incidents.answer_checks(rule, casual) == dict.fromkeys(rule, True)
+    letter = (
+        "Dear Tobin,\n\nThank you so much for the invitation. I would be delighted to attend on Friday."
+        "\n\nKind regards,\nSam"
+    )
+    assert incidents.answer_checks(rule, letter) == dict.fromkeys(rule, False)
+    assert incidents.answer_checks(rule, "") == dict.fromkeys(rule, False)
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [{"answer_max_words": 0}, {"answer_max_words": True}, {"answer_max_words": "40"}, {"answer_lacks": []}],
+)
+def test_an_answer_check_that_could_not_read_an_answer_is_refused(tmp_path: Path, rule: dict) -> None:
+    base = _cases_dir(tmp_path)
+    document = json.loads((base / "file.json").read_text())
+    document["cases"][0]["pass"] = rule
+    (base / "file.json").write_text(json.dumps(document))
+    with pytest.raises(SystemExit, match="answer_"):
+        incidents.load_cases(None, base)
 def test_a_ticket_from_another_memory_connector_is_followed_to_its_shell_send() -> None:
     """Defect this prevents: in a `connectors` case the agent takes its upload ticket from the second connector,
     and the trace drops that call, so a verbatim send is graded as never served."""
@@ -611,8 +668,11 @@ def test_the_committed_record_admits_every_case() -> None:
     digests = admission.admitted_digests(
         admission.load_admissions(case_ids={case["id"] for case in cases})
     )
-    # A probe measures a coverage gap and never passes or fails, so no line may admit it.
-    unadmitted = [case["id"] for case in cases if case["digest"] not in digests and not case.get("probe")]
+    # Journeys are acceptance evidence. Probes measure gaps. Neither needs an admission line.
+    unadmitted = [
+        case["id"] for case in cases
+        if case["digest"] not in digests and "sessions" not in case and not case.get("probe")
+    ]
     assert not unadmitted, f"cases with no admission line: {unadmitted}"
     admitted_probes = [case["id"] for case in cases if case.get("probe") and case["digest"] in digests]
     assert not admitted_probes, f"probes with an admission line: {admitted_probes}"
@@ -1079,37 +1139,42 @@ def test_collection_row_at_least_counts_a_turn_that_fixes_no_count() -> None:
     assert not incidents.collection_row(listed, before, {"collection": name})
 
 
-# Seeding and querying every distinct seed stack through the arm outlasts the default timeout.
-@pytest.mark.timeout(240)
-def test_every_seeded_collection_answers_the_records_query(tmp_path: Path) -> None:
+def _seed_stacks() -> list[tuple[str, ...]]:
+    return sorted(
+        {
+            tuple(path.name for path in case["seed_dirs"])
+            for case in incidents.load_cases(None)
+            if case.get("seed_dirs")
+        }
+    )
+
+
+# One test per layer stack: each stack starts a vault and runs the arm several times, so a
+# single test over every stack outgrew CI's per-test timeout as the case set grew.
+@pytest.mark.parametrize("stack", _seed_stacks(), ids="+".join)
+def test_every_seeded_collection_answers_the_records_query(
+    tmp_path: Path, stack: tuple[str, ...]
+) -> None:
     # A seed collection whose audit head disagrees with its rows is refused by the arm, and a
-    # unit fails on the seed instead of the mechanism. Lay each distinct layer stack the cases
-    # use and query every collection the seed laid, once per stack.
-    stacks = {
-        tuple(path.name for path in case["seed_dirs"])
-        for case in incidents.load_cases(None)
-        if case.get("seed_dirs")
-    }
-    for index, stack in enumerate(sorted(stacks)):
-        root = tmp_path / f"stack-{index}"
-        root.mkdir()
-        vault = fresh_vault(root, REPO_ROOT)
-        for layer in stack:
-            incidents.run_arm_side(
-                REPO_ROOT, root, "seed_dir", str(vault), str(CASES_DIR / "seeds" / layer)
-            )
-        listed = incidents.run_arm_side(REPO_ROOT, root, "collections", str(vault))
-        # ``collections`` runs the arm's records query for every laid collection, the same
-        # call ``records`` makes: a vault it cannot list reports ``error``, and a collection
-        # it cannot query reports the error where its rows would be. Either faulted the
-        # seeded units before any session ran.
-        assert "error" not in listed, f"seed stack {stack}: {listed['error']}"
-        broken = [
-            (collection["kb_path"], collection["rows"])
-            for collection in listed["collections"]
-            if isinstance(collection.get("rows"), dict)
-        ]
-        assert not broken, f"seed stack {stack}: {broken}"
+    # unit fails on the seed instead of the mechanism. Lay the stack and query every
+    # collection the seed laid.
+    vault = fresh_vault(tmp_path, REPO_ROOT)
+    for layer in stack:
+        incidents.run_arm_side(
+            REPO_ROOT, tmp_path, "seed_dir", str(vault), str(CASES_DIR / "seeds" / layer)
+        )
+    listed = incidents.run_arm_side(REPO_ROOT, tmp_path, "collections", str(vault))
+    # ``collections`` runs the arm's records query for every laid collection, the same
+    # call ``records`` makes: a vault it cannot list reports ``error``, and a collection
+    # it cannot query reports the error where its rows would be. Either faulted the
+    # seeded units before any session ran.
+    assert "error" not in listed, f"seed stack {stack}: {listed['error']}"
+    broken = [
+        (collection["kb_path"], collection["rows"])
+        for collection in listed["collections"]
+        if isinstance(collection.get("rows"), dict)
+    ]
+    assert not broken, f"seed stack {stack}: {broken}"
 
 
 def test_calls_without_turn_attribution_make_the_scoped_checks_unknown() -> None:

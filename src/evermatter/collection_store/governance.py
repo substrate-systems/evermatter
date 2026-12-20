@@ -76,6 +76,10 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+def _project_keys(frontmatter: Mapping[str, Any]) -> tuple[str, ...]:
+    return tuple(sorted({value.lower() for value in find_corpus.all_projects(frontmatter)}))
+
+
 def manifest_metadata(
     text: str, *, vault_root: Path | None = None, carried: Iterable[object] = ()
 ) -> str:
@@ -90,7 +94,7 @@ def manifest_metadata(
             raise ValueError("canonical manifest metadata is invalid")
     page = ParsedPage(Path("_collection.md"), "_collection.md", data, "", "", 0)
     metadata: dict[str, list[str]] = {
-        "projects": sorted({value.lower() for value in find_corpus.all_projects(data)}),
+        "projects": list(_project_keys(data)),
         "tags": sorted(set(page.tags)),
         "classes": sorted({str(value).lower() for value in (data.get("classes") or [])}),
     }
@@ -772,7 +776,7 @@ def _row_subject(cid: str, contract, row, *, history: bool = False) -> Canonical
 
     manifest_meta, declared, make = contract[4:7]
     row_id, key, row_version, payload, view_path, raw_metadata, classes = row
-    # Projects are inherited from the exact current manifest contract.
+    # Check the stored evidence before applying today's reading of the manifest.
     if _metadata(raw_metadata)["projects"] != manifest_meta["projects"]:
         raise ValueError("canonical row project differs from its manifest")
     return make(row_prefix(declared.item_type, cid) + key, row_id, _row_policy_path(contract, view_path),
@@ -852,18 +856,65 @@ _SUBJECT_TABLES = (
     "JOIN collection_type_versions t ON t.name=c.type_name AND t.version=c.type_version "
     "JOIN collection_types ct ON ct.name=c.type_name"
 )
+_SUBJECT_TEXT = "CASE WHEN length(CAST(m.manifest_text AS BLOB)) <= ? THEN m.manifest_text END"
 
 
 def subject_factory(conn: sqlite3.Connection, cid: str, logical_vault_id: str):
     """Load one canonical contract for streamed or selected subject construction."""
-    row = conn.execute(f"SELECT {_SUBJECT_COLUMNS} {_SUBJECT_TABLES} WHERE c.collection_id=?", (cid,)).fetchone()
-    identity = conn.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()
-    if row is None or identity is None or not identity[0]:
+    row, store_id, projects = _subject_inputs(conn, cid)
+    return _subject_contract(cid, logical_vault_id, store_id, row, projects)
+
+
+def _subject_inputs(conn: sqlite3.Connection, cid: str):
+    entry = conn.execute(
+        f"SELECT {_SUBJECT_TEXT},(SELECT value FROM store_meta WHERE key='store_id'),"
+        f"{_SUBJECT_COLUMNS} "
+        f"{_SUBJECT_TABLES} WHERE c.collection_id=?", (collections._MAX_MANIFEST_BYTES, cid),
+    ).fetchone()
+    if entry is None or not entry[1]:
         raise ValueError("canonical subject is unavailable")
-    return _subject_contract(cid, logical_vault_id, identity[0], row)
+    text, store_id, *row = entry
+    return row, store_id, _effective_manifest_projects(text, row[4])
 
 
-def _subject_contract(cid, logical_vault_id, store_id, row):
+#: The effective project keys of a manifest by its content hash, for the whole process. The text behind a hash never
+#: changes, so an entry cannot go stale; a read snapshot, a write and a history read all meet the same entry. The
+#: bound keeps a vault with many collections from growing it without limit.
+_MANIFEST_PROJECTS: OrderedDict[str, tuple[str, ...]] = OrderedDict()
+_MANIFEST_PROJECTS_LIMIT = 256
+_MANIFEST_PROJECTS_LOCK = threading.Lock()
+
+
+def _effective_manifest_projects(text: str, digest: str) -> tuple[str, ...]:
+    """The project keys of the manifest text, which must be the bytes behind ``digest``.
+
+    The text is checked against the stored digest on every call, so a memoised entry is only used for bytes
+    that hash to its key.
+    """
+    if not isinstance(text, str) or hashlib.sha256(text.encode()).hexdigest() != digest:
+        raise ValueError("canonical manifest bytes are unavailable")
+    with _MANIFEST_PROJECTS_LOCK:
+        known = _MANIFEST_PROJECTS.get(digest)
+        if known is not None:
+            _MANIFEST_PROJECTS.move_to_end(digest)
+            return known
+    projects = _parse_manifest_projects(text)
+    with _MANIFEST_PROJECTS_LOCK:
+        _MANIFEST_PROJECTS[digest] = projects
+        _MANIFEST_PROJECTS.move_to_end(digest)
+        while len(_MANIFEST_PROJECTS) > _MANIFEST_PROJECTS_LIMIT:
+            _MANIFEST_PROJECTS.popitem(last=False)
+    return projects
+
+
+def _parse_manifest_projects(text: str) -> tuple[str, ...]:
+    frontmatter, _, marker = vault.parse_frontmatter(text, strict=True)
+    if marker is None:
+        raise ValueError("canonical manifest metadata is unavailable")
+    return _project_keys(frontmatter)
+
+
+def _subject_contract(cid, logical_vault_id, store_id, row, projects):
     (path, source_path, layout, version, content_hash, metadata, name, type_version, declaration_hash,
      declaration, builtin, view_mode) = row
     declared = types.parse_declaration(json.loads(declaration), builtin=bool(builtin))
@@ -882,7 +933,7 @@ def _subject_contract(cid, logical_vault_id, store_id, row):
             # classes come from stored lineage (`classes`); None leaves them unproven, which a class policy withholds.
             classes = tuple(meta.get(SENSITIVITY, ()))
         subject = membership.MetadataSubject(
-            policy_path, (ref,), tuple(meta["projects"]), tuple(meta["tags"]),
+            policy_path, (ref,), projects, tuple(meta["tags"]),
             (item_type.lower(),), tuple(meta["classes"]), sensitivity=classes,
         )
         basis = CanonicalGrantBasis(logical_vault_id, store_id, ref, row_version, payload,
@@ -896,20 +947,26 @@ def _subject_contract(cid, logical_vault_id, store_id, row):
 def manifest_catalogue(operation, collection_ids, *, store_id, check, text_limit=None):
     """Read the manifest subjects and exact declaration bytes in one bounded catalogue batch."""
     rows = operation.conn.execute(
-        "SELECT c.collection_id,CASE WHEN ? IS NULL OR length(CAST(m.manifest_text AS BLOB)) <= ? "
-        f"THEN m.manifest_text END,c.item_key_scheme,{_SUBJECT_COLUMNS} {_SUBJECT_TABLES} "
+        f"SELECT c.collection_id,{_SUBJECT_TEXT},c.item_key_scheme,{_SUBJECT_COLUMNS} "
+        f"{_SUBJECT_TABLES} "
         "WHERE c.collection_id IN (SELECT value FROM json_each(?)) ORDER BY c.collection_id",
-        (text_limit, text_limit, _json(collection_ids)),
+        (collections._MAX_MANIFEST_BYTES, _json(collection_ids)),
     )
     remaining = set(collection_ids)
     logical_vault_id = operation.logical_vault_id
     for cid, text, key_scheme, *row in rows:
         check()
         remaining.remove(cid)
-        contract = _subject_contract(cid, logical_vault_id, store_id, row)
+        try:
+            contract = operation.subject_contract(
+                cid, logical_vault_id, loaded=(row, store_id, text),
+            )
+        except ValueError:
+            operation.refuse()
         path, _, _, _, _, _, make, metadata, version, content_hash = contract
         subject = make(path, None, path, "collection", metadata, version, content_hash, "manifest")
-        yield subject, contract, text, key_scheme
+        release_text = text if text_limit is None or len(text.encode()) <= text_limit else None
+        yield subject, contract, release_text, key_scheme
     if remaining:
         operation.refuse()
 
@@ -933,7 +990,7 @@ def _subject_batches(cursor, batch_size, record_visits):
 def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, identity=None,
                   view_path=None, row_key=None, row_ids=None, item_keys=None, held_ids=None, include_held=True,
                   batch_size=128, query_order=False, retained=False, record_visits=None,
-                  include_sensitivity=False) -> Iterator[CanonicalSubject]:
+                  include_sensitivity=False, contract=None) -> Iterator[CanonicalSubject]:
     """Stream canonical metadata; a row key, a set of row ids or a set of item keys selects no manifest or held candidate.
 
     ``row_ids`` and ``item_keys`` select the rows of a set from one statement, so a reader that decides
@@ -948,7 +1005,8 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
     if sum(selector is not None for selector in (identity, view_path, row_key, row_ids, item_keys, held_ids)) > 1:
         raise ValueError("canonical subject lookup must have one selector")
 
-    contract = subject_factory(conn, cid, logical_vault_id)
+    if contract is None:
+        contract = subject_factory(conn, cid, logical_vault_id)
     (path, source_path, layout, view_mode, manifest_meta, declared, make,
      metadata, version, content_hash) = contract
     if identity in (None, path) and row_key is None and row_ids is None and item_keys is None and held_ids is None:
@@ -1026,7 +1084,7 @@ def held_release_current(original, fresh, collection_ids, held_ids) -> bool:
     return True
 
 
-def _queued_held_subjects(conn, cid, logical_vault_id, record_visits):
+def _queued_held_subjects(conn, cid, logical_vault_id, record_visits, *, contract):
     from .. import request_budget
 
     deadline, limit = record_visits
@@ -1040,7 +1098,9 @@ def _queued_held_subjects(conn, cid, logical_vault_id, record_visits):
     deadline.charge_record_visits(len(ids), limit)  # and the subjects read from them
     for offset in range(0, len(ids), 128):
         request_budget.checkpoint()
-        yield from iter_subjects(conn, cid, logical_vault_id, held_ids=ids[offset:offset + 128])
+        yield from iter_subjects(
+            conn, cid, logical_vault_id, held_ids=ids[offset:offset + 128], contract=contract,
+        )
 
 
 def _queued_record_visits():
@@ -1078,14 +1138,12 @@ def _held_target_input(candidate_json: str) -> tuple[str | None, bool] | None:
         return None
 
 
-def _queued_retained_targets(conn, cid, logical_vault_id, keys, whole_log, record_visits, *, include_sensitivity):
+def _queued_retained_targets(
+    conn, cid, keys, whole_log, record_visits, *, include_sensitivity, contract,
+):
     """Load retained target rows once and keep a malformed row local to its key."""
     if not keys and not whole_log:
         return {}, ()
-    try:
-        contract = subject_factory(conn, cid, logical_vault_id)
-    except ValueError:
-        return dict.fromkeys(keys), None
     batch_size = 128
     ordered = sorted(keys) if not whole_log else ()
     batches = ((),) if whole_log else (ordered[offset:offset + batch_size]
@@ -1115,7 +1173,8 @@ def _queued_retained_targets(conn, cid, logical_vault_id, keys, whole_log, recor
     return by_key, tuple(whole) if complete else None
 
 
-def held_targets(conn: sqlite3.Connection, hold: CanonicalSubject, *, include_sensitivity) -> tuple[CanonicalSubject, ...]:
+def held_targets(conn: sqlite3.Connection, hold: CanonicalSubject, *, include_sensitivity,
+                 contract) -> tuple[CanonicalSubject, ...]:
     """The items a hold would change or show: its one item, every row for a whole log view,
     or none when it proposes a new item.
 
@@ -1129,14 +1188,17 @@ def held_targets(conn: sqlite3.Connection, hold: CanonicalSubject, *, include_se
                        (hold.collection_id, hold.row_id)).fetchone()
     key = None if row is None else held_item_key(row[0])
     if key is not None:
-        return tuple(islice(iter_subjects(conn, hold.collection_id, hold.basis.logical_vault_id, row_key=key,
-                                          retained=True, record_visits=record_visits,
-                                          include_sensitivity=include_sensitivity), 1))
+        targets = iter_subjects(
+            conn, hold.collection_id, hold.basis.logical_vault_id, row_key=key, retained=True,
+            record_visits=record_visits, include_sensitivity=include_sensitivity, contract=contract,
+        )
+        return tuple(islice(targets, 1))
     if row is not None and held_shows_every_row(row[0]):
         return tuple(subject for subject in iter_subjects(conn, hold.collection_id, hold.basis.logical_vault_id,
                                                           include_held=False, retained=True,
                                                           record_visits=record_visits,
-                                                          include_sensitivity=include_sensitivity)
+                                                          include_sensitivity=include_sensitivity,
+                                                          contract=contract)
                      if subject.basis.domain == "row")
     return ()
 
@@ -1585,13 +1647,21 @@ class ReleaseCache:
         self.check()
         if not self.unmanaged and self.conn.total_changes == self.accounted:
             # Only a cached state takes committed deltas; an uncached collection needs none.
-            for key in product(self.pending, (False, True)):
-                cid, include_sensitivity = key
-                identities = self.pending[cid]
-                if None not in identities and (key in self.replacements or key in self.states):
+            for cid, identities in self.pending.items():
+                if None in identities:
+                    continue
+                contract = None
+                for include_sensitivity in (False, True):
+                    key = (cid, include_sensitivity)
+                    if key not in self.replacements and key not in self.states:
+                        continue
+                    if contract is None:
+                        contract = subject_factory(self.conn, cid, "unbound")
                     self.prepared[key] = {
-                        identity: next(iter_subjects(self.conn, cid, "unbound", identity=identity,
-                                                     include_sensitivity=include_sensitivity), None)
+                        identity: next(iter_subjects(
+                            self.conn, cid, "unbound", identity=identity,
+                            include_sensitivity=include_sensitivity, contract=contract,
+                        ), None)
                         for identity in identities
                     }
         self.prepared_stamp = self._stamp()
@@ -1777,7 +1847,8 @@ class ReleaseCache:
             raise ValueError("canonical subject is unavailable")
         return row
 
-    def state(self, cid, *, full=False, record_visits=None, include_sensitivity=False):
+    def state(self, cid, *, full=False, record_visits=None, include_sensitivity=False,
+              contract_for=None):
         """The collection's release state; ``full`` callers also need every row subject."""
         self.check()
         epoch = self.epoch(cid)
@@ -1794,14 +1865,20 @@ class ReleaseCache:
         unexplained = self.pending is not None and self.unmanaged
         if current is None or current.epoch != epoch or unexplained:
             self.inspections.discard(cid)
+            contract = (subject_factory(self.conn, cid, "unbound") if contract_for is None
+                        else contract_for(cid, "unbound"))
+            rows = iter_subjects(
+                self.conn, cid, "unbound", include_held=record_visits is None,
+                record_visits=record_visits, include_sensitivity=include_sensitivity,
+                contract=contract,
+            )
             if record_visits is None:
-                stream = subjects(self.conn, cid, "unbound", include_sensitivity=include_sensitivity)
+                stream = rows
             else:
-                stream = chain(
-                    iter_subjects(self.conn, cid, "unbound", include_held=False, record_visits=record_visits,
-                                  include_sensitivity=include_sensitivity),
-                    _queued_held_subjects(self.conn, cid, "unbound", record_visits),
+                held = _queued_held_subjects(
+                    self.conn, cid, "unbound", record_visits, contract=contract,
                 )
+                stream = chain(rows, held)
             entries = {s.basis.identity: s for s in stream}
             occupied = Counter(collections._portable_path_key(subject.basis.subject.path)
                                for subject in entries.values() if isinstance(subject.row_id, int))
@@ -1819,14 +1896,23 @@ class ReleaseCache:
             deadline.charge_record_visits(len(current.subjects) - 1, limit)  # Exclude the manifest.
         return current
 
-    def overlay(self, cid, *, include_sensitivity):
+    def overlay(self, cid, *, include_sensitivity, contract_for=None):
         if self.pending is None or (cid, include_sensitivity) in self.replacements:
             return {}
-        return {identity: next(iter_subjects(self.conn, cid, "unbound", identity=identity,
-                                             include_sensitivity=include_sensitivity), None)
-                for identity in self.pending.get(cid, ()) if identity is not None}
+        identities = self.pending.get(cid)
+        if not identities:
+            return {}
+        contract = (subject_factory(self.conn, cid, "unbound") if contract_for is None
+                    else contract_for(cid, "unbound"))
+        return {
+            identity: next(iter_subjects(
+                self.conn, cid, "unbound", identity=identity,
+                include_sensitivity=include_sensitivity, contract=contract,
+            ), None)
+            for identity in identities if identity is not None
+        }
 
-    def point(self, identity, *, include_sensitivity=False):
+    def point(self, identity, *, include_sensitivity=False, contract_for=None):
         if (rest := context_refs.parse_ref(identity)) is not None:
             pieces = rest.split("/")
             if len(pieces) != 3:
@@ -1838,8 +1924,9 @@ class ReleaseCache:
         if found is None:
             return None
         # Resolve current identity, including proposed content, never a previous grant basis.
+        contract = None if contract_for is None else contract_for(found[0], "unbound")
         return next(iter_subjects(self.conn, found[0], "unbound", identity=identity,
-                                  include_sensitivity=include_sensitivity), None)
+                                  include_sensitivity=include_sensitivity, contract=contract), None)
 
     def scopes(self, subject, candidate):
         key = (candidate.fingerprint, _bound(subject, "unbound").basis)
@@ -1880,6 +1967,10 @@ class OperationAuthorization:
         self._ownership_proof = ownership_proof
         self.points = {}
         self.manifest_subjects = {}
+        # TEMP writes in the query evaluator do not advance its pinned main database snapshot.
+        self._snapshot_subjects = conn.in_transaction and not mutation
+        self._manifest_evidence = {}
+        self._subject_contracts = {}
         self.summary_memo = {}
         self._scope_ref_lists: tuple[frozenset[str], ...] | None = None
         self._folder_tests: dict[str, tuple[Callable[[str], bool], ...]] = {}
@@ -1948,9 +2039,30 @@ class OperationAuthorization:
              "retryable": False},
         )
 
+    def subject_contract(self, cid, logical_vault_id, *, loaded=None):
+        """Share one current declaration across point reads and batches of this operation."""
+        key = (cid, logical_vault_id)
+        if key in self._subject_contracts:
+            return self._subject_contracts[key]
+        evidence = self._manifest_evidence.get(cid)
+        if evidence is None:
+            if loaded is None:
+                evidence = _subject_inputs(self.conn, cid)
+            else:
+                row, store_id, text = loaded
+                evidence = row, store_id, _effective_manifest_projects(text, row[4])
+        row, store_id, projects = evidence
+        contract = _subject_contract(cid, logical_vault_id, store_id, row, projects)
+        if self._snapshot_subjects:
+            self._manifest_evidence[cid] = evidence
+            self._subject_contracts[key] = contract
+        return contract
+
     def iter_subjects(self, cid, **selection) -> Iterator[CanonicalSubject]:
-        return iter_subjects(self.conn, cid, self.logical_vault_id, include_sensitivity=self.include_sensitivity,
-                             **selection)
+        return iter_subjects(
+            self.conn, cid, self.logical_vault_id, include_sensitivity=self.include_sensitivity,
+            contract=self.subject_contract(cid, self.logical_vault_id), **selection,
+        )
 
     def field_plan(self, manifest):
         from .field_admission import resolve
@@ -2024,8 +2136,11 @@ class OperationAuthorization:
 
     def canonical_subjects(self, cid: str) -> tuple[CanonicalSubject, ...]:
         """Immutable unbound bases; only named grants need a session binding."""
-        state = self.cache.state(cid, full=True, include_sensitivity=self.include_sensitivity)
-        overlay = self.cache.overlay(cid, include_sensitivity=self.include_sensitivity)
+        state = self.cache.state(cid, full=True, include_sensitivity=self.include_sensitivity,
+                                 contract_for=self.subject_contract)
+        overlay = self.cache.overlay(
+            cid, include_sensitivity=self.include_sensitivity, contract_for=self.subject_contract,
+        )
         current = state.subjects
         if overlay:
             current = dict(current)
@@ -2041,7 +2156,8 @@ class OperationAuthorization:
         if identity in self.points:
             subject = self.points[identity]
         else:
-            subject = self.cache.point(identity, include_sensitivity=self.include_sensitivity)
+            subject = self.cache.point(identity, include_sensitivity=self.include_sensitivity,
+                                       contract_for=self.subject_contract)
             subject = _bound(subject, self.logical_vault_id) if subject else None
             if getattr(self.cache, "retain_points", True):
                 self.points[identity] = subject
@@ -2116,7 +2232,11 @@ class OperationAuthorization:
         if decision.level == 0 or subject.basis.domain != "held":
             return decision
         try:
-            targets = held_targets(self.conn, subject, include_sensitivity=self.include_sensitivity)
+            contract = self.subject_contract(subject.collection_id, subject.basis.logical_vault_id)
+            targets = held_targets(
+                self.conn, subject, include_sensitivity=self.include_sensitivity,
+                contract=contract,
+            )
         except ValueError:
             targets = None
         return self._finish_held_decision(decision, targets, session=session, mutation=mutation)
@@ -2178,8 +2298,14 @@ class OperationAuthorization:
                 keys.add(key)
             else:
                 whole_log |= shows_log
-        by_key, whole = _queued_retained_targets(self.conn, cid, self.logical_vault_id, keys, whole_log, record_visits,
-                                                 include_sensitivity=self.include_sensitivity)
+        try:
+            by_key, whole = _queued_retained_targets(
+                self.conn, cid, keys, whole_log, record_visits,
+                include_sensitivity=self.include_sensitivity,
+                contract=self.subject_contract(cid, self.logical_vault_id),
+            )
+        except ValueError:
+            by_key, whole = dict.fromkeys(keys), None
         whole_checked = False
         for subject in visible:
             view = loaded.get(subject.row_id, (None, False))
@@ -2386,13 +2512,16 @@ class OperationAuthorization:
         return None
 
     def _summary_held_subjects(self, cid, record_visits):
+        contract = self.subject_contract(cid, self.logical_vault_id)
         if record_visits is not None:
-            yield from _queued_held_subjects(self.conn, cid, self.logical_vault_id, record_visits)
+            yield from _queued_held_subjects(
+                self.conn, cid, self.logical_vault_id, record_visits, contract=contract,
+            )
             return
         for (held_id,) in self.conn.execute(
                 "SELECT held_id FROM held_candidates WHERE collection_id=? ORDER BY held_id", (cid,)).fetchall():
-            yield from subjects(self.conn, cid, self.logical_vault_id,
-                                identity=held_identity(cid, held_id))
+            yield from iter_subjects(self.conn, cid, self.logical_vault_id,
+                                     identity=held_identity(cid, held_id), contract=contract)
 
     def admits_all_native_summary_rows(self, manifest, contract, *, check, row_metadata: bool) -> bool:
         """Prove a native summary's committed row admission without reading any of its rows or holds.
@@ -2649,7 +2778,7 @@ class OperationAuthorization:
         from ..vault_store.sensitivity_lineage import row_key
 
         self._load_grants()
-        contract = subject_factory(self.conn, cid, self.logical_vault_id)
+        contract = self.subject_contract(cid, self.logical_vault_id)
         prefix = row_prefix(contract[5].item_type, cid)
         lists = self._ref_lists()
         # Only a tombstone that holds the collection's id can name one of its rows.
@@ -2705,7 +2834,7 @@ class OperationAuthorization:
             # A class scope reads a row's inherited classes, which rows equal in `governance_json` need not share.
             return None
         self._load_grants()
-        contract = subject_factory(self.conn, cid, self.logical_vault_id)
+        contract = self.subject_contract(cid, self.logical_vault_id)
         folder = _items_folder(contract)
         if folder is not None and self._path_tests(folder):
             return None  # a selector tells the view files apart, so `released_rows` groups each row by them
@@ -2795,14 +2924,12 @@ class OperationAuthorization:
         if memo in self.manifest_subjects:
             return self.manifest_subjects[memo]
         try:
-            found = self.conn.execute("SELECT manifest_path FROM collections WHERE collection_id=?", (cid,)).fetchone()
-            subject = None if found is None else next(
-                iter_subjects(self.conn, cid, self.logical_vault_id, identity=found[0]))
+            contract = self.subject_contract(cid, self.logical_vault_id)
+            path, _, _, _, _, _, make, metadata, version, digest = contract
+            subject = make(path, None, path, "collection", metadata, version, digest, "manifest")
             self._load_grants()
         except (ValueError, TypeError, StopIteration, sqlite3.Error,
                 authorization_session_lifecycle.AuthorizationSessionUnavailable):
-            self.refuse()
-        if subject is None:
             self.refuse()
         if not self.mutation:
             self.manifest_subjects[memo] = subject
@@ -2841,7 +2968,8 @@ class OperationAuthorization:
         if record_visits is None:
             record_visits = _queued_record_visits()
         state = self.cache.state(cid, full=full, record_visits=record_visits,
-                                 include_sensitivity=self.include_sensitivity)
+                                 include_sensitivity=self.include_sensitivity,
+                                 contract_for=self.subject_contract)
         self._load_grants()
         dependency = self._release_dependency()
         if dependency not in state.summaries and not state.complete:
@@ -2899,14 +3027,17 @@ class OperationAuthorization:
             if proved:  # Else it stays dirty, so the next selection decides it again.
                 del dirty[identity]
         connection.track_release_held(self.conn, cid)
-        overlay = self.cache.overlay(cid, include_sensitivity=self.include_sensitivity)
+        overlay = self.cache.overlay(
+            cid, include_sensitivity=self.include_sensitivity, contract_for=self.subject_contract,
+        )
         return state, denied, overlay, manifest, manifest_decision
 
     def _subject(self, cid, state, overlay, identity):
         """A grant-named subject of this collection, from the overlay, the state or the store."""
         if identity in overlay or identity in state.subjects or state.complete:
             return overlay.get(identity, state.subjects.get(identity))
-        subject = self.cache.point(identity, include_sensitivity=self.include_sensitivity)
+        subject = self.cache.point(identity, include_sensitivity=self.include_sensitivity,
+                                   contract_for=self.subject_contract)
         return subject if subject is not None and subject.collection_id == cid else None
 
     def holds_every_field(self, manifest) -> bool:
@@ -3609,7 +3740,10 @@ class OperationAuthorization:
             # Read before the context reads the store, so a commit that lands meanwhile can only make a later
             # proof lookup miss.
             stamp = self.cache._stamp()
-            context = history.PageContext(self.conn, self.root, manifest, cache=self.cache)
+            context = history.PageContext(
+                self.conn, self.root, manifest, cache=self.cache,
+                contract=self.subject_contract(manifest.collection_id, "unbound"),
+            )
             # The page renders from the context's own read of the file-held inputs: a decision is kept only
             # where that read is this operation's, which its key names.
             keepable = context.inputs == self._history_inputs()

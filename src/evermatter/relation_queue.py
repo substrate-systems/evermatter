@@ -27,6 +27,7 @@ from . import (
     context_refs,
     markdown_relations,
     note_types,
+    project_membership,
     recall_policy,
     relation_barrier,
     relation_endpoints,
@@ -170,16 +171,14 @@ def _usable_relation(
     The one rule for "this relation may be written between the reviewed endpoints", shared
     by the selection below and by the options a generated candidate offers.
     """
-    source_project = page.frontmatter.get("project")
-    target_project = target.frontmatter.get("project")
-    if not isinstance(source_project, str):
-        source_project = None
-    if not isinstance(target_project, str):
-        target_project = None
+    # The source names every project it belongs to, as the other readers of this registry resolve it;
+    # the target is read by its home project (`single_project`), as the relation's declared projects are
+    # tested against one project, and a `projects` list does not take that home away.
+    target_project = project_membership.single_project(target.frontmatter)
     resolved = semantic_contract_module._registry_resolution(
         registry,
         requested,
-        projects=(source_project,) if source_project is not None else (),
+        projects=project_membership.page_projects(page.frontmatter),
         page_type=page.page_type,
         source_kind=page.page_type,
         target_kind=target.page_type,
@@ -372,10 +371,9 @@ class RelationFit:
             target = target_page or self._page(str(candidate.get("to") or ""))
             if target is None:
                 return []
-            target_project = target.frontmatter.get("project")
             memo = (
                 page.rel_path, id(registry), self._kind(target), target.page_type,
-                target_project if isinstance(target_project, str) else None,
+                project_membership.single_project(target.frontmatter),
             )
             if memo not in self._menus:
                 ranked = relation_options.ranked_options(

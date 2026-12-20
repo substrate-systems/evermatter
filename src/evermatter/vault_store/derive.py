@@ -326,6 +326,7 @@ def derive_paths(
 def rederive_pages(
     tx: Connection, root: Path, rels: list[str], *, include_relationships: bool = True,
     before: tuple | None = None,
+    catalogue: tuple[dict[str, str | None], vault.WikilinkResolver] | None = None,
 ) -> ResolverDelta:
     """Derive the rows of the stored pages at ``rels`` again from their own bytes.
 
@@ -336,10 +337,14 @@ def rederive_pages(
     ``before`` is the vault triple that the batch starts at. A caller that gives it derives from the
     catalogue resolver that the last batch or commit left, instead of building one over every page,
     and carries the new one out in the returned delta (``resident_catalogue.remember``).
+
+    ``catalogue`` is the delta's catalogue of an earlier derivation in the same transaction and at the
+    same ``before``. A batch that derives its pages in pieces gives each piece the one the piece before
+    it left, which the resident catalogue cannot hold before the batch commits.
     """
     return _Derivation(
         tx, Path(root), written=[], removed=[], refreshed=list(rels), existing=frozenset(rels),
-        include_relationships=include_relationships, before=before,
+        include_relationships=include_relationships, before=before, catalogue=catalogue,
     ).run()
 
 
@@ -377,6 +382,7 @@ class _Derivation:
         refreshed: list[str],
         existing: frozenset[str],
         before: tuple | None = None,
+        catalogue: tuple[dict[str, str | None], vault.WikilinkResolver] | None = None,
         prepared_lexical: Mapping[str, _LexicalPage] | None = None,
         reserve_graph: ReserveGraph | None = None,
         metered: frozenset[str] = frozenset(),
@@ -388,6 +394,7 @@ class _Derivation:
     ) -> None:
         self.tx, self.root, self.existing = tx, root, existing
         self.before_triple = before
+        self.carried_catalogue = catalogue
         self.prepared_lexical = dict(prepared_lexical or {})
         self.reserve_graph = reserve_graph
         self.metered = metered if reserve_graph is not None else frozenset()
@@ -408,6 +415,7 @@ class _Derivation:
         } <= self.projections
         self.links = "inbound_links" in self.projections
         self.unit_links = "graph_unit_links" in self.projections
+        self.unit_categories = epistemic_graph.UNIT_CATEGORIES in self.projections
         self.unit_aliases = "store_unit_aliases" in self.projections
         self.unit_names = {block_names.TABLE, block_names.CONFLICTS} <= self.projections
         self.unit_referrer_review = referrer_review.TABLE in self.projections
@@ -542,7 +550,9 @@ class _Derivation:
     # ------------------------------------------------------------------ run
 
     def run(self) -> ResolverDelta:
-        held = resident_catalogue.held(self.root, self.before_triple)
+        held = self.carried_catalogue
+        if held is None:
+            held = resident_catalogue.held(self.root, self.before_triple)
         # The rows and resolver that the catalogue held before this commit: kept ones are read here, never edited.
         before, before_resolver = held if held is not None else (self._resolver_entries(), None)
         derived = self._write_lexical_and_identity()
@@ -592,7 +602,9 @@ class _Derivation:
                 (json.dumps(self.removed),),
             )
         for rel in self.removed:
-            epistemic_graph.drop_page_graph_rows(self.tx, rel, unit_links=self.unit_links)
+            epistemic_graph.drop_page_graph_rows(
+                self.tx, rel, unit_links=self.unit_links, unit_categories=self.unit_categories,
+            )
         self._write_graph_batch(list(derived), graph, charge=self.metered)
         dependents, linking = self._dependents(before, after_entries, before_resolver, resolver)
         if named := self._name_mention_dependents(graph.entity_names, set(dependents)):
@@ -833,11 +845,13 @@ class _Derivation:
         if rows is None:
             if charge and self.reserve_graph is not None:
                 self.reserve_graph(rel, (), True)  # leaves of the deleted rows draw on the reservation
-            epistemic_graph.drop_page_graph_rows(self.tx, rel, unit_links=self.unit_links)
+            epistemic_graph.drop_page_graph_rows(
+                self.tx, rel, unit_links=self.unit_links, unit_categories=self.unit_categories,
+            )
         else:
             epistemic_graph.write_page_graph_rows(
                 self.tx, rows, graph.stamps, derived_columns=self.graph_derived_columns,
-                unit_links=self.unit_links,
+                unit_links=self.unit_links, unit_categories=self.unit_categories,
                 relationship_batches=(
                     self._relationship_edge_batches(rel, page)
                     if self.stored_relationships and page is not None else ()

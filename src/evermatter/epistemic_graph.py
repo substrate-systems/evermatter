@@ -52,6 +52,7 @@ from . import (
     mutation_lock,
     name_mentions,
     note_types,
+    project_membership,
     recall_policy,
     relation_registry,
     request_budget,
@@ -118,9 +119,8 @@ def _sqlite_connect_owned(
 ) -> sqlite3.Connection:
     return sqlite3.connect(database, *args, **kwargs)
 
-# Generation16 adds authored resolver targets and ordinary-body dependency presence;
-# rebuild old rows before publishing them.
-SCHEMA_VERSION = 18
+# File graphs must rebuild before a category search can rely on the secondary rows.
+SCHEMA_VERSION = 19
 _ENTITY_MENTION_NAMES = "entity_mention_names"
 #: What an Entity's inbound read says while name walks for its names still run.
 NAME_MENTIONS_PENDING_OUTCOME = (
@@ -2826,6 +2826,8 @@ class PageGraphRows:
     dependencies: tuple[tuple[str, str, bool], ...]
     source_hash: str
     unit_links: tuple[UnitLink, ...] = ()
+    #: `(node_key, position, category_key)` for each unit's categories 2 and later.
+    unit_categories: tuple[tuple[str, int, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -3132,6 +3134,11 @@ def page_graph_rows(
         mention_names=entity_names.names_by_path.get(rel) if entity_names is not None else None,
     )
     unit_nodes = [_candidate_node(page, row) for row in prepared_unit_rows]
+    unit_categories = tuple(
+        (node.node_key, position, category)
+        for node, row in zip(unit_nodes, prepared_unit_rows, strict=True)
+        for position, category in enumerate(row.extra_categories, start=1)
+    )
     edges = _structural_edges_for_page(
         vault_root,
         page,
@@ -3162,6 +3169,7 @@ def page_graph_rows(
             _unit_link_rows(vault_root, state, rel, resolver, landing)
             if unit_links else ()
         ),
+        unit_categories=unit_categories,
     )
 
 
@@ -3263,6 +3271,7 @@ def write_page_graph_rows(
     *,
     derived_columns: bool = True,
     unit_links: bool = True,
+    unit_categories: bool = True,
     relationship_batches: Iterable[tuple[GraphEdge, ...]] = (),
     before_write: Callable[[str, tuple[PageGraphRecords, ...], bool], None] | None = None,
 ) -> None:
@@ -3272,7 +3281,8 @@ def write_page_graph_rows(
     and its records before the write. Its last argument is true for the replacement and false
     for appended relationship batches. ``derived_columns`` is False for
     a store whose tables lack the columns that the owner pass adds
-    (``graph_dependencies.body_link``, ``graph_edges.raw_target``): its rows omit them. The caller
+    (``graph_dependencies.body_link``, ``graph_edges.raw_target``): its rows omit them.
+    ``unit_links`` and ``unit_categories`` are False for a store that lacks those tables. The caller
     owns the transaction.
     """
     rel = rows.rel
@@ -3314,15 +3324,24 @@ def write_page_graph_rows(
             for link in rows.unit_links
         ),
     )
+    category_rows = PageGraphRecords(
+        UNIT_CATEGORIES, ("path", "node_key", "position", "category_key"),
+        tuple((rel, *row) for row in rows.unit_categories),
+    )
     if before_write is not None:
         nodes = PageGraphRecords(
             "graph_nodes", _NODE_COLUMNS, tuple(_node_values(node) for node in rows.nodes),
             replace=True,
         )
-        records = (nodes, parent, edges, dependencies, coverage)
-        before_write(rel, (*records, link_rows) if unit_links else records, True)
+        records = (
+            nodes, parent, edges, dependencies, coverage,
+            *((link_rows,) if unit_links else ()), *((category_rows,) if unit_categories else ()),
+        )
+        before_write(rel, records, True)
 
-    EpistemicGraphIndex._drop_own_rows(conn, rel, unit_links=unit_links)
+    EpistemicGraphIndex._drop_own_rows(
+        conn, rel, unit_links=unit_links, unit_categories=unit_categories
+    )
     for key, value in registry_stamps:
         conn.execute("INSERT OR REPLACE INTO graph_meta(key, value) VALUES (?, ?)", (key, value))
     if before_write is None:
@@ -3338,6 +3357,8 @@ def write_page_graph_rows(
     coverage.write(conn)
     if unit_links:
         link_rows.write(conn)
+    if unit_categories:
+        category_rows.write(conn)
     for batch in relationship_batches:
         stored_edges = PageGraphRecords(
             "graph_edges", edge_columns,
@@ -3349,7 +3370,9 @@ def write_page_graph_rows(
     _bump_generation(conn)
 
 
-def drop_page_graph_rows(conn: sqlite3.Connection, rel: str, *, unit_links: bool = True) -> None:
+def drop_page_graph_rows(
+    conn: sqlite3.Connection, rel: str, *, unit_links: bool = True, unit_categories: bool = True,
+) -> None:
     """Remove the rows that the page's own bytes derived, and no others.
 
     The caller owns the transaction.
@@ -3357,7 +3380,9 @@ def drop_page_graph_rows(conn: sqlite3.Connection, rel: str, *, unit_links: bool
     Edges that other pages authored toward ``rel`` stay: they derive from those pages' bytes, and
     `dependent_paths` names the pages to re-derive when ``rel`` goes.
     """
-    EpistemicGraphIndex._drop_own_rows(conn, rel, unit_links=unit_links)
+    EpistemicGraphIndex._drop_own_rows(
+        conn, rel, unit_links=unit_links, unit_categories=unit_categories
+    )
     _bump_generation(conn)
 
 
@@ -3690,6 +3715,14 @@ class EpistemicGraphIndex:
                 PRIMARY KEY(source_path, occurrence)
             )
         """)
+        # graph_nodes keeps the primary. The table lets filters index every other category.
+        conn.execute(f"""
+            CREATE TABLE IF NOT EXISTS {UNIT_CATEGORIES} (
+                path TEXT NOT NULL, node_key TEXT NOT NULL, position INTEGER NOT NULL,
+                category_key TEXT NOT NULL,
+                PRIMARY KEY(path, node_key, position)
+            )
+        """)
         dependency_columns = {
             row[1] for row in conn.execute("PRAGMA table_info(graph_dependencies)")
         }
@@ -3794,6 +3827,10 @@ class EpistemicGraphIndex:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_graph_unit_links_authored "
             "ON graph_unit_links(source_path, raw_target)"
+        )
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS idx_{UNIT_CATEGORIES}_key "
+            f"ON {UNIT_CATEGORIES}(category_key, path, node_key)"
         )
         current = set()
         for name, statement in _dependency_proof_triggers():
@@ -7600,7 +7637,13 @@ class EpistemicGraphIndex:
         return created
 
     @staticmethod
-    def _drop_own_rows(conn: sqlite3.Connection, rel: str, *, unit_links: bool = True) -> None:
+    def _drop_own_rows(
+        conn: sqlite3.Connection,
+        rel: str,
+        *,
+        unit_links: bool = True,
+        unit_categories: bool = True,
+    ) -> None:
         """Remove what the pass derived from `rel`'s own bytes, and nothing more.
 
         Not `_delete_path`: edges other pages authored toward `rel` stay, because
@@ -7614,6 +7657,8 @@ class EpistemicGraphIndex:
         conn.execute("DELETE FROM graph_dependency_coverage WHERE source_path = ?", (rel,))
         if unit_links:
             conn.execute("DELETE FROM graph_unit_links WHERE source_path = ?", (rel,))
+        if unit_categories:
+            conn.execute(f"DELETE FROM {UNIT_CATEGORIES} WHERE path = ?", (rel,))
 
     def _rebuild_all_pass(
         self,
@@ -7626,6 +7671,7 @@ class EpistemicGraphIndex:
                 graph_publication.withdraw(conn)
                 conn.execute("DELETE FROM graph_edges")
                 conn.execute("DELETE FROM graph_unit_links")
+                conn.execute(f"DELETE FROM {UNIT_CATEGORIES}")
                 conn.execute("DELETE FROM graph_nodes")
                 conn.execute("DELETE FROM graph_parent_refs")
                 conn.execute("DELETE FROM graph_dependencies")
@@ -8290,8 +8336,8 @@ class EpistemicGraphIndex:
                 return None
             if indexed_hashes is not None and indexed_hashes.get(rel) != source_signature[3]:
                 return None
-            # The resolver's title rule (`WikilinkResolver.from_entries`): stripped, lowered.
-            title = page.title.strip().lower() if page.title.strip() else None
+            # The resolver's own title key, so a decomposed title still matches its composed key.
+            title = vault_module.title_key(page.title) or None
             if resolver.title_key_for_path(rel) != title:
                 return None
             versions[rel] = source_signature
@@ -10653,6 +10699,7 @@ class EpistemicGraphIndex:
                     for path in paths:
                         file_key = file_node_key(path)
                         conn.execute("DELETE FROM graph_unit_links WHERE source_path = ?", (path,))
+                        conn.execute(f"DELETE FROM {UNIT_CATEGORIES} WHERE path = ?", (path,))
                         changed += conn.execute(
                             "DELETE FROM graph_edges WHERE source_path = ? "
                             "OR src_key = ? OR dst_page_key = ?",
@@ -11041,6 +11088,7 @@ class EpistemicGraphIndex:
                 (rel_path, _file_key(rel_path), _file_key(rel_path)),
             )
             conn.execute("DELETE FROM graph_unit_links WHERE source_path = ?", (rel_path,))
+            conn.execute(f"DELETE FROM {UNIT_CATEGORIES} WHERE path = ?", (rel_path,))
             cur = conn.execute("DELETE FROM graph_nodes WHERE path = ?", (rel_path,))
             conn.execute("DELETE FROM graph_parent_refs WHERE path = ?", (rel_path,))
             conn.execute("DELETE FROM graph_dependencies WHERE source_path = ?", (rel_path,))
@@ -12234,7 +12282,7 @@ class EpistemicGraphIndex:
                     continue
                 measurement = activation.measure_document(
                     parent.structure, parent.relations, language=parent.language,
-                    project=activation._page_project(dict(parent.frontmatter)), page_type=row[6],
+                    project=project_membership.single_project(parent.frontmatter), page_type=row[6],
                     body_wikilinks=int(parent.metadata["body_wikilinks"]),
                     frontmatter_counts=dict(parent.metadata["frontmatter_link_counts"]),
                 )
@@ -14413,10 +14461,40 @@ def _plan_matches(
 ) -> bool:
     metadata = node.get("metadata") or {}
     parent = view.parent(str(node.get("path") or ""))
-    return metadata.get("record_type") == "semantic_unit" and plan.matches(
-        str(metadata.get("category") or ""),
-        str(metadata.get("kind") or ""),
-        parent.instance_id if parent is not None else None,
+    instance = parent.instance_id if parent is not None else None
+    return metadata.get("record_type") == "semantic_unit" and any(
+        plan.matches(category, str(metadata.get("kind") or ""), instance)
+        for category in unit_node_categories(metadata)
+    )
+
+
+def unit_node_categories(metadata: Mapping[str, Any]) -> tuple[str, ...]:
+    """Every resolved category of a served unit node, primary first."""
+    categories = metadata.get("categories") or (metadata.get("category"),)
+    return tuple(str(category or "") for category in categories)
+
+
+def extra_category_arm(conn: sqlite3.Connection, *, by_page: bool = False) -> str | None:
+    """SQL that proposes unit rows by categories 2 and later, with `{labels}` for the bound labels.
+
+    A page walk binds the outer unit as `u`. Global searches read one table or governed view.
+    Keep `node_key` unqualified because the view can have a different name. The uncorrelated
+    `IN` lets SQLite use both indexes for `primary OR extra`. A correlated `EXISTS` would
+    scan every node. Graphs without this table cannot have extra categories.
+    """
+    from .vault_store import read as store_read
+
+    if not store_read.has_unit_categories(conn, UNIT_CATEGORIES):
+        return None
+    if by_page:
+        # Curation bounds the pages. Each chunk needs only its own matches.
+        return (
+            f"EXISTS (SELECT 1 FROM {trusted_source(conn, UNIT_CATEGORIES)} c "
+            "WHERE c.path = u.path AND c.node_key = u.node_key AND c.category_key IN ({labels}))"
+        )
+    return (
+        f"node_key IN (SELECT c.node_key FROM {trusted_source(conn, UNIT_CATEGORIES)} c "
+        "WHERE c.category_key IN ({labels}))"
     )
 
 
@@ -15965,7 +16043,7 @@ def _file_node(
         page_type=page.page_type,
         lifecycle_status=page.status,
         tags=tuple(str(tag) for tag in page.tags),
-        project=_page_project(frontmatter),
+        project=project_membership.single_project(frontmatter),
         origin_date=str(origin_date) if origin_date not in (None, "") else None,
         updated_date=str(updated) if updated not in (None, "") else None,
         access_tier=access.access_tier(vault_root, page.rel_path),
@@ -15983,6 +16061,8 @@ STRUCTURAL_METADATA = "structural"
 #: Stored structural candidates carry this closed kind; a served unit carries
 #: the kind its page's selected interpretation recognizes.
 CANDIDATE_KIND = "candidate"
+#: Each unit node's categories 2 and later (OpenSpec type-units-with-several-categories D2).
+UNIT_CATEGORIES = "graph_unit_categories"
 #: Stored edges whose existence or meaning needs the authoring page's selected
 #: interpretation. Readers that skip it never mistake a candidate for a fact.
 CANDIDATE_STATUS = "candidate"
@@ -16029,6 +16109,12 @@ def _candidate_metadata(unit: semantic_units.SemanticUnit | unit_rows.UnitRow) -
         "form": unit.form,
         "category_raw": unit.category_raw,
         "category_key": unit.category_key,
+        # Additive: a node without the list carries its primary alone.
+        **(
+            {"categories": [list(pair) for pair in unit.categories]}
+            if len(unit.categories) > 1
+            else {}
+        ),
         "tags": list(unit.tags),
         "context": unit.context,
         **({"level": unit.level, "authored": dict(unit.metadata)} if unit.form == "rich" else {}),
@@ -16061,7 +16147,7 @@ def _candidate_node(page, row: unit_rows.UnitRow) -> GraphNode:
 
 
 def _served_unit_metadata(
-    stored: Mapping[str, Any], *, kind: str, category: str, unit_ref: str | None,
+    stored: Mapping[str, Any], *, kind: str, categories: tuple[str, ...], unit_ref: str | None,
 ) -> dict[str, Any]:
     rich = stored.get("form") == "rich"
     return {
@@ -16073,7 +16159,8 @@ def _served_unit_metadata(
         "form": stored.get("form"),
         "category_raw": stored.get("category_raw"),
         "category_key": stored.get("category_key"),
-        "category": category,
+        "category": categories[0],
+        **({"categories": list(categories)} if len(categories) > 1 else {}),
         "kind": kind,
         "tags": list(stored.get("tags") or ()),
         "context": stored.get("context"),
@@ -16103,7 +16190,7 @@ def _unit_node(
         line_start=unit.line,
         line_end=unit.end_line,
         metadata=_served_unit_metadata(
-            stored, kind=unit.kind, category=unit.category, unit_ref=unit.unit_ref,
+            stored, kind=unit.kind, categories=unit.resolved_categories, unit_ref=unit.unit_ref,
         ),
     )
 
@@ -16114,7 +16201,7 @@ def _served_candidate(row: dict[str, Any], unit: semantic_units.UnitStructure) -
         **row,
         "kind": unit.kind,
         "metadata": _served_unit_metadata(
-            row.get("metadata") or {}, kind=unit.kind, category=unit.category,
+            row.get("metadata") or {}, kind=unit.kind, categories=unit.resolved_categories,
             unit_ref=unit.unit_ref,
         ),
     }
@@ -16140,7 +16227,7 @@ def _structural_edges_for_page(
     if state.candidates is None:
         raise ValueError("SEMANTIC_STRUCTURE_UNAVAILABLE")
     core = relation_registry.core_registry()
-    project = _page_project(page.frontmatter)
+    project = project_membership.single_project(page.frontmatter)
     rel = page.rel_path
     file_key = _file_key(rel)
     stamps = _parent_stamps(state)
@@ -16456,7 +16543,7 @@ def _edges_for_page(
     """Every edge one already-selected document authors, for contract profiling."""
     registry = registry or relation_registry.core_registry()
     source_hash = source_hash or vault_module.content_hash(page.body)
-    project = _page_project(page.frontmatter)
+    project = project_membership.single_project(page.frontmatter)
 
     def page_edge(*args, **kwargs) -> GraphEdge:
         return _edge(
@@ -16806,16 +16893,6 @@ def _page_target(raw_target: str) -> str:
     return _split_target_fragment(raw_target)[0]
 
 
-def _page_project(frontmatter: dict[str, Any]) -> str | None:
-    value = frontmatter.get("project")
-    if value not in (None, ""):
-        return str(value)
-    projects = frontmatter.get("projects")
-    if isinstance(projects, list) and len(projects) == 1:
-        return str(projects[0])
-    return None
-
-
 def _target_exists_on_disk(vault_root: Path) -> Callable[[str], bool]:
     """File mode's answer to "does the page at this vault-relative path exist"."""
     return lambda rel: (Path(vault_root) / rel).exists()
@@ -17059,6 +17136,16 @@ def _insert_edge(conn: sqlite3.Connection, edge: GraphEdge) -> None:
     conn.execute(_INSERT_EDGE, _edge_values(edge))
 
 
+def authored_category_labels(row: tuple[Any, ...]) -> tuple[str, ...]:
+    """Every category label a stored unit row (selected as `node_select`) authored, primary first.
+
+    Only the stored `categories` pairs retain the author's spellings of extra categories.
+    """
+    metadata = _json(row[9])
+    pairs = metadata.get("categories") or ((metadata.get("category_raw"), None),)
+    return tuple(str(raw) for raw, _key in pairs if isinstance(raw, str))
+
+
 def _node_row_to_dict(row) -> dict[str, Any]:
     metadata = _json(row[9])
     # The structural summary is interpretation input, never served metadata.
@@ -17202,7 +17289,7 @@ def _planned_unit_rows(
         clauses.append("(title LIKE ? OR text LIKE ?)")
         like = f"%{query}%"
         params.extend((like, like))
-    predicate, labels = plan.predicate("unit_category", "unit_kind")
+    predicate, labels = plan.predicate("unit_category", "unit_kind", extra_category_arm(conn))
     clauses.append(predicate)
     params.extend(labels)
     if view.released is not None:
@@ -18424,7 +18511,7 @@ class GraphView:
             )
             resolution = registry.resolve(
                 raw,
-                project=_page_project(dict(parent.frontmatter)),
+                project=project_membership.single_project(dict(parent.frontmatter)),
                 page_type=parent.page_type,
                 source_kind=source_kind,
                 target_kind=metadata.get("target_kind"),
@@ -20227,8 +20314,11 @@ def _core_relation(registry: relation_registry.RelationRegistry, key: str) -> st
     return (definition.parent or key) if definition is not None else key
 
 
-def _question_label_clause(view: GraphView) -> tuple[str, list[str]]:
-    """Conservative SQL discovery of question units over every admitted instance."""
+def _question_label_clause(conn: sqlite3.Connection, view: GraphView) -> tuple[str, list[str]]:
+    """Conservative SQL discovery of question units over every admitted instance.
+
+    The kind or any category, including a vault category, can give a unit the question trait.
+    """
     kind_labels: set[str] = set()
     category_labels: set[str] = set()
     admitted = view.interpretations.admitted_instances()
@@ -20237,7 +20327,7 @@ def _question_label_clause(view: GraphView) -> tuple[str, list[str]]:
     ]
     for adapter in adapters:
         plan = semantic_language_registry.unit_query_plan(
-            adapter, categories=list(_QUESTION_CATEGORIES), kinds=None,
+            adapter, categories=sorted(adapter.categories_with("question")), kinds=None,
         )
         category_labels |= plan.category_labels
         kind_labels |= plan.category_kind_labels
@@ -20245,9 +20335,12 @@ def _question_label_clause(view: GraphView) -> tuple[str, list[str]]:
             adapter, kinds=sorted(adapter.kinds_with("question")),
         ).kind_labels
     categories, kinds = sorted(category_labels), sorted(kind_labels)
+    extra = extra_category_arm(conn)
     return (
-        f"(unit_category IN ({_marks(categories)}) OR unit_kind IN ({_marks(kinds)}))",
-        [*categories, *kinds],
+        f"(unit_category IN ({_marks(categories)}) OR unit_kind IN ({_marks(kinds)})"
+        + (f" OR {extra.format(labels=_marks(categories))}" if extra is not None else "")
+        + ")",
+        [*categories, *kinds, *(categories if extra is not None else ())],
     )
 
 
@@ -20260,7 +20353,7 @@ def _question_units(
 ) -> list[tuple[str, str, str | None, str | None]]:
     """Question units as (page, normalized question, unit ref, anchor)."""
     norm = _NORMALIZED_QUESTION_SQL.format(column="text")
-    clause, params = _question_label_clause(view)
+    clause, params = _question_label_clause(conn, view)
     clauses = ["kind = ?", clause]
     values: list[Any] = [CANDIDATE_KIND, *params]
     if paths is not None:
@@ -20280,9 +20373,11 @@ def _question_units(
     for row in rows:
         node = view.serve(_node_row_to_dict(row[:10]))
         metadata = (node or {}).get("metadata") or {}
-        if node is not None and (
-            view.language_for(str(node["path"])).has(str(metadata.get("kind") or ""), "question")
-            or metadata.get("category") in _QUESTION_CATEGORIES
+        if node is not None and view.language_for(str(node["path"])).unit_has(
+            semantic_language_registry.UnitTypes(
+                str(metadata.get("kind") or ""), unit_node_categories(metadata)
+            ),
+            "question",
         ):
             found.append(
                 (str(node["path"]), str(row[10]), metadata.get("unit_ref"), node.get("anchor"))
@@ -20321,9 +20416,6 @@ def _ranked(
     return kept[: limit + 1]
 
 
-#: Debt (category registry, out of scope for the kind-trait change): the kind leg reads the
-#: `question` trait, but this category leg still names the categories the generator has always read.
-_QUESTION_CATEGORIES: tuple[str, ...] = ("question", "open_question")
 
 
 def _lift_rows(

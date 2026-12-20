@@ -19,6 +19,7 @@ from . import (
     epistemic_dimensions,
     epistemic_graph,
     lifecycle_statuses,
+    project_membership,
     relation_registry,
     relation_vocabulary,
     semantic_labels,
@@ -92,6 +93,12 @@ _SPECIFICITY_LABELS = {
 class ContractScope:
     project: str | None = None
     page_type: str | None = None
+
+    def __post_init__(self) -> None:
+        # Pages declare names that are read without surrounding whitespace (`project_membership`);
+        # an untrimmed scope would select nothing a padded page names.
+        if isinstance(self.project, str):
+            object.__setattr__(self, "project", project_membership.project_name(self.project))
 
     def as_dict(self) -> dict[str, str | None]:
         return {"project": self.project, "page_type": self.page_type}
@@ -240,6 +247,9 @@ def infer_contract(
     page_type: str | None = None,
 ) -> dict[str, Any]:
     name = _validate_name(name)
+    # The save path's rule: a blank project would profile the whole vault into a contract that
+    # saving rejects.
+    project = _optional_scope_string(project, "scope.project", read=project_membership.project_name)
     pages = _select_pages(vault_root, ContractScope(project=project, page_type=page_type))
     sample_size = len(pages)
     field_counts: Counter[str] = Counter()
@@ -260,7 +270,7 @@ def infer_contract(
             field_types.setdefault(key, Counter())[_value_type(value)] += 1
             if isinstance(value, (str, bool, int, float, dt.date)):
                 field_values.setdefault(key, Counter())[str(value)] += 1
-        projects = tuple(sorted(_page_projects(page.frontmatter)))
+        projects = tuple(sorted(project_membership.all_projects(page.frontmatter)))
         document = semantic_units.parse_semantic_units(
             page.body,
             path=page.rel_path,
@@ -276,11 +286,12 @@ def infer_contract(
         )
         page_blocks = {unit.kind for unit in document.rich_units}
         page_kinds = {unit.kind for unit in document.units}
-        page_categories = {unit.category for unit in document.units}
+        page_categories = set()
         for unit in document.units:
-            category_authored_keys.setdefault(unit.category, set()).add(
-                unit.category_key
-            )
+            authored = zip(unit.resolved_categories, unit.category_keys, strict=True)
+            for category, category_key in authored:
+                page_categories.add(category)
+                category_authored_keys.setdefault(category, set()).add(category_key)
         page_relations = _page_relations(
             vault_root, page, document, registry=relation_definitions
         )
@@ -390,6 +401,7 @@ def infer_relation_registry(
     """Profile explicit relation observations without assigning new semantics."""
     if recurrence_threshold < 1:
         raise ValueError("recurrence_threshold must be at least 1")
+    project = _optional_scope_string(project, "scope.project", read=project_membership.project_name)
     registry = relation_registry.load_registry(vault_root)
     pages, observations = _scan_relation_observations(
         vault_root, project=project, page_type=page_type, registry=registry
@@ -938,7 +950,7 @@ def _scan_relation_observations(
     pages = _select_pages(vault_root, ContractScope(project, page_type))
     out: list[dict[str, Any]] = []
     for page in pages:
-        page_project = next(iter(sorted(_page_projects(page.frontmatter))), None)
+        page_project = next(iter(sorted(project_membership.all_projects(page.frontmatter))), None)
         document = semantic_units.parse_semantic_units(
             page.body,
             path=page.rel_path,
@@ -1088,6 +1100,7 @@ def infer_category_registry(
     page_type: str | None = None,
 ) -> dict[str, Any]:
     """Profile authored category identity without proposing semantic equivalence."""
+    project = _optional_scope_string(project, "scope.project", read=project_membership.project_name)
     registry = semantic_language_registry.load_registry(vault_root)
     pages, observations = _scan_category_observations(
         vault_root,
@@ -1161,7 +1174,7 @@ def infer_category_registry(
         "subject": "categories",
         "sample_size": len(pages),
         "page_count": len(pages),
-        "unit_count": len(observations),
+        "unit_count": sum(item["category_position"] == 0 for item in observations),
         "observation_count": len(observations),
         "categories": categories,
         "normalization_candidates": normalization_candidates,
@@ -1252,6 +1265,8 @@ def _dimension_counts(
     pages: dict[str, set[str]] = {}
     shown: dict[str, list[dimension_display.DisplayUnit]] = {}
     for item in observations:
+        if item["category_position"]:
+            continue  # a unit counts once, at its primary category's observation
         # The report's registry is the public instance's, as a filter plan's is, so another
         # instance's kind joins no dimension and carries no trait here either.
         own_kind = not structured_filters.foreign_entry(
@@ -1315,6 +1330,12 @@ def _display_unit(
         node=epistemic_dimensions.node_key(item["path"], view),
         kind=item["kind"] if own_kind else None,
         verdict=item.get("verdict"),
+        categories=tuple(
+            category for category in item["unit_categories"]
+            if category and not structured_filters.foreign_entry(
+                "unit.category", category, item, PUBLIC_INSTANCE
+            )
+        ),
         historical=dimension_display.page_is_history(
             status_basis, frontmatter.get("status"), path=item["path"], frontmatter=frontmatter
         ),
@@ -1368,7 +1389,7 @@ def _scan_category_observations(
     pages = _select_pages(vault_root, ContractScope(project, page_type))
     observations: list[dict[str, Any]] = []
     for page in pages:
-        projects = tuple(sorted(_page_projects(page.frontmatter)))
+        projects = tuple(sorted(project_membership.all_projects(page.frontmatter)))
         instance = _page_instance(vault_root, page)
         document = semantic_units.parse_semantic_units(
             page.body,
@@ -1381,54 +1402,58 @@ def _scan_category_observations(
             page_type=page.page_type,
         )
         for unit in document.units:
-            resolution = _resolve_observed_category(
-                registry,
-                unit.category_raw,
-                projects=projects,
-                page_type=page.page_type,
-                preferred_project=project,
-            )
             # Examples are served to callers: a carrier in a unit's code is withheld.
             from .provenance import withheld_prose
 
             excerpt, truncated = _bounded_excerpt(
                 withheld_prose(unit.content, owner_path=page.rel_path)
             )
-            observations.append(
-                {
-                    "category_raw": unit.category_raw,
-                    "category_key": unit.category_key,
-                    "resolved_category": resolution.resolved or unit.category_key,
-                    "registry_status": resolution.status,
-                    "replacement": resolution.replacement,
-                    "form": unit.form,
-                    "kind": unit.kind,
-                    "path": page.rel_path,
-                    "line": unit.line,
-                    "anchor": unit.anchor,
-                    "excerpt": excerpt,
-                    "excerpt_truncated": truncated,
-                    "page_type": page.page_type,
-                    "projects": projects,
-                    # What the dimension count reads: the instance the page selected, the
-                    # governed rows the unit carries and where the graph holds it.
-                    "instance": instance,
-                    "row_keys": semantic_units.carried_row_keys(unit),
-                    "occurrence": semantic_units.occurrence_key(
-                        unit.form, unit.span, unit.source_hash
-                    ),
-                    # What the dimension marks read: the unit's verdict and its page's
-                    # frontmatter, which carries the status and selects its instance.
-                    "verdict": unit.verdict,
-                    "frontmatter": page.frontmatter,
-                    # A rich unit that omits ``- category:`` defaults its category
-                    # to the governed kind; that is not an authored category
-                    # choice and never seeds a registration candidate.
-                    "defaulted_category": (
-                        unit.form == "rich" and "category" not in unit.metadata
-                    ),
-                }
-            )
+            # A unit contributes one observation per category. Only the primary counts the unit.
+            for position, (category_raw, category_key) in enumerate(unit.categories):
+                resolution = _resolve_observed_category(
+                    registry,
+                    category_raw,
+                    projects=projects,
+                    page_type=page.page_type,
+                    preferred_project=project,
+                )
+                observations.append(
+                    {
+                        "category_raw": category_raw,
+                        "category_key": category_key,
+                        "category_position": position,
+                        "unit_categories": unit.resolved_categories,
+                        "resolved_category": resolution.resolved or category_key,
+                        "registry_status": resolution.status,
+                        "replacement": resolution.replacement,
+                        "form": unit.form,
+                        "kind": unit.kind,
+                        "path": page.rel_path,
+                        "line": unit.line,
+                        "anchor": unit.anchor,
+                        "excerpt": excerpt,
+                        "excerpt_truncated": truncated,
+                        "page_type": page.page_type,
+                        "projects": projects,
+                        # What the dimension count reads: the instance the page selected, the
+                        # governed rows the unit carries and where the graph holds it.
+                        "instance": instance,
+                        "row_keys": semantic_units.carried_row_keys(unit),
+                        "occurrence": semantic_units.occurrence_key(
+                            unit.form, unit.span, unit.source_hash
+                        ),
+                        # What the dimension marks read: the unit's verdict and its page's
+                        # frontmatter, which carries the status and selects its instance.
+                        "verdict": unit.verdict,
+                        "frontmatter": page.frontmatter,
+                        # A rich unit that omits ``- category:`` defaults its category
+                        # to the governed kind; that is not an authored category
+                        # choice and never seeds a registration candidate.
+                        "defaulted_category": (
+                            unit.form == "rich" and "category" not in unit.metadata
+                        ),
+                    }
+                )
     return pages, sorted(
         observations,
         key=lambda item: (
@@ -2410,7 +2435,7 @@ def validate_contract(vault_root: Path, contract: MemoryContract, *, strict: boo
     relations_registry = relation_registry.load_registry(vault_root)
     language_registry = semantic_language_registry.load_registry(vault_root)
     for page in pages:
-        projects = tuple(sorted(_page_projects(page.frontmatter)))
+        projects = tuple(sorted(project_membership.all_projects(page.frontmatter)))
         document = semantic_units.parse_semantic_units(
             page.body,
             path=page.rel_path,
@@ -2426,7 +2451,7 @@ def validate_contract(vault_root: Path, contract: MemoryContract, *, strict: boo
         )
         blocks = {unit.kind for unit in document.rich_units}
         kinds = {unit.kind for unit in document.units}
-        categories = {unit.category for unit in document.units}
+        categories = {category for unit in document.units for category in unit.resolved_categories}
         observed_raw_elements: dict[str, dict[str, set[tuple[str, str]]]] = {
             "blocks": {},
             "kinds": {},
@@ -2440,9 +2465,12 @@ def validate_contract(vault_root: Path, contract: MemoryContract, *, strict: boo
             observed_raw_elements["kinds"].setdefault(unit.kind, set()).add(
                 (unit.kind_raw, unit.kind_key)
             )
-            observed_raw_elements["categories"].setdefault(
-                unit.category, set()
-            ).add((unit.category_raw, unit.category_key))
+            for category, (category_raw, category_key) in zip(
+                unit.resolved_categories, unit.categories, strict=True
+            ):
+                observed_raw_elements["categories"].setdefault(category, set()).add(
+                    (category_raw, category_key)
+                )
         relations = _page_relations(
             vault_root, page, document, registry=relations_registry
         )
@@ -2764,7 +2792,9 @@ def contract_from_dict(data: dict[str, Any]) -> MemoryContract:
     return MemoryContract(
         name=name,
         scope=ContractScope(
-            project=_optional_scope_string(scope_data.get("project"), "scope.project"),
+            project=_optional_scope_string(
+                scope_data.get("project"), "scope.project", read=project_membership.project_name
+            ),
             page_type=_optional_scope_string(
                 scope_data.get("page_type"), "scope.page_type"
             ),
@@ -2802,22 +2832,10 @@ def _select_pages(vault_root: Path, scope: ContractScope):
     ):
         if scope.page_type and page.page_type != scope.page_type:
             continue
-        if scope.project and scope.project not in _page_projects(page.frontmatter):
+        if scope.project and scope.project not in project_membership.all_projects(page.frontmatter):
             continue
         pages.append(page)
     return sorted(pages, key=lambda page: page.rel_path)
-
-
-def _page_projects(frontmatter: dict[str, Any]) -> set[str]:
-    out: set[str] = set()
-    if value := frontmatter.get("project"):
-        out.add(str(value))
-    projects = frontmatter.get("projects") or []
-    if isinstance(projects, list):
-        out.update(str(value) for value in projects)
-    elif projects:
-        out.add(str(projects))
-    return out
 
 
 def _page_instance(vault_root: Path, page) -> str | None:
@@ -3061,12 +3079,15 @@ def _validate_name(name: Any) -> str:
     return name
 
 
-def _optional_scope_string(value: Any, label: str) -> str | None:
+def _optional_scope_string(
+    value: Any, label: str, *, read: Callable[[str], str] = lambda text: text
+) -> str | None:
     if value is None:
         return None
-    if not isinstance(value, str) or not value:
+    key = read(value) if isinstance(value, str) else value
+    if not isinstance(key, str) or not key:
         raise ValueError(f"INVALID_CONTRACT: {label} must be a nonempty string or null")
-    return value
+    return key
 
 
 def _unknown_policy(data: dict[str, Any], key: str) -> str:

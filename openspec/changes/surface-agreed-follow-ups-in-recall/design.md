@@ -236,11 +236,16 @@ With several plans, `"read": {"plans": {"Household": 2, "Garage": 1}}`.
   its count.
 - `follow_ups_in_records` names the Records collections (a count under a short cap) and carries `read_with`, the
   records query route that the active surface names.
-- `move`: "Raise these once with the person, never in a crisis turn and never in an autonomous or agent-only
-  session. Record what they decide: done, dropped, or put off to a date or period they name. If they ask you to stop
-  reminding them, ask which of the three it is. If they say not now, name no date, or leave it unclear, write
-  nothing, not even a placeholder date, and do not raise it again in this conversation." The last sentence is there because
-  agents silenced an item with a date that nobody gave. The line shows only while a row shows.
+- `move`: "Raise these once per conversation, never in a crisis turn or an autonomous or agent-only session. Record
+  their choice: done, dropped, or put off to a date or period they name, in the fields the plan's follow_up names for
+  deferred_until and deferral_note (their words), else its start field. Asked to stop reminders, ask which of the
+  three. If they say not now, name no date, or are unclear, write nothing, not even a placeholder date." The last
+  sentence is there because agents silenced an item with a date that nobody gave. The field clause is there because
+  the per-turn planning capture rule puts a stated day in `window_start` and `window_end`: with that rule in context
+  and no field clause here, replay answers wrote a put-off lease as a start day and dropped the person's
+  words. It names the fields through `follow_up`, because a clause that said "the plan's deferred_until field" sent
+  every replay agent to write a field of that name, which the plan refused. The line shows while the part counts an
+  item (decision 9).
 - `declare` names up to five undeclared plans by title (JSON-quoted, the rest counted) and says: ask the person
   once whether those plans' agreed items are theirs and which owner values mean them, never in a crisis turn and
   never in an autonomous or agent-only session, where the question stays out of the report as well, because one
@@ -270,32 +275,35 @@ With several plans, `"read": {"plans": {"Household": 2, "Garage": 1}}`.
 The part never costs a dated row, save for the two notices named below. Recall fits the dated parts into a quarter of `limit_chars` first, as if the plans
 held no follow-up: 1,500 characters at the default 6,000. The part then takes the room they leave. On a busy day that
 room is too small, so the part gets at least seven tenths of the agenda's share on top of it: 1,050 characters at the
-default. `move` is fixed text of about 400 characters, one row takes about 130 and `declare` about 300 to 400, so one
+default. `move` is fixed text of about 430 characters, one row takes about 130 and `declare` about 300 to 400, so one
 follow-up, its rule and the ask for one plan fit that room. A block with three rows, a `read` call and the gaps is
 about 1,200 characters, so it shows whole on a quiet day, and `declare` then costs rows.
 
 The agenda can so take up to 2,550 of the default 6,000 characters, 42.5% of the reply, and the turn's own material
-gets the rest. It passes the old quarter once the dated rows take more than about 450 characters, which two or three
+gets the rest. It passes the old quarter once the dated rows take more than about 430 characters, which two or three
 rows do, and the part holds a follow-up or an ask. Until a person answers the ask, it alone can spend that room. The
 answer ends it.
 
 In short room the part cuts in this order: the names in its lists, its third and second rows, `read` (with
 `read_with`), `declare`, then its first row. The counts, `more` and `put_off` ride past the cap, and `more` always
-equals the count minus the rows served. `move` shows only while a row shows.
+equals the count minus the rows served. `move` rides past the cap with them: it stays when the first row goes. A real-
+model replay found the cost of the earlier rule, `move` only while a row shows. At a 3,000-character recall the part
+shrank to `more` and `put_off`, the summary still named the follow-ups, and crisis answers told the person their week
+could wait. With the row and `move`, the case passed.
 
 A hook client's text is cut in three places:
 
 - **The hook's own ceiling.** The hook keeps the same two rooms. Its heading leaves the follow-ups to the part's own
   header, so that their words cost no dated line. The header drops the gaps' reasons, as in "not checked: 4
   items and 2 collections", when that shows one more line, such as `declare`.
-- **The client's cap at session start.** It cuts the rendered context again, from the end of each part. The dated
-  lines come before the follow-ups for that reason: the follow-ups go first, and `move` goes with the first row.
-- **A ceiling with no room beyond the dated room.** No header can show, so the heading counts the follow-ups and
-  their gaps.
+- **The client's cap at session start.** The hook trims the skills and collections list before it trims the agenda.
+  Follow-ups can therefore displace entries from that list. The hook trims the agenda from the end, so follow-ups go before dated lines.
+  It removes `move` with the first follow-up.
+- **A ceiling with no room beyond the dated room.** The heading counts the follow-ups and their gaps when their header cannot fit.
 
-Two texts may still cost a dated line, and both say that something is not shown. One is that heading's count. The
-other is the fixed notice, under 100 characters, that the client's cap left something out, where the day alone would
-have just fitted. Without them an unshown follow-up would read as none.
+Both the heading's count and the fixed notice about omitted context take space.
+If the day alone would just fit, the notice can displace several short dated lines.
+Without these counts or notices, the agent could read an omitted follow-up as none.
 
 Rejected:
 
@@ -458,12 +466,16 @@ above states the plans. A review names scale and C4 (vocabulary fixed in code): 
   asks the person once. Code fixes no owner value, and the agent never answers for the person. If the person never
   answers, the plan's items stay unreminded and the gap stays visible.
 - **Census consumers.** A script that filters on `open` misses the rows that moved to `agreed_undated`.
-- **Raised too often or too rarely.** The agent's once-per-conversation rule is text, not state. If replays show
-  repeats, the lever is an in-process session cadence. This change does not build it.
+- **Raised too often or too rarely.** The agent's once-per-conversation rule is text, not state. The replays show
+  repeats: when the person closes with "that is enough for now", the agent lists the items again (case 1 is `open`).
+  The lever is an in-process session cadence. This change does not build it.
 - **The same rows all day, in every conversation.** Recall keeps no state, so every conversation with the person
   sees the same three rows on one day, coding sessions included. The replays tune the volume after they run.
 - **A conversation that never recalls.** It gets no reminder through the connector. A hook client does. Case 6
   measures how often this happens.
+- **A hook heading counts follow-ups without the rule.** The hook keeps `move` only beside a follow-up row, because
+  its follow-up room is fixed and the rule takes about 430 characters of it. When no row fits, its heading still
+  counts the follow-ups. Recall's block carries `move` in that state; the hook does not, and no replay covers it.
 - **The agent-only-session rule is unproven.** The `move` and `declare` lines and the guidance state it. For
   `declare` a misread costs most: an agent-only session that follows the line would write an owner declaration
   into a plan's manifest without the person. Case 7's unattended-job variant approximates it with a prompt that says so; a true agent-only session stays

@@ -312,12 +312,20 @@ class _Publisher:
             self.dirty = None if self.dirty == dirty else (now, self.dirty[1])
 
     def watch(self):
+        from . import replica
         from .takeover import replica_watch_signature
 
-        signature = replica_watch_signature(self.runtime.root)
-        if signature == self.signature:
-            return
-        state = self.runtime.replica_state(signature)
+        # Hashing the replica holds it open, and on Windows that open has no share-delete, so a
+        # publication's delete-access open of the same file is refused (IO_REFUSED). Hash only while
+        # no publication runs; a busy tick keeps the old signature and rechecks. The watch never takes
+        # the publication's serial lock: a coalesced publication that finds it taken skips its window.
+        with replica.watch_turn(self.runtime.root) as free:
+            if not free:
+                return
+            signature = replica_watch_signature(self.runtime.root)
+            if signature == self.signature:
+                return
+            state = self.runtime.replica_state(signature)
         self.signature = signature
         with self.condition:
             self.adopted = state == "adopted"
@@ -4998,7 +5006,10 @@ class StoreServer:
         """Derive a store-mode vault's pages again after a commit changed its registries or policy.
 
         The job is ``vault_store.rederive``: one bounded transaction per tick, resumed from the
-        store's own cursor after a restart. A plain read decides first, as the import and derived
+        store's own cursor after a restart. A batch holds the thread for about one derivation slice
+        (``derivation.SLICE_SECONDS``) and ends sooner between its pieces when a request waits
+        (``_aside``), so a save sent during a batch waits for one piece, not the whole batch. A
+        plain read decides first, as the import and derived
         ticks do: a file-mode vault costs one stat of the manifest, and a store-mode vault whose
         rows already reflect the overlay, or that waits for the projector, costs one read. Only a
         batch that can run takes the store checkout, under the derived-row authority that a drain
@@ -5027,7 +5038,10 @@ class StoreServer:
                 with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
                       state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
                       derivation.scope(self.root)):
-                    outcome = rederive.settle(self.root, writer)
+                    # The drain's slice, below the intake wait (`write_intake.intake_wait_seconds`) that a save
+                    # waits for this thread: a longer batch makes a save sent during it queue.
+                    outcome = rederive.settle(self.root, writer, deadline=time.monotonic() + derivation.SLICE_SECONDS,
+                                              stop=self._aside)
                 self._registry_yield_since = None
         except Exception:  # noqa: BLE001 - a refused batch leaves the rows behind the store, and a later tick retries
             logger.warning(

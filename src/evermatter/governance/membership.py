@@ -32,6 +32,7 @@ from .. import (
     layout,
     memory_refs,
     originals,
+    project_membership,
     reserved_paths,
     sensitivity_classes,
 )
@@ -551,7 +552,7 @@ def prospective_scopes(
 
 
 def _semantic_scope_matches(scope: Scope, companion: companions.BoundCompanion) -> bool:
-    projects = {value.casefold() for value in companion.projects}
+    projects = {project_membership.project_name(value).casefold() for value in companion.projects}
     tags = {value.casefold() for value in companion.tags}
     types = {value.casefold() for value in companion.types}
     classes = {value.casefold() for value in companion.classes}

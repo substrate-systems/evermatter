@@ -32,8 +32,8 @@ Proof: Claude Code's MCP client reads every tile of a generated noise original w
 Split reason: it is the only task that mints a new key, so PR 1 must be released first.
 
 - [ ] 2.1 Mint derivative links for a region or a tile; serve them on `/download` with `503` and `Retry-After` for a busy slot.
-- [ ] 2.2 Real-client check of one derivative link on a generated image, by the operator's manager after release.
-- [ ] 2.3 Record lineage through `derived_from` and `sources:` with `verified` or `declared` and the decoder identity. No save operation takes a derivative yet, so this task first names the operation and its argument in the design, then builds it.
+- [ ] 2.2 After release, have the operator's manager use a real client in an isolated vault. Render a generated image and save its PNG with the returned recipe through one server process. Confirm equal bytes, a parent link and `verified` with the decoder in the private receipt. Check that a separate process without the proof records `declared`.
+- [ ] 2.3 Implement D4 in `save_source` with `options.derivative`. Prove the bound edge and unchanged original in file and store mode. Check partial and revoked access, an unreadable or changing parent, timeouts, an existing PNG, two recipes and a retry.
 
 Proof: a derivative link returns a PNG pixel-equal to its box, and an older checker refuses the same link without sending bytes.
 

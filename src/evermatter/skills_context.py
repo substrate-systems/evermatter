@@ -12,7 +12,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -28,6 +28,9 @@ from . import (
     working_set_index,
 )
 from .governance import egress, principal
+
+#: The block's state when its rows may not show a skill write yet: the listing is served, with `note` saying so.
+BEHIND = "behind"
 
 
 def _empty(state: str = "empty") -> dict[str, Any]:
@@ -47,6 +50,22 @@ def _advice() -> str:
         f"when one covers this turn, open it with {read} (a skill's result says how to follow it) "
         "and follow it within existing authority."
     )
+
+
+def _behind_note() -> str:
+    """Why a listing may miss a skill write, and how to read a skill's current text, as the serving surface spells it."""
+    read = capabilities.active_call_text("read_memory", {"path": "<ref>"})
+    return (
+        "This list may be behind: a skill added, changed, moved or removed a moment ago may be missing or out of date "
+        f"here. Open a skill with {read} to read its current text before following it."
+    )
+
+
+def behind_block() -> dict[str, Any]:
+    """The block for a recall that can list no skills yet, such as on a cold start: no items, and the note."""
+    block = _empty(BEHIND)
+    block["note"] = _behind_note()
+    return block
 
 
 def _names_advice() -> str:
@@ -111,6 +130,12 @@ class _Candidate:
     topics: tuple[str, ...]
     #: The catalogue's signature of the page the entry was read from: one input of a held release verdict.
     signature: str = ""
+    #: The authored description that the summary was cut from. Egress reads it for a released bridge's page.
+    uncut: str = ""
+
+    def unit(self) -> dict[str, Any]:
+        """The unit shape that admission and terminal egress decide for this item."""
+        return {**served_unit(self.item, self.path), "uncut": self.uncut}
 
 
 def _records_manifest_paths(root: Path) -> list[str]:
@@ -131,19 +156,66 @@ def _visible(caller: Any, entries: Collection[Any], pending: Collection[str]) ->
     return [entry for entry in entries if entry.path and entry.path not in pending and caller.sees(entry.path)]
 
 
-def live_skills(caller: Any, catalogue: Any, pending: Collection[str] | None = None) -> list[Any]:
-    """The catalogue's skill entries that are current, visible to the caller and switched on, by name then path.
+def live_skills(
+    caller: Any, catalogue: Any, pending: Collection[str] | None = None, *,
+    offer: Callable[[str], bool] = vault_skills.offered_to_model,
+) -> list[Any]:
+    """The catalogue's skill entries that are current, visible to the caller and offered, by name then path.
 
-    A skill whose status class is not live is switched off: it is no visible skill page, so no route offers it. The
-    catalogue's own list and the MCP skills extension both start here, so they offer the same skills. `pending` is the
-    catalogue's pending paths when the caller already read them.
+    `offer` decides by the skill's invocation mode (`vault_skills.mode`). The catalogue's own list offers what the model
+    may invoke on its own; the MCP skills extension passes `vault_skills.served_to_client`, which also keeps an
+    explicit-only skill, because the client enforces its keys itself. A disabled skill, by its keys or by a status
+    class that is not live, is offered by neither. `pending` is the catalogue's pending paths when the caller already
+    read them.
     """
     pending = set(catalogue.pending()) if pending is None else pending
     skills = [
         entry for entry in _visible(caller, catalogue.entries_by_id(catalogue.skill_ids()), pending)
-        if not vault_skills.switched_off(entry.lifecycle_class)
+        if offer(vault_skills.mode(entry.skill_mode, entry.lifecycle_class))
     ]
     return sorted(skills, key=lambda entry: (entry.skill, entry.path))
+
+
+def skill_names(root: Path, caller: Any = None, catalogue: Any = None) -> frozenset[str] | None:
+    """The names of the live skills `caller` can see (default: the bound request's view), or None when the catalogue
+    cannot say yet.
+
+    A category definition serves its `skill` only when the name is among these, so a name that no visible skill carries
+    is never served as if it existed.
+    """
+    if not vault_skills.enabled():
+        return frozenset()
+    if caller is None:
+        from .context_views import CallerView  # context_views imports this module
+
+        caller = CallerView.current(root)
+    own_catalogue = catalogue is None
+    if own_catalogue:
+        from .working_set_runtime import READY
+
+        state, catalogue, _stale = context_catalogue.ensure(root)
+        if catalogue is None:
+            return None
+        if state != READY:
+            catalogue.close()
+            return None
+    try:
+        return frozenset(entry.skill for entry in live_skills(caller, catalogue))
+    finally:
+        if own_catalogue:
+            catalogue.close()
+
+
+def _skill_item(entry: Any, summary_chars: int) -> dict[str, Any]:
+    """A skill's listing item. Its `when_to_use` rides as `when`, cut to the summary's bound, because the summary is
+    only the description's first sentence."""
+    item = {
+        "kind": vault_skills.KIND_SKILL, "name": entry.skill,
+        "summary": vault_skills.summary(entry.description, summary_chars), "ref": entry.ref or entry.path,
+    }
+    if entry.skill_when:
+        item["when"] = vault_skills.clip(entry.skill_when, summary_chars)
+    return item
 
 
 def _of_the_turn(root: Path, candidates: list[_Candidate], domains: Collection[str], reached: Collection[str]) -> list[_Candidate]:
@@ -181,16 +253,18 @@ class Listing(NamedTuple):
 
 def compile_block(
     root: Path, caller: Any, *, native: Collection[str] = (), known_generation: str | None = None,
-    catalogue: Any = None, domains: Collection[str] = (), reached: Collection[str] = (),
+    catalogue: Any = None, domains: Collection[str] = (), reached: Collection[str] = (), behind: bool = False,
 ) -> dict[str, Any]:
     """The skills block in one call: `compile_listing`, then `finish` with the turn's domains and reached pages."""
-    listing = compile_listing(root, caller, native=native, known_generation=known_generation, catalogue=catalogue)
+    listing = compile_listing(
+        root, caller, native=native, known_generation=known_generation, catalogue=catalogue, behind=behind,
+    )
     return finish(listing, domains=domains, reached=reached)
 
 
 def compile_listing(
     root: Path, caller: Any, *, native: Collection[str] = (), known_generation: str | None = None,
-    catalogue: Any = None,
+    catalogue: Any = None, behind: bool = False,
 ) -> Listing:
     """The visible skills and Records collections as session context. A page the caller cannot see changes no item, count or generation.
 
@@ -201,6 +275,8 @@ def compile_listing(
     `skills_turn_max_chars`: first those whose topics resolve to one of `domains` (the registered domains the turn touches, with their
     ancestors), then those on a page of `reached` (the paths the turn's task context reached). They sit outside the
     generation and are sent on every turn that has them, held catalogue or not.
+    With `behind`, the caller cannot confirm that the stored rows show every committed skill write: the block lists
+    what they hold in state `behind`, with a `note` saying so, and is never `unchanged`, so a caller holds none of it.
     """
     conventions = activation_conventions.load_conventions(root).conventions
     max_chars = conventions.budget("skills_max_chars")
@@ -211,23 +287,30 @@ def compile_listing(
     catalogue = catalogue or context_catalogue.ContextCatalogue(root)
     try:
         pending = set(catalogue.pending())
+        # A skill page still owed to the catalogue (an upgrade's re-fold, a deferred or interrupted fold) is not in
+        # the rows: listing the rest as `ready` would say that skill does not exist.
+        behind = behind or any(vault_skills.names_skill_file(path) for path in pending)
         skills = live_skills(caller, catalogue, pending)
         collections = _visible(caller, catalogue.entries_by_id(_records_manifest_paths(root)), pending)
     finally:
         if own_catalogue:
             catalogue.close()
+
+    def candidate_of(item: dict[str, Any], entry: Any) -> _Candidate:
+        # Egress reads the whole authored text that any served field is cut from, `when` included.
+        authored = f"{entry.description} {entry.skill_when}" if item.get("when") else entry.description
+        return _Candidate(item, entry.path, entry.topics, entry.source_signature, uncut=" ".join(authored.split()))
+
     # Native omission is the caller's own listing, so it follows the visibility test and counts nowhere.
     candidates = [
-        _Candidate(
-            {"kind": vault_skills.KIND_SKILL, "name": entry.skill, "summary": vault_skills.summary(entry.description, summary_chars), "ref": entry.ref or entry.path},
-            entry.path, entry.topics, entry.source_signature,
-        )
-        for entry in skills
-        if entry.skill not in native
+        candidate_of(_skill_item(entry, summary_chars), entry) for entry in skills if entry.skill not in native
     ] + [
-        _Candidate(
-            {"kind": vault_skills.KIND_COLLECTION, "name": entry.title, "summary": vault_skills.summary(entry.description, summary_chars), "ref": entry.ref or entry.path},
-            entry.path, entry.topics, entry.source_signature,
+        candidate_of(
+            {
+                "kind": vault_skills.KIND_COLLECTION, "name": entry.title,
+                "summary": vault_skills.summary(entry.description, summary_chars), "ref": entry.ref or entry.path,
+            },
+            entry,
         )
         for entry in sorted(collections, key=lambda entry: (entry.title, entry.path))
     ]
@@ -236,7 +319,7 @@ def compile_listing(
     # never opts in: the guard decides the served units afresh, and a Records manifest or a unit that links another
     # page is never held, because its verdict reads more than its own page.
     held = None if caller.restricted else egress.HeldUnits(_HELD, [c.signature for c in candidates])
-    verdicts = egress.classify_units(root, [served_unit(c.item, c.path) for c in candidates], purpose=caller.purpose, held=held)
+    verdicts = egress.classify_units(root, [candidate.unit() for candidate in candidates], purpose=caller.purpose, held=held)
     admitted = [candidate for candidate, verdict in zip(candidates, verdicts, strict=True) if verdict == egress.UNIT_KEPT]
     block = _empty()
     served: list[dict[str, Any]] = []
@@ -251,7 +334,7 @@ def compile_listing(
             continue
         block["items"].append(candidate.item)
         listed.append(candidate)
-        served.append(served_unit(candidate.item, candidate.path))
+        served.append(candidate.unit())
         used += cost
     # Each item left without a line is still named while its name fits, so the agent sees every collection and
     # skill it may choose from and decides itself; `omitted` then counts only the items not even named.
@@ -264,17 +347,20 @@ def compile_listing(
     # What this generation offers, held before an unchanged block empties its items: the served-context record keeps
     # it once per generation, and an unchanged response is the first to see a generation that a release left unrecorded.
     offered = [c.item["ref"] for c in (*listed, *named) if c.item["kind"] == vault_skills.KIND_SKILL]
+    if behind:
+        block["state"] = BEHIND
+        block["note"] = _behind_note()
     if block["state"] == "ready" and known_generation == block["generation"]:
         # The caller holds exactly these items: repeat none of them, and keep the count they were chosen with.
         block.update(state="unchanged", items=[])
         block.pop("names", None)
         served = []
-    elif block["state"] == "ready":
+    elif block["items"] or named:
         block["advice"] = _advice()
         if named:
             block["names_advice"] = _names_advice()
         # Terminal egress decides the whole unit each name comes from, so a name never outlives its page's release.
-        served.extend(served_unit(candidate.item, candidate.path) for candidate in named)
+        served.extend(candidate.unit() for candidate in named)
     return Listing(root, caller, block, served, offered, unlisted, turn_chars)
 
 
@@ -292,7 +378,7 @@ def finish(listing: Listing, *, domains: Collection[str] = (), reached: Collecti
         if turn_used + cost > listing.turn_chars:
             continue
         turn_items.append(candidate.item)
-        served.append(served_unit(candidate.item, candidate.path))
+        served.append(candidate.unit())
         turn_used += cost
     if turn_items:
         block["turn_items"] = turn_items
@@ -335,6 +421,8 @@ def guard_block(root: Path, caller: Any, block: dict[str, Any]) -> dict[str, Any
         return _empty("unavailable")
     block, served, _offered = pinned
     # The units carry the page path a release-gated vault needs for an identified page's memory ref.
-    if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, copy.deepcopy(served), purpose=caller.purpose)):
+    with egress.one_guard_pass(root):
+        verdicts = egress.classify_units(root, copy.deepcopy(served), purpose=caller.purpose)
+    if any(verdict != egress.UNIT_KEPT for verdict in verdicts):
         return _empty("unavailable")
     return copy.deepcopy(block)

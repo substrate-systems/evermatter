@@ -48,21 +48,20 @@ one reply arrives as a `fragment` with an empty `rows`: join the `text` of the f
 the JSON. The row is its `row` member. Exports, saved views, aggregates, datasets, keyed row-and-body reads and typed
 queries keep their own reply formats and bounds.
 
-**A question that spans collections or computes.** For a join, a computed value, a window or a set operation,
-send one read-only SQL statement with no collection:
-`query_records(options={"query": {"version": 1, "sql": "SELECT ..."}})`. Each collection you can read is a table
-named by its title and by `ref:<collection id>`. `{"version": 1, "describe": {}}` in place of `sql` lists the
-tables and the rules, and
-`inspect_memory(operation="schema.inspect", arguments={"subject": "query-engine", "name": "sql"})` holds the
-whole contract. Keep the JSON grammar for paged listing, saved views and telling a null from a missing field:
-SQL reads both as NULL. Supported personal Linux installs enable SQL by default. Cloud and Hosted require
-an explicit opt-in. The machine's owner can disable SQL with `{"collections": {"sql_queries": false}}`.
-If SQL returns `QUERY_UNAVAILABLE`, use the JSON grammar and explain any part it cannot answer.
-On platforms without verified memory and file size limits, including Windows and macOS, one SQL statement can
-exhaust the service's memory.
-A result holds only the rows you may read, and it cannot show whether others exist. Never tell the user that nothing
-was withheld, and never offer a readable row as the one they asked about. When they ask for an entry that does not
-appear, say that it is not available to you.
+**A question that spans collections or computes.** Follow a declared link first: a field that declares `references`
+names a row of another collection. `query_records(collection=..., options={"query": {"version": 1, "select":
+["title", "run.run_key"], "related": ["run"], "where": {"field": "run.run_key", "op": "eq", "value": "r-1"}}})`
+filters through it and brings the linked row along; a plain `filters` entry does not follow a link. Use SQL for what
+links cannot answer: no declared link, a computed value, a window or a set operation. Send one read-only statement
+with no collection: `query_records(options={"query": {"version": 1, "sql": "SELECT ..."}})`. Each collection you can
+read is a table named by its title and by `ref:<collection id>`; `{"version": 1, "describe": {}}` in place of `sql`
+lists them and the rules. Keep the JSON grammar for paged listing, saved views and telling a null from a missing
+field: SQL reads both as NULL. SQL is on for supported personal Linux installs and opt-in elsewhere
+(`collections.sql_queries`). If SQL returns `QUERY_UNAVAILABLE`, use the JSON grammar
+and explain what it cannot answer. On Windows and macOS one statement can exhaust the service's memory. A result
+holds only the rows you may read and cannot show whether others exist: never tell the user that nothing was withheld
+or offer a readable row as the one they asked about, and when an entry they ask for does not appear, say it is not
+available to you.
 
 An empty ordinary search does not establish that no matching Record exists. If inspection or a query refuses,
 report that unavailable boundary, not absence. The server checks the row version and the collection state, and a
@@ -167,6 +166,9 @@ guards, and never replay an obsolete intent blindly.
 - Write plans: `manage_memory` with `plans.create`, `plans.revise` or `plans.rebaseline`.
 - Write Records: `records.create`, `records.revise`, `records.rebaseline`, `records.retract`, `records.discard`,
   `records.bulk_upsert` and `records.import`.
+- Connected sources: `records.refresh_source` saves a source's new items into its collection, and
+  `records.deliver_list` hands a list to a destination and returns its link. `read_instructions` on each names
+  the providers this service offers.
 - `plans.rebaseline` and `records.rebaseline` take the exact inspect-reported codes as `acknowledged_gap_codes`.
 - Renaming, retyping or removing a field, a merge, a deletion and a migration of a collection are confirmed
   `revise` or `rebaseline` calls.

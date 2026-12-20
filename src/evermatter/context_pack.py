@@ -464,6 +464,7 @@ def _pack_unit(
             "category_raw": unit.category_raw,
             "category_key": unit.category_key,
             "category": unit.category,
+            **({"categories": list(unit.resolved_categories)} if len(unit.resolved_categories) > 1 else {}),
             "kind": unit.kind,
             "excerpt": _cap(unit.content, max(0, unit_chars), whole=whole),
             "tags": tags,
@@ -1037,7 +1038,7 @@ def assemble_pack(
         if getattr(hit, "display", None) and getattr(hit, "unit_ref", None)
     }
     references = tuple(reference for hit in hits for reference in _selected_unit_refs(hit))
-    visible = unit_corrections.reader_view(vault_root, purpose) if references else None
+    visible = unit_corrections.reader_view(vault_root, purpose)
     tentative: dict[str, SemanticUnitHit] = {}
     projected_bundles: dict[str, dict[str, Any]] = {}
     projected_drops: dict[str, int] = {}
@@ -1177,9 +1178,12 @@ def assemble_pack(
             parent, dropped_provenance = _parent_context(
                 page, semantic_states[page.rel_path].parent_ref, whole=whole
             )
-            # The bundle parent is the only one that went through the reader view, and `admit_counterpart`
-            # built it with the page's own whole-value rule, so it serves every page that hosts a counterpart.
-            parent = correction_parents.get(page.rel_path, parent)
+            if page.rel_path in correction_parents:
+                # `admit_counterpart` built it with the page's own whole-value rule and projected it already.
+                parent = correction_parents[page.rel_path]
+            elif isinstance(visible, egress.ReaderView):
+                # The page's frontmatter can name a page that this caller may not see.
+                parent = visible.project_pack({"parent": parent})["parent"]
             plans.append(
                 _UnitPackPlan(
                     page=page,

@@ -86,7 +86,7 @@ The grant checker SHALL refuse a claim that holds `tile` with `region`, an image
 
 ### Requirement: Whole-file routes refuse derivative claims
 
-A route that serves whole files SHALL send no bytes for a claim that holds a derivative key.
+A whole-file response SHALL send no bytes for a claim that holds a derivative key.
 
 #### Scenario: A region claim on the native route
 
@@ -98,24 +98,54 @@ A route that serves whole files SHALL send no bytes for a claim that holds a der
 - **WHEN** a claim with a `tile` key reaches the native route
 - **THEN** no bytes are sent
 
-#### Scenario: A region claim on the HTTPS whole-file route
+#### Scenario: A region claim on the HTTPS route
 
-- **WHEN** a `region` claim reaches the whole-file HTTPS route
-- **THEN** no bytes are sent
+- **WHEN** a `region` claim reaches the HTTPS download route
+- **THEN** none of the whole original's bytes are sent: the response is the region's PNG or a refusal
 
 ### Requirement: Derivative links are exact
 
-A derivative link SHALL serve the requested box as PNG at scale 1 with a `Repr-Digest` header, and SHALL answer a busy download slot with `503` and `Retry-After`.
+A derivative link SHALL serve the requested box as PNG at scale 1 with a `Repr-Digest` header, and SHALL answer a busy download slot with `503` and `Retry-After`. A derivative fetch SHALL free its slot when its decode deadline expires, SHALL hold its slot until delivery ends under transport backpressure, SHALL check the caller's current download permission before it restores an evicted original, and SHALL serve every region that the minter linked.
 
 #### Scenario: A person opens a derivative link
 
 - **WHEN** a person opens a derivative link
 - **THEN** the response is that box's PNG at scale 1 with `Repr-Digest`
 
+#### Scenario: A view names its box's link
+
+- **WHEN** an image view shows a region or a tile on a personal server that makes download links
+- **THEN** the view names a derivative link to that box with its seconds left, and a view of the whole image names none
+
+#### Scenario: A Cloud view of a region
+
+- **WHEN** an image view on a Cloud cell shows a region or a tile
+- **THEN** the view names the box's recipe and no derivative link
+
 #### Scenario: Both download slots are busy
 
 - **WHEN** a derivative link is opened while every download slot is busy
 - **THEN** the response is `503` with `Retry-After` and no bytes
+
+#### Scenario: A fetch past its decode deadline
+
+- **WHEN** a derivative fetch is still decoding or encoding at its deadline
+- **THEN** the fetch stops, frees its download slot and sends no partial image
+
+#### Scenario: A slow reader
+
+- **WHEN** the reader of a derivative link takes the PNG slower than the server writes it
+- **THEN** the fetch holds its download slot until the last byte is delivered
+
+#### Scenario: An evicted original behind a link
+
+- **WHEN** a derivative link names an original whose local copy was evicted, and the caller can no longer download it
+- **THEN** the response is a refusal and nothing is restored
+
+#### Scenario: A wide region
+
+- **WHEN** a view mints a link to a long, narrow region that fits the decode and PNG limits
+- **THEN** opening the link returns that region's PNG
 
 ### Requirement: Originals carry their digest
 
@@ -170,7 +200,7 @@ Every image reply SHALL say that tiles are exact, lossless PNG. It SHALL say tha
 
 ### Requirement: Derivatives never replace originals
 
-Saving a derivative SHALL create a new filing that lists its original in `sources:` through the `derived_from` relation, and SHALL NOT change the original's binding.
+Saving a derivative SHALL create a new filing without changing the original's binding. The filing SHALL cite the original in `sources:` through the `derived_from` relation only after binding its path, hash and companion under the saving caller's full download authority. The citation SHALL be independent of the private render verdict.
 
 #### Scenario: A derivative is saved
 
@@ -184,7 +214,37 @@ The server SHALL record a lossless derivative as `verified` only for a caller wh
 #### Scenario: A caller who cannot read the original
 
 - **WHEN** a caller who may not read an original saves a derivative claiming it
-- **THEN** the lineage is `declared` and the reply does not say whether the pixels match
+- **THEN** the lineage is `declared`, no edge is added and the reply does not say whether the pixels match
+
+#### Scenario: An agent keeps the exact PNG of a region
+
+- **WHEN** an agent sends the exact PNG with the view's `derivative` argument and the server verifies its render against the readable original
+- **THEN** the new Source lists the original in `sources:` and the private receipt records `verified` with the decoder identity
+
+#### Scenario: The attachment differs from the rendered PNG
+
+- **WHEN** the attachment differs from the exact render, the proof is unavailable or verification runs out of time
+- **THEN** the Source keeps the attached bytes unchanged and records `declared` without disclosing the reason
+
+#### Scenario: An existing file has another recipe
+
+- **WHEN** an agent files an existing PNG under a new recipe and retries that request
+- **THEN** the first save creates a separate filing and the retry reuses that filing without changing its committed verdict
+
+#### Scenario: The caller loses access to the parent
+
+- **WHEN** the caller retries the save and reads the new page after losing access to its parent
+- **THEN** the reply confirms the save and neither result exposes the withheld link, recipe, verdict or decoder
+
+#### Scenario: The reader can see the parent page but cannot download its original
+
+- **WHEN** the reader opens two filings citing the same bound parent, one verified and one declared
+- **THEN** the parent citations are identical and neither page nor a replay discloses a render verdict
+
+#### Scenario: The client changes processes
+
+- **WHEN** a client sends the exact PNG to a process that has no proof of its render
+- **THEN** the server keeps the uploaded bytes and records `declared` privately
 
 ### Requirement: Discovery tells the truth
 

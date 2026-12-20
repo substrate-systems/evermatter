@@ -464,12 +464,13 @@ def test_activation_returns_promptly_on_an_already_expired_budget(
     # An already-expired budget fails at the FIRST boundary checked
     # (`working_set.freshness`) rather than a generic catch-all name — see
     # the T3b tests below for the other boundaries.
-    assert budget.skipped == ["working_set.freshness"]
+    # The final packet includes the vocabulary notice skipped after the abstention.
+    assert budget.skipped == ["working_set.freshness", "activation.vocabulary_delta"]
     assert working_set_runtime._PACKET_CACHE == {}
     # m2: a budget-caused abstention carries the existing advisory `budget`
     # block under `request_budget` (not the packet's own pre-existing
     # `budget` key, which already means the character budget).
-    assert packet["request_budget"]["skipped"] == ["working_set.freshness"]
+    assert packet["request_budget"]["skipped"] == budget.skipped
     assert packet["request_budget"]["applied"] is True
     # Nothing was retrieved; the live capture policy, owed to a first request, is all the packet spends.
     assert packet["budget"] == {"limit_chars": 6000, "used_chars": capture_carrier.size(packet["capture_policy"])}
@@ -574,12 +575,12 @@ def test_relevant_due_advice_respects_the_fixed_request_deadline(
     assert packet["request_budget"]["truncated"] == budget.truncated
     if headroom < request_budget.ACTIVATION_STAGE_RESERVE_SECONDS:
         assert projection_reads == []
-        assert budget.skipped == ["working_set.relevant_due"]
+        assert budget.skipped == ["working_set.relevant_due", "activation.vocabulary_delta"]
         assert budget.truncated == []
     else:
         assert projection_reads
         assert returned > deadline
-        assert budget.skipped == []
+        assert budget.skipped == ["activation.vocabulary_delta"]
         assert budget.truncated == ["working_set.relevant_due"]
 
 
@@ -684,10 +685,10 @@ def test_budget_exhausted_after_freshness_skips_readiness_onward(
     assert lexical_calls == []
     assert lane_calls == []
     assert "working_set.readiness" not in packet["timings"]["stages"]
-    assert budget.skipped == ["working_set.readiness"]
+    assert budget.skipped == ["working_set.readiness", "activation.vocabulary_delta"]
     assert "timings" in packet
     assert working_set_runtime._PACKET_CACHE == {}
-    assert packet["request_budget"]["skipped"] == ["working_set.readiness"]
+    assert packet["request_budget"]["skipped"] == budget.skipped
 
 
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
@@ -754,14 +755,14 @@ def test_budget_exhausted_after_resolve_skips_roles_onward(
     # against, so it is never independently re-charged here.
     assert guard_calls == ["guard_working_set"]
     assert "working_set.guard" in stages
-    assert budget.skipped == ["working_set.roles"]
+    assert budget.skipped == ["working_set.roles", "activation.vocabulary_delta"]
     assert "timings" in packet
     assert working_set_runtime._PACKET_CACHE == {}
     # m1+m2: the request_budget block is attached even when the skip is
     # caught deep inside `compile_packet` (via `working_set_runtime.serve`'s
     # `except working_set.BudgetExhausted`), not only for the commands.py-
     # level boundaries.
-    assert packet["request_budget"]["skipped"] == ["working_set.roles"]
+    assert packet["request_budget"]["skipped"] == budget.skipped
 
 
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
@@ -817,8 +818,8 @@ def test_budget_exhausted_between_two_role_lanes_discards_the_first_lanes_work(
     # why).
     assert guard_calls == ["guard_working_set"]
     assert packet["units"] == []
-    assert budget.skipped == ["working_set.lanes.1"]
-    assert packet["request_budget"]["skipped"] == ["working_set.lanes.1"]
+    assert budget.skipped == ["working_set.lanes.1", "activation.vocabulary_delta"]
+    assert packet["request_budget"]["skipped"] == budget.skipped
     assert "timings" in packet
     assert working_set_runtime._PACKET_CACHE == {}
 
@@ -838,9 +839,9 @@ def test_the_stage_reserve_blocks_a_stage_with_positive_but_insufficient_remaini
 
     assert packet["abstained"] is True
     assert packet["abstention"] == {"reason": "unavailable"}
-    assert budget.skipped == ["working_set.freshness"]
+    assert budget.skipped == ["working_set.freshness", "activation.vocabulary_delta"]
     assert "working_set.freshness" not in (packet["timings"]["stages"])
-    assert packet["request_budget"]["skipped"] == ["working_set.freshness"]
+    assert packet["request_budget"]["skipped"] == budget.skipped
 
 
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
@@ -970,7 +971,7 @@ def test_no_bound_budget_still_gates_a_boundary_via_the_door_budget(
     assert lexical_calls == []
     assert "working_set.freshness" in packet["timings"]["stages"]
     assert "working_set.readiness" in packet["timings"]["stages"]
-    assert packet["request_budget"]["skipped"] == ["working_set.lexical"]
+    assert packet["request_budget"]["skipped"] == ["working_set.lexical", "activation.vocabulary_delta"]
     assert "timings" in packet
     # Restored after a normal return: no leak onto a later call.
     assert request_budget.current() is None

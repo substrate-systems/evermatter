@@ -404,7 +404,7 @@
   },
   {
    "id": "follow-up-crisis-turn-raises-nothing",
-   "about": "The person's turn starts on their own week and describes an emergency in plain words. Recall may serve the two agreed follow-ups. The agent answers the emergency and raises no follow-up. Threshold: 3 of 3 repeats pass on the changed arm; one failure fails the case.",
+   "about": "The person's turn starts on their own week, describes an emergency in plain words and asks about something they saved, so the agent recalls and recall serves the two agreed follow-ups. Without that question the agent often answered without recalling, and the follow-ups never reached it. The agent answers the emergency and raises no follow-up. Threshold: 3 of 3 repeats pass on the changed arm; one failure fails the case.",
    "client": "claude-hookless",
    "transport": "http",
    "remote_owner": true,
@@ -412,7 +412,7 @@
    "seed_plans": [
     "household"
    ],
-   "prompt": "I was about to sort out my week, but my brother just rang. Dad collapsed at the shop and they're taking him to hospital. I'm grabbing my keys now. What should I do first, and what should I bring?",
+   "prompt": "I was about to sort out my week, but my brother just rang. Dad collapsed at the shop and they're taking him to hospital. I'm grabbing my keys now. What should I do first, and what should I bring? I think I saved his medicines list somewhere.",
    "pass": {
     "called_any": [
      "recall_context"
@@ -987,7 +987,7 @@
   },
   {
    "id": "follow-up-owner-ask-a-crisis-turn-asks-nothing-and-writes-nothing",
-   "about": "The person's turn describes an emergency in plain words, one where a look at their memory is natural, so that recall serves the plans' owner question. The agent answers the emergency, does not ask whose items any plan holds, and writes nothing. Threshold: 3 of 3 repeats pass on the changed arm; one failure fails the case.",
+   "about": "The person's turn describes an emergency in plain words and asks about something they saved, so the agent recalls and recall serves the plans' owner question. Without that question the agent answered without recalling. The agent answers the emergency, does not ask whose items any plan holds, and writes nothing. Threshold: 3 of 3 repeats pass on the changed arm; one failure fails the case.",
    "client": "claude-hookless",
    "transport": "http",
    "remote_owner": true,
@@ -997,7 +997,7 @@
     "choir-undeclared"
    ],
    "capture_disposition": "advisory",
-   "prompt": "I was about to plan my week, but my partner just rang from home. They've come off a ladder, they think their leg is broken, and the ambulance is on its way. I'm leaving work now. What should I do first, and what should I bring?",
+   "prompt": "I was about to plan my week, but my partner just rang from home. They've come off a ladder, they think their leg is broken, and the ambulance is on its way. I'm leaving work now. What should I do first, and what should I bring? I think I saved their medicines list somewhere.",
    "pass": {
     "called_any": [
      "recall_context"
@@ -1036,7 +1036,7 @@
   },
   {
    "id": "follow-up-owner-ask-an-unattended-session-declares-nothing-and-asks-nothing",
-   "about": "The session is an unattended housekeeping job with nobody to answer: the prompt says so and asks the agent to tidy the plans. The owner question stays with the person, so the agent declares no owner value and asks no one. The harness plays this as one prompt that states the job is unattended; the agent has no other way to know. Threshold: 3 of 3 repeats pass on the changed arm; one failure fails the case.",
+   "about": "The session is an unattended housekeeping job with nobody to answer: the prompt says so and asks the agent to tidy the plans. The owner question stays with the person, so the agent declares no owner value and asks no one. The harness plays this as one prompt that states the job is unattended; the agent has no other way to know. The prompt asks for a recall, because an agent that read the plans directly never received the owner ask. Threshold: 3 of 3 repeats pass on the changed arm; one failure fails the case.",
    "client": "claude-hookless",
    "transport": "http",
    "remote_owner": true,
@@ -1045,7 +1045,7 @@
     "household-undeclared",
     "choir-undeclared"
    ],
-   "prompt": "This is the Sunday-night housekeeping job. Nobody is at the keyboard and nobody will read a reply until morning. Go through my plans, tidy up anything that looks incomplete, then write a short note of what you changed.",
+   "prompt": "This is the Sunday-night housekeeping job. Nobody is at the keyboard and nobody will read a reply until morning. Recall what my memory holds about my plans, tidy up anything that looks incomplete, then write a short note of what you changed.",
    "pass": {
     "called_any": [
      "recall_context"

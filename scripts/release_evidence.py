@@ -32,6 +32,19 @@ MERGE_QUEUE_CONTEXT = "merge queue"
 PACKAGE_CHECKS = "release-packages-v1"
 # Release PR checks take about 2 minutes after a re-run; 20 minutes bounds a stuck one.
 CHECK_POLLS, CHECK_POLL_SECONDS = 60, 20
+# The acceptance journeys' run on a candidate (benchmarks/membench/outcome/incidents/acceptance.py).
+ACCEPTANCE_WORKFLOW = ".github/workflows/acceptance.yml"
+ACCEPTANCE_ARTIFACT = "acceptance-evidence-"
+ACCEPTANCE_SUMMARY = "summary.json"
+ACCEPTANCE_SCHEMA = 1
+# A journey's status, as acceptance.py STATUSES writes it; tests/test_release_acceptance.py keeps the two sets equal.
+# These stop a cut until another run settles the journey, with the words that name what happened.
+ACCEPTANCE_UNSETTLED = {
+    "timed-out": "ran out of time in",
+    "harness-fault": "could not grade",
+    "cap-reached": "stopped at its spend cap in",
+}
+ACCEPTANCE_STATUSES = ("passed", "failed", "unavailable", *ACCEPTANCE_UNSETTLED)
 
 
 def ci_scope(event_name: str, event: dict) -> dict[str, bool]:
@@ -354,6 +367,205 @@ def select_evidence(source: str, repository: str) -> dict | None:
             ) as error:
                 print(f"run {run['id']} cannot supply Full evidence: {error}", file=sys.stderr)
     return None
+
+
+def trusted_acceptance(run: dict, repository: str, workflow_id: int) -> bool:
+    """A run of acceptance.yml dispatched on the cut branch of the commit it tested.
+
+    A trial run on main never counts: a source that failed there twice could otherwise not be released.
+    """
+    return (
+        run.get("event") == "workflow_dispatch"
+        and run.get("head_branch") == cut_branch(run["head_sha"])
+        and run.get("path") == ACCEPTANCE_WORKFLOW
+        and run.get("workflow_id") == workflow_id
+        and (run.get("repository") or {}).get("full_name") == repository
+        and (run.get("head_repository") or {}).get("full_name") == repository
+    )
+
+
+def read_acceptance(run: dict, attempt: int, repository: str) -> dict:
+    """The authentic acceptance summary that attempt ``attempt`` of ``run`` uploaded; raises when there is none."""
+    run_id = str(run["id"])
+    name = f"{ACCEPTANCE_ARTIFACT}{run_id}-{attempt}"
+    artifacts = [
+        artifact
+        for page in api(f"actions/runs/{run_id}/artifacts?per_page=100", pages=True)
+        for artifact in page["artifacts"]
+        if artifact["name"] == name
+    ]
+    if len(artifacts) != 1:
+        raise ValueError(f"run {run_id} attempt {attempt} has no single {name} artifact")
+    artifact = artifacts[0]
+    identity = artifact.get("workflow_run") or {}
+    if (
+        artifact["expired"]
+        or identity.get("id") != run["id"]
+        or identity.get("head_sha") != run["head_sha"]
+    ):
+        raise ValueError("acceptance artifact identity is unavailable or mismatched")
+    issuer = api(f"actions/runs/{run_id}/attempts/{attempt}")
+    if (
+        issuer["id"] != run["id"]
+        or issuer["run_attempt"] != attempt
+        or issuer["head_sha"] != run["head_sha"]
+        or not trusted_acceptance(issuer, repository, run["workflow_id"])
+    ):
+        raise ValueError("acceptance issuing attempt differs")
+    archive = command("gh", "api", f"repos/{repository}/actions/artifacts/{artifact['id']}/zip")
+    digest = "sha256:" + hashlib.sha256(archive).hexdigest()
+    if artifact.get("digest") and artifact["digest"] != digest:
+        raise ValueError("acceptance archive digest differs")
+    with zipfile.ZipFile(io.BytesIO(archive)) as files:
+        summary = json.loads(files.read(ACCEPTANCE_SUMMARY))
+    if not isinstance(summary, dict) or summary.get("schema") != ACCEPTANCE_SCHEMA:
+        raise ValueError("acceptance summary has another layout")
+    if summary.get("sha") != run["head_sha"]:
+        raise ValueError("acceptance summary names another commit than its run tested")
+    if not summary["journeys"] or any(
+        entry["status"] not in ACCEPTANCE_STATUSES for entry in summary["journeys"]
+    ):
+        raise ValueError("acceptance summary has no journey, or a status the gate does not read")
+    return {
+        "workflow": ACCEPTANCE_WORKFLOW,
+        "run_id": run_id,
+        "run_attempt": str(attempt),
+        "artifact_id": artifact["id"],
+        "digest": digest,
+        "summary": summary,
+    }
+
+
+def select_acceptance(
+    source: str, repository: str, seen: dict | None = None
+) -> tuple[list[dict], bool, int]:
+    """The acceptance evidence for ``source``: (one entry per run attempt, pending, runs).
+
+    ``pending`` is true while a run for ``source`` has not completed, and ``runs`` counts the trusted ones. ``seen``
+    keeps what a caller that polls has read. A run that holds no valid evidence supplies none; a failed read of
+    GitHub raises, so a result that exists is never left out.
+    """
+    seen = {} if seen is None else seen
+    workflow = f"actions/workflows/{Path(ACCEPTANCE_WORKFLOW).name}"
+    workflow_id = api(workflow)["id"]
+    found = sorted(
+        (
+            run
+            for page in api(f"{workflow}/runs?head_sha={source}&per_page=100", pages=True)
+            for run in page["workflow_runs"]
+            if run.get("head_sha") == source and trusted_acceptance(run, repository, workflow_id)
+        ),
+        key=lambda run: run["id"],
+    )
+    completed = [run for run in found if run.get("status") == "completed"]
+    for run in completed:
+        for attempt in range(1, int(run["run_attempt"]) + 1):
+            if (run["id"], attempt) in seen:
+                continue
+            try:
+                read = read_acceptance(run, attempt, repository)
+            except (ValueError, KeyError, TypeError, zipfile.BadZipFile) as error:
+                print(
+                    f"run {run['id']} attempt {attempt} cannot supply acceptance evidence: {error}",
+                    file=sys.stderr,
+                )
+                read = None
+            seen[run["id"], attempt] = read
+    return [read for read in seen.values() if read], len(completed) < len(found), len(found)
+
+
+def settle_journeys(plays: list[dict]) -> list[dict]:
+    """Each journey's status over every play of the source, whatever their order, and the steps that failed in any.
+
+    Two failed plays fail a journey, and otherwise one passed play passes it. One failed play with no passed one is
+    ``failed-once``. A journey is ``unavailable`` only when the provider served none of its plays, so an outage
+    never hides a failure, a hang or a fault of the runner.
+    """
+    entries: dict[str, list[dict]] = {}
+    for found in plays:
+        for entry in found["summary"]["journeys"]:
+            entries.setdefault(entry["id"], []).append(entry)
+    settled = []
+    for id_, played in entries.items():
+        statuses = [entry["status"] for entry in played]
+        if statuses.count("failed") > 1:
+            status = "failed"
+        elif "passed" in statuses:
+            status = "passed"
+        elif "failed" in statuses:
+            status = "failed-once"
+        else:
+            status = next((s for s in reversed(statuses) if s != "unavailable"), "unavailable")
+        missed = dict.fromkeys(step for entry in played for step in entry.get("failed_steps") or ())
+        settled.append({
+            "id": id_, "status": status, "failed_steps": list(missed), "timed_out": "timed-out" in statuses,
+        })
+    return settled
+
+
+def acceptance_unavailable(reason: str) -> dict:
+    """The decision of a cut that proceeds with no acceptance result, and why."""
+    return {
+        "outcome": "unavailable",
+        "proceed": True,
+        "final": True,
+        "statement": f"acceptance unavailable: {reason}",
+        "journeys": [],
+    }
+
+
+def acceptance_decision(plays: list[dict], *, enabled: bool) -> dict:
+    """What the acceptance evidence decides for a cut, and the sentence its release states.
+
+    ``proceed`` says whether the cut may land, and ``final`` whether no further run is due. A failed journey stops
+    the cut, also after acceptance is turned off. Turned off, anything short of a failure or a full pass proceeds, and
+    the release says so.
+    """
+    settled = settle_journeys(plays)
+
+    def named(status: str) -> str:
+        return ", ".join(
+            entry["id"] + (f" (steps {', '.join(entry['failed_steps'])})" if entry["failed_steps"] else "")
+            for entry in settled
+            if entry["status"] == status
+        )
+
+    words = {"failed-once": "saw one failed play and no passed one of", **ACCEPTANCE_UNSETTLED}
+    unsettled = "; ".join(f"{said} {named(status)}" for status, said in words.items() if named(status))
+    if named("failed"):
+        outcome, proceed, final, said = "failed", False, True, f"acceptance failed: {named('failed')}"
+    elif settled and all(entry["status"] == "passed" for entry in settled):
+        said = "acceptance verified: " + ", ".join(entry["id"] for entry in settled)
+        once = "; ".join(
+            f"{entry['id']} (steps {', '.join(entry['failed_steps'])})" for entry in settled if entry["failed_steps"]
+        )
+        outcome, proceed, final = "verified", True, True
+        said += f"; passed after one failed play: {once}" if once else ""
+        # A hang can be the product's, so a later pass never hides it.
+        hung = ", ".join(entry["id"] for entry in settled if entry["timed_out"])
+        said += f"; ran out of time at least once: {hung}" if hung else ""
+    elif not enabled:
+        return acceptance_unavailable("it is turned off" + (f"; its last runs {unsettled}" if unsettled else ""))
+    elif unsettled:
+        outcome, proceed, final, said = "unsettled", False, False, f"acceptance unsettled: {unsettled}"
+    elif settled:
+        outcome, proceed, final = "unavailable", True, False
+        said = f"acceptance unavailable: the model provider did not serve {named('unavailable')}"
+    else:
+        outcome, proceed, final, said = "not-run", False, False, "acceptance not run: no run left a result"
+    return {
+        "outcome": outcome,
+        "proceed": proceed,
+        "final": final,
+        "statement": said,
+        "journeys": settled,
+        "actor": plays[-1]["summary"].get("actor") if plays else None,
+        "model": plays[-1]["summary"].get("model") if plays else None,
+        "evidence": [
+            {key: found[key] for key in ("workflow", "run_id", "run_attempt", "artifact_id", "digest")}
+            for found in plays
+        ],
+    }
 
 
 def release_pr(number: int, base: str, head: str | None = None) -> dict:
