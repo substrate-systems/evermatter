@@ -1719,10 +1719,12 @@ def with_coverage(vault_root: Path, result: dict[str, Any], *, later_page: bool 
             else:
                 block = coverage(vault_root, row, collection_id, served=False)
                 note = _lead(row, block) + (_stale(row, block) + _gap(row, block) + _unmarked(row, block))
-                block = {**block, "note": note} if note else block
+                # The note leads the block and the block leads the reply: an agent reads a long page of rows top
+                # down and, asked for a bare number, keeps what it met first.
+                block = {"note": note, **block} if note else block
             invocation = invocation_served()
             if invocation is None:
-                return {**result, "coverage": block}
+                return {"coverage": block, **result}
             invocation[_HELD_COVERAGE] = (collection_id, block)
             return result
     return result
@@ -1743,7 +1745,8 @@ def attach_coverage(released: Any) -> Any:
     collection_id, block = held
     source = released.get("source")
     named = source.get("ref") if isinstance(source, Mapping) else released.get("collection_id")
-    return {**released, "coverage": block} if named == collection_id else released
+    # First, before the rows, for the reason `with_coverage` gives.
+    return {"coverage": block, **released} if named == collection_id else released
 
 
 def contract() -> dict[str, Any]:
