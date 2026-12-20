@@ -19,6 +19,7 @@ splice does not understand costs the owner a hand edit, never the registry's oth
 from __future__ import annotations
 
 import ntpath
+import os
 import posixpath
 import re
 from dataclasses import dataclass, replace
@@ -108,6 +109,21 @@ def _absolute_folder(text: str) -> str | None:
     if PureWindowsPath(text).drive and PureWindowsPath(text).is_absolute():
         return ntpath.normpath(text)
     return None
+
+
+def recall_folder(text: str) -> tuple[str, str | None] | None:
+    """The folder key that a recall's absolute `workspace` path stands for, and its repository key when found.
+
+    The key comes from the same path normalisation as a binding, so a path that binds also recalls. Only a folder on
+    this machine is probed for its root and repository, and never a network share: probing one would make the service
+    connect out with its own credentials. Anything that is no absolute path gives None and stays as sent.
+    """
+    root = _absolute_folder(str(text).strip())
+    if not root:
+        return None
+    if root.startswith(("//", "\\\\")) or not os.path.isdir(root):
+        return repository_identity.workspace_key(root, probe=False), None
+    return folder_target(root).value, repository_identity.repository_key_for(root)
 
 
 def folder_target(cwd: str) -> Target:

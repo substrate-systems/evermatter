@@ -19,4 +19,4 @@
 - [x] 3.4 End to end on interactive Claude Code with the built hook and a running service, at start and after `/compact`: the first answer names a goal line from the project's profile. The installed Claude Code run verified delivery at session start and after compaction.
 - [x] 3.5 Add a user note under `user-notes/`.
 - [ ] 3.6 After the release, run the before-and-after measurement in the design and record the result.
-- [ ] 3.7 Codex, real client: a first prompt waits for a session-start hook that takes seconds, the first answer names a goal line from the project's profile, and the context arrives whole.
+- [x] 3.7 Codex, real client: a first prompt waits for a session-start hook that takes seconds, the first answer names a goal line from the project's profile, and the context arrives whole. The installed client waited for the hook, logged the full block before the first prompt, and quoted both checked profile lines in its first answer.

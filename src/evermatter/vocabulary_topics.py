@@ -693,21 +693,24 @@ class WorkingSubject:
     topics: tuple[str, ...]
 
 
-def working_subjects(root: Path, *, repository: str | None, workspace: str | None) -> tuple[WorkingSubject, ...]:
+def working_subjects(
+    root: Path, *, repository: str | None, workspace: str | None, repositories: Sequence[str] = (),
+) -> tuple[WorkingSubject, ...]:
     """The projects a request works on, each with its topics resolved as a page's projects are.
 
-    A project works in the request when it lists the request's repository key, when its registered key equals the
-    request's workspace, or when it lists the workspace as a folder key. A caller that cannot read the project registry gets none.
+    A project works in the request when it lists one of the request's `repositories` or its `repository` key, when its
+    registered key equals the request's workspace, or when it lists the workspace as a folder key. A caller that cannot
+    read the project registry gets none.
     """
     from . import project_keys
 
-    if not repository and not workspace:
+    if not repository and not workspace and not repositories:
         return ()
     registry_path = project_registry_path(root)
     if registry_path is None:
         return ()
     bindings = project_keys.load_project_bindings(root, max_bytes=registry.MAX_OVERLAY_BYTES)
-    found = bindings.working_subjects(repository=repository, workspace=workspace)
+    found = bindings.working_subjects(repository=repository, workspace=workspace, repositories=repositories)
     if not found:
         return ()
     declared, carried = bindings.domains, project_carried_topics(root)  # the registry is read once per request

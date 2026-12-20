@@ -101,9 +101,17 @@ _SESSION_START_CLIENTS = ("claude", "codex")
 # A retired entry of the retrieve script, on `PreToolUse` for the question tool. No install writes it; every install
 # for Claude removes it (`_retired_items`), so a settings file that an earlier build wrote loses it.
 _RETIRED_QUESTION_CHECK_FLAG = "--question-check"
-# Each flag marks one entry of the retrieve script, which shares its script and event with other entries. The
-# retired flag stays listed so that no current entry matches, and so replaces, the retired one by script alone.
-_FLAG_KINDS = {"session_start": SESSION_START_FLAG, "question_check": _RETIRED_QUESTION_CHECK_FLAG}
+# The retrieve hook's repository-switch entry (`_repository_switch_item`). Claude only: its `if` filter starts the
+# hook for a `cd` alone, and a client without one would start an interpreter after every tool call.
+REPOSITORY_SWITCH_FLAG = "--repository-switch"
+_REPOSITORY_SWITCH_CLIENTS = ("claude",)
+# Each flag marks one entry of the retrieve script with a job of its own, which shares its script and event with
+# other entries. The retired flag stays listed so that no current entry matches, and so replaces, the retired one.
+_FLAG_KINDS = {
+    "session_start": SESSION_START_FLAG,
+    "repository_switch": REPOSITORY_SWITCH_FLAG,
+    "question_check": _RETIRED_QUESTION_CHECK_FLAG,
+}
 # What an entry's client timeout adds to its hook's own budget: the interpreter start and the imports.
 _ENTRY_STARTUP_ROOM_SECONDS = 3
 DEFAULT_CLIENT = "claude"
@@ -315,6 +323,8 @@ def _hook_entry(item: dict, timeout: int) -> dict:
         "command": item["command"],
         "timeout": item.get("timeout", timeout),
     }
+    if item.get("if"):
+        entry["if"] = item["if"]
     if item.get("commandWindows"):
         entry["commandWindows"] = item["commandWindows"]
     return entry
@@ -757,6 +767,37 @@ def _retired_items(hook_dir: Path, client: str, home: Path) -> list[dict]:
     return [item]
 
 
+def _repository_switch_item(
+    hook_dir: Path,
+    client: str,
+    home: Path,
+    *,
+    script: str = "evermatter_retrieve_nudge.py",
+    wrapper: str = "evermatter-retrieve-nudge.sh",
+) -> dict:
+    """The retrieve hook's `PostToolUse` entry that brings the goals of a repository a `cd` just entered.
+
+    `if` matches each subcommand, so `make && cd ../other` runs it. Claude Code
+    runs it unfiltered for input it cannot split, and the hook then finds no switch and fetches nothing.
+    """
+    item = _nudge_item(script, wrapper, "PostToolUse", hook_dir, client, home, "mcp")
+    item.update({"kind": "repository_switch", "activation_mode": "mcp", "matcher": "Bash", "if": "Bash(cd *)"})
+    item["command"] += f" {REPOSITORY_SWITCH_FLAG}"
+    if item.get("commandWindows"):
+        item["commandWindows"] += f" {REPOSITORY_SWITCH_FLAG}"
+    return item
+
+
+def _native_fetch_items(hook_dir: Path, client: str, home: Path) -> list[dict]:
+    """The retrieve entries that fetch only in native activation, for the clients each one supports."""
+    items = []
+    if client in _SESSION_START_CLIENTS:
+        items.append(_session_start_item(hook_dir, client, home))
+    if client in _REPOSITORY_SWITCH_CLIENTS:
+        items.append(_repository_switch_item(hook_dir, client, home))
+    return items
+
+
 def _command_basenames(command: str) -> set[str]:
     return set(re.findall(r"[A-Za-z0-9_.-]+(?:\.py|\.sh)(?=[\"'\s]|$)", command))
 
@@ -768,10 +809,10 @@ def _has_client_arg(command: str, client: str) -> bool:
 def _is_matching_entry(hook: dict, item: dict) -> bool:
     command = f"{hook.get('command', '')} {hook.get('commandWindows', '')}"
     if item.get("kind") != "continuation":
-        # The session-start and retired question-check entries share the retrieve script, and an event, with the refresh and
-        # prompt entries; each flag keeps them from replacing one another. Prompt and refresh entries still replace
-        # each other. Only the script name and the flag decide, never the other arguments, so an entry installed
-        # under another hook home or mode is still found.
+        # Entries with their own job share the retrieve script, and an event, with the refresh and prompt entries;
+        # each flag keeps them from replacing one another. Prompt and refresh entries still replace each other. Only
+        # the script name and the flag decide, never the other arguments, so an entry installed under another hook
+        # home or mode is still found.
         tokens = command.split()
         if any((flag in tokens) != (item.get("kind") == kind) for kind, flag in _FLAG_KINDS.items()):
             return False
@@ -904,6 +945,7 @@ def _holds_one_exact_entry(groups: list, item: dict) -> bool:
                 and _same_command(entry.get("command"), item)
                 and command_windows_exact
                 and entry.get("timeout") == item.get("timeout")
+                and entry.get("if") == item.get("if")
             ):
                 exact += 1
     return owned == 1 and exact == 1
@@ -1470,15 +1512,21 @@ def check_hooks(
                         f"{item['event']} checkpoint interception is {'configured' if configured else 'unavailable'}",
                     )
 
-        if activation_mode == "mcp" and client in _SESSION_START_CLIENTS:
-            if data is None:
-                unevaluated("config.SessionStart.session_context")
-            else:
-                configured = _configured_item(data, _session_start_item(hd, client, home))
+        if activation_mode == "mcp":
+            fetch_checks = {
+                "session_start": ("config.SessionStart.session_context", "session-start fetch"),
+                "repository_switch": ("config.PostToolUse.repository_switch", "repository-switch fetch"),
+            }
+            for item in _native_fetch_items(hd, client, home):
+                check_id, label = fetch_checks[item["kind"]]
+                if data is None:
+                    unevaluated(check_id)
+                    continue
+                configured = _configured_item(data, item)
                 add(
-                    "config.SessionStart.session_context",
+                    check_id,
                     "pass" if configured else "fail",
-                    f"the session-start fetch is {'configured' if configured else 'not configured'}",
+                    f"the {label} is {'configured' if configured else 'not configured'}",
                 )
 
         continuation_items = _continuation_items(hd, client, home, activation_mode)
@@ -2217,8 +2265,7 @@ def install_hook(
             _nudge_item(py_name, sh_name, event, hook_dir, client, home, activation_mode, timeout)
         )
     if specs is _HOOK_SPECS and activation_mode == "mcp":
-        if client in _SESSION_START_CLIENTS:
-            installed.append(_session_start_item(hook_dir, client, home))
+        installed.extend(_native_fetch_items(hook_dir, client, home))
     if specs is _HOOK_SPECS:
         _deploy_file(_HOOK_DIR_SRC / _LOCAL_CREDENTIAL_SCRIPT, hook_dir / _LOCAL_CREDENTIAL_SCRIPT)
         _deploy_file(_HOOK_DIR_SRC / _CONTINUATION_SCRIPT, hook_dir / _CONTINUATION_SCRIPT)
@@ -2241,9 +2288,8 @@ def install_hook(
         # Legacy mode uses a different home; ownership still follows the prior MCP profile.
         refresh_home = home if activation_mode is not None else _profile_home(client, settings_path)
         prior_refresh_items = _refresh_items(hook_dir, client, refresh_home)
-        if client in _SESSION_START_CLIENTS:
-            # The session-start entry fetches only in native activation, so another mode prunes it too.
-            prior_refresh_items.append(_session_start_item(hook_dir, client, refresh_home))
+        # These entries fetch only in native activation, so another mode prunes them too.
+        prior_refresh_items += _native_fetch_items(hook_dir, client, refresh_home)
         for script, wrapper in _RETRIEVE_PREVIOUS_NAMES:
             prior_refresh_items += _refresh_items(
                 hook_dir, client, refresh_home, script=script, wrapper=wrapper
