@@ -115,7 +115,7 @@ Where a client hook sends the per-turn capture reminder, a delivery setting SHAL
 - **WHEN** a pending marker is more than six hours old at the session's next prompt
 - **THEN** the prompt carries no capture reminder and the marker is deleted
 
-#### Scenario: The episode ask still blocks
+#### Scenario: The episode ask still continues the turn
 
 - **WHEN** `next-turn` is set and the episode ask is due on a Stop
 - **THEN** the turn continues with the episode ask and no pending marker is written
