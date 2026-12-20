@@ -11,7 +11,7 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 - **AND** A semantic reading SHALL score each profile page's stored chunks against the turn's vector and take the page's best chunk score. The vector is the one the activation pass already encoded: the turn slice's, or the task-context dense lane's when the slice encodes nothing, as on a small catalogue. The response SHALL NOT encode the turn again.
 - **AND** The semantic reading SHALL cost in proportion to the number of profile pages, not the size of the vault.
 - **AND** A lexical reading SHALL run one bounded keyword query over the same pages. It SHALL read the catalogue at the lexical checkpoint the activation request already holds, and SHALL NOT take a new freshness snapshot or walk the vault. A catalogue that is not ready at that checkpoint leaves the reading unrun.
-- **AND** A page that the semantic reading scored SHALL be selected when its semantic score reaches `budgets.profile_semantic_floor`, or when its semantic score reaches `budgets.profile_lexical_support_floor` and its keyword score reaches `budgets.profile_lexical_floor`. A keyword score alone SHALL NOT select a scored page. A page that the semantic reading did not score SHALL be selected when its keyword score reaches `budgets.profile_lexical_floor`. The keyword query SHALL run only when at least one candidate page has no semantic score or a semantic score between the support floor and the semantic floor.
+- **AND** A page that the semantic reading scored SHALL be selected only when its semantic score reaches `budgets.profile_semantic_floor`; its keyword score SHALL neither select nor rank it. A page that the semantic reading did not score SHALL be selected when its keyword score reaches `budgets.profile_lexical_floor`. The keyword query SHALL run only when at least one candidate page has no semantic score.
 - **AND** Selected pages SHALL rank by the selecting score divided by its floor, and the response SHALL keep at most `budgets.profile_domains_max` selected domains. A selected domain that this cap cuts SHALL be listed in `omitted` with its `domain`, `label`, `ref` and `basis`, after the same admission as a served one, unless it is already served as an ancestor of a kept domain. Subject domains have their own cap, and ancestors follow after both caps, so they count against neither.
 - **AND** The three limits are vault-owned activation conventions with shipped defaults of 0.50, 8.5 and 2. The floors accept a number in 0..1 and 0..100, and the cap accepts a whole number in 1..8.
 - **AND** `selection` SHALL be `semantic` when the vector reading ran, `lexical` when it could not run and only the keyword reading did, and `none` when neither reading could run.
@@ -139,13 +139,3 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 
 - **WHEN** the turn vector is available, a profile page was edited after the last embedding pass so the semantic reading has no score for it, and its keyword score reaches `profile_lexical_floor`
 - **THEN** the profile is served with `basis.route` `lexical`
-
-#### Scenario: A keyword match supports a meaning score just under the floor
-
-- **WHEN** the turn vector is available, a food page's semantic score is below `profile_semantic_floor` but reaches `profile_lexical_support_floor`, and its keyword score reaches `profile_lexical_floor`
-- **THEN** the food profile is served with `basis.route` `lexical`, its keyword score and floor, and its semantic score
-
-#### Scenario: A keyword match does not lift a page far below the meaning floor
-
-- **WHEN** the turn vector is available, a games page's semantic score is below `profile_lexical_support_floor` and its keyword score reaches `profile_lexical_floor`
-- **THEN** the games profile is not selected by the turn

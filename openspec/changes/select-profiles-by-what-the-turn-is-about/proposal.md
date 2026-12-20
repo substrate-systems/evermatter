@@ -8,7 +8,7 @@ Example: a turn about a sore back says it started "after a long drive". A travel
 
 ## What Changes
 
-- A profile page that the vector reading scored is selected by its vector score, or by a keyword match only when its vector score is just under the floor (at least the new `profile_lexical_support_floor`, 0.45). A keyword score alone no longer selects a scored page. A page with no vector score, such as one edited since the last embedding pass or any page on a vault with no encoder, keeps today's keyword rule. The keyword query runs only when such a page, or a page just under the floor, exists.
+- A profile page that the vector reading scored is selected only by its vector score. A page with no vector score, such as one edited since the last embedding pass or any page on a vault with no encoder, keeps today's keyword rule. The keyword query runs only when such a page exists.
 - Selected pages rank by their selecting score against its floor, not by the sum of both scores.
 - Each served or omitted profile entry carries `basis`: which reading or route put it there (`semantic`, `lexical`, `subject` or `ancestor`) and, for a reading, its score and the floor it cleared. `basis` stays out of the profile's generation.
 - A turn-selected domain that `profile_domains_max` cuts is listed in `omitted` with `basis`, as a cut subject domain already is, unless it is already served as an ancestor.

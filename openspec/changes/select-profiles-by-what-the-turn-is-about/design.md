@@ -14,23 +14,22 @@ Two further effects follow from the code but did not show in that run. The summe
 
 Goals: a turn-selected profile is served only when the turn is about its subject; each served or cut profile says why it was chosen.
 
-Non-goals: changing the shipped semantic and keyword floors, the cap or the subject-domain route; a learned or model-judged selector; making the keyword score scale-free for the lexical-only mode.
+Non-goals: changing the floors, the cap or the subject-domain route; a learned or model-judged selector; making the keyword score scale-free for the lexical-only mode.
 
 ## Decisions
 
-### D1. A keyword match only supports a vector score near the floor
+### D1. A page's vector score decides when it has one
 
-Selection applies per page. A page that the vector reading scored is selected when its cosine reaches `profile_semantic_floor` (0.50). It is also selected when its cosine reaches `profile_lexical_support_floor` (0.45) and its keyword score reaches `profile_lexical_floor`; its basis then names the keyword route with both scores. A keyword score alone never selects a scored page. A page that the vector reading did not score keeps the keyword rule: a profile page created or edited since the last embedding pass has no matrix rows (`best_scores` skips it), and when no encoder is resident no page has any. The keyword query runs only when some candidate page has no vector score or a cosine between the two floors, so most turns on a fully embedded vault do not pay for it.
+Selection applies per page. A page that the vector reading scored is selected only when its cosine reaches `profile_semantic_floor`; its keyword score neither selects nor ranks it. A page that the vector reading did not score keeps the keyword rule: a profile page created or edited since the last embedding pass has no matrix rows (`best_scores` skips it), and when no encoder is resident no page has any. The keyword query runs only when at least one candidate page has no vector score, so a fully embedded vault no longer pays for it.
 
-The cosine is bounded in 0..1 and does not depend on the vault's size; the keyword score does. Gating the keyword route on a cosine keeps a vault's growth from opening that route to an incidental word: in the reproduction, the two wrongly served pages scored cosine 0.42 and 0.37, below the support floor.
+The cosine is bounded in 0..1 and does not depend on the vault's size, so the shipped floor keeps one meaning across vaults. The keyword score does not.
 
-The support floor comes from the measurement below. With the keyword route removed entirely, the dev half lost four keyed subjects whose cosine sat between 0.43 and 0.50 and which the keyword route had found, and mean F1 fell on both halves. A support floor of 0.45 kept those subjects on the test half and removed every wrong fire that a keyword score alone caused. 0.42 scored slightly higher on dev but admits the reproduction's 0.42 page.
+D1 removes profiles that only an incidental word selected. It does not lower the floor, so a profile whose cosine sits just under 0.50 stays unserved, as the health page in the reproduction did. The measurement reports how often that happens, and how the result moves with the floor.
 
 Rejected:
-- No keyword route for scored pages. It removes the incidental-word fires but loses subjects that sit just under the floor (see the measurement).
 - A scale-free keyword score, such as BM25 divided by the turn's own maximum. It still admits an incidental shared word, at whatever floor admits real ones.
 - A margin over the best non-matching page. With two to eight profile pages there is no population to measure a margin against.
-- Requiring both readings for every page. The vector reading already reaches a profile that shares no word with the turn, which the scenario "A turn that shares no word with a profile still reaches it by meaning" requires.
+- Requiring both readings. The vector reading already reaches a profile that shares no word with the turn, which the scenario "A turn that shares no word with a profile still reaches it by meaning" requires.
 
 ### D2. Rank by the selecting score against its floor
 
@@ -40,7 +39,7 @@ Selected pages rank by the selecting score divided by its floor, so a page selec
 
 Each served or omitted profile entry carries `basis`:
 
-- `{"route": "semantic", "score": <cosine>, "floor": <floor>}` or `{"route": "lexical", "score": <bm25>, "floor": <floor>}` for a turn-selected domain, with `"semantic": <cosine>` when the page has a vector score;
+- `{"route": "semantic", "score": <cosine>, "floor": <floor>}` or `{"route": "lexical", "score": <bm25>, "floor": <floor>}` for a turn-selected domain;
 - `{"route": "subject"}` for a working-subject domain, beside the existing `subjects` attribution;
 - `{"route": "ancestor", "of": <domain>}` for an ancestor added for a touched domain.
 
