@@ -1139,8 +1139,10 @@ def _settle_pending(vault_root: Path, row: connected_sources.Provider, run: _Run
 # --- Export imports and duplicate plays ------------------------------------------------------------------------------
 
 
-#: How long a refresh marks duplicate plays after its own work, so its reply stays prompt; the next one goes on.
+#: How long a scheduled refresh marks duplicate plays after its own work; the next run goes on from where it stopped.
 MARK_SECONDS = 10.0
+#: The marking budget of a refresh that a person or agent waits on: the sweep goes on, and the schedule does the bulk.
+ASKED_MARK_SECONDS = 0.5
 #: The time range that one marking step reads, so each read is a bounded set of pages on the cursor index.
 MARK_STEP_SECONDS = 7 * 86_400
 #: The most export import jobs one refresh reads; the next refresh reads on from the oldest unread.
@@ -1253,7 +1255,8 @@ def _natural_order(row: connected_sources.Provider) -> Callable[[Mapping[str, An
 
 
 def _mark_duplicates(vault_root: Path, row: connected_sources.Provider, run: _Run, reply: dict[str, Any]) -> None:
-    """Mark the plays in the waiting range that two submission paths reported (design D6), for up to MARK_SECONDS.
+    """Mark the plays in the waiting range that two submission paths reported (design D6), for up to MARK_SECONDS
+    on a scheduled run and ASKED_MARK_SECONDS on a refresh that someone waits on.
 
     The range is read oldest first, a step of MARK_STEP_SECONDS at a time with two windows on each side, so every
     match of a row in the step and every earlier mark around it are seen. Each mark is one keyed update of the
@@ -1266,7 +1269,9 @@ def _mark_duplicates(vault_root: Path, row: connected_sources.Provider, run: _Ru
     spec, collection_id = row.duplicates, run.collection_id
     if spec is None or run.sweep is None or not collection_id:
         return
-    deadline = _wait_until(MARK_SECONDS)
+    from . import foreground_priority
+
+    deadline = _wait_until(MARK_SECONDS if foreground_priority.in_bulk() else ASKED_MARK_SECONDS)
     window, order = spec.window_seconds, _natural_order(row)
 
     def at(stored: Mapping[str, Any]) -> int | None:

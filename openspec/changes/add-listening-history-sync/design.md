@@ -82,7 +82,7 @@ Two submission paths can report one listen, such as a player that scrobbles to L
 - In each matched pair, the row with the smaller natural key stays counted. The other gets `play_counted: false` and `duplicate_of`.
 - A row without a `submission_client` is never marked. A row without `play_counted` counts as a play, so stored rows need no rewrite.
 
-The step writes the two fields through the ordinary keyed writes: one keyed read and one keyed update per marked row, so its writes grow with the number of duplicate pairs. Its range reads walk the stored history once per export import. The scale check measures a sweep over 100,000 plays with invented two-app duplicates. It deletes nothing and matches no word list. The window is pack data; changing it takes a release.
+The step writes the two fields through the ordinary keyed writes: one point read of the row's version and one guarded update per marked row, so its writes grow with the number of duplicate pairs. The step never queries by key or binds a row id: on a history over 100,000 rows both walk the collection and stop at the query cost limit. Each mark is a whole governed write, so a history with many duplicates takes many refreshes to sweep. A scheduled run spends up to ten seconds marking. A refresh that a person or agent waits on marks for at most half a second, so its reply stays prompt while the schedule does the bulk. Its range reads walk the stored history once per export import. The scale check measures a sweep over 100,000 plays with invented two-app duplicates. It deletes nothing and matches no word list. The window is pack data; changing it takes a release.
 
 ### D7: Plays carry identifiers; the library joins at query time
 

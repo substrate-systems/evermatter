@@ -521,6 +521,11 @@ def bulk(*, stop: threading.Event | None = None, budget: PassBudget | None = Non
                 _leave_contention()
 
 
+def in_bulk() -> bool:
+    """Whether this thread runs inside `bulk()`: off the request path, where nobody waits on the reply."""
+    return bool(getattr(_local, "bulk", 0))
+
+
 def yield_in_bulk() -> float:
     """`yield_to_foreground()` inside `bulk()` on this thread; no wait and no check elsewhere.
 

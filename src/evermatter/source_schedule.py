@@ -225,6 +225,7 @@ def _dispatch(vault_root: Path, record: Mapping[str, Any], due: float,
         (vault_root, schema_module.load_source_schema(vault_root)) if command.needs_schema else (vault_root,))
     provider = record["provider"]
     # Bulk work off the request path: each request keeps the writer, and the boundary wait is no interactive writer's.
+    # The bulk scope also gives the duplicate sweep its full budget; a refresh someone waits on marks only briefly.
     with (foreground_priority.background_job(), foreground_priority.bulk(stop=stop),
           writer_lease.as_background_work()):
         return write_intake.invoke_in_background(
