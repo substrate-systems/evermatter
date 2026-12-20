@@ -861,6 +861,24 @@ def test_a_burst_of_new_files_withdraws_the_census_to_the_walk(
     assert "_walk_listings" in walks
 
 
+def test_a_burst_that_withdraws_the_census_wakes_the_publisher_at_once(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Without this wake, every request walks the vault until the publisher's next reconcile interval.
+    wake = threading.Event()
+    artifact_census.register_demand_wake(vault, wake, lambda: True)
+    _publish(vault)
+    wake.clear()
+    monkeypatch.setattr(artifact_census, "_OVERLAY_LIMIT", 1)
+
+    artifact_census.note_created(
+        vault, [_write(vault, f"{RELEASED_DIR}/burst-{n}.txt") for n in range(2)]
+    )
+
+    assert artifact_census.published_view(vault) is None
+    assert wake.is_set()
+
+
 def test_a_changed_release_decision_applies_on_the_next_request(
     vault: Path, walks: list[str]
 ) -> None:

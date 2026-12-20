@@ -108,8 +108,12 @@ def judge(
     note_type: note_types.NoteType | None,
     title: str | None,
     names: Names,
+    identity: str | None = None,
 ) -> Page | None:
-    """The page's verdict, or None when no relocation names it by its title."""
+    """The page's verdict, or None when no relocation names it by its title.
+
+    `identity` is the page's memory id, which a restricted caller's planned name takes its suffix from.
+    """
     from . import relocate
     from .cli_ops import OpError
 
@@ -120,7 +124,9 @@ def judge(
     try:
         if relocate.title_stem(vault_root, rel_path, note_type, title) is None:
             return Page(rel_path, NO_USABLE_TITLE, shown, current)
-        target = relocate.planned_path(vault_root, rel_path, note_type, title, names)
+        target = relocate.planned_path(
+            vault_root, rel_path, note_type, title, names, identity=identity
+        )
     except (OpError, ValueError) as error:
         return Page(
             rel_path, REFUSED, shown, current, reason=str(error), code=relocate.NO_DESTINATION
@@ -139,7 +145,7 @@ def scan(vault_root: Path, pages: Iterable[Any]) -> Scan:
     was refused for, and which has not changed since, counts as refused (`record_refused`); the
     scan reads that memory and prepares nothing.
     """
-    from . import find, foreground_priority, relocate, request_budget, vault
+    from . import find, foreground_priority, memory_refs, relocate, request_budget, vault
 
     root = Path(vault_root)
     basis = note_types.Basis(root)
@@ -158,6 +164,7 @@ def scan(vault_root: Path, pages: Iterable[Any]) -> Scan:
             note_type=basis.resolve(page.frontmatter.get("type")).note_type,
             title=vault.authored_title(page.frontmatter, page.body),
             names=names,
+            identity=memory_refs.read_identity(page.frontmatter).id,
         )
         if verdict is None or verdict.verdict == IN_STEP:
             continue
@@ -168,7 +175,7 @@ def scan(vault_root: Path, pages: Iterable[Any]) -> Scan:
             else:
                 # The batch leaves a held page where it is, so a later page may take its name.
                 planned = PurePosixPath(page.rel_path).with_name(verdict.planned).as_posix()
-                names.claimed.discard(vault.vault_name_key(planned))
+                names.release(planned)
                 held_code = str(held["code"])
                 refused.append(dataclasses.replace(verdict, verdict=REFUSED, code=held_code))
         elif verdict.verdict == NO_USABLE_TITLE:
@@ -500,7 +507,7 @@ def suggestion_after_write(
     nothing. The user's own edit is the approval, so the suggestion carries the call and no
     question. May raise; the write path treats a raise as "suggest nothing".
     """
-    from . import envelope, relocate, review_state, vault
+    from . import envelope, memory_refs, relocate, review_state, vault
 
     if previous is None:
         return None
@@ -516,6 +523,7 @@ def suggestion_after_write(
         note_type=basis.resolve(state.page_type).note_type,
         title=title,
         names=relocate.Names(vault_root),
+        identity=memory_refs.read_identity(state.frontmatter).id,
     )
     if verdict is None or verdict.verdict != DRIFTED:
         return None

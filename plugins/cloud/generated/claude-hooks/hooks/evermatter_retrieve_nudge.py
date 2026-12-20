@@ -3684,10 +3684,23 @@ def _format_domain_profiles_block(block: object) -> str:
             continue
         label = str(entry.get("label") or entry.get("domain") or "")
         for item in entry.get("lines") or ():
-            text = str(item.get("text") or "")
-            if item.get("review_due"):
-                text += f" (review due {item['review_due']})"
-            lines.append(_packet_line(f"profile {label}", text, str(item.get("ref") or "")))
+            lines.append(item_line(label, item))
+    pieces = [
+        definition_text(item) for item in block.get("category_definitions") or ()
+        if isinstance(item, dict) and item.get("category") and item.get("definition")
+    ]
+    if pieces:
+        lines.append(DEFINITIONS_FRAME + DEFINITIONS_SEPARATOR.join(pieces))
+    # Omission notices have their own room even when profile lines fill the service budget.
+    dropped = block.get("definitions_omitted")
+    if type(dropped) is int and dropped > 0:
+        noun = "definition" if dropped == 1 else "definitions"
+        left_out.append(
+            f"- profile definitions: {dropped} category {noun} not shown. "
+            "Use inspect_memory with operation=schema.inspect. "
+            "In arguments, pass subject=categories and the page's registry_scope. "
+            "If the scope is unknown, leave the meaning unresolved."
+        )
     omitted = block.get("omitted")
     for entry in omitted if isinstance(omitted, list) else ():
         if isinstance(entry, dict) and entry.get("ref"):
@@ -3713,6 +3726,27 @@ def register_line(label: str, keys: Iterable[object], omitted: object) -> str:
     body = "; ".join(f"{name}: {', '.join(found)}" for name, found in groups.items()) or "empty"
     more = f" (+{omitted} more)" if type(omitted) is int and omitted > 0 else ""
     return " ".join(f"- register {label}: {body}{more}".split())
+
+
+DEFINITIONS_FRAME = '- profile definitions: '
+DEFINITIONS_SEPARATOR = '; '
+
+
+def item_line(label: str, item: Mapping[str, Any]) -> str:
+    """One profile line shared by the budget and the standalone hook."""
+    marker = f" (review due {item['review_due']})" if item.get("review_due") else ""
+    keys = item.get("categories")
+    categories = f"[{', '.join(map(str, keys))}] " if isinstance(keys, list) and keys else ""
+    fields = (label, f"{categories}{item.get('text') or ''}{marker}", str(item.get("ref") or ""))
+    kind, body, handle = (" ".join(field.split()) for field in fields)
+    return f"- profile {kind}: {body} [{handle}]" if handle else f"- profile {kind}: {body}"
+
+
+def definition_text(item: Mapping[str, Any]) -> str:
+    """Show which lines use a page-specific definition."""
+    skill = f" (skill {item['skill']})" if item.get("skill") else ""
+    refs = " ".join(f"[{ref}]" for ref in item.get("refs") or ())
+    return " ".join(f"{item['category']}: {item['definition']}{skill} {refs}".split())
 # END GENERATED DOMAIN REGISTER DISPLAY
 
 

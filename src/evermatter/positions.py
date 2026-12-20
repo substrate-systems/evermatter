@@ -191,7 +191,7 @@ def _compile(
     try:
         admitted, basis = session_units.admit(
             root, caller, set(page_dates), accepts,
-            units=lambda unit: unit.category in categories or unit.kind in kinds,
+            units=lambda unit: registry.unit_has(unit, TRAIT),
         )
     except working_set_currency.CurrencyUnavailable:
         # A page resolution changed while the units were read; the turn may retry, so say so rather than empty.

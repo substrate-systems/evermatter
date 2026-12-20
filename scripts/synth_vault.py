@@ -47,6 +47,7 @@ def gen_dense_vault(
     sources: int = 0,
     relations: bool = False,
     ids: bool = False,
+    observations: bool = False,
 ) -> list[str]:
     """Write `n` densely cross-linked KB notes under `root`; return their rels.
 
@@ -63,7 +64,10 @@ def gen_dense_vault(
     caller writes byte-identical notes: `sources=k` writes k Source pages and
     has note i cite ``Sources/report-(i % k)`` (one-Source clusters of n/k
     notes); `relations` adds a ``## Relations`` line to the next note; `ids`
-    gives every note a deterministic ``exomem_id``.
+    gives every note a deterministic ``exomem_id``; `observations` gives every
+    note a ``## Observations`` section of two units, and every fourth note's
+    first unit two categories (``[requirement, constraint]``), so ``constraint``
+    is reached only as a second category.
     """
     rng = random.Random(seed)
     kb = root / "Knowledge Base"
@@ -101,6 +105,13 @@ def gen_dense_vault(
         authored = (
             f"\n## Relations\n\n- relates_to [[{rels[(i + 1) % n][:-3]}]]\n" if relations else ""
         )
+        if observations:
+            filed = "requirement, constraint" if i % 4 == 0 else "requirement"
+            authored += (
+                "\n## Observations\n\n"
+                f"- [{filed}] Note {i} keeps the topic gate shut at night ^gate\n"
+                f"- [fact] Note {i} records topic reading {i} ^reading\n"
+            )
         (root / rel).write_text(
             "---\n"
             f"{identity}"
@@ -195,6 +206,12 @@ def gen_reference_vault(root: Path, profile: dict, words: list[str]) -> list[str
     def passage(offset: int, count: int) -> str:
         return " ".join(words[(offset + j) % len(words)] for j in range(count))
 
+    queries = profile.get("dimension_queries")
+    if queries:
+        from recall_family_fixture import endpoint_pairs
+
+        targets_by_source = dict(endpoint_pairs(rels))
+        endpoints = targets_by_source.keys() | set(targets_by_source.values())
     for index, rel in enumerate(rels):
         paragraphs = [
             passage(index * 37 + paragraph * 53, profile["paragraph_words"])
@@ -206,6 +223,18 @@ def gen_reference_vault(root: Path, profile: dict, words: list[str]) -> list[str
                 for j in range(profile["units_per_page"])
             )
         targets = rng.sample(rels, rng.randint(profile["links_min"], profile["links_max"]))
+        if queries and index in endpoints:
+            relation = ""
+            if profile["dimension_origin"] == "authored" and index in targets_by_source:
+                destination = rels[targets_by_source[index]]
+                relation = f"\n- relations: derived_from: [[{destination[:-3]}#binding]]"
+                if len(targets) == profile["links_max"]:
+                    targets.pop()
+            # Anchor each query in enough eligible units to fill a full result window.
+            paragraphs.append(
+                f"## Claim\n- id: binding{relation}\n\n{queries[index // 16 % len(queries)]} "
+                + passage(index * 37 + 19, 16) + "\n\n## Links"
+            )
         paragraphs.append("\n".join(f"- [[{target[:-3]}]]" for target in targets))
         frontmatter = (
             "---\n"

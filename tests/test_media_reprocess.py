@@ -72,7 +72,7 @@ class _Engine:
             facts = AsrFacts(
                 language=first, language_source="requested", language_requested=language, language_mode="multilingual",
                 languages={first: 30.0, **dict.fromkeys(rest, 10.0)}, language_rule="lead", voting_windows=4,
-                decoding="batched", speech_seconds=40.0, duration_seconds=61.5, policy="fw-policy-3",
+                decoding="batched", unread_stretches=2, speech_seconds=40.0, duration_seconds=61.5, policy="fw-policy-3",
             )
             return extract.ExtractResult(f"{RIGHT} ({language})", "audio", "faster-whisper:test+timed", asr=facts)
         if language is None:
@@ -296,7 +296,7 @@ def test_a_set_of_languages_is_pinned_with_its_seconds_until_a_later_language_re
     facts = _frontmatter(sidecar)
     # `no` is Norwegian here; written bare, a YAML reader would take it for a boolean.
     assert facts["asr_languages"] == {"no": 30.0, "en": 10.0}
-    assert (facts["asr_language_rule"], facts["asr_voting_windows"]) == ("lead", 4)
+    assert (facts["asr_language_rule"], facts["asr_voting_windows"], facts["asr_unread_stretches"]) == ("lead", 4, 2)
     assert (facts["asr_language"], facts["asr_language_mode"], facts["asr_language_requested"]) == (
         "no", "multilingual", "no,en"
     )
@@ -309,7 +309,8 @@ def test_a_set_of_languages_is_pinned_with_its_seconds_until_a_later_language_re
     _run_to_idle(vault, worker)
     facts = _frontmatter(sidecar)
     assert (facts["asr_language_mode"], facts["asr_language_requested"]) == ("single", "fi")
-    assert not {"asr_languages", "asr_language_rule", "asr_voting_windows"} & set(facts)  # nothing of the set stays
+    # Nothing of the earlier read stays.
+    assert not {"asr_languages", "asr_language_rule", "asr_voting_windows", "asr_unread_stretches"} & set(facts)
 
 
 @pytest.mark.parametrize(
