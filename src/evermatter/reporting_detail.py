@@ -17,7 +17,7 @@ _DIRECTORY = "reporting-detail"
 _UNAVAILABLE = "The reporting detail setting could not be read."
 _MAX_BYTES = 1024
 CHOICES = {  # nosemgrep: ep-word-dict -- fixed reporting modes in the memory-reporting contract.
-    DEFAULT: "Explain what happened in plain language. Give technical details when the person asks.",
+    DEFAULT: "Explain what happened in plain language, leaving out references, codes and internal steps. Give technical details when the person asks.",
     "technical": "Explain what happened and include relevant technical details supported by the result.",
 }
 
