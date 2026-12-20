@@ -10572,7 +10572,7 @@ def recall_resolver_snapshot(
             site="resolver_checkpoint_absent",
             status="temporarily_unavailable",
         )
-    with _RESOLVER_LOCK:
+    with request_budget.locked(_RESOLVER_LOCK):
         generation = _RECALL_RESOLVER_GENERATIONS.setdefault(root, 0)
         cached = _RECALL_RESOLVER_CACHE.get(root)
         if (
@@ -10623,7 +10623,7 @@ def recall_resolver_snapshot(
                     waited_ms=int((time.monotonic() - waited_started) * 1000),
                 )
             break
-        with _RESOLVER_LOCK:
+        with request_budget.locked(_RESOLVER_LOCK):
             cached = _RECALL_RESOLVER_CACHE.get(root)
             if (
                 cached and cached[0] == identity and (
@@ -10669,7 +10669,7 @@ def recall_resolver_snapshot(
                 if page is not None:
                     entries.append((page.rel_path, page.title))
         resolver = WikilinkResolver.from_entries(root, entries)
-        with _RESOLVER_LOCK:
+        with request_budget.locked(_RESOLVER_LOCK):
             # The supplied freshness key names this immutable resolver snapshot.
             # A later caller with changed disk/policy identity cannot reuse it;
             # graph rebuild performs its stronger direct before/after proof

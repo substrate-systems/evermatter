@@ -292,7 +292,7 @@ def read_file(vault_root: Path, path: str, *, rows: int, scan_rows: int, seconds
 
     title = ""
     try:
-        with request_budget.bound_to(seconds) as budget, request_budget.checking(request_budget.ReadCheckpoint(budget)):
+        with request_budget.bound_to(seconds) as budget, request_budget.checking_budget(budget):
             # The pass ends before the query: the query verifies its own release in a scope of its own.
             with record_governance.authorization_pass(vault_root):
                 manifest = record_governance.released_collection(vault_root, path)

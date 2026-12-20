@@ -913,3 +913,32 @@ def test_recorded_waits_separate_a_pass_waiting_from_a_pass_working() -> None:
 
     assert not worker.is_alive()
     assert waited["waited_ms"] > 0, waited
+
+
+def test_a_recall_resolver_wait_on_a_busy_cache_lock_ends_with_the_request_budget(tmp_path: Path) -> None:
+    """Catches a bare wait on the resolver cache lock: a whole-vault build holds it, and a request
+    that waited unbounded outlived its own deadline."""
+    from evermatter import request_budget
+
+    notes = tmp_path / "Knowledge Base" / "Notes"
+    notes.mkdir(parents=True)
+    (notes / "page.md").write_text("---\ntype: note\n---\n\n# Page\n", encoding="utf-8")
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with find._RESOLVER_LOCK:
+            held.set()
+            release.wait(5.0)
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    assert held.wait(5.0)
+    started = time.monotonic()
+    try:
+        with request_budget.checking_budget(request_budget.RequestBudget(seconds=0.3)):
+            with pytest.raises(request_budget.ReadBudgetExhausted):
+                find.recall_resolver_snapshot(tmp_path)
+    finally:
+        release.set()
+        holder.join(5.0)
+    assert time.monotonic() - started < 3.0
